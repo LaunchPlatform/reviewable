@@ -608,7 +608,7 @@ pub(super) struct DiffHighlights<'a> {
 
 struct MinimapRailGeometry<'a> {
     map_rect: egui::Rect,
-    mode: super::minimap::MinimapMode,
+    reveal: f32,
     viewport: Option<egui::Rect>,
     offset: Option<egui::Vec2>,
     layout: &'a super::viewer::ViewerLayout,
@@ -654,13 +654,10 @@ pub(super) fn show_diff(
     let scroll_target = draft_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
-    let minimap_mode = if split {
-        super::minimap::MinimapMode::Split
-    } else {
-        super::minimap::MinimapMode::Single
-    };
-    let (full_rect, code_rect, map_rect) =
-        split_code_and_minimap(ui.available_rect_before_wrap(), minimap_mode);
+    let (full_rect, code_rect, map_rect) = split_code_and_minimap(
+        ui.available_rect_before_wrap(),
+        super::minimap::rail_width(env.split_reveal),
+    );
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("code-pane", &salt))
@@ -700,7 +697,7 @@ pub(super) fn show_diff(
             ui,
             &MinimapRailGeometry {
                 map_rect,
-                mode: minimap_mode,
+                reveal: env.split_reveal,
                 viewport,
                 offset,
                 layout: &layout,
@@ -818,12 +815,12 @@ pub(super) fn show_file(
     let scroll_target = draft_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
     let salt = format!("file:{}:{path}", env.tab_id);
-    let minimap_mode = super::minimap::MinimapMode::Single;
     let available = ui.available_rect_before_wrap();
     let (full_rect, code_rect, map_rect) = if total_rows == 0 {
         (available, available, None)
     } else {
-        split_code_and_minimap(available, minimap_mode)
+        let map_w = super::minimap::widget_width(super::minimap::MinimapMode::Single);
+        split_code_and_minimap(available, map_w)
     };
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -876,7 +873,7 @@ pub(super) fn show_file(
             ui,
             &MinimapRailGeometry {
                 map_rect,
-                mode: minimap_mode,
+                reveal: 0.0,
                 viewport,
                 offset,
                 layout: &layout,
@@ -892,9 +889,8 @@ pub(super) fn show_file(
 
 fn split_code_and_minimap(
     full_rect: egui::Rect,
-    mode: super::minimap::MinimapMode,
+    map_w: f32,
 ) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
-    let map_w = super::minimap::widget_width(mode);
     if full_rect.width() < super::minimap::MIN_CODE_WIDTH + map_w {
         return (full_rect, full_rect, None);
     }
@@ -939,10 +935,9 @@ fn paint_minimap_rail(
             bottom_frac,
         }
     });
-    let matching_data = env.minimap.filter(|data| data.mode == geom.mode);
     let props = super::minimap::MinimapProps {
-        mode: geom.mode,
-        data: matching_data,
+        reveal: geom.reveal,
+        data: env.minimap,
         load_state: env.minimap_load_state,
         viewport: minimap_vp,
         active_hunk_line: env.active_hunk_line,
@@ -1143,6 +1138,16 @@ fn lively_ease(t: f32) -> f32 {
     1.0 + C3 * f * f * f + C1 * f * f
 }
 
+/// Ease-out that arrives at the end and does not pass it.
+///
+/// The open curve settles past the resting width. On a close that same curve
+/// crosses zero early, and the gap clamps shut for the rest of the move.
+fn close_ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let remaining = 1.0 - t;
+    1.0 - remaining * remaining * remaining
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 enum RevealPhase {
     #[default]
@@ -1237,7 +1242,11 @@ impl SplitReveal {
             return target;
         }
         let t = ((now - started) / span).clamp(0.0, 1.0);
-        let eased = lively_ease(super::kit::narrow_f32(t));
+        let eased = if target < from {
+            close_ease(super::kit::narrow_f32(t))
+        } else {
+            lively_ease(super::kit::narrow_f32(t))
+        };
         from + (target - from) * eased
     }
 }

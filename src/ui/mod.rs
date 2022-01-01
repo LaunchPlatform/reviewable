@@ -698,6 +698,23 @@ impl MinimapSourceKey {
         }
     }
 
+    /// Same parsed diff or same file, ignoring layout and highlights.
+    ///
+    /// A layout change is a different document for a user cancel. The bitmap
+    /// already on screen still belongs to this body, so the rail can keep
+    /// painting it while the other layout is built.
+    fn same_body(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Diff { parsed: left, .. }, Self::Diff { parsed: right, .. }) => {
+                std::sync::Arc::ptr_eq(left, right)
+            }
+            (Self::File { lines: left, .. }, Self::File { lines: right, .. }) => {
+                std::sync::Arc::ptr_eq(left, right)
+            }
+            _ => false,
+        }
+    }
+
     fn same_document(&self, other: &Self) -> bool {
         match (self, other) {
             (

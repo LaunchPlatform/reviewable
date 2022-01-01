@@ -64,6 +64,16 @@ pub(in crate::ui) enum MinimapMode {
     Split,
 }
 
+impl MinimapMode {
+    /// `0.0` for one bar, `1.0` for the resting pair.
+    pub(in crate::ui) fn resting_reveal(self) -> f32 {
+        match self {
+            Self::Single => 0.0,
+            Self::Split => 1.0,
+        }
+    }
+}
+
 /// Visual color classification of one hunk on a mini-map bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum HunkColorKind {

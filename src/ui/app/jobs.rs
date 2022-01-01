@@ -1749,7 +1749,7 @@ impl crate::ui::ReviewApp {
         let keep_existing = self
             .minimap_source
             .as_ref()
-            .is_some_and(|current| current.same_document(&next));
+            .is_some_and(|current| current.same_body(&next));
         if !keep_existing && let Some(session) = &mut self.session {
             session.minimap = None;
         }
@@ -2499,10 +2499,16 @@ mod tests {
             "stale minimap generation must be dropped"
         );
 
-        // Switching to Split mode spawns a fresh async job yielding two bars.
+        // Switching to Split mode keeps the unified bitmap until the two-bar map arrives.
         app.diff_mode = DiffMode::Split;
         app.sync_minimap();
         assert!(app.minimap_wait.is_some());
+        let held = app
+            .session
+            .as_ref()
+            .and_then(|session| session.minimap.as_ref());
+        assert_eq!(held.map(|map| map.mode), Some(MinimapMode::Single));
+        assert_eq!(held.map(|map| map.revision), Some(unified_rev));
         let deadline = Instant::now() + Duration::from_secs(2);
         while app.minimap_wait.is_some() && Instant::now() < deadline {
             app.poll_minimap(&ctx);

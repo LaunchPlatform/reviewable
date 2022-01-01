@@ -924,6 +924,59 @@ fn split_columns_collapse_match_and_overshoot() {
 }
 
 #[test]
+fn close_ease_reaches_the_end_without_passing_it() {
+    assert!(super::close_ease(0.0).abs() < 1e-4);
+    assert!((super::close_ease(1.0) - 1.0).abs() < 1e-4);
+    let mut previous = 0.0_f32;
+    let mut step = 0.0_f32;
+    while step <= 1.0 {
+        let value = super::close_ease(step);
+        assert!(value + 1e-4 >= previous, "the close should keep moving");
+        assert!(value <= 1.0 + 1e-4, "the close must not pass the end");
+        previous = value;
+        step += 0.05;
+    }
+}
+
+#[test]
+fn split_reveal_close_keeps_the_gap_until_the_move_ends() {
+    let mut reveal = super::SplitReveal::default();
+    let opened = reveal.advance(1.0, 1.0);
+    assert!((opened - 1.0).abs() < 1e-4);
+    let started = reveal.advance(2.0, 0.0);
+    assert!(
+        (started - 1.0).abs() < 1e-4,
+        "the close begins from the open width"
+    );
+    let half = 2.0 + f64::from(super::SPLIT_REVEAL_SECS) * 0.5;
+    let mid = reveal.advance(half, 0.0);
+    assert!(
+        (0.08..0.5).contains(&mid),
+        "halfway through the close the panes and the gap are still open, got {mid}"
+    );
+    let columns = super::split_columns(800.0, 0.4, mid);
+    assert!(
+        columns.gap > 0.4,
+        "the gap should still be closing, got {}",
+        columns.gap
+    );
+    assert!(
+        columns.left > 8.0,
+        "the left pane should still be on screen"
+    );
+    let end = 2.0 + f64::from(super::SPLIT_REVEAL_SECS);
+    let shut = reveal.advance(end, 0.0);
+    assert!(
+        shut.abs() < 1e-3,
+        "the close finishes at the end of the move, got {shut}"
+    );
+    let closed = super::split_columns(800.0, 0.4, shut);
+    assert_eq!(closed.gap, 0.0);
+    assert_eq!(closed.left, 0.0);
+    assert!(!reveal.moving(end));
+}
+
+#[test]
 fn split_reveal_snaps_then_retargets_from_the_current_width() {
     let mut reveal = super::SplitReveal::default();
     let opened = reveal.advance(1.0, 1.0);

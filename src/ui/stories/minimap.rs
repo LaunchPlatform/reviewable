@@ -158,7 +158,7 @@ impl StoryState for Fixture {
             );
             let mut rail_ui = ui.new_child(egui::UiBuilder::new().max_rect(frame_rect));
             let props = MinimapProps {
-                mode: self.mode,
+                reveal: self.mode.resting_reveal(),
                 data: self.data.as_ref(),
                 load_state: self.load_state,
                 viewport: Some(MinimapViewport {
