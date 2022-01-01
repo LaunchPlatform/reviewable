@@ -2679,7 +2679,6 @@ mod tests {
             "Split",
             "Note on this file",
             "Notes (0)",
-            "Base on the left. Change on the right.",
         ];
         for label in chrome {
             assert!(
@@ -2687,6 +2686,12 @@ mod tests {
                 "windowed Zen should show {label}, got {normal:?}"
             );
         }
+        assert!(
+            !normal
+                .iter()
+                .any(|text| text == "Base on the left. Change on the right."),
+            "that caption changes the code height between Unified and Split"
+        );
         let normal_top = app
             .code
             .viewport
