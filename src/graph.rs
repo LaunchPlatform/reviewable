@@ -429,4 +429,26 @@ mod tests {
         assert_eq!(drawn.edges.len(), 2);
         assert!(drawn.edges.iter().any(|points| points.len() >= 2));
     }
+
+    #[test]
+    fn empty_caller_list_still_draws_the_target() {
+        let mut index = SymbolIndex::default();
+        index.symbols.push(symbol("poll_highlight", 281));
+        let path = CallPath {
+            target: "poll_highlight".to_owned(),
+            chains: Vec::new(),
+            truncated: false,
+            definitions: 1,
+        };
+        let drawn = diagram(&path, &index);
+        assert_eq!(drawn.nodes.len(), 1);
+        let node = &drawn.nodes[0];
+        assert!(node.target);
+        assert_eq!(node.name, "poll_highlight");
+        assert!(node.w > 1.0);
+        assert!(node.h > 1.0);
+        assert!(drawn.width >= node.w);
+        assert!(drawn.height >= node.h);
+        assert!(drawn.paths.is_empty());
+    }
 }

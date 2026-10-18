@@ -123,6 +123,8 @@ struct CursorInfo {
 struct Hover {
     name: String,
     token: egui::Rect,
+    /// Toolbar rect from the previous frame. A press inside it is a button click.
+    bar: Option<egui::Rect>,
 }
 
 struct IdentHit {
@@ -169,6 +171,8 @@ struct CodeState {
     geoms: Vec<RowGeom>,
     view_key: String,
     pressed_inside: bool,
+    /// Pointer is over the hover toolbar, so this press must not start a selection.
+    suppress_press: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -225,6 +229,7 @@ enum Cmd {
     PickerUp,
     PickerEnter(PathBuf),
     PickerChoose,
+    DismissPath,
 }
 
 impl ReviewApp {
@@ -656,6 +661,11 @@ impl ReviewApp {
                     self.open_input();
                 }
             }
+            Cmd::DismissPath => {
+                if let Some(session) = &mut self.session {
+                    session.call_path = None;
+                }
+            }
         }
     }
 
@@ -807,13 +817,35 @@ impl ReviewApp {
     }
 
     fn explain(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let show_path = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.call_path.is_some());
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Explain").strong());
+            if show_path && ui.button("Back").clicked() {
+                cmds.push(Cmd::DismissPath);
+            }
             if ui.button("Hide").clicked() {
                 self.explain_open = false;
+                cmds.push(Cmd::DismissPath);
             }
         });
         ui.label("Local structure from Tree-sitter. Not an LLM.");
+        if show_path {
+            // The diagram is outside the symbol scroll, so a long file cannot push it off screen.
+            if let Some(session) = &self.session
+                && let Some(path) = &session.call_path
+            {
+                show_call_path(ui, path, &session.index, cmds);
+                match &session.cursor {
+                    Some(cursor) => show_cursor_line(ui, cursor),
+                    None => {
+                        ui.label(egui::RichText::new("Under cursor").small().weak());
+                    }
+                }
+            }
+        }
         egui::ScrollArea::vertical()
             .id_salt("explain-scroll")
             .auto_shrink([false, false])
@@ -822,41 +854,42 @@ impl ReviewApp {
                     ui.label("Open a repository to see structure.");
                     return;
                 };
-                if session.index_ready {
-                    let mut status = format!(
-                        "Indexed {} files, {} symbols.",
-                        session.index.files_indexed,
-                        session.index.symbols.len()
-                    );
-                    if session.index.truncated {
-                        status.push_str(" Scan stopped early so a large tree stays responsive.");
-                    }
-                    if session.index.files_skipped > 0 {
-                        status
-                            .push_str(&format!(" Skipped {} files.", session.index.files_skipped));
-                    }
-                    ui.label(status);
-                } else {
-                    ui.label("Indexing the working tree…");
-                }
-                ui.separator();
-                ui.label(egui::RichText::new("Under cursor").strong());
-                match &session.cursor {
-                    None => {
-                        ui.label(
-                            "Hover an identifier. Ctrl+click or Cmd+click jumps to a definition.",
+                if !show_path {
+                    if session.index_ready {
+                        let mut status = format!(
+                            "Indexed {} files, {} symbols.",
+                            session.index.files_indexed,
+                            session.index.symbols.len()
                         );
-                    }
-                    Some(cursor) if cursor.pending_index => {
+                        if session.index.truncated {
+                            status
+                                .push_str(" Scan stopped early so a large tree stays responsive.");
+                        }
+                        if session.index.files_skipped > 0 {
+                            status.push_str(&format!(
+                                " Skipped {} files.",
+                                session.index.files_skipped
+                            ));
+                        }
+                        ui.label(status);
+                    } else {
                         ui.label("Indexing the working tree…");
                     }
-                    Some(cursor) => show_cursor(ui, cursor, cmds),
-                }
-                if let Some(path) = &session.call_path {
                     ui.separator();
-                    show_call_path(ui, path, &session.index, cmds);
+                    ui.label(egui::RichText::new("Under cursor").strong());
+                    match &session.cursor {
+                        None => {
+                            ui.label(
+                            "Hover an identifier. Ctrl+click or Cmd+click jumps to a definition.",
+                        );
+                        }
+                        Some(cursor) if cursor.pending_index => {
+                            ui.label("Indexing the working tree…");
+                        }
+                        Some(cursor) => show_cursor(ui, cursor, cmds),
+                    }
+                    ui.separator();
                 }
-                ui.separator();
                 ui.label(egui::RichText::new("Symbols in this file").strong());
                 let Some(file) = selected_path(session) else {
                     ui.label("No file open.");
@@ -947,7 +980,9 @@ impl ReviewApp {
         }
         self.code.pressed_inside = false;
         let input = pointer_frame(ctx);
-        if input.pressed && !input.jump {
+        // The bar sits on top of a code row. That press is the toolbar button, not a drag.
+        self.code.suppress_press = pointer_over_toolbar(&self.hover, input.pos);
+        if input.pressed && !input.jump && !self.code.suppress_press {
             if let Some(pos) = input.pos
                 && let Some(hit) = loc_at(&self.code.geoms, pos)
             {
@@ -1127,9 +1162,15 @@ impl eframe::App for ReviewApp {
             self.hover = None;
         } else if let Some(hit) = hit {
             anchored = true;
+            let bar = self
+                .hover
+                .as_ref()
+                .filter(|hover| hover.name == hit.name)
+                .and_then(|hover| hover.bar);
             self.hover = Some(Hover {
                 name: hit.name.clone(),
                 token: hit.token,
+                bar,
             });
             if hit.jump {
                 cmds.push(Cmd::Goto {
@@ -1146,6 +1187,9 @@ impl eframe::App for ReviewApp {
         }
         if !dragging {
             let toolbar = self.toolbar(ui.ctx(), &mut cmds);
+            if let Some(hover) = &mut self.hover {
+                hover.bar = toolbar;
+            }
             let in_region = self.hover.as_ref().is_some_and(|hover| {
                 toolbar
                     .is_some_and(|rect| pointer_inside(ui.ctx(), hover_region(hover.token, rect)))
@@ -1555,6 +1599,7 @@ fn paint_row(
         if let Some(pos) = env.pointer.pos
             && env.pointer.pressed
             && !env.pointer.jump
+            && !env.code.suppress_press
             && span_rect.contains(pos)
         {
             apply_press(
@@ -1765,6 +1810,16 @@ fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
         shift: input.modifiers.shift,
         jump: jump_modifiers(input.modifiers),
     })
+}
+
+fn pointer_over_toolbar(hover: &Option<Hover>, pos: Option<egui::Pos2>) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    hover
+        .as_ref()
+        .and_then(|hover| hover.bar)
+        .is_some_and(|rect| rect.expand(4.0).contains(pos))
 }
 
 fn pointer_inside(ctx: &egui::Context, region: egui::Rect) -> bool {
@@ -2230,11 +2285,24 @@ fn show_cursor(ui: &mut egui::Ui, cursor: &CursorInfo, cmds: &mut Vec<Cmd>) {
     }
 }
 
+fn show_cursor_line(ui: &mut egui::Ui, cursor: &CursorInfo) {
+    let detail = cursor.best.as_ref().map_or_else(
+        || cursor.query.clone(),
+        |best| {
+            format!(
+                "{} {}  {}:{}",
+                best.kind, best.name, best.path, best.start_line
+            )
+        },
+    );
+    ui.label(egui::RichText::new(format!("Under cursor: {detail}")).small());
+}
+
 fn show_call_path(ui: &mut egui::Ui, path: &CallPath, index: &SymbolIndex, cmds: &mut Vec<Cmd>) {
     let drawn = crate::graph::diagram(path, index);
     ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
     ui.label(
-        "Textual path from Tree-sitter. A function is listed when its body contains name(. Not a typechecked call graph and not an LLM.",
+        "Textual path from Tree-sitter. A function is listed when its body contains the call, including self.name( and Type::name(. Not a typechecked call graph and not an LLM.",
     );
     if path.definitions > 1 {
         ui.label(format!(
@@ -2243,7 +2311,7 @@ fn show_call_path(ui: &mut egui::Ui, path: &CallPath, index: &SymbolIndex, cmds:
         ));
     }
     if path.chains.is_empty() {
-        ui.label(format!("No textual callers found for {}.", path.target));
+        ui.label("No callers found in the scanned files.");
     }
     draw_diagram(ui, &drawn, cmds);
     if !drawn.paths.is_empty() {
@@ -2271,13 +2339,23 @@ fn show_call_path(ui: &mut egui::Ui, path: &CallPath, index: &SymbolIndex, cmds:
     }
 }
 
+fn diagram_viewport(available: f32) -> f32 {
+    if available < 200.0 {
+        available.max(140.0)
+    } else {
+        (available * 0.62).clamp(220.0, 420.0)
+    }
+}
+
 fn draw_diagram(ui: &mut egui::Ui, diagram: &Diagram, cmds: &mut Vec<Cmd>) {
+    let height = diagram_viewport(ui.available_height());
     egui::ScrollArea::both()
         .id_salt("call-diagram")
-        .max_height(420.0)
-        .auto_shrink([false, true])
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink([false, false])
         .show(ui, |ui| {
-            let size = egui::vec2(diagram.width.max(160.0), diagram.height.max(72.0));
+            let size = egui::vec2(diagram.width.max(180.0), diagram.height.max(96.0));
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             let origin = rect.min;
             let painter = ui.painter();
@@ -2318,19 +2396,20 @@ fn paint_node(ui: &mut egui::Ui, origin: egui::Pos2, node: &PlacedNode, cmds: &m
         egui::Id::unique(("call-node", node.id.as_str())),
         egui::Sense::click(),
     );
+    let visuals = ui.visuals();
     let fill = if node.target {
-        egui::Color32::from_rgb(28, 78, 72)
+        visuals.selection.bg_fill
     } else if response.hovered() {
-        egui::Color32::from_rgb(48, 68, 102)
+        visuals.widgets.hovered.bg_fill
     } else {
-        egui::Color32::from_rgb(36, 52, 78)
+        visuals.extreme_bg_color
     };
     let stroke = egui::Stroke::new(
-        1.4,
+        if node.target { 2.0 } else { 1.2 },
         if node.target {
-            egui::Color32::from_rgb(120, 210, 190)
+            visuals.hyperlink_color
         } else {
-            egui::Color32::from_rgb(120, 160, 210)
+            visuals.widgets.inactive.fg_stroke.color
         },
     );
     let painter = ui.painter();
@@ -2341,14 +2420,14 @@ fn paint_node(ui: &mut egui::Ui, origin: egui::Pos2, node: &PlacedNode, cmds: &m
         egui::Align2::CENTER_TOP,
         &node.name,
         egui::FontId::proportional(13.0),
-        egui::Color32::from_rgb(236, 240, 246),
+        visuals.strong_text_color(),
     );
     painter.text(
         egui::pos2(rect.center().x, rect.bottom() - 8.0),
         egui::Align2::CENTER_BOTTOM,
         &node.kind,
         egui::FontId::proportional(11.0),
-        egui::Color32::from_rgb(170, 186, 206),
+        visuals.weak_text_color(),
     );
     if response.clicked() && !node.path.is_empty() && node.line > 0 {
         cmds.push(Cmd::OpenSymbol {

@@ -635,10 +635,59 @@ mod tests {
         assert!(mentions_call("target();", "target"));
         assert!(mentions_call("foo.target();", "target"));
         assert!(mentions_call("target\n(\n", "target"));
+        assert!(mentions_call("self.poll_highlight(ctx);", "poll_highlight"));
+        assert!(mentions_call("Type::show_diff(ui);", "show_diff"));
+        assert!(mentions_call("foo.show_diff(ui);", "show_diff"));
         assert!(!mentions_call("target_name();", "target"));
         assert!(!mentions_call("my_target();", "target"));
         assert!(!mentions_call("Target();", "target"));
         assert!(!mentions_call("let target = 1;", "target"));
+        assert!(!mentions_call(
+            "self.poll_highlight_wait = None;",
+            "poll_highlight"
+        ));
+    }
+
+    #[test]
+    fn method_and_qualified_calls_are_callers() {
+        let temp = temp_dir();
+        fs::write(
+            temp.0.join("ui.rs"),
+            "\
+fn logic() {
+    self.poll_highlight(ctx);
+}
+fn poll_highlight() {}
+fn typed() {
+    Type::show_diff(ui);
+}
+fn field() {
+    foo.show_diff(ui);
+}
+fn show_diff() {}
+fn lonely() {}
+",
+        )
+        .unwrap();
+        let index = index_repo(&temp.0);
+        let path = index.textual_call_path("poll_highlight");
+        assert!(path.chains.iter().any(|chain| {
+            chain.first().is_some_and(|site| site.name == "logic")
+                && chain
+                    .last()
+                    .is_some_and(|site| site.name == "poll_highlight")
+        }));
+        let show = index.textual_call_path("show_diff");
+        assert!(show.chains.iter().any(|chain| {
+            chain.iter().any(|site| site.name == "typed")
+                && chain.last().is_some_and(|site| site.name == "show_diff")
+        }));
+        assert!(
+            show.chains
+                .iter()
+                .any(|chain| chain.iter().any(|site| site.name == "field"))
+        );
+        assert!(index.textual_call_path("lonely").chains.is_empty());
     }
 
     #[test]
