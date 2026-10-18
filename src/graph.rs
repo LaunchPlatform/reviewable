@@ -1,0 +1,432 @@
+//! Turn a textual caller walk into a top-down box graph.
+//!
+//! Rank 0 is the outermost caller. The target sits on the last rank so several
+//! callers fan in, the same way the draft review shell drew "how code reaches".
+
+use crate::symbols::CallPath;
+use crate::symbols::CallSite;
+use crate::symbols::SymbolIndex;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallNode {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub line: u32,
+    pub target: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlacedNode {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub path: String,
+    pub line: u32,
+    pub target: bool,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagram {
+    pub nodes: Vec<PlacedNode>,
+    pub edges: Vec<Vec<(f32, f32)>>,
+    pub paths: Vec<Vec<CallNode>>,
+    pub width: f32,
+    pub height: f32,
+}
+
+struct Built {
+    nodes: Vec<CallNode>,
+    edges: Vec<(String, String)>,
+    paths: Vec<Vec<CallNode>>,
+}
+
+pub fn diagram(path: &CallPath, index: &SymbolIndex) -> Diagram {
+    let built = graph(path, index);
+    let placed = place(&built.nodes, &built.edges);
+    Diagram {
+        nodes: placed.nodes,
+        edges: placed.edges,
+        paths: built.paths,
+        width: placed.width,
+        height: placed.height,
+    }
+}
+
+fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
+    let mut nodes: Vec<CallNode> = Vec::new();
+    let mut edges: Vec<(String, String)> = Vec::new();
+    let mut paths = Vec::new();
+    let target_node = node_for_name(index, &path.target);
+    for chain in &path.chains {
+        let mut row = Vec::new();
+        for site in chain {
+            row.push(upsert(&mut nodes, site, index, site.name == path.target));
+        }
+        if row.last().is_none_or(|node| node.name != path.target) {
+            row.push(upsert_node(&mut nodes, target_node.clone()));
+        }
+        for pair in row.windows(2) {
+            let edge = (pair[0].id.clone(), pair[1].id.clone());
+            if edge.0 != edge.1 && !edges.contains(&edge) {
+                edges.push(edge);
+            }
+        }
+        paths.push(row);
+    }
+    if nodes.is_empty() {
+        nodes.push(target_node);
+    }
+    Built {
+        nodes,
+        edges,
+        paths,
+    }
+}
+
+fn upsert(
+    nodes: &mut Vec<CallNode>,
+    site: &CallSite,
+    index: &SymbolIndex,
+    target: bool,
+) -> CallNode {
+    let node = CallNode {
+        id: site_id(site),
+        name: site.name.clone(),
+        kind: kind_of(index, site),
+        path: site.path.clone(),
+        line: site.line,
+        target,
+    };
+    upsert_node(nodes, node)
+}
+
+fn upsert_node(nodes: &mut Vec<CallNode>, node: CallNode) -> CallNode {
+    if let Some(existing) = nodes.iter_mut().find(|item| item.id == node.id) {
+        if node.target {
+            existing.target = true;
+        }
+        return existing.clone();
+    }
+    nodes.push(node.clone());
+    node
+}
+
+fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
+    if let Some(symbol) = index.resolve(name, "").map(|resolved| resolved.best) {
+        CallNode {
+            id: format!("{}:{}:{name}", symbol.path, symbol.start_line),
+            name: name.to_owned(),
+            kind: symbol.kind.clone(),
+            path: symbol.path.clone(),
+            line: symbol.start_line,
+            target: true,
+        }
+    } else {
+        CallNode {
+            id: format!("name:{name}"),
+            name: name.to_owned(),
+            kind: "name".to_owned(),
+            path: String::new(),
+            line: 0,
+            target: true,
+        }
+    }
+}
+
+fn site_id(site: &CallSite) -> String {
+    if site.path.is_empty() || site.line == 0 {
+        format!("name:{}", site.name)
+    } else {
+        format!("{}:{}:{}", site.path, site.line, site.name)
+    }
+}
+
+fn kind_of(index: &SymbolIndex, site: &CallSite) -> String {
+    index
+        .symbols
+        .iter()
+        .find(|symbol| {
+            symbol.name == site.name && symbol.path == site.path && symbol.start_line == site.line
+        })
+        .map(|symbol| symbol.kind.clone())
+        .unwrap_or_else(|| "function".to_owned())
+}
+
+struct Placed {
+    nodes: Vec<PlacedNode>,
+    edges: Vec<Vec<(f32, f32)>>,
+    width: f32,
+    height: f32,
+}
+
+fn place(nodes: &[CallNode], edges: &[(String, String)]) -> Placed {
+    if nodes.is_empty() {
+        return Placed {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            width: 16.0,
+            height: 16.0,
+        };
+    }
+    let ids: Vec<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+    let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
+    let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
+    for (from, to) in edges {
+        let Some(source) = ids.iter().position(|id| *id == from) else {
+            continue;
+        };
+        let Some(target) = ids.iter().position(|id| *id == to) else {
+            continue;
+        };
+        if source == target {
+            continue;
+        }
+        outgoing[source].push(target);
+        incoming[target].push(source);
+    }
+    let mut rank = vec![None; ids.len()];
+    let mut visiting = vec![false; ids.len()];
+    for index in 0..ids.len() {
+        rank_of(index, &incoming, &mut rank, &mut visiting);
+    }
+    let max_rank = rank.iter().flatten().copied().max().unwrap_or(0);
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); max_rank + 1];
+    for (index, value) in rank.iter().enumerate() {
+        rows[value.unwrap_or(0)].push(index);
+    }
+    for row in &mut rows {
+        row.sort_by_key(|index| nodes[*index].id.as_str());
+    }
+    order_rows(&mut rows, &incoming);
+    let sizes: Vec<(f32, f32)> = nodes.iter().map(node_size).collect();
+    let gap_x = 28.0;
+    let gap_y = 40.0;
+    let pad = 16.0;
+    let row_widths: Vec<f32> = rows
+        .iter()
+        .map(|row| {
+            let sum: f32 = row.iter().map(|index| sizes[*index].0).sum();
+            sum + gap_x * row.len().saturating_sub(1) as f32
+        })
+        .collect();
+    let board = row_widths.iter().copied().fold(160.0, f32::max);
+    let mut placed_box = vec![(0.0, 0.0); nodes.len()];
+    let mut y = pad;
+    for (row_index, row) in rows.iter().enumerate() {
+        if row.is_empty() {
+            continue;
+        }
+        let row_h = row.iter().map(|index| sizes[*index].1).fold(0.0, f32::max);
+        let mut x = pad + (board - row_widths[row_index]) / 2.0;
+        for index in row {
+            let (w, h) = sizes[*index];
+            placed_box[*index] = (x, y + (row_h - h));
+            x += w + gap_x;
+        }
+        y += row_h + gap_y;
+    }
+    let placed_nodes: Vec<PlacedNode> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            let (x, y) = placed_box[index];
+            let (w, h) = sizes[index];
+            PlacedNode {
+                id: node.id.clone(),
+                name: node.name.clone(),
+                kind: node.kind.clone(),
+                path: node.path.clone(),
+                line: node.line,
+                target: node.target,
+                x,
+                y,
+                w,
+                h,
+            }
+        })
+        .collect();
+    let mut routed = Vec::new();
+    for (from, to) in edges {
+        let Some(source) = placed_nodes.iter().find(|node| node.id == *from) else {
+            continue;
+        };
+        let Some(target) = placed_nodes.iter().find(|node| node.id == *to) else {
+            continue;
+        };
+        routed.push(edge_points(source, target));
+    }
+    let mut max_x = board + pad * 2.0;
+    let mut max_y = (y - gap_y + pad).max(pad);
+    for node in &placed_nodes {
+        max_x = max_x.max(node.x + node.w + pad);
+        max_y = max_y.max(node.y + node.h + pad);
+    }
+    for points in &routed {
+        for (x, y) in points {
+            max_x = max_x.max(*x + pad);
+            max_y = max_y.max(*y + pad);
+        }
+    }
+    Placed {
+        nodes: placed_nodes,
+        edges: routed,
+        width: max_x,
+        height: max_y,
+    }
+}
+
+fn rank_of(
+    index: usize,
+    incoming: &[Vec<usize>],
+    rank: &mut [Option<usize>],
+    visiting: &mut [bool],
+) -> usize {
+    if let Some(value) = rank[index] {
+        return value;
+    }
+    if visiting[index] {
+        return 0;
+    }
+    visiting[index] = true;
+    let mut value = 0;
+    for pred in &incoming[index] {
+        value = value.max(rank_of(*pred, incoming, rank, visiting).saturating_add(1));
+    }
+    visiting[index] = false;
+    rank[index] = Some(value);
+    value
+}
+
+fn order_rows(rows: &mut [Vec<usize>], incoming: &[Vec<usize>]) {
+    let mut index_of = vec![0usize; incoming.len()];
+    for _ in 0..4 {
+        for row in rows.iter() {
+            for (position, index) in row.iter().enumerate() {
+                index_of[*index] = position;
+            }
+        }
+        for row in rows.iter_mut() {
+            row.sort_by(|left, right| {
+                bary(*left, incoming, &index_of)
+                    .partial_cmp(&bary(*right, incoming, &index_of))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(index_of[*left].cmp(&index_of[*right]))
+            });
+        }
+    }
+}
+
+fn bary(index: usize, incoming: &[Vec<usize>], index_of: &[usize]) -> f32 {
+    let preds = &incoming[index];
+    if preds.is_empty() {
+        return index_of[index] as f32;
+    }
+    let sum: usize = preds.iter().map(|pred| index_of[*pred]).sum();
+    sum as f32 / preds.len() as f32
+}
+
+fn node_size(node: &CallNode) -> (f32, f32) {
+    let chars = node.name.chars().count().max(node.kind.chars().count()) as f32;
+    let width = (chars * 7.4 + 36.0).clamp(132.0, 280.0);
+    (width, 52.0)
+}
+
+fn edge_points(from: &PlacedNode, to: &PlacedNode) -> Vec<(f32, f32)> {
+    let x1 = from.x + from.w / 2.0;
+    let y1 = from.y + from.h;
+    let x2 = to.x + to.w / 2.0;
+    let y2 = to.y;
+    if (x1 - x2).abs() < 1.0 {
+        vec![(x1, y1), (x2, y2)]
+    } else {
+        let mid = (y1 + y2) / 2.0;
+        vec![(x1, y1), (x1, mid), (x2, mid), (x2, y2)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diagram;
+    use crate::symbols::CallPath;
+    use crate::symbols::CallSite;
+    use crate::symbols::Symbol;
+    use crate::symbols::SymbolIndex;
+
+    fn site(name: &str, line: u32) -> CallSite {
+        CallSite {
+            name: name.to_owned(),
+            path: "src/lib.rs".to_owned(),
+            line,
+        }
+    }
+
+    fn symbol(name: &str, line: u32) -> Symbol {
+        Symbol {
+            name: name.to_owned(),
+            kind: "function".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            start_line: line,
+            end_line: line + 2,
+            signature_end_line: line,
+            signature: format!("fn {name}()"),
+            enclosing: None,
+            body: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_chain_stacks_boxes_toward_the_target() {
+        let mut index = SymbolIndex::default();
+        index.symbols.push(symbol("main", 1));
+        index.symbols.push(symbol("caller", 5));
+        index.symbols.push(symbol("greet", 9));
+        let path = CallPath {
+            target: "greet".to_owned(),
+            chains: vec![vec![site("main", 1), site("caller", 5), site("greet", 9)]],
+            truncated: false,
+            definitions: 1,
+        };
+        let drawn = diagram(&path, &index);
+        assert_eq!(drawn.nodes.len(), 3);
+        assert_eq!(drawn.edges.len(), 2);
+        let y = |name: &str| drawn.nodes.iter().find(|node| node.name == name).unwrap().y;
+        assert!(y("main") < y("caller") && y("caller") < y("greet"));
+        assert!(
+            drawn
+                .nodes
+                .iter()
+                .any(|node| node.target && node.name == "greet")
+        );
+        assert_eq!(drawn.paths.len(), 1);
+        assert_eq!(drawn.paths[0].len(), 3);
+    }
+
+    #[test]
+    fn callers_share_the_row_above_the_target() {
+        let mut index = SymbolIndex::default();
+        index.symbols.push(symbol("left", 1));
+        index.symbols.push(symbol("right", 8));
+        index.symbols.push(symbol("target", 20));
+        let path = CallPath {
+            target: "target".to_owned(),
+            chains: vec![
+                vec![site("left", 1), site("target", 20)],
+                vec![site("right", 8), site("target", 20)],
+            ],
+            truncated: false,
+            definitions: 1,
+        };
+        let drawn = diagram(&path, &index);
+        let node = |name: &str| drawn.nodes.iter().find(|node| node.name == name).unwrap();
+        assert!((node("left").y - node("right").y).abs() < 1.0);
+        assert!(node("target").y > node("left").y);
+        assert_eq!(drawn.edges.len(), 2);
+        assert!(drawn.edges.iter().any(|points| points.len() >= 2));
+    }
+}

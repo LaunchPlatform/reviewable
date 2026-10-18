@@ -11,6 +11,11 @@ use crate::diff::ParsedDiff;
 use crate::diff::SplitRow;
 use crate::git::ChangedFile;
 use crate::git::TreeNode;
+use crate::graph::Diagram;
+use crate::graph::PlacedNode;
+use crate::highlight::Highlighted;
+use crate::highlight::TokenKind;
+use crate::highlight::TokenSpan;
 use crate::symbols::CallPath;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
@@ -31,13 +36,45 @@ pub struct ReviewApp {
     hover_alive: bool,
     toolbar_hovered: bool,
     index_wait: Option<IndexWait>,
+    highlight_wait: Option<HighlightWait>,
     generation: u64,
+    highlight_generation: u64,
     styled: bool,
 }
 
 struct IndexWait {
     generation: u64,
     rx: mpsc::Receiver<(u64, SymbolIndex)>,
+}
+
+struct HighlightWait {
+    rx: mpsc::Receiver<HighlightDone>,
+}
+
+struct HighlightJob {
+    generation: u64,
+    root: PathBuf,
+    path: String,
+    base: String,
+    review: String,
+    three_dot: bool,
+    file_text: Option<String>,
+}
+
+struct HighlightDone {
+    generation: u64,
+    path: String,
+    base: String,
+    review: String,
+    file_hash: Option<u64>,
+    new_side: Option<Highlighted>,
+    old_side: Option<Highlighted>,
+}
+
+struct FileHighlights {
+    path: String,
+    new_side: Option<Highlighted>,
+    old_side: Option<Highlighted>,
 }
 
 struct Session {
@@ -56,6 +93,7 @@ struct Session {
     center: Center,
     cursor: Option<CursorInfo>,
     call_path: Option<CallPath>,
+    highlights: Option<FileHighlights>,
     highlight_line: Option<u32>,
     scroll_line: Option<u32>,
 }
@@ -85,14 +123,14 @@ struct CursorInfo {
 #[derive(Clone)]
 struct Hover {
     name: String,
-    anchor: egui::Pos2,
+    token: egui::Rect,
 }
 
 struct IdentHit {
     name: String,
     file: String,
     line: Option<u32>,
-    anchor: egui::Pos2,
+    token: egui::Rect,
     jump: bool,
 }
 
@@ -151,7 +189,9 @@ impl ReviewApp {
             hover_alive: false,
             toolbar_hovered: false,
             index_wait: None,
+            highlight_wait: None,
             generation: 0,
+            highlight_generation: 0,
             styled: false,
         };
         if !app.path_input.is_empty() {
@@ -183,6 +223,120 @@ impl ReviewApp {
             (_, Err(mpsc::TryRecvError::Disconnected)) => {
                 self.index_wait = None;
             }
+        }
+    }
+
+    fn poll_highlight(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(wait) = &self.highlight_wait else {
+                return;
+            };
+            wait.rx.try_recv()
+        };
+        match received {
+            Ok(done) => {
+                self.highlight_wait = None;
+                self.store_highlight(done);
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.highlight_wait = None;
+            }
+        }
+    }
+
+    fn store_highlight(&mut self, done: HighlightDone) {
+        if done.generation != self.highlight_generation {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let path_matches = match &session.center {
+            Center::Diff { path, .. } | Center::File { path, .. } => path == &done.path,
+            Center::None => false,
+        };
+        if !path_matches || session.base_branch != done.base || session.review_branch != done.review
+        {
+            return;
+        }
+        if let Some(expected) = done.file_hash
+            && let Center::File { lines, .. } = &session.center
+            && content_hash(&join_lines(lines)) != expected
+        {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            session.highlights = Some(FileHighlights {
+                path: done.path,
+                new_side: done.new_side,
+                old_side: done.old_side,
+            });
+        }
+    }
+
+    fn start_highlight(&mut self) {
+        let prepared = self.prepare_highlight();
+        let Some(mut job) = prepared else {
+            if let Some(session) = &mut self.session {
+                session.highlights = None;
+            }
+            self.highlight_wait = None;
+            return;
+        };
+        if let Some(session) = &mut self.session {
+            session.highlights = None;
+        }
+        self.highlight_generation = self.highlight_generation.saturating_add(1);
+        job.generation = self.highlight_generation;
+        let (tx, rx) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("reviewable-highlight".to_owned())
+            .spawn(move || {
+                let _ = tx.send(run_highlight(job));
+            }) {
+            Ok(_) => {
+                self.highlight_wait = Some(HighlightWait { rx });
+            }
+            Err(err) => {
+                self.highlight_wait = None;
+                self.error = Some(format!("Could not start highlighting: {err}"));
+            }
+        }
+    }
+
+    fn prepare_highlight(&self) -> Option<HighlightJob> {
+        let session = self.session.as_ref()?;
+        match &session.center {
+            Center::None => None,
+            Center::Diff { path, .. } if crate::highlight::can_highlight(path) => {
+                Some(HighlightJob {
+                    generation: 0,
+                    root: session.root.clone(),
+                    path: path.clone(),
+                    base: session.base_branch.clone(),
+                    review: session.review_branch.clone(),
+                    three_dot: session.three_dot,
+                    file_text: None,
+                })
+            }
+            Center::File {
+                path,
+                lines,
+                truncated,
+            } if !truncated && crate::highlight::can_highlight(path) => Some(HighlightJob {
+                generation: 0,
+                root: session.root.clone(),
+                path: path.clone(),
+                base: session.base_branch.clone(),
+                review: session.review_branch.clone(),
+                three_dot: session.three_dot,
+                file_text: Some(join_lines(lines)),
+            }),
+            Center::Diff { .. } | Center::File { .. } => None,
         }
     }
 
@@ -242,6 +396,7 @@ impl ReviewApp {
             center: Center::None,
             cursor: None,
             call_path: None,
+            highlights: None,
             highlight_line: None,
             scroll_line: None,
         });
@@ -344,6 +499,7 @@ impl ReviewApp {
                     session.highlight_line = None;
                     session.scroll_line = None;
                 }
+                self.start_highlight();
             }
             Err(err) => self.error = Some(err.to_string()),
         }
@@ -365,6 +521,7 @@ impl ReviewApp {
                     session.scroll_line = scroll_to;
                 }
                 self.error = None;
+                self.start_highlight();
             }
             Err(err) => self.error = Some(err.to_string()),
         }
@@ -645,7 +802,7 @@ impl ReviewApp {
                 }
                 if let Some(path) = &session.call_path {
                     ui.separator();
-                    show_call_path(ui, path);
+                    show_call_path(ui, path, &session.index, cmds);
                 }
                 ui.separator();
                 ui.label(egui::RichText::new("Symbols in this file").strong());
@@ -729,10 +886,23 @@ impl ReviewApp {
         let Some(hover) = self.hover.clone() else {
             return;
         };
+        let screen = ctx.viewport_rect();
+        let above = hover.token.top() > screen.top() + 52.0;
+        let (pos, pivot) = if above {
+            (
+                hover.token.left_top() + egui::vec2(0.0, -2.0),
+                egui::Align2::LEFT_BOTTOM,
+            )
+        } else {
+            (
+                hover.token.left_bottom() + egui::vec2(0.0, 2.0),
+                egui::Align2::LEFT_TOP,
+            )
+        };
         let shown = egui::Area::new(egui::Id::unique("ident-toolbar"))
             .order(egui::Order::Foreground)
-            .fixed_pos(hover.anchor + egui::vec2(12.0, 28.0))
-            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(pos)
+            .pivot(pivot)
             .movable(false)
             .interactable(true)
             .show(ctx, |ui| {
@@ -767,6 +937,7 @@ impl ReviewApp {
 impl eframe::App for ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_index(ctx);
+        self.poll_highlight(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -818,7 +989,7 @@ impl eframe::App for ReviewApp {
         if let Some(hit) = hit {
             self.hover = Some(Hover {
                 name: hit.name.clone(),
-                anchor: hit.anchor,
+                token: hit.token,
             });
             self.hover_alive = true;
             if hit.jump {
@@ -834,10 +1005,26 @@ impl eframe::App for ReviewApp {
                 });
             }
         }
+        if !self.hover_alive
+            && let Some(hover) = &self.hover
+        {
+            let on_token = ui.ctx().input(|input| {
+                input
+                    .pointer
+                    .hover_pos()
+                    .is_some_and(|pos| hover.token.expand2(egui::vec2(8.0, 12.0)).contains(pos))
+            });
+            if on_token {
+                self.hover_alive = true;
+            }
+        }
         self.toolbar(ui.ctx(), &mut cmds);
         self.picker_window(ui.ctx(), &mut cmds);
         if !self.hover_alive && !self.toolbar_hovered {
             self.hover = None;
+        }
+        if self.highlight_wait.is_some() || self.index_wait.is_some() {
+            ui.ctx().request_repaint();
         }
         for cmd in cmds {
             self.apply(cmd);
@@ -899,11 +1086,79 @@ fn paint_center(
             if split {
                 ui.label("Base on the left. Change on the right.");
             }
-            show_diff(ui, path, parsed, split, session.highlight_line)
+            show_diff(
+                ui,
+                path,
+                parsed,
+                split,
+                session.highlight_line,
+                side(&session.highlights, path, true),
+                side(&session.highlights, path, false),
+            )
         }
-        Center::File { path, lines, .. } => {
-            show_file(ui, path, lines, scroll_line, session.highlight_line)
+        Center::File { path, lines, .. } => show_file(
+            ui,
+            path,
+            lines,
+            scroll_line,
+            session.highlight_line,
+            side(&session.highlights, path, true),
+        ),
+    }
+}
+
+fn join_lines(lines: &[String]) -> String {
+    let mut out = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
         }
+        out.push_str(line);
+    }
+    out
+}
+
+fn content_hash(text: &str) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hash;
+    use std::hash::Hasher;
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn run_highlight(job: HighlightJob) -> HighlightDone {
+    if let Some(text) = &job.file_text {
+        let file_hash = content_hash(text);
+        let new_side = crate::highlight::highlight_source(&job.path, text);
+        return HighlightDone {
+            generation: job.generation,
+            path: job.path,
+            base: job.base,
+            review: job.review,
+            file_hash: Some(file_hash),
+            new_side,
+            old_side: None,
+        };
+    }
+    let new_side = crate::git::show_blob(&job.root, &job.review, &job.path)
+        .and_then(|text| crate::highlight::highlight_source(&job.path, &text));
+    let old_rev = if job.three_dot {
+        crate::git::merge_base_commit(&job.root, &job.base, &job.review)
+            .unwrap_or_else(|| job.base.clone())
+    } else {
+        job.base.clone()
+    };
+    let old_side = crate::git::show_blob(&job.root, &old_rev, &job.path)
+        .and_then(|text| crate::highlight::highlight_source(&job.path, &text));
+    HighlightDone {
+        generation: job.generation,
+        path: job.path,
+        base: job.base,
+        review: job.review,
+        file_hash: None,
+        new_side,
+        old_side,
     }
 }
 
@@ -920,6 +1175,8 @@ fn show_diff(
     parsed: &ParsedDiff,
     split: bool,
     highlight: Option<u32>,
+    new_side: Option<&Highlighted>,
+    old_side: Option<&Highlighted>,
 ) -> Option<IdentHit> {
     let rows = if split {
         parsed.rows.len()
@@ -927,17 +1184,22 @@ fn show_diff(
         parsed.lines.len()
     };
     let salt = format!("diff:{path}:{split}");
-    scroll_code(ui, &salt, rows, None, |ui, index, char_w| {
+    scroll_code(ui, &salt, rows, None, |ui, index| {
         if split {
             let row = &parsed.rows[index];
             if matches!(row.left_kind, Some(LineKind::Hunk)) {
-                paint_row(ui, path, &hunk_span(row), char_w, highlight)
+                paint_row(ui, path, &hunk_span(row), highlight)
             } else {
-                paint_row(ui, path, &split_spans(row), char_w, highlight)
+                paint_row(ui, path, &split_spans(row, new_side, old_side), highlight)
             }
         } else {
             let line = &parsed.lines[index];
-            paint_row(ui, path, &unified_spans(line), char_w, highlight)
+            paint_row(
+                ui,
+                path,
+                &unified_spans(line, new_side, old_side),
+                highlight,
+            )
         }
     })
 }
@@ -948,17 +1210,19 @@ fn show_file(
     lines: &[String],
     scroll_line: Option<u32>,
     highlight: Option<u32>,
+    colored: Option<&Highlighted>,
 ) -> Option<IdentHit> {
     let salt = format!("file:{path}");
-    scroll_code(ui, &salt, lines.len(), scroll_line, |ui, index, char_w| {
+    scroll_code(ui, &salt, lines.len(), scroll_line, |ui, index| {
         let line_no = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
         let span = Span {
             kind: None,
             no: Some(line_no),
             text: lines[index].as_str(),
             nav_line: Some(line_no),
+            tokens: line_tokens(colored, Some(line_no)),
         };
-        paint_row(ui, path, &[span], char_w, highlight)
+        paint_row(ui, path, &[span], highlight)
     })
 }
 
@@ -967,7 +1231,7 @@ fn scroll_code(
     salt: &str,
     rows: usize,
     scroll_line: Option<u32>,
-    mut draw: impl FnMut(&mut egui::Ui, usize, f32) -> Option<IdentHit>,
+    mut draw: impl FnMut(&mut egui::Ui, usize) -> Option<IdentHit>,
 ) -> Option<IdentHit> {
     if rows == 0 {
         return None;
@@ -980,12 +1244,11 @@ fn scroll_code(
         let y = (line.saturating_sub(1) as f32) * ROW_H;
         area = area.vertical_scroll_offset((y - ROW_H * 4.0).max(0.0));
     }
-    let char_w = char_width(ui);
     let mut hit = None;
     area.show_rows(ui, ROW_H, rows, |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for index in range {
-            if let Some(next) = draw(ui, index, char_w) {
+            if let Some(next) = draw(ui, index) {
                 hit = Some(next);
             }
         }
@@ -998,31 +1261,43 @@ struct Span<'a> {
     no: Option<u32>,
     text: &'a str,
     nav_line: Option<u32>,
+    tokens: &'a [TokenSpan],
 }
 
-fn unified_spans(line: &DiffLine) -> [Span<'_>; 1] {
+fn unified_spans<'a>(
+    line: &'a DiffLine,
+    new_side: Option<&'a Highlighted>,
+    old_side: Option<&'a Highlighted>,
+) -> [Span<'a>; 1] {
+    let (no, tokens) = match line.kind {
+        LineKind::Removed => (line.old_no, line_tokens(old_side, line.old_no)),
+        LineKind::Added | LineKind::Context => (line.new_no, line_tokens(new_side, line.new_no)),
+        LineKind::Hunk => (None, &[][..]),
+    };
     [Span {
         kind: Some(line.kind),
-        no: match line.kind {
-            LineKind::Removed => line.old_no,
-            LineKind::Added | LineKind::Context => line.new_no,
-            LineKind::Hunk => None,
-        },
+        no,
         text: &line.text,
         nav_line: match line.kind {
             LineKind::Removed | LineKind::Hunk => None,
             LineKind::Added | LineKind::Context => line.new_no,
         },
+        tokens,
     }]
 }
 
-fn split_spans(row: &SplitRow) -> [Span<'_>; 2] {
+fn split_spans<'a>(
+    row: &'a SplitRow,
+    new_side: Option<&'a Highlighted>,
+    old_side: Option<&'a Highlighted>,
+) -> [Span<'a>; 2] {
     [
         Span {
             kind: row.left_kind,
             no: row.left_no,
             text: row.left_text.as_deref().unwrap_or(""),
             nav_line: None,
+            tokens: side_tokens(row.left_kind, row.left_no, new_side, old_side),
         },
         Span {
             kind: row.right_kind,
@@ -1032,15 +1307,57 @@ fn split_spans(row: &SplitRow) -> [Span<'_>; 2] {
                 Some(LineKind::Removed | LineKind::Hunk) | None => None,
                 Some(LineKind::Added | LineKind::Context) => row.right_no,
             },
+            tokens: side_tokens(row.right_kind, row.right_no, new_side, old_side),
         },
     ]
+}
+
+fn side_tokens<'a>(
+    kind: Option<LineKind>,
+    no: Option<u32>,
+    new_side: Option<&'a Highlighted>,
+    old_side: Option<&'a Highlighted>,
+) -> &'a [TokenSpan] {
+    match kind {
+        Some(LineKind::Removed) => line_tokens(old_side, no),
+        Some(LineKind::Added | LineKind::Context) => line_tokens(new_side, no),
+        _ => &[],
+    }
+}
+
+fn line_tokens(hl: Option<&Highlighted>, line_no: Option<u32>) -> &[TokenSpan] {
+    let Some(hl) = hl else {
+        return &[];
+    };
+    let Some(no) = line_no else {
+        return &[];
+    };
+    hl.lines
+        .get(no.saturating_sub(1) as usize)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn side<'a>(
+    highlights: &'a Option<FileHighlights>,
+    path: &str,
+    new_side: bool,
+) -> Option<&'a Highlighted> {
+    let highlights = highlights.as_ref()?;
+    if highlights.path != path {
+        return None;
+    }
+    if new_side {
+        highlights.new_side.as_ref()
+    } else {
+        highlights.old_side.as_ref()
+    }
 }
 
 fn paint_row(
     ui: &mut egui::Ui,
     file: &str,
     spans: &[Span<'_>],
-    char_w: f32,
     highlight: Option<u32>,
 ) -> Option<IdentHit> {
     let min_each = if spans.len() <= 1 {
@@ -1048,12 +1365,17 @@ fn paint_row(
     } else {
         ui.available_width() / spans.len() as f32
     };
-    let widths: Vec<f32> = spans
+    let galleys: Vec<_> = spans
         .iter()
         .map(|span| {
-            let cols = span.text.chars().count() as f32;
-            (GUTTER_W + cols * char_w + 12.0).max(min_each)
+            let (_bg, fg) = line_colors(span.kind, false);
+            ui.painter()
+                .layout_job(code_job(span.text, span.tokens, fg))
         })
+        .collect();
+    let widths: Vec<f32> = galleys
+        .iter()
+        .map(|galley| (GUTTER_W + galley.rect.width() + 16.0).max(min_each))
         .collect();
     let total = widths
         .iter()
@@ -1069,7 +1391,7 @@ fn paint_row(
     let painter = ui.painter();
     let mut x = rect.left();
     let mut hit = None;
-    for (span, width) in spans.iter().zip(widths) {
+    for ((span, width), galley) in spans.iter().zip(widths).zip(galleys) {
         let span_rect =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, ROW_H));
         let highlighted = highlight.is_some() && highlight == span.nav_line;
@@ -1084,32 +1406,101 @@ fn paint_row(
             font.clone(),
             egui::Color32::from_gray(145),
         );
-        painter.text(
-            egui::pos2(span_rect.left() + GUTTER_W, span_rect.top() + 1.0),
-            egui::Align2::LEFT_TOP,
-            span.text,
-            font.clone(),
-            fg,
-        );
+        let text_pos = egui::pos2(span_rect.left() + GUTTER_W, span_rect.top() + 1.0);
+        painter.galley(text_pos, galley.clone(), fg);
         if let Some(pos) = pointer
             && span_rect.contains(pos)
-            && pos.x >= span_rect.left() + GUTTER_W
+            && pos.x >= text_pos.x
+            && let Some((name, start, end)) = ident_at_cursor(span.text, &galley, pos - text_pos)
         {
-            let text_x = span_rect.left() + GUTTER_W;
-            let char_idx = ((pos.x - text_x) / char_w) as usize;
-            if let Some(name) = ident_at(span.text, char_idx) {
-                hit = Some(IdentHit {
-                    name,
-                    file: file.to_owned(),
-                    line: span.nav_line,
-                    anchor: pos,
-                    jump,
-                });
-            }
+            let token = token_rect(&galley, text_pos, start, end);
+            hit = Some(IdentHit {
+                name,
+                file: file.to_owned(),
+                line: span.nav_line,
+                token,
+                jump,
+            });
         }
         x += width;
     }
     hit
+}
+
+fn code_job(text: &str, tokens: &[TokenSpan], fallback: egui::Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    let format = |color| egui::TextFormat::simple(egui::FontId::monospace(CODE_SIZE), color);
+    if text.is_empty() {
+        job.append(" ", 0.0, format(fallback));
+        return job;
+    }
+    let mut cursor = 0usize;
+    for token in tokens {
+        let start = (token.start as usize).min(text.len());
+        let end = (token.end as usize).min(text.len());
+        if end <= cursor
+            || start >= text.len()
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+        {
+            continue;
+        }
+        let start = start.max(cursor);
+        if !text.is_char_boundary(start) {
+            continue;
+        }
+        if start > cursor {
+            job.append(&text[cursor..start], 0.0, format(fallback));
+        }
+        job.append(&text[start..end], 0.0, format(token_color(token.kind)));
+        cursor = end;
+    }
+    if cursor < text.len() && text.is_char_boundary(cursor) {
+        job.append(&text[cursor..], 0.0, format(fallback));
+    }
+    job
+}
+
+fn token_color(kind: TokenKind) -> egui::Color32 {
+    match kind {
+        TokenKind::Keyword => egui::Color32::from_rgb(198, 160, 246),
+        TokenKind::Function => egui::Color32::from_rgb(130, 190, 255),
+        TokenKind::Type => egui::Color32::from_rgb(120, 210, 190),
+        TokenKind::String => egui::Color32::from_rgb(230, 190, 120),
+        TokenKind::Number | TokenKind::Constant => egui::Color32::from_rgb(255, 170, 110),
+        TokenKind::Comment => egui::Color32::from_rgb(148, 156, 168),
+        TokenKind::Property => egui::Color32::from_rgb(160, 200, 255),
+        TokenKind::Punct => egui::Color32::from_rgb(176, 184, 196),
+        TokenKind::Variable => egui::Color32::from_rgb(226, 230, 236),
+    }
+}
+
+fn ident_at_cursor(
+    text: &str,
+    galley: &egui::Galley,
+    local: egui::Vec2,
+) -> Option<(String, usize, usize)> {
+    let cursor = galley.cursor_from_pos(local);
+    let mut index = cursor.index.0;
+    let count = text.chars().count();
+    if index >= count {
+        index = count.saturating_sub(1);
+    }
+    if ident_at(text, index).is_none() && index > 0 {
+        index -= 1;
+    }
+    let (name, start, end) = ident_range(text, index)?;
+    Some((name, start, end))
+}
+
+fn token_rect(galley: &egui::Galley, origin: egui::Pos2, start: usize, end: usize) -> egui::Rect {
+    let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
+    let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
+    egui::Rect::from_min_max(
+        origin + start_pos.min.to_vec2(),
+        origin + egui::vec2(end_pos.min.x.max(start_pos.min.x + 6.0), start_pos.max.y),
+    )
 }
 
 fn hunk_span(row: &SplitRow) -> [Span<'_>; 1] {
@@ -1118,6 +1509,7 @@ fn hunk_span(row: &SplitRow) -> [Span<'_>; 1] {
         no: None,
         text: row.left_text.as_deref().unwrap_or(""),
         nav_line: None,
+        tokens: &[],
     }]
 }
 
@@ -1157,20 +1549,15 @@ fn gutter_label(kind: Option<LineKind>, no: Option<u32>) -> String {
     }
 }
 
-fn char_width(ui: &egui::Ui) -> f32 {
-    let galley = ui.painter().layout_no_wrap(
-        "M".to_owned(),
-        egui::FontId::monospace(CODE_SIZE),
-        egui::Color32::WHITE,
-    );
-    galley.rect.width().max(1.0)
-}
-
 fn jump_modifiers(ui: &egui::Ui) -> bool {
     ui.input(|input| input.modifiers.ctrl || input.modifiers.command || input.modifiers.mac_cmd)
 }
 
 fn ident_at(text: &str, char_idx: usize) -> Option<String> {
+    ident_range(text, char_idx).map(|(name, _, _)| name)
+}
+
+fn ident_range(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return None;
@@ -1191,7 +1578,11 @@ fn ident_at(text: &str, char_idx: usize) -> Option<String> {
         return None;
     }
     let name: String = chars[start..=end].iter().collect();
-    if is_keyword(&name) { None } else { Some(name) }
+    if is_keyword(&name) {
+        None
+    } else {
+        Some((name, start, end + 1))
+    }
 }
 
 fn is_ident_char(ch: char) -> bool {
@@ -1348,10 +1739,11 @@ fn show_cursor(ui: &mut egui::Ui, cursor: &CursorInfo, cmds: &mut Vec<Cmd>) {
     }
 }
 
-fn show_call_path(ui: &mut egui::Ui, path: &CallPath) {
-    ui.label(egui::RichText::new("Textual call path").strong());
+fn show_call_path(ui: &mut egui::Ui, path: &CallPath, index: &SymbolIndex, cmds: &mut Vec<Cmd>) {
+    let drawn = crate::graph::diagram(path, index);
+    ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
     ui.label(
-        "A function is listed when its body contains name(. This is a textual match, not a typechecked call graph.",
+        "Textual path from Tree-sitter. A function is listed when its body contains name(. Not a typechecked call graph and not an LLM.",
     );
     if path.definitions > 1 {
         ui.label(format!(
@@ -1361,24 +1753,118 @@ fn show_call_path(ui: &mut egui::Ui, path: &CallPath) {
     }
     if path.chains.is_empty() {
         ui.label(format!("No textual callers found for {}.", path.target));
-        return;
     }
-    for chain in &path.chains {
-        let text = chain
-            .iter()
-            .map(|site| {
-                if site.path.is_empty() || site.line == 0 {
-                    site.name.clone()
-                } else {
-                    format!("{} ({}:{})", site.name, site.path, site.line)
+    draw_diagram(ui, &drawn, cmds);
+    if !drawn.paths.is_empty() {
+        ui.add_space(6.0);
+        for chain in &drawn.paths {
+            ui.horizontal_wrapped(|ui| {
+                for (step, node) in chain.iter().enumerate() {
+                    if step > 0 {
+                        ui.label("→");
+                    }
+                    let clicked = ui.small_button(&node.name).clicked();
+                    if clicked && !node.path.is_empty() && node.line > 0 {
+                        cmds.push(Cmd::OpenSymbol {
+                            path: node.path.clone(),
+                            line: node.line,
+                            name: node.name.clone(),
+                        });
+                    }
                 }
-            })
-            .collect::<Vec<_>>()
-            .join(" -> ");
-        ui.monospace(text);
+            });
+        }
     }
     if path.truncated {
         ui.label("Caller scan stopped early.");
+    }
+}
+
+fn draw_diagram(ui: &mut egui::Ui, diagram: &Diagram, cmds: &mut Vec<Cmd>) {
+    egui::ScrollArea::both()
+        .id_salt("call-diagram")
+        .max_height(420.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            let size = egui::vec2(diagram.width.max(160.0), diagram.height.max(72.0));
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let origin = rect.min;
+            let painter = ui.painter();
+            let edge_color = egui::Color32::from_rgb(150, 176, 204);
+            let stroke = egui::Stroke::new(1.6, edge_color);
+            for points in &diagram.edges {
+                let screen: Vec<egui::Pos2> = points
+                    .iter()
+                    .map(|(x, y)| origin + egui::vec2(*x, *y))
+                    .collect();
+                for pair in screen.windows(2) {
+                    painter.line_segment([pair[0], pair[1]], stroke);
+                }
+                if let [.., prev, tip] = screen.as_slice() {
+                    let delta = *tip - *prev;
+                    if delta.length() > 1.0 {
+                        painter.arrow(
+                            *tip - delta.normalized() * 9.0,
+                            delta.normalized() * 9.0,
+                            stroke,
+                        );
+                    }
+                }
+            }
+            for node in &diagram.nodes {
+                paint_node(ui, origin, node, cmds);
+            }
+        });
+}
+
+fn paint_node(ui: &mut egui::Ui, origin: egui::Pos2, node: &PlacedNode, cmds: &mut Vec<Cmd>) {
+    let rect = egui::Rect::from_min_size(
+        origin + egui::vec2(node.x, node.y),
+        egui::vec2(node.w, node.h),
+    );
+    let response = ui.interact(
+        rect,
+        egui::Id::unique(("call-node", node.id.as_str())),
+        egui::Sense::click(),
+    );
+    let fill = if node.target {
+        egui::Color32::from_rgb(28, 78, 72)
+    } else if response.hovered() {
+        egui::Color32::from_rgb(48, 68, 102)
+    } else {
+        egui::Color32::from_rgb(36, 52, 78)
+    };
+    let stroke = egui::Stroke::new(
+        1.4,
+        if node.target {
+            egui::Color32::from_rgb(120, 210, 190)
+        } else {
+            egui::Color32::from_rgb(120, 160, 210)
+        },
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, fill);
+    painter.rect_stroke(rect, 8.0, stroke, egui::StrokeKind::Inside);
+    painter.text(
+        egui::pos2(rect.center().x, rect.top() + 8.0),
+        egui::Align2::CENTER_TOP,
+        &node.name,
+        egui::FontId::proportional(13.0),
+        egui::Color32::from_rgb(236, 240, 246),
+    );
+    painter.text(
+        egui::pos2(rect.center().x, rect.bottom() - 8.0),
+        egui::Align2::CENTER_BOTTOM,
+        &node.kind,
+        egui::FontId::proportional(11.0),
+        egui::Color32::from_rgb(170, 186, 206),
+    );
+    if response.clicked() && !node.path.is_empty() && node.line > 0 {
+        cmds.push(Cmd::OpenSymbol {
+            path: node.path.clone(),
+            line: node.line,
+            name: node.name.clone(),
+        });
     }
 }
 

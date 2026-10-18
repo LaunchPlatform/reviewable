@@ -185,6 +185,38 @@ pub fn file_diff(
     Ok(text)
 }
 
+/// Blob text for highlighting. `None` when the path is missing, binary, or
+/// larger than the index cap, so the view stays plain text.
+pub fn show_blob(root: &Path, rev: &str, path: &str) -> Option<String> {
+    if check_rev_name(rev).is_err() || !safe_rel(path) {
+        return None;
+    }
+    let spec = format!("{rev}:{path}");
+    let bytes = run_git(root, &["show", "--no-color", "--format=", spec.as_str()]).ok()?;
+    if bytes.len() as u64 > crate::symbols::MAX_FILE_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    let mut text = String::from_utf8(bytes).ok()?;
+    if text.contains('\r') {
+        text.retain(|ch| ch != '\r');
+    }
+    Some(text)
+}
+
+pub fn merge_base_commit(root: &Path, base: &str, review: &str) -> Option<String> {
+    if check_rev_name(base).is_err() || check_rev_name(review).is_err() {
+        return None;
+    }
+    let bytes = run_git(root, &["merge-base", base, review]).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let text = text.trim();
+    if text.len() >= 7 && text.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        Some(text.to_owned())
+    } else {
+        None
+    }
+}
+
 pub fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, GitError> {
     if !safe_rel(rel) {
         return Err(GitError::Message(
@@ -582,6 +614,10 @@ mod tests {
         assert!(compared.files.iter().any(|file| file.path == "src/lib.rs"));
         let diff = super::file_diff(&repo.root, "main", "feature", "src/lib.rs", true).unwrap();
         assert!(diff.contains("fn added()"));
+        let blob = super::show_blob(&repo.root, "feature", "src/lib.rs").unwrap();
+        assert!(blob.contains("fn added()"));
+        assert!(super::merge_base_commit(&repo.root, "main", "feature").is_some());
+        assert!(super::show_blob(&repo.root, "feature", "missing.rs").is_none());
     }
 
     #[test]

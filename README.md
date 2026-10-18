@@ -43,9 +43,9 @@ cargo run -- /path/to/repo
 
 ## What the window does
 
-The left side opens on files changed by the review branch since the merge base with the base branch (usually `main` or `master`). The Files tab is the working tree. It skips `.git` and common build directories (`target`, `node_modules`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `.next`). The center shows the diff. Unified and Split switch the layout. Choosing a file from the explorer shows that working-tree file read-only, which is also where a definition jump lands.
+The left side opens on files changed by the review branch since the merge base with the base branch (usually `main` or `master`). The Files tab is the working tree. It skips `.git` and common build directories (`target`, `node_modules`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `.next`). The center shows the diff immediately, with add and delete backgrounds. Syntax colors for Rust, Python, JavaScript, and TypeScript arrive a moment later from a Tree-sitter highlight query. Unified and Split switch the layout. Choosing a file from the explorer shows that working-tree file read-only, which is also where a definition jump lands.
 
-Hover an identifier for a small toolbar. "Call path to here" lists functions whose body text contains `name(`, then one more hop, and says so in the Explain panel. Ctrl+click and Cmd+click jump to a Tree-sitter definition with the same name. Several matches use the nearest file and list the others in Explain.
+Hover an identifier and the toolbar stays on that symbol. "Call path to here" draws boxes and arrows in Explain for functions whose body text contains `name(`, then one more hop. The panel says this is a textual path, not a typechecked call graph. Ctrl+click and Cmd+click jump to a Tree-sitter definition with the same name. Several matches use the nearest file and list the others in Explain.
 
 ## Checks
 
