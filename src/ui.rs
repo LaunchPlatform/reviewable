@@ -33,8 +33,7 @@ pub struct ReviewApp {
     explain_open: bool,
     picker: Option<PathBuf>,
     hover: Option<Hover>,
-    hover_alive: bool,
-    toolbar_hovered: bool,
+    code: CodeState,
     index_wait: Option<IndexWait>,
     highlight_wait: Option<HighlightWait>,
     generation: u64,
@@ -134,6 +133,60 @@ struct IdentHit {
     jump: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextLoc {
+    row: usize,
+    col: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CodeSelection {
+    anchor: TextLoc,
+    head: TextLoc,
+    /// 0 is the unified view, the file view, or the left side of a split diff.
+    side: u8,
+    dragging: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LocHit {
+    loc: TextLoc,
+    side: u8,
+}
+
+struct RowGeom {
+    row: usize,
+    side: u8,
+    origin: egui::Pos2,
+    rect: egui::Rect,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+#[derive(Default)]
+struct CodeState {
+    selection: Option<CodeSelection>,
+    focused: bool,
+    geoms: Vec<RowGeom>,
+    view_key: String,
+    pressed_inside: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PointerFrame {
+    pos: Option<egui::Pos2>,
+    pressed: bool,
+    released: bool,
+    down: bool,
+    shift: bool,
+    jump: bool,
+}
+
+struct PaintEnv<'a> {
+    code: &'a mut CodeState,
+    pointer: PointerFrame,
+    line: Option<u32>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SideTab {
     Changes,
@@ -186,8 +239,7 @@ impl ReviewApp {
             explain_open: true,
             picker: None,
             hover: None,
-            hover_alive: false,
-            toolbar_hovered: false,
+            code: CodeState::default(),
             index_wait: None,
             highlight_wait: None,
             generation: 0,
@@ -882,10 +934,91 @@ impl ReviewApp {
         }
     }
 
-    fn toolbar(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
-        let Some(hover) = self.hover.clone() else {
+    fn begin_frame_selection(&mut self, ctx: &egui::Context) {
+        let key = match &self.session {
+            Some(session) => view_key(session, self.diff_mode),
+            None => "none".to_owned(),
+        };
+        if self.code.view_key != key {
+            self.code.view_key = key;
+            self.code.selection = None;
+            self.code.geoms.clear();
+            self.code.focused = false;
+        }
+        self.code.pressed_inside = false;
+        let input = pointer_frame(ctx);
+        if input.pressed && !input.jump {
+            if let Some(pos) = input.pos
+                && let Some(hit) = loc_at(&self.code.geoms, pos)
+            {
+                apply_press(&mut self.code.selection, hit, input.shift);
+                self.code.focused = true;
+                self.code.pressed_inside = true;
+                ctx.memory_mut(|mem| mem.stop_text_input());
+            }
+        } else if let Some(pos) = input.pos
+            && (input.down || input.released)
+            && self
+                .code
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.dragging)
+        {
+            let side = self.code.selection.map(|selection| selection.side);
+            if let Some(side) = side
+                && let Some(loc) = loc_on_side(&self.code.geoms, pos, side)
+                && let Some(selection) = &mut self.code.selection
+            {
+                selection.head = loc;
+            }
+        }
+        // A missed release must not leave the toolbar hidden.
+        if !input.down
+            && let Some(selection) = &mut self.code.selection
+        {
+            selection.dragging = false;
+        }
+    }
+
+    fn finish_frame_selection(&mut self, ctx: &egui::Context) {
+        let input = pointer_frame(ctx);
+        if input.pressed && !input.jump && !self.code.pressed_inside {
+            self.code.focused = false;
+        }
+        if self.code.pressed_inside {
+            ctx.memory_mut(|mem| mem.stop_text_input());
+        }
+    }
+
+    fn copy_selection(&self, ctx: &egui::Context) {
+        if !self.code.focused || ctx.memory(|mem| mem.focused().is_some()) {
+            return;
+        }
+        // eframe turns Ctrl+C and Cmd+C into Event::Copy before a Key event exists.
+        let copy = ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Copy))
+        });
+        if !copy {
+            return;
+        }
+        let Some(session) = &self.session else {
             return;
         };
+        let Some(selection) = self.code.selection else {
+            return;
+        };
+        let text = selected_text(session, self.diff_mode, selection);
+        if text.is_empty() {
+            return;
+        }
+        ctx.copy_text(text);
+    }
+
+    fn toolbar(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) -> Option<egui::Rect> {
+        let hover = self.hover.clone()?;
         let screen = ctx.viewport_rect();
         let above = hover.token.top() > screen.top() + 52.0;
         let (pos, pivot) = if above {
@@ -922,15 +1055,7 @@ impl ReviewApp {
                     });
                 });
             });
-        let inside = ctx.input(|input| {
-            input
-                .pointer
-                .hover_pos()
-                .is_some_and(|pos| shown.response.rect.contains(pos))
-        });
-        if inside {
-            self.toolbar_hovered = true;
-        }
+        Some(shown.response.rect)
     }
 }
 
@@ -945,8 +1070,6 @@ impl eframe::App for ReviewApp {
             ui.ctx().set_visuals(egui::Visuals::dark());
             self.styled = true;
         }
-        self.hover_alive = false;
-        self.toolbar_hovered = false;
         let scroll_line = self.session.as_mut().and_then(|session| {
             if matches!(session.center, Center::File { .. }) {
                 session.scroll_line.take()
@@ -954,6 +1077,7 @@ impl eframe::App for ReviewApp {
                 None
             }
         });
+        self.begin_frame_selection(ui.ctx());
         let mut cmds = Vec::new();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
@@ -983,15 +1107,30 @@ impl eframe::App for ReviewApp {
         let mut mode = self.diff_mode;
         let mut hit = None;
         egui::CentralPanel::default().show(ui, |ui| {
-            hit = paint_center(ui, self.session.as_ref(), &mut mode, scroll_line);
+            hit = paint_center(
+                ui,
+                self.session.as_ref(),
+                &mut mode,
+                scroll_line,
+                &mut self.code,
+            );
         });
         self.diff_mode = mode;
-        if let Some(hit) = hit {
+        self.finish_frame_selection(ui.ctx());
+        let dragging = self
+            .code
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging);
+        let mut anchored = false;
+        if dragging {
+            self.hover = None;
+        } else if let Some(hit) = hit {
+            anchored = true;
             self.hover = Some(Hover {
                 name: hit.name.clone(),
                 token: hit.token,
             });
-            self.hover_alive = true;
             if hit.jump {
                 cmds.push(Cmd::Goto {
                     name: hit.name,
@@ -1005,25 +1144,19 @@ impl eframe::App for ReviewApp {
                 });
             }
         }
-        if !self.hover_alive
-            && let Some(hover) = &self.hover
-        {
-            let on_token = ui.ctx().input(|input| {
-                input
-                    .pointer
-                    .hover_pos()
-                    .is_some_and(|pos| hover.token.expand2(egui::vec2(8.0, 12.0)).contains(pos))
+        if !dragging {
+            let toolbar = self.toolbar(ui.ctx(), &mut cmds);
+            let in_region = self.hover.as_ref().is_some_and(|hover| {
+                toolbar
+                    .is_some_and(|rect| pointer_inside(ui.ctx(), hover_region(hover.token, rect)))
             });
-            if on_token {
-                self.hover_alive = true;
+            if !anchored && !in_region {
+                self.hover = None;
             }
         }
-        self.toolbar(ui.ctx(), &mut cmds);
         self.picker_window(ui.ctx(), &mut cmds);
-        if !self.hover_alive && !self.toolbar_hovered {
-            self.hover = None;
-        }
-        if self.highlight_wait.is_some() || self.index_wait.is_some() {
+        self.copy_selection(ui.ctx());
+        if dragging || self.highlight_wait.is_some() || self.index_wait.is_some() {
             ui.ctx().request_repaint();
         }
         for cmd in cmds {
@@ -1037,11 +1170,14 @@ fn paint_center(
     session: Option<&Session>,
     mode: &mut DiffMode,
     scroll_line: Option<u32>,
+    code: &mut CodeState,
 ) -> Option<IdentHit> {
     let Some(session) = session else {
+        code.geoms.clear();
         empty_state(ui);
         return None;
     };
+    code.geoms.clear();
     ui.horizontal_wrapped(|ui| match &session.center {
         Center::Diff { path, .. } => {
             ui.monospace(path);
@@ -1062,6 +1198,12 @@ fn paint_center(
             ui.label("No file selected");
         }
     });
+    let drawn = view_key(session, *mode);
+    if code.view_key != drawn {
+        code.view_key = drawn;
+        code.selection = None;
+        code.focused = false;
+    }
     match &session.center {
         Center::None => {
             ui.label("Pick a changed file, or open one from the file list.");
@@ -1086,24 +1228,36 @@ fn paint_center(
             if split {
                 ui.label("Base on the left. Change on the right.");
             }
+            let mut env = PaintEnv {
+                code,
+                pointer: pointer_frame(ui.ctx()),
+                line: session.highlight_line,
+            };
             show_diff(
                 ui,
                 path,
                 parsed,
                 split,
-                session.highlight_line,
                 side(&session.highlights, path, true),
                 side(&session.highlights, path, false),
+                &mut env,
             )
         }
-        Center::File { path, lines, .. } => show_file(
-            ui,
-            path,
-            lines,
-            scroll_line,
-            session.highlight_line,
-            side(&session.highlights, path, true),
-        ),
+        Center::File { path, lines, .. } => {
+            let mut env = PaintEnv {
+                code,
+                pointer: pointer_frame(ui.ctx()),
+                line: session.highlight_line,
+            };
+            show_file(
+                ui,
+                path,
+                lines,
+                scroll_line,
+                side(&session.highlights, path, true),
+                &mut env,
+            )
+        }
     }
 }
 
@@ -1174,9 +1328,9 @@ fn show_diff(
     path: &str,
     parsed: &ParsedDiff,
     split: bool,
-    highlight: Option<u32>,
     new_side: Option<&Highlighted>,
     old_side: Option<&Highlighted>,
+    env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let rows = if split {
         parsed.rows.len()
@@ -1188,17 +1342,18 @@ fn show_diff(
         if split {
             let row = &parsed.rows[index];
             if matches!(row.left_kind, Some(LineKind::Hunk)) {
-                paint_row(ui, path, &hunk_span(row), highlight)
+                paint_row(ui, path, index, &hunk_span(row), env)
             } else {
-                paint_row(ui, path, &split_spans(row, new_side, old_side), highlight)
+                paint_row(ui, path, index, &split_spans(row, new_side, old_side), env)
             }
         } else {
             let line = &parsed.lines[index];
             paint_row(
                 ui,
                 path,
+                index,
                 &unified_spans(line, new_side, old_side),
-                highlight,
+                env,
             )
         }
     })
@@ -1209,8 +1364,8 @@ fn show_file(
     path: &str,
     lines: &[String],
     scroll_line: Option<u32>,
-    highlight: Option<u32>,
     colored: Option<&Highlighted>,
+    env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let salt = format!("file:{path}");
     scroll_code(ui, &salt, lines.len(), scroll_line, |ui, index| {
@@ -1222,7 +1377,7 @@ fn show_file(
             nav_line: Some(line_no),
             tokens: line_tokens(colored, Some(line_no)),
         };
-        paint_row(ui, path, &[span], highlight)
+        paint_row(ui, path, index, &[span], env)
     })
 }
 
@@ -1357,8 +1512,9 @@ fn side<'a>(
 fn paint_row(
     ui: &mut egui::Ui,
     file: &str,
+    row: usize,
     spans: &[Span<'_>],
-    highlight: Option<u32>,
+    env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let min_each = if spans.len() <= 1 {
         ui.available_width()
@@ -1387,14 +1543,47 @@ fn paint_row(
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
-    let jump = response.clicked() && jump_modifiers(ui);
+    let jump = response.clicked() && env.pointer.jump;
     let painter = ui.painter();
     let mut x = rect.left();
     let mut hit = None;
-    for ((span, width), galley) in spans.iter().zip(widths).zip(galleys) {
+    for (index, ((span, width), galley)) in spans.iter().zip(widths).zip(galleys).enumerate() {
+        let side = u8::try_from(index).unwrap_or(u8::MAX);
         let span_rect =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, ROW_H));
-        let highlighted = highlight.is_some() && highlight == span.nav_line;
+        let text_pos = egui::pos2(span_rect.left() + GUTTER_W, span_rect.top() + 1.0);
+        if let Some(pos) = env.pointer.pos
+            && env.pointer.pressed
+            && !env.pointer.jump
+            && span_rect.contains(pos)
+        {
+            apply_press(
+                &mut env.code.selection,
+                LocHit {
+                    loc: TextLoc {
+                        row,
+                        col: char_at(&galley, text_pos, pos),
+                    },
+                    side,
+                },
+                env.pointer.shift,
+            );
+            if !env.pointer.down
+                && let Some(selection) = &mut env.code.selection
+            {
+                selection.dragging = false;
+            }
+            env.code.focused = true;
+            env.code.pressed_inside = true;
+        }
+        env.code.geoms.push(RowGeom {
+            row,
+            side,
+            origin: text_pos,
+            rect: span_rect,
+            galley: galley.clone(),
+        });
+        let highlighted = env.line.is_some() && env.line == span.nav_line;
         let (bg, fg) = line_colors(span.kind, highlighted);
         if bg != egui::Color32::TRANSPARENT {
             painter.rect_filled(span_rect, 0.0, bg);
@@ -1406,8 +1595,20 @@ fn paint_row(
             font.clone(),
             egui::Color32::from_gray(145),
         );
-        let text_pos = egui::pos2(span_rect.left() + GUTTER_W, span_rect.top() + 1.0);
         painter.galley(text_pos, galley.clone(), fg);
+        paint_text_selection(
+            painter,
+            &SelPaint {
+                galley: &galley,
+                origin: text_pos,
+                row_rect: span_rect,
+                text: span.text,
+                row,
+                side,
+                selection: env.code.selection,
+                focused: env.code.focused,
+            },
+        );
         if let Some(pos) = pointer
             && span_rect.contains(pos)
             && pos.x >= text_pos.x
@@ -1549,8 +1750,298 @@ fn gutter_label(kind: Option<LineKind>, no: Option<u32>) -> String {
     }
 }
 
-fn jump_modifiers(ui: &egui::Ui) -> bool {
-    ui.input(|input| input.modifiers.ctrl || input.modifiers.command || input.modifiers.mac_cmd)
+fn jump_modifiers(mods: egui::Modifiers) -> bool {
+    mods.ctrl || mods.command || mods.mac_cmd
+}
+
+const HOVER_PAD: f32 = 6.0;
+
+fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
+    ctx.input(|input| PointerFrame {
+        pos: input.pointer.interact_pos().or(input.pointer.hover_pos()),
+        pressed: input.pointer.primary_pressed(),
+        released: input.pointer.primary_released(),
+        down: input.pointer.primary_down(),
+        shift: input.modifiers.shift,
+        jump: jump_modifiers(input.modifiers),
+    })
+}
+
+fn pointer_inside(ctx: &egui::Context, region: egui::Rect) -> bool {
+    ctx.input(|input| {
+        input
+            .pointer
+            .hover_pos()
+            .is_some_and(|pos| region.contains(pos))
+    })
+}
+
+/// Symbol rect, toolbar rect, and the gap between them, plus a few pixels.
+fn hover_region(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rect {
+    symbol
+        .union(toolbar)
+        .union(bridge_rect(symbol, toolbar))
+        .expand(HOVER_PAD)
+}
+
+fn bridge_rect(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rect {
+    let left = symbol.left().min(toolbar.left());
+    let right = symbol.right().max(toolbar.right());
+    let (top, bottom) = if toolbar.bottom() <= symbol.top() {
+        (toolbar.bottom(), symbol.top())
+    } else if symbol.bottom() <= toolbar.top() {
+        (symbol.bottom(), toolbar.top())
+    } else {
+        let y = symbol.center().y;
+        (y, y)
+    };
+    egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom))
+}
+
+fn view_key(session: &Session, mode: DiffMode) -> String {
+    match &session.center {
+        Center::None => "none".to_owned(),
+        Center::Diff { path, .. } => {
+            let layout = if mode == DiffMode::Split {
+                "split"
+            } else {
+                "unified"
+            };
+            format!("diff:{path}:{layout}")
+        }
+        Center::File { path, .. } => format!("file:{path}"),
+    }
+}
+
+fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc) {
+    if (anchor.row, anchor.col) <= (head.row, head.col) {
+        (anchor, head)
+    } else {
+        (head, anchor)
+    }
+}
+
+fn slice_chars(text: &str, start: usize, end: usize) -> String {
+    if end <= start {
+        return String::new();
+    }
+    text.chars().skip(start).take(end - start).collect()
+}
+
+/// Source text between two carets. A drag and its reverse select the same range.
+fn range_text(lines: &[&str], anchor: TextLoc, head: TextLoc) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let (start, end) = ordered_locs(anchor, head);
+    let last = lines.len() - 1;
+    if start.row > last {
+        return String::new();
+    }
+    let end_row = end.row.min(last);
+    if start.row == end_row && start.col == end.col {
+        return String::new();
+    }
+    if start.row == end_row {
+        return slice_chars(lines[start.row], start.col, end.col);
+    }
+    let mut out = slice_chars(lines[start.row], start.col, usize::MAX);
+    for line in &lines[start.row + 1..end_row] {
+        out.push('\n');
+        out.push_str(line);
+    }
+    out.push('\n');
+    out.push_str(&slice_chars(lines[end_row], 0, end.col));
+    out
+}
+
+fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<String> {
+    match center {
+        Center::None => Vec::new(),
+        Center::File { lines, .. } => lines.clone(),
+        Center::Diff { parsed, .. } => {
+            if mode == DiffMode::Split {
+                parsed
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        if side == 1 {
+                            row.right_text.clone().unwrap_or_default()
+                        } else {
+                            row.left_text.clone().unwrap_or_default()
+                        }
+                    })
+                    .collect()
+            } else {
+                parsed.lines.iter().map(|line| line.text.clone()).collect()
+            }
+        }
+    }
+}
+
+fn selected_text(session: &Session, mode: DiffMode, selection: CodeSelection) -> String {
+    let owned = center_lines(&session.center, mode, selection.side);
+    let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+    range_text(&lines, selection.anchor, selection.head)
+}
+
+fn apply_press(selection: &mut Option<CodeSelection>, hit: LocHit, shift: bool) {
+    if shift
+        && let Some(current) = selection.as_mut()
+        && current.side == hit.side
+    {
+        current.head = hit.loc;
+        current.dragging = true;
+        return;
+    }
+    *selection = Some(CodeSelection {
+        anchor: hit.loc,
+        head: hit.loc,
+        side: hit.side,
+        dragging: true,
+    });
+}
+
+fn char_at(galley: &egui::Galley, origin: egui::Pos2, pos: egui::Pos2) -> usize {
+    galley.cursor_from_pos(pos - origin).index.0
+}
+
+fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit> {
+    let geom = geoms.iter().find(|geom| geom.rect.contains(pos))?;
+    Some(LocHit {
+        loc: TextLoc {
+            row: geom.row,
+            col: char_at(&geom.galley, geom.origin, pos),
+        },
+        side: geom.side,
+    })
+}
+
+fn loc_on_side(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -> Option<TextLoc> {
+    let geom = nearest_geom(geoms, pos, side)?;
+    Some(TextLoc {
+        row: geom.row,
+        col: char_at(&geom.galley, geom.origin, pos),
+    })
+}
+
+fn nearest_geom(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -> Option<&RowGeom> {
+    let mut best: Option<&RowGeom> = None;
+    let mut best_dy = f32::INFINITY;
+    for geom in geoms.iter().filter(|geom| geom.side == side) {
+        let dy = vertical_distance(geom.rect, pos.y);
+        let replace = match best {
+            None => true,
+            Some(current) => {
+                dy < best_dy
+                    || (dy <= best_dy && geom.rect.contains(pos) && !current.rect.contains(pos))
+            }
+        };
+        if replace {
+            best = Some(geom);
+            best_dy = dy;
+        }
+    }
+    best
+}
+
+fn vertical_distance(rect: egui::Rect, y: f32) -> f32 {
+    if y < rect.top() {
+        rect.top() - y
+    } else if y > rect.bottom() {
+        y - rect.bottom()
+    } else {
+        0.0
+    }
+}
+
+struct SelCols {
+    from: usize,
+    to: usize,
+    caret: bool,
+}
+
+fn selection_cols(text: &str, row: usize, selection: CodeSelection) -> Option<SelCols> {
+    let (start, end) = ordered_locs(selection.anchor, selection.head);
+    if row < start.row || row > end.row {
+        return None;
+    }
+    let count = text.chars().count();
+    let caret = start.row == end.row && start.col == end.col;
+    let from = if row == start.row {
+        start.col.min(count)
+    } else {
+        0
+    };
+    let to = if caret {
+        from
+    } else if row == end.row {
+        end.col.min(count)
+    } else {
+        count
+    };
+    Some(SelCols { from, to, caret })
+}
+
+struct SelPaint<'a> {
+    galley: &'a egui::Galley,
+    origin: egui::Pos2,
+    row_rect: egui::Rect,
+    text: &'a str,
+    row: usize,
+    side: u8,
+    selection: Option<CodeSelection>,
+    focused: bool,
+}
+
+fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>) {
+    let Some(selection) = paint.selection else {
+        return;
+    };
+    if selection.side != paint.side {
+        return;
+    }
+    let Some(cols) = selection_cols(paint.text, paint.row, selection) else {
+        return;
+    };
+    if cols.caret {
+        if !paint.focused {
+            return;
+        }
+        let cursor = paint
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(cols.from));
+        let x = paint.origin.x + cursor.min.x;
+        let caret = egui::Rect::from_min_max(
+            egui::pos2(x, paint.row_rect.top() + 1.0),
+            egui::pos2(x + 1.0, paint.row_rect.bottom() - 1.0),
+        );
+        painter.rect_filled(caret, 0.0, egui::Color32::from_rgb(236, 242, 255));
+        return;
+    }
+    let start = paint
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(cols.from));
+    let end = paint
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(cols.to));
+    let mut x0 = paint.origin.x + start.min.x;
+    let mut x1 = paint.origin.x + end.min.x;
+    if (x1 - x0).abs() < 1.0 {
+        x1 = x0 + 4.0;
+    }
+    if x1 < x0 {
+        std::mem::swap(&mut x0, &mut x1);
+    }
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(x0, paint.row_rect.top()),
+        egui::pos2(x1, paint.row_rect.bottom()),
+    );
+    painter.rect_filled(
+        rect,
+        0.0,
+        egui::Color32::from_rgba_unmultiplied(80, 150, 230, 140),
+    );
 }
 
 fn ident_at(text: &str, char_idx: usize) -> Option<String> {
@@ -1956,4 +2447,61 @@ fn child_dirs(path: &Path) -> Result<Vec<PathBuf>, String> {
     }
     dirs.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
     Ok(dirs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TextLoc;
+    use super::bridge_rect;
+    use super::hover_region;
+    use super::range_text;
+
+    #[test]
+    fn hover_region_covers_gap_between_symbol_and_toolbar() {
+        let symbol = egui::Rect::from_min_max(egui::pos2(40.0, 80.0), egui::pos2(90.0, 96.0));
+        let toolbar = egui::Rect::from_min_max(egui::pos2(40.0, 40.0), egui::pos2(220.0, 64.0));
+        // Mid-gap, and under the wide toolbar but not above the narrow token.
+        // Farther than HOVER_PAD from either rect, so a pad around one rect is not enough.
+        let gap = egui::pos2(50.0, 72.0);
+        let wide_gap = egui::pos2(180.0, 72.0);
+        assert!(!symbol.contains(gap));
+        assert!(!toolbar.contains(gap));
+        assert!(!symbol.expand(super::HOVER_PAD).contains(gap));
+        assert!(!toolbar.expand(super::HOVER_PAD).contains(gap));
+        assert!(!symbol.expand(super::HOVER_PAD).contains(wide_gap));
+        assert!(!toolbar.expand(super::HOVER_PAD).contains(wide_gap));
+        assert!(bridge_rect(symbol, toolbar).contains(gap));
+        assert!(bridge_rect(symbol, toolbar).contains(wide_gap));
+        let region = hover_region(symbol, toolbar);
+        assert!(region.contains(gap));
+        assert!(region.contains(wide_gap));
+        assert!(region.contains(symbol.center()));
+        assert!(region.contains(toolbar.center()));
+        assert!(!region.contains(egui::pos2(400.0, 72.0)));
+
+        let below = egui::Rect::from_min_max(egui::pos2(40.0, 120.0), egui::pos2(220.0, 144.0));
+        let gap_below = egui::pos2(60.0, 108.0);
+        assert!(!symbol.contains(gap_below));
+        assert!(!below.contains(gap_below));
+        assert!(hover_region(symbol, below).contains(gap_below));
+    }
+
+    #[test]
+    fn drag_maps_to_source_range() {
+        let lines = ["fn greet() {", "    hello()", "}"];
+        let press = TextLoc { row: 0, col: 3 };
+        let release = TextLoc { row: 1, col: 9 };
+        assert_eq!(range_text(&lines, press, release), "greet() {\n    hello");
+        assert_eq!(range_text(&lines, release, press), "greet() {\n    hello");
+        assert_eq!(range_text(&lines, press, press), "");
+        let one = ["let message = greet(\"ada\");"];
+        assert_eq!(
+            range_text(
+                &one,
+                TextLoc { row: 0, col: 14 },
+                TextLoc { row: 0, col: 19 }
+            ),
+            "greet"
+        );
+    }
 }

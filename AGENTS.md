@@ -6,7 +6,7 @@ Reviewable is a desktop prototype. Product intent lives in [docs/design.md](docs
 - `rustfmt.toml` sets `style_edition`, `edition`, and `newline_style`. Stable rustfmt 1.99.1 rejects `group_imports` and `imports_granularity` (nightly-only), so those keys are omitted.
 - `unsafe` is forbidden. Tree-sitter's C code stays inside its crates.
 - Do not add `todo!`, `dbg!`, or `unimplemented!`.
-- Do not call a language model. Explain is Tree-sitter structure only. Syntax colors come from the grammar highlight queries on a background thread. The call diagram is the same textual caller walk, drawn as boxes.
+- Do not call a language model. Explain is Tree-sitter structure only. Syntax colors come from the grammar highlight queries on a background thread. The call diagram is the same textual caller walk, drawn as boxes. Dragging in the diff or file view selects source text. The hover toolbar includes the gap between the symbol and the bar.
 - Dependencies come from crates.io. Do not add libgit2, GTK, OpenSSL, or a system pkg-config requirement.
 - Git data comes from the `git` binary on `PATH` (Git for Windows on Windows).
 

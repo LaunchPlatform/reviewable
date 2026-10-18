@@ -178,7 +178,7 @@ The next edit to this file should pick one of those and write it down.
 
 The first desktop shell calls the system `git` binary for branch names and diffs. On Windows that binary is Git for Windows. `git2` and `gix` are not dependencies of this shell.
 
-Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of definitions in the working tree. The same grammars' highlight queries color the diff after the plain text is already on screen. Go to definition matches an identifier to those names and picks the nearest file when several exist. "Call path to here" finds functions whose body text contains `name(`, then one more hop, and draws that walk as boxes and arrows. Both are textual. They are not typechecked. The Explain panel says so. It does not call a language model.
+Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of definitions in the working tree. The same grammars' highlight queries color the diff after the plain text is already on screen. Go to definition matches an identifier to those names and picks the nearest file when several exist. "Call path to here" finds functions whose body text contains `name(`, then one more hop, and draws that walk as boxes and arrows. The hover toolbar stays up across the gap between the symbol and the bar. The diff and the read-only file view select a source range. Both the jump and the call path are textual. They are not typechecked. The Explain panel says so. It does not call a language model.
 
 egui lays out the text. Parley is not a dependency of this shell.
 
