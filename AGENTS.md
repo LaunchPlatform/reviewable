@@ -1,0 +1,21 @@
+# Agent notes
+
+Reviewable is a desktop prototype. Product intent lives in [docs/design.md](docs/design.md). This tree is only the local review shell.
+
+- Edition 2024. The compiler pin is `rust-toolchain.toml` (1.99.1), with clippy and rustfmt.
+- `rustfmt.toml` sets `style_edition`, `edition`, and `newline_style`. Stable rustfmt 1.99.1 rejects `group_imports` and `imports_granularity` (nightly-only), so those keys are omitted.
+- `unsafe` is forbidden. Tree-sitter's C code stays inside its crates.
+- Do not add `todo!`, `dbg!`, or `unimplemented!`.
+- Do not call a language model. Explain is Tree-sitter structure only.
+- Dependencies come from crates.io. Do not add libgit2, GTK, OpenSSL, or a system pkg-config requirement.
+- Git data comes from the `git` binary on `PATH` (Git for Windows on Windows).
+
+Before handing work back:
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+```
+
+Run the app with `cargo run -- /path/to/repo`.

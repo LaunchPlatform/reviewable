@@ -165,3 +165,13 @@ These are intentionally undecided:
 - Packaging and updates for Linux, macOS, and Windows.
 
 The next edit to this file should pick one of those and write it down.
+
+## Prototype
+
+The first desktop shell calls the system `git` binary for branch names and diffs. On Windows that binary is Git for Windows. `git2` and `gix` are not dependencies of this shell.
+
+Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of definitions in the working tree. Go to definition matches an identifier to those names and picks the nearest file when several exist. "Call path to here" lists functions whose body text contains `name(`, then one more hop. Both are textual. They are not typechecked. The Explain panel shows that structure and says so. It does not call a language model.
+
+egui lays out the text. Parley is not a dependency of this shell.
+
+`cargo-deny`, nextest, typos, and coverage are not wired up yet. The gate for this prototype is fmt, clippy, and `cargo test`.

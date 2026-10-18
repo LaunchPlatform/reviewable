@@ -1,5 +1,56 @@
 # Reviewable
 
-Cross-platform app for reviewing code.
+A small desktop app for reading a local Git diff. It is a prototype of the stack in [docs/design.md](docs/design.md): Rust, egui, and Tree-sitter. It does not talk to GitHub, GitLab, or the Amendable API, and it does not call a language model.
 
-The design note is [docs/design.md](docs/design.md).
+The Explain panel is a local structural reading of the working tree (kind, name, signature span, enclosing function). Go to definition and "Call path to here" match identifier names. They are not typechecked.
+
+## Windows
+
+Install these three tools, then open a new terminal so `git` and `cargo` are on `PATH`.
+
+1. [Git for Windows](https://git-scm.com/download/win). In the installer, choose "Git from the command line and also from 3rd-party software".
+2. [rustup](https://rustup.rs/). The Visual Studio toolchain is the one you want on Windows. This repo pins Rust 1.99.1 in `rust-toolchain.toml`. The first `cargo` command in the repo asks rustup to install that toolchain (stable is fine as the default; the pin overrides it here).
+3. [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload. Tree-sitter compiles its grammars as C, and that workload provides the compiler. You do not need GTK, OpenSSL, pkg-config, or libgit2.
+
+Then:
+
+```bat
+git clone --branch cursor/review-prototype-456b https://amendable.io/r/fangpenlin/reviewable.git
+cd reviewable
+cargo run -- C:\path\to\your\repo
+```
+
+`cargo run --release -- C:\path\to\your\repo` is the same app with a slower build and a faster window. A folder can also be chosen with Browse inside the app.
+
+This prototype was built and tested on Linux (`cargo build` with the pinned toolchain). It was not run on Windows.
+
+## Linux, macOS, or WSL with devenv
+
+[devenv](https://devenv.sh/getting-started/) provides Rust, rustfmt, clippy, a C compiler (`cc`), pkg-config, and git. `rust-toolchain.toml` still selects 1.99.1 when the shell's cargo is rustup.
+
+```bash
+devenv shell
+cargo run -- /path/to/repo
+```
+
+With [direnv](https://direnv.net/), `direnv allow` once, then `cargo run -- /path/to/repo` from the repo directory.
+
+Without devenv, a system install of Rust 1.99.1, a C compiler, and git is enough:
+
+```bash
+cargo run -- /path/to/repo
+```
+
+## What the window does
+
+The left side opens on files changed by the review branch since the merge base with the base branch (usually `main` or `master`). The Files tab is the working tree. It skips `.git` and common build directories (`target`, `node_modules`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `.next`). The center shows the diff. Unified and Split switch the layout. Choosing a file from the explorer shows that working-tree file read-only, which is also where a definition jump lands.
+
+Hover an identifier for a small toolbar. "Call path to here" lists functions whose body text contains `name(`, then one more hop, and says so in the Explain panel. Ctrl+click and Cmd+click jump to a Tree-sitter definition with the same name. Several matches use the nearest file and list the others in Explain.
+
+## Checks
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+```
