@@ -6,6 +6,14 @@
 
 Reviewable is a cross-platform app for software developers who spend a large part of their day reviewing code. The aim is to make that review many times easier, by combining modern code analytics with LLM-powered reasoning and explanation.
 
+## Core ideas
+
+We believe code review should be the center of AI-assisted programming in the future.
+
+The whole app serves one purpose: make a review very easy to perform, and make it very easy to give feedback to the agent.
+
+An LLM is powerful, and we still do not hand it code-structure analysis by default. We parse the code and run static analysis to build diagrams, graphs, and the other structure the review needs. We ask an LLM for that only when the programmatic route has hit its limit. A program is cheaper, and it gives the same result every time.
+
 ## Where the code comes from
 
 A plain Git repository on the local machine is enough. Reviewable has to be useful with Git and a working tree, and with nothing else installed.
