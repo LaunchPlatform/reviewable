@@ -189,6 +189,7 @@ struct PaintEnv<'a> {
     code: &'a mut CodeState,
     pointer: PointerFrame,
     line: Option<u32>,
+    index: Option<&'a SymbolIndex>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,6 +220,7 @@ enum Cmd {
     Goto {
         name: String,
         file: String,
+        line: Option<u32>,
     },
     CallPath(String),
     OpenSymbol {
@@ -591,7 +593,7 @@ impl ReviewApp {
         if !session.index_ready {
             return empty_cursor(name, file, true);
         }
-        let resolved = session.index.resolve(name, file);
+        let resolved = session.index.resolve_at(name, file, line);
         let best = resolved.as_ref().map(|item| item.best.clone());
         let alternatives = resolved
             .map(|item| item.alternatives.into_iter().cloned().collect())
@@ -628,8 +630,8 @@ impl ReviewApp {
                     session.cursor = Some(info);
                 }
             }
-            Cmd::Goto { name, file } => {
-                let info = self.cursor_from(&name, &file, None);
+            Cmd::Goto { name, file, line } => {
+                let info = self.cursor_from(&name, &file, line);
                 let dest = info
                     .best
                     .as_ref()
@@ -895,7 +897,12 @@ impl ReviewApp {
                     ui.label("No file open.");
                     return;
                 };
-                let symbols = session.index.in_file(file);
+                let symbols: Vec<_> = session
+                    .index
+                    .in_file(file)
+                    .into_iter()
+                    .filter(|symbol| symbol.kind != "binding")
+                    .collect();
                 if symbols.is_empty() {
                     ui.label("No indexed symbols in this file.");
                     return;
@@ -1161,28 +1168,36 @@ impl eframe::App for ReviewApp {
         if dragging {
             self.hover = None;
         } else if let Some(hit) = hit {
-            anchored = true;
-            let bar = self
-                .hover
-                .as_ref()
-                .filter(|hover| hover.name == hit.name)
-                .and_then(|hover| hover.bar);
-            self.hover = Some(Hover {
-                name: hit.name.clone(),
-                token: hit.token,
-                bar,
-            });
             if hit.jump {
                 cmds.push(Cmd::Goto {
-                    name: hit.name,
-                    file: hit.file,
+                    name: hit.name.clone(),
+                    file: hit.file.clone(),
+                    line: hit.line,
                 });
             } else {
                 cmds.push(Cmd::Focus {
-                    name: hit.name,
-                    file: hit.file,
+                    name: hit.name.clone(),
+                    file: hit.file.clone(),
                     line: hit.line,
                 });
+            }
+            let toolbar_ok = self.session.as_ref().is_some_and(|session| {
+                session.index_ready && session.index.toolbar_target(&hit.name, &hit.file, hit.line)
+            });
+            if toolbar_ok {
+                anchored = true;
+                let bar = self
+                    .hover
+                    .as_ref()
+                    .filter(|hover| hover.name == hit.name)
+                    .and_then(|hover| hover.bar);
+                self.hover = Some(Hover {
+                    name: hit.name,
+                    token: hit.token,
+                    bar,
+                });
+            } else {
+                self.hover = None;
             }
         }
         if !dragging {
@@ -1276,6 +1291,7 @@ fn paint_center(
                 code,
                 pointer: pointer_frame(ui.ctx()),
                 line: session.highlight_line,
+                index: session.index_ready.then_some(&session.index),
             };
             show_diff(
                 ui,
@@ -1292,6 +1308,7 @@ fn paint_center(
                 code,
                 pointer: pointer_frame(ui.ctx()),
                 line: session.highlight_line,
+                index: session.index_ready.then_some(&session.index),
             };
             show_file(
                 ui,
@@ -1654,6 +1671,23 @@ fn paint_row(
                 focused: env.code.focused,
             },
         );
+        if env.pointer.jump
+            && let Some(line_no) = span.nav_line
+            && let Some(index) = env.index
+        {
+            paint_underlines(
+                ui,
+                &galley,
+                text_pos,
+                LinkLine {
+                    text: span.text,
+                    tokens: span.tokens,
+                    index,
+                    file,
+                    line: line_no,
+                },
+            );
+        }
         if let Some(pos) = pointer
             && span_rect.contains(pos)
             && pos.x >= text_pos.x
@@ -1720,6 +1754,100 @@ fn token_color(kind: TokenKind) -> egui::Color32 {
         TokenKind::Punct => egui::Color32::from_rgb(176, 184, 196),
         TokenKind::Variable => egui::Color32::from_rgb(226, 230, 236),
     }
+}
+
+struct LinkLine<'a> {
+    text: &'a str,
+    tokens: &'a [TokenSpan],
+    index: &'a SymbolIndex,
+    file: &'a str,
+    line: u32,
+}
+
+fn paint_underlines(ui: &egui::Ui, galley: &egui::Galley, origin: egui::Pos2, line: LinkLine<'_>) {
+    let color = ui.visuals().hyperlink_color;
+    let painter = ui.painter();
+    for (_name, start, end) in
+        linkable_idents(line.text, line.tokens, line.index, line.file, line.line)
+    {
+        let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
+        let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
+        let y = origin.y + start_pos.max.y - 1.0;
+        let x0 = origin.x + start_pos.min.x;
+        let x1 = (origin.x + end_pos.min.x).max(x0 + 4.0);
+        painter.line_segment(
+            [egui::pos2(x0, y), egui::pos2(x1, y)],
+            egui::Stroke::new(1.0, color),
+        );
+    }
+}
+
+/// Names on this line that Ctrl/Cmd can jump to. Keywords and unknown words are absent.
+fn linkable_idents(
+    text: &str,
+    tokens: &[TokenSpan],
+    index: &SymbolIndex,
+    file: &str,
+    line: u32,
+) -> Vec<(String, usize, usize)> {
+    let mut found = Vec::new();
+    for (name, start, end) in scan_idents(text, tokens) {
+        if index.resolve_at(&name, file, Some(line)).is_none() {
+            continue;
+        }
+        if found.iter().any(|(seen, _, _)| seen == &name) {
+            continue;
+        }
+        found.push((name, start, end));
+    }
+    found
+}
+
+fn scan_idents(text: &str, tokens: &[TokenSpan]) -> Vec<(String, usize, usize)> {
+    let mut found = scan_ident_slice(text, 0);
+    if tokens.is_empty() {
+        return found;
+    }
+    // Highlight queries do not tag every local. Skip strings and comments, then
+    // keep any remaining name the index can resolve.
+    found.retain(|(_, start, end)| !in_string_or_comment(text, tokens, *start, *end));
+    found
+}
+
+fn in_string_or_comment(text: &str, tokens: &[TokenSpan], start: usize, end: usize) -> bool {
+    let byte_start = char_to_byte(text, start);
+    let byte_end = char_to_byte(text, end);
+    tokens.iter().any(|token| {
+        matches!(token.kind, TokenKind::String | TokenKind::Comment)
+            && (token.start as usize) <= byte_start
+            && byte_end <= token.end as usize
+    })
+}
+
+fn char_to_byte(text: &str, char_index: usize) -> usize {
+    text.chars().take(char_index).map(char::len_utf8).sum()
+}
+
+fn scan_ident_slice(text: &str, char_base: usize) -> Vec<(String, usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if !is_ident_char(chars[index]) || chars[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < chars.len() && is_ident_char(chars[index]) {
+            index += 1;
+        }
+        let name: String = chars[start..index].iter().collect();
+        if !is_keyword(&name) {
+            found.push((name, char_base + start, char_base + index));
+        }
+    }
+    found
 }
 
 fn ident_at_cursor(
@@ -2563,6 +2691,34 @@ mod tests {
         assert!(!symbol.contains(gap_below));
         assert!(!below.contains(gap_below));
         assert!(hover_region(symbol, below).contains(gap_below));
+    }
+
+    #[test]
+    fn modifier_underline_includes_the_local_variable() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("reviewable-ui-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/far.rs"), "fn message() {}\n").unwrap();
+        std::fs::write(
+            dir.join("src/near.rs"),
+            "\
+fn demo() {
+    let message = 1;
+    let _ = message;
+}
+",
+        )
+        .unwrap();
+        let index = crate::symbols::index_repo(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let found = super::linkable_idents("    let _ = message;", &[], &index, "src/near.rs", 3);
+        assert!(found.iter().any(|(name, _, _)| name == "message"));
+        assert!(found.iter().all(|(name, _, _)| name != "let"));
+        assert!(super::linkable_idents("plain", &[], &index, "src/near.rs", 3).is_empty());
     }
 
     #[test]

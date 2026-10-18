@@ -73,15 +73,31 @@ pub struct Resolved<'a> {
 
 impl SymbolIndex {
     pub fn resolve<'a>(&'a self, name: &str, from_file: &str) -> Option<Resolved<'a>> {
+        self.resolve_at(name, from_file, None)
+    }
+
+    /// Nearest enclosing binding, then the same file, then another file.
+    pub fn resolve_at<'a>(
+        &'a self,
+        name: &str,
+        from_file: &str,
+        line: Option<u32>,
+    ) -> Option<Resolved<'a>> {
         let hits = self.by_name.get(name)?;
         if hits.is_empty() {
             return None;
         }
         let mut ranked: Vec<&Symbol> = hits.iter().map(|index| &self.symbols[*index]).collect();
-        ranked.sort_by_key(|symbol| rank(symbol, from_file));
+        ranked.sort_by_key(|symbol| rank_at(symbol, from_file, line));
         let best = ranked[0];
         let alternatives = ranked.into_iter().skip(1).take(8).collect();
         Some(Resolved { best, alternatives })
+    }
+
+    /// Hover toolbar names: indexed definitions, not local bindings.
+    pub fn toolbar_target(&self, name: &str, from_file: &str, line: Option<u32>) -> bool {
+        self.resolve_at(name, from_file, line)
+            .is_some_and(|resolved| resolved.best.kind != BINDING)
     }
 
     pub fn in_file<'a>(&'a self, path: &str) -> Vec<&'a Symbol> {
@@ -319,13 +335,33 @@ fn index_file(root: &Path, path: &Path, parser: &mut Parser, index: &mut SymbolI
     };
     let rel = rel_slash(root, path).unwrap_or_else(|| path.display().to_string());
     let before = index.symbols.len();
-    walk(tree.root_node(), &src, &rel, &mut index.symbols, None, 0);
+    let root_node = tree.root_node();
+    walk(
+        root_node,
+        &src,
+        &rel,
+        &mut index.symbols,
+        None,
+        0,
+        Scope {
+            in_function: false,
+            end: line_no(root_node.end_position().row),
+        },
+    );
     if index.symbols.len() - before > MAX_SYMBOLS_PER_FILE {
         index.symbols.truncate(before + MAX_SYMBOLS_PER_FILE);
         index.truncated = true;
     }
     index.files_indexed += 1;
 }
+
+#[derive(Clone, Copy)]
+struct Scope {
+    in_function: bool,
+    end: u32,
+}
+
+const BINDING: &str = "binding";
 
 fn walk(
     node: Node<'_>,
@@ -334,19 +370,43 @@ fn walk(
     out: &mut Vec<Symbol>,
     enclosing: Option<&str>,
     depth: usize,
+    scope: Scope,
 ) {
     if depth > 64 || out.len() >= MAX_SYMBOLS_PER_FILE {
         return;
     }
+    let mut child_scope = scope;
+    if is_function_scope(node.kind()) {
+        child_scope.in_function = true;
+        child_scope.end = line_no(node.end_position().row);
+    }
+    if child_scope.in_function && matches!(node.kind(), "block" | "statement_block") {
+        child_scope.end = line_no(node.end_position().row);
+    }
+    if is_loop(node.kind()) {
+        child_scope.end = line_no(node.end_position().row);
+    }
+    harvest_bindings(node, src, path, out, enclosing, child_scope);
     if node.kind() == "variable_declarator"
         && is_function_value(node)
         && let Some(name) = name_from(node, src)
     {
-        push_symbol(node, src, path, out, enclosing, &name, "function");
+        push_symbol(
+            node,
+            src,
+            path,
+            out,
+            enclosing,
+            Defn {
+                name: &name,
+                kind: "function",
+                scope_end: None,
+            },
+        );
         let count = node.child_count();
         for child_index in 0..count {
             if let Some(child) = node.child(child_index) {
-                walk(child, src, path, out, Some(&name), depth + 1);
+                walk(child, src, path, out, Some(&name), depth + 1, child_scope);
             }
         }
         return;
@@ -354,7 +414,23 @@ fn walk(
     if let Some(kind) = classify(node.kind())
         && let Some(name) = name_from(node, src)
     {
-        push_symbol(node, src, path, out, enclosing, &name, kind);
+        let (kind, end) = if kind == "const" && child_scope.in_function {
+            (BINDING, Some(child_scope.end))
+        } else {
+            (kind, None)
+        };
+        push_symbol(
+            node,
+            src,
+            path,
+            out,
+            enclosing,
+            Defn {
+                name: &name,
+                kind,
+                scope_end: end,
+            },
+        );
         let next = if opens_scope(kind) {
             Some(name.as_str())
         } else {
@@ -363,7 +439,7 @@ fn walk(
         let count = node.child_count();
         for child_index in 0..count {
             if let Some(child) = node.child(child_index) {
-                walk(child, src, path, out, next, depth + 1);
+                walk(child, src, path, out, next, depth + 1, child_scope);
             }
         }
         return;
@@ -371,9 +447,15 @@ fn walk(
     let count = node.child_count();
     for child_index in 0..count {
         if let Some(child) = node.child(child_index) {
-            walk(child, src, path, out, enclosing, depth + 1);
+            walk(child, src, path, out, enclosing, depth + 1, child_scope);
         }
     }
+}
+
+struct Defn<'a> {
+    name: &'a str,
+    kind: &'a str,
+    scope_end: Option<u32>,
 }
 
 fn push_symbol(
@@ -382,21 +464,25 @@ fn push_symbol(
     path: &str,
     out: &mut Vec<Symbol>,
     enclosing: Option<&str>,
-    name: &str,
-    kind: &str,
+    defn: Defn<'_>,
 ) {
     let (signature, signature_end_line) = signature_of(node, src);
-    let body = if kind == "function" {
+    let body = if defn.kind == "function" {
         body_snippet(node, src)
     } else {
         String::new()
     };
+    let start_line = line_no(node.start_position().row);
+    let end_line = defn
+        .scope_end
+        .map(|end| end.max(start_line))
+        .unwrap_or_else(|| line_no(node.end_position().row));
     out.push(Symbol {
-        name: name.to_owned(),
-        kind: kind.to_owned(),
+        name: defn.name.to_owned(),
+        kind: defn.kind.to_owned(),
         path: path.to_owned(),
-        start_line: line_no(node.start_position().row),
-        end_line: line_no(node.end_position().row),
+        start_line,
+        end_line,
         signature_end_line,
         signature,
         enclosing: enclosing.map(ToOwned::to_owned),
@@ -545,6 +631,277 @@ fn language(lang: Lang) -> tree_sitter::Language {
     }
 }
 
+fn is_function_scope(kind: &str) -> bool {
+    matches!(
+        kind,
+        "function_item"
+            | "function_signature_item"
+            | "function_definition"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "method_definition"
+            | "method_signature"
+            | "arrow_function"
+            | "function"
+            | "generator_function"
+            | "closure_expression"
+            | "lambda"
+    )
+}
+
+fn is_loop(kind: &str) -> bool {
+    matches!(
+        kind,
+        "for_expression" | "for_statement" | "for_in_statement"
+    )
+}
+
+fn harvest_bindings(
+    node: Node<'_>,
+    src: &str,
+    path: &str,
+    out: &mut Vec<Symbol>,
+    enclosing: Option<&str>,
+    scope: Scope,
+) {
+    if node.kind() == "variable_declarator" && is_function_value(node) {
+        return;
+    }
+    let Some((kind, end)) = binding_span(node, scope) else {
+        return;
+    };
+    for name in binding_names(node, src) {
+        if name == "self" || name == "cls" || name == "_" {
+            continue;
+        }
+        push_symbol(
+            node,
+            src,
+            path,
+            out,
+            enclosing,
+            Defn {
+                name: &name,
+                kind,
+                scope_end: Some(end),
+            },
+        );
+    }
+}
+
+fn binding_span(node: Node<'_>, scope: Scope) -> Option<(&'static str, u32)> {
+    let loop_end = line_no(node.end_position().row);
+    match node.kind() {
+        "let_declaration" | "parameters" | "formal_parameters" | "lambda_parameters"
+        | "closure_parameters" => Some((BINDING, scope.end)),
+        "assignment" | "annotated_assignment" => Some((BINDING, scope.end)),
+        "for_expression" | "for_statement" | "for_in_statement" => Some((BINDING, loop_end)),
+        "variable_declarator" => {
+            if scope.in_function || declarator_in_loop(node) || !declarator_is_const(node) {
+                Some((BINDING, scope.end))
+            } else {
+                Some(("const", line_no(node.end_position().row)))
+            }
+        }
+        "arrow_function" => Some((BINDING, loop_end)),
+        _ => None,
+    }
+}
+
+fn declarator_is_const(node: Node<'_>) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    (0..parent.child_count()).any(|index| {
+        parent
+            .child(index)
+            .is_some_and(|child| !child.is_named() && child.kind() == "const")
+    })
+}
+
+fn declarator_in_loop(node: Node<'_>) -> bool {
+    let mut current = node;
+    for _ in 0..4 {
+        let Some(parent) = current.parent() else {
+            return false;
+        };
+        if is_loop(parent.kind()) {
+            return true;
+        }
+        current = parent;
+    }
+    false
+}
+
+fn binding_names(node: Node<'_>, src: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    match node.kind() {
+        "let_declaration" | "parameter" | "for_expression" => {
+            if let Some(pattern) = node.child_by_field_name("pattern") {
+                collect_names(pattern, src, &mut names);
+            }
+        }
+        "for_statement" | "assignment" | "annotated_assignment" => {
+            if let Some(left) = node.child_by_field_name("left")
+                && !matches!(left.kind(), "attribute" | "subscript")
+            {
+                collect_names(left, src, &mut names);
+            }
+        }
+        "for_in_statement" => {
+            if let Some(left) = node.child_by_field_name("left")
+                && !matches!(left.kind(), "lexical_declaration" | "variable_declaration")
+            {
+                collect_names(left, src, &mut names);
+            }
+        }
+        "variable_declarator" | "required_parameter" | "optional_parameter" | "rest_parameter" => {
+            if let Some(name) = node
+                .child_by_field_name("name")
+                .or_else(|| node.child_by_field_name("pattern"))
+            {
+                collect_names(name, src, &mut names);
+            }
+        }
+        "arrow_function" => {
+            if let Some(parameter) = node.child_by_field_name("parameter") {
+                collect_names(parameter, src, &mut names);
+            }
+        }
+        "parameters" | "formal_parameters" | "lambda_parameters" | "closure_parameters" => {
+            let count = node.named_child_count();
+            for index in 0..count {
+                let Ok(index) = u32::try_from(index) else {
+                    break;
+                };
+                let Some(child) = node.named_child(index) else {
+                    continue;
+                };
+                if child.kind() == "identifier" {
+                    push_ident(child, src, &mut names);
+                } else if let Some(name) = child
+                    .child_by_field_name("name")
+                    .or_else(|| child.child_by_field_name("pattern"))
+                {
+                    collect_names(name, src, &mut names);
+                } else if let Some(ident) = first_identifier(child) {
+                    push_ident(ident, src, &mut names);
+                }
+            }
+        }
+        "typed_parameter" | "default_parameter" | "typed_default_parameter" => {
+            if let Some(ident) = first_identifier(node) {
+                push_ident(ident, src, &mut names);
+            }
+        }
+        _ => {}
+    }
+    names
+}
+
+fn first_identifier<'a>(node: Node<'a>) -> Option<Node<'a>> {
+    let count = node.named_child_count();
+    for index in 0..count {
+        let Ok(index) = u32::try_from(index) else {
+            break;
+        };
+        if let Some(child) = node.named_child(index)
+            && child.kind() == "identifier"
+        {
+            return Some(child);
+        }
+    }
+    None
+}
+
+fn collect_names(node: Node<'_>, src: &str, out: &mut Vec<String>) {
+    match node.kind() {
+        "identifier"
+        | "shorthand_field_identifier"
+        | "shorthand_property_identifier"
+        | "shorthand_property_identifier_pattern" => push_ident(node, src, out),
+        "type_identifier"
+        | "primitive_type"
+        | "scoped_type_identifier"
+        | "generic_type"
+        | "reference_type"
+        | "pointer_type"
+        | "array_type"
+        | "tuple_type"
+        | "function_type"
+        | "type_arguments"
+        | "type_parameters"
+        | "type_annotation"
+        | "predefined_type"
+        | "type" => {}
+        "field_pattern" => {
+            if let Some(pattern) = node.child_by_field_name("pattern") {
+                collect_names(pattern, src, out);
+            } else if let Some(name) = node.child_by_field_name("name") {
+                collect_names(name, src, out);
+            }
+        }
+        _ => {
+            let count = node.child_count();
+            for index in 0..count {
+                if let Some(child) = node.child(index) {
+                    collect_names(child, src, out);
+                }
+            }
+        }
+    }
+}
+
+fn push_ident(node: Node<'_>, src: &str, out: &mut Vec<String>) {
+    let Ok(text) = node.utf8_text(src.as_bytes()) else {
+        return;
+    };
+    let Some(name) = leading_ident(text) else {
+        return;
+    };
+    if !out.contains(&name) {
+        out.push(name);
+    }
+}
+
+fn rank_at(
+    symbol: &Symbol,
+    from_file: &str,
+    line: Option<u32>,
+) -> (u8, u32, u8, u8, i32, usize, u32, String) {
+    let local = line.is_some_and(|line| {
+        symbol.kind == BINDING
+            && symbol.path == from_file
+            && symbol.start_line <= line
+            && line <= symbol.end_line
+    });
+    let scope = if local {
+        0
+    } else if symbol.path == from_file {
+        1
+    } else {
+        2
+    };
+    let tightness = if local {
+        symbol.end_line.saturating_sub(symbol.start_line)
+    } else {
+        u32::MAX
+    };
+    // Without a use site, a function beats a same-named local.
+    let binding_penalty = u8::from(line.is_none() && symbol.kind == BINDING);
+    let (same, common, depth, start, path) = rank(symbol, from_file);
+    (
+        scope,
+        tightness,
+        binding_penalty,
+        same,
+        common,
+        depth,
+        start,
+        path,
+    )
+}
+
 fn rank(symbol: &Symbol, from_file: &str) -> (u8, i32, usize, u32, String) {
     let same = if symbol.path == from_file { 0 } else { 1 };
     let common = common_prefix(&symbol.path, from_file);
@@ -688,6 +1045,128 @@ fn lonely() {}
                 .any(|chain| chain.iter().any(|site| site.name == "field"))
         );
         assert!(index.textual_call_path("lonely").chains.is_empty());
+    }
+
+    #[test]
+    fn local_let_is_not_a_toolbar_target_and_beats_a_far_function() {
+        let temp = temp_dir();
+        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::write(temp.0.join("src/far.rs"), "fn message() {}\n").unwrap();
+        fs::write(
+            temp.0.join("src/near.rs"),
+            "\
+fn demo(name: &str) {
+    let message = 1;
+    for item in [1, 2] {
+        let _ = message;
+        let _ = item;
+        let _ = name;
+    }
+    let _ = greet();
+}
+fn greet() {}
+const FLAG: i32 = 1;
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("app.py"),
+            "\
+def greet(name):
+    value = name
+    return value
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("web.js"),
+            "\
+function greet(name) {
+  const value = name;
+  return value;
+}
+const FLAG = 1;
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("web.ts"),
+            "\
+function greet(name: string): number {
+  const value = 1;
+  return value;
+}
+",
+        )
+        .unwrap();
+        let index = index_repo(&temp.0);
+        assert!(!index.toolbar_target("message", "src/near.rs", Some(4)));
+        assert!(index.toolbar_target("greet", "src/near.rs", Some(8)));
+        assert!(index.toolbar_target("FLAG", "src/near.rs", Some(11)));
+        let resolved = index.resolve_at("message", "src/near.rs", Some(4)).unwrap();
+        assert_eq!(resolved.best.kind, "binding");
+        assert_eq!(resolved.best.path, "src/near.rs");
+        assert!(
+            resolved
+                .alternatives
+                .iter()
+                .any(|symbol| symbol.kind == "function" && symbol.path == "src/far.rs")
+        );
+        assert_eq!(
+            index
+                .resolve_at("name", "src/near.rs", Some(6))
+                .unwrap()
+                .best
+                .kind,
+            "binding"
+        );
+        assert_eq!(
+            index
+                .resolve_at("item", "src/near.rs", Some(5))
+                .unwrap()
+                .best
+                .kind,
+            "binding"
+        );
+        let item = index.resolve_at("item", "src/near.rs", Some(5)).unwrap();
+        assert_eq!(item.best.start_line, 3);
+        assert!(item.best.end_line < 8);
+        assert_eq!(
+            index
+                .resolve_at("item", "src/near.rs", Some(8))
+                .unwrap()
+                .best
+                .path,
+            "src/near.rs"
+        );
+        assert_eq!(
+            index
+                .resolve_at("value", "app.py", Some(3))
+                .unwrap()
+                .best
+                .kind,
+            "binding"
+        );
+        assert_eq!(
+            index
+                .resolve_at("name", "app.py", Some(3))
+                .unwrap()
+                .best
+                .kind,
+            "binding"
+        );
+        assert!(index.toolbar_target("greet", "web.js", Some(2)));
+        assert!(!index.toolbar_target("value", "web.js", Some(3)));
+        assert!(index.toolbar_target("FLAG", "web.js", Some(5)));
+        assert_eq!(
+            index
+                .resolve_at("name", "web.ts", Some(3))
+                .unwrap()
+                .best
+                .kind,
+            "binding"
+        );
+        assert!(!index.toolbar_target("value", "web.ts", Some(3)));
     }
 
     #[test]
