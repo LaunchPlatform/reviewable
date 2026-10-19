@@ -2680,4 +2680,60 @@ fn greet() {
         );
         assert_ne!(marks[1].split_row, (marks[1].line as usize) - 1);
     }
+
+    #[test]
+    fn next_on_a_full_file_diff_leaves_the_first_hunk() {
+        let diff = "\
+@@ -1,12 +1,16 @@
+ kept comment
++// address, so two bindings that share a display name stay distinct.
+ still a comment
+ use std::collections::HashMap;
++use reviewable_model::Address;
++use reviewable_model::Focus;
+ use std::path::Path;
+ pub const MAX_SYMBOLS_PER_FILE: usize = 2_000;
++pub const MAX_BODY_CHECKS: usize = 100;
+ pub const MAX_BODY: usize = 8_000;
+";
+        let parsed = crate::diff::parse_unified(diff);
+        let marks = crate::diff::hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 3);
+        let unified = crate::diff::unified_model(&parsed.lines);
+        let rows = unified.rows.len();
+        let mut current = 0;
+        let mut landed = Vec::new();
+        while let Some(mark) = crate::diff::next_hunk(&marks, current) {
+            let cmd = super::hunk_reveal(mark, false, Some(&unified));
+            let super::super::Cmd::RevealHunk { line, row, .. } = cmd else {
+                panic!("next hunk reveals a row");
+            };
+            assert_eq!(line, mark.line);
+            let index = super::scrolled_row(row, rows).unwrap();
+            assert_eq!(index, mark.unified_row);
+            landed.push((line, index));
+            current = line;
+        }
+        assert_eq!(landed.len(), 3);
+        assert_ne!(landed[0].0, landed[1].0);
+        assert_ne!(landed[1].1, landed[0].1);
+        assert_ne!(landed[1].1, 0);
+        assert_eq!(
+            unified.rows[landed[1].1].text,
+            "use reviewable_model::Address;"
+        );
+        assert_eq!(
+            unified.rows[landed[2].1].text,
+            "pub const MAX_BODY_CHECKS: usize = 100;"
+        );
+        let split = super::hunk_reveal(&marks[1], true, None);
+        let super::super::Cmd::RevealHunk { row, .. } = split else {
+            panic!("split reveal");
+        };
+        assert_eq!(
+            super::scrolled_row(row, parsed.rows.len()),
+            Some(marks[1].split_row)
+        );
+        assert_ne!(marks[1].split_row, marks[0].split_row);
+    }
 }

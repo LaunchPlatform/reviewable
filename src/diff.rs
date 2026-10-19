@@ -223,52 +223,122 @@ pub struct HunkMark {
     pub split_row: usize,
 }
 
-/// First source line of each hunk, plus the visible row in each diff view.
+/// One hunk per edit region, plus the visible row in each diff view.
 ///
-/// `line` is the new side, or the old side when the hunk only removes lines.
-/// A header with no function context still counts. The rows are indexes into
-/// the painted columns, not `line - 1`.
+/// An edit region is a run of added and removed lines. Unchanged lines between
+/// runs are not part of the run, so a full-file diff is not one hunk just
+/// because its line numbers stay continuous. `line` is the new side of the
+/// first changed line, or the old side when the region only removes lines.
+/// A header section that contains no edits still counts as one hunk at its
+/// first source line. The rows are indexes into the painted columns, not
+/// `line - 1`.
 pub fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
-    let rows = visible_rows(lines);
-    let mut marks = Vec::new();
-    let mut last_new: Option<u32> = None;
-    let mut last_old: Option<u32> = None;
-    let mut pending_label: Option<String> = None;
-    let mut after_hunk = false;
+    let mut build = HunkBuild {
+        marks: Vec::new(),
+        rows: visible_rows(lines),
+        last_new: None,
+        last_old: None,
+        pending_label: None,
+        in_change: false,
+        section_had_change: false,
+        context_only: None,
+    };
     for (index, line) in lines.iter().enumerate() {
         if line.kind == LineKind::Hunk {
-            pending_label = Some(line.text.clone());
-            after_hunk = true;
+            build.begin_header(lines, line.text.clone());
             continue;
         }
         let Some(number) = line.new_no.or(line.old_no) else {
             continue;
         };
+        let broken = build.number_break(line);
+        if matches!(line.kind, LineKind::Added | LineKind::Removed) {
+            if !build.in_change || broken {
+                build.context_only = None;
+                build.push_at(index, number);
+                build.in_change = true;
+                build.section_had_change = true;
+            }
+        } else if line.kind == LineKind::Context {
+            build.in_change = false;
+            if broken && !build.section_had_change {
+                build.flush_context_only(lines);
+            }
+            if !build.section_had_change && build.context_only.is_none() {
+                build.context_only = Some(index);
+            }
+        }
+        build.note_numbers(line);
+    }
+    build.flush_context_only(lines);
+    build.marks
+}
+
+struct HunkBuild {
+    marks: Vec<HunkMark>,
+    rows: VisibleRows,
+    last_new: Option<u32>,
+    last_old: Option<u32>,
+    pending_label: Option<String>,
+    in_change: bool,
+    section_had_change: bool,
+    /// First unchanged line of a header section that has no edits yet.
+    context_only: Option<usize>,
+}
+
+impl HunkBuild {
+    fn begin_header(&mut self, lines: &[DiffLine], label: String) {
+        self.flush_context_only(lines);
+        self.pending_label = Some(label);
+        self.in_change = false;
+        self.section_had_change = false;
+        self.context_only = None;
+        self.last_new = None;
+        self.last_old = None;
+    }
+
+    fn number_break(&self, line: &DiffLine) -> bool {
         let new_break = line
             .new_no
-            .is_some_and(|next| last_new.is_some_and(|prev| next != prev + 1));
+            .is_some_and(|next| self.last_new.is_some_and(|prev| next != prev + 1));
         let old_break = line
             .old_no
-            .is_some_and(|next| last_old.is_some_and(|prev| next != prev + 1));
-        if marks.is_empty() || after_hunk || new_break || old_break {
-            marks.push(HunkMark {
-                label: pending_label.take().unwrap_or_default(),
-                line: number,
-                address: String::new(),
-                unified_row: rows.unified_row[index],
-                split_row: rows.split_row[index],
-            });
-            after_hunk = false;
-            pending_label = None;
-        }
+            .is_some_and(|next| self.last_old.is_some_and(|prev| next != prev + 1));
+        new_break || old_break
+    }
+
+    fn note_numbers(&mut self, line: &DiffLine) {
         if let Some(next) = line.new_no {
-            last_new = Some(next);
+            self.last_new = Some(next);
         }
         if let Some(next) = line.old_no {
-            last_old = Some(next);
+            self.last_old = Some(next);
         }
     }
-    marks
+
+    fn push_at(&mut self, index: usize, line: u32) {
+        self.marks.push(HunkMark {
+            label: self.pending_label.take().unwrap_or_default(),
+            line,
+            address: String::new(),
+            unified_row: self.rows.unified_row[index],
+            split_row: self.rows.split_row[index],
+        });
+    }
+
+    fn flush_context_only(&mut self, lines: &[DiffLine]) {
+        if self.section_had_change {
+            self.context_only = None;
+            return;
+        }
+        let Some(index) = self.context_only.take() else {
+            return;
+        };
+        let Some(number) = lines[index].new_no.or(lines[index].old_no) else {
+            return;
+        };
+        self.push_at(index, number);
+    }
 }
 
 /// Next hunk in file order. `current` is that hunk's source line, or `0`
@@ -693,8 +763,10 @@ diff --git a/a.rs b/a.rs
  beta
 ";
         let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 2);
         assert_eq!(
-            next_hunk(&hunk_marks(&parsed.lines), 1).map(|mark| mark.line),
+            next_hunk(&marks, marks[0].line).map(|mark| mark.line),
             Some(40)
         );
     }
@@ -755,6 +827,107 @@ diff --git a/a.rs b/a.rs
         assert_eq!(open, None);
         assert_eq!(unified_row_for_line(&model, 1), Some(0));
         assert_eq!(unified_row_for_line(&model, 2), Some(0));
+    }
+
+    #[test]
+    fn separated_edits_in_one_file_are_not_one_hunk() {
+        // Same shape as a full-file unified diff: one header, unchanged lines
+        // between a comment edit, an import block, and a later const edit.
+        let diff = "\
+@@ -1,12 +1,16 @@
+ kept comment
++// address, so two bindings that share a display name stay distinct.
+ still a comment
+ use std::collections::HashMap;
++use reviewable_model::Address;
++use reviewable_model::Focus;
+ use std::path::Path;
+ pub const MAX_SYMBOLS_PER_FILE: usize = 2_000;
++pub const MAX_BODY_CHECKS: usize = 100;
+ pub const MAX_BODY: usize = 8_000;
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 3);
+        assert_ne!(marks[0].line, 1);
+        assert!(marks.windows(2).all(|pair| pair[0].line < pair[1].line));
+        let model = unified_model(&parsed.lines);
+        assert_eq!(
+            model.rows[marks[0].unified_row].text,
+            "// address, so two bindings that share a display name stay distinct."
+        );
+        assert_eq!(
+            model.rows[marks[1].unified_row].text,
+            "use reviewable_model::Address;"
+        );
+        assert_eq!(
+            model.rows[marks[2].unified_row].text,
+            "pub const MAX_BODY_CHECKS: usize = 100;"
+        );
+        let mut current = 0;
+        let mut unified_rows = Vec::new();
+        let mut split_rows = Vec::new();
+        while let Some(mark) = next_hunk(&marks, current) {
+            unified_rows.push(mark.unified_row);
+            split_rows.push(mark.split_row);
+            current = mark.line;
+            assert!(unified_rows.len() <= marks.len());
+        }
+        assert_eq!(unified_rows.len(), 3);
+        assert!(unified_rows.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(split_rows.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_ne!(unified_rows[1], 0);
+        assert_ne!(unified_rows[1], marks[0].unified_row);
+        assert_eq!(
+            prev_hunk(&marks, marks[2].line).map(|mark| mark.unified_row),
+            Some(marks[1].unified_row)
+        );
+        assert_eq!(
+            prev_hunk(&marks, marks[1].line).map(|mark| mark.split_row),
+            Some(marks[0].split_row)
+        );
+        let second = next_hunk(&marks, marks[0].line).unwrap();
+        assert_eq!(second.line, marks[1].line);
+        assert_eq!(
+            hunk_scroll_row(second, false),
+            (marks[1].unified_row as u32) + 1
+        );
+        assert_ne!(hunk_scroll_row(second, false), 1);
+        assert_eq!(
+            hunk_scroll_row(second, true),
+            (marks[1].split_row as u32) + 1
+        );
+    }
+
+    #[test]
+    fn first_edit_after_line_one_is_not_a_hunk_at_line_one() {
+        let diff = "\
+@@ -40,6 +40,8 @@
+ kept
++added in the first region
+ still kept
++pub const MAX_BODY_CHECKS: usize = 100;
+ tail
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 2);
+        assert_ne!(marks[0].line, 1);
+        assert_ne!(marks[0].line, 40);
+        assert!(marks[0].line > 40);
+        let model = unified_model(&parsed.lines);
+        assert_eq!(
+            model.rows[marks[0].unified_row].text,
+            "added in the first region"
+        );
+        assert_eq!(
+            model.rows[marks[1].unified_row].text,
+            "pub const MAX_BODY_CHECKS: usize = 100;"
+        );
+        let next = next_hunk(&marks, marks[0].line).unwrap();
+        assert_eq!(next.unified_row, marks[1].unified_row);
+        assert_ne!(next.unified_row, marks[0].unified_row);
+        assert_ne!(next.split_row, marks[0].split_row);
     }
 
     #[test]
