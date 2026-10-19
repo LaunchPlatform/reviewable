@@ -175,14 +175,46 @@ pub(super) fn map_file(line_count: usize) -> MappedRows {
     }
 }
 
-pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
-    if note.editing {
-        return 320.0;
+/// How many visual rows `body` occupies. An empty body is zero. A trailing
+/// newline is another row, so the editor grows when the cursor moves down.
+pub(super) fn note_text_rows(body: &str) -> usize {
+    if body.is_empty() {
+        0
+    } else {
+        body.split('\n').count()
     }
-    let lines = note.body_lines.clamp(1, 8) as f32;
-    let address = if note.has_address { 36.0 } else { 0.0 };
-    let question = if note.question { 22.0 } else { 0.0 };
-    96.0 + address + question + lines * 18.0
+}
+
+/// Strip height for one note: the header, the address, the body, and the
+/// buttons, plus the frame padding. A short note does not reserve the height
+/// of a tall one.
+pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
+    // One text row, the gap egui inserts after each widget, the frame's
+    // inner margin, and the painter's inset around the frame.
+    const ROW: f32 = 18.0;
+    const GAP: f32 = 4.0;
+    const FRAME: f32 = 8.0;
+    const INSET: f32 = 2.0;
+    let mut items = 1u32;
+    if note.has_address {
+        items += 1;
+    }
+    if note.editing {
+        // The draft always shows the question checkbox, the editor, and the
+        // "not uploaded" line. The editor is one row until the text is longer.
+        items += 2;
+        items += u32::try_from(note.body_lines.max(1)).unwrap_or(1);
+    } else {
+        if note.question {
+            items += 1;
+        }
+        items += u32::try_from(note.body_lines).unwrap_or(0);
+    }
+    items += 1;
+    let rows = items as f32;
+    // egui inserts the gap between widgets, not after the last one inside the frame.
+    let gaps = items.saturating_sub(1) as f32 * GAP;
+    FRAME * 2.0 + INSET * 2.0 + rows * ROW + gaps
 }
 
 pub(super) fn layout_document(
@@ -350,6 +382,7 @@ mod tests {
     use super::layout_document;
     use super::map_file;
     use super::map_unified;
+    use super::review_block_height;
     use crate::diff::LineKind;
     use crate::diff::parse_unified;
 
@@ -586,5 +619,37 @@ mod tests {
             }
         ));
         assert!(layout.strip_for_key(3).is_none());
+    }
+
+    #[test]
+    fn two_notes_on_one_line_do_not_leave_a_hole_between_them() {
+        let mapped = map_file(20);
+        let mut first = note(1, 0, 10, 0, false);
+        first.has_address = true;
+        first.body_lines = 1;
+        let mut second = note(2, 0, 10, 1, false);
+        second.has_address = true;
+        second.body_lines = 0;
+        let layout = layout_document(&mapped, &[first, second], 18.0, review_block_height);
+        let earlier = layout.strip_for_key(1).expect("first note");
+        let later = layout.strip_for_key(2).expect("second note");
+        assert!(
+            (later.y - (earlier.y + earlier.height)).abs() < 0.5,
+            "gap between notes is {}",
+            later.y - (earlier.y + earlier.height)
+        );
+        assert!(earlier.height < 120.0, "{}", earlier.height);
+        assert!(later.height < earlier.height, "{}", later.height);
+        let next_code = layout
+            .strips
+            .iter()
+            .find(|placed| matches!(placed.strip, Strip::Code { row: 10, .. }))
+            .expect("line 11");
+        assert!((next_code.y - (later.y + later.height)).abs() < 0.5);
+        assert!(
+            earlier.height + later.height < 220.0,
+            "two short notes reserved {}",
+            earlier.height + later.height
+        );
     }
 }
