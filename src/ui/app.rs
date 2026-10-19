@@ -426,6 +426,7 @@ impl super::ReviewApp {
             FindPlace::Single
         };
         super::find::apply(&mut self.find, &FindOut::Open { place });
+        self.code.focused = false;
     }
 
     fn collect_find_events(&mut self, ui: &mut egui::Ui) -> Vec<FindOut> {

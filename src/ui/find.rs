@@ -280,11 +280,7 @@ pub(super) fn line_at(center: &Center, mode: DiffMode, row: usize, side: u8) -> 
                     split.left_text.as_deref().unwrap_or("")
                 }
             } else {
-                parsed
-                    .lines
-                    .get(row)
-                    .map(|line| line.text.as_str())
-                    .unwrap_or("")
+                painted_unified_line(&parsed.lines, row).unwrap_or("")
             }
         }
     }
@@ -296,6 +292,18 @@ fn same_char(left: char, right: char, case_sensitive: bool) -> bool {
     } else {
         left.eq_ignore_ascii_case(&right)
     }
+}
+
+/// Review lines the unified column paints, in that order. Deleted lines are gutter marks.
+fn painted_unified_lines(lines: &[crate::diff::DiffLine]) -> impl Iterator<Item = &str> {
+    lines
+        .iter()
+        .filter(|line| line.kind != LineKind::Removed)
+        .map(|line| line.text.as_str())
+}
+
+fn painted_unified_line(lines: &[crate::diff::DiffLine], row: usize) -> Option<&str> {
+    painted_unified_lines(lines).nth(row)
 }
 
 fn scroll_index(row: usize) -> u32 {
@@ -328,8 +336,10 @@ fn visit_cells(center: &Center, mode: DiffMode, mut visit: impl FnMut(usize, u8,
                     }
                 }
             } else {
-                for (row, line) in parsed.lines.iter().enumerate() {
-                    visit(row, 0, line.text.as_str());
+                // Unified rows omit deletions. Searching `parsed.lines` paints
+                // those columns on a later review line.
+                for (row, text) in painted_unified_lines(&parsed.lines).enumerate() {
+                    visit(row, 0, text);
                 }
             }
         }
@@ -501,7 +511,7 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> Vec<FindOut> {
         return Vec::new();
     };
     let bar_id = ui.make_persistent_id("find-bar");
-    let edit_id = ui.make_persistent_id("find-query");
+    let mut edit_id = ui.make_persistent_id("find-query");
     let width = query_field_width(anchor.width());
     let inset_x = if model.clear_scrollbar { 14.0 } else { 8.0 };
     let origin = anchor.right_top() + egui::vec2(-inset_x, 4.0);
@@ -538,19 +548,21 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> Vec<FindOut> {
                             .hint_text("Find in this file")
                             .return_key(None),
                     );
+                    edit_id = response.id;
                     if response.changed() {
                         query_edited = true;
                     }
                     if response.hovered() {
                         cursor = Some(egui::CursorIcon::Text);
                     }
-                    if model.request_focus
-                        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
-                    {
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::select_all_str(&query)));
-                        state.store(ui.ctx(), edit_id);
+                    if model.request_focus {
+                        response.request_focus();
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
+                            state.cursor.set_char_range(Some(
+                                egui::text::CCursorRange::select_all_str(&query),
+                            ));
+                            state.store(ui.ctx(), response.id);
+                        }
                     }
                     let case = ui
                         .selectable_label(model.case_sensitive, "Aa")
@@ -929,5 +941,167 @@ mod tests {
             super::find_anchor(super::FindFrame::unified(viewport), 1),
             viewport
         );
+    }
+
+    fn char_slice(text: &str, start: usize, end: usize) -> String {
+        text.chars()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect()
+    }
+
+    #[test]
+    fn match_span_is_the_query_slice() {
+        let lines = vec![
+            "let start = left.start".to_owned(),
+            "return start;".to_owned(),
+            "let café start".to_owned(),
+        ];
+        let center = super::super::Center::File {
+            path: "src/a.rs".to_owned(),
+            lines,
+            truncated: false,
+        };
+        let mode = super::super::DiffMode::Unified;
+        let hits = super::hits_on_side(&center, mode, "start", true, 0);
+        assert!(hits.len() > 2);
+        let second = &hits[1];
+        let line = super::line_at(&center, mode, second.row, second.side);
+        assert_eq!(char_slice(line, second.start, second.end), "start");
+        assert!(second.start > 0);
+        assert_eq!(second.row, 0);
+        let later = hits.iter().find(|hit| hit.row == 1).expect("second line");
+        assert_eq!(
+            char_slice(
+                super::line_at(&center, mode, later.row, later.side),
+                later.start,
+                later.end
+            ),
+            "start"
+        );
+        let marked = hits.iter().find(|hit| hit.row == 2).expect("café line");
+        let cafe = "let café start";
+        assert_eq!(char_slice(cafe, marked.start, marked.end), "start");
+        assert_ne!(marked.start, cafe.find("start").expect("byte index"));
+    }
+
+    #[test]
+    fn unified_match_uses_the_painted_row_after_deletions() {
+        let diff = "\
+@@ -1,4 +1,3 @@
+ keep
+-removed alpha
+ pre alpha mid
+ tail alpha end
+";
+        let center = super::super::Center::Diff {
+            path: "src/a.rs".to_owned(),
+            parsed: crate::diff::parse_unified(diff),
+            fallback: false,
+        };
+        let mode = super::super::DiffMode::Unified;
+        let hits = super::hits_on_side(&center, mode, "alpha", true, 0);
+        assert_eq!(hits.len(), 2);
+        let second = &hits[1];
+        let line = super::line_at(&center, mode, second.row, second.side);
+        assert_eq!(line, "tail alpha end");
+        assert_eq!(char_slice(line, second.start, second.end), "alpha");
+        assert!(second.start > 0);
+        assert_ne!(second.row, 1);
+        let first = &hits[0];
+        assert_eq!(
+            super::line_at(&center, mode, first.row, first.side),
+            "pre alpha mid"
+        );
+        assert_eq!(
+            char_slice(
+                super::line_at(&center, mode, first.row, first.side),
+                first.start,
+                first.end
+            ),
+            "alpha"
+        );
+    }
+
+    #[test]
+    fn opening_find_focuses_once() {
+        let mut find = FindState::default();
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Single,
+            },
+        );
+        apply(&mut find, &FindOut::Query("kept".to_owned()));
+        assert!(find.wants_focus());
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Single,
+            },
+        );
+        assert!(find.wants_focus());
+
+        let ctx = egui::Context::default();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 400.0));
+        let input = egui::RawInput {
+            screen_rect: Some(anchor),
+            ..Default::default()
+        };
+        let mut focused_id = None;
+        let output = ctx.run_ui(input, |ui| {
+            let events = show_open(ui, &find, anchor);
+            assert!(events.iter().any(|event| matches!(event, FindOut::Focused)));
+            focused_id = events.iter().find_map(|event| match event {
+                FindOut::Region { edit_id, .. } => Some(*edit_id),
+                _ => None,
+            });
+            let edit_id = focused_id.expect("query field");
+            assert!(ui.ctx().memory(|mem| mem.has_focus(edit_id)));
+            let text = egui::TextEdit::load_state(ui.ctx(), edit_id).expect("query state");
+            let range = text.cursor.char_range().expect("selection");
+            let ends = [range.primary.index.0, range.secondary.index.0];
+            assert!(ends.contains(&0));
+            assert!(ends.contains(&find.query_on(FindPlace::Single).chars().count()));
+            for event in &events {
+                apply(&mut find, event);
+            }
+        });
+        output.drop_without_applying_deltas();
+        assert!(!find.wants_focus());
+
+        let input = egui::RawInput {
+            screen_rect: Some(anchor),
+            time: Some(1.0),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            let events = show_open(ui, &find, anchor);
+            assert!(!events.iter().any(|event| matches!(event, FindOut::Focused)));
+            let edit_id = focused_id.expect("query field");
+            assert!(ui.ctx().memory(|mem| mem.has_focus(edit_id)));
+            for event in &events {
+                apply(&mut find, event);
+            }
+        });
+        output.drop_without_applying_deltas();
+        assert!(!find.wants_focus());
+    }
+
+    fn show_open(ui: &mut egui::Ui, state: &FindState, anchor: egui::Rect) -> Vec<FindOut> {
+        let place = state.showing().unwrap_or(FindPlace::Single);
+        let model = super::FindModel {
+            open: state.is_open(),
+            query: state.query_on(place),
+            place,
+            active: state.cursor_on(place),
+            matches: &[],
+            anchor: Some(anchor),
+            case_sensitive: false,
+            request_focus: state.wants_focus(),
+            keys_blocked: false,
+            clear_scrollbar: true,
+        };
+        ui.push_id(place, |ui| super::show(ui, &model)).inner
     }
 }
