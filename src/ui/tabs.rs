@@ -314,8 +314,7 @@ impl super::ReviewApp {
 
     pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         ui.horizontal_wrapped(|ui| {
-            self.history_group(ui, cmds, HistorySide::Back);
-            self.history_group(ui, cmds, HistorySide::Forward);
+            self.history_controls(ui, cmds);
             let active = self.tabs.active_index();
             let count = self.tabs.len();
             let labels: Vec<String> = self
@@ -341,10 +340,28 @@ impl super::ReviewApp {
         });
     }
 
-    fn history_group(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>, side: HistorySide) {
-        let (id, icon, fallback, step_tip, menu_tip, can_step, labels) = match side {
+    /// Back and Forward, each painted as one split button. The gap is only between the two groups.
+    fn history_controls(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let height = ui.spacing().interact_size.y;
+        let radius = ui.visuals().widgets.inactive.corner_radius.nw;
+        let gap = ui.spacing().item_spacing.x;
+        let probe = history_splits(egui::Pos2::ZERO, height, radius, gap);
+        let size = probe.back.bounds().union(probe.forward.bounds()).size();
+        let (_, rect) = ui.allocate_space(size);
+        let row = history_splits(rect.min, height, radius, gap);
+        self.show_split(ui, cmds, HistorySide::Back, row.back);
+        self.show_split(ui, cmds, HistorySide::Forward, row.forward);
+    }
+
+    fn show_split(
+        &self,
+        ui: &mut egui::Ui,
+        cmds: &mut Vec<Cmd>,
+        side: HistorySide,
+        split: HistorySplit,
+    ) {
+        let (icon, fallback, step_tip, menu_tip, step_enabled, labels) = match side {
             HistorySide::Back => (
-                "history-back",
                 "arrow-left",
                 "Back",
                 "Back in this tab",
@@ -357,7 +374,6 @@ impl super::ReviewApp {
                     .collect::<Vec<_>>(),
             ),
             HistorySide::Forward => (
-                "history-forward",
                 "arrow-right",
                 "Forward",
                 "Forward in this tab",
@@ -371,70 +387,64 @@ impl super::ReviewApp {
             ),
         };
         let menu_enabled = !labels.is_empty();
-        ui.push_id(id, |ui| {
-            let radius = ui.visuals().widgets.inactive.corner_radius;
-            let seam = ui.visuals().widgets.inactive.bg_stroke.width;
-            let height = ui.spacing().interact_size.y;
-            let step_pad = ui.spacing().button_padding;
-            ui.spacing_mut().item_spacing.x = -seam;
-            let step = history_mark_button(
-                ui,
+        let step_sense = if step_enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let menu_sense = if menu_enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let key = side_key(side);
+        let mut step = ui.interact(split.step, ui.make_persistent_id((key, "step")), step_sense);
+        let mut menu = ui.interact(split.menu, ui.make_persistent_id((key, "menu")), menu_sense);
+        if step_enabled {
+            step = step.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if menu_enabled {
+            menu = menu.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        step = step.on_hover_text(step_tip);
+        menu = menu.on_hover_text(menu_tip);
+        paint_split(
+            ui,
+            &SplitPaint {
+                split,
+                step: &step,
+                menu: &menu,
+                step_enabled,
+                menu_enabled,
                 icon,
                 fallback,
-                can_step,
-                egui::CornerRadius {
-                    nw: radius.nw,
-                    ne: 0,
-                    sw: radius.sw,
-                    se: 0,
-                },
-                egui::vec2(height, height),
-            )
-            .on_hover_text(step_tip);
-            let step = point_when(step, can_step);
-            ui.spacing_mut().button_padding.x = (step_pad.x * 0.5).max(2.0);
-            let toggle = history_mark_button(
-                ui,
-                "caret-down",
-                "",
-                menu_enabled,
-                egui::CornerRadius {
-                    nw: 0,
-                    ne: radius.ne,
-                    sw: 0,
-                    se: radius.se,
-                },
-                egui::vec2(0.0, height),
-            )
-            .on_hover_text(menu_tip);
-            let toggle = point_when(toggle, menu_enabled);
-            ui.spacing_mut().button_padding = step_pad;
-            if step.clicked() {
-                cmds.push(match side {
-                    HistorySide::Back => Cmd::Back,
-                    HistorySide::Forward => Cmd::Forward,
-                });
-            }
-            egui::Popup::menu(&toggle).show(|ui| {
-                ui.set_min_width(220.0);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        for (index, label) in labels.iter().enumerate() {
-                            if ui
-                                .button(label)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                cmds.push(match side {
-                                    HistorySide::Back => Cmd::SelectEarlier(index),
-                                    HistorySide::Forward => Cmd::SelectLater(index),
-                                });
-                            }
-                        }
-                    });
+            },
+        );
+        if step_enabled && step.clicked() {
+            cmds.push(match side {
+                HistorySide::Back => Cmd::Back,
+                HistorySide::Forward => Cmd::Forward,
             });
+        }
+        egui::Popup::menu(&menu).show(|ui| {
+            ui.set_min_width(220.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (index, label) in labels.iter().enumerate() {
+                        if ui
+                            .button(label)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            cmds.push(match side {
+                                HistorySide::Back => Cmd::SelectEarlier(index),
+                                HistorySide::Forward => Cmd::SelectLater(index),
+                            });
+                        }
+                    }
+                });
         });
     }
 }
@@ -445,49 +455,232 @@ enum HistorySide {
     Forward,
 }
 
-fn point_when(response: egui::Response, enabled: bool) -> egui::Response {
-    if enabled {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
+fn side_key(side: HistorySide) -> &'static str {
+    match side {
+        HistorySide::Back => "back",
+        HistorySide::Forward => "forward",
     }
 }
 
-fn history_mark_button(
-    ui: &mut egui::Ui,
-    icon: &str,
-    fallback: &str,
-    enabled: bool,
-    radius: egui::CornerRadius,
-    min_size: egui::Vec2,
-) -> egui::Response {
-    let button = match super::app::phosphor_icon(icon) {
-        Some((glyph, font)) => egui::Button::new(egui::RichText::new(glyph.to_string()).font(font))
-            .corner_radius(radius)
-            .min_size(min_size),
-        None if icon == "caret-down" => egui::Button::new(down_triangle())
-            .corner_radius(radius)
-            .min_size(min_size),
-        None => egui::Button::new(fallback.to_owned())
-            .corner_radius(radius)
-            .min_size(min_size),
-    };
-    ui.add_enabled(enabled, button)
+/// One history group: a wider step segment and a narrower menu segment that share an edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HistorySplit {
+    step: egui::Rect,
+    menu: egui::Rect,
+    outer_radius: u8,
+    inner_radius: u8,
 }
 
-/// Downward triangle. Rotation `0.0` points down, same as an egui combo box.
-fn down_triangle() -> egui::Atom<'static> {
-    egui::Atom::paint(egui::vec2(10.0, 8.0), |ui, args| {
-        let rect = egui::Rect::from_center_size(
-            args.rect.center(),
-            egui::vec2(args.rect.width(), args.rect.height() * 0.7),
+impl HistorySplit {
+    fn bounds(self) -> egui::Rect {
+        self.step.union(self.menu)
+    }
+}
+
+/// Back, then a gap, then Forward. Nothing is inserted inside either pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HistorySplitRow {
+    back: HistorySplit,
+    forward: HistorySplit,
+    gap: f32,
+}
+
+fn segment_widths(height: f32) -> (f32, f32) {
+    let step = height + 10.0;
+    let menu = (height * 0.75).min(step * 0.6);
+    (step, menu)
+}
+
+fn split_pair(origin: egui::Pos2, height: f32, outer_radius: u8) -> HistorySplit {
+    let (step_w, menu_w) = segment_widths(height);
+    let step = egui::Rect::from_min_size(origin, egui::vec2(step_w, height));
+    let menu =
+        egui::Rect::from_min_size(egui::pos2(step.max.x, origin.y), egui::vec2(menu_w, height));
+    let limit = (height / 2.0).min(menu_w / 2.0).floor().max(0.0) as u8;
+    HistorySplit {
+        step,
+        menu,
+        outer_radius: outer_radius.min(limit),
+        inner_radius: 0,
+    }
+}
+
+fn history_splits(origin: egui::Pos2, height: f32, outer_radius: u8, gap: f32) -> HistorySplitRow {
+    let back = split_pair(origin, height, outer_radius);
+    let forward = split_pair(
+        egui::pos2(back.menu.max.x + gap, origin.y),
+        height,
+        outer_radius,
+    );
+    HistorySplitRow { back, forward, gap }
+}
+
+fn segment_corners(split: HistorySplit, left: bool) -> egui::CornerRadius {
+    if left {
+        egui::CornerRadius {
+            nw: split.outer_radius,
+            ne: split.inner_radius,
+            sw: split.outer_radius,
+            se: split.inner_radius,
+        }
+    } else {
+        egui::CornerRadius {
+            nw: split.inner_radius,
+            ne: split.outer_radius,
+            sw: split.inner_radius,
+            se: split.outer_radius,
+        }
+    }
+}
+
+fn segment_fill(ui: &egui::Ui, response: &egui::Response, enabled: bool) -> egui::Color32 {
+    if enabled {
+        ui.style().interact(response).weak_bg_fill
+    } else {
+        ui.visuals().widgets.inactive.weak_bg_fill
+    }
+}
+
+fn mark_color(ui: &egui::Ui, response: &egui::Response, enabled: bool) -> egui::Color32 {
+    if enabled {
+        ui.style().interact(response).fg_stroke.color
+    } else {
+        ui.visuals().widgets.noninteractive.fg_stroke.color
+    }
+}
+
+fn split_stroke(ui: &egui::Ui, hot: bool) -> egui::Stroke {
+    let color = if hot {
+        ui.visuals().widgets.hovered.bg_stroke.color
+    } else {
+        let fill = ui.visuals().widgets.inactive.weak_bg_fill;
+        let quiet = ui.visuals().widgets.noninteractive.fg_stroke.color;
+        egui::Color32::from_rgb(
+            ((u16::from(fill.r()) + u16::from(quiet.r())) / 2) as u8,
+            ((u16::from(fill.g()) + u16::from(quiet.g())) / 2) as u8,
+            ((u16::from(fill.b()) + u16::from(quiet.b())) / 2) as u8,
+        )
+    };
+    egui::Stroke::new(1.0, color)
+}
+
+struct SplitPaint<'a> {
+    split: HistorySplit,
+    step: &'a egui::Response,
+    menu: &'a egui::Response,
+    step_enabled: bool,
+    menu_enabled: bool,
+    icon: &'a str,
+    fallback: &'a str,
+}
+
+/// Stock buttons each own a rounded frame, so this pair is one rect with two click regions.
+fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
+    let split = paint.split;
+    let step = paint.step;
+    let menu = paint.menu;
+    let step_enabled = paint.step_enabled;
+    let menu_enabled = paint.menu_enabled;
+    let icon = paint.icon;
+    let fallback = paint.fallback;
+    let painter = ui.painter();
+    let bounds = split.bounds();
+    let outline = egui::CornerRadius::same(split.outer_radius);
+    painter.rect(
+        bounds,
+        outline,
+        ui.visuals().widgets.inactive.weak_bg_fill,
+        egui::Stroke::NONE,
+        egui::StrokeKind::Inside,
+    );
+    if step_enabled && (step.hovered() || step.is_pointer_button_down_on()) {
+        painter.rect(
+            split.step,
+            segment_corners(split, true),
+            segment_fill(ui, step, true),
+            egui::Stroke::NONE,
+            egui::StrokeKind::Inside,
         );
-        ui.painter().add(egui::Shape::rotated_triangle(
-            rect,
-            0.0,
-            args.fallback_text_color,
-        ));
-    })
+    }
+    if menu_enabled && (menu.hovered() || menu.is_pointer_button_down_on()) {
+        painter.rect(
+            split.menu,
+            segment_corners(split, false),
+            segment_fill(ui, menu, true),
+            egui::Stroke::NONE,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let hot = (step_enabled && step.hovered()) || (menu_enabled && menu.hovered());
+    let stroke = split_stroke(ui, hot);
+    let seam = split.step.max.x;
+    let inset = stroke.width;
+    painter.line_segment(
+        [
+            egui::pos2(seam, bounds.min.y + inset),
+            egui::pos2(seam, bounds.max.y - inset),
+        ],
+        stroke,
+    );
+    painter.rect(
+        bounds,
+        outline,
+        egui::Color32::TRANSPARENT,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+    paint_mark(
+        ui,
+        split.step,
+        icon,
+        fallback,
+        16.0,
+        mark_color(ui, step, step_enabled),
+    );
+    paint_mark(
+        ui,
+        split.menu,
+        "caret-down",
+        "",
+        11.0,
+        mark_color(ui, menu, menu_enabled),
+    );
+}
+
+fn paint_mark(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    icon: &str,
+    fallback: &str,
+    size: f32,
+    color: egui::Color32,
+) {
+    let painter = ui.painter();
+    match super::app::phosphor_icon(icon) {
+        Some((glyph, mut font)) => {
+            font.size = size;
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                glyph.to_string(),
+                font,
+                color,
+            );
+        }
+        None if icon == "caret-down" => {
+            let tri = egui::Rect::from_center_size(rect.center(), egui::vec2(8.0, 5.0));
+            painter.add(egui::Shape::rotated_triangle(tri, 0.0, color));
+        }
+        None => {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                fallback,
+                egui::FontId::proportional(size),
+                color,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -521,5 +714,28 @@ mod tests {
             super::super::text_view::diff_row_for_line(&parsed, 2, super::super::DiffMode::Unified),
             Some(2)
         );
+    }
+
+    #[test]
+    fn history_controls_are_two_split_groups() {
+        let row = super::history_splits(egui::pos2(4.0, 8.0), 20.0, 6, 8.0);
+        assert!(row.gap > 0.0);
+        for split in [row.back, row.forward] {
+            assert!(split.menu.width() < split.step.width());
+            assert_eq!(split.step.height(), split.menu.height());
+            assert_eq!(split.step.max.x, split.menu.min.x);
+            assert_eq!(split.inner_radius, 0);
+            assert!(split.outer_radius > 0);
+            let left = super::segment_corners(split, true);
+            let right = super::segment_corners(split, false);
+            assert_eq!(left.ne, 0);
+            assert_eq!(left.se, 0);
+            assert_eq!(left.nw, split.outer_radius);
+            assert_eq!(right.nw, 0);
+            assert_eq!(right.sw, 0);
+            assert_eq!(right.ne, split.outer_radius);
+        }
+        assert_eq!(row.forward.step.min.x - row.back.menu.max.x, row.gap);
+        assert!(row.back.bounds().max.x < row.forward.bounds().min.x);
     }
 }
