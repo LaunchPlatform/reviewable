@@ -518,7 +518,7 @@ fn index_file(root: &Path, path: &Path, parser: &mut Parser, index: &mut SymbolI
     let rel = rel_slash(root, path).unwrap_or_else(|| path.display().to_string());
     let before = index.symbols.len();
     let root_node = tree.root_node();
-    walk(
+    let capped = walk(
         root_node,
         &src,
         &rel,
@@ -528,10 +528,14 @@ fn index_file(root: &Path, path: &Path, parser: &mut Parser, index: &mut SymbolI
         Scope {
             in_function: false,
             end: line_no(root_node.end_position().row),
+            file_base: before,
         },
     );
     if index.symbols.len() - before > MAX_SYMBOLS_PER_FILE {
         index.symbols.truncate(before + MAX_SYMBOLS_PER_FILE);
+        index.truncated = true;
+    }
+    if capped {
         index.truncated = true;
     }
     index.files_indexed += 1;
@@ -541,10 +545,13 @@ fn index_file(root: &Path, path: &Path, parser: &mut Parser, index: &mut SymbolI
 struct Scope {
     in_function: bool,
     end: u32,
+    /// Length of the index before this file. The cap counts symbols in the file, not the repo.
+    file_base: usize,
 }
 
 const BINDING: &str = "binding";
 
+/// `true` when this file hit the symbol cap and later nodes were left unread.
 fn walk(
     node: Node<'_>,
     src: &str,
@@ -553,9 +560,12 @@ fn walk(
     enclosing: Option<&str>,
     depth: usize,
     scope: Scope,
-) {
-    if depth > 64 || out.len() >= MAX_SYMBOLS_PER_FILE {
-        return;
+) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    if out.len().saturating_sub(scope.file_base) >= MAX_SYMBOLS_PER_FILE {
+        return true;
     }
     let mut child_scope = scope;
     if is_function_scope(node.kind()) {
@@ -585,13 +595,7 @@ fn walk(
                 scope_end: None,
             },
         );
-        let count = node.child_count();
-        for child_index in 0..count {
-            if let Some(child) = node.child(child_index) {
-                walk(child, src, path, out, Some(&name), depth + 1, child_scope);
-            }
-        }
-        return;
+        return walk_children(node, src, path, out, Some(&name), depth, child_scope);
     }
     if let Some(kind) = classify(node.kind())
         && let Some(name) = name_from(node, src)
@@ -618,20 +622,29 @@ fn walk(
         } else {
             enclosing
         };
-        let count = node.child_count();
-        for child_index in 0..count {
-            if let Some(child) = node.child(child_index) {
-                walk(child, src, path, out, next, depth + 1, child_scope);
-            }
-        }
-        return;
+        return walk_children(node, src, path, out, next, depth, child_scope);
     }
+    walk_children(node, src, path, out, enclosing, depth, child_scope)
+}
+
+fn walk_children(
+    node: Node<'_>,
+    src: &str,
+    path: &str,
+    out: &mut Vec<Symbol>,
+    enclosing: Option<&str>,
+    depth: usize,
+    scope: Scope,
+) -> bool {
     let count = node.child_count();
     for child_index in 0..count {
-        if let Some(child) = node.child(child_index) {
-            walk(child, src, path, out, enclosing, depth + 1, child_scope);
+        if let Some(child) = node.child(child_index)
+            && walk(child, src, path, out, enclosing, depth + 1, scope)
+        {
+            return true;
         }
     }
+    false
 }
 
 struct Defn<'a> {
@@ -1479,5 +1492,120 @@ fn target() {}
                 .any(|symbol| symbol.path == "src/big.rs")
         );
         assert!(index.files_skipped >= 1);
+    }
+
+    #[test]
+    fn pub_super_fn_is_callable_after_an_earlier_file_fills_the_cap() {
+        let temp = temp_dir();
+        let mut filler = String::from("fn filler() {\n");
+        for index in 0..2_100 {
+            filler.push_str(&format!("    let v{index} = {index};\n"));
+        }
+        filler.push_str("}\n");
+        fs::write(temp.0.join("a_fill.rs"), filler).unwrap();
+        fs::write(temp.0.join("m_other.rs"), "fn ease_to_line() {}\n").unwrap();
+        fs::write(
+            temp.0.join("z_call.rs"),
+            "\
+pub(super) fn scroll_code() {
+    ease_to_line(ui, line, range.start, rows);
+}
+pub(super) fn ease_to_line(ui: u32, line: u32, first_row: usize, rows: usize) {}
+pub(crate) fn crate_fn() {}
+pub(in crate::ui) fn in_path() {}
+fn private_fn() {}
+fn outer() {
+    fn nested() {
+        ease_to_line(ui, line, range.start, rows);
+    }
+    let message = 1;
+    let _ = message;
+}
+struct Unit;
+impl Unit {
+    pub(super) fn method(&self) {}
+}
+trait Task {
+    fn work(&self);
+}
+",
+        )
+        .unwrap();
+        let index = index_repo(&temp.0);
+        let find = |name: &str, path: &str| {
+            index
+                .symbols
+                .iter()
+                .find(|symbol| symbol.name == name && symbol.path == path)
+                .unwrap_or_else(|| panic!("missing {name} in {path}"))
+        };
+        let ease = find("ease_to_line", "z_call.rs");
+        let scroll = find("scroll_code", "z_call.rs");
+        let call_line = scroll.start_line + 1;
+        assert_eq!(ease.kind, "function");
+        assert!(index.toolbar_target("ease_to_line", "z_call.rs", Some(ease.start_line)));
+        assert!(index.toolbar_target("ease_to_line", "z_call.rs", Some(call_line)));
+        let resolved = index
+            .resolve_at("ease_to_line", "z_call.rs", Some(call_line))
+            .unwrap();
+        assert_eq!(resolved.best.path, "z_call.rs");
+        assert_eq!(resolved.best.start_line, ease.start_line);
+        assert_eq!(resolved.best.kind, "function");
+        assert!(
+            resolved
+                .alternatives
+                .iter()
+                .any(|symbol| symbol.path == "m_other.rs" && symbol.name == "ease_to_line")
+        );
+        for name in [
+            "crate_fn",
+            "in_path",
+            "private_fn",
+            "nested",
+            "method",
+            "work",
+        ] {
+            let symbol = find(name, "z_call.rs");
+            assert_eq!(symbol.kind, "function", "{name}");
+            assert!(
+                index.toolbar_target(name, "z_call.rs", Some(symbol.start_line)),
+                "{name}"
+            );
+        }
+        let message = find("message", "z_call.rs");
+        assert_eq!(message.kind, "binding");
+        assert!(!index.toolbar_target("message", "z_call.rs", Some(message.start_line)));
+        let path = index.textual_call_path("ease_to_line");
+        assert!(path.definitions >= 2);
+        assert!(path.chains.iter().any(|chain| {
+            chain.iter().any(|site| {
+                site.name == "scroll_code"
+                    && site.path == "z_call.rs"
+                    && site.line == scroll.start_line
+            })
+        }));
+        let from = format!("{}:{}:scroll_code", scroll.path, scroll.start_line);
+        let to = format!("{}:{}:ease_to_line", ease.path, ease.start_line);
+        let sites = super::sites_for_edge(&index, &from, &to);
+        assert!(
+            sites.iter().any(|site| {
+                site.line == call_line && site.path == "z_call.rs" && site.text == "ease_to_line("
+            }),
+            "{sites:?}"
+        );
+        let nested = find("nested", "z_call.rs");
+        let nested_sites = super::call_sites_in(nested, "ease_to_line");
+        assert!(
+            nested_sites
+                .iter()
+                .any(|site| site.text == "ease_to_line(" && site.path == "z_call.rs")
+        );
+        assert!(index.truncated);
+        assert!(
+            index
+                .symbols
+                .iter()
+                .any(|symbol| symbol.path == "z_call.rs")
+        );
     }
 }
