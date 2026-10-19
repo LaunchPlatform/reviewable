@@ -1299,7 +1299,7 @@ fn cap_diff(mut text: String) -> String {
 }
 
 fn fallback_default(branches: &[String]) -> String {
-    for candidate in ["main", "master", "trunk"] {
+    for candidate in ["master", "main", "trunk"] {
         if branches.iter().any(|branch| branch == candidate) {
             return candidate.to_owned();
         }
@@ -1382,6 +1382,12 @@ mod tests {
         git(dir, &["init", "-b", "main"]);
         git(dir, &["config", "user.email", "test@example.com"]);
         git(dir, &["config", "user.name", "Test"]);
+    }
+
+    #[test]
+    fn branch_list_with_master_and_main_selects_master() {
+        let branches = vec!["main".to_owned(), "master".to_owned()];
+        assert_eq!(super::fallback_default(&branches), "master");
     }
 
     #[test]
