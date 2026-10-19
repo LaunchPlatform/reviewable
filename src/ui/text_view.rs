@@ -223,7 +223,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             } else {
                 Some(session.review_oid.as_str())
             };
-            hunk_bar(ui, path, commit, &parsed.lines, hunk_at, cmds);
+            hunk_bar(ui, path, commit, &parsed.lines, hunk_at, split, cmds);
             let mut env = PaintEnv {
                 code,
                 pointer: pointer_frame(ui.ctx()),
@@ -356,6 +356,7 @@ pub(super) fn hunk_bar(
     commit: Option<&str>,
     lines: &[DiffLine],
     current: u32,
+    split: bool,
     cmds: &mut Vec<Cmd>,
 ) {
     let mut marks = crate::diff::hunk_marks(lines);
@@ -365,16 +366,22 @@ pub(super) fn hunk_bar(
     if marks.is_empty() {
         return;
     }
-    let previous = crate::diff::prev_hunk_line(lines, current);
-    let next = crate::diff::next_hunk_line(lines, current);
+    let unified = if split {
+        None
+    } else {
+        Some(crate::diff::unified_model(lines))
+    };
+    let reveal = |mark: &crate::diff::HunkMark| hunk_reveal(mark, split, unified.as_ref());
+    let previous = crate::diff::prev_hunk(&marks, current);
+    let next = crate::diff::next_hunk(&marks, current);
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(previous.is_some(), egui::Button::new("Previous hunk"))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
-            && let Some(line) = previous
+            && let Some(mark) = previous
         {
-            cmds.push(Cmd::RevealLine(line));
+            cmds.push(reveal(mark));
         }
         for (index, mark) in marks.iter().enumerate() {
             let label = hunk_button_label(index, &mark.label, mark.line);
@@ -387,18 +394,39 @@ pub(super) fn hunk_bar(
                 .inner
                 .clicked()
             {
-                cmds.push(Cmd::RevealLine(mark.line));
+                cmds.push(reveal(mark));
             }
         }
         if ui
             .add_enabled(next.is_some(), egui::Button::new("Next hunk"))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
-            && let Some(line) = next
+            && let Some(mark) = next
         {
-            cmds.push(Cmd::RevealLine(line));
+            cmds.push(reveal(mark));
         }
     });
+}
+
+/// Scroll target for one hunk. `row` is a 1-based viewport row. The source
+/// line is only the button identity and, in split, the pulsed gutter number.
+fn hunk_reveal(
+    mark: &crate::diff::HunkMark,
+    split: bool,
+    unified: Option<&crate::diff::UnifiedModel<'_>>,
+) -> Cmd {
+    let nav = if split {
+        Some(mark.line)
+    } else {
+        unified
+            .and_then(|model| model.rows.get(mark.unified_row))
+            .and_then(|row| row.new_no)
+    };
+    Cmd::RevealHunk {
+        line: mark.line,
+        row: crate::diff::hunk_scroll_row(mark, split),
+        nav,
+    }
 }
 
 pub(super) fn hunk_button_label(index: usize, label: &str, line: u32) -> String {
@@ -567,13 +595,15 @@ pub(super) fn scroll_code(
     (hit, Some(output.inner_rect))
 }
 
-/// Scroll toward `line` over [`JUMP_SECS`] when it is outside the viewport.
-/// A line already on screen is left where it is so the pulse can mark it.
-pub(super) fn ease_to_line(ui: &mut egui::Ui, line: u32, first_row: usize, rows: usize) {
-    if rows == 0 {
+/// Scroll toward a 1-based viewport row over [`JUMP_SECS`] when it is outside
+/// the viewport. A row already on screen is left where it is so the pulse can
+/// mark it. `row` is not a source line. A file's line number matches its row.
+/// A diff passes the visible row from the hunk map or from `diff_row_for_line`.
+pub(super) fn ease_to_line(ui: &mut egui::Ui, row: u32, first_row: usize, rows: usize) {
+    let Some(index) = scrolled_row(row, rows) else {
         return;
-    }
-    let row = (line.saturating_sub(1) as usize).min(rows - 1);
+    };
+    let row = index;
     let content_top = ui.max_rect().top() - first_row as f32 * ROW_H;
     let y = content_top + row as f32 * ROW_H;
     let clip = ui.clip_rect();
@@ -590,6 +620,15 @@ pub(super) fn ease_to_line(ui: &mut egui::Ui, line: u32, first_row: usize, rows:
         Some(egui::Align::Center),
         egui::style::ScrollAnimation::duration(JUMP_SECS),
     );
+}
+
+/// 0-based index for a 1-based viewport row. The argument is a row, not a
+/// source line, so callers must not pass `line` from a diff hunk.
+pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
+    if rows == 0 {
+        return None;
+    }
+    Some((row.saturating_sub(1) as usize).min(rows - 1))
 }
 
 pub(super) fn unified_spans<'a>(
@@ -2588,5 +2627,57 @@ fn greet() {
         let mut open = Some(0);
         crate::diff::deletion_click(&mut open, crate::diff::DeletionClick::Outside);
         assert_eq!(open, None);
+    }
+
+    #[test]
+    fn hunk_reveal_scrolls_to_the_mapped_row() {
+        let diff = "\
+@@ -1,1 +1,1 @@
+ alpha
+@@ -40,1 +40,1 @@ later
+ beta
+@@ -80,1 +80,1 @@ end
+ gamma
+";
+        let parsed = crate::diff::parse_unified(diff);
+        let mut marks = crate::diff::hunk_marks(&parsed.lines);
+        let oid = "0123456789abcdef0123456789abcdef01234567";
+        for mark in &mut marks {
+            mark.address = reviewable_model::line_address(Some(oid), "src/a.rs", mark.line);
+        }
+        let unified = crate::diff::unified_model(&parsed.lines);
+        let rows = unified.rows.len();
+        let mut current = 0;
+        let mut landed = Vec::new();
+        while let Some(mark) = crate::diff::next_hunk(&marks, current) {
+            let address = reviewable_model::address::parse(&mark.address).unwrap();
+            assert_eq!(address.line(), Some(mark.line));
+            assert!(mark.address.starts_with("reviewable://commit/"));
+            let cmd = super::hunk_reveal(mark, false, Some(&unified));
+            let super::super::Cmd::RevealHunk { line, row, nav } = cmd else {
+                panic!("hunk buttons reveal a viewport row");
+            };
+            assert_eq!(line, mark.line);
+            assert_eq!(nav, unified.rows[mark.unified_row].new_no);
+            let index = super::scrolled_row(row, rows).unwrap();
+            assert_eq!(index, mark.unified_row);
+            assert_eq!(row, crate::diff::hunk_scroll_row(mark, false));
+            landed.push(index);
+            current = mark.line;
+        }
+        assert_eq!(landed, vec![0, 2, 4]);
+        let beta = marks.iter().find(|mark| mark.line == 40).unwrap();
+        assert_ne!(super::scrolled_row(beta.line, rows), Some(beta.unified_row));
+
+        let split = super::hunk_reveal(&marks[1], true, None);
+        let super::super::Cmd::RevealHunk { row, nav, .. } = split else {
+            panic!("split reveal");
+        };
+        assert_eq!(nav, Some(marks[1].line));
+        assert_eq!(
+            super::scrolled_row(row, parsed.rows.len()),
+            Some(marks[1].split_row)
+        );
+        assert_ne!(marks[1].split_row, (marks[1].line as usize) - 1);
     }
 }

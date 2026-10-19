@@ -164,6 +164,7 @@ impl super::ReviewApp {
                         session.center = Center::None;
                         session.highlight_line = None;
                         session.scroll_line = None;
+                        session.scroll_row = None;
                         session.land_name.clear();
                     }
                 }

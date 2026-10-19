@@ -213,19 +213,29 @@ pub struct HunkMark {
     pub label: String,
     pub line: u32,
     /// Address of this hunk in the view that owns the diff. Empty until the
-    /// window knows the commit. Next and previous still move by `line`.
+    /// window knows the commit. The form is `reviewable://…#L<line>`.
+    /// Scrolling uses [`HunkMark::unified_row`] or [`HunkMark::split_row`].
     pub address: String,
+    /// 0-based row in the unified column. Pure deletions are not rows there,
+    /// so this is the review row the hunk is drawn against.
+    pub unified_row: usize,
+    /// 0-based row in the split view, which still shows deletions.
+    pub split_row: usize,
 }
 
-/// First source line of each hunk. `line` is the new side, or the old side
-/// when the hunk only removes lines. A header with no function context still counts.
+/// First source line of each hunk, plus the visible row in each diff view.
+///
+/// `line` is the new side, or the old side when the hunk only removes lines.
+/// A header with no function context still counts. The rows are indexes into
+/// the painted columns, not `line - 1`.
 pub fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
+    let rows = visible_rows(lines);
     let mut marks = Vec::new();
     let mut last_new: Option<u32> = None;
     let mut last_old: Option<u32> = None;
     let mut pending_label: Option<String> = None;
     let mut after_hunk = false;
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
         if line.kind == LineKind::Hunk {
             pending_label = Some(line.text.clone());
             after_hunk = true;
@@ -245,6 +255,8 @@ pub fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
                 label: pending_label.take().unwrap_or_default(),
                 line: number,
                 address: String::new(),
+                unified_row: rows.unified_row[index],
+                split_row: rows.split_row[index],
             });
             after_hunk = false;
             pending_label = None;
@@ -259,19 +271,162 @@ pub fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
     marks
 }
 
-/// Line the Next hunk control moves to. `current` is the line already shown.
-pub fn next_hunk_line(lines: &[DiffLine], current: u32) -> Option<u32> {
-    hunk_marks(lines)
-        .into_iter()
-        .map(|mark| mark.line)
-        .find(|line| *line > current)
+/// Next hunk in file order. `current` is that hunk's source line, or `0`
+/// when none is selected. A later deletion can have a smaller line number
+/// than an earlier insertion, so the walk follows the marks, not the numbers.
+pub fn next_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+    if let Some(index) = marks.iter().position(|mark| mark.line == current) {
+        return marks.get(index + 1);
+    }
+    if current == 0 {
+        return marks.first();
+    }
+    marks.iter().find(|mark| mark.line > current)
 }
 
-pub fn prev_hunk_line(lines: &[DiffLine], current: u32) -> Option<u32> {
-    hunk_marks(lines)
-        .into_iter()
-        .map(|mark| mark.line)
-        .rfind(|line| *line < current)
+pub fn prev_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+    let index = marks.iter().position(|mark| mark.line == current)?;
+    if index == 0 {
+        None
+    } else {
+        marks.get(index - 1)
+    }
+}
+
+/// 1-based viewport row for the scroller. This is not the source line.
+pub fn hunk_scroll_row(mark: &HunkMark, split: bool) -> u32 {
+    let row = if split {
+        mark.split_row
+    } else {
+        mark.unified_row
+    };
+    u32::try_from(row).unwrap_or(u32::MAX).saturating_add(1)
+}
+
+struct VisibleRows {
+    unified_row: Vec<usize>,
+    split_row: Vec<usize>,
+}
+
+struct RowCursor {
+    split_len: usize,
+    pending_del: Vec<usize>,
+    pending_add: Vec<usize>,
+    unified_len: usize,
+    pending_unified: Vec<usize>,
+    last_review: Option<usize>,
+    last_hunk: Option<usize>,
+    unified_row: Vec<usize>,
+    split_row: Vec<usize>,
+}
+
+impl RowCursor {
+    fn new(len: usize) -> Self {
+        Self {
+            split_len: 0,
+            pending_del: Vec::new(),
+            pending_add: Vec::new(),
+            unified_len: 0,
+            pending_unified: Vec::new(),
+            last_review: None,
+            last_hunk: None,
+            unified_row: vec![0; len],
+            split_row: vec![0; len],
+        }
+    }
+
+    fn flush_split(&mut self) {
+        let count = self.pending_del.len().max(self.pending_add.len());
+        for index in 0..count {
+            let row = self.split_len + index;
+            if let Some(&line) = self.pending_del.get(index) {
+                self.split_row[line] = row;
+            }
+            if let Some(&line) = self.pending_add.get(index) {
+                self.split_row[line] = row;
+            }
+        }
+        self.split_len += count;
+        self.pending_del.clear();
+        self.pending_add.clear();
+    }
+
+    fn place_unified(&mut self, row: usize) {
+        for line in self.pending_unified.drain(..) {
+            self.unified_row[line] = row;
+        }
+    }
+
+    /// Deletions sit on the previous review line, or on a hunk header when
+    /// the file has not reached one yet. Same rule as [`unified_model`].
+    fn place_on_previous(&mut self) {
+        if self.pending_unified.is_empty() {
+            return;
+        }
+        if let Some(row) = self.last_review.or(self.last_hunk) {
+            self.place_unified(row);
+        }
+    }
+
+    fn finish(&mut self) {
+        self.flush_split();
+        self.place_on_previous();
+        if self.pending_unified.is_empty() {
+            return;
+        }
+        let row = self.unified_len;
+        self.unified_len += 1;
+        self.place_unified(row);
+    }
+}
+
+/// Viewport row of every diff line. Unified omits pure deletions and anchors
+/// them on the review row that draws their gutter mark.
+fn visible_rows(lines: &[DiffLine]) -> VisibleRows {
+    let mut cursor = RowCursor::new(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        match line.kind {
+            LineKind::Hunk => {
+                cursor.flush_split();
+                cursor.place_on_previous();
+                cursor.unified_row[index] = cursor.unified_len;
+                cursor.split_row[index] = cursor.split_len;
+                cursor.last_hunk = Some(cursor.unified_len);
+                cursor.unified_len += 1;
+                cursor.split_len += 1;
+            }
+            LineKind::Removed => {
+                if !cursor.pending_add.is_empty() {
+                    cursor.flush_split();
+                }
+                cursor.pending_del.push(index);
+                cursor.pending_unified.push(index);
+            }
+            LineKind::Added => {
+                let row = cursor.unified_len;
+                cursor.unified_row[index] = row;
+                cursor.unified_len += 1;
+                cursor.place_unified(row);
+                cursor.last_review = Some(row);
+                cursor.pending_add.push(index);
+            }
+            LineKind::Context => {
+                cursor.flush_split();
+                let row = cursor.unified_len;
+                cursor.unified_row[index] = row;
+                cursor.split_row[index] = cursor.split_len;
+                cursor.unified_len += 1;
+                cursor.split_len += 1;
+                cursor.place_unified(row);
+                cursor.last_review = Some(row);
+            }
+        }
+    }
+    cursor.finish();
+    VisibleRows {
+        unified_row: cursor.unified_row,
+        split_row: cursor.split_row,
+    }
 }
 
 /// One removed line carried by a gutter mark. It is not a row in the unified column.
@@ -451,8 +606,11 @@ mod tests {
     use super::LineKind;
     use super::deletion_click;
     use super::deletion_mark_label;
-    use super::next_hunk_line;
+    use super::hunk_marks;
+    use super::hunk_scroll_row;
+    use super::next_hunk;
     use super::parse_unified;
+    use super::prev_hunk;
     use super::unified_model;
     use super::unified_row_for_line;
 
@@ -535,7 +693,10 @@ diff --git a/a.rs b/a.rs
  beta
 ";
         let parsed = parse_unified(diff);
-        assert_eq!(next_hunk_line(&parsed.lines, 1), Some(40));
+        assert_eq!(
+            next_hunk(&hunk_marks(&parsed.lines), 1).map(|mark| mark.line),
+            Some(40)
+        );
     }
 
     #[test]
@@ -594,6 +755,138 @@ diff --git a/a.rs b/a.rs
         assert_eq!(open, None);
         assert_eq!(unified_row_for_line(&model, 1), Some(0));
         assert_eq!(unified_row_for_line(&model, 2), Some(0));
+    }
+
+    #[test]
+    fn next_hunk_walks_distinct_rows_in_order() {
+        let diff = "\
+@@ -1,1 +1,1 @@
+ alpha
+@@ -40,1 +40,1 @@ later
+ beta
+@@ -80,1 +80,1 @@ end
+ gamma
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 3);
+        assert_eq!(
+            marks.iter().map(|mark| mark.line).collect::<Vec<_>>(),
+            vec![1, 40, 80]
+        );
+        let mut current = 0;
+        let mut rows = Vec::new();
+        while let Some(mark) = next_hunk(&marks, current) {
+            rows.push(mark.unified_row);
+            current = mark.line;
+            assert!(rows.len() <= marks.len());
+        }
+        assert_eq!(rows, vec![0, 2, 4]);
+        assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(prev_hunk(&marks, 80).map(|mark| mark.unified_row), Some(2));
+        assert_eq!(prev_hunk(&marks, 40).map(|mark| mark.line), Some(1));
+        assert!(prev_hunk(&marks, 1).is_none());
+        let row_count = unified_model(&parsed.lines).rows.len();
+        let treated_as_lines = marks
+            .iter()
+            .map(|mark| (mark.line.saturating_sub(1) as usize).min(row_count - 1))
+            .collect::<Vec<_>>();
+        assert_ne!(rows, treated_as_lines);
+        assert_eq!(
+            marks
+                .iter()
+                .map(|mark| hunk_scroll_row(mark, false))
+                .collect::<Vec<_>>(),
+            vec![1, 3, 5]
+        );
+    }
+
+    #[test]
+    fn hunk_that_starts_after_line_one_is_not_row_n_minus_one() {
+        let diff = "\
+@@ -40,2 +40,2 @@
+ beta
+ gamma
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].line, 40);
+        assert_eq!(marks[0].unified_row, 0);
+        assert_eq!(marks[0].split_row, 0);
+        let rows = unified_model(&parsed.lines).rows.len();
+        let treated_as_line = (marks[0].line.saturating_sub(1) as usize).min(rows - 1);
+        assert_ne!(marks[0].unified_row, treated_as_line);
+        assert_ne!(hunk_scroll_row(&marks[0], false), marks[0].line);
+        assert_eq!(next_hunk(&marks, 0).map(|mark| mark.unified_row), Some(0));
+    }
+
+    #[test]
+    fn unified_next_hunk_lands_on_the_hunk_not_a_shifted_row() {
+        let diff = "\
+@@ -1,0 +1,5 @@
++a
++b
++c
++d
++e
+@@ -2,2 +6,1 @@ next
+-old
+ kept
+";
+        let parsed = parse_unified(diff);
+        let model = unified_model(&parsed.lines);
+        assert!(model.rows.iter().all(|row| row.kind != LineKind::Removed));
+        assert!(model.rows.iter().all(|row| row.text != "old"));
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 2);
+        let next = next_hunk(&marks, marks[0].line).unwrap();
+        assert_eq!(next.line, 2);
+        assert_eq!(model.rows[next.unified_row].text, "kept");
+        // A new-side lookup of the deleted line number stops on `b`.
+        let shifted = unified_row_for_line(&model, next.line).unwrap();
+        assert_eq!(model.rows[shifted].text, "b");
+        assert_ne!(next.unified_row, shifted);
+        let with_deletions = parsed
+            .lines
+            .iter()
+            .position(|line| line.text == "kept")
+            .unwrap();
+        assert_ne!(next.unified_row, with_deletions);
+    }
+
+    #[test]
+    fn split_hunk_lands_on_its_own_row() {
+        let diff = "\
+@@ -1,3 +1,1 @@
+-old one
+-old two
++new line
+@@ -20,1 +18,1 @@ later
+ tail
+ more
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert!(marks.len() >= 2);
+        let next = next_hunk(&marks, marks[0].line).unwrap();
+        let split_tail = parsed
+            .rows
+            .iter()
+            .position(|row| row.right_text.as_deref() == Some("tail"))
+            .unwrap();
+        assert_eq!(next.split_row, split_tail);
+        assert_eq!(
+            parsed.rows[next.split_row].right_text.as_deref(),
+            Some("tail")
+        );
+        let row_count = parsed.rows.len();
+        let treated_as_line = (next.line.saturating_sub(1) as usize).min(row_count - 1);
+        assert_ne!(next.split_row, treated_as_line);
+        let unified = unified_model(&parsed.lines);
+        assert!(unified.rows.iter().all(|row| row.kind != LineKind::Removed));
+        assert_eq!(unified.rows[next.unified_row].text, "tail");
+        assert_ne!(next.unified_row, next.split_row);
     }
 
     #[test]
