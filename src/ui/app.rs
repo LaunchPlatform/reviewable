@@ -16,6 +16,7 @@ use super::JumpMotion;
 use super::MenuPick;
 use super::Session;
 use super::SideTab;
+use crate::symbols::NameRole;
 use crate::symbols::SymbolIndex;
 use iconflow::Pack;
 use iconflow::Size;
@@ -755,14 +756,20 @@ impl super::ReviewApp {
         }
     }
 
-    pub(super) fn cursor_from(&self, name: &str, file: &str, line: Option<u32>) -> CursorInfo {
+    pub(super) fn cursor_from(
+        &self,
+        name: &str,
+        file: &str,
+        line: Option<u32>,
+        role: NameRole,
+    ) -> CursorInfo {
         let Some(session) = &self.session else {
             return empty_cursor(name, file, false);
         };
         if !session.index_ready {
             return empty_cursor(name, file, true);
         }
-        let resolved = session.index.resolve_at(name, file, line);
+        let resolved = session.index.resolve_role(name, file, line, role);
         let best = resolved.as_ref().map(|item| item.best.clone());
         let alternatives = resolved
             .map(|item| item.alternatives.into_iter().cloned().collect())
@@ -774,6 +781,27 @@ impl super::ReviewApp {
             alternatives,
             enclosing,
             from_file: file.to_owned(),
+            pending_index: false,
+        }
+    }
+
+    pub(super) fn cursor_pinned(&self, name: &str, path: &str, line: u32) -> CursorInfo {
+        let Some(session) = &self.session else {
+            return empty_cursor(name, path, false);
+        };
+        if !session.index_ready {
+            return empty_cursor(name, path, true);
+        }
+        let Some(resolved) = session.index.pin(name, path, line) else {
+            return self.cursor_from(name, path, Some(line), NameRole::Value);
+        };
+        let enclosing = session.index.enclosing_function(path, line).cloned();
+        CursorInfo {
+            query: name.to_owned(),
+            best: Some(resolved.best.clone()),
+            alternatives: resolved.alternatives.into_iter().cloned().collect(),
+            enclosing,
+            from_file: path.to_owned(),
             pending_index: false,
         }
     }
@@ -799,8 +827,13 @@ impl super::ReviewApp {
                 let dest = self.jumped_view(&path, 0, "", false);
                 self.navigate(dest, new_tab);
             }
-            Cmd::Focus { name, file, line } => {
-                let info = self.cursor_from(&name, &file, line);
+            Cmd::Focus {
+                name,
+                file,
+                line,
+                role,
+            } => {
+                let info = self.cursor_from(&name, &file, line, role);
                 if let Some(session) = &mut self.session {
                     session.cursor = Some(info);
                 }
@@ -811,9 +844,10 @@ impl super::ReviewApp {
                 line,
                 from_diff,
                 new_tab,
+                role,
             } => {
                 self.jump_span = None;
-                let info = self.cursor_from(&name, &file, line);
+                let info = self.cursor_from(&name, &file, line, role);
                 let found = info
                     .best
                     .as_ref()
@@ -835,7 +869,7 @@ impl super::ReviewApp {
                     .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
                 let dest = self.jumped_view(&path, line, &name, from_diff);
                 self.navigate(dest, false);
-                let info = self.cursor_from(&name, &path, Some(line));
+                let info = self.cursor_pinned(&name, &path, line);
                 if let Some(session) = &mut self.session {
                     session.cursor = Some(info);
                 }
@@ -1165,16 +1199,21 @@ impl eframe::App for super::ReviewApp {
                     line: hit.line,
                     from_diff,
                     new_tab: hit.new_tab,
+                    role: hit.role,
                 });
             } else {
                 cmds.push(Cmd::Focus {
                     name: hit.name.clone(),
                     file: hit.file.clone(),
                     line: hit.line,
+                    role: hit.role,
                 });
             }
             let toolbar_ok = self.session.as_ref().is_some_and(|session| {
-                session.index_ready && session.index.toolbar_target(&hit.name, &hit.file, hit.line)
+                session.index_ready
+                    && session
+                        .index
+                        .shows_toolbar(&hit.name, &hit.file, hit.line, hit.role)
             });
             if toolbar_ok {
                 anchored = true;
@@ -1219,6 +1258,7 @@ impl eframe::App for super::ReviewApp {
                     file,
                     line,
                     new_tab,
+                    role,
                 } => {
                     let from_diff = self
                         .session
@@ -1230,6 +1270,7 @@ impl eframe::App for super::ReviewApp {
                         line,
                         from_diff,
                         new_tab,
+                        role,
                     });
                 }
             }

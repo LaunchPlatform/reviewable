@@ -16,6 +16,7 @@ use crate::git::ChangedFile;
 use crate::git::TreeNode;
 use crate::highlight::Highlighted;
 use crate::symbols::CallPath;
+use crate::symbols::NameRole;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
 use std::path::PathBuf;
@@ -168,6 +169,7 @@ struct IdentHit {
     token: egui::Rect,
     jump: bool,
     new_tab: bool,
+    role: NameRole,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,6 +213,7 @@ struct MenuIdent {
     name: String,
     file: String,
     line: Option<u32>,
+    role: NameRole,
 }
 
 enum MenuPick {
@@ -220,6 +223,7 @@ enum MenuPick {
         file: String,
         line: Option<u32>,
         new_tab: bool,
+        role: NameRole,
     },
 }
 
@@ -278,6 +282,7 @@ enum Cmd {
         name: String,
         file: String,
         line: Option<u32>,
+        role: NameRole,
     },
     Goto {
         name: String,
@@ -285,6 +290,7 @@ enum Cmd {
         line: Option<u32>,
         from_diff: bool,
         new_tab: bool,
+        role: NameRole,
     },
     CallPath(String),
     OpenSymbol {

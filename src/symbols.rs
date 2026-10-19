@@ -1,6 +1,14 @@
 //! Name index of definitions in the working tree.
 //!
 //! Resolution is textual. It is not a typechecker.
+//!
+//! A field or attribute name is the grammar node for the name after `.`
+//! (`field_identifier` in Rust, the `attribute` field in Python, and
+//! `property_identifier` in JavaScript and TypeScript). That name resolves
+//! only to an indexed field. It does not use a `let`, parameter, or const
+//! local, and it does not jump when no field is indexed. A call `obj.name()`
+//! still resolves to a function and still skips that local. A value use of
+//! the name still resolves to the local.
 
 use std::collections::HashMap;
 use std::fs;
@@ -27,6 +35,17 @@ enum Lang {
     JavaScript,
     TypeScript,
     Tsx,
+}
+
+/// How a clicked name is used. The grammar decides this, not the spelling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameRole {
+    /// Variable, parameter, or other value name.
+    Value,
+    /// Name after `.` that is not the function being called.
+    Field,
+    /// `obj.name(`, a call rather than a field read.
+    Method,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,9 +80,20 @@ pub struct CallPath {
 pub struct SymbolIndex {
     pub symbols: Vec<Symbol>,
     by_name: HashMap<String, Vec<usize>>,
+    /// Field and attribute names, keyed by repo-relative path.
+    field_names: HashMap<String, Vec<NameAt>>,
+    /// `obj.name(` callees, keyed by repo-relative path.
+    method_names: HashMap<String, Vec<NameAt>>,
     pub files_indexed: usize,
     pub files_skipped: usize,
     pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NameAt {
+    line: u32,
+    start: u32,
+    end: u32,
 }
 
 pub struct Resolved<'a> {
@@ -77,27 +107,122 @@ impl SymbolIndex {
     }
 
     /// Nearest enclosing binding, then the same file, then another file.
+    ///
+    /// Value uses ignore field definitions. A field name uses [`resolve_role`]
+    /// with [`NameRole::Field`].
     pub fn resolve_at<'a>(
         &'a self,
         name: &str,
         from_file: &str,
         line: Option<u32>,
     ) -> Option<Resolved<'a>> {
+        self.resolve_role(name, from_file, line, NameRole::Value)
+    }
+
+    /// Resolve `name` as a value, a field access, or a method call.
+    ///
+    /// Field access prefers a field in `from_file` and lists the other fields.
+    /// Bindings are not candidates. No indexed field means no match.
+    pub fn resolve_role<'a>(
+        &'a self,
+        name: &str,
+        from_file: &str,
+        line: Option<u32>,
+        role: NameRole,
+    ) -> Option<Resolved<'a>> {
         let hits = self.by_name.get(name)?;
         if hits.is_empty() {
             return None;
         }
-        let mut ranked: Vec<&Symbol> = hits.iter().map(|index| &self.symbols[*index]).collect();
+        let symbols: Vec<&Symbol> = hits.iter().map(|index| &self.symbols[*index]).collect();
+        let mut ranked: Vec<&Symbol> = symbols
+            .iter()
+            .copied()
+            .filter(|symbol| role_keeps(symbol, role))
+            .collect();
+        if role == NameRole::Method && ranked.is_empty() {
+            ranked = symbols
+                .into_iter()
+                .filter(|symbol| symbol.kind == FIELD)
+                .collect();
+        }
+        if ranked.is_empty() {
+            return None;
+        }
         ranked.sort_by_key(|symbol| rank_at(symbol, from_file, line));
         let best = ranked[0];
         let alternatives = ranked.into_iter().skip(1).take(8).collect();
         Some(Resolved { best, alternatives })
     }
 
-    /// Hover toolbar names: indexed definitions, not local bindings.
-    pub fn toolbar_target(&self, name: &str, from_file: &str, line: Option<u32>) -> bool {
-        self.resolve_at(name, from_file, line)
-            .is_some_and(|resolved| resolved.best.kind != BINDING)
+    /// The definition that sits on this line, with the other matches listed.
+    pub fn pin<'a>(&'a self, name: &str, path: &str, line: u32) -> Option<Resolved<'a>> {
+        let hits = self.by_name.get(name)?;
+        let symbols: Vec<&Symbol> = hits.iter().map(|index| &self.symbols[*index]).collect();
+        let position = symbols
+            .iter()
+            .position(|symbol| {
+                symbol.path == path && symbol.start_line == line && symbol.kind == FIELD
+            })
+            .or_else(|| {
+                symbols
+                    .iter()
+                    .position(|symbol| symbol.path == path && symbol.start_line == line)
+            })?;
+        let best = symbols[position];
+        let role = if best.kind == FIELD {
+            NameRole::Field
+        } else {
+            NameRole::Value
+        };
+        let mut others: Vec<&Symbol> = symbols
+            .into_iter()
+            .enumerate()
+            .filter(|(index, symbol)| *index != position && role_keeps(symbol, role))
+            .map(|(_, symbol)| symbol)
+            .collect();
+        others.sort_by_key(|symbol| rank_at(symbol, path, Some(line)));
+        let alternatives = others.into_iter().take(8).collect();
+        Some(Resolved { best, alternatives })
+    }
+
+    /// Grammar role of the name that starts at `byte_col` on `line`.
+    pub fn role_at(&self, path: &str, line: u32, byte_col: u32) -> NameRole {
+        if name_hit(&self.field_names, path, line, byte_col) {
+            NameRole::Field
+        } else if name_hit(&self.method_names, path, line, byte_col) {
+            NameRole::Method
+        } else {
+            NameRole::Value
+        }
+    }
+
+    /// Resolve the occurrence of `name` at this column.
+    pub fn resolve_at_byte<'a>(
+        &'a self,
+        name: &str,
+        from_file: &str,
+        line: u32,
+        byte_col: u32,
+    ) -> Option<Resolved<'a>> {
+        self.resolve_role(
+            name,
+            from_file,
+            Some(line),
+            self.role_at(from_file, line, byte_col),
+        )
+    }
+
+    /// Hover toolbar names: indexed definitions, not local bindings or fields.
+    pub fn shows_toolbar(
+        &self,
+        name: &str,
+        from_file: &str,
+        line: Option<u32>,
+        role: NameRole,
+    ) -> bool {
+        self.resolve_role(name, from_file, line, role)
+            .is_some_and(|resolved| resolved.best.kind != BINDING && resolved.best.kind != FIELD)
     }
 
     pub fn enclosing_function(&self, path: &str, line: u32) -> Option<&Symbol> {
@@ -518,11 +643,16 @@ fn index_file(root: &Path, path: &Path, parser: &mut Parser, index: &mut SymbolI
     let rel = rel_slash(root, path).unwrap_or_else(|| path.display().to_string());
     let before = index.symbols.len();
     let root_node = tree.root_node();
+    let mut occurrences = Occurrences::default();
+    let mut sink = IndexWalk {
+        src: &src,
+        path: &rel,
+        symbols: &mut index.symbols,
+        occurrences: &mut occurrences,
+    };
     let capped = walk(
         root_node,
-        &src,
-        &rel,
-        &mut index.symbols,
+        &mut sink,
         None,
         0,
         Scope {
@@ -538,6 +668,12 @@ fn index_file(root: &Path, path: &Path, parser: &mut Parser, index: &mut SymbolI
     if capped {
         index.truncated = true;
     }
+    if !occurrences.field.is_empty() {
+        index.field_names.insert(rel.clone(), occurrences.field);
+    }
+    if !occurrences.method.is_empty() {
+        index.method_names.insert(rel, occurrences.method);
+    }
     index.files_indexed += 1;
 }
 
@@ -550,13 +686,25 @@ struct Scope {
 }
 
 const BINDING: &str = "binding";
+const FIELD: &str = "field";
+
+#[derive(Default)]
+struct Occurrences {
+    field: Vec<NameAt>,
+    method: Vec<NameAt>,
+}
+
+struct IndexWalk<'a> {
+    src: &'a str,
+    path: &'a str,
+    symbols: &'a mut Vec<Symbol>,
+    occurrences: &'a mut Occurrences,
+}
 
 /// `true` when this file hit the symbol cap and later nodes were left unread.
 fn walk(
     node: Node<'_>,
-    src: &str,
-    path: &str,
-    out: &mut Vec<Symbol>,
+    sink: &mut IndexWalk<'_>,
     enclosing: Option<&str>,
     depth: usize,
     scope: Scope,
@@ -564,7 +712,7 @@ fn walk(
     if depth > 64 {
         return false;
     }
-    if out.len().saturating_sub(scope.file_base) >= MAX_SYMBOLS_PER_FILE {
+    if sink.symbols.len().saturating_sub(scope.file_base) >= MAX_SYMBOLS_PER_FILE {
         return true;
     }
     let mut child_scope = scope;
@@ -578,16 +726,27 @@ fn walk(
     if is_loop(node.kind()) {
         child_scope.end = line_no(node.end_position().row);
     }
-    harvest_bindings(node, src, path, out, enclosing, child_scope);
+    harvest_bindings(
+        node,
+        sink.src,
+        sink.path,
+        sink.symbols,
+        enclosing,
+        child_scope,
+    );
+    harvest_fields(node, sink.src, sink.path, sink.symbols, enclosing);
+    if let Some(role) = occurrence_role(node) {
+        record_occurrence(node, role, sink.occurrences);
+    }
     if node.kind() == "variable_declarator"
         && is_function_value(node)
-        && let Some(name) = name_from(node, src)
+        && let Some(name) = name_from(node, sink.src)
     {
         push_symbol(
             node,
-            src,
-            path,
-            out,
+            sink.src,
+            sink.path,
+            sink.symbols,
             enclosing,
             Defn {
                 name: &name,
@@ -595,10 +754,10 @@ fn walk(
                 scope_end: None,
             },
         );
-        return walk_children(node, src, path, out, Some(&name), depth, child_scope);
+        return walk_children(node, sink, Some(&name), depth, child_scope);
     }
     if let Some(kind) = classify(node.kind())
-        && let Some(name) = name_from(node, src)
+        && let Some(name) = name_from(node, sink.src)
     {
         let (kind, end) = if kind == "const" && child_scope.in_function {
             (BINDING, Some(child_scope.end))
@@ -607,9 +766,9 @@ fn walk(
         };
         push_symbol(
             node,
-            src,
-            path,
-            out,
+            sink.src,
+            sink.path,
+            sink.symbols,
             enclosing,
             Defn {
                 name: &name,
@@ -622,16 +781,14 @@ fn walk(
         } else {
             enclosing
         };
-        return walk_children(node, src, path, out, next, depth, child_scope);
+        return walk_children(node, sink, next, depth, child_scope);
     }
-    walk_children(node, src, path, out, enclosing, depth, child_scope)
+    walk_children(node, sink, enclosing, depth, child_scope)
 }
 
 fn walk_children(
     node: Node<'_>,
-    src: &str,
-    path: &str,
-    out: &mut Vec<Symbol>,
+    sink: &mut IndexWalk<'_>,
     enclosing: Option<&str>,
     depth: usize,
     scope: Scope,
@@ -639,7 +796,7 @@ fn walk_children(
     let count = node.child_count();
     for child_index in 0..count {
         if let Some(child) = node.child(child_index)
-            && walk(child, src, path, out, enclosing, depth + 1, scope)
+            && walk(child, sink, enclosing, depth + 1, scope)
         {
             return true;
         }
@@ -849,6 +1006,209 @@ fn is_loop(kind: &str) -> bool {
         kind,
         "for_expression" | "for_statement" | "for_in_statement"
     )
+}
+
+fn role_keeps(symbol: &Symbol, role: NameRole) -> bool {
+    match role {
+        NameRole::Field => symbol.kind == FIELD,
+        NameRole::Value => symbol.kind != FIELD,
+        NameRole::Method => symbol.kind != BINDING && symbol.kind != FIELD,
+    }
+}
+
+fn name_hit(map: &HashMap<String, Vec<NameAt>>, path: &str, line: u32, byte_col: u32) -> bool {
+    map.get(path).is_some_and(|spans| {
+        spans
+            .iter()
+            .any(|span| span.line == line && span.start <= byte_col && byte_col < span.end)
+    })
+}
+
+fn harvest_fields(
+    node: Node<'_>,
+    src: &str,
+    path: &str,
+    out: &mut Vec<Symbol>,
+    enclosing: Option<&str>,
+) {
+    let Some(name_node) = field_def_name(node, src) else {
+        return;
+    };
+    if !matches!(
+        name_node.kind(),
+        "field_identifier" | "property_identifier" | "identifier"
+    ) {
+        return;
+    }
+    let Some(name) = ident_text(name_node, src) else {
+        return;
+    };
+    if name == "self" || name == "cls" || name == "_" {
+        return;
+    }
+    push_symbol(
+        node,
+        src,
+        path,
+        out,
+        enclosing,
+        Defn {
+            name: &name,
+            kind: FIELD,
+            scope_end: None,
+        },
+    );
+}
+
+fn field_def_name<'a>(node: Node<'a>, src: &str) -> Option<Node<'a>> {
+    match node.kind() {
+        "field_declaration" => node.child_by_field_name("name"),
+        "field_definition" | "public_field_definition" | "property_signature" => node
+            .child_by_field_name("name")
+            .or_else(|| node.child_by_field_name("property")),
+        "assignment" => python_field_name(node, src),
+        _ => None,
+    }
+}
+
+fn python_field_name<'a>(node: Node<'a>, src: &str) -> Option<Node<'a>> {
+    let left = node.child_by_field_name("left")?;
+    if left.kind() == "identifier" && class_body_assignment(node) {
+        return Some(left);
+    }
+    if left.kind() != "attribute" {
+        return None;
+    }
+    let object = left.child_by_field_name("object")?;
+    if object.kind() != "identifier" {
+        return None;
+    }
+    let object_name = object.utf8_text(src.as_bytes()).ok()?;
+    if object_name != "self" && object_name != "cls" {
+        return None;
+    }
+    let attr = left.child_by_field_name("attribute")?;
+    (attr.kind() == "identifier").then_some(attr)
+}
+
+fn class_body_assignment(node: Node<'_>) -> bool {
+    let Some(statement) = node.parent() else {
+        return false;
+    };
+    if statement.kind() != "expression_statement" {
+        return false;
+    }
+    let Some(block) = statement.parent() else {
+        return false;
+    };
+    if block.kind() != "block" {
+        return false;
+    }
+    let Some(class_def) = block.parent() else {
+        return false;
+    };
+    class_def.kind() == "class_definition" && class_def.child_by_field_name("body") == Some(block)
+}
+
+fn ident_text(node: Node<'_>, src: &str) -> Option<String> {
+    let text = node.utf8_text(src.as_bytes()).ok()?;
+    leading_ident(text)
+}
+
+fn occurrence_role(node: Node<'_>) -> Option<NameRole> {
+    match node.kind() {
+        "field_identifier" => Some(rust_field_role(node)),
+        "property_identifier" => property_role(node),
+        "identifier" => python_attribute_role(node),
+        _ => None,
+    }
+}
+
+fn rust_field_role(node: Node<'_>) -> NameRole {
+    match node.parent() {
+        Some(parent)
+            if parent.kind() == "field_expression"
+                && named_child(parent, "field", node)
+                && is_call_target(parent) =>
+        {
+            NameRole::Method
+        }
+        _ => NameRole::Field,
+    }
+}
+
+fn python_attribute_role(node: Node<'_>) -> Option<NameRole> {
+    let parent = node.parent()?;
+    if parent.kind() != "attribute" || !named_child(parent, "attribute", node) {
+        return None;
+    }
+    Some(if is_call_target(parent) {
+        NameRole::Method
+    } else {
+        NameRole::Field
+    })
+}
+
+fn property_role(node: Node<'_>) -> Option<NameRole> {
+    let Some(parent) = node.parent() else {
+        return Some(NameRole::Field);
+    };
+    match parent.kind() {
+        "method_definition" | "method_signature" | "abstract_method_signature" => None,
+        "member_expression" | "decorator_member_expression" => {
+            if !named_child(parent, "property", node) {
+                return None;
+            }
+            Some(if is_call_target(parent) {
+                NameRole::Method
+            } else {
+                NameRole::Field
+            })
+        }
+        _ => Some(NameRole::Field),
+    }
+}
+
+fn named_child(parent: Node<'_>, field: &str, node: Node<'_>) -> bool {
+    parent.child_by_field_name(field) == Some(node)
+}
+
+fn is_call_target(expr: Node<'_>) -> bool {
+    let Some(parent) = expr.parent() else {
+        return false;
+    };
+    let function = parent.child_by_field_name("function");
+    matches!(
+        parent.kind(),
+        "call_expression" | "call" | "generic_function"
+    ) && function == Some(expr)
+}
+
+fn record_occurrence(node: Node<'_>, role: NameRole, out: &mut Occurrences) {
+    let start_pos = node.start_position();
+    let end_pos = node.end_position();
+    if start_pos.row != end_pos.row {
+        return;
+    }
+    let Ok(start) = u32::try_from(start_pos.column) else {
+        return;
+    };
+    let Ok(end) = u32::try_from(end_pos.column) else {
+        return;
+    };
+    if end <= start {
+        return;
+    }
+    let span = NameAt {
+        line: line_no(start_pos.row),
+        start,
+        end,
+    };
+    match role {
+        NameRole::Field => out.field.push(span),
+        NameRole::Method => out.method.push(span),
+        NameRole::Value => {}
+    }
 }
 
 fn harvest_bindings(
@@ -1160,6 +1520,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::MAX_FILE_BYTES;
+    use super::NameRole;
     use super::index_repo;
     use super::mentions_call;
 
@@ -1334,9 +1695,9 @@ function greet(name: string): number {
         )
         .unwrap();
         let index = index_repo(&temp.0);
-        assert!(!index.toolbar_target("message", "src/near.rs", Some(4)));
-        assert!(index.toolbar_target("greet", "src/near.rs", Some(8)));
-        assert!(index.toolbar_target("FLAG", "src/near.rs", Some(11)));
+        assert!(!index.shows_toolbar("message", "src/near.rs", Some(4), NameRole::Value));
+        assert!(index.shows_toolbar("greet", "src/near.rs", Some(8), NameRole::Value));
+        assert!(index.shows_toolbar("FLAG", "src/near.rs", Some(11), NameRole::Value));
         let resolved = index.resolve_at("message", "src/near.rs", Some(4)).unwrap();
         assert_eq!(resolved.best.kind, "binding");
         assert_eq!(resolved.best.path, "src/near.rs");
@@ -1389,9 +1750,9 @@ function greet(name: string): number {
                 .kind,
             "binding"
         );
-        assert!(index.toolbar_target("greet", "web.js", Some(2)));
-        assert!(!index.toolbar_target("value", "web.js", Some(3)));
-        assert!(index.toolbar_target("FLAG", "web.js", Some(5)));
+        assert!(index.shows_toolbar("greet", "web.js", Some(2), NameRole::Value));
+        assert!(!index.shows_toolbar("value", "web.js", Some(3), NameRole::Value));
+        assert!(index.shows_toolbar("FLAG", "web.js", Some(5), NameRole::Value));
         assert_eq!(
             index
                 .resolve_at("name", "web.ts", Some(3))
@@ -1400,7 +1761,7 @@ function greet(name: string): number {
                 .kind,
             "binding"
         );
-        assert!(!index.toolbar_target("value", "web.ts", Some(3)));
+        assert!(!index.shows_toolbar("value", "web.ts", Some(3), NameRole::Value));
     }
 
     #[test]
@@ -1543,8 +1904,18 @@ trait Task {
         let scroll = find("scroll_code", "z_call.rs");
         let call_line = scroll.start_line + 1;
         assert_eq!(ease.kind, "function");
-        assert!(index.toolbar_target("ease_to_line", "z_call.rs", Some(ease.start_line)));
-        assert!(index.toolbar_target("ease_to_line", "z_call.rs", Some(call_line)));
+        assert!(index.shows_toolbar(
+            "ease_to_line",
+            "z_call.rs",
+            Some(ease.start_line),
+            NameRole::Value
+        ));
+        assert!(index.shows_toolbar(
+            "ease_to_line",
+            "z_call.rs",
+            Some(call_line),
+            NameRole::Value
+        ));
         let resolved = index
             .resolve_at("ease_to_line", "z_call.rs", Some(call_line))
             .unwrap();
@@ -1568,13 +1939,18 @@ trait Task {
             let symbol = find(name, "z_call.rs");
             assert_eq!(symbol.kind, "function", "{name}");
             assert!(
-                index.toolbar_target(name, "z_call.rs", Some(symbol.start_line)),
+                index.shows_toolbar(name, "z_call.rs", Some(symbol.start_line), NameRole::Value),
                 "{name}"
             );
         }
         let message = find("message", "z_call.rs");
         assert_eq!(message.kind, "binding");
-        assert!(!index.toolbar_target("message", "z_call.rs", Some(message.start_line)));
+        assert!(!index.shows_toolbar(
+            "message",
+            "z_call.rs",
+            Some(message.start_line),
+            NameRole::Value
+        ));
         let path = index.textual_call_path("ease_to_line");
         assert!(path.definitions >= 2);
         assert!(path.chains.iter().any(|chain| {
@@ -1607,5 +1983,416 @@ trait Task {
                 .iter()
                 .any(|symbol| symbol.path == "z_call.rs")
         );
+    }
+
+    #[test]
+    fn field_click_resolves_to_the_struct_field_and_the_local_use_to_the_let() {
+        let temp = temp_dir();
+        fs::create_dir_all(temp.0.join("src")).unwrap();
+        let source = "\
+struct RawSpan {
+    start: usize,
+    end: usize,
+}
+
+struct Other {
+    start: u8,
+}
+
+fn start() {}
+
+fn paint(left: &RawSpan) {
+    let start = left.start;
+    let _ = start;
+    left.start();
+    RawSpan { start, end: 0 }
+}
+
+fn width_only() {
+    let width = 1;
+    let _ = left.width;
+    left.width();
+}
+
+fn width() {}
+
+fn only_local() {
+    let gap = 1;
+    left.gap();
+    let _ = left.gap;
+    let _ = gap;
+}
+";
+        fs::write(temp.0.join("src/highlight.rs"), source).unwrap();
+        fs::write(
+            temp.0.join("src/other.rs"),
+            "\
+struct Far {
+    start: usize,
+}
+
+enum Mark {
+    At { start: u8 },
+}
+",
+        )
+        .unwrap();
+        let index = index_repo(&temp.0);
+        let path = "src/highlight.rs";
+        let access_line = line_of(source, "let start = left.start");
+        let access = line_text(source, access_line);
+        let field = index
+            .resolve_at_byte("start", path, access_line, field_col(access, "start"))
+            .unwrap();
+        assert_eq!(field.best.kind, "field");
+        assert_eq!(field.best.path, path);
+        assert_eq!(field.best.enclosing.as_deref(), Some("RawSpan"));
+        assert_eq!(field.best.start_line, line_of(source, "start: usize"));
+        assert!(
+            field.alternatives.iter().any(
+                |symbol| symbol.kind == "field" && symbol.enclosing.as_deref() == Some("Other")
+            )
+        );
+        assert!(field.alternatives.iter().any(|symbol| {
+            symbol.kind == "field"
+                && symbol.path == "src/other.rs"
+                && symbol.enclosing.as_deref() == Some("Far")
+        }));
+        assert!(
+            field
+                .alternatives
+                .iter()
+                .any(|symbol| symbol.kind == "field" && symbol.enclosing.as_deref() == Some("Mark"))
+        );
+        assert!(
+            field
+                .alternatives
+                .iter()
+                .all(|symbol| symbol.kind == "field")
+        );
+
+        let use_line = line_of(source, "let _ = start");
+        let local = index
+            .resolve_at_byte(
+                "start",
+                path,
+                use_line,
+                value_col(line_text(source, use_line), "start"),
+            )
+            .unwrap();
+        assert_eq!(local.best.kind, "binding");
+        assert_eq!(local.best.path, path);
+        assert_eq!(local.best.start_line, access_line);
+
+        let shorthand_line = line_of(source, "RawSpan { start, end: 0 }");
+        let shorthand = line_text(source, shorthand_line);
+        let shorthand_hit = index
+            .resolve_at_byte("start", path, shorthand_line, value_col(shorthand, "start"))
+            .unwrap();
+        assert_eq!(shorthand_hit.best.kind, "binding");
+        let end_at = shorthand.find("end:").unwrap() as u32;
+        let end_field = index
+            .resolve_at_byte("end", path, shorthand_line, end_at)
+            .unwrap();
+        assert_eq!(end_field.best.kind, "field");
+        assert_eq!(end_field.best.enclosing.as_deref(), Some("RawSpan"));
+
+        let call_line = line_of(source, "left.start()");
+        let call = index
+            .resolve_at_byte(
+                "start",
+                path,
+                call_line,
+                field_col(line_text(source, call_line), "start"),
+            )
+            .unwrap();
+        assert_eq!(call.best.kind, "function");
+        assert_eq!(call.best.start_line, line_of(source, "fn start()"));
+
+        let width_line = line_of(source, "let _ = left.width");
+        assert!(
+            index
+                .resolve_at_byte(
+                    "width",
+                    path,
+                    width_line,
+                    field_col(line_text(source, width_line), "width"),
+                )
+                .is_none()
+        );
+        let width_call = line_of(source, "left.width()");
+        let width_fn = index
+            .resolve_at_byte(
+                "width",
+                path,
+                width_call,
+                field_col(line_text(source, width_call), "width"),
+            )
+            .unwrap();
+        assert_eq!(width_fn.best.kind, "function");
+        let width_use = line_of(source, "let width = 1");
+        let width_local = index
+            .resolve_at_byte(
+                "width",
+                path,
+                width_use,
+                value_col(line_text(source, width_use), "width"),
+            )
+            .unwrap();
+        assert_eq!(width_local.best.kind, "binding");
+
+        let gap_field = line_of(source, "let _ = left.gap");
+        let gap_call = line_of(source, "left.gap()");
+        let gap_use = line_of(source, "let _ = gap");
+        assert!(
+            index
+                .resolve_at_byte(
+                    "gap",
+                    path,
+                    gap_field,
+                    field_col(line_text(source, gap_field), "gap"),
+                )
+                .is_none()
+        );
+        assert!(
+            index
+                .resolve_at_byte(
+                    "gap",
+                    path,
+                    gap_call,
+                    field_col(line_text(source, gap_call), "gap"),
+                )
+                .is_none()
+        );
+        let gap_local = index
+            .resolve_at_byte(
+                "gap",
+                path,
+                gap_use,
+                value_col(line_text(source, gap_use), "gap"),
+            )
+            .unwrap();
+        assert_eq!(gap_local.best.kind, "binding");
+        assert_eq!(gap_local.best.start_line, line_of(source, "let gap = 1"));
+    }
+
+    #[test]
+    fn attribute_names_do_not_resolve_to_value_bindings() {
+        let temp = temp_dir();
+        let python = "\
+class RawSpan:
+    start: int
+
+    def read(self):
+        self.end = 1
+        return self.end
+
+def start(left):
+    return 1
+
+def paint(left):
+    start = 1
+    return left.start + start
+
+def call(left):
+    start = 1
+    return left.start()
+";
+        let javascript = "\
+class RawSpan {
+  start = 0;
+}
+function start() {
+  return 1;
+}
+function paint(left) {
+  const start = 1;
+  return left.start + start;
+}
+function call(left) {
+  const start = 1;
+  return left.start();
+}
+function keep(start) {
+  const item = { start };
+  return item;
+}
+";
+        let typescript = "\
+interface RawSpan {
+  start: number;
+}
+function start(): number {
+  return 1;
+}
+function paint(left: RawSpan): number {
+  const start = 1;
+  return left.start + start;
+}
+function call(left: RawSpan): number {
+  const start = 1;
+  return left.start();
+}
+";
+        fs::write(temp.0.join("app.py"), python).unwrap();
+        fs::write(temp.0.join("web.js"), javascript).unwrap();
+        fs::write(temp.0.join("web.ts"), typescript).unwrap();
+        let index = index_repo(&temp.0);
+
+        let py_access = line_of(python, "return left.start + start");
+        let py_field = index
+            .resolve_at_byte(
+                "start",
+                "app.py",
+                py_access,
+                field_col(line_text(python, py_access), "start"),
+            )
+            .unwrap();
+        assert_eq!(py_field.best.kind, "field");
+        assert_eq!(py_field.best.enclosing.as_deref(), Some("RawSpan"));
+        assert_eq!(py_field.best.start_line, line_of(python, "start: int"));
+        let py_use = index
+            .resolve_at_byte(
+                "start",
+                "app.py",
+                py_access,
+                value_col(line_text(python, py_access), "start"),
+            )
+            .unwrap();
+        assert_eq!(py_use.best.kind, "binding");
+        assert_eq!(py_use.best.start_line, line_of(python, "start = 1"));
+        let py_call = line_of(python, "return left.start()");
+        let py_method = index
+            .resolve_at_byte(
+                "start",
+                "app.py",
+                py_call,
+                field_col(line_text(python, py_call), "start"),
+            )
+            .unwrap();
+        assert_eq!(py_method.best.kind, "function");
+        let py_end = line_of(python, "return self.end");
+        let py_attr = index
+            .resolve_at_byte(
+                "end",
+                "app.py",
+                py_end,
+                field_col(line_text(python, py_end), "end"),
+            )
+            .unwrap();
+        assert_eq!(py_attr.best.kind, "field");
+        assert_eq!(py_attr.best.start_line, line_of(python, "self.end = 1"));
+
+        let js_access = line_of(javascript, "return left.start + start");
+        let js_field = index
+            .resolve_at_byte(
+                "start",
+                "web.js",
+                js_access,
+                field_col(line_text(javascript, js_access), "start"),
+            )
+            .unwrap();
+        assert_eq!(js_field.best.kind, "field");
+        assert_eq!(js_field.best.start_line, line_of(javascript, "start = 0"));
+        let js_use = index
+            .resolve_at_byte(
+                "start",
+                "web.js",
+                js_access,
+                value_col(line_text(javascript, js_access), "start"),
+            )
+            .unwrap();
+        assert_eq!(js_use.best.kind, "binding");
+        let js_call = line_of(javascript, "return left.start()");
+        let js_method = index
+            .resolve_at_byte(
+                "start",
+                "web.js",
+                js_call,
+                field_col(line_text(javascript, js_call), "start"),
+            )
+            .unwrap();
+        assert_eq!(js_method.best.kind, "function");
+        let js_short = line_of(javascript, "const item = { start }");
+        let js_value = index
+            .resolve_at_byte(
+                "start",
+                "web.js",
+                js_short,
+                value_col(line_text(javascript, js_short), "start"),
+            )
+            .unwrap();
+        assert_eq!(js_value.best.kind, "binding");
+
+        let ts_access = line_of(typescript, "return left.start + start");
+        let ts_field = index
+            .resolve_at_byte(
+                "start",
+                "web.ts",
+                ts_access,
+                field_col(line_text(typescript, ts_access), "start"),
+            )
+            .unwrap();
+        assert_eq!(ts_field.best.kind, "field");
+        assert_eq!(
+            ts_field.best.start_line,
+            line_of(typescript, "start: number")
+        );
+        let ts_use = index
+            .resolve_at_byte(
+                "start",
+                "web.ts",
+                ts_access,
+                value_col(line_text(typescript, ts_access), "start"),
+            )
+            .unwrap();
+        assert_eq!(ts_use.best.kind, "binding");
+        let ts_call = line_of(typescript, "return left.start()");
+        let ts_method = index
+            .resolve_at_byte(
+                "start",
+                "web.ts",
+                ts_call,
+                field_col(line_text(typescript, ts_call), "start"),
+            )
+            .unwrap();
+        assert_eq!(ts_method.best.kind, "function");
+    }
+
+    fn line_of(source: &str, needle: &str) -> u32 {
+        let at = source
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}"));
+        u32::try_from(source[..at].bytes().filter(|byte| *byte == b'\n').count()).unwrap() + 1
+    }
+
+    fn line_text(source: &str, line: u32) -> &str {
+        source.lines().nth(line as usize - 1).unwrap()
+    }
+
+    fn field_col(line: &str, name: &str) -> u32 {
+        let dotted = format!(".{name}");
+        let at = line
+            .find(&dotted)
+            .unwrap_or_else(|| panic!("missing {dotted}"));
+        u32::try_from(at + 1).unwrap()
+    }
+
+    fn value_col(line: &str, name: &str) -> u32 {
+        let bytes = line.as_bytes();
+        let needle = name.as_bytes();
+        let mut index = 0usize;
+        while index + needle.len() <= bytes.len() {
+            let end = index + needle.len();
+            let matched = &bytes[index..end] == needle;
+            let prev_ok = index == 0 || !super::is_ident_byte(bytes[index - 1]);
+            let next_ok = end == bytes.len() || !super::is_ident_byte(bytes[end]);
+            let not_field = index == 0 || bytes[index - 1] != b'.';
+            if matched && prev_ok && next_ok && not_field {
+                return u32::try_from(index).unwrap();
+            }
+            index += 1;
+        }
+        panic!("missing value {name} in {line}");
     }
 }
