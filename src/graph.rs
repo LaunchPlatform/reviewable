@@ -32,9 +32,23 @@ pub struct PlacedNode {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct DiagramEdge {
+    pub from: String,
+    pub to: String,
+    pub points: Vec<(f32, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathTone {
+    Normal,
+    Bright,
+    Dim,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Diagram {
     pub nodes: Vec<PlacedNode>,
-    pub edges: Vec<Vec<(f32, f32)>>,
+    pub edges: Vec<DiagramEdge>,
     pub paths: Vec<Vec<CallNode>>,
     pub width: f32,
     pub height: f32,
@@ -160,7 +174,7 @@ fn kind_of(index: &SymbolIndex, site: &CallSite) -> String {
 
 struct Placed {
     nodes: Vec<PlacedNode>,
-    edges: Vec<Vec<(f32, f32)>>,
+    edges: Vec<DiagramEdge>,
     width: f32,
     height: f32,
 }
@@ -259,7 +273,11 @@ fn place(nodes: &[CallNode], edges: &[(String, String)]) -> Placed {
         let Some(target) = placed_nodes.iter().find(|node| node.id == *to) else {
             continue;
         };
-        routed.push(edge_points(source, target));
+        routed.push(DiagramEdge {
+            from: (*from).clone(),
+            to: (*to).clone(),
+            points: edge_points(source, target),
+        });
     }
     let mut max_x = board + pad * 2.0;
     let mut max_y = (y - gap_y + pad).max(pad);
@@ -267,8 +285,8 @@ fn place(nodes: &[CallNode], edges: &[(String, String)]) -> Placed {
         max_x = max_x.max(node.x + node.w + pad);
         max_y = max_y.max(node.y + node.h + pad);
     }
-    for points in &routed {
-        for (x, y) in points {
+    for edge in &routed {
+        for (x, y) in &edge.points {
             max_x = max_x.max(*x + pad);
             max_y = max_y.max(*y + pad);
         }
@@ -333,8 +351,111 @@ fn bary(index: usize, incoming: &[Vec<usize>], index_of: &[usize]) -> f32 {
 
 fn node_size(node: &CallNode) -> (f32, f32) {
     let chars = node.name.chars().count().max(node.kind.chars().count()) as f32;
-    let width = (chars * 7.4 + 36.0).clamp(132.0, 280.0);
-    (width, 52.0)
+    // Wide enough for a full Rust name when the panel has room. Fit-to-width
+    // scales the whole board down only when the row is still wider than the panel.
+    let width = (chars * 7.6 + 40.0).clamp(148.0, 560.0);
+    (width, 56.0)
+}
+
+/// Shrink a diagram so it fits the panel. A board that already fits is unchanged.
+pub fn fit_to_width(diagram: &Diagram, available: f32) -> Diagram {
+    let available = available.max(1.0);
+    if diagram.width <= available || diagram.width <= 1.0 {
+        return diagram.clone();
+    }
+    let scale = available / diagram.width;
+    Diagram {
+        nodes: diagram
+            .nodes
+            .iter()
+            .map(|node| PlacedNode {
+                x: node.x * scale,
+                y: node.y * scale,
+                w: (node.w * scale).max(8.0),
+                h: (node.h * scale).max(8.0),
+                ..node.clone()
+            })
+            .collect(),
+        edges: diagram
+            .edges
+            .iter()
+            .map(|edge| DiagramEdge {
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                points: edge
+                    .points
+                    .iter()
+                    .map(|(x, y)| (x * scale, y * scale))
+                    .collect(),
+            })
+            .collect(),
+        paths: diagram.paths.clone(),
+        width: diagram.width * scale,
+        height: diagram.height * scale,
+    }
+}
+
+pub fn path_id(chain: &[CallNode]) -> String {
+    chain
+        .iter()
+        .map(|node| node.id.as_str())
+        .collect::<Vec<_>>()
+        .join(" > ")
+}
+
+/// The path id that hover should brighten. `None` means every path stays at the normal tone.
+pub fn highlighted_path_id(paths: &[Vec<CallNode>], hovered: Option<usize>) -> Option<String> {
+    let index = hovered?;
+    paths.get(index).map(|chain| path_id(chain))
+}
+
+pub fn path_tone(node_id: &str, highlighted: Option<&str>, paths: &[Vec<CallNode>]) -> PathTone {
+    let Some(chain) = highlighted_chain(highlighted, paths) else {
+        return if highlighted.is_some() {
+            PathTone::Dim
+        } else {
+            PathTone::Normal
+        };
+    };
+    if chain.iter().any(|node| node.id == node_id) {
+        PathTone::Bright
+    } else {
+        PathTone::Dim
+    }
+}
+
+pub fn edge_tone(
+    from: &str,
+    to: &str,
+    highlighted: Option<&str>,
+    paths: &[Vec<CallNode>],
+) -> PathTone {
+    let Some(chain) = highlighted_chain(highlighted, paths) else {
+        return if highlighted.is_some() {
+            PathTone::Dim
+        } else {
+            PathTone::Normal
+        };
+    };
+    let on_path = chain
+        .windows(2)
+        .any(|pair| pair[0].id == from && pair[1].id == to);
+    if on_path {
+        PathTone::Bright
+    } else {
+        PathTone::Dim
+    }
+}
+
+fn highlighted_chain<'a>(
+    highlighted: Option<&str>,
+    paths: &'a [Vec<CallNode>],
+) -> Option<&'a [CallNode]> {
+    let highlighted = highlighted?;
+    paths
+        .iter()
+        .find(|chain| path_id(chain) == highlighted)
+        .map(Vec::as_slice)
 }
 
 fn edge_points(from: &PlacedNode, to: &PlacedNode) -> Vec<(f32, f32)> {
@@ -427,7 +548,75 @@ mod tests {
         assert!((node("left").y - node("right").y).abs() < 1.0);
         assert!(node("target").y > node("left").y);
         assert_eq!(drawn.edges.len(), 2);
-        assert!(drawn.edges.iter().any(|points| points.len() >= 2));
+        assert!(drawn.edges.iter().any(|edge| edge.points.len() >= 2));
+    }
+
+    #[test]
+    fn hovered_path_id_is_the_one_highlighted() {
+        let mut index = SymbolIndex::default();
+        index.symbols.push(symbol("left", 1));
+        index.symbols.push(symbol("right", 8));
+        index.symbols.push(symbol("target", 20));
+        let path = CallPath {
+            target: "target".to_owned(),
+            chains: vec![
+                vec![site("left", 1), site("target", 20)],
+                vec![site("right", 8), site("target", 20)],
+            ],
+            truncated: false,
+            definitions: 1,
+        };
+        let drawn = diagram(&path, &index);
+        let node = |name: &str| drawn.nodes.iter().find(|node| node.name == name).unwrap();
+        let highlighted = super::highlighted_path_id(&drawn.paths, Some(0)).unwrap();
+        assert_eq!(highlighted, super::path_id(&drawn.paths[0]));
+        assert_ne!(highlighted, super::path_id(&drawn.paths[1]));
+        assert!(drawn.paths[0].iter().any(|step| step.name == "left"));
+        assert!(drawn.paths[1].iter().any(|step| step.name == "right"));
+        let tone = highlighted.as_str();
+        assert_eq!(
+            super::path_tone(&node("left").id, Some(tone), &drawn.paths),
+            super::PathTone::Bright
+        );
+        assert_eq!(
+            super::path_tone(&node("right").id, Some(tone), &drawn.paths),
+            super::PathTone::Dim
+        );
+        assert_eq!(
+            super::path_tone(&node("target").id, Some(tone), &drawn.paths),
+            super::PathTone::Bright
+        );
+        assert_eq!(
+            super::path_tone(&node("left").id, None, &drawn.paths),
+            super::PathTone::Normal
+        );
+        assert_eq!(
+            super::edge_tone(
+                &node("left").id,
+                &node("target").id,
+                Some(tone),
+                &drawn.paths
+            ),
+            super::PathTone::Bright
+        );
+        assert_eq!(
+            super::edge_tone(
+                &node("right").id,
+                &node("target").id,
+                Some(tone),
+                &drawn.paths
+            ),
+            super::PathTone::Dim
+        );
+        let other = super::highlighted_path_id(&drawn.paths, Some(1)).unwrap();
+        assert_eq!(
+            super::path_tone(&node("right").id, Some(&other), &drawn.paths),
+            super::PathTone::Bright
+        );
+        assert_eq!(
+            super::path_tone(&node("left").id, Some(&other), &drawn.paths),
+            super::PathTone::Dim
+        );
     }
 
     #[test]

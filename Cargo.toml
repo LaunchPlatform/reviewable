@@ -27,6 +27,9 @@ workspace = true
 [dependencies]
 eframe = "0.37"
 egui = "0.37"
+# Phosphor glyphs via iconflow. The crate is MIT; Phosphor Icons are MIT.
+# egui-phosphor 0.14 depends on egui ^0.36 and does not build with egui 0.37.
+iconflow = { version = "2.1.0", default-features = false, features = ["pack-phosphor"] }
 thiserror = "2"
 tree-sitter = "0.27"
 tree-sitter-javascript = "0.25"

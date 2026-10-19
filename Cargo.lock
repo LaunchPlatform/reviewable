@@ -1451,6 +1451,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "iconflow"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03d8d9fb7a3ca4ac8f2006e2828f90005099a3e808aa14b8ff4dc3e55f492a45"
+
+[[package]]
 name = "icu_collections"
 version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2732,6 +2738,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "iconflow",
  "thiserror 2.0.21",
  "tree-sitter",
  "tree-sitter-javascript",
