@@ -270,6 +270,7 @@ pub(super) fn install_icon_fonts(ctx: &egui::Context) {
             }
         }
     }
+    super::file_icons::install_file_icon_font(&mut definitions);
     ctx.set_fonts(definitions);
 }
 

@@ -4,6 +4,8 @@ use super::Center;
 use super::Cmd;
 use super::Session;
 use super::SideTab;
+use super::file_icons::file_icon;
+use super::file_icons::icon_label;
 use crate::git::ChangedFile;
 use crate::git::FileListMark;
 use crate::git::FileStat;
@@ -18,15 +20,16 @@ pub(super) fn show_tree(
     cmds: &mut Vec<Cmd>,
 ) {
     for child in &node.children {
+        let icon = file_icon(&child.name, child.is_dir);
+        let label = icon_label(ui, icon, &child.name);
         if child.is_dir {
-            egui::CollapsingHeader::new(&child.name)
+            egui::CollapsingHeader::new(label)
                 .id_salt(&child.rel)
                 .default_open(depth == 0)
                 .show(ui, |ui| show_tree(ui, child, depth + 1, selected, cmds));
         } else {
             let on = selected == Some(child.rel.as_str());
-            if ui
-                .selectable_label(on, &child.name)
+            if show_file_row(ui, &child.rel, label, on)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
@@ -37,6 +40,47 @@ pub(super) fn show_tree(
             }
         }
     }
+}
+
+/// File row aligned with a collapsing header: the glyph starts at `indent`.
+fn show_file_row(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    text: egui::text::LayoutJob,
+    selected: bool,
+) -> egui::Response {
+    let button_padding = ui.spacing().button_padding;
+    let available = ui.available_rect_before_wrap();
+    let text_pos = available.min + egui::vec2(ui.spacing().indent, 0.0);
+    let wrap_width = (available.right() - text_pos.x).max(0.0);
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        wrap_width,
+        egui::TextStyle::Button,
+    );
+    let desired_size = egui::vec2(
+        (text_pos.x + galley.size().x + button_padding.x - available.left())
+            .max(ui.spacing().interact_size.x),
+        (galley.size().y + 2.0 * button_padding.y).max(ui.spacing().interact_size.y),
+    );
+    let (_, rect) = ui.allocate_space(desired_size);
+    let response = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, selected);
+        if selected || response.hovered() || response.has_focus() {
+            ui.painter().rect(
+                rect.expand(visuals.expansion),
+                visuals.corner_radius,
+                visuals.bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let pos = egui::pos2(text_pos.x, response.rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, visuals.text_color());
+    }
+    response
 }
 
 pub(super) fn selected_path(session: &Session) -> Option<&str> {

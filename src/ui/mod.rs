@@ -5,6 +5,7 @@
 mod app;
 mod call_path;
 mod explain;
+mod file_icons;
 mod find;
 mod notes;
 mod sidebar;
