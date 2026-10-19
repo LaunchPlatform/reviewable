@@ -209,6 +209,14 @@ When the selection covers more than one line, the highlight fills the whole widt
 
 The comment editor sits in the text view, directly under the selected lines. It is not a floating window. A line-number click or a drag across line numbers opens that embedded editor for the line or the range.
 
+## Which side is parsed
+
+This is not built yet. It is the rule for a later restructure of parsing and addressing.
+
+Parsing and jumps have a side. In the unified view the side is the file after the edit. The symbol index, the call graph, and jumps address that text. Deleted lines are not addresses there. A call-path node must not open removed code.
+
+In the split view the base pane is the before side and the change pane is the after side. A hit in a pane uses that pane's text.
+
 ## MCP and skills
 
 None of this is in the prototype. The app should offer a feature-rich [MCP](https://modelcontextprotocol.io/) server so an agent from the connected upstream LLM provider can query almost anything it needs. The agent should not have to parse the code symbol by symbol or token by token.
