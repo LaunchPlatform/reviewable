@@ -25,7 +25,7 @@ pub(super) fn show_call_path(
     );
     if path.definitions > 1 {
         ui.label(format!(
-            "{} definitions share the name {}. The chain is not tied to one of them.",
+            "{} definitions share the name {}. Each path ends at the definition the call resolves to.",
             path.definitions, path.target
         ));
     }
