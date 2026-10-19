@@ -15,6 +15,8 @@ pub struct CallNode {
     pub path: String,
     pub line: u32,
     pub target: bool,
+    /// 0 is an earlier visit. 1 is the chain's sink. A recursive target keeps both.
+    occurrence: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -56,7 +58,7 @@ pub struct Diagram {
 
 struct Built {
     nodes: Vec<CallNode>,
-    edges: Vec<(String, String)>,
+    edges: Vec<(usize, usize)>,
     paths: Vec<Vec<CallNode>>,
 }
 
@@ -74,24 +76,37 @@ pub fn diagram(path: &CallPath, index: &SymbolIndex) -> Diagram {
 
 fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
     let mut nodes: Vec<CallNode> = Vec::new();
-    let mut edges: Vec<(String, String)> = Vec::new();
+    let mut edges: Vec<(usize, usize)> = Vec::new();
     let mut paths = Vec::new();
     let target_node = node_for_name(index, &path.target);
     for chain in &path.chains {
         let mut row = Vec::new();
-        for site in chain {
-            row.push(upsert(&mut nodes, site, index, site.name == path.target));
+        let last = chain.len().saturating_sub(1);
+        for (step, site) in chain.iter().enumerate() {
+            // The last step is its own box. Merging it into an earlier visit of the
+            // same function drops the sink, and a pathless stand-in cannot be opened.
+            row.push(upsert(
+                &mut nodes,
+                site,
+                index,
+                site.name == path.target,
+                step == last,
+            ));
         }
-        if row.last().is_none_or(|node| node.name != path.target) {
-            row.push(upsert_node(&mut nodes, target_node.clone()));
+        if row
+            .last()
+            .is_none_or(|slot| nodes[*slot].name != path.target)
+        {
+            let sink = sink_for_chain(&nodes, &row, target_node.clone());
+            row.push(upsert_node(&mut nodes, sink));
         }
         for pair in row.windows(2) {
-            let edge = (pair[0].id.clone(), pair[1].id.clone());
+            let edge = (pair[0], pair[1]);
             if edge.0 != edge.1 && !edges.contains(&edge) {
                 edges.push(edge);
             }
         }
-        paths.push(row);
+        paths.push(row.iter().map(|slot| nodes[*slot].clone()).collect());
     }
     if nodes.is_empty() {
         nodes.push(target_node);
@@ -108,7 +123,8 @@ fn upsert(
     site: &CallSite,
     index: &SymbolIndex,
     target: bool,
-) -> CallNode {
+    sink: bool,
+) -> usize {
     let node = CallNode {
         id: site_id(site),
         name: site.name.clone(),
@@ -116,19 +132,46 @@ fn upsert(
         path: site.path.clone(),
         line: site.line,
         target,
+        occurrence: u8::from(sink),
     };
     upsert_node(nodes, node)
 }
 
-fn upsert_node(nodes: &mut Vec<CallNode>, node: CallNode) -> CallNode {
-    if let Some(existing) = nodes.iter_mut().find(|item| item.id == node.id) {
+fn upsert_node(nodes: &mut Vec<CallNode>, node: CallNode) -> usize {
+    if let Some(slot) = nodes
+        .iter()
+        .position(|item| item.id == node.id && item.occurrence == node.occurrence)
+    {
         if node.target {
-            existing.target = true;
+            nodes[slot].target = true;
         }
-        return existing.clone();
+        return slot;
     }
-    nodes.push(node.clone());
-    node
+    nodes.push(node);
+    nodes.len() - 1
+}
+
+/// The sink appended when a chain does not already end on the target.
+///
+/// A shared name does not resolve to one symbol, so the stand-in has no path.
+/// Copy the concrete visit already on this chain instead of leaving a dead box.
+fn sink_for_chain(nodes: &[CallNode], row: &[usize], mut fallback: CallNode) -> CallNode {
+    fallback.occurrence = 1;
+    fallback.target = true;
+    if !fallback.path.is_empty() {
+        return fallback;
+    }
+    let Some(found) = row.iter().rev().find_map(|slot| {
+        let node = &nodes[*slot];
+        (node.name == fallback.name && !node.path.is_empty()).then(|| node.clone())
+    }) else {
+        return fallback;
+    };
+    CallNode {
+        occurrence: 1,
+        target: true,
+        ..found
+    }
 }
 
 fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
@@ -144,6 +187,7 @@ fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
             path: symbol.path.clone(),
             line: symbol.start_line,
             target: true,
+            occurrence: 1,
         }
     } else {
         CallNode {
@@ -153,6 +197,7 @@ fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
             path: String::new(),
             line: 0,
             target: true,
+            occurrence: 1,
         }
     }
 }
@@ -194,7 +239,7 @@ struct Placed {
     height: f32,
 }
 
-fn place(nodes: &[CallNode], edges: &[(String, String)]) -> Placed {
+fn place(nodes: &[CallNode], edges: &[(usize, usize)]) -> Placed {
     if nodes.is_empty() {
         return Placed {
             nodes: Vec::new(),
@@ -203,25 +248,16 @@ fn place(nodes: &[CallNode], edges: &[(String, String)]) -> Placed {
             height: 16.0,
         };
     }
-    let ids: Vec<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
-    let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
-    let mut outgoing: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
-    for (from, to) in edges {
-        let Some(source) = ids.iter().position(|id| *id == from) else {
-            continue;
-        };
-        let Some(target) = ids.iter().position(|id| *id == to) else {
-            continue;
-        };
-        if source == target {
+    let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for &(source, target) in edges {
+        if source == target || source >= nodes.len() || target >= nodes.len() {
             continue;
         }
-        outgoing[source].push(target);
         incoming[target].push(source);
     }
-    let mut rank = vec![None; ids.len()];
-    let mut visiting = vec![false; ids.len()];
-    for index in 0..ids.len() {
+    let mut rank = vec![None; nodes.len()];
+    let mut visiting = vec![false; nodes.len()];
+    for index in 0..nodes.len() {
         rank_of(index, &incoming, &mut rank, &mut visiting);
     }
     let max_rank = rank.iter().flatten().copied().max().unwrap_or(0);
@@ -281,17 +317,17 @@ fn place(nodes: &[CallNode], edges: &[(String, String)]) -> Placed {
         })
         .collect();
     let mut routed = Vec::new();
-    for (from, to) in edges {
-        let Some(source) = placed_nodes.iter().find(|node| node.id == *from) else {
+    for &(source, target) in edges {
+        let (Some(from), Some(to)) = (placed_nodes.get(source), placed_nodes.get(target)) else {
             continue;
         };
-        let Some(target) = placed_nodes.iter().find(|node| node.id == *to) else {
+        if source == target {
             continue;
-        };
+        }
         routed.push(DiagramEdge {
-            from: (*from).clone(),
-            to: (*to).clone(),
-            points: edge_points(source, target),
+            from: from.id.clone(),
+            to: to.id.clone(),
+            points: edge_points(from, to),
         });
     }
     let mut max_x = board + pad * 2.0;
