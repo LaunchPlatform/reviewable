@@ -27,6 +27,7 @@ use crate::highlight::TokenKind;
 use crate::highlight::TokenSpan;
 use crate::shell::SymbolActivation;
 use crate::shell::symbol_activation;
+use crate::symbols::NameRole;
 use crate::symbols::SymbolIndex;
 use std::path::Path;
 
@@ -753,9 +754,17 @@ pub(super) fn paint_row(
             && span_rect.contains(pos)
             && pos.x >= text_pos.x
             && let Some((name, start, end)) = ident_at_cursor(span.text, &galley, pos - text_pos)
-            && hovered_underline_names(span.text, span.tokens, index, file, line_no, Some(&name))
-                .iter()
-                .any(|found| found == &name)
+            && hovered_underline_names(
+                span.text,
+                span.tokens,
+                index,
+                file,
+                line_no,
+                Some(&name),
+                Some(column_byte(span.text, start)),
+            )
+            .iter()
+            .any(|found| found == &name)
         {
             paint_underline(ui, &galley, text_pos, start, end);
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -766,9 +775,17 @@ pub(super) fn paint_row(
             && let Some((name, start, end)) = ident_at_cursor(span.text, &galley, pos - text_pos)
         {
             let token = token_rect(&galley, text_pos, start, end);
-            let linkable = span.nav_line.is_some_and(|line_no| {
+            let byte = column_byte(span.text, start);
+            let role = span.nav_line.map_or(NameRole::Value, |line_no| {
                 env.index
-                    .is_some_and(|index| index.resolve_at(&name, file, Some(line_no)).is_some())
+                    .map(|index| index.role_at(file, line_no, byte))
+                    .unwrap_or(NameRole::Value)
+            });
+            let linkable = span.nav_line.is_some_and(|line_no| {
+                env.index.is_some_and(|index| {
+                    !in_string_or_comment(span.text, span.tokens, start, end)
+                        && index.resolve_at_byte(&name, file, line_no, byte).is_some()
+                })
             });
             let activation = symbol_activation(
                 env.pointer.alt,
@@ -781,6 +798,7 @@ pub(super) fn paint_row(
                     name: name.clone(),
                     file: file.to_owned(),
                     line: span.nav_line,
+                    role,
                 });
                 saw_secondary_ident = true;
             }
@@ -789,6 +807,7 @@ pub(super) fn paint_row(
                 file: file.to_owned(),
                 line: span.nav_line,
                 token,
+                role,
                 jump: response.clicked()
                     && activation == SymbolActivation::LocalJump
                     && pointer_wants_jump(env.pointer.jump, env.pointer.double),
@@ -828,6 +847,7 @@ pub(super) fn paint_row(
                         file: ident.file.clone(),
                         line: ident.line,
                         new_tab: false,
+                        role: ident.role,
                     });
                     ui.close();
                 }
@@ -837,6 +857,7 @@ pub(super) fn paint_row(
                         file: ident.file,
                         line: ident.line,
                         new_tab: true,
+                        role: ident.role,
                     });
                     ui.close();
                 }
@@ -1013,10 +1034,23 @@ pub(super) fn hovered_underline_names(
     file: &str,
     line: u32,
     hovered: Option<&str>,
+    at_byte: Option<u32>,
 ) -> Vec<String> {
     let Some(hovered) = hovered else {
         return Vec::new();
     };
+    if let Some(byte) = at_byte {
+        let Some((name, start, end)) = ident_at_byte(text, byte) else {
+            return Vec::new();
+        };
+        if name != hovered || in_string_or_comment(text, tokens, start, end) {
+            return Vec::new();
+        }
+        if index.resolve_at_byte(&name, file, line, byte).is_some() {
+            return vec![name];
+        }
+        return Vec::new();
+    }
     linkable_idents(text, tokens, index, file, line)
         .into_iter()
         .filter_map(|(name, _, _)| (name == hovered).then_some(name))
@@ -1034,7 +1068,10 @@ pub(super) fn linkable_idents(
 ) -> Vec<(String, usize, usize)> {
     let mut found = Vec::new();
     for (name, start, end) in scan_idents(text, tokens) {
-        if index.resolve_at(&name, file, Some(line)).is_none() {
+        if index
+            .resolve_at_byte(&name, file, line, column_byte(text, start))
+            .is_none()
+        {
             continue;
         }
         if found.iter().any(|(seen, _, _)| seen == &name) {
@@ -1073,6 +1110,19 @@ pub(super) fn in_string_or_comment(
 
 pub(super) fn char_to_byte(text: &str, char_index: usize) -> usize {
     text.chars().take(char_index).map(char::len_utf8).sum()
+}
+
+fn column_byte(text: &str, char_index: usize) -> u32 {
+    u32::try_from(char_to_byte(text, char_index)).unwrap_or(u32::MAX)
+}
+
+fn ident_at_byte(text: &str, byte: u32) -> Option<(String, usize, usize)> {
+    let byte = usize::try_from(byte).unwrap_or(usize::MAX);
+    if byte > text.len() || !text.is_char_boundary(byte) {
+        return None;
+    }
+    let char_index = text[..byte].chars().count();
+    ident_range(text, char_index)
 }
 
 pub(super) fn scan_ident_slice(text: &str, char_base: usize) -> Vec<(String, usize, usize)> {
@@ -2093,7 +2143,7 @@ fn greet() {
         let _ = std::fs::remove_dir_all(&dir);
         let line = "    let _ = message + greet();";
         let names = |hovered: Option<&str>| {
-            super::hovered_underline_names(line, &[], &index, "src/near.rs", 3, hovered)
+            super::hovered_underline_names(line, &[], &index, "src/near.rs", 3, hovered, None)
         };
         assert_eq!(names(Some("message")), vec!["message".to_owned()]);
         assert_eq!(names(Some("greet")), vec!["greet".to_owned()]);
