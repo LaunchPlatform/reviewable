@@ -201,6 +201,14 @@ The shell from this list is in the prototype. Each tab is a viewing context, clo
 
 These parts are not in the prototype. The context menu does not ask a language model. Review notes are not uploaded to GitHub, GitLab, or Amendable. Cmd-click or Ctrl-click on a third-party or standard-library symbol does not open a doc page. How a symbol would map to a doc page is still an open question, and the app does not invent that index.
 
+## Selection and comments
+
+This is not built yet. The UI module split has landed, and this is the next piece after that, not part of the split.
+
+When the selection covers more than one line, the highlight fills the whole width of each of those lines, not only the glyphs.
+
+The comment editor sits in the text view, directly under the selected lines. It is not a floating window. A line-number click or a drag across line numbers opens that embedded editor for the line or the range.
+
 ## MCP and skills
 
 None of this is in the prototype. The app should offer a feature-rich [MCP](https://modelcontextprotocol.io/) server so an agent from the connected upstream LLM provider can query almost anything it needs. The agent should not have to parse the code symbol by symbol or token by token.
