@@ -36,6 +36,8 @@ egui is an immediate-mode toolkit. Forms, panels, and diffs fit it well. A full 
 
 We use the tree for structure: which function changed, where a comment sits, what to highlight, and what context to hand an LLM. Tree-sitter is a parser. Typechecking and compilation, when we want them, are a separate step.
 
+The syntax tree is the input to a processing step. Addresses, the higher-level model, and the on-disk cache are specified in Addresses and the code model. That step turns the tree into the model the UI queries. It is not built yet.
+
 ### Text layout
 
 [Parley](https://github.com/linebender/parley) (0.12) is Linebender's rich-text layout library. It shapes text, breaks lines, and handles bidirectional text, and it exposes positioned glyph runs. egui already lays out its own text, so we take a Parley dependency when a review surface needs layout egui does not provide, such as complex scripts or caret metrics we have to control ourselves. Drawing Parley output inside egui means a custom painter. Until a screen needs that, egui's text layout is the one we use.
@@ -179,7 +181,7 @@ The desktop shell opens a repository with gitoxide, then asks it for branches, t
 
 The window is three columns. The file list, the center diff or file, and Explain each scroll on their own. A minimum width on the center keeps the diff from vanishing. Explain has no maximum width. The corners-out icon covers that whole area with Explain, including the file list. The corners-in icon restores the three columns. Hide only collapses the side panel.
 
-Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of definitions in the working tree. The same grammars' highlight queries color the diff after the plain text is already on screen. Go to definition matches an identifier to those names. A local binding wins over a same-named function in another file. A name the grammar treats as a field or attribute does not use that binding. It resolves to a struct, enum, class, or property field, preferring the same file and listing the others. If no field is indexed, that click does not jump. A value use of the name still jumps to the local. A call written `obj.name()` still jumps to a function and skips the local. Holding Ctrl or Cmd underlines only the symbol under the pointer, and only when that symbol can be jumped to. The hover toolbar is only for a function, method, type, struct, enum, class, or const item. "Call path to here" finds functions whose body text contains the call, including `self.name(` and `Type::name(`, then one more hop, and draws that walk as boxes and arrows at the top of Explain. The fullscreen icon gives that panel the whole column area so the boxes and the path list fit. Each path row starts with the same path icon. Hovering a row brightens that path. A name with no caller still draws the target box. Hide collapses the panel. Explain does not list every symbol in the open file. The hover toolbar stays up across the gap between the symbol and the bar. A click on the bar is not a text selection. Double-click selects the word under the pointer and does not jump. While the toolbar is open, the anchored symbol stays underlined, including across the gap. Clicking a box jumps to that function. Clicking an edge, or a → in the path list, cycles through the call sites of the callee inside the caller, then wraps. The next click on either control continues that cycle, and a diff stays a diff. The diff keeps every line of the file. Changed lines are highlighted in place, and a newly added file is all additions. The unified diff, the split diff, and the read-only file view select a source range. In Split, a vertical line between the panes can be dragged, and the ratio stays while that file is open. Dragging the line does not select text. Unified has no divider. Ctrl+C, Cmd+C, and the right-click Copy item copy that range. Ctrl+F or Cmd+F opens a find bar on that diff or file. The query highlights matches in the text already loaded. Enter moves to the next match, Shift+Enter moves to the previous match, and Escape closes the bar. A jump eases to the definition line, or pulses the line when it is already visible, and leaves the caret on the definition. A jump that starts in the diff opens the target as a diff of the selected base and the review branch, in the current Unified or Split layout. An unchanged file still shows both panes. A jump that starts in the plain file view stays there. Both the jump and the call path are textual. They are not typechecked. The Explain panel says so. It does not call a language model.
+Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of definitions in the working tree. The same grammars' highlight queries color the diff after the plain text is already on screen. Go to definition matches an identifier to those names. A local binding wins over a same-named function in another file. A name the grammar treats as a field or attribute does not use that binding. It resolves to a struct, enum, class, or property field, preferring the same file and listing the others. If no field is indexed, that click does not jump. A value use of the name still jumps to the local. A call written `obj.name()` still jumps to a function and skips the local. Holding Ctrl or Cmd underlines only the symbol under the pointer, and only when that symbol can be jumped to. The hover toolbar is only for a function, method, type, struct, enum, class, or const item. "Call path to here" finds functions whose body text contains the call, including `self.name(` and `Type::name(`, then one more hop, and draws that walk as boxes and arrows at the top of Explain. The fullscreen icon gives that panel the whole column area so the boxes and the path list fit. Each path row starts with the same path icon. Hovering a row brightens that path. A name with no caller still draws the target box. Hide collapses the panel. Explain does not list every symbol in the open file. The hover toolbar stays up across the gap between the symbol and the bar. A click on the bar is not a text selection. Double-click selects the word under the pointer and does not jump. While the toolbar is open, the anchored symbol stays underlined, including across the gap. Clicking a box jumps to that function. Clicking an edge, or a → in the path list, cycles through the call sites of the callee inside the caller, then wraps. The next click on either control continues that cycle, and a diff stays a diff. The diff keeps every line of the file. Changed lines are highlighted in place, and a newly added file is all additions. The unified diff, the split diff, and the read-only file view select a source range. In Split, a vertical line between the panes can be dragged, and the ratio stays while that file is open. Dragging the line does not select text. Unified has no divider. Ctrl+C, Cmd+C, and the right-click Copy item copy that range. Ctrl+F or Cmd+F opens a find bar on that diff or file. The query highlights matches in the text already loaded. Enter moves to the next match, Shift+Enter moves to the previous match, and Escape closes the bar. A jump eases to the definition line, or pulses the line when it is already visible, and leaves the caret on the definition. A jump that starts in the diff opens the target as a diff of the selected base and the review branch, in the current Unified or Split layout. An unchanged file still shows both panes. A jump that starts in the plain file view stays there. Both the jump and the call path are textual. They are not typechecked. The Explain panel says so. It does not call a language model. Diagram nodes are labeled `path:line:name`. Those labels are a stand-in for the addresses in Addresses and the code model.
 
 More than one tab can be open. Each tab keeps its own file or diff, branch pair, scroll, and selection. A plain click stays in the current tab. Alt-click on a reference opens that definition in a new tab. Ctrl-click or Cmd-click on a file in the file list does the same for that file. Each tab has back and forward buttons. The mouse back button and Alt+Left go back in that tab. Right-click can Copy, open the call path, or open the definition.
 
@@ -207,19 +209,150 @@ This is not built yet. The UI module split has landed, and this is the next piec
 
 When the selection covers more than one line, the highlight fills the whole width of each of those lines, not only the glyphs.
 
-The comment editor sits in the text view, directly under the selected lines. It is not a floating window. A line-number click or a drag across line numbers opens that embedded editor for the line or the range.
+The comment editor sits in the text view, directly under the selected lines. It is not a floating window. A line-number click or a drag across line numbers opens that embedded editor for the line or the range. The anchor stored for that line or range is an address from Addresses and the code model.
 
-## Which side is parsed
+## Addresses and the code model
 
-This is not built yet. It is the rule for a later restructure of parsing and addressing.
+19 October 2026. This is not built yet. The prototype still indexes the working tree in memory and labels a diagram node with `path:line:name`. The scheme below is what replaces that. The row layout was measured on public repositories. The results and the archive those measurements suggest are in [Code model findings](code-model-findings.md).
 
-Parsing and jumps have a side. In the unified view the side is the file after the edit. The symbol index, the call graph, and jumps address that text. Deleted lines are not addresses there. A call-path node must not open removed code.
+Everything a person or an agent can open has one address. A file, a line, a character range, a function, a nested function, a variable, a type, and a reference each have an address that no other object shares. Viewing a file is opening its address. A button, a Cmd-click or Ctrl-click, a graph node, a hunk, and a comment anchor all open an address. The UI and the MCP tools use that same URL. The line, the column, and the byte range are fields on the object the URL resolves to, so the view can scroll and select.
 
-In the split view the base pane is the before side and the change pane is the after side. A hit in a pane uses that pane's text.
+### The URL
+
+The scheme is `reviewable`. The commit id in the URL is the full [Git object id](https://git-scm.com/book/en/v2/Git-Internals-Git-Objects), lowercase hex, SHA-1 or SHA-256, whichever the repository uses. Examples below shorten that id with `...`. A real address never does.
+
+```text
+reviewable://commit/<oid>/<path>
+reviewable://commit/<oid>/<path>#L<line>
+reviewable://commit/<oid>/<path>#L<line>C<col>-L<line>C<col>
+reviewable://commit/<oid>/<path>#sym/<segment>/<segment>
+reviewable://commit/<oid>/<path>#ref@b<start>-b<end>
+reviewable://worktree/<path>
+```
+
+`<path>` is the path in that commit's tree. Components are separated by `/`. The path is percent-encoded as in [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986). `/` between components stays `/`. A space, a `#`, a `%`, and bytes that are not ASCII are encoded. There is no leading slash, and no `.` or `..` component.
+
+Lines and columns are 1-based. A range ends on an exclusive column. Byte offsets are 0-based indexes into the Git blob. `@b0` is the first byte. The decimal integers have no leading zeros.
+
+A symbol segment is `<kind>:<name>@b<start>`. The chain runs from the outermost definition down to the symbol. `@b` is the first byte of that definition's name. A name occupies its own span, including each name in a pattern such as `let (left, right)`. An unnamed definition uses the first byte of its expression. The chain is the identity. A name byte can belong to more than one symbol. An unparenthesized JavaScript arrow starts on its parameter, so the closure and the parameter share `@b` and differ by kind, name, and parent. The findings measured two such pairs in one TypeScript repository and none in the other seven, and every full address in those repositories was unique. Opening an address matches the chain against the symbols at that byte.
+
+The symbol stores a syntax span and a scope end. The syntax span may begin earlier than the name (`fn`, `class`) and runs through the end of the body. A binding's syntax span is its name. Its scope runs through the end of the block, and the next binding's scope overlaps it. Opening the address scrolls to the name. Enclosure and the line index use the syntax span. Name resolution uses the scope. Every parent segment has to name the real parent. A URL with the right byte and the wrong parent does not resolve.
+
+The starting kinds are `fn`, `class`, `struct`, `enum`, `union`, `trait`, `impl`, `type`, `iface`, `mod`, `const`, `field`, `var`, and `macro`. The name is the identifier the UI shows, percent-encoded. An impl uses the type name, or `Trait for Type` when it implements a trait. A definition the language leaves unnamed uses `_`. The model can store a finer role for display, such as method, parameter, or closure. The address kind stays in this list. A new kind arrives with the processor change that emits it, and that change bumps the format version below.
+
+`var` is a parameter, a local, or a loop variable. An item-level constant is `const`. A constant inside a function is `var`, which matches the prototype treating that binding as a local. The model still records the narrower role.
+
+A reference address names the use, and the definition has its own address. Cmd-click and Ctrl-click open the target symbol. A call-path edge, or a comment about that use, opens the reference address. The reference's end byte is exclusive.
+
+This file, with the byte offsets of that exact text:
+
+```rust
+fn parse(src: &str) {
+    let name = "x";
+    fn inner() {
+        let name = "y";
+    }
+}
+```
+
+- The file is `reviewable://commit/f123dc45.../src/main.rs`.
+- Line 2 is `reviewable://commit/f123dc45.../src/main.rs#L2`.
+- The outer token `name` is `reviewable://commit/f123dc45.../src/main.rs#L2C9-L2C13`.
+- `parse` is `reviewable://commit/f123dc45.../src/main.rs#sym/fn:parse@b3`.
+- The outer `name` binding is `reviewable://commit/f123dc45.../src/main.rs#sym/fn:parse@b3/var:name@b30`.
+- `inner` is `reviewable://commit/f123dc45.../src/main.rs#sym/fn:parse@b3/fn:inner@b49`.
+- The inner `name` binding is `reviewable://commit/f123dc45.../src/main.rs#sym/fn:parse@b3/fn:inner@b49/var:name@b71`.
+
+The two `name` bindings share a parent function and differ by `@b`.
+
+The commit id locates the object in any clone that has that commit. The URL leaves out the working tree's path on disk. The window resolves an address in the repository it has open. When that repository does not contain the commit, the open fails in the UI.
+
+`reviewable://worktree/<path>` addresses the Files tab and unsaved bytes. That URL is the exception to immutability. The cache key under it is still a blob id, described below.
+
+### Which commit a view uses
+
+The unified diff has one perspective: the commit after the change. Every address opened from that view uses that commit. Deleted lines are drawn, and they have no address in this view. A call-path node opens a symbol in the after commit, so it stays on code that exists there.
+
+The split diff has two perspectives. The left pane is the commit before the change. The right pane is the commit after the change. A hit in a pane opens an address in that pane's commit. A line the after commit deleted can be addressed from the left pane. A rename uses the path stored in each commit. The before and after commits are the pair the review has already selected.
+
+### The model
+
+Tree-sitter stays the parser. The syntax tree is too low level for the questions the review UI asks: which functions and classes are in this file, which nested functions and variables a function contains, which references a symbol has, and which symbol or reference sits at a line or a byte. The processing job walks the tree once, emits the model below, and drops the tree. The archive holds the model.
+
+The model supports navigation. Resolution is still textual, as in the prototype. Same-file resolution uses scope inside that file. Cross-file resolution matches names across the commit's tree. A reference keeps a target slot that a later typechecker can fill. The URL scheme stays as it is when that slot starts carrying a typed target.
+
+One file model is one blob read with one grammar. It contains:
+
+- A pool of distinct names.
+- A symbol table. Each symbol stores a kind, a display role, a name id, a parent id, the name byte, the syntax span, the scope end, and the signature's end byte. The findings measured that row at 32 bytes. Line and column are recovered from the newline table and the blob.
+- A reference table for `call`, `type`, and `import`. Each reference stores an origin symbol, a name id, the kind, the byte range, and the same-file symbol that scope resolved, when it resolved one. A read or a write is resolved from the token under the cursor and the symbol table.
+- The symbol ids sorted by name id, for a name lookup inside the file.
+- The symbol ids ordered by name byte. Several symbols may share a byte, and the chain selects one.
+- The symbol ids ordered by syntax span start, and by span end when two spans start together, with the inner span later in that order.
+- A newline table: the byte offset of each line.
+- A line index: one symbol id per source line, the tightest syntax span covering that line. A binding covers its name, so a gutter click on a later line resolves to the enclosing function or type.
+- Caller slices and callee slices for each function, filled from `call` references that resolved inside the file.
+
+Ids are `u32` indexes into those tables. The archive stores ranges into the Git blob. A signature shown in the UI is a slice of that blob. Listing the methods, fields, nested functions, and variables under a symbol scans that file's symbol table by parent id. The findings' 95th percentile file has a few hundred symbols. A sibling index can be added in the processor if a frame needs that list without a scan.
+
+The queries the UI needs are lookups on those indexes:
+
+- Opening a symbol address binary-searches the name-byte order and matches the chain. The byte can hit a short list.
+- The innermost syntax span at a byte uses the span order. Take the rightmost symbol whose syntax span starts at or before that byte. When that span contains the byte, it is the innermost, because a nested span starts later, or starts at the same byte and is ordered after its parent. When the candidate ends before the byte, follow parent links until a syntax span contains it. The parent is the syntax node that contains the symbol. An enum variant is the parent of the fields in its body. A function prototype is the parent of its parameters.
+- The binding in scope at a byte is the tightest symbol whose scope covers that byte. Sibling bindings overlap, so this query scans those candidates by scope length.
+- A gutter click loads the line index. A character click turns the column into a byte with the newline table and uses the syntax query.
+- A name lookup inside the file binary-searches the sorted name list. The repository-wide name map lives on the tree model.
+- Callers of a function in the same file are that function's caller slice.
+- The reference under a cursor binary-searches references by the start of their byte range.
+
+The parent walk is bounded. The prototype already stops a structural walk at depth 64, and the processor keeps that bound.
+
+The indexes are built once, in the processing job, so a query inside a file is a binary search. The tree model's name map is a hash map. The indexes repeat ids that a scan could recompute. The extra space stays linear in the number of symbols, references, and lines. We take that cost so the review interactions stay cheap. The source text and the syntax tree stay out of the archive.
+
+Cross-file questions use a second model, keyed by the tree object id of the commit. It records each source path, the blob id at that path, the definitions required to build an address, a name map, and the cross-file call edges. Facts that depend only on one blob stay in the file model. A cross-file target depends on the other files, so it lives on the tree model. The file cache is then still valid after some other file changes.
+
+A file model is built the first time that path is opened. A tree model is built the first time a cross-file query runs, once the file models it needs are present, and it is stored when it covers that whole tree. The next query loads the stored tree model.
+
+### Cache
+
+The processing job can be expensive. Its input is a Git blob, which does not change, so the result can stay on disk for as long as we have room. We archive the file model and the tree model with [rkyv](https://rkyv.org/). A load uses [`rkyv::access`](https://docs.rs/rkyv/latest/rkyv/fn.access.html), which checks the bytes and returns a reference into the buffer. Queries run on that archived value. This crate forbids `unsafe`, so we use that checked API. rkyv's own unsafe code stays inside the rkyv crate, the same way Tree-sitter's C code stays inside its crate. A load does not rebuild the tables.
+
+The directory is the platform cache directory from the [`directories`](https://docs.rs/directories) crate:
+
+```rust
+ProjectDirs::from("io.amendable", "Amendable", "reviewable")
+```
+
+`cache_dir()` on that value is:
+
+- Linux: `$XDG_CACHE_HOME/reviewable`, or `~/.cache/reviewable` when the variable is unset, following the [XDG base directory spec](https://specifications.freedesktop.org/basedir-spec/latest/).
+- macOS: `~/Library/Caches/io.amendable.Amendable.reviewable`.
+- Windows: `%LOCALAPPDATA%\Amendable\reviewable\cache`.
+
+The files under that directory are:
+
+```text
+code/v1/blobs/<grammar>/<aa>/<blob-id>.rkyv
+code/v1/trees/<aa>/<tree-id>.rkyv
+```
+
+`<aa>` is the first two hex digits of the object id. The id is the full lowercase hex Git reports. `v1` is the format version. It changes when the model, the grammars, or the processor change. An old version directory is left in place until eviction removes it. We do not rewrite old archives. A miss under the current version runs the processor again.
+
+The URL carries the commit id. The file cache key is the blob id plus the grammar. Opening `reviewable://commit/<oid>/<path>` reads that commit's tree, takes the blob id of the path, and loads the archive for that blob and grammar. Another commit that still has those bytes pays for the tree lookup and then uses the same archive. A rename of a file whose bytes did not change does the same.
+
+The grammar is in the key because the blob does not record a language. Bytes under `src/main.rs` and the same bytes under a `.txt` path are different models. Two paths that share a grammar and a blob share one archive.
+
+A worktree view uses that same blob archive. Its blob id is the hash Git would store for the current bytes: the repository's hash of `blob <size>\0` followed by the bytes. A clean file and the commit address of that same blob are one cache entry. An edit is a new blob id and a new archive. The previous archive stays until eviction.
+
+A write goes to a temporary file in the same directory, then renames into place. When `access` rejects a file, we delete it and process again. The processor is deterministic for one blob, one grammar, and one format version. If two processes fill the same key, each may write, and the rename leaves one complete archive. Both results are the same bytes.
+
+An archive remains valid until the format version changes or the cache has to shrink. A newer commit is not a reason to delete it. Past the cache's byte budget, tree indexes go first, because they are a join over file models that can be rebuilt from archives. After that, the least recently used blob archives go. Reading an archive updates its last-use time. Anything the open window has loaded stays. The budget is a setting. The findings put the recommended archive at about the size of the source. The number for the budget stays unset until we choose a disk limit. Eviction is for disk pressure.
+
+The prototype's size cap still applies until the processor exists. A blob over 256 KiB is not processed. The findings saw two Django tests over that cap. Its address opens the bytes, and it has no symbol model. Symlinks, gitlinks, and paths with no grammar are not processed.
 
 ## MCP and skills
 
-None of this is in the prototype. The app should offer a feature-rich [MCP](https://modelcontextprotocol.io/) server so an agent from the connected upstream LLM provider can query almost anything it needs. The agent should not have to parse the code symbol by symbol or token by token.
+None of this is in the prototype. The app should offer a feature-rich [MCP](https://modelcontextprotocol.io/) server so an agent from the connected upstream LLM provider can query almost anything it needs. The agent should not have to parse the code symbol by symbol or token by token. A tool that points at a place returns an address from Addresses and the code model. The agent opens that URL, and the app resolves it to the file, symbol, or range, including the line and byte range stored on that object.
 
 The hover toolbar, the text-selection menu, and the line-selection menu should include skill buttons. The examples named so far are wait-what, which explains what is going on, and drawing a sequence diagram, plus other common LLM-backed skills for understanding how the code works.
 
