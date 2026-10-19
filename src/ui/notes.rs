@@ -19,6 +19,9 @@ impl super::ReviewApp {
                 .default_width(380.0)
                 .show(ctx, |ui| {
                     ui.label(format!("{} · {place}", draft.path));
+                    if !draft.address.is_empty() {
+                        ui.monospace(&draft.address);
+                    }
                     ui.checkbox(&mut draft.question, "Question")
                         .on_hover_text("Stored on this machine. Not sent to a language model.");
                     let edit = ui.add(
@@ -49,6 +52,11 @@ impl super::ReviewApp {
                     draft.question,
                     draft.file_level,
                 );
+                if let Some(note) = self.notes.last_mut()
+                    && !draft.address.is_empty()
+                {
+                    note.address = draft.address;
+                }
                 self.notes_open = true;
             }
         } else if cancel {
@@ -86,6 +94,9 @@ impl super::ReviewApp {
                                 )
                             };
                             ui.label(place);
+                            if !note.address.is_empty() {
+                                ui.monospace(&note.address);
+                            }
                             if note.question {
                                 ui.label("Question");
                             }

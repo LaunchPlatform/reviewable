@@ -20,6 +20,8 @@ pub struct ViewSnapshot {
     pub split: bool,
     pub split_ratio: f32,
     pub hunk_at: u32,
+    /// `reviewable://` address of this view. Empty when the view has no place yet.
+    pub address: String,
 }
 
 impl ViewSnapshot {
@@ -34,15 +36,17 @@ impl ViewSnapshot {
             split: false,
             split_ratio: 0.5,
             hunk_at: 0,
+            address: String::new(),
         }
     }
 
-    /// Same file, view, line, and branches. Split layout is not a jump.
+    /// Same file, view, line, address, and branches. Split layout is not a jump.
     pub fn same_place(&self, other: &Self) -> bool {
         self.path == other.path
             && self.kind == other.kind
             && self.line == other.line
             && self.name == other.name
+            && self.address == other.address
             && self.review == other.review
             && self.base == other.base
     }
@@ -254,6 +258,7 @@ pub struct Note {
     pub question: bool,
     pub file_level: bool,
     pub submitted: bool,
+    pub address: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,6 +269,7 @@ pub struct NoteDraft {
     pub body: String,
     pub question: bool,
     pub file_level: bool,
+    pub address: String,
 }
 
 impl NoteDraft {
@@ -276,6 +282,7 @@ impl NoteDraft {
             body: String::new(),
             question: false,
             file_level: false,
+            address: crate::symbols::line_note_address(None, path, start_line, end_line),
         }
     }
 
@@ -287,6 +294,7 @@ impl NoteDraft {
             body: String::new(),
             question: false,
             file_level: true,
+            address: crate::symbols::line_note_address(None, path, 0, 0),
         }
     }
 }
@@ -314,6 +322,7 @@ pub fn store_range_note(
     } else {
         ordered_lines(anchor, head)
     };
+    let address = crate::symbols::line_note_address(None, path, start_line, end_line);
     notes.push(Note {
         path: path.to_owned(),
         start_line,
@@ -322,6 +331,7 @@ pub fn store_range_note(
         question,
         file_level,
         submitted: false,
+        address,
     });
 }
 
@@ -337,10 +347,7 @@ pub struct EditorRange {
 }
 
 pub fn symbol_name_from_node(node_id: &str) -> &str {
-    node_id
-        .rsplit_once(':')
-        .map(|(_, name)| name)
-        .unwrap_or(node_id)
+    crate::symbols::node_symbol_name(node_id).unwrap_or(node_id)
 }
 
 /// Occurrences of the graph node's symbol. The name is the last `:` segment.
@@ -404,6 +411,7 @@ mod tests {
             split: false,
             split_ratio: 0.5,
             hunk_at: 0,
+            address: String::new(),
         }
     }
 
@@ -453,6 +461,10 @@ mod tests {
         assert!(!notes[0].file_level);
         assert!(!notes[0].submitted);
         assert_eq!(notes[0].body, "why this range");
+        assert_eq!(
+            notes[0].address,
+            "reviewable://worktree/src/ui.rs#L10C1-L15C1"
+        );
     }
 
     #[test]

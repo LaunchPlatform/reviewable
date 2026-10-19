@@ -146,6 +146,7 @@ pub(super) fn paint_path_list(
                                 path: node.path.clone(),
                                 line: node.line,
                                 name: node.name.clone(),
+                                address: node.id.clone(),
                             });
                         }
                     }
@@ -368,6 +369,7 @@ pub(super) fn paint_node(
             path: node.path.clone(),
             line: node.line,
             name: node.name.clone(),
+            address: node.id.clone(),
         });
     }
     response.hovered().then(|| node.id.clone())
@@ -516,6 +518,7 @@ mod tests {
                 end_col: 20,
                 text: "self.show_cursor(".to_owned(),
                 callee: "show_cursor".to_owned(),
+                address: String::new(),
             },
             crate::symbols::LocatedCall {
                 path: "src/ui.rs".to_owned(),
@@ -524,6 +527,7 @@ mod tests {
                 end_col: 22,
                 text: "Type::show_cursor(".to_owned(),
                 callee: "show_cursor".to_owned(),
+                address: String::new(),
             },
         ];
         let mut cursor = None;

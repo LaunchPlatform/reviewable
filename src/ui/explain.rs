@@ -21,11 +21,15 @@ pub(super) fn show_cursor(ui: &mut egui::Ui, cursor: &CursorInfo, cmds: &mut Vec
         if let Some(enclosing) = &best.enclosing {
             ui.label(format!("enclosing: {enclosing}"));
         }
+        if !best.address.is_empty() {
+            ui.monospace(&best.address);
+        }
         if ui.button("Open definition").clicked() {
             cmds.push(Cmd::OpenSymbol {
                 path: best.path.clone(),
                 line: best.start_line,
                 name: best.name.clone(),
+                address: best.address.clone(),
             });
         }
     } else {
@@ -49,12 +53,15 @@ pub(super) fn show_cursor(ui: &mut egui::Ui, cursor: &CursorInfo, cmds: &mut Vec
                     path: enclosing.path.clone(),
                     line: enclosing.start_line,
                     name: enclosing.name.clone(),
+                    address: enclosing.address.clone(),
                 });
             }
         }
     }
     if !cursor.alternatives.is_empty() {
-        ui.label("Other definitions with this name. The jump used the nearest file.");
+        ui.label(
+            "Other definitions with this name. A jump follows the address in scope, and it does not guess when several remain.",
+        );
         for alt in &cursor.alternatives {
             let label = format!(
                 "{} {} ({}:{})",
@@ -65,6 +72,7 @@ pub(super) fn show_cursor(ui: &mut egui::Ui, cursor: &CursorInfo, cmds: &mut Vec
                     path: alt.path.clone(),
                     line: alt.start_line,
                     name: alt.name.clone(),
+                    address: alt.address.clone(),
                 });
             }
         }

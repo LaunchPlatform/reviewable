@@ -132,9 +132,13 @@ fn upsert_node(nodes: &mut Vec<CallNode>, node: CallNode) -> CallNode {
 }
 
 fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
-    if let Some(symbol) = index.resolve(name, "").map(|resolved| resolved.best) {
+    if let Some(symbol) = index
+        .resolve(name, "")
+        .filter(|resolved| resolved.unique)
+        .map(|resolved| resolved.best)
+    {
         CallNode {
-            id: format!("{}:{}:{name}", symbol.path, symbol.start_line),
+            id: node_address(symbol),
             name: name.to_owned(),
             kind: symbol.kind.clone(),
             path: symbol.path.clone(),
@@ -153,7 +157,18 @@ fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
     }
 }
 
+fn node_address(symbol: &crate::symbols::Symbol) -> String {
+    if symbol.address.is_empty() {
+        format!("{}:{}:{}", symbol.path, symbol.start_line, symbol.name)
+    } else {
+        symbol.address.clone()
+    }
+}
+
 fn site_id(site: &CallSite) -> String {
+    if !site.address.is_empty() {
+        return site.address.clone();
+    }
     if site.path.is_empty() || site.line == 0 {
         format!("name:{}", site.name)
     } else {
@@ -484,6 +499,7 @@ mod tests {
             name: name.to_owned(),
             path: "src/lib.rs".to_owned(),
             line,
+            address: String::new(),
         }
     }
 
@@ -498,6 +514,8 @@ mod tests {
             signature: format!("fn {name}()"),
             enclosing: None,
             body: String::new(),
+            body_start: 0,
+            address: String::new(),
         }
     }
 

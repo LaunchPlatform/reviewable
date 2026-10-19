@@ -319,6 +319,41 @@ pub fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, GitError
     })
 }
 
+/// Full lowercase commit id for `rev`, or `None` when it does not resolve.
+pub fn commit_id(root: &Path, rev: &str) -> Option<String> {
+    if check_rev_name(rev).is_err() {
+        return None;
+    }
+    let repo = gix_open(root).ok()?;
+    let id = repo.rev_parse_single(bstr(rev)).ok()?.detach();
+    let object = repo.find_object(id).ok()?;
+    let commit = object.peel_to_commit().ok()?;
+    Some(commit.id.to_hex().to_string())
+}
+
+/// SHA-1 for a repository this build of gitoxide can open.
+///
+/// A config line `objectformat = sha256` selects SHA-256. The hash is the
+/// cache key, so the two formats never share an archive.
+pub fn object_hash(root: &Path) -> Option<reviewable_model::ObjectHash> {
+    if gix_open(root).is_err() {
+        return None;
+    }
+    let config = fs::read_to_string(root.join(".git/config")).unwrap_or_default();
+    let sha256 = config.lines().any(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        key.trim() == "objectformat" && value.trim() == "sha256"
+    });
+    Some(if sha256 {
+        reviewable_model::ObjectHash::Sha256
+    } else {
+        reviewable_model::ObjectHash::Sha1
+    })
+}
+
 pub fn skip_dir(name: &str) -> bool {
     matches!(
         name,

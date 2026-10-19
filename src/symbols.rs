@@ -1,6 +1,7 @@
-//! Name index of definitions in the working tree.
+//! Name index of a working tree, built from the published file model.
 //!
-//! Resolution is textual. It is not a typechecker.
+//! Resolution is textual. It is not a typechecker. A click uses the symbol
+//! address, so two bindings that share a display name stay distinct.
 //!
 //! A field or attribute name is the grammar node for the name after `.`
 //! (`field_identifier` in Rust, the `attribute` field in Python, and
@@ -11,31 +12,37 @@
 //! the name still resolves to the local.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
 
-use tree_sitter::Node;
-use tree_sitter::Parser;
+use reviewable_model::Address;
+use reviewable_model::Focus;
+use reviewable_model::KIND_FIELD;
+use reviewable_model::KIND_FN;
+use reviewable_model::KIND_IFACE;
+use reviewable_model::KIND_MOD;
+use reviewable_model::KIND_VAR;
+use reviewable_model::NONE;
+use reviewable_model::PackedFile;
+use reviewable_model::PackedSym;
+use reviewable_model::ResolvedId;
+use reviewable_model::TreeDef;
+use reviewable_model::TreeModel;
+use reviewable_model::line_span_address;
+use reviewable_model::resolve_kept;
+use reviewable_model::symbol_address;
 
-use crate::git::skip_dir;
+use crate::index_files::IndexedSource;
+use crate::index_files::index_worktree;
 
-pub const MAX_FILE_BYTES: u64 = 256 * 1024;
-const MAX_FILES: usize = 1_500;
+pub use reviewable_model::MAX_FILE_BYTES;
+
 const MAX_SYMBOLS_PER_FILE: usize = 2_000;
 const MAX_BODY: usize = 8 * 1024;
 const MAX_DIRECT: usize = 8;
 const MAX_GRAND: usize = 3;
 const MAX_CHAINS: usize = 16;
 const MAX_BODY_CHECKS: usize = 8_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lang {
-    Rust,
-    Python,
-    JavaScript,
-    TypeScript,
-    Tsx,
-}
+const SIGNATURE_CAP: usize = 160;
 
 /// How a clicked name is used. The grammar decides this, not the spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +66,10 @@ pub struct Symbol {
     pub signature: String,
     pub enclosing: Option<String>,
     pub body: String,
+    /// Byte in the blob where `body` starts. Reference addresses add a call's
+    /// offset inside that body.
+    pub body_start: u32,
+    pub address: String,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +77,7 @@ pub struct CallSite {
     pub name: String,
     pub path: String,
     pub line: u32,
+    pub address: String,
 }
 
 #[derive(Clone, Debug)]
@@ -80,25 +92,21 @@ pub struct CallPath {
 pub struct SymbolIndex {
     pub symbols: Vec<Symbol>,
     by_name: HashMap<String, Vec<usize>>,
-    /// Field and attribute names, keyed by repo-relative path.
-    field_names: HashMap<String, Vec<NameAt>>,
-    /// `obj.name(` callees, keyed by repo-relative path.
-    method_names: HashMap<String, Vec<NameAt>>,
+    files: Vec<IndexedSource>,
+    file_at: HashMap<String, usize>,
+    /// Parallel to `symbols`: file index and packed symbol id.
+    origin: Vec<(u32, u32)>,
+    tree: TreeModel,
     pub files_indexed: usize,
     pub files_skipped: usize,
     pub truncated: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct NameAt {
-    line: u32,
-    start: u32,
-    end: u32,
-}
-
 pub struct Resolved<'a> {
     pub best: &'a Symbol,
     pub alternatives: Vec<&'a Symbol>,
+    /// One definition won. Several candidates do not pick a file by path.
+    pub unique: bool,
 }
 
 impl SymbolIndex {
@@ -121,8 +129,10 @@ impl SymbolIndex {
 
     /// Resolve `name` as a value, a field access, or a method call.
     ///
-    /// Field access prefers a field in `from_file` and lists the other fields.
-    /// Bindings are not candidates. No indexed field means no match.
+    /// Field access prefers the earliest field in `from_file` and lists the
+    /// other fields. Bindings are not candidates. No indexed field means no
+    /// match. A same-file scope hit is unique even when another file repeats
+    /// the name. Several remaining definitions stay a candidate list.
     pub fn resolve_role<'a>(
         &'a self,
         name: &str,
@@ -130,29 +140,49 @@ impl SymbolIndex {
         line: Option<u32>,
         role: NameRole,
     ) -> Option<Resolved<'a>> {
-        let hits = self.by_name.get(name)?;
-        if hits.is_empty() {
-            return None;
+        self.resolve_at_column(name, from_file, line, None, role)
+    }
+
+    /// Grammar role of the name that starts at `byte_col` on `line`.
+    pub fn role_at(&self, path: &str, line: u32, byte_col: u32) -> NameRole {
+        let Some(file) = self.packed(path) else {
+            return NameRole::Value;
+        };
+        let byte = byte_on_line(file, line, byte_col);
+        if span_hit(&file.method_spans, byte) {
+            NameRole::Method
+        } else if span_hit(&file.field_spans, byte) {
+            NameRole::Field
+        } else {
+            NameRole::Value
         }
-        let symbols: Vec<&Symbol> = hits.iter().map(|index| &self.symbols[*index]).collect();
-        let mut ranked: Vec<&Symbol> = symbols
-            .iter()
-            .copied()
-            .filter(|symbol| role_keeps(symbol, role))
-            .collect();
-        if role == NameRole::Method && ranked.is_empty() {
-            ranked = symbols
-                .into_iter()
-                .filter(|symbol| symbol.kind == FIELD)
-                .collect();
-        }
-        if ranked.is_empty() {
-            return None;
-        }
-        ranked.sort_by_key(|symbol| rank_at(symbol, from_file, line));
-        let best = ranked[0];
-        let alternatives = ranked.into_iter().skip(1).take(8).collect();
-        Some(Resolved { best, alternatives })
+    }
+
+    /// Resolve the occurrence of `name` at this column.
+    pub fn resolve_at_byte<'a>(
+        &'a self,
+        name: &str,
+        from_file: &str,
+        line: u32,
+        byte_col: u32,
+    ) -> Option<Resolved<'a>> {
+        let role = self.role_at(from_file, line, byte_col);
+        self.resolve_at_column(name, from_file, Some(line), Some(byte_col), role)
+    }
+
+    /// Hover toolbar names: indexed definitions, not local bindings or fields.
+    /// An ambiguous name does not offer a jump.
+    pub fn shows_toolbar(
+        &self,
+        name: &str,
+        from_file: &str,
+        line: Option<u32>,
+        role: NameRole,
+    ) -> bool {
+        self.resolve_role(name, from_file, line, role)
+            .is_some_and(|resolved| {
+                resolved.unique && resolved.best.kind != BINDING && resolved.best.kind != FIELD
+            })
     }
 
     /// The definition that sits on this line, with the other matches listed.
@@ -175,54 +205,20 @@ impl SymbolIndex {
         } else {
             NameRole::Value
         };
-        let mut others: Vec<&Symbol> = symbols
+        let alternatives = symbols
             .into_iter()
             .enumerate()
-            .filter(|(index, symbol)| *index != position && role_keeps(symbol, role))
+            .filter(|(index, symbol)| {
+                *index != position && display_keeps(symbol.kind.as_str(), role)
+            })
             .map(|(_, symbol)| symbol)
+            .take(8)
             .collect();
-        others.sort_by_key(|symbol| rank_at(symbol, path, Some(line)));
-        let alternatives = others.into_iter().take(8).collect();
-        Some(Resolved { best, alternatives })
-    }
-
-    /// Grammar role of the name that starts at `byte_col` on `line`.
-    pub fn role_at(&self, path: &str, line: u32, byte_col: u32) -> NameRole {
-        if name_hit(&self.field_names, path, line, byte_col) {
-            NameRole::Field
-        } else if name_hit(&self.method_names, path, line, byte_col) {
-            NameRole::Method
-        } else {
-            NameRole::Value
-        }
-    }
-
-    /// Resolve the occurrence of `name` at this column.
-    pub fn resolve_at_byte<'a>(
-        &'a self,
-        name: &str,
-        from_file: &str,
-        line: u32,
-        byte_col: u32,
-    ) -> Option<Resolved<'a>> {
-        self.resolve_role(
-            name,
-            from_file,
-            Some(line),
-            self.role_at(from_file, line, byte_col),
-        )
-    }
-
-    /// Hover toolbar names: indexed definitions, not local bindings or fields.
-    pub fn shows_toolbar(
-        &self,
-        name: &str,
-        from_file: &str,
-        line: Option<u32>,
-        role: NameRole,
-    ) -> bool {
-        self.resolve_role(name, from_file, line, role)
-            .is_some_and(|resolved| resolved.best.kind != BINDING && resolved.best.kind != FIELD)
+        Some(Resolved {
+            best,
+            alternatives,
+            unique: true,
+        })
     }
 
     pub fn enclosing_function(&self, path: &str, line: u32) -> Option<&Symbol> {
@@ -240,11 +236,10 @@ impl SymbolIndex {
     /// Callers whose body text contains `name(`, plus one more hop when it is cheap.
     pub fn textual_call_path(&self, name: &str) -> CallPath {
         let definitions = self.by_name.get(name).map(Vec::len).unwrap_or(0);
-        let target = self.resolve(name, "").map(|resolved| CallSite {
-            name: name.to_owned(),
-            path: resolved.best.path.clone(),
-            line: resolved.best.start_line,
-        });
+        let target = self
+            .resolve(name, "")
+            .filter(|resolved| resolved.unique)
+            .map(|resolved| site_of(resolved.best));
         let mut budget = MAX_BODY_CHECKS;
         let mut truncated = false;
         let direct = callers_of(self, name, &mut budget, &mut truncated, MAX_DIRECT);
@@ -278,6 +273,219 @@ impl SymbolIndex {
         }
     }
 
+    fn resolve_at_column<'a>(
+        &'a self,
+        name: &str,
+        from_file: &str,
+        line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
+    ) -> Option<Resolved<'a>> {
+        if role == NameRole::Field {
+            return self.resolve_fields(name, from_file);
+        }
+        if let Some(file_index) = self.file_at.get(from_file).copied() {
+            let packed = &self.files[file_index].model;
+            if let Some(name_id) = string_id(packed, name) {
+                let byte = byte_for(packed, line, column);
+                let kept = resolve_kept(packed, name_id, byte, |symbol| kept_kind(symbol, role));
+                if let Some(resolved) = self.finish_same_file(name, role, file_index, kept) {
+                    return Some(resolved);
+                }
+            }
+        }
+        if role == NameRole::Method
+            && let Some(resolved) = self.resolve_fields(name, from_file)
+        {
+            return Some(resolved);
+        }
+        self.resolve_tree(name, role)
+    }
+
+    fn finish_same_file<'a>(
+        &'a self,
+        name: &str,
+        role: NameRole,
+        file_index: usize,
+        kept: ResolvedId,
+    ) -> Option<Resolved<'a>> {
+        let unique = match &kept {
+            ResolvedId::Unique(_) => true,
+            ResolvedId::Candidates(ids) => ids.len() == 1,
+        };
+        let ids = match kept {
+            ResolvedId::Unique(id) => vec![id],
+            ResolvedId::Candidates(ids) if !ids.is_empty() => ids,
+            ResolvedId::Candidates(_) => return None,
+        };
+        let best = self.symbol_in(file_index, ids[0])?;
+        let mut alternatives: Vec<&Symbol> = ids
+            .iter()
+            .skip(1)
+            .filter_map(|id| self.symbol_in(file_index, *id))
+            .collect();
+        alternatives.extend(self.other_defs(name, role, best));
+        alternatives.truncate(8);
+        Some(Resolved {
+            best,
+            alternatives,
+            unique,
+        })
+    }
+
+    fn resolve_fields<'a>(&'a self, name: &str, from_file: &str) -> Option<Resolved<'a>> {
+        let mut same = Vec::new();
+        let mut other = Vec::new();
+        for (index, symbol) in self.symbols.iter().enumerate() {
+            if symbol.name != name || symbol.kind != FIELD {
+                continue;
+            }
+            if symbol.path == from_file {
+                same.push(index);
+            } else {
+                other.push(index);
+            }
+        }
+        if same.is_empty() && other.is_empty() {
+            return None;
+        }
+        same.sort_by_key(|index| self.name_byte(*index));
+        other.sort_by(|left, right| self.symbols[*left].path.cmp(&self.symbols[*right].path));
+        if let Some(best_index) = same.first().copied() {
+            let best = &self.symbols[best_index];
+            let alternatives = same
+                .into_iter()
+                .skip(1)
+                .chain(other)
+                .take(8)
+                .map(|index| &self.symbols[index])
+                .collect();
+            return Some(Resolved {
+                best,
+                alternatives,
+                unique: true,
+            });
+        }
+        let best = &self.symbols[other[0]];
+        let alternatives = other
+            .iter()
+            .skip(1)
+            .take(8)
+            .map(|index| &self.symbols[*index])
+            .collect();
+        Some(Resolved {
+            best,
+            alternatives,
+            unique: false,
+        })
+    }
+
+    fn resolve_tree<'a>(&'a self, name: &str, role: NameRole) -> Option<Resolved<'a>> {
+        let defs = self.tree_defs(name, role);
+        if defs.is_empty() {
+            return None;
+        }
+        let mut symbols = Vec::new();
+        for def in defs {
+            if let Some(symbol) = self.symbol_for_def(def) {
+                symbols.push(symbol);
+            }
+        }
+        let best = *symbols.first()?;
+        let unique = symbols.len() == 1;
+        let alternatives = symbols.into_iter().skip(1).take(8).collect();
+        Some(Resolved {
+            best,
+            alternatives,
+            unique,
+        })
+    }
+
+    fn tree_defs(&self, name: &str, role: NameRole) -> Vec<&TreeDef> {
+        self.tree
+            .defs
+            .iter()
+            .filter(|def| def.name == name && tree_keeps(def.kind, role))
+            .collect()
+    }
+
+    fn symbol_for_def(&self, def: &TreeDef) -> Option<&Symbol> {
+        let path = self.tree.paths.get(def.path_index as usize)?;
+        self.symbols
+            .iter()
+            .find(|symbol| symbol.path == *path && symbol.address.ends_with(def.symbol.as_str()))
+    }
+
+    fn other_defs<'a>(&'a self, name: &str, role: NameRole, best: &Symbol) -> Vec<&'a Symbol> {
+        self.symbols
+            .iter()
+            .filter(|symbol| {
+                symbol.name == name
+                    && symbol.address != best.address
+                    && display_keeps(symbol.kind.as_str(), role)
+            })
+            .take(8)
+            .collect()
+    }
+
+    fn symbol_in(&self, file_index: usize, id: u32) -> Option<&Symbol> {
+        let file_index = u32::try_from(file_index).unwrap_or(u32::MAX);
+        let position = self
+            .origin
+            .iter()
+            .position(|(file, packed)| *file == file_index && *packed == id)?;
+        self.symbols.get(position)
+    }
+
+    fn packed(&self, path: &str) -> Option<&PackedFile> {
+        let index = self.file_at.get(path).copied()?;
+        self.files.get(index).map(|file| &file.model)
+    }
+
+    fn name_byte(&self, symbol_index: usize) -> u32 {
+        let Some((file, id)) = self.origin.get(symbol_index).copied() else {
+            return u32::MAX;
+        };
+        self.files
+            .get(file as usize)
+            .and_then(|file| file.model.symbols.get(id as usize))
+            .map(|symbol| symbol.name_byte)
+            .unwrap_or(u32::MAX)
+    }
+
+    fn project(&mut self, scanned: crate::index_files::WorktreeIndex) {
+        if scanned.truncated {
+            self.truncated = true;
+        }
+        self.files_skipped = scanned.files_skipped;
+        self.tree = scanned.tree;
+        for file in scanned.files {
+            if file.model.symbols.len() > MAX_SYMBOLS_PER_FILE {
+                self.truncated = true;
+            }
+            let file_index = self.files.len();
+            let base = Address::worktree(&file.path);
+            for (packed_id, symbol) in file.model.symbols.iter().copied().enumerate() {
+                let id = u32::try_from(packed_id).unwrap_or(NONE);
+                let name = file
+                    .model
+                    .strings
+                    .get(symbol.name as usize)
+                    .cloned()
+                    .unwrap_or_else(|| "_".to_owned());
+                let address = symbol_address(&base, &file.model, id).unwrap_or_default();
+                self.origin
+                    .push((u32::try_from(file_index).unwrap_or(u32::MAX), id));
+                self.symbols
+                    .push(project_symbol(&file, &symbol, &name, address));
+            }
+            self.file_at.insert(file.path.clone(), file_index);
+            self.files.push(file);
+        }
+        self.files_indexed = self.files.len();
+        self.rebuild();
+    }
+
     fn rebuild(&mut self) {
         self.by_name.clear();
         for (index, symbol) in self.symbols.iter().enumerate() {
@@ -290,29 +498,206 @@ impl SymbolIndex {
 }
 
 pub fn index_repo(root: &Path) -> SymbolIndex {
+    let cache = reviewable_model::Cache::project();
+    index_repo_cached(root, cache.as_ref())
+}
+
+pub fn index_repo_cached(root: &Path, cache: Option<&reviewable_model::Cache>) -> SymbolIndex {
     let mut index = SymbolIndex::default();
-    let mut files = Vec::new();
-    collect_files(root, &mut files, &mut index);
-    files.sort();
-    let mut parser = Parser::new();
-    let mut current: Option<Lang> = None;
-    for path in files {
-        let Some(lang) = language_of(&path) else {
-            continue;
-        };
-        if current != Some(lang) {
-            let language = language(lang);
-            if parser.set_language(&language).is_err() {
-                index.files_skipped += 1;
-                current = None;
-                continue;
-            }
-            current = Some(lang);
-        }
-        index_file(root, &path, &mut parser, &mut index);
-    }
-    index.rebuild();
+    index.project(index_worktree(root, cache));
     index
+}
+
+fn project_symbol(file: &IndexedSource, symbol: &PackedSym, name: &str, address: String) -> Symbol {
+    let start_line = line_of_byte(&file.model, symbol.span_start);
+    let end_at = symbol.span_end.saturating_sub(1).max(symbol.span_start);
+    let end_line = line_of_byte(&file.model, end_at);
+    let sig_at = symbol.sig_end.min(end_at);
+    let signature_end_line = line_of_byte(&file.model, sig_at);
+    Symbol {
+        name: name.to_owned(),
+        kind: display_kind(symbol.kind).to_owned(),
+        path: file.path.clone(),
+        start_line,
+        end_line,
+        signature_end_line,
+        signature: signature_text(&file.source, symbol.span_start, symbol.sig_end),
+        enclosing: parent_name(&file.model, symbol.parent),
+        body: body_text(&file.source, symbol.sig_end, symbol.span_end),
+        body_start: symbol.sig_end,
+        address,
+    }
+}
+
+fn parent_name(file: &PackedFile, parent: u32) -> Option<String> {
+    let symbol = file.symbols.get(parent as usize)?;
+    if parent == NONE {
+        return None;
+    }
+    file.strings.get(symbol.name as usize).cloned()
+}
+
+fn display_kind(kind: u8) -> &'static str {
+    match kind {
+        KIND_FN => "function",
+        KIND_VAR => BINDING,
+        KIND_IFACE => "interface",
+        KIND_MOD => "module",
+        other => reviewable_model::kind_name(other),
+    }
+}
+
+fn kept_kind(symbol: &PackedSym, role: NameRole) -> bool {
+    match role {
+        NameRole::Value => symbol.kind != KIND_FIELD,
+        NameRole::Method => symbol.kind == KIND_FN,
+        NameRole::Field => symbol.kind == KIND_FIELD,
+    }
+}
+
+fn tree_keeps(kind: u8, role: NameRole) -> bool {
+    match role {
+        NameRole::Field => kind == KIND_FIELD,
+        NameRole::Method => kind == KIND_FN,
+        NameRole::Value => kind != KIND_VAR && kind != KIND_FIELD,
+    }
+}
+
+fn display_keeps(kind: &str, role: NameRole) -> bool {
+    match role {
+        NameRole::Field => kind == FIELD,
+        NameRole::Method => kind == "function" || kind == FIELD,
+        NameRole::Value => kind != FIELD,
+    }
+}
+
+fn string_id(file: &PackedFile, name: &str) -> Option<u32> {
+    file.strings
+        .iter()
+        .position(|item| item == name)
+        .map(|index| u32::try_from(index).unwrap_or(NONE))
+}
+
+fn span_hit(spans: &[(u32, u32)], byte: u32) -> bool {
+    spans
+        .iter()
+        .any(|(start, end)| *start <= byte && byte < *end)
+}
+
+fn line_start(file: &PackedFile, line: u32) -> u32 {
+    let index = usize::try_from(line.saturating_sub(1)).unwrap_or(0);
+    file.newlines.get(index).copied().unwrap_or(0)
+}
+
+fn line_limit(file: &PackedFile, line: u32) -> u32 {
+    let index = usize::try_from(line.saturating_sub(1)).unwrap_or(0);
+    file.newlines
+        .get(index + 1)
+        .copied()
+        .unwrap_or(file.src_len)
+}
+
+fn byte_on_line(file: &PackedFile, line: u32, column: u32) -> u32 {
+    let start = line_start(file, line);
+    let end = line_limit(file, line);
+    start
+        .saturating_add(column)
+        .min(end.saturating_sub(1).max(start))
+}
+
+fn byte_for(file: &PackedFile, line: Option<u32>, column: Option<u32>) -> u32 {
+    let Some(line) = line else {
+        return 0;
+    };
+    match column {
+        Some(column) => byte_on_line(file, line, column),
+        None => {
+            let start = line_start(file, line);
+            let end = line_limit(file, line);
+            if end > start { end - 1 } else { start }
+        }
+    }
+}
+
+fn line_of_byte(file: &PackedFile, byte: u32) -> u32 {
+    let index = file
+        .newlines
+        .partition_point(|start| *start <= byte)
+        .saturating_sub(1);
+    u32::try_from(index).unwrap_or(0).saturating_add(1)
+}
+
+fn slice_bytes(src: &str, start: u32, end: u32) -> &str {
+    let start = usize::try_from(start).unwrap_or(0);
+    let end = usize::try_from(end).unwrap_or(0);
+    if start <= end && end <= src.len() && src.is_char_boundary(start) && src.is_char_boundary(end)
+    {
+        &src[start..end]
+    } else {
+        ""
+    }
+}
+
+fn signature_text(src: &str, start: u32, end: u32) -> String {
+    let text = slice_bytes(src, start, end);
+    let mut flat = String::new();
+    for ch in text.chars() {
+        if ch == '\n' || ch == '\r' || ch == '\t' {
+            if !flat.ends_with(' ') {
+                flat.push(' ');
+            }
+        } else {
+            flat.push(ch);
+        }
+        if flat.len() >= SIGNATURE_CAP {
+            break;
+        }
+    }
+    flat.trim().to_owned()
+}
+
+fn body_text(src: &str, start: u32, end: u32) -> String {
+    let text = slice_bytes(src, start, end);
+    if text.len() <= MAX_BODY {
+        return text.to_owned();
+    }
+    let mut end = MAX_BODY.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+const BINDING: &str = "binding";
+const FIELD: &str = "field";
+
+fn reference_address(symbol: &Symbol, body_start_offset: usize, body_end_offset: usize) -> String {
+    let start = symbol
+        .body_start
+        .saturating_add(u32::try_from(body_start_offset).unwrap_or(0));
+    let end = symbol
+        .body_start
+        .saturating_add(u32::try_from(body_end_offset).unwrap_or(0));
+    Address::worktree(&symbol.path)
+        .with_focus(Focus::Reference { start, end })
+        .to_string()
+}
+
+pub fn line_note_address(commit: Option<&str>, path: &str, start: u32, end: u32) -> String {
+    line_span_address(commit, path, start, end)
+}
+
+fn followed_by_call(bytes: &[u8], mut index: usize) -> bool {
+    let mut spaces = 0;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() && spaces < 16 {
+        index += 1;
+        spaces += 1;
+    }
+    index < bytes.len() && bytes[index] == b'('
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 pub fn mentions_call(body: &str, name: &str) -> bool {
@@ -351,6 +736,8 @@ pub struct LocatedCall {
     pub end_col: usize,
     pub text: String,
     pub callee: String,
+    /// `reviewable://` reference address of this use.
+    pub address: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -359,6 +746,8 @@ struct CallSiteSpan {
     start_col: usize,
     end_col: usize,
     text: String,
+    byte_start: usize,
+    byte_end: usize,
 }
 
 /// Calls of `callee` inside `symbol`, in source order.
@@ -372,24 +761,56 @@ pub fn call_sites_in(symbol: &Symbol, callee: &str) -> Vec<LocatedCall> {
             end_col: span.end_col,
             text: span.text,
             callee: callee.to_owned(),
+            address: reference_address(symbol, span.byte_start, span.byte_end),
         })
         .collect()
 }
 
-/// `from_id` is the caller node and `to_id` is the callee node (`path:line:name`).
+/// `from_id` is the caller and `to_id` is the callee.
+///
+/// Either id may be a `reviewable://` symbol address or the legacy
+/// `path:line:name` label.
 pub fn sites_for_edge(index: &SymbolIndex, from_id: &str, to_id: &str) -> Vec<LocatedCall> {
-    let Some((path, line, _)) = parse_node_id(from_id) else {
+    let Some(symbol) = caller_symbol(index, from_id) else {
         return Vec::new();
     };
-    let Some((_, _, callee)) = parse_node_id(to_id) else {
-        return Vec::new();
-    };
-    let Some(symbol) = index.symbols.iter().find(|symbol| {
-        symbol.path == path && symbol.start_line == line && symbol.kind == "function"
-    }) else {
+    let Some(callee) = node_symbol_name(to_id) else {
         return Vec::new();
     };
     call_sites_in(symbol, callee)
+}
+
+fn caller_symbol<'a>(index: &'a SymbolIndex, id: &str) -> Option<&'a Symbol> {
+    if let Some(symbol) = index
+        .symbols
+        .iter()
+        .find(|symbol| symbol.address == id && symbol.kind == "function")
+    {
+        return Some(symbol);
+    }
+    let (path, line, _) = parse_node_id(id)?;
+    index.symbols.iter().find(|symbol| {
+        symbol.path == path && symbol.start_line == line && symbol.kind == "function"
+    })
+}
+
+/// Display name from a symbol address or a legacy `path:line:name` id.
+pub fn node_symbol_name(id: &str) -> Option<&str> {
+    if let Some(name) = address_symbol_name(id) {
+        return Some(name);
+    }
+    parse_node_id(id).map(|(_, _, name)| name)
+}
+
+fn address_symbol_name(id: &str) -> Option<&str> {
+    let fragment = id.split_once("#sym/")?.1;
+    let last = fragment
+        .rsplit_once('/')
+        .map(|(_, last)| last)
+        .unwrap_or(fragment);
+    let name = last.split_once(':')?.1;
+    let name = name.split_once('@').map(|(name, _)| name).unwrap_or(name);
+    if name.is_empty() { None } else { Some(name) }
 }
 
 fn parse_node_id(id: &str) -> Option<(&str, u32, &str)> {
@@ -502,6 +923,8 @@ fn span_on_callee_line(
         start_col: body[line_start..start].chars().count(),
         end_col: body[line_start..end].chars().count(),
         text: body[start..end].to_owned(),
+        byte_start: start,
+        byte_end: end,
     })
 }
 
@@ -547,6 +970,7 @@ fn site_of(symbol: &Symbol) -> CallSite {
         name: symbol.name.clone(),
         path: symbol.path.clone(),
         line: symbol.start_line,
+        address: symbol.address.clone(),
     }
 }
 
@@ -575,942 +999,6 @@ fn callers_of<'a>(
         }
     }
     found
-}
-
-fn collect_files(dir: &Path, files: &mut Vec<std::path::PathBuf>, index: &mut SymbolIndex) {
-    if files.len() >= MAX_FILES {
-        index.truncated = true;
-        return;
-    }
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-    for entry in entries {
-        if files.len() >= MAX_FILES {
-            index.truncated = true;
-            return;
-        }
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if meta.is_dir() {
-            if !skip_dir(name) {
-                collect_files(&path, files, index);
-            }
-        } else if meta.is_file() && language_of(&path).is_some() {
-            files.push(path);
-        }
-    }
-}
-
-fn index_file(root: &Path, path: &Path, parser: &mut Parser, index: &mut SymbolIndex) {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        index.files_skipped += 1;
-        return;
-    };
-    if meta.len() > MAX_FILE_BYTES {
-        index.files_skipped += 1;
-        return;
-    }
-    let Ok(bytes) = fs::read(path) else {
-        index.files_skipped += 1;
-        return;
-    };
-    if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
-        index.files_skipped += 1;
-        return;
-    }
-    let src = match String::from_utf8(bytes) {
-        Ok(src) => src,
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-    };
-    let Some(tree) = parser.parse(&src, None) else {
-        index.files_skipped += 1;
-        return;
-    };
-    let rel = rel_slash(root, path).unwrap_or_else(|| path.display().to_string());
-    let before = index.symbols.len();
-    let root_node = tree.root_node();
-    let mut occurrences = Occurrences::default();
-    let mut sink = IndexWalk {
-        src: &src,
-        path: &rel,
-        symbols: &mut index.symbols,
-        occurrences: &mut occurrences,
-    };
-    let capped = walk(
-        root_node,
-        &mut sink,
-        None,
-        0,
-        Scope {
-            in_function: false,
-            end: line_no(root_node.end_position().row),
-            file_base: before,
-        },
-    );
-    if index.symbols.len() - before > MAX_SYMBOLS_PER_FILE {
-        index.symbols.truncate(before + MAX_SYMBOLS_PER_FILE);
-        index.truncated = true;
-    }
-    if capped {
-        index.truncated = true;
-    }
-    if !occurrences.field.is_empty() {
-        index.field_names.insert(rel.clone(), occurrences.field);
-    }
-    if !occurrences.method.is_empty() {
-        index.method_names.insert(rel, occurrences.method);
-    }
-    index.files_indexed += 1;
-}
-
-#[derive(Clone, Copy)]
-struct Scope {
-    in_function: bool,
-    end: u32,
-    /// Length of the index before this file. The cap counts symbols in the file, not the repo.
-    file_base: usize,
-}
-
-const BINDING: &str = "binding";
-const FIELD: &str = "field";
-
-#[derive(Default)]
-struct Occurrences {
-    field: Vec<NameAt>,
-    method: Vec<NameAt>,
-}
-
-struct IndexWalk<'a> {
-    src: &'a str,
-    path: &'a str,
-    symbols: &'a mut Vec<Symbol>,
-    occurrences: &'a mut Occurrences,
-}
-
-/// `true` when this file hit the symbol cap and later nodes were left unread.
-fn walk(
-    node: Node<'_>,
-    sink: &mut IndexWalk<'_>,
-    enclosing: Option<&str>,
-    depth: usize,
-    scope: Scope,
-) -> bool {
-    if depth > 64 {
-        return false;
-    }
-    if sink.symbols.len().saturating_sub(scope.file_base) >= MAX_SYMBOLS_PER_FILE {
-        return true;
-    }
-    let mut child_scope = scope;
-    if is_function_scope(node.kind()) {
-        child_scope.in_function = true;
-        child_scope.end = line_no(node.end_position().row);
-    }
-    if child_scope.in_function && matches!(node.kind(), "block" | "statement_block") {
-        child_scope.end = line_no(node.end_position().row);
-    }
-    if is_loop(node.kind()) {
-        child_scope.end = line_no(node.end_position().row);
-    }
-    harvest_bindings(
-        node,
-        sink.src,
-        sink.path,
-        sink.symbols,
-        enclosing,
-        child_scope,
-    );
-    harvest_fields(node, sink.src, sink.path, sink.symbols, enclosing);
-    if let Some(role) = occurrence_role(node) {
-        record_occurrence(node, role, sink.occurrences);
-    }
-    if node.kind() == "variable_declarator"
-        && is_function_value(node)
-        && let Some(name) = name_from(node, sink.src)
-    {
-        push_symbol(
-            node,
-            sink.src,
-            sink.path,
-            sink.symbols,
-            enclosing,
-            Defn {
-                name: &name,
-                kind: "function",
-                scope_end: None,
-            },
-        );
-        return walk_children(node, sink, Some(&name), depth, child_scope);
-    }
-    if let Some(kind) = classify(node.kind())
-        && let Some(name) = name_from(node, sink.src)
-    {
-        let (kind, end) = if kind == "const" && child_scope.in_function {
-            (BINDING, Some(child_scope.end))
-        } else {
-            (kind, None)
-        };
-        push_symbol(
-            node,
-            sink.src,
-            sink.path,
-            sink.symbols,
-            enclosing,
-            Defn {
-                name: &name,
-                kind,
-                scope_end: end,
-            },
-        );
-        let next = if opens_scope(kind) {
-            Some(name.as_str())
-        } else {
-            enclosing
-        };
-        return walk_children(node, sink, next, depth, child_scope);
-    }
-    walk_children(node, sink, enclosing, depth, child_scope)
-}
-
-fn walk_children(
-    node: Node<'_>,
-    sink: &mut IndexWalk<'_>,
-    enclosing: Option<&str>,
-    depth: usize,
-    scope: Scope,
-) -> bool {
-    let count = node.child_count();
-    for child_index in 0..count {
-        if let Some(child) = node.child(child_index)
-            && walk(child, sink, enclosing, depth + 1, scope)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-struct Defn<'a> {
-    name: &'a str,
-    kind: &'a str,
-    scope_end: Option<u32>,
-}
-
-fn push_symbol(
-    node: Node<'_>,
-    src: &str,
-    path: &str,
-    out: &mut Vec<Symbol>,
-    enclosing: Option<&str>,
-    defn: Defn<'_>,
-) {
-    let (signature, signature_end_line) = signature_of(node, src);
-    let body = if defn.kind == "function" {
-        body_snippet(node, src)
-    } else {
-        String::new()
-    };
-    let start_line = line_no(node.start_position().row);
-    let end_line = defn
-        .scope_end
-        .map(|end| end.max(start_line))
-        .unwrap_or_else(|| line_no(node.end_position().row));
-    out.push(Symbol {
-        name: defn.name.to_owned(),
-        kind: defn.kind.to_owned(),
-        path: path.to_owned(),
-        start_line,
-        end_line,
-        signature_end_line,
-        signature,
-        enclosing: enclosing.map(ToOwned::to_owned),
-        body,
-    });
-}
-
-fn signature_of(node: Node<'_>, src: &str) -> (String, u32) {
-    let start = node.start_byte().min(src.len());
-    let end = node
-        .child_by_field_name("body")
-        .map(|body| body.start_byte())
-        .unwrap_or(node.end_byte())
-        .min(src.len())
-        .max(start);
-    let mut signature = String::new();
-    for (index, line) in src[start..end].lines().take(3).enumerate() {
-        if index > 0 {
-            signature.push(' ');
-        }
-        signature.push_str(line.trim());
-        if signature.len() > 160 {
-            break;
-        }
-    }
-    if signature.len() > 160 {
-        signature.truncate(160);
-    }
-    let start_line = line_no(node.start_position().row);
-    let signature_end_line = match node.child_by_field_name("body") {
-        Some(body) => line_no(body.start_position().row).max(start_line),
-        None => line_no(node.end_position().row).max(start_line),
-    };
-    (signature, signature_end_line)
-}
-
-fn body_snippet(node: Node<'_>, src: &str) -> String {
-    let Some(body) = node.child_by_field_name("body") else {
-        return String::new();
-    };
-    let start = body.start_byte().min(src.len());
-    let end = body.end_byte().min(src.len()).max(start);
-    let mut text = src[start..end].to_owned();
-    if text.len() > MAX_BODY {
-        text.truncate(MAX_BODY);
-    }
-    text
-}
-
-fn name_from(node: Node<'_>, src: &str) -> Option<String> {
-    let name_node = if node.kind() == "impl_item" {
-        node.child_by_field_name("type")
-            .or_else(|| node.child_by_field_name("name"))
-    } else {
-        node.child_by_field_name("name")
-    }?;
-    let text = name_node.utf8_text(src.as_bytes()).ok()?;
-    leading_ident(text)
-}
-
-fn leading_ident(text: &str) -> Option<String> {
-    let mut chars = text.trim().chars();
-    let first = chars.next()?;
-    if first != '_' && !first.is_ascii_alphabetic() {
-        return None;
-    }
-    let mut name = String::new();
-    name.push(first);
-    for ch in chars {
-        if ch == '_' || ch.is_ascii_alphanumeric() {
-            name.push(ch);
-        } else {
-            break;
-        }
-    }
-    Some(name)
-}
-
-fn classify(kind: &str) -> Option<&'static str> {
-    Some(match kind {
-        "function_item"
-        | "function_signature_item"
-        | "function_definition"
-        | "function_declaration"
-        | "generator_function_declaration"
-        | "method_definition"
-        | "method_signature" => "function",
-        "struct_item" => "struct",
-        "enum_item" | "enum_declaration" => "enum",
-        "union_item" => "union",
-        "class_definition" | "class_declaration" | "abstract_class_declaration" => "class",
-        "trait_item" => "trait",
-        "type_item" | "type_alias_declaration" => "type",
-        "interface_declaration" => "interface",
-        "impl_item" => "impl",
-        "mod_item" | "internal_module" | "module" => "module",
-        "const_item" => "const",
-        "macro_definition" => "macro",
-        _ => return None,
-    })
-}
-
-fn opens_scope(kind: &str) -> bool {
-    matches!(
-        kind,
-        "function"
-            | "class"
-            | "impl"
-            | "trait"
-            | "struct"
-            | "enum"
-            | "interface"
-            | "module"
-            | "union"
-    )
-}
-
-fn is_function_value(node: Node<'_>) -> bool {
-    let Some(value) = node.child_by_field_name("value") else {
-        return false;
-    };
-    matches!(
-        value.kind(),
-        "arrow_function" | "function" | "function_expression" | "generator_function"
-    )
-}
-
-fn language_of(path: &Path) -> Option<Lang> {
-    match path.extension().and_then(|ext| ext.to_str()) {
-        Some("rs") => Some(Lang::Rust),
-        Some("py") => Some(Lang::Python),
-        Some("js" | "mjs" | "cjs" | "jsx") => Some(Lang::JavaScript),
-        Some("ts") => Some(Lang::TypeScript),
-        Some("tsx") => Some(Lang::Tsx),
-        _ => None,
-    }
-}
-
-fn language(lang: Lang) -> tree_sitter::Language {
-    match lang {
-        Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
-        Lang::Python => tree_sitter_python::LANGUAGE.into(),
-        Lang::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
-        Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-    }
-}
-
-fn is_function_scope(kind: &str) -> bool {
-    matches!(
-        kind,
-        "function_item"
-            | "function_signature_item"
-            | "function_definition"
-            | "function_declaration"
-            | "generator_function_declaration"
-            | "method_definition"
-            | "method_signature"
-            | "arrow_function"
-            | "function"
-            | "generator_function"
-            | "closure_expression"
-            | "lambda"
-    )
-}
-
-fn is_loop(kind: &str) -> bool {
-    matches!(
-        kind,
-        "for_expression" | "for_statement" | "for_in_statement"
-    )
-}
-
-fn role_keeps(symbol: &Symbol, role: NameRole) -> bool {
-    match role {
-        NameRole::Field => symbol.kind == FIELD,
-        NameRole::Value => symbol.kind != FIELD,
-        NameRole::Method => symbol.kind != BINDING && symbol.kind != FIELD,
-    }
-}
-
-fn name_hit(map: &HashMap<String, Vec<NameAt>>, path: &str, line: u32, byte_col: u32) -> bool {
-    map.get(path).is_some_and(|spans| {
-        spans
-            .iter()
-            .any(|span| span.line == line && span.start <= byte_col && byte_col < span.end)
-    })
-}
-
-fn harvest_fields(
-    node: Node<'_>,
-    src: &str,
-    path: &str,
-    out: &mut Vec<Symbol>,
-    enclosing: Option<&str>,
-) {
-    let Some(name_node) = field_def_name(node, src) else {
-        return;
-    };
-    if !matches!(
-        name_node.kind(),
-        "field_identifier" | "property_identifier" | "identifier"
-    ) {
-        return;
-    }
-    let Some(name) = ident_text(name_node, src) else {
-        return;
-    };
-    if name == "self" || name == "cls" || name == "_" {
-        return;
-    }
-    push_symbol(
-        node,
-        src,
-        path,
-        out,
-        enclosing,
-        Defn {
-            name: &name,
-            kind: FIELD,
-            scope_end: None,
-        },
-    );
-}
-
-fn field_def_name<'a>(node: Node<'a>, src: &str) -> Option<Node<'a>> {
-    match node.kind() {
-        "field_declaration" => node.child_by_field_name("name"),
-        "field_definition" | "public_field_definition" | "property_signature" => node
-            .child_by_field_name("name")
-            .or_else(|| node.child_by_field_name("property")),
-        "assignment" => python_field_name(node, src),
-        _ => None,
-    }
-}
-
-fn python_field_name<'a>(node: Node<'a>, src: &str) -> Option<Node<'a>> {
-    let left = node.child_by_field_name("left")?;
-    if left.kind() == "identifier" && class_body_assignment(node) {
-        return Some(left);
-    }
-    if left.kind() != "attribute" {
-        return None;
-    }
-    let object = left.child_by_field_name("object")?;
-    if object.kind() != "identifier" {
-        return None;
-    }
-    let object_name = object.utf8_text(src.as_bytes()).ok()?;
-    if object_name != "self" && object_name != "cls" {
-        return None;
-    }
-    let attr = left.child_by_field_name("attribute")?;
-    (attr.kind() == "identifier").then_some(attr)
-}
-
-fn class_body_assignment(node: Node<'_>) -> bool {
-    let Some(statement) = node.parent() else {
-        return false;
-    };
-    if statement.kind() != "expression_statement" {
-        return false;
-    }
-    let Some(block) = statement.parent() else {
-        return false;
-    };
-    if block.kind() != "block" {
-        return false;
-    }
-    let Some(class_def) = block.parent() else {
-        return false;
-    };
-    class_def.kind() == "class_definition" && class_def.child_by_field_name("body") == Some(block)
-}
-
-fn ident_text(node: Node<'_>, src: &str) -> Option<String> {
-    let text = node.utf8_text(src.as_bytes()).ok()?;
-    leading_ident(text)
-}
-
-fn occurrence_role(node: Node<'_>) -> Option<NameRole> {
-    match node.kind() {
-        "field_identifier" => Some(rust_field_role(node)),
-        "property_identifier" => property_role(node),
-        "identifier" => python_attribute_role(node),
-        _ => None,
-    }
-}
-
-fn rust_field_role(node: Node<'_>) -> NameRole {
-    match node.parent() {
-        Some(parent)
-            if parent.kind() == "field_expression"
-                && named_child(parent, "field", node)
-                && is_call_target(parent) =>
-        {
-            NameRole::Method
-        }
-        _ => NameRole::Field,
-    }
-}
-
-fn python_attribute_role(node: Node<'_>) -> Option<NameRole> {
-    let parent = node.parent()?;
-    if parent.kind() != "attribute" || !named_child(parent, "attribute", node) {
-        return None;
-    }
-    Some(if is_call_target(parent) {
-        NameRole::Method
-    } else {
-        NameRole::Field
-    })
-}
-
-fn property_role(node: Node<'_>) -> Option<NameRole> {
-    let Some(parent) = node.parent() else {
-        return Some(NameRole::Field);
-    };
-    match parent.kind() {
-        "method_definition" | "method_signature" | "abstract_method_signature" => None,
-        "member_expression" | "decorator_member_expression" => {
-            if !named_child(parent, "property", node) {
-                return None;
-            }
-            Some(if is_call_target(parent) {
-                NameRole::Method
-            } else {
-                NameRole::Field
-            })
-        }
-        _ => Some(NameRole::Field),
-    }
-}
-
-fn named_child(parent: Node<'_>, field: &str, node: Node<'_>) -> bool {
-    parent.child_by_field_name(field) == Some(node)
-}
-
-fn is_call_target(expr: Node<'_>) -> bool {
-    let Some(parent) = expr.parent() else {
-        return false;
-    };
-    let function = parent.child_by_field_name("function");
-    matches!(
-        parent.kind(),
-        "call_expression" | "call" | "generic_function"
-    ) && function == Some(expr)
-}
-
-fn record_occurrence(node: Node<'_>, role: NameRole, out: &mut Occurrences) {
-    let start_pos = node.start_position();
-    let end_pos = node.end_position();
-    if start_pos.row != end_pos.row {
-        return;
-    }
-    let Ok(start) = u32::try_from(start_pos.column) else {
-        return;
-    };
-    let Ok(end) = u32::try_from(end_pos.column) else {
-        return;
-    };
-    if end <= start {
-        return;
-    }
-    let span = NameAt {
-        line: line_no(start_pos.row),
-        start,
-        end,
-    };
-    match role {
-        NameRole::Field => out.field.push(span),
-        NameRole::Method => out.method.push(span),
-        NameRole::Value => {}
-    }
-}
-
-fn harvest_bindings(
-    node: Node<'_>,
-    src: &str,
-    path: &str,
-    out: &mut Vec<Symbol>,
-    enclosing: Option<&str>,
-    scope: Scope,
-) {
-    if node.kind() == "variable_declarator" && is_function_value(node) {
-        return;
-    }
-    let Some((kind, end)) = binding_span(node, scope) else {
-        return;
-    };
-    for name in binding_names(node, src) {
-        if name == "self" || name == "cls" || name == "_" {
-            continue;
-        }
-        push_symbol(
-            node,
-            src,
-            path,
-            out,
-            enclosing,
-            Defn {
-                name: &name,
-                kind,
-                scope_end: Some(end),
-            },
-        );
-    }
-}
-
-fn binding_span(node: Node<'_>, scope: Scope) -> Option<(&'static str, u32)> {
-    let loop_end = line_no(node.end_position().row);
-    match node.kind() {
-        "let_declaration" | "parameters" | "formal_parameters" | "lambda_parameters"
-        | "closure_parameters" => Some((BINDING, scope.end)),
-        "assignment" | "annotated_assignment" => Some((BINDING, scope.end)),
-        "for_expression" | "for_statement" | "for_in_statement" => Some((BINDING, loop_end)),
-        "variable_declarator" => {
-            if scope.in_function || declarator_in_loop(node) || !declarator_is_const(node) {
-                Some((BINDING, scope.end))
-            } else {
-                Some(("const", line_no(node.end_position().row)))
-            }
-        }
-        "arrow_function" => Some((BINDING, loop_end)),
-        _ => None,
-    }
-}
-
-fn declarator_is_const(node: Node<'_>) -> bool {
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    (0..parent.child_count()).any(|index| {
-        parent
-            .child(index)
-            .is_some_and(|child| !child.is_named() && child.kind() == "const")
-    })
-}
-
-fn declarator_in_loop(node: Node<'_>) -> bool {
-    let mut current = node;
-    for _ in 0..4 {
-        let Some(parent) = current.parent() else {
-            return false;
-        };
-        if is_loop(parent.kind()) {
-            return true;
-        }
-        current = parent;
-    }
-    false
-}
-
-fn binding_names(node: Node<'_>, src: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    match node.kind() {
-        "let_declaration" | "parameter" | "for_expression" => {
-            if let Some(pattern) = node.child_by_field_name("pattern") {
-                collect_names(pattern, src, &mut names);
-            }
-        }
-        "for_statement" | "assignment" | "annotated_assignment" => {
-            if let Some(left) = node.child_by_field_name("left")
-                && !matches!(left.kind(), "attribute" | "subscript")
-            {
-                collect_names(left, src, &mut names);
-            }
-        }
-        "for_in_statement" => {
-            if let Some(left) = node.child_by_field_name("left")
-                && !matches!(left.kind(), "lexical_declaration" | "variable_declaration")
-            {
-                collect_names(left, src, &mut names);
-            }
-        }
-        "variable_declarator" | "required_parameter" | "optional_parameter" | "rest_parameter" => {
-            if let Some(name) = node
-                .child_by_field_name("name")
-                .or_else(|| node.child_by_field_name("pattern"))
-            {
-                collect_names(name, src, &mut names);
-            }
-        }
-        "arrow_function" => {
-            if let Some(parameter) = node.child_by_field_name("parameter") {
-                collect_names(parameter, src, &mut names);
-            }
-        }
-        "parameters" | "formal_parameters" | "lambda_parameters" | "closure_parameters" => {
-            let count = node.named_child_count();
-            for index in 0..count {
-                let Ok(index) = u32::try_from(index) else {
-                    break;
-                };
-                let Some(child) = node.named_child(index) else {
-                    continue;
-                };
-                if child.kind() == "identifier" {
-                    push_ident(child, src, &mut names);
-                } else if let Some(name) = child
-                    .child_by_field_name("name")
-                    .or_else(|| child.child_by_field_name("pattern"))
-                {
-                    collect_names(name, src, &mut names);
-                } else if let Some(ident) = first_identifier(child) {
-                    push_ident(ident, src, &mut names);
-                }
-            }
-        }
-        "typed_parameter" | "default_parameter" | "typed_default_parameter" => {
-            if let Some(ident) = first_identifier(node) {
-                push_ident(ident, src, &mut names);
-            }
-        }
-        _ => {}
-    }
-    names
-}
-
-fn first_identifier<'a>(node: Node<'a>) -> Option<Node<'a>> {
-    let count = node.named_child_count();
-    for index in 0..count {
-        let Ok(index) = u32::try_from(index) else {
-            break;
-        };
-        if let Some(child) = node.named_child(index)
-            && child.kind() == "identifier"
-        {
-            return Some(child);
-        }
-    }
-    None
-}
-
-fn collect_names(node: Node<'_>, src: &str, out: &mut Vec<String>) {
-    match node.kind() {
-        "identifier"
-        | "shorthand_field_identifier"
-        | "shorthand_property_identifier"
-        | "shorthand_property_identifier_pattern" => push_ident(node, src, out),
-        "type_identifier"
-        | "primitive_type"
-        | "scoped_type_identifier"
-        | "generic_type"
-        | "reference_type"
-        | "pointer_type"
-        | "array_type"
-        | "tuple_type"
-        | "function_type"
-        | "type_arguments"
-        | "type_parameters"
-        | "type_annotation"
-        | "predefined_type"
-        | "type" => {}
-        "field_pattern" => {
-            if let Some(pattern) = node.child_by_field_name("pattern") {
-                collect_names(pattern, src, out);
-            } else if let Some(name) = node.child_by_field_name("name") {
-                collect_names(name, src, out);
-            }
-        }
-        _ => {
-            let count = node.child_count();
-            for index in 0..count {
-                if let Some(child) = node.child(index) {
-                    collect_names(child, src, out);
-                }
-            }
-        }
-    }
-}
-
-fn push_ident(node: Node<'_>, src: &str, out: &mut Vec<String>) {
-    let Ok(text) = node.utf8_text(src.as_bytes()) else {
-        return;
-    };
-    let Some(name) = leading_ident(text) else {
-        return;
-    };
-    if !out.contains(&name) {
-        out.push(name);
-    }
-}
-
-fn rank_at(
-    symbol: &Symbol,
-    from_file: &str,
-    line: Option<u32>,
-) -> (u8, u32, u8, u8, i32, usize, u32, String) {
-    let local = line.is_some_and(|line| {
-        symbol.kind == BINDING
-            && symbol.path == from_file
-            && symbol.start_line <= line
-            && line <= symbol.end_line
-    });
-    let scope = if local {
-        0
-    } else if symbol.path == from_file {
-        1
-    } else {
-        2
-    };
-    let tightness = if local {
-        symbol.end_line.saturating_sub(symbol.start_line)
-    } else {
-        u32::MAX
-    };
-    // Without a use site, a function beats a same-named local.
-    let binding_penalty = u8::from(line.is_none() && symbol.kind == BINDING);
-    let (same, common, depth, start, path) = rank(symbol, from_file);
-    (
-        scope,
-        tightness,
-        binding_penalty,
-        same,
-        common,
-        depth,
-        start,
-        path,
-    )
-}
-
-fn rank(symbol: &Symbol, from_file: &str) -> (u8, i32, usize, u32, String) {
-    let same = if symbol.path == from_file { 0 } else { 1 };
-    let common = common_prefix(&symbol.path, from_file);
-    let depth_gap = component_count(&symbol.path).abs_diff(component_count(from_file));
-    (
-        same,
-        -(common as i32),
-        depth_gap,
-        symbol.start_line,
-        symbol.path.clone(),
-    )
-}
-
-fn common_prefix(left: &str, right: &str) -> usize {
-    let left: Vec<&str> = left.split('/').filter(|part| !part.is_empty()).collect();
-    let right: Vec<&str> = right.split('/').filter(|part| !part.is_empty()).collect();
-    left.iter()
-        .zip(right.iter())
-        .take_while(|(a, b)| a == b)
-        .count()
-}
-
-fn component_count(path: &str) -> usize {
-    path.split('/').filter(|part| !part.is_empty()).count()
-}
-
-fn followed_by_call(bytes: &[u8], mut index: usize) -> bool {
-    let mut spaces = 0;
-    while index < bytes.len() && bytes[index].is_ascii_whitespace() && spaces < 16 {
-        index += 1;
-        spaces += 1;
-    }
-    index < bytes.len() && bytes[index] == b'('
-}
-
-fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-fn line_no(row: usize) -> u32 {
-    u32::try_from(row).unwrap_or(u32::MAX).saturating_add(1)
-}
-
-fn rel_slash(root: &Path, path: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    if rel.as_os_str().is_empty() {
-        return None;
-    }
-    Some(
-        rel.components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
 }
 
 #[cfg(test)]
@@ -1838,12 +1326,37 @@ fn target() {}
         .unwrap();
         let index = index_repo(&temp.0);
         let resolved = index.resolve("foo", "src/near/c.rs").unwrap();
-        assert_eq!(resolved.best.path, "src/near/a.rs");
         assert!(
+            !resolved.unique,
+            "two functions that only share a name are not one jump target"
+        );
+        let mut paths = vec![resolved.best.path.as_str()];
+        paths.extend(
             resolved
                 .alternatives
                 .iter()
-                .any(|symbol| symbol.path == "src/far/b.rs")
+                .map(|symbol| symbol.path.as_str()),
+        );
+        assert!(paths.contains(&"src/near/a.rs"), "{paths:?}");
+        assert!(paths.contains(&"src/far/b.rs"), "{paths:?}");
+        let near = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.path == "src/near/a.rs" && symbol.name == "foo")
+            .unwrap();
+        let far = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.path == "src/far/b.rs" && symbol.name == "foo")
+            .unwrap();
+        assert_ne!(near.address, far.address);
+        assert!(
+            near.address
+                .starts_with("reviewable://worktree/src/near/a.rs#sym/fn:foo@")
+        );
+        assert!(
+            far.address
+                .starts_with("reviewable://worktree/src/far/b.rs#sym/fn:foo@")
         );
         assert!(index.resolve("hidden_build_fn", "").is_none());
         assert!(
@@ -2059,10 +1572,24 @@ enum Mark {
                 && symbol.enclosing.as_deref() == Some("Far")
         }));
         assert!(
+            field.alternatives.iter().any(|symbol| {
+                symbol.kind == "field"
+                    && symbol.path == "src/other.rs"
+                    && symbol.enclosing.as_deref() == Some("At")
+                    && symbol.address.contains("enum:Mark@")
+            }),
+            "an enum variant field parents to the variant, {:?}",
             field
                 .alternatives
                 .iter()
-                .any(|symbol| symbol.kind == "field" && symbol.enclosing.as_deref() == Some("Mark"))
+                .map(|symbol| {
+                    (
+                        symbol.path.as_str(),
+                        symbol.enclosing.as_deref(),
+                        symbol.address.as_str(),
+                    )
+                })
+                .collect::<Vec<_>>()
         );
         assert!(
             field
@@ -2357,6 +1884,253 @@ function call(left: RawSpan): number {
             )
             .unwrap();
         assert_eq!(ts_method.best.kind, "function");
+    }
+
+    #[test]
+    fn nested_bindings_and_overloads_are_different_addresses() {
+        let temp = temp_dir();
+        fs::write(
+            temp.0.join("main.rs"),
+            "\
+fn parse(src: &str) {
+    let name = \"x\";
+    fn inner() {
+        let name = \"y\";
+    }
+}
+mod a {
+    fn foo() {}
+    fn bar() { foo(); }
+}
+mod b {
+    fn foo() {}
+}
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("Box.java"),
+            "\
+class Box {
+    void put(int x) {}
+    void put(String x) {}
+    void run() { put(1); }
+}
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("main.go"),
+            "\
+package main
+func ping() {}
+type Server struct{}
+func (s Server) ping() {}
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("main.c"),
+            "\
+int length;
+void left(void) { int length; }
+void right(void) { int length; }
+",
+        )
+        .unwrap();
+        let index = super::index_repo(&temp.0);
+        let names: Vec<&super::Symbol> = index
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.path == "main.rs" && symbol.name == "name")
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_ne!(names[0].address, names[1].address);
+        assert!(names.iter().any(|symbol| {
+            symbol.address.contains("/fn:parse@") && symbol.address.ends_with("/var:name@b30")
+        }));
+        assert!(names.iter().any(|symbol| {
+            symbol.address.contains("/fn:inner@") && symbol.address.contains("/var:name@b")
+        }));
+        let inner_use = index
+            .resolve_at_byte(
+                "name",
+                "main.rs",
+                4,
+                value_col("        let name = \"y\";", "name"),
+            )
+            .unwrap();
+        assert!(inner_use.unique);
+        assert!(inner_use.best.address.contains("/fn:inner@"));
+        let outer_use = index
+            .resolve_at_byte(
+                "name",
+                "main.rs",
+                2,
+                value_col("    let name = \"x\";", "name"),
+            )
+            .unwrap();
+        assert!(outer_use.unique);
+        assert!(!outer_use.best.address.contains("/fn:inner@"));
+        assert_ne!(inner_use.best.address, outer_use.best.address);
+
+        let foos: Vec<&super::Symbol> = index
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.path == "main.rs" && symbol.name == "foo")
+            .collect();
+        assert_eq!(foos.len(), 2);
+        assert_ne!(foos[0].address, foos[1].address);
+        let bar_line = line_of(
+            "\
+fn parse(src: &str) {
+    let name = \"x\";
+    fn inner() {
+        let name = \"y\";
+    }
+}
+mod a {
+    fn foo() {}
+    fn bar() { foo(); }
+}
+mod b {
+    fn foo() {}
+}
+",
+            "fn bar()",
+        );
+        let call_col = value_col("    fn bar() { foo(); }", "foo");
+        let inside = index
+            .resolve_at_byte("foo", "main.rs", bar_line, call_col)
+            .unwrap();
+        assert!(inside.unique, "{:?}", inside.best.address);
+        assert!(
+            inside.best.address.contains("/mod:a@"),
+            "{}",
+            inside.best.address
+        );
+
+        let puts: Vec<&super::Symbol> = index
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.path == "Box.java" && symbol.name == "put")
+            .collect();
+        assert_eq!(puts.len(), 2);
+        assert_ne!(puts[0].address, puts[1].address);
+        assert!(puts.iter().all(|symbol| symbol.kind == "function"));
+        let call = index
+            .resolve_at_byte("put", "Box.java", line_of("class Box {\n    void put(int x) {}\n    void put(String x) {}\n    void run() { put(1); }\n}", "void run()"), value_col("    void run() { put(1); }", "put"))
+            .unwrap();
+        assert!(!call.unique, "overloads stay a candidate list");
+        assert_eq!(call.best.kind, "function");
+
+        let go_ping: Vec<&super::Symbol> = index
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.path == "main.go" && symbol.name == "ping")
+            .collect();
+        assert_eq!(go_ping.len(), 2);
+        assert_ne!(go_ping[0].address, go_ping[1].address);
+        assert!(
+            go_ping
+                .iter()
+                .any(|symbol| symbol.enclosing.as_deref() == Some("Server"))
+        );
+
+        let lengths: Vec<&super::Symbol> = index
+            .symbols
+            .iter()
+            .filter(|symbol| {
+                symbol.path == "main.c"
+                    && symbol.name == "length"
+                    && symbol.kind == "binding"
+                    && symbol.address.contains("/fn:")
+            })
+            .collect();
+        assert_eq!(lengths.len(), 2);
+        assert_ne!(lengths[0].address, lengths[1].address);
+        assert!(
+            lengths[0].address.contains("/fn:left@") ^ lengths[1].address.contains("/fn:left@")
+        );
+    }
+
+    #[test]
+    fn identical_blobs_share_one_archive_and_an_edit_does_not() {
+        let temp = temp_dir();
+        let repo = temp.0.join("repo");
+        let cache_root = temp.0.join("cache");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let shared = "fn parse() { let name = 1; }\n";
+        fs::write(repo.join("src/a.rs"), shared).unwrap();
+        fs::write(repo.join("src/b.rs"), shared).unwrap();
+        fs::write(repo.join("src/c.rs"), "fn parse() { let name = 2; }\n").unwrap();
+        let cache = reviewable_model::Cache::open(&cache_root);
+        let index = super::index_repo_cached(&repo, Some(&cache));
+        let blobs = rkyv_count(&cache_root.join("code/v1/blobs"));
+        let trees = rkyv_count(&cache_root.join("code/v1/trees"));
+        assert_eq!(
+            blobs, 2,
+            "two distinct blobs share a grammar and one archive each"
+        );
+        assert_eq!(trees, 1, "the worktree join is one tree archive");
+        let again = super::index_repo_cached(&repo, Some(&cache));
+        assert_eq!(rkyv_count(&cache_root.join("code/v1/blobs")), blobs);
+        assert_eq!(rkyv_count(&cache_root.join("code/v1/trees")), trees);
+        assert_eq!(again.symbols.len(), index.symbols.len());
+        let address = |path: &str| {
+            index
+                .symbols
+                .iter()
+                .find(|symbol| symbol.path == path && symbol.name == "parse")
+                .unwrap()
+                .address
+                .clone()
+        };
+        assert_ne!(address("src/a.rs"), address("src/b.rs"));
+        assert_ne!(address("src/a.rs"), address("src/c.rs"));
+        let edited = repo.join("src/c.rs");
+        fs::write(&edited, "fn parse() { let name = 3; }\n").unwrap();
+        let _ = super::index_repo_cached(&repo, Some(&cache));
+        assert_eq!(
+            rkyv_count(&cache_root.join("code/v1/blobs")),
+            3,
+            "an edit is a new blob id and the old archive stays"
+        );
+        assert_eq!(
+            rkyv_count(&cache_root.join("code/v1/trees")),
+            2,
+            "the previous tree archive stays until eviction"
+        );
+        assert!(
+            cache
+                .blob_path(
+                    "rust",
+                    &reviewable_model::blob_id(
+                        shared.as_bytes(),
+                        reviewable_model::ObjectHash::Sha1
+                    )
+                )
+                .exists()
+        );
+    }
+
+    fn rkyv_count(root: &std::path::Path) -> usize {
+        let mut count = 0;
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|ext| ext.to_str()) == Some("rkyv") {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     fn line_of(source: &str, needle: &str) -> u32 {
