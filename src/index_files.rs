@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use tree_sitter::Parser;
 
 use reviewable_model::Cache;
-use reviewable_model::Lang;
+use reviewable_model::Language;
 use reviewable_model::MAX_FILE_BYTES;
 use reviewable_model::ObjectHash;
 use reviewable_model::PackedFile;
@@ -20,6 +20,7 @@ use reviewable_model::blob_id;
 use reviewable_model::build_tree;
 use reviewable_model::content_key;
 use reviewable_model::extract_with;
+use reviewable_model::for_path;
 use reviewable_model::from_archived_bytes;
 use reviewable_model::publish;
 use reviewable_model::tree_from_archived_bytes;
@@ -52,16 +53,16 @@ pub fn index_worktree(root: &Path, cache: Option<&Cache>) -> WorktreeIndex {
     collect(root, &mut paths, &mut truncated);
     paths.sort();
     let mut files = Vec::new();
-    let mut parser: Option<(Lang, Parser)> = None;
+    let mut parser: Option<(String, Parser)> = None;
     for path in paths {
-        let Some(lang) = language_of(&path) else {
+        let Some(lang) = for_path(&path) else {
             continue;
         };
         match read_source(&path) {
             Ok(source) => {
                 let rel = rel_slash(root, &path).unwrap_or_else(|| path.display().to_string());
                 let id = blob_id(source.as_bytes(), hash);
-                let grammar = lang.name();
+                let grammar = lang.id();
                 match load_model(cache, &mut parser, lang, grammar, &id, &source) {
                     Some(model) => {
                         files.push(IndexedSource {
@@ -93,8 +94,8 @@ pub fn index_worktree(root: &Path, cache: Option<&Cache>) -> WorktreeIndex {
 
 fn load_model(
     cache: Option<&Cache>,
-    parser: &mut Option<(Lang, Parser)>,
-    lang: Lang,
+    parser: &mut Option<(String, Parser)>,
+    lang: &dyn Language,
     grammar: &str,
     blob_id: &str,
     source: &str,
@@ -112,11 +113,18 @@ fn load_model(
     Some(model)
 }
 
-fn process(slot: &mut Option<(Lang, Parser)>, lang: Lang, source: &str) -> Option<PackedFile> {
-    if slot.as_ref().is_none_or(|(current, _)| *current != lang) {
+fn process(
+    slot: &mut Option<(String, Parser)>,
+    lang: &dyn Language,
+    source: &str,
+) -> Option<PackedFile> {
+    if slot
+        .as_ref()
+        .is_none_or(|(current, _)| current != lang.id())
+    {
         let mut parser = Parser::new();
         parser.set_language(&lang.grammar()).ok()?;
-        *slot = Some((lang, parser));
+        *slot = Some((lang.id().to_owned(), parser));
     }
     let parser = &mut slot.as_mut()?.1;
     let extracted = extract_with(parser, lang, source)?;
@@ -185,7 +193,7 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>, truncated: &mut bool) {
             if !skip_dir(&name) {
                 collect(&path, files, truncated);
             }
-        } else if meta.is_file() && language_of(&path).is_some() {
+        } else if meta.is_file() && for_path(&path).is_some() {
             files.push(path);
         }
     }
@@ -207,20 +215,6 @@ fn read_source(path: &Path) -> Result<String, bool> {
     match String::from_utf8(bytes) {
         Ok(text) => Ok(text),
         Err(err) => Ok(String::from_utf8_lossy(err.as_bytes()).into_owned()),
-    }
-}
-
-pub fn language_of(path: &Path) -> Option<Lang> {
-    match path.extension().and_then(|ext| ext.to_str())? {
-        "rs" => Some(Lang::Rust),
-        "py" => Some(Lang::Python),
-        "js" | "jsx" | "mjs" | "cjs" => Some(Lang::JavaScript),
-        "ts" => Some(Lang::TypeScript),
-        "tsx" => Some(Lang::Tsx),
-        "go" => Some(Lang::Go),
-        "java" => Some(Lang::Java),
-        "c" | "h" => Some(Lang::C),
-        _ => None,
     }
 }
 

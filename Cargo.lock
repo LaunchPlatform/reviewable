@@ -3879,10 +3879,6 @@ dependencies = [
  "reviewable-model",
  "thiserror 2.0.21",
  "tree-sitter",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
 ]
 
 [[package]]

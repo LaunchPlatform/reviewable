@@ -37,15 +37,6 @@ pub struct Highlighted {
     pub lines: Vec<Vec<TokenSpan>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lang {
-    Rust,
-    Python,
-    JavaScript,
-    TypeScript,
-    Tsx,
-}
-
 struct RawSpan {
     start: usize,
     end: usize,
@@ -54,7 +45,9 @@ struct RawSpan {
 }
 
 pub fn can_highlight(path: &str) -> bool {
-    language_of(Path::new(path)).is_some()
+    reviewable_model::for_path(Path::new(path))
+        .and_then(|lang| lang.highlight_query())
+        .is_some()
 }
 
 /// `None` means the view should stay plain text: unknown language, a file past
@@ -63,12 +56,12 @@ pub fn highlight_source(path: &str, source: &str) -> Option<Highlighted> {
     if source.len() as u64 > MAX_FILE_BYTES || source.as_bytes().contains(&0) {
         return None;
     }
-    let lang = language_of(Path::new(path))?;
+    let lang = reviewable_model::for_path(Path::new(path))?;
+    let query_src = lang.highlight_query()?;
     let mut parser = Parser::new();
-    parser.set_language(&grammar(lang)).ok()?;
+    parser.set_language(&lang.grammar()).ok()?;
     let tree = parser.parse(source, None)?;
-    let query_src = highlight_query(lang);
-    let query = Query::new(&grammar(lang), query_src).ok()?;
+    let query = Query::new(&lang.grammar(), query_src).ok()?;
     let mut cursor = QueryCursor::new();
     let mut captures = cursor.captures(&query, tree.root_node(), source.as_bytes());
     let mut raw = Vec::new();
@@ -187,36 +180,6 @@ fn token_kind(name: &str) -> Option<TokenKind> {
         "punctuation" | "operator" => Some(TokenKind::Punct),
         "variable" | "parameter" | "label" => Some(TokenKind::Variable),
         _ => None,
-    }
-}
-
-fn language_of(path: &Path) -> Option<Lang> {
-    match path.extension().and_then(|ext| ext.to_str()) {
-        Some("rs") => Some(Lang::Rust),
-        Some("py") => Some(Lang::Python),
-        Some("js" | "mjs" | "cjs" | "jsx") => Some(Lang::JavaScript),
-        Some("ts") => Some(Lang::TypeScript),
-        Some("tsx") => Some(Lang::Tsx),
-        _ => None,
-    }
-}
-
-fn grammar(lang: Lang) -> tree_sitter::Language {
-    match lang {
-        Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
-        Lang::Python => tree_sitter_python::LANGUAGE.into(),
-        Lang::JavaScript => tree_sitter_javascript::LANGUAGE.into(),
-        Lang::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-        Lang::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
-    }
-}
-
-fn highlight_query(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Rust => tree_sitter_rust::HIGHLIGHTS_QUERY,
-        Lang::Python => tree_sitter_python::HIGHLIGHTS_QUERY,
-        Lang::JavaScript => tree_sitter_javascript::HIGHLIGHT_QUERY,
-        Lang::TypeScript | Lang::Tsx => tree_sitter_typescript::HIGHLIGHTS_QUERY,
     }
 }
 
