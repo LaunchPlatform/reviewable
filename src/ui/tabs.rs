@@ -249,6 +249,14 @@ impl super::ReviewApp {
         self.restore(&previous, None, true);
     }
 
+    pub(super) fn select_history(&mut self, index: usize) {
+        self.sync_tab();
+        let Some(view) = self.tabs.select_earlier(index) else {
+            return;
+        };
+        self.restore(&view, None, true);
+    }
+
     pub(super) fn go_forward_tab(&mut self) {
         self.sync_tab();
         let Some(next) = self.tabs.go_forward() else {
@@ -296,6 +304,7 @@ impl super::ReviewApp {
             {
                 cmds.push(Cmd::Back);
             }
+            self.history_menu(ui, cmds);
             if ui
                 .add_enabled(self.tabs.can_forward(), egui::Button::new("→"))
                 .on_hover_text("Forward in this tab")
@@ -327,6 +336,54 @@ impl super::ReviewApp {
             }
         });
     }
+
+    fn history_menu(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let labels: Vec<String> = self
+            .tabs
+            .earlier()
+            .iter()
+            .map(crate::shell::history_label)
+            .collect();
+        let enabled = !labels.is_empty();
+        let mut response = ui
+            .add_enabled(enabled, egui::Button::new(down_triangle()))
+            .on_hover_text("View history");
+        if enabled {
+            response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        egui::Popup::menu(&response).show(|ui| {
+            ui.set_min_width(220.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (index, label) in labels.iter().enumerate() {
+                        if ui
+                            .button(label)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            cmds.push(Cmd::SelectHistory(index));
+                        }
+                    }
+                });
+        });
+    }
+}
+
+/// Downward triangle. Rotation `0.0` points down, same as an egui combo box.
+fn down_triangle() -> egui::Atom<'static> {
+    egui::Atom::paint(egui::vec2(10.0, 8.0), |ui, args| {
+        let rect = egui::Rect::from_center_size(
+            args.rect.center(),
+            egui::vec2(args.rect.width(), args.rect.height() * 0.7),
+        );
+        ui.painter().add(egui::Shape::rotated_triangle(
+            rect,
+            0.0,
+            args.fallback_text_color,
+        ));
+    })
 }
 
 #[cfg(test)]

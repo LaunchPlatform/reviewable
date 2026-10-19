@@ -329,6 +329,7 @@ enum Cmd {
     },
     Back,
     Forward,
+    SelectHistory(usize),
     SelectTab(usize),
     CloseTab(usize),
     RevealLine(u32),

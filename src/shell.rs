@@ -85,6 +85,31 @@ impl TabHistory {
     }
 }
 
+/// Label for one history row: the symbol when the snapshot has one, then the file and line.
+pub fn history_label(view: &ViewSnapshot) -> String {
+    if view.kind == ViewKind::None || view.path.is_empty() {
+        return "New tab".to_owned();
+    }
+    let location = if view.line > 0 {
+        let path = &view.path;
+        let line = view.line;
+        format!("{path}:{line}")
+    } else {
+        view.path.clone()
+    };
+    let marked = if view.kind == ViewKind::Diff {
+        format!("{location} diff")
+    } else {
+        location
+    };
+    if view.name.is_empty() {
+        marked
+    } else {
+        let name = &view.name;
+        format!("{name} · {marked}")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabState {
     pub id: u64,
@@ -138,6 +163,32 @@ impl TabStrip {
 
     pub fn can_forward(&self) -> bool {
         self.active().history.can_forward()
+    }
+
+    /// Earlier views in this tab, newest first. That is the order Back visits.
+    pub fn earlier(&self) -> Vec<ViewSnapshot> {
+        self.active().history.back.iter().rev().cloned().collect()
+    }
+
+    /// Restore an earlier view. `index` is into [`Self::earlier`].
+    ///
+    /// Views between the chosen entry and the current one stay on the forward list,
+    /// so Back and Forward still walk the same stack.
+    pub fn select_earlier(&mut self, index: usize) -> Option<ViewSnapshot> {
+        let tab = &mut self.tabs[self.active];
+        let len = tab.history.back.len();
+        if index >= len {
+            return None;
+        }
+        let back_index = len - 1 - index;
+        let mut back = std::mem::take(&mut tab.history.back);
+        let chosen = back.remove(back_index);
+        let skipped = back.split_off(back_index);
+        tab.history.back = back;
+        let here = std::mem::replace(&mut tab.view, chosen.clone());
+        tab.history.forward.push(here);
+        tab.history.forward.extend(skipped.into_iter().rev());
+        Some(chosen)
     }
 
     /// Remember the current view, then show `destination` in this tab.
@@ -398,7 +449,14 @@ mod tests {
     use super::ViewKind;
     use super::ViewSnapshot;
     use super::highlight_ranges_for_node;
+    use super::history_label;
     use super::store_range_note;
+
+    fn named(path: &str, line: u32, name: &str) -> ViewSnapshot {
+        let mut view = place(path, line);
+        view.name = name.to_owned();
+        view
+    }
 
     fn place(path: &str, line: u32) -> ViewSnapshot {
         ViewSnapshot {
@@ -427,6 +485,72 @@ mod tests {
         let previous = strip.go_back().expect("old tab keeps its jump");
         assert_eq!(previous.path, "src/a.rs");
         assert_eq!(previous.line, 1);
+    }
+
+    #[test]
+    fn choosing_an_older_history_entry_restores_that_snapshot() {
+        let mut strip = TabStrip::new(named("src/a.rs", 1, "alpha"));
+        strip.record_jump(named("src/b.rs", 4, "beta"));
+        strip.record_jump(named("src/app.rs", 10, "open_input"));
+        strip.record_jump(named("src/app.rs", 40, "top_bar"));
+        strip.record_jump(place("src/diff.rs", 15));
+
+        let listed = strip.earlier();
+        let labels: Vec<String> = listed.iter().map(history_label).collect();
+        assert!(
+            labels[0].contains("top_bar")
+                && labels[0].contains("src/app.rs")
+                && labels[0].contains("40")
+        );
+        assert!(
+            labels[1].contains("open_input")
+                && labels[1].contains("src/app.rs")
+                && labels[1].contains("10")
+        );
+        assert_ne!(labels[0], labels[1]);
+        assert!(labels[2].contains("beta") && labels[2].contains("src/b.rs"));
+        assert!(labels[3].contains("alpha") && labels[3].contains("src/a.rs"));
+        assert!(labels.iter().all(|label| !label.contains("src/diff.rs")));
+
+        let mut stepped = strip.clone();
+        let mut by_back = Vec::new();
+        while let Some(previous) = stepped.go_back() {
+            by_back.push(previous);
+        }
+        assert_eq!(listed, by_back);
+
+        let mut one_step = strip.clone();
+        assert_eq!(
+            one_step.select_earlier(0).expect("newest earlier view"),
+            strip.clone().go_back().expect("one back step")
+        );
+
+        let left = strip.go_back().expect("step back still moves one view");
+        assert_eq!(left.path, "src/app.rs");
+        assert_eq!(left.name, "top_bar");
+
+        let restored = strip.select_earlier(1).expect("beta");
+        assert_eq!(restored.path, "src/b.rs");
+        assert_eq!(restored.line, 4);
+        assert_eq!(restored.name, "beta");
+        assert_eq!(strip.active().view, restored);
+
+        let older = strip.go_back().expect("back from the restored view");
+        assert_eq!(older.path, "src/a.rs");
+        assert_eq!(older.name, "alpha");
+        assert!(strip.go_back().is_none());
+
+        assert_eq!(strip.go_forward().expect("chosen view").path, "src/b.rs");
+        assert_eq!(strip.go_forward().expect("skipped view").name, "open_input");
+        assert_eq!(
+            strip.go_forward().expect("stepped-back view").name,
+            "top_bar"
+        );
+        assert_eq!(
+            strip.go_forward().expect("view that was current").path,
+            "src/diff.rs"
+        );
+        assert!(strip.go_forward().is_none());
     }
 
     #[test]

@@ -929,6 +929,7 @@ impl super::ReviewApp {
             }
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
+            Cmd::SelectHistory(index) => self.select_history(index),
             Cmd::SelectTab(index) => self.select_tab(index),
             Cmd::CloseTab(index) => self.close_tab(index),
             Cmd::RevealLine(line) => {
