@@ -164,21 +164,22 @@ Features start few. `--all-features` in CI matches the real build while the feat
 
 ## Still open
 
-These are intentionally undecided:
+These are still open:
 
 - Which analyses count as code analytics, and how a result is shown next to a diff.
 - Where the LLM runs, what context it sees, and how an explanation is attached to a line or a comment.
-- The Git library. The candidates are [`gix`](https://github.com/GitoxideLabs/gitoxide), [`git2`](https://github.com/rust-lang/git2-rs), and calling the `git` binary.
 - How Amendable, GitHub, and GitLab show up in the UI once a local repository path works.
 - Packaging and updates for Linux, macOS, and Windows.
 
-The next edit to this file should pick one of those and write it down.
+Git reads go through [`gix`](https://github.com/GitoxideLabs/gitoxide) (gitoxide, MIT OR Apache-2.0). The system `git` binary runs only for a call gitoxide could not finish. On Windows that binary is Git for Windows. `git2` and libgit2 are not dependencies.
 
 ## Prototype
 
-The first desktop shell calls the system `git` binary for branch names and diffs. On Windows that binary is Git for Windows. `git2` and `gix` are not dependencies of this shell.
+The desktop shell opens a repository with gitoxide, then asks it for branches, the default branch, the merge base, one file's diff, and file contents at a commit. If one of those calls fails, that call uses the system `git` binary. The diff header says so only when that fallback ran.
 
-Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of definitions in the working tree. The same grammars' highlight queries color the diff after the plain text is already on screen. Go to definition matches an identifier to those names. A local binding wins over a same-named function in another file. Holding Ctrl or Cmd underlines only the symbol under the pointer, and only when that symbol can be jumped to. The hover toolbar is only for a function, method, type, struct, enum, class, or const item. "Call path to here" finds functions whose body text contains the call, including `self.name(` and `Type::name(`, then one more hop, and draws that walk as boxes and arrows at the top of Explain. Expand gives that panel most of the window so the boxes and the path list fit. Each path row starts with an icon. Hovering a row brightens that path. A name with no caller still draws the target box. Hide collapses the panel. The hover toolbar stays up across the gap between the symbol and the bar. A click on the bar is not a text selection. The unified diff, the split diff, and the read-only file view select a source range. Ctrl+C, Cmd+C, and the right-click Copy item copy that range. A jump eases to the definition line, or pulses the line when it is already visible, and leaves the caret on the definition. Both the jump and the call path are textual. They are not typechecked. The Explain panel says so. It does not call a language model.
+The window is three columns. The file list, the center diff or file, and Explain each scroll on their own. A minimum width on the center keeps the source readable. Expand gives Explain most of the width beside the file list, and that mode stays inside its column.
+
+Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of definitions in the working tree. The same grammars' highlight queries color the diff after the plain text is already on screen. Go to definition matches an identifier to those names. A local binding wins over a same-named function in another file. Holding Ctrl or Cmd underlines only the symbol under the pointer, and only when that symbol can be jumped to. The hover toolbar is only for a function, method, type, struct, enum, class, or const item. "Call path to here" finds functions whose body text contains the call, including `self.name(` and `Type::name(`, then one more hop, and draws that walk as boxes and arrows at the top of Explain. Expand gives that panel most of the width beside the file list so the boxes and the path list fit. Each path row starts with an icon. Hovering a row brightens that path. A name with no caller still draws the target box. Hide collapses the panel. Explain does not list every symbol in the open file. The hover toolbar stays up across the gap between the symbol and the bar. A click on the bar is not a text selection. The unified diff, the split diff, and the read-only file view select a source range. In Split, a vertical line between the panes can be dragged, and the ratio stays while that file is open. Dragging the line does not select text. Unified has no divider. Ctrl+C, Cmd+C, and the right-click Copy item copy that range. A jump eases to the definition line, or pulses the line when it is already visible, and leaves the caret on the definition. A jump that starts in the diff opens the target as a diff of the selected base and the review branch, in the current Unified or Split layout. An unchanged file still shows both panes. A jump that starts in the plain file view stays there. Both the jump and the call path are textual. They are not typechecked. The Explain panel says so. It does not call a language model.
 
 egui lays out the text. Parley is not a dependency of this shell.
 

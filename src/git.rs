@@ -1,13 +1,16 @@
-//! Local Git state via the system `git` binary.
+//! Local Git state. gitoxide (`gix`) is tried first. The system `git` binary
+//! runs only for the call gitoxide could not finish.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
+use std::ops::Range;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
+use gix::bstr::ByteSlice;
 use thiserror::Error;
 
 const DIFF_BYTE_CAP: usize = 1_000_000;
@@ -102,6 +105,35 @@ pub struct LoadedFile {
     pub truncated: bool,
 }
 
+/// Text produced for one Git call, plus whether the system binary had to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitText {
+    pub text: String,
+    pub used_binary: bool,
+}
+
+/// Try gitoxide, then the system `git` binary if that call returns an error.
+fn prefer_gix<T>(
+    gix_call: impl FnOnce() -> Result<T, GitError>,
+    git_call: impl FnOnce() -> Result<T, GitError>,
+) -> Result<GitTextSlot<T>, GitError> {
+    match gix_call() {
+        Ok(value) => Ok(GitTextSlot {
+            value,
+            used_binary: false,
+        }),
+        Err(_) => git_call().map(|value| GitTextSlot {
+            value,
+            used_binary: true,
+        }),
+    }
+}
+
+struct GitTextSlot<T> {
+    value: T,
+    used_binary: bool,
+}
+
 pub fn open_repo(path: &Path) -> Result<Repo, GitError> {
     let start = if path.is_file() {
         path.parent().unwrap_or(path)
@@ -114,18 +146,23 @@ pub fn open_repo(path: &Path) -> Result<Repo, GitError> {
             start.display()
         )));
     }
-    let root = toplevel(start)?;
-    let branches = list_branches(&root)?;
+    let root = prefer_gix(|| gix_toplevel(start), || toplevel(start))?.value;
+    let branches = prefer_gix(|| gix_branches(&root), || list_branches(&root))?.value;
     if branches.is_empty() {
         return Err(GitError::Message(
             "This repository has no local branches yet.".to_owned(),
         ));
     }
-    let default_branch = detect_default(&root, &branches);
-    let review_branch = match current_branch(&root) {
-        Some(name) if branches.iter().any(|branch| branch == &name) => name,
-        _ => default_branch.clone(),
-    };
+    let default_branch = prefer_gix(
+        || gix_default_branch(&root, &branches),
+        || Ok(detect_default(&root, &branches)),
+    )?
+    .value;
+    let review_branch =
+        match prefer_gix(|| gix_current_branch(&root), || Ok(current_branch(&root)))?.value {
+            Some(name) if branches.iter().any(|branch| branch == &name) => name,
+            _ => default_branch.clone(),
+        };
     let (tree, tree_truncated) = working_tree(&root);
     Ok(Repo {
         root,
@@ -147,26 +184,12 @@ pub fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, GitErro
             note: format!("Review branch and base are both {base}, so there is no branch diff."),
         });
     }
-    let three_dot = merge_base_exists(root, base, review);
-    let spec = if three_dot {
-        format!("{base}...{review}")
-    } else {
-        format!("{base}..{review}")
-    };
-    let status_bytes = run_git(
-        root,
-        &[
-            "diff",
-            "-z",
-            "--name-status",
-            "--find-renames",
-            spec.as_str(),
-        ],
+    let listed = prefer_gix(
+        || gix_name_status(root, base, review),
+        || git_name_status(root, base, review),
     )?;
-    let numstat_bytes = run_git(
-        root,
-        &["diff", "-z", "--numstat", "--find-renames", spec.as_str()],
-    )?;
+    let three_dot = listed.value.0;
+    let files = listed.value.1;
     let note = if three_dot {
         format!("Changes on {review} since the merge base with {base}.")
     } else {
@@ -175,7 +198,7 @@ pub fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, GitErro
         )
     };
     Ok(Compare {
-        files: with_numstat(parse_name_status_z(&status_bytes), &numstat_bytes),
+        files,
         three_dot,
         note,
     })
@@ -187,7 +210,20 @@ pub fn file_diff(
     review: &str,
     path: &str,
     three_dot: bool,
-) -> Result<String, GitError> {
+) -> Result<GitText, GitError> {
+    file_diff_with_context(root, base, review, path, three_dot, 3)
+}
+
+/// Unified diff of one file. `context` is the number of unchanged lines kept
+/// around each change. A jump uses a large context so the definition is in the diff.
+pub fn file_diff_with_context(
+    root: &Path,
+    base: &str,
+    review: &str,
+    path: &str,
+    three_dot: bool,
+    context: u32,
+) -> Result<GitText, GitError> {
     check_rev_name(base)?;
     check_rev_name(review)?;
     if !safe_rel(path) {
@@ -195,35 +231,14 @@ pub fn file_diff(
             "Refusing to diff a path outside the repository.".to_owned(),
         ));
     }
-    let spec = if three_dot {
-        format!("{base}...{review}")
-    } else {
-        format!("{base}..{review}")
-    };
-    let bytes = run_git(
-        root,
-        &[
-            "diff",
-            "--no-color",
-            "--unified=3",
-            spec.as_str(),
-            "--",
-            path,
-        ],
+    let loaded = prefer_gix(
+        || gix_file_diff(root, base, review, path, three_dot, context),
+        || git_file_diff(root, base, review, path, three_dot, context),
     )?;
-    let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    if text.len() > DIFF_BYTE_CAP {
-        let mut end = DIFF_BYTE_CAP;
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        if let Some(newline) = text[..end].rfind('\n') {
-            end = newline;
-        }
-        text.truncate(end);
-        text.push_str("\n\n[diff truncated]\n");
-    }
-    Ok(text)
+    Ok(GitText {
+        text: loaded.value,
+        used_binary: loaded.used_binary,
+    })
 }
 
 /// Blob text for highlighting. `None` when the path is missing, binary, or
@@ -232,30 +247,40 @@ pub fn show_blob(root: &Path, rev: &str, path: &str) -> Option<String> {
     if check_rev_name(rev).is_err() || !safe_rel(path) {
         return None;
     }
-    let spec = format!("{rev}:{path}");
-    let bytes = run_git(root, &["show", "--no-color", "--format=", spec.as_str()]).ok()?;
-    if bytes.len() as u64 > crate::symbols::MAX_FILE_BYTES || bytes.contains(&0) {
-        return None;
-    }
-    let mut text = String::from_utf8(bytes).ok()?;
-    if text.contains('\r') {
-        text.retain(|ch| ch != '\r');
-    }
-    Some(text)
+    prefer_gix(
+        || gix_blob_text(root, rev, path),
+        || git_blob_text(root, rev, path),
+    )
+    .ok()?
+    .value
 }
 
 pub fn merge_base_commit(root: &Path, base: &str, review: &str) -> Option<String> {
     if check_rev_name(base).is_err() || check_rev_name(review).is_err() {
         return None;
     }
-    let bytes = run_git(root, &["merge-base", base, review]).ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    let text = text.trim();
-    if text.len() >= 7 && text.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        Some(text.to_owned())
-    } else {
-        None
+    prefer_gix(
+        || gix_merge_base(root, base, review),
+        || git_merge_base(root, base, review),
+    )
+    .ok()?
+    .value
+}
+
+/// One context hunk of identical lines, so both split panes show the file.
+pub fn identical_unified(text: &str) -> String {
+    let lines = diff_lines(text);
+    if lines.is_empty() {
+        return String::new();
     }
+    let count = lines.len();
+    let mut out = format!("@@ -1,{count} +1,{count} @@\n");
+    for line in lines {
+        out.push(' ');
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
 }
 
 pub fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, GitError> {
@@ -413,15 +438,7 @@ fn detect_default(root: &Path, branches: &[String]) -> String {
             return short.to_owned();
         }
     }
-    for candidate in ["main", "master", "trunk"] {
-        if branches.iter().any(|branch| branch == candidate) {
-            return candidate.to_owned();
-        }
-    }
-    branches
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "main".to_owned())
+    fallback_default(branches)
 }
 
 fn current_branch(root: &Path) -> Option<String> {
@@ -692,6 +709,607 @@ fn rel_slash(root: &Path, path: &Path) -> Option<String> {
     )
 }
 
+fn gix_err(err: impl std::fmt::Display) -> GitError {
+    GitError::Message(err.to_string())
+}
+
+fn bstr(text: &str) -> &gix::bstr::BStr {
+    text.as_bytes().as_bstr()
+}
+
+fn gix_open(start: &Path) -> Result<gix::Repository, GitError> {
+    // discover opens the work tree. It does not honor GIT_DIR, matching the
+    // binary path which strips that variable.
+    gix::discover(start).map_err(gix_err)
+}
+
+fn gix_toplevel(start: &Path) -> Result<PathBuf, GitError> {
+    let repo = gix_open(start).map_err(|err| {
+        GitError::Message(format!(
+            "{} is not a Git repository. {err}",
+            start.display()
+        ))
+    })?;
+    let Some(workdir) = repo.workdir() else {
+        return Err(GitError::Message(format!(
+            "{} is not a Git repository.",
+            start.display()
+        )));
+    };
+    let root = workdir.to_path_buf();
+    Ok(root.canonicalize().unwrap_or(root))
+}
+
+fn gix_branches(root: &Path) -> Result<Vec<String>, GitError> {
+    let repo = gix_open(root)?;
+    let references = repo.references().map_err(gix_err)?;
+    let iter = references.local_branches().map_err(gix_err)?;
+    let mut branches = Vec::new();
+    for reference in iter {
+        let reference = reference.map_err(gix_err)?;
+        let short = reference.name().shorten().to_string();
+        if !short.is_empty() {
+            branches.push(short);
+        }
+    }
+    branches.sort();
+    Ok(branches)
+}
+
+fn gix_default_branch(root: &Path, branches: &[String]) -> Result<String, GitError> {
+    let repo = gix_open(root)?;
+    if let Ok(reference) = repo.find_reference("refs/remotes/origin/HEAD")
+        && let gix::refs::TargetRef::Symbolic(name) = reference.target()
+    {
+        let short = name.shorten().to_string();
+        let leaf = short.rsplit('/').next().unwrap_or(short.as_str());
+        if branches.iter().any(|branch| branch == leaf) {
+            return Ok(leaf.to_owned());
+        }
+    }
+    Ok(fallback_default(branches))
+}
+
+fn gix_current_branch(root: &Path) -> Result<Option<String>, GitError> {
+    let repo = gix_open(root)?;
+    let name = repo.head_name().map_err(gix_err)?;
+    Ok(name
+        .map(|full| full.shorten().to_string())
+        .filter(|name| !name.is_empty()))
+}
+
+fn gix_merge_base(root: &Path, base: &str, review: &str) -> Result<Option<String>, GitError> {
+    let repo = gix_open(root)?;
+    let one = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+    let two = repo
+        .rev_parse_single(bstr(review))
+        .map_err(gix_err)?
+        .detach();
+    match repo.merge_base(one, two) {
+        Ok(id) => Ok(Some(id.to_string())),
+        Err(gix::repository::merge_base::Error::NotFound { .. }) => Ok(None),
+        Err(err) => Err(gix_err(err)),
+    }
+}
+
+fn git_merge_base(root: &Path, base: &str, review: &str) -> Result<Option<String>, GitError> {
+    match run_git(root, &["merge-base", base, review]) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+            if text.len() >= 7 && text.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                Ok(Some(text))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(GitError::Spawn(err)) => Err(GitError::Spawn(err)),
+        Err(_) => Ok(None),
+    }
+}
+
+fn gix_name_status(
+    root: &Path,
+    base: &str,
+    review: &str,
+) -> Result<(bool, Vec<ChangedFile>), GitError> {
+    let repo = gix_open(root)?;
+    let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+    let review_id = repo
+        .rev_parse_single(bstr(review))
+        .map_err(gix_err)?
+        .detach();
+    let (three_dot, old_id) = match repo.merge_base(base_id, review_id) {
+        Ok(id) => (true, id.detach()),
+        Err(gix::repository::merge_base::Error::NotFound { .. }) => (false, base_id),
+        Err(err) => return Err(gix_err(err)),
+    };
+    let old_tree = repo
+        .find_commit(old_id)
+        .map_err(gix_err)?
+        .tree()
+        .map_err(gix_err)?;
+    let new_tree = repo
+        .find_commit(review_id)
+        .map_err(gix_err)?
+        .tree()
+        .map_err(gix_err)?;
+    let changes = repo
+        .diff_tree_to_tree(
+            Some(&old_tree),
+            Some(&new_tree),
+            Some(gix::diff::Options::default().with_rewrites(Some(gix::diff::Rewrites::default()))),
+        )
+        .map_err(gix_err)?;
+    let mut files = Vec::new();
+    for change in changes {
+        if let Some(file) = changed_file(&repo, change)? {
+            files.push(file);
+        }
+    }
+    Ok((three_dot, files))
+}
+
+fn changed_file(
+    repo: &gix::Repository,
+    change: gix::object::tree::diff::ChangeDetached,
+) -> Result<Option<ChangedFile>, GitError> {
+    use gix::object::tree::diff::ChangeDetached;
+    match change {
+        ChangeDetached::Addition {
+            location,
+            entry_mode,
+            id,
+            ..
+        } => {
+            if entry_mode.is_tree() {
+                return Ok(None);
+            }
+            let stat = match try_blob(repo, id)? {
+                Some(bytes) => lines_or_binary(b"", &bytes),
+                None => FileStat::Unknown,
+            };
+            Ok(Some(ChangedFile {
+                status: "A".to_owned(),
+                path: location.to_string(),
+                old_path: None,
+                stat,
+            }))
+        }
+        ChangeDetached::Deletion {
+            location,
+            entry_mode,
+            id,
+            ..
+        } => {
+            if entry_mode.is_tree() {
+                return Ok(None);
+            }
+            let stat = match try_blob(repo, id)? {
+                Some(bytes) => lines_or_binary(&bytes, b""),
+                None => FileStat::Unknown,
+            };
+            Ok(Some(ChangedFile {
+                status: "D".to_owned(),
+                path: location.to_string(),
+                old_path: None,
+                stat,
+            }))
+        }
+        ChangeDetached::Modification {
+            location,
+            entry_mode,
+            previous_id,
+            id,
+            ..
+        } => {
+            if entry_mode.is_tree() {
+                return Ok(None);
+            }
+            let stat = match (try_blob(repo, previous_id)?, try_blob(repo, id)?) {
+                (Some(old), Some(new)) => lines_or_binary(&old, &new),
+                _ => FileStat::Unknown,
+            };
+            Ok(Some(ChangedFile {
+                status: "M".to_owned(),
+                path: location.to_string(),
+                old_path: None,
+                stat,
+            }))
+        }
+        ChangeDetached::Rewrite {
+            source_location,
+            location,
+            entry_mode,
+            copy,
+            ..
+        } => {
+            if entry_mode.is_tree() {
+                return Ok(None);
+            }
+            Ok(Some(ChangedFile {
+                status: if copy { "C".to_owned() } else { "R".to_owned() },
+                path: location.to_string(),
+                old_path: Some(source_location.to_string()),
+                stat: if copy {
+                    FileStat::Copied
+                } else {
+                    FileStat::Renamed
+                },
+            }))
+        }
+    }
+}
+
+fn try_blob(repo: &gix::Repository, id: gix::ObjectId) -> Result<Option<Vec<u8>>, GitError> {
+    let object = repo.find_object(id).map_err(gix_err)?;
+    Ok(match object.try_into_blob() {
+        Ok(blob) => Some(blob.data.clone()),
+        Err(_) => None,
+    })
+}
+
+fn lines_or_binary(old: &[u8], new: &[u8]) -> FileStat {
+    if old.contains(&0) || new.contains(&0) {
+        return FileStat::Binary;
+    }
+    let (added, removed) = count_line_delta(old, new);
+    FileStat::Lines { added, removed }
+}
+
+fn count_line_delta(old: &[u8], new: &[u8]) -> (u32, u32) {
+    let old = String::from_utf8_lossy(old);
+    let new = String::from_utf8_lossy(new);
+    if old == new {
+        return (0, 0);
+    }
+    let input = gix::diff::blob::intern::InternedInput::new(old.as_ref(), new.as_ref());
+    let changes = gix::diff::blob::diff(
+        gix::diff::blob::Algorithm::Histogram,
+        &input,
+        ChangeList {
+            changes: Vec::new(),
+        },
+    );
+    let mut added = 0u32;
+    let mut removed = 0u32;
+    for (old_range, new_range) in changes {
+        removed = removed.saturating_add(old_range.end.saturating_sub(old_range.start));
+        added = added.saturating_add(new_range.end.saturating_sub(new_range.start));
+    }
+    (added, removed)
+}
+
+fn git_name_status(
+    root: &Path,
+    base: &str,
+    review: &str,
+) -> Result<(bool, Vec<ChangedFile>), GitError> {
+    let three_dot = merge_base_exists(root, base, review);
+    let spec = if three_dot {
+        format!("{base}...{review}")
+    } else {
+        format!("{base}..{review}")
+    };
+    let status_bytes = run_git(
+        root,
+        &[
+            "diff",
+            "-z",
+            "--name-status",
+            "--find-renames",
+            spec.as_str(),
+        ],
+    )?;
+    let numstat_bytes = run_git(
+        root,
+        &["diff", "-z", "--numstat", "--find-renames", spec.as_str()],
+    )?;
+    Ok((
+        three_dot,
+        with_numstat(parse_name_status_z(&status_bytes), &numstat_bytes),
+    ))
+}
+
+fn gix_file_diff(
+    root: &Path,
+    base: &str,
+    review: &str,
+    path: &str,
+    three_dot: bool,
+    context: u32,
+) -> Result<String, GitError> {
+    let repo = gix_open(root)?;
+    let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+    let review_id = repo
+        .rev_parse_single(bstr(review))
+        .map_err(gix_err)?
+        .detach();
+    let old_rev = if three_dot {
+        match repo.merge_base(base_id, review_id) {
+            Ok(id) => id.to_string(),
+            Err(gix::repository::merge_base::Error::NotFound { .. }) => base.to_owned(),
+            Err(err) => return Err(gix_err(err)),
+        }
+    } else {
+        base.to_owned()
+    };
+    let old_bytes = gix_blob_bytes(&repo, &old_rev, path)?;
+    let new_bytes = gix_blob_bytes(&repo, review, path)?;
+    Ok(diff_sides(
+        old_bytes.as_deref(),
+        new_bytes.as_deref(),
+        context,
+    ))
+}
+
+fn git_file_diff(
+    root: &Path,
+    base: &str,
+    review: &str,
+    path: &str,
+    three_dot: bool,
+    context: u32,
+) -> Result<String, GitError> {
+    let spec = if three_dot {
+        format!("{base}...{review}")
+    } else {
+        format!("{base}..{review}")
+    };
+    let unified = format!("--unified={context}");
+    let bytes = run_git(
+        root,
+        &[
+            "diff",
+            "--no-color",
+            unified.as_str(),
+            spec.as_str(),
+            "--",
+            path,
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if !text.trim().is_empty() {
+        return Ok(cap_diff(text));
+    }
+    let old_rev = if three_dot {
+        git_merge_base(root, base, review)?.unwrap_or_else(|| base.to_owned())
+    } else {
+        base.to_owned()
+    };
+    let new_text = git_show_raw(root, review, path).unwrap_or_default();
+    let old_text = git_show_raw(root, &old_rev, path).unwrap_or_default();
+    if new_text == old_text && !new_text.is_empty() && !new_text.contains('\0') {
+        return Ok(identical_unified(&new_text));
+    }
+    Ok(cap_diff(text))
+}
+
+fn gix_blob_bytes(
+    repo: &gix::Repository,
+    rev: &str,
+    path: &str,
+) -> Result<Option<Vec<u8>>, GitError> {
+    let spec = format!("{rev}:{path}");
+    let id = match repo.rev_parse_single(bstr(&spec)) {
+        Ok(id) => id,
+        Err(_) => return Ok(None),
+    };
+    let object = repo.find_object(id).map_err(gix_err)?;
+    match object.try_into_blob() {
+        Ok(blob) => Ok(Some(blob.data.clone())),
+        Err(_) => Ok(None),
+    }
+}
+
+fn gix_blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+    let repo = gix_open(root)?;
+    repo.rev_parse_single(bstr(rev)).map_err(gix_err)?;
+    let bytes = gix_blob_bytes(&repo, rev, path)?;
+    Ok(bytes.and_then(blob_text))
+}
+
+fn git_blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+    match git_show_raw(root, rev, path) {
+        Some(text) => Ok(blob_text(text.into_bytes())),
+        None => match run_git(root, &["rev-parse", "--verify", rev]) {
+            Err(GitError::Spawn(err)) => Err(GitError::Spawn(err)),
+            _ => Ok(None),
+        },
+    }
+}
+
+fn git_show_raw(root: &Path, rev: &str, path: &str) -> Option<String> {
+    let spec = format!("{rev}:{path}");
+    let bytes = run_git(root, &["show", "--no-color", "--format=", spec.as_str()]).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn blob_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.len() as u64 > crate::symbols::MAX_FILE_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    let mut text = String::from_utf8(bytes).ok()?;
+    if text.contains('\r') {
+        text.retain(|ch| ch != '\r');
+    }
+    Some(text)
+}
+
+fn diff_sides(old: Option<&[u8]>, new: Option<&[u8]>, context: u32) -> String {
+    let old = old.unwrap_or(b"");
+    let new = new.unwrap_or(b"");
+    if old.contains(&0) || new.contains(&0) {
+        return "Binary files differ\n".to_owned();
+    }
+    let old = String::from_utf8_lossy(old);
+    let new = String::from_utf8_lossy(new);
+    if old == new {
+        return identical_unified(&new);
+    }
+    let input = gix::diff::blob::intern::InternedInput::new(old.as_ref(), new.as_ref());
+    let changes = gix::diff::blob::diff(
+        gix::diff::blob::Algorithm::Histogram,
+        &input,
+        ChangeList {
+            changes: Vec::new(),
+        },
+    );
+    let before = side_lines(&input, true);
+    let after = side_lines(&input, false);
+    cap_diff(emit_unified(&before, &after, &changes, context))
+}
+
+struct ChangeList {
+    changes: Vec<(Range<u32>, Range<u32>)>,
+}
+
+impl gix::diff::blob::Sink for ChangeList {
+    type Out = Vec<(Range<u32>, Range<u32>)>;
+
+    fn process_change(&mut self, before: Range<u32>, after: Range<u32>) {
+        self.changes.push((before, after));
+    }
+
+    fn finish(self) -> Self::Out {
+        self.changes
+    }
+}
+
+fn side_lines<'a>(
+    input: &'a gix::diff::blob::intern::InternedInput<&str>,
+    before: bool,
+) -> Vec<&'a str> {
+    let tokens = if before { &input.before } else { &input.after };
+    tokens.iter().map(|token| input.interner[*token]).collect()
+}
+
+fn emit_unified(
+    before: &[&str],
+    after: &[&str],
+    changes: &[(Range<u32>, Range<u32>)],
+    context: u32,
+) -> String {
+    if changes.is_empty() {
+        return identical_unified(&after.join("\n"));
+    }
+    let mut hunks: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for (old, new) in changes {
+        let old_lo = old.start.saturating_sub(context);
+        let new_lo = new.start.saturating_sub(context);
+        let old_hi = old.end.saturating_add(context).min(before.len() as u32);
+        let new_hi = new.end.saturating_add(context).min(after.len() as u32);
+        if let Some(last) = hunks.last_mut()
+            && old_lo <= last.1
+            && new_lo <= last.3
+        {
+            last.1 = last.1.max(old_hi);
+            last.3 = last.3.max(new_hi);
+        } else {
+            hunks.push((old_lo, old_hi, new_lo, new_hi));
+        }
+    }
+    let mut out = String::new();
+    for (old_lo, old_hi, new_lo, new_hi) in hunks {
+        let mut body = String::new();
+        let mut old_count = 0u32;
+        let mut new_count = 0u32;
+        let mut old_cursor = old_lo;
+        for (old, new) in changes.iter().filter(|(old, new)| {
+            // An insertion at the end of the file has an empty old range that
+            // starts on old_hi, so the old range alone does not overlap the hunk.
+            (old.start < old_hi || new.start < new_hi) && old.end > old_lo && new.end > new_lo
+        }) {
+            let ctx_end = old.start.max(old_lo);
+            let ctx_len = ctx_end.saturating_sub(old_cursor);
+            for offset in 0..ctx_len {
+                push_diff_line(&mut body, ' ', before, old_cursor + offset);
+            }
+            old_count += ctx_len;
+            new_count += ctx_len;
+            for index in old.start..old.end {
+                push_diff_line(&mut body, '-', before, index);
+                old_count += 1;
+            }
+            for index in new.start..new.end {
+                push_diff_line(&mut body, '+', after, index);
+                new_count += 1;
+            }
+            old_cursor = old.end;
+        }
+        let tail = old_hi.saturating_sub(old_cursor);
+        for offset in 0..tail {
+            push_diff_line(&mut body, ' ', before, old_cursor + offset);
+        }
+        old_count += tail;
+        new_count += tail;
+        let old_start = if old_count == 0 { 0 } else { old_lo + 1 };
+        let new_start = if new_count == 0 { 0 } else { new_lo + 1 };
+        out.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        ));
+        out.push_str(&body);
+    }
+    out
+}
+
+fn push_diff_line(out: &mut String, prefix: char, lines: &[&str], index: u32) {
+    out.push(prefix);
+    if let Some(line) = lines.get(index as usize) {
+        out.push_str(line);
+    }
+    out.push('\n');
+}
+
+fn diff_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\n' {
+            let mut end = index;
+            if end > start && bytes[end - 1] == b'\r' {
+                end -= 1;
+            }
+            lines.push(&text[start..end]);
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+fn cap_diff(mut text: String) -> String {
+    if text.len() <= DIFF_BYTE_CAP {
+        return text;
+    }
+    let mut end = DIFF_BYTE_CAP;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(newline) = text[..end].rfind('\n') {
+        end = newline;
+    }
+    text.truncate(end);
+    text.push_str("\n\n[diff truncated]\n");
+    text
+}
+
+fn fallback_default(branches: &[String]) -> String {
+    for candidate in ["main", "master", "trunk"] {
+        if branches.iter().any(|branch| branch == candidate) {
+            return candidate.to_owned();
+        }
+    }
+    branches
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "main".to_owned())
+}
+
 fn split_lines(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = text
         .split('\n')
@@ -772,7 +1390,8 @@ mod tests {
         init_repo(&temp.0);
         fs::create_dir_all(temp.0.join("src")).unwrap();
         fs::write(temp.0.join("src/lib.rs"), "fn kept() {}\n").unwrap();
-        git(&temp.0, &["add", "src/lib.rs"]);
+        fs::write(temp.0.join("notes.txt"), "same\nfn kept() {}\n").unwrap();
+        git(&temp.0, &["add", "src/lib.rs", "notes.txt"]);
         git(&temp.0, &["commit", "-m", "base"]);
         git(&temp.0, &["switch", "-c", "feature"]);
         fs::write(
@@ -795,13 +1414,21 @@ mod tests {
             .unwrap();
         assert_eq!(
             lib.stat,
-            super::FileStat::Lines {
+            FileStat::Lines {
                 added: 1,
                 removed: 0
             }
         );
         let diff = super::file_diff(&repo.root, "main", "feature", "src/lib.rs", true).unwrap();
-        assert!(diff.contains("fn added()"));
+        assert!(diff.text.contains("fn added()"), "{}", diff.text);
+        assert!(!diff.used_binary);
+        let same = super::file_diff(&repo.root, "main", "feature", "notes.txt", true).unwrap();
+        assert!(!same.used_binary);
+        let parsed = crate::diff::parse_unified(&same.text);
+        assert!(parsed.rows.iter().any(|row| {
+            row.left_text.as_deref() == Some("fn kept() {}")
+                && row.right_text.as_deref() == Some("fn kept() {}")
+        }));
         let blob = super::show_blob(&repo.root, "feature", "src/lib.rs").unwrap();
         assert!(blob.contains("fn added()"));
         assert!(super::merge_base_commit(&repo.root, "main", "feature").is_some());
@@ -944,6 +1571,41 @@ mod tests {
             binary.stat.list_mark(),
             Some(FileListMark::Marker("binary"))
         );
+    }
+
+    #[test]
+    fn gitoxide_is_attempted_before_the_binary() {
+        let order = std::cell::RefCell::new(Vec::new());
+        let failed = super::prefer_gix(
+            || {
+                order.borrow_mut().push("gix");
+                Err::<&str, _>(super::GitError::Message("gitoxide failed".to_owned()))
+            },
+            || {
+                order.borrow_mut().push("git");
+                Ok("from-git")
+            },
+        )
+        .unwrap();
+        assert_eq!(order.borrow().as_slice(), ["gix", "git"]);
+        assert!(failed.used_binary);
+        assert_eq!(failed.value, "from-git");
+
+        order.borrow_mut().clear();
+        let native = super::prefer_gix(
+            || {
+                order.borrow_mut().push("gix");
+                Ok::<_, super::GitError>("from-gix")
+            },
+            || {
+                order.borrow_mut().push("git");
+                Ok("from-git")
+            },
+        )
+        .unwrap();
+        assert_eq!(order.borrow().as_slice(), ["gix"]);
+        assert!(!native.used_binary);
+        assert_eq!(native.value, "from-gix");
     }
 
     fn flatten(node: &super::TreeNode) -> Vec<String> {

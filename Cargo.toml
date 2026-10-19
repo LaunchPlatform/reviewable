@@ -27,6 +27,9 @@ workspace = true
 [dependencies]
 eframe = "0.37"
 egui = "0.37"
+# gitoxide reads the repo. The system git binary is only the fallback.
+# basic = blob diff, revision (merge-base), and the index. No libgit2.
+gix = { version = "0.73.0", default-features = false, features = ["basic"] }
 # Phosphor glyphs via iconflow. The crate is MIT; Phosphor Icons are MIT.
 # egui-phosphor 0.14 depends on egui ^0.36 and does not build with egui 0.37.
 iconflow = { version = "2.1.0", default-features = false, features = ["pack-phosphor"] }

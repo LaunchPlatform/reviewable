@@ -100,13 +100,6 @@ impl SymbolIndex {
             .is_some_and(|resolved| resolved.best.kind != BINDING)
     }
 
-    pub fn in_file<'a>(&'a self, path: &str) -> Vec<&'a Symbol> {
-        self.symbols
-            .iter()
-            .filter(|symbol| symbol.path == path)
-            .collect()
-    }
-
     pub fn enclosing_function(&self, path: &str, line: u32) -> Option<&Symbol> {
         self.symbols
             .iter()

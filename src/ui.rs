@@ -35,6 +35,15 @@ const CODE_SIZE: f32 = 13.0;
 /// Ease a definition into view. egui's scroll animation uses this fixed duration.
 const JUMP_SECS: f32 = 0.25;
 const PATH_ICON_NAMES: &[&str] = &["path", "git-branch", "flow-arrow", "signpost"];
+const LEFT_MIN: f32 = 180.0;
+const LEFT_MAX: f32 = 520.0;
+const CENTER_MIN: f32 = 360.0;
+const EXPLAIN_MIN: f32 = 240.0;
+const EXPLAIN_MAX: f32 = 420.0;
+const EXPLAIN_COLLAPSED: f32 = 36.0;
+/// Unchanged lines kept around a jump so the definition is inside the diff.
+const JUMP_DIFF_CONTEXT: u32 = 1_000_000;
+const SPLIT_GAP: f32 = 6.0;
 
 pub struct ReviewApp {
     path_input: String,
@@ -55,6 +64,15 @@ pub struct ReviewApp {
     generation: u64,
     highlight_generation: u64,
     styled: bool,
+    sidebar_width: f32,
+    explain_width: f32,
+    split_ratio: f32,
+    split_path: String,
+    split_divider: Option<egui::Rect>,
+    split_track: Option<egui::Rect>,
+    divider_drag: bool,
+    left_handle_x: f32,
+    explain_handle_x: Option<f32>,
 }
 
 struct IndexWait {
@@ -119,6 +137,8 @@ enum Center {
     Diff {
         path: String,
         parsed: ParsedDiff,
+        /// The system git binary produced this diff after gitoxide failed.
+        fallback: bool,
     },
     File {
         path: String,
@@ -220,6 +240,10 @@ struct PaintEnv<'a> {
     index: Option<&'a SymbolIndex>,
     /// 0..1 brightness added to the jump target while the scroll eases in.
     pulse: f32,
+    scroll_line: Option<u32>,
+    split_ratio: f32,
+    divider: &'a mut Option<egui::Rect>,
+    track: &'a mut Option<egui::Rect>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -251,6 +275,7 @@ enum Cmd {
         name: String,
         file: String,
         line: Option<u32>,
+        from_diff: bool,
     },
     CallPath(String),
     OpenSymbol {
@@ -285,6 +310,15 @@ impl ReviewApp {
             generation: 0,
             highlight_generation: 0,
             styled: false,
+            sidebar_width: 280.0,
+            explain_width: 360.0,
+            split_ratio: 0.5,
+            split_path: String::new(),
+            split_divider: None,
+            split_track: None,
+            divider_drag: false,
+            left_handle_x: f32::NAN,
+            explain_handle_x: None,
         };
         if !app.path_input.is_empty() {
             app.open_input();
@@ -574,6 +608,14 @@ impl ReviewApp {
     }
 
     fn show_diff(&mut self, path: &str) {
+        self.open_diff(path, None, "", 3);
+    }
+
+    fn show_diff_at(&mut self, path: &str, line: u32, name: &str, context: u32) {
+        self.open_diff(path, Some(line), name, context);
+    }
+
+    fn open_diff(&mut self, path: &str, scroll_to: Option<u32>, name: &str, context: u32) {
         let Some(session) = &self.session else {
             return;
         };
@@ -581,22 +623,48 @@ impl ReviewApp {
         let base = session.base_branch.clone();
         let review = session.review_branch.clone();
         let three_dot = session.three_dot;
-        match crate::git::file_diff(&root, &base, &review, path, three_dot) {
-            Ok(text) => {
-                let parsed = crate::diff::parse_unified(&text);
+        let loaded = if context == 3 {
+            crate::git::file_diff(&root, &base, &review, path, three_dot)
+        } else {
+            crate::git::file_diff_with_context(&root, &base, &review, path, three_dot, context)
+        };
+        match loaded {
+            Ok(loaded) => {
+                let raw = if scroll_to.is_some() {
+                    ensure_jump_diff(&root, &review, path, &loaded.text)
+                } else {
+                    loaded.text
+                };
+                let parsed = crate::diff::parse_unified(&raw);
+                self.note_split_file(path);
                 if let Some(session) = &mut self.session {
                     session.center = Center::Diff {
                         path: path.to_owned(),
                         parsed,
+                        fallback: loaded.used_binary,
                     };
-                    session.highlight_line = None;
-                    session.scroll_line = None;
-                    session.scroll_name.clear();
+                    session.highlight_line = scroll_to;
+                    session.scroll_line = scroll_to;
+                    session.scroll_name = if scroll_to.is_some() {
+                        name.to_owned()
+                    } else {
+                        String::new()
+                    };
                 }
                 self.jump = None;
                 self.start_highlight();
             }
             Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+
+    fn note_split_file(&mut self, path: &str) {
+        if self.split_path != path {
+            self.split_path = path.to_owned();
+            self.split_ratio = 0.5;
+            self.divider_drag = false;
+            self.split_divider = None;
+            self.split_track = None;
         }
     }
 
@@ -606,6 +674,7 @@ impl ReviewApp {
         };
         match crate::git::read_worktree_file(&root, rel) {
             Ok(loaded) => {
+                self.note_split_file(rel);
                 if let Some(session) = &mut self.session {
                     session.center = Center::File {
                         path: rel.to_owned(),
@@ -672,7 +741,12 @@ impl ReviewApp {
                     session.cursor = Some(info);
                 }
             }
-            Cmd::Goto { name, file, line } => {
+            Cmd::Goto {
+                name,
+                file,
+                line,
+                from_diff,
+            } => {
                 let info = self.cursor_from(&name, &file, line);
                 let dest = info
                     .best
@@ -682,7 +756,19 @@ impl ReviewApp {
                     session.cursor = Some(info);
                 }
                 if let Some((path, line)) = dest {
-                    self.show_file(&path, Some(line), &name);
+                    match jump_load(from_diff, &path, line, &name) {
+                        JumpLoad::Diff {
+                            path,
+                            line,
+                            name,
+                            context,
+                        } => {
+                            self.show_diff_at(&path, line, &name, context);
+                        }
+                        JumpLoad::File { path, line, name } => {
+                            self.show_file(&path, Some(line), &name);
+                        }
+                    }
                 }
             }
             Cmd::CallPath(name) => self.store_call_path(&name),
@@ -935,51 +1021,22 @@ impl ReviewApp {
                         ui.label("Indexing the working tree…");
                     }
                     ui.separator();
-                    ui.label(egui::RichText::new("Under cursor").strong());
-                    match &session.cursor {
-                        None => {
-                            ui.label(
-                            "Hover an identifier. Hold Ctrl or Cmd to underline the symbol under the pointer, then click to jump.",
-                        );
+                }
+                for title in explain_section_titles(show_path) {
+                    ui.label(egui::RichText::new(*title).strong());
+                    if *title == "Under cursor" {
+                        match &session.cursor {
+                            None => {
+                                ui.label(
+                                    "Hover an identifier. Hold Ctrl or Cmd to underline the symbol under the pointer, then click to jump.",
+                                );
+                            }
+                            Some(cursor) if cursor.pending_index => {
+                                ui.label("Indexing the working tree…");
+                            }
+                            Some(cursor) => show_cursor(ui, cursor, cmds),
                         }
-                        Some(cursor) if cursor.pending_index => {
-                            ui.label("Indexing the working tree…");
-                        }
-                        Some(cursor) => show_cursor(ui, cursor, cmds),
                     }
-                    ui.separator();
-                }
-                ui.label(egui::RichText::new("Symbols in this file").strong());
-                let Some(file) = selected_path(session) else {
-                    ui.label("No file open.");
-                    return;
-                };
-                let symbols: Vec<_> = session
-                    .index
-                    .in_file(file)
-                    .into_iter()
-                    .filter(|symbol| symbol.kind != "binding")
-                    .collect();
-                if symbols.is_empty() {
-                    ui.label("No indexed symbols in this file.");
-                    return;
-                }
-                let extra = symbols.len().saturating_sub(80);
-                for symbol in symbols.into_iter().take(80) {
-                    let label = format!(
-                        "{} {}  {}:{}",
-                        symbol.kind, symbol.name, symbol.start_line, symbol.end_line
-                    );
-                    if ui.button(label).clicked() {
-                        cmds.push(Cmd::OpenSymbol {
-                            path: symbol.path.clone(),
-                            line: symbol.start_line,
-                            name: symbol.name.clone(),
-                        });
-                    }
-                }
-                if extra > 0 {
-                    ui.label(format!("{extra} more symbols not listed."));
                 }
             });
     }
@@ -1046,6 +1103,33 @@ impl ReviewApp {
         let input = pointer_frame(ctx);
         // The bar sits on top of a code row. That press is the toolbar button, not a drag.
         self.code.suppress_press = pointer_over_toolbar(&self.hover, input.pos);
+        if let Some(pos) = input.pos {
+            let near_left =
+                self.left_handle_x.is_finite() && (pos.x - self.left_handle_x).abs() <= 4.0;
+            let near_explain = self
+                .explain_handle_x
+                .is_some_and(|handle| (pos.x - handle).abs() <= 4.0);
+            let on_divider = self
+                .split_divider
+                .is_some_and(|divider| divider.contains(pos));
+            if near_left || near_explain || on_divider {
+                self.code.suppress_press = true;
+            }
+            if input.pressed && on_divider {
+                self.divider_drag = true;
+            }
+        }
+        if self.divider_drag {
+            self.code.suppress_press = true;
+            if let Some(pos) = input.pos
+                && let Some(track) = self.split_track
+            {
+                self.split_ratio = dragged_split_ratio(track.left(), track.width(), pos.x);
+            }
+        }
+        if !input.down {
+            self.divider_drag = false;
+        }
         if self.jump.is_some()
             && input.pressed
             && let Some(jump) = &mut self.jump
@@ -1122,20 +1206,24 @@ impl ReviewApp {
         if view_key(session, self.diff_mode) != jump.view_key {
             return;
         }
-        let Center::File { lines, .. } = &session.center else {
+        let mode = self.diff_mode;
+        let placed = match &session.center {
+            Center::File { lines, .. } => {
+                let row = jump.line.saturating_sub(1) as usize;
+                lines
+                    .get(row)
+                    .map(|text| caret_on(text, &jump.name, row, 0))
+            }
+            Center::Diff { parsed, .. } => {
+                let row = jump.line.saturating_sub(1) as usize;
+                Some(jump_caret(parsed, mode, row, &jump.name))
+            }
+            Center::None => None,
+        };
+        let Some(selection) = placed else {
             return;
         };
-        let row = jump.line.saturating_sub(1) as usize;
-        let Some(text) = lines.get(row) else {
-            return;
-        };
-        let (start, end) = name_span(text, &jump.name).unwrap_or((0, 0));
-        self.code.selection = Some(CodeSelection {
-            anchor: TextLoc { row, col: start },
-            head: TextLoc { row, col: end },
-            side: 0,
-            dragging: false,
-        });
+        self.code.selection = Some(selection);
         self.code.focused = true;
     }
 
@@ -1224,15 +1312,17 @@ impl eframe::App for ReviewApp {
             install_icon_fonts(ui.ctx());
             self.styled = true;
         }
+        let mode_now = self.diff_mode;
         let jump_request = self.session.as_mut().and_then(|session| {
-            if matches!(session.center, Center::File { .. }) {
-                session.scroll_line.take().map(|line| {
-                    let name = std::mem::take(&mut session.scroll_name);
-                    (line, name)
-                })
-            } else {
-                None
-            }
+            let line = session.scroll_line.take()?;
+            let name = std::mem::take(&mut session.scroll_name);
+            let row = match &session.center {
+                Center::Diff { parsed, .. } => {
+                    diff_row_for_line(parsed, line, mode_now).unwrap_or(1)
+                }
+                _ => line,
+            };
+            Some((row, name))
         });
         let jump_key = self
             .session
@@ -1257,50 +1347,75 @@ impl eframe::App for ReviewApp {
         let mut cmds = Vec::new();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
-        egui::Panel::left("files")
-            .resizable(true)
-            .default_size(280.0)
-            .min_size(180.0)
-            .max_size(520.0)
-            .show(ui, |ui| self.sidebar(ui, &mut cmds));
-        if self.explain_open {
-            let available = ui.available_width();
-            let mut panel = egui::Panel::right("explain");
-            if self.explain_expanded {
-                panel = panel
-                    .resizable(false)
-                    .exact_size(explain_panel_width(true, available));
-            } else {
-                panel = panel
-                    .resizable(true)
-                    .default_size(360.0)
-                    .min_size(240.0)
-                    .max_size(420.0);
-            }
-            panel.show(ui, |ui| self.explain(ui, &mut cmds));
+        let area = ui.available_rect_before_wrap();
+        let widths = column_widths(
+            area.width(),
+            self.sidebar_width,
+            self.explain_width,
+            self.explain_expanded,
+            self.explain_open,
+        );
+        let rects = column_rects(area, widths);
+        self.left_handle_x = rects.left.right();
+        self.explain_handle_x = if self.explain_open && !self.explain_expanded {
+            Some(rects.right.left())
         } else {
-            egui::Panel::right("explain-collapsed")
-                .exact_size(36.0)
-                .resizable(false)
-                .show(ui, |ui| {
-                    if ui.button("›").on_hover_text("Show explain").clicked() {
-                        self.explain_open = true;
-                    }
-                });
-        }
+            None
+        };
+        column_ui(ui, rects.left, "col-files", |ui| {
+            self.sidebar(ui, &mut cmds);
+        });
         let mut mode = self.diff_mode;
         let mut hit = None;
-        egui::CentralPanel::default().show(ui, |ui| {
+        let mut divider = None;
+        let mut track = None;
+        let ratio = self.split_ratio;
+        column_ui(ui, rects.center, "col-center", |ui| {
             hit = paint_center(
                 ui,
-                self.session.as_ref(),
-                &mut mode,
-                scroll_line,
-                pulse,
-                &mut self.code,
+                CenterPaint {
+                    session: self.session.as_ref(),
+                    mode: &mut mode,
+                    scroll_line,
+                    pulse,
+                    code: &mut self.code,
+                    split_ratio: ratio,
+                    divider: &mut divider,
+                    track: &mut track,
+                },
             );
         });
+        column_ui(ui, rects.right, "col-explain", |ui| {
+            if self.explain_open {
+                self.explain(ui, &mut cmds);
+            } else if ui.button("›").on_hover_text("Show explain").clicked() {
+                self.explain_open = true;
+            }
+        });
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        ui.painter()
+            .vline(rects.left.right(), area.y_range(), stroke);
+        ui.painter()
+            .vline(rects.right.left(), area.y_range(), stroke);
+        if let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area)) {
+            self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+        }
+        if self.explain_open
+            && !self.explain_expanded
+            && let Some(x) =
+                column_drag(ui, "handle-explain", handle_rect(rects.right.left(), area))
+        {
+            self.explain_width = (area.right() - x).clamp(EXPLAIN_MIN, EXPLAIN_MAX);
+        }
+        ui.advance_cursor_after_rect(area);
         self.diff_mode = mode;
+        if mode == DiffMode::Split {
+            self.split_divider = divider;
+            self.split_track = track;
+        } else {
+            self.split_divider = None;
+            self.split_track = None;
+        }
         self.finish_frame_selection(ui.ctx());
         let dragging = self
             .code
@@ -1312,10 +1427,15 @@ impl eframe::App for ReviewApp {
             self.hover = None;
         } else if let Some(hit) = hit {
             if hit.jump {
+                let from_diff = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
                 cmds.push(Cmd::Goto {
                     name: hit.name.clone(),
                     file: hit.file.clone(),
                     line: hit.line,
+                    from_diff,
                 });
             } else {
                 cmds.push(Cmd::Focus {
@@ -1371,24 +1491,42 @@ impl eframe::App for ReviewApp {
     }
 }
 
-fn paint_center(
-    ui: &mut egui::Ui,
-    session: Option<&Session>,
-    mode: &mut DiffMode,
+struct CenterPaint<'a> {
+    session: Option<&'a Session>,
+    mode: &'a mut DiffMode,
     scroll_line: Option<u32>,
     pulse: f32,
-    code: &mut CodeState,
-) -> Option<IdentHit> {
+    code: &'a mut CodeState,
+    split_ratio: f32,
+    divider: &'a mut Option<egui::Rect>,
+    track: &'a mut Option<egui::Rect>,
+}
+
+fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
+    let CenterPaint {
+        session,
+        mode,
+        scroll_line,
+        pulse,
+        code,
+        split_ratio,
+        divider,
+        track,
+    } = view;
     let Some(session) = session else {
         code.geoms.clear();
         empty_state(ui);
         return None;
     };
     code.geoms.clear();
+    let mode = &mut *mode;
     ui.horizontal_wrapped(|ui| match &session.center {
-        Center::Diff { path, .. } => {
+        Center::Diff { path, fallback, .. } => {
             ui.monospace(path);
             ui.label("diff");
+            if *fallback {
+                ui.label("gitoxide could not read this diff, so the git binary loaded it.");
+            }
             ui.selectable_value(mode, DiffMode::Unified, "Unified");
             ui.selectable_value(mode, DiffMode::Split, "Split");
         }
@@ -1427,7 +1565,7 @@ fn paint_center(
             );
             None
         }
-        Center::Diff { path, parsed } => {
+        Center::Diff { path, parsed, .. } => {
             if let Some(note) = &parsed.note {
                 ui.label(note);
             }
@@ -1440,7 +1578,11 @@ fn paint_center(
                 pointer: pointer_frame(ui.ctx()),
                 line: session.highlight_line,
                 index: session.index_ready.then_some(&session.index),
-                pulse: 0.0,
+                pulse,
+                scroll_line,
+                split_ratio,
+                divider,
+                track,
             };
             show_diff(
                 ui,
@@ -1453,18 +1595,23 @@ fn paint_center(
             )
         }
         Center::File { path, lines, .. } => {
+            let mut ignored_divider = None;
+            let mut ignored_track = None;
             let mut env = PaintEnv {
                 code,
                 pointer: pointer_frame(ui.ctx()),
                 line: session.highlight_line,
                 index: session.index_ready.then_some(&session.index),
                 pulse,
+                scroll_line,
+                split_ratio,
+                divider: &mut ignored_divider,
+                track: &mut ignored_track,
             };
             show_file(
                 ui,
                 path,
                 lines,
-                scroll_line,
                 side(&session.highlights, path, true),
                 &mut env,
             )
@@ -1549,7 +1696,8 @@ fn show_diff(
         parsed.lines.len()
     };
     let salt = format!("diff:{path}:{split}");
-    scroll_code(ui, &salt, rows, None, |ui, index| {
+    let scroll_line = env.scroll_line;
+    let (hit, viewport) = scroll_code(ui, &salt, rows, scroll_line, |ui, index| {
         if split {
             let row = &parsed.rows[index];
             if matches!(row.left_kind, Some(LineKind::Hunk)) {
@@ -1567,18 +1715,37 @@ fn show_diff(
                 env,
             )
         }
-    })
+    });
+    if split && let Some(viewport) = viewport {
+        let inner = (viewport.width() - SPLIT_GAP).max(1.0);
+        let left_w = split_left_width(inner, env.split_ratio);
+        let x = viewport.left() + left_w + SPLIT_GAP * 0.5;
+        *env.track = Some(viewport);
+        *env.divider = Some(egui::Rect::from_min_max(
+            egui::pos2(x - 3.0, viewport.top()),
+            egui::pos2(x + 3.0, viewport.bottom()),
+        ));
+        ui.painter().vline(
+            x,
+            viewport.y_range(),
+            egui::Stroke::new(1.0, egui::Color32::from_gray(96)),
+        );
+    } else {
+        *env.track = None;
+        *env.divider = None;
+    }
+    hit
 }
 
 fn show_file(
     ui: &mut egui::Ui,
     path: &str,
     lines: &[String],
-    scroll_line: Option<u32>,
     colored: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let salt = format!("file:{path}");
+    let scroll_line = env.scroll_line;
     scroll_code(ui, &salt, lines.len(), scroll_line, |ui, index| {
         let line_no = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
         let span = Span {
@@ -1590,6 +1757,7 @@ fn show_file(
         };
         paint_row(ui, path, index, &[span], env)
     })
+    .0
 }
 
 fn scroll_code(
@@ -1598,16 +1766,16 @@ fn scroll_code(
     rows: usize,
     scroll_line: Option<u32>,
     mut draw: impl FnMut(&mut egui::Ui, usize) -> Option<IdentHit>,
-) -> Option<IdentHit> {
+) -> (Option<IdentHit>, Option<egui::Rect>) {
     if rows == 0 {
-        return None;
+        return (None, None);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
     let area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
     let mut hit = None;
-    area.show_rows(ui, ROW_H, rows, |ui, range| {
+    let output = area.show_rows(ui, ROW_H, rows, |ui, range| {
         ui.spacing_mut().item_spacing.y = 0.0;
         if let Some(line) = scroll_line {
             ease_to_line(ui, line, range.start, rows);
@@ -1618,7 +1786,7 @@ fn scroll_code(
             }
         }
     });
-    hit
+    (hit, Some(output.inner_rect))
 }
 
 /// Scroll toward `line` over [`JUMP_SECS`] when it is outside the viewport.
@@ -1686,7 +1854,10 @@ fn split_spans<'a>(
             kind: row.left_kind,
             no: row.left_no,
             text: row.left_text.as_deref().unwrap_or(""),
-            nav_line: None,
+            nav_line: match row.left_kind {
+                Some(LineKind::Removed | LineKind::Context) => row.left_no,
+                Some(LineKind::Added | LineKind::Hunk) | None => None,
+            },
             tokens: side_tokens(row.left_kind, row.left_no, new_side, old_side),
         },
         Span {
@@ -1751,11 +1922,8 @@ fn paint_row(
     spans: &[Span<'_>],
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let min_each = if spans.len() <= 1 {
-        ui.available_width()
-    } else {
-        ui.available_width() / spans.len() as f32
-    };
+    let available = ui.available_width().max(1.0);
+    let split = spans.len() > 1;
     let galleys: Vec<_> = spans
         .iter()
         .map(|span| {
@@ -1764,28 +1932,36 @@ fn paint_row(
                 .layout_job(code_job(span.text, span.tokens, fg))
         })
         .collect();
-    let widths: Vec<f32> = galleys
-        .iter()
-        .map(|galley| (GUTTER_W + galley.rect.width() + 16.0).max(min_each))
-        .collect();
-    let total = widths
-        .iter()
-        .copied()
-        .sum::<f32>()
-        .max(ui.available_width());
+    let widths: Vec<f32> = if split {
+        let inner = (available - SPLIT_GAP).max(1.0);
+        let left = split_left_width(inner, env.split_ratio);
+        vec![left, (inner - left).max(1.0)]
+    } else {
+        galleys
+            .iter()
+            .map(|galley| (GUTTER_W + galley.rect.width() + 16.0).max(available))
+            .collect()
+    };
+    let total = if split {
+        available
+    } else {
+        widths.iter().copied().sum::<f32>().max(available)
+    };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click());
     let font = egui::FontId::monospace(CODE_SIZE);
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
     let jump = response.clicked() && env.pointer.jump;
-    let painter = ui.painter();
     let mut x = rect.left();
     let mut hit = None;
     for (index, ((span, width), galley)) in spans.iter().zip(widths).zip(galleys).enumerate() {
         let side = u8::try_from(index).unwrap_or(u8::MAX);
         let span_rect =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, ROW_H));
+        let painter = ui
+            .painter()
+            .with_clip_rect(span_rect.intersect(ui.clip_rect()));
         let text_pos = egui::pos2(span_rect.left() + GUTTER_W, span_rect.top() + 1.0);
         if let Some(pos) = env.pointer.pos
             && env.pointer.pressed
@@ -1834,7 +2010,7 @@ fn paint_row(
         );
         painter.galley(text_pos, galley.clone(), fg);
         paint_text_selection(
-            painter,
+            &painter,
             &SelPaint {
                 galley: &galley,
                 origin: text_pos,
@@ -1874,6 +2050,9 @@ fn paint_row(
             });
         }
         x += width;
+        if split && index == 0 {
+            x += SPLIT_GAP;
+        }
     }
     if selection_nonempty(env.code.selection)
         && (response.contains_pointer() || response.context_menu_opened())
@@ -2647,7 +2826,12 @@ fn show_call_path(
     }
     let path_count = drawn.paths.len();
     let fitted = crate::graph::fit_to_width(&drawn, (ui.available_width() - 12.0).max(1.0));
-    let available = ui.available_height().max(1.0);
+    let raw_height = ui.available_height();
+    let available = if raw_height.is_finite() {
+        raw_height.max(1.0)
+    } else {
+        480.0
+    };
     // Keep the path rows, then let the graph use the rest of its natural height.
     // A short window scrolls the graph inside its rect instead of covering the rows.
     let path_h = path_list_height(path_count).min(available * 0.45);
@@ -3075,15 +3259,277 @@ fn child_dirs(path: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(dirs)
 }
 
-/// Side column versus the share Explain takes when expanded.
-/// `available` is the width left after the file sidebar.
-fn explain_panel_width(expanded: bool, available: f32) -> f32 {
-    let available = available.max(0.0);
-    let narrow = 360.0_f32.min(available);
-    if !expanded {
-        return narrow;
+struct ColumnWidths {
+    left: f32,
+    center: f32,
+    right: f32,
+}
+
+struct ColumnRects {
+    left: egui::Rect,
+    center: egui::Rect,
+    right: egui::Rect,
+}
+
+/// Partition the area under the top bar into three columns that share edges and do not overlap.
+fn column_widths(
+    total: f32,
+    left_pref: f32,
+    explain_pref: f32,
+    expanded: bool,
+    explain_open: bool,
+) -> ColumnWidths {
+    let total = total.max(0.0);
+    let mut left = left_pref.clamp(LEFT_MIN, LEFT_MAX);
+    let mut center;
+    let mut right;
+    if !explain_open {
+        right = EXPLAIN_COLLAPSED.min(total);
+        center = (total - left - right).max(0.0);
+    } else if expanded {
+        center = CENTER_MIN;
+        right = (total - left - center).max(0.0);
+        if right < EXPLAIN_MIN && total > 0.0 {
+            let need = EXPLAIN_MIN - right;
+            let take_center = need.min(center);
+            center -= take_center;
+            right += take_center;
+            if right < EXPLAIN_MIN {
+                let take_left = (EXPLAIN_MIN - right).min(left);
+                left -= take_left;
+                right += take_left;
+            }
+        }
+    } else {
+        right = explain_pref.clamp(EXPLAIN_MIN, EXPLAIN_MAX);
+        center = total - left - right;
+        if center < CENTER_MIN {
+            let from_right = (CENTER_MIN - center).min((right - EXPLAIN_MIN).max(0.0));
+            right -= from_right;
+            center += from_right;
+            let from_left = (CENTER_MIN - center).min((left - LEFT_MIN).max(0.0));
+            left -= from_left;
+            center += from_left;
+        }
     }
-    (available - 200.0).max(narrow).min(available)
+    fit_columns(
+        total,
+        expanded && explain_open,
+        &mut left,
+        &mut center,
+        &mut right,
+    );
+    ColumnWidths {
+        left,
+        center,
+        right,
+    }
+}
+
+fn fit_columns(
+    total: f32,
+    extra_to_explain: bool,
+    left: &mut f32,
+    center: &mut f32,
+    right: &mut f32,
+) {
+    *left = left.max(0.0);
+    *center = center.max(0.0);
+    *right = right.max(0.0);
+    let sum = *left + *center + *right;
+    if sum > total {
+        let mut overflow = sum - total;
+        let take = overflow.min(*center);
+        *center -= take;
+        overflow -= take;
+        let take = overflow.min(*right);
+        *right -= take;
+        overflow -= take;
+        *left = (*left - overflow).max(0.0);
+    }
+    let sum = *left + *center + *right;
+    if sum < total {
+        if extra_to_explain {
+            *right += total - sum;
+        } else {
+            *center += total - sum;
+        }
+    }
+}
+
+#[cfg(test)]
+fn areas_overlap(left: egui::Rect, right: egui::Rect) -> bool {
+    left.left() < right.right()
+        && right.left() < left.right()
+        && left.top() < right.bottom()
+        && right.top() < left.bottom()
+}
+
+fn column_rects(area: egui::Rect, widths: ColumnWidths) -> ColumnRects {
+    let left_right = (area.left() + widths.left).min(area.right());
+    let from_center = (left_right + widths.center).min(area.right());
+    let from_right = (area.right() - widths.right).max(left_right);
+    let center_right = from_center.min(from_right).max(left_right);
+    let left = egui::Rect::from_min_max(area.left_top(), egui::pos2(left_right, area.bottom()));
+    let center = egui::Rect::from_min_max(
+        egui::pos2(left_right, area.top()),
+        egui::pos2(center_right, area.bottom()),
+    );
+    let right = egui::Rect::from_min_max(egui::pos2(center_right, area.top()), area.right_bottom());
+    ColumnRects {
+        left,
+        center,
+        right,
+    }
+}
+
+fn column_ui(parent: &mut egui::Ui, rect: egui::Rect, id: &str, body: impl FnOnce(&mut egui::Ui)) {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    let mut child = parent.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(rect.intersect(child.clip_rect()));
+    body(&mut child);
+}
+
+fn handle_rect(x: f32, area: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(x - 3.0, area.top()),
+        egui::pos2(x + 3.0, area.bottom()),
+    )
+}
+
+fn column_drag(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> Option<f32> {
+    let response = ui.interact(rect, egui::Id::unique(id), egui::Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if response.dragged() {
+        response.interact_pointer_pos().map(|pos| pos.x)
+    } else {
+        None
+    }
+}
+
+/// Headings Explain draws. The symbol list is not one of them.
+fn explain_section_titles(has_call_path: bool) -> &'static [&'static str] {
+    if has_call_path {
+        &[]
+    } else {
+        &["Under cursor"]
+    }
+}
+
+enum JumpLoad {
+    Diff {
+        path: String,
+        line: u32,
+        name: String,
+        context: u32,
+    },
+    File {
+        path: String,
+        line: u32,
+        name: String,
+    },
+}
+
+/// A jump that starts in the diff asks for a diff of the target file.
+fn jump_load(from_diff: bool, path: &str, line: u32, name: &str) -> JumpLoad {
+    if from_diff {
+        JumpLoad::Diff {
+            path: path.to_owned(),
+            line,
+            name: name.to_owned(),
+            context: JUMP_DIFF_CONTEXT,
+        }
+    } else {
+        JumpLoad::File {
+            path: path.to_owned(),
+            line,
+            name: name.to_owned(),
+        }
+    }
+}
+
+fn diff_row_for_line(parsed: &ParsedDiff, line: u32, mode: DiffMode) -> Option<u32> {
+    let index = if mode == DiffMode::Split {
+        parsed
+            .rows
+            .iter()
+            .position(|row| row.right_no == Some(line))
+            .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line)))
+    } else {
+        parsed
+            .lines
+            .iter()
+            .position(|row| row.new_no == Some(line))
+            .or_else(|| parsed.lines.iter().position(|row| row.old_no == Some(line)))
+    }?;
+    u32::try_from(index)
+        .ok()
+        .map(|index| index.saturating_add(1))
+}
+
+fn jump_caret(parsed: &ParsedDiff, mode: DiffMode, row: usize, name: &str) -> CodeSelection {
+    if mode == DiffMode::Split {
+        let data = parsed.rows.get(row);
+        let right = data.and_then(|row| row.right_text.as_deref()).unwrap_or("");
+        let left = data.and_then(|row| row.left_text.as_deref()).unwrap_or("");
+        if name_span(right, name).is_some() {
+            caret_on(right, name, row, 1)
+        } else {
+            caret_on(left, name, row, 0)
+        }
+    } else {
+        let text = parsed
+            .lines
+            .get(row)
+            .map(|line| line.text.as_str())
+            .unwrap_or("");
+        caret_on(text, name, row, 0)
+    }
+}
+
+fn caret_on(text: &str, name: &str, row: usize, side: u8) -> CodeSelection {
+    let (start, end) = name_span(text, name).unwrap_or((0, 0));
+    CodeSelection {
+        anchor: TextLoc { row, col: start },
+        head: TextLoc { row, col: end },
+        side,
+        dragging: false,
+    }
+}
+
+fn dragged_split_ratio(area_left: f32, area_width: f32, pointer_x: f32) -> f32 {
+    if area_width <= 1.0 {
+        return 0.5;
+    }
+    ((pointer_x - area_left) / area_width).clamp(0.15, 0.85)
+}
+
+fn split_left_width(inner: f32, ratio: f32) -> f32 {
+    if inner <= 96.0 {
+        return inner * 0.5;
+    }
+    (inner * ratio).clamp(48.0, inner - 48.0)
+}
+
+fn ensure_jump_diff(root: &Path, review: &str, path: &str, raw: &str) -> String {
+    let parsed = crate::diff::parse_unified(raw);
+    let has_text = parsed.lines.iter().any(|line| line.kind != LineKind::Hunk);
+    if parsed.binary || has_text {
+        return raw.to_owned();
+    }
+    if let Some(text) = crate::git::show_blob(root, review, path) {
+        return crate::git::identical_unified(&text);
+    }
+    raw.to_owned()
 }
 
 fn jump_pulse(jump: Option<&JumpMotion>, now: f64) -> f32 {
@@ -3213,16 +3659,83 @@ fn greet() {
 
     #[test]
     fn expand_flag_changes_the_layout_share() {
-        let available = 1400.0;
-        let narrow = super::explain_panel_width(false, available);
-        let wide = super::explain_panel_width(true, available);
-        let narrow_share = narrow / available;
-        let wide_share = wide / available;
-        assert!(wide > narrow);
+        let total = 1680.0;
+        let narrow = super::column_widths(total, 280.0, 360.0, false, true);
+        let wide = super::column_widths(total, 280.0, 360.0, true, true);
+        let beside = total - narrow.left;
+        let narrow_share = narrow.right / beside;
+        let wide_share = wide.right / beside;
+        assert!(wide.right > narrow.right);
         assert!(wide_share > narrow_share);
         assert!(wide_share > 0.7);
         assert!(narrow_share < 0.4);
-        assert!(available - wide >= 160.0);
+        assert!(wide.center >= super::CENTER_MIN - 0.5);
+        assert!(narrow.center >= super::CENTER_MIN - 0.5);
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(total, 800.0));
+        for widths in [narrow, wide] {
+            let rects = super::column_rects(area, widths);
+            assert!(rects.left.right() <= rects.center.left() + 0.5);
+            assert!(rects.center.right() <= rects.right.left() + 0.5);
+            assert!(!super::areas_overlap(rects.left, rects.center));
+            assert!(!super::areas_overlap(rects.center, rects.right));
+            assert!((rects.right.right() - area.right()).abs() < 1.0);
+            assert!((rects.left.left() - area.left()).abs() < 1.0);
+        }
+        let tight = super::column_widths(200.0, 280.0, 360.0, true, true);
+        let tight_area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 400.0));
+        let tight_rects = super::column_rects(tight_area, tight);
+        assert!(!super::areas_overlap(tight_rects.left, tight_rects.center));
+        assert!(!super::areas_overlap(tight_rects.center, tight_rects.right));
+        assert!(tight_rects.right.right() <= tight_area.right() + 0.5);
+    }
+
+    #[test]
+    fn explain_has_no_symbols_in_this_file_section() {
+        for has_path in [false, true] {
+            let titles = super::explain_section_titles(has_path);
+            assert!(titles.iter().all(|title| *title != "Symbols in this file"));
+        }
+    }
+
+    #[test]
+    fn diff_origin_jump_asks_for_a_diff() {
+        match super::jump_load(true, "src/lib.rs", 12, "added") {
+            super::JumpLoad::Diff {
+                path,
+                line,
+                name,
+                context,
+            } => {
+                assert_eq!(path, "src/lib.rs");
+                assert_eq!(line, 12);
+                assert_eq!(name, "added");
+                assert_eq!(context, super::JUMP_DIFF_CONTEXT);
+            }
+            super::JumpLoad::File { .. } => panic!("a diff jump must ask for a diff"),
+        }
+        match super::jump_load(false, "src/lib.rs", 4, "kept") {
+            super::JumpLoad::File { path, line, name } => {
+                assert_eq!(path, "src/lib.rs");
+                assert_eq!(line, 4);
+                assert_eq!(name, "kept");
+            }
+            super::JumpLoad::Diff { .. } => panic!("a file jump stays in the file"),
+        }
+        let parsed = crate::diff::parse_unified("@@ -1,1 +1,2 @@\n kept\n+fn added() {}\n");
+        assert_eq!(
+            super::diff_row_for_line(&parsed, 2, super::DiffMode::Unified),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn divider_ratio_changes_when_dragged() {
+        let start = 0.5;
+        let next = super::dragged_split_ratio(100.0, 400.0, 400.0);
+        assert!((next - 0.75).abs() < 0.001);
+        assert!(next != start);
+        assert!((super::dragged_split_ratio(100.0, 400.0, 0.0) - 0.15).abs() < 0.001);
+        assert!((super::dragged_split_ratio(100.0, 400.0, 10_000.0) - 0.85).abs() < 0.001);
     }
 
     #[test]
