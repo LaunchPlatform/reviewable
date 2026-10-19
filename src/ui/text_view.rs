@@ -1259,6 +1259,16 @@ pub(super) fn side<'a>(
     }
 }
 
+/// Review-note highlight for one code row.
+///
+/// `text_x` is where the source glyphs start. The band does not stop there.
+/// It runs from the left edge of the pane to the right edge, and it is exactly
+/// one row tall so the next selected line meets it with no gap.
+pub(super) fn note_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
+    let right = row.right().max(text_x);
+    egui::Rect::from_min_max(row.left_top(), egui::pos2(right, row.bottom()))
+}
+
 pub(super) fn paint_row(
     ui: &mut egui::Ui,
     file: &str,
@@ -1404,12 +1414,8 @@ pub(super) fn paint_row(
             && let Some(line_no) = span.no
             && (start..=end).contains(&line_no)
         {
-            let gutter = egui::Rect::from_min_max(
-                span_rect.left_top(),
-                egui::pos2(text_pos.x, span_rect.bottom()),
-            );
             painter.rect_filled(
-                gutter,
+                note_line_band(span_rect, text_pos.x),
                 0.0,
                 egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
             );
@@ -3612,6 +3618,54 @@ fn greet() {
         claim.other_owns_pointer = true;
         claim.press_in_code = true;
         assert_eq!(super::pointer_intent(claim), super::PointerIntent::DragText);
+    }
+
+    #[test]
+    fn a_line_selection_spans_the_pane_not_the_gutter() {
+        let pane =
+            egui::Rect::from_min_size(egui::pos2(0.0, 80.0), egui::vec2(800.0, super::ROW_H));
+        let text_x = super::GUTTER_W;
+        let band = super::note_line_band(pane, text_x);
+        assert!(
+            (band.width() - pane.width()).abs() < 0.5,
+            "highlight width {} stopped short of the pane {}",
+            band.width(),
+            pane.width()
+        );
+        assert!(band.right() > text_x + 100.0);
+        assert!((band.left() - pane.left()).abs() < 0.5);
+        assert!((band.height() - super::ROW_H).abs() < 0.5);
+        // A split pane is the row that was passed in, not the other side.
+        let right =
+            egui::Rect::from_min_size(egui::pos2(420.0, 80.0), egui::vec2(300.0, super::ROW_H));
+        let right_band = super::note_line_band(right, right.left() + super::GUTTER_W);
+        assert!((right_band.width() - 300.0).abs() < 0.5);
+        assert!((right_band.left() - 420.0).abs() < 0.5);
+        assert!(right_band.width() > super::GUTTER_W + 40.0);
+    }
+
+    #[test]
+    fn a_three_line_selection_is_full_rows_without_a_gap() {
+        let width = 640.0;
+        let text_x = super::GUTTER_W + 12.0;
+        let bands: Vec<_> = (0..3)
+            .map(|index| {
+                let row = egui::Rect::from_min_size(
+                    egui::pos2(16.0, 40.0 + index as f32 * super::ROW_H),
+                    egui::vec2(width, super::ROW_H),
+                );
+                super::note_line_band(row, text_x)
+            })
+            .collect();
+        for band in &bands {
+            assert!((band.width() - width).abs() < 0.5);
+            assert!(band.right() > text_x + 100.0);
+            assert!((band.height() - super::ROW_H).abs() < 0.5);
+        }
+        assert!((bands[0].bottom() - bands[1].top()).abs() < 0.5);
+        assert!((bands[1].bottom() - bands[2].top()).abs() < 0.5);
+        let covered = bands[2].bottom() - bands[0].top();
+        assert!((covered - 3.0 * super::ROW_H).abs() < 0.5);
     }
 
     #[test]
