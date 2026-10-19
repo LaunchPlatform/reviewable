@@ -889,10 +889,14 @@ impl super::ReviewApp {
                 }
                 if let Some((path, line, landed)) = found {
                     let dest = self.jumped_view(&path, line, &landed, from_diff);
-                    self.navigate(dest, new_tab);
+                    if new_tab {
+                        self.navigate(dest, true);
+                    } else {
+                        self.remember_visit(dest);
+                    }
                 }
             }
-            Cmd::CallPath(name) => self.store_call_path(&name),
+            Cmd::CallPath { name, file, line } => self.store_call_path(&name, &file, line),
             Cmd::OpenSymbol {
                 path,
                 line,
@@ -908,7 +912,7 @@ impl super::ReviewApp {
                 if address.starts_with("reviewable://") {
                     dest.address = address;
                 }
-                self.navigate(dest, false);
+                self.remember_visit(dest);
                 let info = self.cursor_pinned(&name, &path, line);
                 if let Some(session) = &mut self.session {
                     session.cursor = Some(info);
@@ -1272,6 +1276,8 @@ impl eframe::App for super::ReviewApp {
                     .and_then(|hover| hover.bar);
                 self.hover = Some(Hover {
                     name: hit.name,
+                    file: hit.file,
+                    line: hit.line,
                     token: hit.token,
                     bar,
                 });
@@ -1300,7 +1306,9 @@ impl eframe::App for super::ReviewApp {
         self.notes_window(ui.ctx());
         if let Some(pick) = self.code.menu_pick.take() {
             match pick {
-                MenuPick::CallPath(name) => cmds.push(Cmd::CallPath(name)),
+                MenuPick::CallPath { name, file, line } => {
+                    cmds.push(Cmd::CallPath { name, file, line });
+                }
                 MenuPick::Open {
                     name,
                     file,

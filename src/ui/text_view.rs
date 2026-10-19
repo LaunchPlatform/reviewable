@@ -1096,7 +1096,11 @@ pub(super) fn paint_row(
             }
             if let Some(ident) = env.code.menu_ident.clone() {
                 if ui.button("Call path to here").clicked() {
-                    env.code.menu_pick = Some(MenuPick::CallPath(ident.name.clone()));
+                    env.code.menu_pick = Some(MenuPick::CallPath {
+                        name: ident.name.clone(),
+                        file: ident.file.clone(),
+                        line: ident.line,
+                    });
                     ui.close();
                 }
                 if ui.button("Open definition").clicked() {
@@ -2363,7 +2367,11 @@ impl super::ReviewApp {
                             .on_hover_text("Textual name match, not typechecked")
                             .clicked()
                         {
-                            cmds.push(Cmd::CallPath(hover.name));
+                            cmds.push(Cmd::CallPath {
+                                name: hover.name,
+                                file: hover.file.clone(),
+                                line: hover.line,
+                            });
                         }
                         ui.add_enabled(false, egui::Button::new("Explain"))
                             .on_disabled_hover_text("Not in this prototype");

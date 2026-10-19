@@ -164,6 +164,8 @@ struct CursorInfo {
 #[derive(Clone)]
 struct Hover {
     name: String,
+    file: String,
+    line: Option<u32>,
     token: egui::Rect,
     /// Toolbar rect from the previous frame. A press inside it is a button click.
     bar: Option<egui::Rect>,
@@ -229,7 +231,11 @@ struct MenuIdent {
 }
 
 enum MenuPick {
-    CallPath(String),
+    CallPath {
+        name: String,
+        file: String,
+        line: Option<u32>,
+    },
     Open {
         name: String,
         file: String,
@@ -305,7 +311,11 @@ enum Cmd {
         new_tab: bool,
         role: NameRole,
     },
-    CallPath(String),
+    CallPath {
+        name: String,
+        file: String,
+        line: Option<u32>,
+    },
     OpenSymbol {
         path: String,
         line: u32,

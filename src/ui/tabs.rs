@@ -130,6 +130,15 @@ impl super::ReviewApp {
         }
     }
 
+    /// Record `dest` as the current visit. An exact match of the current entry is left as it is.
+    pub(super) fn remember_visit(&mut self, dest: crate::shell::ViewSnapshot) {
+        self.sync_tab();
+        if self.tabs.active().view.same_place(&dest) {
+            return;
+        }
+        self.navigate(dest, false);
+    }
+
     pub(super) fn restore(
         &mut self,
         view: &crate::shell::ViewSnapshot,
