@@ -9,6 +9,8 @@ use super::Cmd;
 use super::CursorInfo;
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
+use crate::symbols::CallPath;
+use crate::symbols::SymbolIndex;
 
 /// Padding inside the explain frame, in points. Body text stays off the edge.
 pub(super) const EXPLAIN_PAD: i8 = 16;
@@ -68,6 +70,10 @@ pub(super) struct ExplainPanes {
     pub(super) current: Option<CursorInfo>,
     /// Structure before the commit.
     pub(super) before: Option<CursorInfo>,
+    /// Call path for the current commit. Independent of `before_path`.
+    pub(super) current_path: Option<CallPath>,
+    /// Call path for the structure before the commit.
+    pub(super) before_path: Option<CallPath>,
 }
 
 /// The symbol a link selected, after expanded mode has been left.
@@ -140,6 +146,39 @@ pub(super) fn place_explain_focus(
     info: CursorInfo,
 ) {
     place_explain_click(panes, pane.unwrap_or(ExplainPane::Current), info);
+}
+
+/// Write one side's call path. The other side's graph stays.
+pub(super) fn place_call_path(panes: &mut ExplainPanes, pane: ExplainPane, path: CallPath) {
+    match pane {
+        ExplainPane::Current => panes.current_path = Some(path),
+        ExplainPane::Before => panes.before_path = Some(path),
+    }
+}
+
+pub(super) fn call_path_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&CallPath> {
+    match pane {
+        ExplainPane::Current => panes.current_path.as_ref(),
+        ExplainPane::Before => panes.before_path.as_ref(),
+    }
+}
+
+/// Stable egui salt so two graphs of the same function can both be clicked.
+pub(super) fn pane_salt(pane: ExplainPane) -> &'static str {
+    match pane {
+        ExplainPane::Current => "current",
+        ExplainPane::Before => "before",
+    }
+}
+
+/// Height of the graph strip inside a pane, leaving room for the structure text.
+fn graph_strip_height(available: f32) -> f32 {
+    let reserve = 120.0;
+    if available <= reserve + 80.0 {
+        (available * 0.62).max(48.0)
+    } else {
+        (available - reserve).max(48.0)
+    }
 }
 
 /// Leave the vertical split and select `info` in the pane the link was drawn in.
@@ -580,48 +619,72 @@ pub(super) fn explain_section_titles(has_call_path: bool) -> &'static [&'static 
     }
 }
 
+struct ExplainPaint<'a> {
+    panes: &'a ExplainPanes,
+    index: &'a SymbolIndex,
+    file: &'a str,
+    lines: &'a [DiffLine],
+    editor_symbol: Option<&'a str>,
+}
+
 fn paint_pane(
     ui: &mut egui::Ui,
     pane: ExplainPane,
-    panes: &ExplainPanes,
-    file: &str,
-    lines: &[DiffLine],
+    paint: &ExplainPaint<'_>,
     cmds: &mut Vec<Cmd>,
-) {
+) -> Option<String> {
     ui.label(egui::RichText::new(pane_title(pane)).strong());
+    let mut node_hover = None;
+    if let Some(path) = call_path_in(paint.panes, pane) {
+        let strip = graph_strip_height(ui.available_height());
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), strip),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                node_hover = super::call_path::show_call_path(
+                    ui,
+                    path,
+                    paint.index,
+                    cmds,
+                    paint.editor_symbol,
+                    pane,
+                );
+            },
+        );
+    }
     egui::ScrollArea::vertical()
-        .id_salt(("explain-pane", pane_title(pane)))
+        .id_salt(("explain-pane", pane_salt(pane)))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            match cursor_in(panes, pane) {
-                Some(cursor) => show_cursor(ui, cursor, pane, file, lines, cmds),
+            match cursor_in(paint.panes, pane) {
+                Some(cursor) => show_cursor(ui, cursor, pane, paint.file, paint.lines, cmds),
                 None => {
                     ui.label(empty_pane(pane));
                 }
             }
         });
+    node_hover
 }
 
 fn paint_paired(
     ui: &mut egui::Ui,
     layout: ExplainLayout,
-    panes: &ExplainPanes,
-    file: &str,
-    lines: &[DiffLine],
+    paint: &ExplainPaint<'_>,
     cmds: &mut Vec<Cmd>,
-) {
+) -> Option<String> {
     let regions = match layout {
         ExplainLayout::Vertical => [ExplainRegion::Left, ExplainRegion::Right],
         ExplainLayout::Stacked => [ExplainRegion::Upper, ExplainRegion::Lower],
     };
     let gap = 12.0;
+    let mut node_hover = None;
     if layout == ExplainLayout::Vertical {
         let height = ui.available_height().max(1.0);
         let width = ((ui.available_width() - gap) * 0.5).max(1.0);
         ui.horizontal(|ui| {
-            for (index, region) in regions.iter().enumerate() {
-                if index == 1 {
+            for (index_n, region) in regions.iter().enumerate() {
+                if index_n == 1 {
                     ui.separator();
                 }
                 let Some(pane) = pane_in_region(layout, *region) else {
@@ -630,22 +693,26 @@ fn paint_paired(
                 ui.allocate_ui_with_layout(
                     egui::vec2(width, height),
                     egui::Layout::top_down(egui::Align::Min),
-                    |ui| paint_pane(ui, pane, panes, file, lines, cmds),
+                    |ui| {
+                        if let Some(id) = paint_pane(ui, pane, paint, cmds) {
+                            node_hover = Some(id);
+                        }
+                    },
                 );
             }
         });
-        return;
+        return node_hover;
     }
     let height = ui.available_height().max(1.0);
     let half = ((height - gap) * 0.5).max(1.0);
-    for (index, region) in regions.iter().enumerate() {
-        if index == 1 {
+    for (index_n, region) in regions.iter().enumerate() {
+        if index_n == 1 {
             ui.separator();
         }
         let Some(pane) = pane_in_region(layout, *region) else {
             continue;
         };
-        let pane_height = if index == 0 {
+        let pane_height = if index_n == 0 {
             half
         } else {
             ui.available_height().max(1.0)
@@ -653,9 +720,14 @@ fn paint_paired(
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), pane_height),
             egui::Layout::top_down(egui::Align::Min),
-            |ui| paint_pane(ui, pane, panes, file, lines, cmds),
+            |ui| {
+                if let Some(id) = paint_pane(ui, pane, paint, cmds) {
+                    node_hover = Some(id);
+                }
+            },
         );
     }
+    node_hover
 }
 
 impl super::ReviewApp {
@@ -678,10 +750,6 @@ impl super::ReviewApp {
         editor_symbol: Option<&str>,
     ) -> Option<String> {
         ui.set_width(ui.available_width());
-        let show_path = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.call_path.is_some());
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Explain").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -717,40 +785,58 @@ impl super::ReviewApp {
             ui.label("Open a repository to see structure.");
             return None;
         };
-        if show_path && let Some(path) = &session.call_path {
-            node_hover =
-                super::call_path::show_call_path(ui, path, &session.index, cmds, editor_symbol);
-            match &session.explain.current {
-                Some(cursor) => show_cursor_line(ui, cursor),
-                None => {
-                    ui.label(egui::RichText::new("Under cursor").small().weak());
-                }
-            }
-            ui.separator();
-        }
+        let has_path =
+            session.explain.current_path.is_some() || session.explain.before_path.is_some();
         let reviewing_diff = matches!(session.center, Center::Diff { .. });
         let (file, lines) = match &session.center {
             Center::Diff { path, parsed, .. } => (path.as_str(), parsed.lines.as_slice()),
             _ => ("", &[][..]),
         };
         if self.explain_expanded || reviewing_diff {
-            if !show_path {
+            if !has_path {
                 paint_index_status(ui, session);
                 ui.separator();
             }
             let layout = explain_layout(self.explain_expanded);
-            paint_paired(ui, layout, &session.explain, file, lines, cmds);
-            return node_hover;
+            return paint_paired(
+                ui,
+                layout,
+                &ExplainPaint {
+                    panes: &session.explain,
+                    index: &session.index,
+                    file,
+                    lines,
+                    editor_symbol,
+                },
+                cmds,
+            );
         }
+        let show_current_path = session.explain.current_path.is_some();
         egui::ScrollArea::vertical()
             .id_salt("explain-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if !show_path {
+                if !has_path {
                     paint_index_status(ui, session);
                     ui.separator();
                 }
-                for title in explain_section_titles(show_path) {
+                if let Some(path) = &session.explain.current_path {
+                    node_hover = super::call_path::show_call_path(
+                        ui,
+                        path,
+                        &session.index,
+                        cmds,
+                        editor_symbol,
+                        ExplainPane::Current,
+                    );
+                    match &session.explain.current {
+                        Some(cursor) => show_cursor_line(ui, cursor),
+                        None => {
+                            ui.label(egui::RichText::new("Under cursor").small().weak());
+                        }
+                    }
+                }
+                for title in explain_section_titles(show_current_path) {
                     ui.label(egui::RichText::new(*title).strong());
                     if *title == "Under cursor" {
                         match &session.explain.current {
@@ -842,6 +928,7 @@ mod tests {
     use super::SymbolChange;
     use super::SymbolTone;
     use super::activate_explain_link;
+    use super::call_path_in;
     use super::classify_cursor;
     use super::classify_symbol;
     use super::cursor_named;
@@ -849,6 +936,7 @@ mod tests {
     use super::explain_layout;
     use super::explain_pane_for_span;
     use super::pane_in_region;
+    use super::place_call_path;
     use super::place_explain_click;
     use super::sample_symbol;
     use super::symbol_tone;
@@ -1020,6 +1108,7 @@ mod tests {
         let mut panes = super::ExplainPanes {
             current: Some(cursor_named("current_fn")),
             before: Some(cursor_named("before_fn")),
+            ..Default::default()
         };
         let parse = sample_symbol("parse", "src/lib.rs", 40, 48);
         let selected = activate_explain_link(
@@ -1066,6 +1155,98 @@ mod tests {
         assert_eq!(
             panes.current.as_ref().unwrap().best.as_ref().unwrap().name,
             "parse"
+        );
+    }
+
+    fn path_for(target: &str, caller: &str) -> crate::symbols::CallPath {
+        crate::symbols::CallPath {
+            target: target.to_owned(),
+            address: format!("reviewable://commit/abc/src/symbols.rs#sym/fn:{target}@b0"),
+            chains: vec![vec![crate::symbols::CallSite {
+                name: caller.to_owned(),
+                path: "src/symbols.rs".to_owned(),
+                line: 12,
+                address: format!("reviewable://commit/abc/src/symbols.rs#sym/fn:{caller}@b1"),
+            }]],
+            callees: Vec::new(),
+            truncated: false,
+            definitions: 1,
+        }
+    }
+
+    fn caller_name(path: &crate::symbols::CallPath) -> &str {
+        path.chains[0][0].name.as_str()
+    }
+
+    #[test]
+    fn call_path_from_each_side_keeps_its_own_graph() {
+        let mut panes = super::ExplainPanes::default();
+        let before = explain_pane_for_span(true, 0, Some(LineKind::Removed)).unwrap();
+        let current = explain_pane_for_span(true, 1, Some(LineKind::Context)).unwrap();
+        place_call_path(&mut panes, before, path_for("resolve_role", "from_left"));
+        place_call_path(&mut panes, current, path_for("resolve_role", "from_right"));
+
+        let stacked = explain_layout(false);
+        let upper = pane_in_region(stacked, ExplainRegion::Upper).unwrap();
+        let lower = pane_in_region(stacked, ExplainRegion::Lower).unwrap();
+        let upper_path = call_path_in(&panes, upper).unwrap();
+        let lower_path = call_path_in(&panes, lower).unwrap();
+        assert_eq!(upper_path.target, "resolve_role");
+        assert_eq!(lower_path.target, "resolve_role");
+        assert_eq!(caller_name(upper_path), "from_right");
+        assert_eq!(caller_name(lower_path), "from_left");
+        assert_ne!(caller_name(upper_path), caller_name(lower_path));
+
+        place_call_path(&mut panes, current, path_for("resolve_role", "later_right"));
+        assert_eq!(
+            caller_name(call_path_in(&panes, ExplainPane::Current).unwrap()),
+            "later_right"
+        );
+        assert_eq!(
+            caller_name(call_path_in(&panes, ExplainPane::Before).unwrap()),
+            "from_left"
+        );
+
+        let mut panes = super::ExplainPanes::default();
+        let added = explain_pane_for_span(false, 0, Some(LineKind::Added)).unwrap();
+        place_call_path(&mut panes, added, path_for("resolve_role", "from_added"));
+        let removed = explain_pane_for_span(false, 0, Some(LineKind::Removed)).unwrap();
+        place_call_path(
+            &mut panes,
+            removed,
+            path_for("resolve_role", "from_deleted"),
+        );
+        assert_eq!(added, ExplainPane::Current);
+        assert_eq!(removed, ExplainPane::Before);
+        assert_eq!(
+            caller_name(call_path_in(&panes, ExplainPane::Current).unwrap()),
+            "from_added"
+        );
+        assert_eq!(
+            caller_name(call_path_in(&panes, ExplainPane::Before).unwrap()),
+            "from_deleted"
+        );
+
+        place_call_path(&mut panes, before, path_for("resolve_role", "later_left"));
+        assert_eq!(
+            caller_name(call_path_in(&panes, ExplainPane::Before).unwrap()),
+            "later_left"
+        );
+        assert_eq!(
+            caller_name(call_path_in(&panes, ExplainPane::Current).unwrap()),
+            "from_added"
+        );
+
+        let expanded = explain_layout(true);
+        let left = pane_in_region(expanded, ExplainRegion::Left).unwrap();
+        let right = pane_in_region(expanded, ExplainRegion::Right).unwrap();
+        assert_eq!(
+            caller_name(call_path_in(&panes, left).unwrap()),
+            "later_left"
+        );
+        assert_eq!(
+            caller_name(call_path_in(&panes, right).unwrap()),
+            "from_added"
         );
     }
 }

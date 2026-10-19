@@ -17,7 +17,6 @@ use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
 use crate::git::TreeNode;
 use crate::highlight::Highlighted;
-use crate::symbols::CallPath;
 use crate::symbols::NameRole;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
@@ -57,7 +56,10 @@ pub struct ReviewApp {
     explain_handle_x: Option<f32>,
     /// Character columns of a call expression the next jump should select.
     jump_span: Option<(usize, usize)>,
+    /// Edge cycle for the current-commit graph.
     edge_cursor: Option<EdgeCursor>,
+    /// Edge cycle for the graph from before the commit.
+    before_edge: Option<EdgeCursor>,
     tabs: crate::shell::TabStrip,
     /// Selection for each tab, in the same order as `tabs`.
     selections: Vec<Option<CodeSelection>>,
@@ -135,7 +137,6 @@ struct Session {
     index_ready: bool,
     center: Center,
     explain: explain::ExplainPanes,
-    call_path: Option<CallPath>,
     highlights: Option<FileHighlights>,
     highlight_line: Option<u32>,
     scroll_line: Option<u32>,
@@ -183,6 +184,8 @@ struct Hover {
     token: egui::Rect,
     /// Toolbar rect from the previous frame. A press inside it is a button click.
     bar: Option<egui::Rect>,
+    /// Diff side this toolbar belongs to. Absent on a plain file.
+    explain: Option<explain::ExplainPane>,
 }
 
 struct IdentHit {
@@ -261,6 +264,7 @@ enum MenuPick {
         name: String,
         file: String,
         line: Option<u32>,
+        explain: Option<explain::ExplainPane>,
     },
     Open {
         name: String,
@@ -356,6 +360,8 @@ enum Cmd {
         name: String,
         file: String,
         line: Option<u32>,
+        /// Diff side. Absent on a plain file, which fills the current pane.
+        explain: Option<explain::ExplainPane>,
     },
     OpenSymbol {
         path: String,
@@ -372,6 +378,7 @@ enum Cmd {
     CycleEdge {
         from: String,
         to: String,
+        pane: explain::ExplainPane,
     },
     Change {
         path: String,

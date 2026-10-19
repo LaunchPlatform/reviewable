@@ -1613,6 +1613,7 @@ pub(super) fn paint_row(
                         name: ident.name.clone(),
                         file: ident.file.clone(),
                         line: ident.line,
+                        explain: ident.explain,
                     });
                     ui.close();
                 }
@@ -2078,6 +2079,7 @@ pub(super) struct HoverHit {
     pub side: u8,
     pub token: egui::Rect,
     pub toolbar_ok: bool,
+    pub explain: Option<super::explain::ExplainPane>,
 }
 
 fn same_hover(hover: &super::Hover, hit: &HoverHit) -> bool {
@@ -2118,6 +2120,7 @@ pub(super) fn settle_hover(
             hover.start = hit.start;
             hover.end = hit.end;
             hover.side = hit.side;
+            hover.explain = hit.explain;
         }
         return current;
     }
@@ -2131,6 +2134,7 @@ pub(super) fn settle_hover(
             side: hit.side,
             token: hit.token,
             bar: None,
+            explain: hit.explain,
         });
     }
     if scrolled {
@@ -3080,6 +3084,7 @@ impl super::ReviewApp {
                                 name: hover.name,
                                 file: hover.file.clone(),
                                 line: hover.line,
+                                explain: hover.explain,
                             });
                         }
                         ui.add_enabled(false, egui::Button::new("Explain"))
@@ -3149,6 +3154,7 @@ mod tests {
             side: 0,
             token: symbol,
             toolbar_ok: true,
+            explain: None,
         };
         let under = super::HoverHit {
             name: "message".to_owned(),
@@ -3159,6 +3165,7 @@ mod tests {
             side: 0,
             token: egui::Rect::from_min_max(egui::pos2(40.0, 64.0), egui::pos2(100.0, 78.0)),
             toolbar_ok: false,
+            explain: None,
         };
         let mut other_fn = under.clone();
         other_fn.name = "other_fn".to_owned();
@@ -3193,6 +3200,7 @@ mod tests {
             side: 0,
             token: symbol,
             bar: Some(toolbar),
+            explain: None,
         });
         let switched = step_hover(
             opened,
@@ -3206,6 +3214,7 @@ mod tests {
                 side: 0,
                 token: far,
                 toolbar_ok: true,
+                explain: None,
             }),
             far_bar,
         );
@@ -3239,6 +3248,7 @@ mod tests {
             side: 1,
             token: moved,
             bar: Some(toolbar),
+            explain: None,
         });
         let kept = super::finish_hover(
             super::settle_hover(open.clone(), Some(outside), None, false, true),

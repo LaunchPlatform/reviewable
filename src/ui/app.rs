@@ -336,6 +336,7 @@ impl super::ReviewApp {
             explain_handle_x: None,
             jump_span: None,
             edge_cursor: None,
+            before_edge: None,
             tabs: crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
             selections: vec![None],
             restoring: false,
@@ -728,7 +729,6 @@ impl super::ReviewApp {
             index_ready: false,
             center: Center::None,
             explain: super::explain::ExplainPanes::default(),
-            call_path: None,
             highlights: None,
             highlight_line: None,
             scroll_line: None,
@@ -1085,7 +1085,12 @@ impl super::ReviewApp {
                     }
                 }
             }
-            Cmd::CallPath { name, file, line } => self.store_call_path(&name, &file, line),
+            Cmd::CallPath {
+                name,
+                file,
+                line,
+                explain,
+            } => self.store_call_path(&name, &file, line, explain),
             Cmd::OpenSymbol {
                 path,
                 line,
@@ -1117,7 +1122,7 @@ impl super::ReviewApp {
                 }
                 self.explain_expanded = expanded;
             }
-            Cmd::CycleEdge { from, to } => self.cycle_edge(&from, &to),
+            Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
             Cmd::PickerUp => {
                 if let Some(path) = &mut self.picker {
                     path.pop();
@@ -1560,6 +1565,7 @@ impl eframe::App for super::ReviewApp {
                 side: hit.side,
                 token: hit.token,
                 toolbar_ok,
+                explain: hit.explain,
             }
         });
         // A scroll with no pointer move still follows the symbol. A different
@@ -1583,8 +1589,18 @@ impl eframe::App for super::ReviewApp {
         self.notes_window(ui.ctx());
         if let Some(pick) = self.code.menu_pick.take() {
             match pick {
-                MenuPick::CallPath { name, file, line } => {
-                    cmds.push(Cmd::CallPath { name, file, line });
+                MenuPick::CallPath {
+                    name,
+                    file,
+                    line,
+                    explain,
+                } => {
+                    cmds.push(Cmd::CallPath {
+                        name,
+                        file,
+                        line,
+                        explain,
+                    });
                 }
                 MenuPick::Open {
                     name,

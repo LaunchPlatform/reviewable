@@ -18,6 +18,7 @@ pub(super) fn show_call_path(
     index: &SymbolIndex,
     cmds: &mut Vec<Cmd>,
     editor_symbol: Option<&str>,
+    pane: super::explain::ExplainPane,
 ) -> Option<String> {
     let drawn = crate::graph::diagram(path, index);
     ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
@@ -64,8 +65,9 @@ pub(super) fn show_call_path(
     );
     // Interact with the rows before painting the graph so hover is this frame's path.
     // `new_child` does not move the parent cursor, which already sits below the band.
-    let hovered = paint_path_list(ui, path_rect, &fitted, cmds);
-    let node_hover = paint_diagram_band(ui, graph_rect, &fitted, hovered, cmds, editor_symbol);
+    let hovered = paint_path_list(ui, path_rect, &fitted, cmds, pane);
+    let node_hover =
+        paint_diagram_band(ui, graph_rect, &fitted, hovered, cmds, editor_symbol, pane);
     if path.truncated {
         ui.label("Caller scan stopped early.");
     }
@@ -80,12 +82,16 @@ pub(super) fn path_list_height(paths: usize) -> f32 {
     }
 }
 
-pub(super) fn paint_in_rect(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> Option<egui::Ui> {
+pub(super) fn paint_in_rect(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    rect: egui::Rect,
+) -> Option<egui::Ui> {
     if rect.width() < 1.0 || rect.height() < 1.0 {
         return None;
     }
     let clip = rect.intersect(ui.clip_rect());
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect));
     child.set_clip_rect(clip);
     Some(child)
 }
@@ -95,11 +101,13 @@ pub(super) fn paint_path_list(
     path_rect: egui::Rect,
     diagram: &Diagram,
     cmds: &mut Vec<Cmd>,
+    pane: super::explain::ExplainPane,
 ) -> Option<usize> {
     if diagram.paths.is_empty() || path_rect.height() < 12.0 {
         return None;
     }
-    let mut child = paint_in_rect(ui, "call-paths", path_rect)?;
+    let salt = super::explain::pane_salt(pane);
+    let mut child = paint_in_rect(ui, (salt, "call-paths"), path_rect)?;
     child.painter().rect_filled(
         path_rect,
         0.0,
@@ -114,7 +122,7 @@ pub(super) fn paint_path_list(
     // Both axes stay inside the reserved rect. A wide row scrolls; it does not
     // grow the parent and cover the symbol index.
     egui::ScrollArea::both()
-        .id_salt("call-path-rows")
+        .id_salt((salt, "call-path-rows"))
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
             ui.label(egui::RichText::new("Paths").small().weak());
@@ -135,6 +143,7 @@ pub(super) fn paint_path_list(
                                 cmds.push(Cmd::CycleEdge {
                                     from: from.id.clone(),
                                     to: node.id.clone(),
+                                    pane,
                                 });
                             }
                         }
@@ -148,7 +157,7 @@ pub(super) fn paint_path_list(
                                 line: node.line,
                                 name: node.name.clone(),
                                 address: node.id.clone(),
-                                pane: super::explain::ExplainPane::Current,
+                                pane,
                             });
                         }
                     }
@@ -174,11 +183,13 @@ pub(super) fn paint_diagram_band(
     hover: Option<usize>,
     cmds: &mut Vec<Cmd>,
     editor_symbol: Option<&str>,
+    pane: super::explain::ExplainPane,
 ) -> Option<String> {
-    let mut child = paint_in_rect(ui, "call-diagram", band)?;
+    let salt = super::explain::pane_salt(pane);
+    let mut child = paint_in_rect(ui, (salt, "call-diagram"), band)?;
     let mut node_hover = None;
     egui::ScrollArea::both()
-        .id_salt("call-diagram-scroll")
+        .id_salt((salt, "call-diagram-scroll"))
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
             let width = fitted.width.max(ui.available_width());
@@ -224,7 +235,9 @@ pub(super) fn paint_diagram_band(
             }
             for (index, node) in fitted.nodes.iter().enumerate() {
                 let tone = crate::graph::path_tone(&node.id, highlighted.as_deref(), paths);
-                if let Some(id) = paint_node(ui, origin, index, node, tone, cmds, editor_symbol) {
+                if let Some(id) =
+                    paint_node(ui, origin, index, node, tone, cmds, editor_symbol, pane)
+                {
                     node_hover = Some(id);
                 }
             }
@@ -268,6 +281,7 @@ pub(super) fn paint_diagram_band(
                             cmds.push(Cmd::CycleEdge {
                                 from: edge.from.clone(),
                                 to: edge.to.clone(),
+                                pane,
                             });
                             break;
                         }
@@ -295,9 +309,16 @@ pub(super) fn edge_stroke(tone: PathTone, kind: CallEdgeKind) -> egui::Stroke {
     egui::Stroke::new(width, color)
 }
 
-/// Widget id for one drawn box. The index distinguishes a later visit of the same function.
-pub(super) fn call_node_widget_id(index: usize, address: &str) -> egui::Id {
-    egui::Id::unique(("call-node", index, address))
+/// Widget id for one drawn box.
+///
+/// The pane keeps the same function clickable in both explain panes. The index
+/// keeps a later visit of that function clickable in one pane.
+pub(super) fn call_node_widget_id(
+    pane: super::explain::ExplainPane,
+    index: usize,
+    address: &str,
+) -> egui::Id {
+    egui::Id::unique((super::explain::pane_salt(pane), "call-node", index, address))
 }
 
 pub(super) fn paint_node(
@@ -308,6 +329,7 @@ pub(super) fn paint_node(
     tone: PathTone,
     cmds: &mut Vec<Cmd>,
     editor_symbol: Option<&str>,
+    pane: super::explain::ExplainPane,
 ) -> Option<String> {
     let rect = egui::Rect::from_min_size(
         origin + egui::vec2(node.x, node.y),
@@ -316,7 +338,7 @@ pub(super) fn paint_node(
     let response = ui
         .interact(
             rect,
-            call_node_widget_id(index, node.id.as_str()),
+            call_node_widget_id(pane, index, node.id.as_str()),
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -390,7 +412,7 @@ pub(super) fn paint_node(
             line: node.line,
             name: node.name.clone(),
             address: node.id.clone(),
-            pane: super::explain::ExplainPane::Current,
+            pane,
         });
     }
     response.hovered().then(|| node.id.clone())
@@ -493,14 +515,18 @@ fn path_for_symbol(index: &crate::symbols::SymbolIndex, name: &str, address: &st
 }
 
 impl super::ReviewApp {
-    pub(super) fn cycle_edge(&mut self, from: &str, to: &str) {
+    pub(super) fn cycle_edge(&mut self, from: &str, to: &str, pane: super::explain::ExplainPane) {
         let sites = self
             .session
             .as_ref()
             .filter(|session| session.index_ready)
             .map(|session| crate::symbols::sites_for_edge(&session.index, from, to))
             .unwrap_or_default();
-        let Some(site) = advance_edge(&mut self.edge_cursor, from, to, &sites) else {
+        let cursor = match pane {
+            super::explain::ExplainPane::Current => &mut self.edge_cursor,
+            super::explain::ExplainPane::Before => &mut self.before_edge,
+        };
+        let Some(site) = advance_edge(cursor, from, to, &sites) else {
             return;
         };
         let site = site.clone();
@@ -514,7 +540,13 @@ impl super::ReviewApp {
         self.jump_span = Some(span);
     }
 
-    pub(super) fn store_call_path(&mut self, name: &str, file: &str, line: Option<u32>) {
+    pub(super) fn store_call_path(
+        &mut self,
+        name: &str,
+        file: &str,
+        line: Option<u32>,
+        explain: Option<super::explain::ExplainPane>,
+    ) {
         let outcome = self.session.as_ref().map(|session| {
             if !session.index_ready {
                 return Err("The index is still running.".to_owned());
@@ -565,8 +597,9 @@ impl super::ReviewApp {
                     // Record the function before a later explain click replaces the view.
                     self.remember_visit(dest);
                 }
+                let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
                 if let Some(session) = &mut self.session {
-                    session.call_path = Some(path);
+                    super::explain::place_call_path(&mut session.explain, pane, path);
                 }
                 self.explain_open = true;
                 self.error = None;
@@ -641,6 +674,15 @@ mod tests {
         }
     }
     #[test]
+    fn same_function_on_two_panes_gets_two_widget_ids() {
+        let node = "reviewable://commit/abc/src/symbols.rs#sym/fn:resolve_role@b1";
+        let current =
+            super::call_node_widget_id(super::super::explain::ExplainPane::Current, 0, node);
+        let before =
+            super::call_node_widget_id(super::super::explain::ExplainPane::Before, 0, node);
+        assert_ne!(current, before);
+    }
+    #[test]
     fn two_path_rows_use_the_same_icon() {
         let first = super::path_icon(0).expect("path icon");
         let second = super::path_icon(1).expect("path icon");
@@ -707,7 +749,6 @@ mod tests {
                 truncated: false,
             },
             explain: super::super::explain::ExplainPanes::default(),
-            call_path: None,
             highlights: None,
             highlight_line: Some(target.start_line),
             scroll_line: None,
@@ -720,6 +761,7 @@ mod tests {
             name: "target".to_owned(),
             file: target.path.clone(),
             line: Some(target.start_line),
+            explain: None,
         });
         assert_eq!(app.tabs.active().view.name, "target");
         assert_eq!(app.tabs.active().view.path, target.path);
@@ -729,6 +771,7 @@ mod tests {
             name: "target".to_owned(),
             file: target.path.clone(),
             line: Some(target.start_line),
+            explain: None,
         });
         assert_eq!(app.tabs.earlier().len(), stacked);
         assert_eq!(app.tabs.active().view.name, "target");
@@ -836,7 +879,6 @@ mod tests {
                 truncated: false,
             },
             explain: super::super::explain::ExplainPanes::default(),
-            call_path: None,
             highlights: None,
             highlight_line: Some(caller.start_line),
             scroll_line: None,
@@ -931,8 +973,16 @@ mod tests {
         assert_eq!(first.path, second.path);
         assert!(first.line > 0 && second.line > 0);
         assert_ne!(
-            super::call_node_widget_id(visits[0], &first.id),
-            super::call_node_widget_id(visits[1], &second.id)
+            super::call_node_widget_id(
+                super::super::explain::ExplainPane::Current,
+                visits[0],
+                &first.id,
+            ),
+            super::call_node_widget_id(
+                super::super::explain::ExplainPane::Current,
+                visits[1],
+                &second.id,
+            )
         );
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::empty());
@@ -1017,6 +1067,7 @@ mod tests {
                             crate::graph::PathTone::Normal,
                             cmds,
                             None,
+                            super::super::explain::ExplainPane::Current,
                         );
                     }
                 },
