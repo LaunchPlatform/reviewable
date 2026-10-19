@@ -35,6 +35,20 @@ pub struct ParsedDiff {
     pub note: Option<String>,
 }
 
+/// Sentence shown when the center has nothing to draw. `None` when text lines exist.
+pub fn empty_diff_message(parsed: &ParsedDiff) -> Option<String> {
+    if parsed.binary || (parsed.lines.is_empty() && parsed.rows.is_empty()) {
+        Some(
+            parsed
+                .note
+                .clone()
+                .unwrap_or_else(|| "No text changes in this file.".to_owned()),
+        )
+    } else {
+        None
+    }
+}
+
 /// Parse `git diff` unified output. Non-hunk headers are ignored.
 pub fn parse_unified(diff: &str) -> ParsedDiff {
     let binary = diff.contains("Binary files ") || diff.contains("GIT binary patch");

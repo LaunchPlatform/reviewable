@@ -16,6 +16,9 @@ use thiserror::Error;
 const DIFF_BYTE_CAP: usize = 1_000_000;
 const FILE_BYTE_CAP: u64 = 1_000_000;
 const TREE_BUDGET: usize = 8_000;
+/// Unchanged lines kept around a change. Large enough that the review shows
+/// the whole file, with additions and deletions highlighted in place.
+pub const FULL_FILE_CONTEXT: u32 = 2_000_000_000;
 
 #[derive(Debug, Error)]
 pub enum GitError {
@@ -211,11 +214,11 @@ pub fn file_diff(
     path: &str,
     three_dot: bool,
 ) -> Result<GitText, GitError> {
-    file_diff_with_context(root, base, review, path, three_dot, 3)
+    file_diff_with_context(root, base, review, path, three_dot, FULL_FILE_CONTEXT)
 }
 
-/// Unified diff of one file. `context` is the number of unchanged lines kept
-/// around each change. A jump uses a large context so the definition is in the diff.
+/// Unified diff of one file. `context` is how many unchanged lines stay around
+/// each change. [`FULL_FILE_CONTEXT`] keeps the whole file.
 pub fn file_diff_with_context(
     root: &Path,
     base: &str,
@@ -1035,11 +1038,14 @@ fn gix_file_diff(
     };
     let old_bytes = gix_blob_bytes(&repo, &old_rev, path)?;
     let new_bytes = gix_blob_bytes(&repo, review, path)?;
-    Ok(diff_sides(
-        old_bytes.as_deref(),
-        new_bytes.as_deref(),
-        context,
-    ))
+    // A missing path is `Ok(None)`. Both sides missing is a failed read, not
+    // an empty file. `prefer_gix` then runs the git binary.
+    if old_bytes.is_none() && new_bytes.is_none() {
+        return Err(GitError::Message(
+            "gitoxide could not read either side of this file".to_owned(),
+        ));
+    }
+    diff_sides(old_bytes.as_deref(), new_bytes.as_deref(), context)
 }
 
 fn git_file_diff(
@@ -1135,16 +1141,16 @@ fn blob_text(bytes: Vec<u8>) -> Option<String> {
     Some(text)
 }
 
-fn diff_sides(old: Option<&[u8]>, new: Option<&[u8]>, context: u32) -> String {
+fn diff_sides(old: Option<&[u8]>, new: Option<&[u8]>, context: u32) -> Result<String, GitError> {
     let old = old.unwrap_or(b"");
     let new = new.unwrap_or(b"");
     if old.contains(&0) || new.contains(&0) {
-        return "Binary files differ\n".to_owned();
+        return Ok("Binary files differ\n".to_owned());
     }
     let old = String::from_utf8_lossy(old);
     let new = String::from_utf8_lossy(new);
     if old == new {
-        return identical_unified(&new);
+        return Ok(identical_unified(&new));
     }
     let input = gix::diff::blob::intern::InternedInput::new(old.as_ref(), new.as_ref());
     let changes = gix::diff::blob::diff(
@@ -1156,7 +1162,21 @@ fn diff_sides(old: Option<&[u8]>, new: Option<&[u8]>, context: u32) -> String {
     );
     let before = side_lines(&input, true);
     let after = side_lines(&input, false);
-    cap_diff(emit_unified(&before, &after, &changes, context))
+    let text = cap_diff(emit_unified(&before, &after, &changes, context));
+    // An empty body is a failed gitoxide diff, not "no changes". The caller
+    // falls back to the git binary instead of painting a blank pane.
+    if unified_has_text_line(&text) {
+        Ok(text)
+    } else {
+        Err(GitError::Message(
+            "gitoxide returned an empty diff for a changed file".to_owned(),
+        ))
+    }
+}
+
+fn unified_has_text_line(text: &str) -> bool {
+    text.lines()
+        .any(|line| matches!(line.chars().next(), Some('+' | '-' | ' ')))
 }
 
 struct ChangeList {
@@ -1181,6 +1201,28 @@ fn side_lines<'a>(
 ) -> Vec<&'a str> {
     let tokens = if before { &input.before } else { &input.after };
     tokens.iter().map(|token| input.interner[*token]).collect()
+}
+
+/// A change belongs in this hunk. An empty side is an insertion or deletion
+/// point, and it still counts when it sits on `hi`: a new file (both ends at
+/// 0) or lines added at the end of the old file.
+fn change_in_hunk(
+    old: &Range<u32>,
+    new: &Range<u32>,
+    old_lo: u32,
+    old_hi: u32,
+    new_lo: u32,
+    new_hi: u32,
+) -> bool {
+    side_in_hunk(old, old_lo, old_hi) && side_in_hunk(new, new_lo, new_hi)
+}
+
+fn side_in_hunk(span: &Range<u32>, lo: u32, hi: u32) -> bool {
+    if span.is_empty() {
+        span.start >= lo && span.start <= hi
+    } else {
+        span.start < hi && span.end > lo
+    }
 }
 
 fn emit_unified(
@@ -1214,11 +1256,10 @@ fn emit_unified(
         let mut old_count = 0u32;
         let mut new_count = 0u32;
         let mut old_cursor = old_lo;
-        for (old, new) in changes.iter().filter(|(old, new)| {
-            // An insertion at the end of the file has an empty old range that
-            // starts on old_hi, so the old range alone does not overlap the hunk.
-            (old.start < old_hi || new.start < new_hi) && old.end > old_lo && new.end > new_lo
-        }) {
+        for (old, new) in changes
+            .iter()
+            .filter(|(old, new)| change_in_hunk(old, new, old_lo, old_hi, new_lo, new_hi))
+        {
             let ctx_end = old.start.max(old_lo);
             let ctx_len = ctx_end.saturating_sub(old_cursor);
             for offset in 0..ctx_len {
@@ -1612,6 +1653,138 @@ mod tests {
         assert_eq!(order.borrow().as_slice(), ["gix"]);
         assert!(!native.used_binary);
         assert_eq!(native.value, "from-gix");
+    }
+
+    #[test]
+    fn added_file_numstat_3296_is_not_an_empty_diff() {
+        let temp = temp_git();
+        init_repo(&temp.0);
+        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::write(temp.0.join("src/kept.rs"), "fn kept() {}\n").unwrap();
+        git(&temp.0, &["add", "src/kept.rs"]);
+        git(&temp.0, &["commit", "-m", "base"]);
+        git(&temp.0, &["switch", "-c", "feature"]);
+        let mut body = String::new();
+        for n in 1..=3296 {
+            body.push_str(&format!("fn line_{n}() {{}}\n"));
+        }
+        fs::write(temp.0.join("src/ui.rs"), &body).unwrap();
+        git(&temp.0, &["add", "src/ui.rs"]);
+        git(&temp.0, &["commit", "-m", "add ui"]);
+
+        let compared = compare(&temp.0, "main", "feature").unwrap();
+        let file = compared
+            .files
+            .iter()
+            .find(|file| file.path == "src/ui.rs")
+            .unwrap();
+        match file.stat.list_mark() {
+            Some(FileListMark::Counts { added, removed }) => {
+                assert_eq!(added, "+3296");
+                assert_eq!(removed, "\u{2212}0");
+            }
+            other => panic!("expected +3296 line counts, got {other:?}"),
+        }
+        let diff = super::file_diff(&temp.0, "main", "feature", "src/ui.rs", true).unwrap();
+        let parsed = crate::diff::parse_unified(&diff.text);
+        let added_lines = parsed
+            .lines
+            .iter()
+            .filter(|line| line.kind == crate::diff::LineKind::Added && !line.text.is_empty())
+            .count();
+        assert!(
+            crate::diff::empty_diff_message(&parsed).is_none(),
+            "empty message {:?} used_binary {} added_lines {added_lines} head {}",
+            crate::diff::empty_diff_message(&parsed),
+            diff.used_binary,
+            diff.text.chars().take(160).collect::<String>()
+        );
+        assert_eq!(added_lines, 3296, "used_binary {}", diff.used_binary);
+        assert!(
+            !diff.used_binary,
+            "gitoxide should emit the added lines itself"
+        );
+        assert!(
+            parsed
+                .lines
+                .iter()
+                .any(|line| line.text.contains("fn line_1()"))
+        );
+        assert!(
+            parsed
+                .lines
+                .iter()
+                .any(|line| line.text.contains("fn line_3296()"))
+        );
+    }
+
+    #[test]
+    fn whole_file_keeps_unchanged_lines_around_a_change() {
+        let temp = temp_git();
+        init_repo(&temp.0);
+        let mut before = String::new();
+        for n in 1..=40 {
+            before.push_str(&format!("line {n}\n"));
+        }
+        fs::write(temp.0.join("notes.txt"), &before).unwrap();
+        git(&temp.0, &["add", "notes.txt"]);
+        git(&temp.0, &["commit", "-m", "base"]);
+        git(&temp.0, &["switch", "-c", "feature"]);
+        let after = before.replacen("line 20\n", "line 20 changed\n", 1);
+        fs::write(temp.0.join("notes.txt"), &after).unwrap();
+        git(&temp.0, &["add", "notes.txt"]);
+        git(&temp.0, &["commit", "-m", "edit"]);
+
+        let diff = super::file_diff(&temp.0, "main", "feature", "notes.txt", true).unwrap();
+        let parsed = crate::diff::parse_unified(&diff.text);
+        assert!(
+            parsed.lines.iter().any(|line| {
+                line.kind == crate::diff::LineKind::Context && line.text == "line 1"
+            })
+        );
+        assert!(
+            parsed.lines.iter().any(|line| {
+                line.kind == crate::diff::LineKind::Context && line.text == "line 40"
+            })
+        );
+        assert!(parsed.lines.iter().any(|line| {
+            line.kind == crate::diff::LineKind::Added && line.text == "line 20 changed"
+        }));
+        assert!(
+            parsed.lines.iter().any(|line| {
+                line.kind == crate::diff::LineKind::Removed && line.text == "line 20"
+            })
+        );
+        assert!(crate::diff::empty_diff_message(&parsed).is_none());
+    }
+
+    #[test]
+    fn lines_inserted_at_the_start_stay_in_the_diff() {
+        let temp = temp_git();
+        init_repo(&temp.0);
+        fs::write(temp.0.join("notes.txt"), "keep\nstay\n").unwrap();
+        git(&temp.0, &["add", "notes.txt"]);
+        git(&temp.0, &["commit", "-m", "base"]);
+        git(&temp.0, &["switch", "-c", "feature"]);
+        fs::write(temp.0.join("notes.txt"), "added\nkeep\nstay\n").unwrap();
+        git(&temp.0, &["add", "notes.txt"]);
+        git(&temp.0, &["commit", "-m", "insert"]);
+
+        let diff = super::file_diff(&temp.0, "main", "feature", "notes.txt", true).unwrap();
+        let parsed = crate::diff::parse_unified(&diff.text);
+        assert!(
+            parsed
+                .lines
+                .iter()
+                .any(|line| { line.kind == crate::diff::LineKind::Added && line.text == "added" })
+        );
+        assert!(
+            parsed
+                .lines
+                .iter()
+                .any(|line| { line.kind == crate::diff::LineKind::Context && line.text == "keep" })
+        );
+        assert!(crate::diff::empty_diff_message(&parsed).is_none());
     }
 
     fn flatten(node: &super::TreeNode) -> Vec<String> {

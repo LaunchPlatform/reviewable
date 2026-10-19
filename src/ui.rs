@@ -40,8 +40,8 @@ const LEFT_MAX: f32 = 520.0;
 const CENTER_MIN: f32 = 360.0;
 const EXPLAIN_MIN: f32 = 240.0;
 const EXPLAIN_COLLAPSED: f32 = 36.0;
-/// Unchanged lines kept around a jump so the definition is inside the diff.
-const JUMP_DIFF_CONTEXT: u32 = 1_000_000;
+/// A jump keeps the whole file, same as selecting the file from the change list.
+const JUMP_DIFF_CONTEXT: u32 = crate::git::FULL_FILE_CONTEXT;
 const SPLIT_GAP: f32 = 6.0;
 
 pub struct ReviewApp {
@@ -625,7 +625,7 @@ impl ReviewApp {
     }
 
     fn show_diff(&mut self, path: &str) {
-        self.open_diff(path, None, "", 3);
+        self.open_diff(path, None, "", crate::git::FULL_FILE_CONTEXT);
     }
 
     fn show_diff_at(&mut self, path: &str, line: u32, name: &str, context: u32) {
@@ -640,7 +640,7 @@ impl ReviewApp {
         let base = session.base_branch.clone();
         let review = session.review_branch.clone();
         let three_dot = session.three_dot;
-        let loaded = if context == 3 {
+        let loaded = if context == crate::git::FULL_FILE_CONTEXT {
             crate::git::file_diff(&root, &base, &review, path, three_dot)
         } else {
             crate::git::file_diff_with_context(&root, &base, &review, path, three_dot, context)
@@ -1631,18 +1631,11 @@ fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
             ui.label("Pick a changed file, or open one from the file list.");
             None
         }
-        Center::Diff { parsed, .. }
-            if parsed.binary || (parsed.lines.is_empty() && parsed.rows.is_empty()) =>
-        {
-            ui.label(
-                parsed
-                    .note
-                    .clone()
-                    .unwrap_or_else(|| "No text changes in this file.".to_owned()),
-            );
-            None
-        }
         Center::Diff { path, parsed, .. } => {
+            if let Some(message) = crate::diff::empty_diff_message(parsed) {
+                ui.label(message);
+                return None;
+            }
             if let Some(note) = &parsed.note {
                 ui.label(note);
             }
@@ -2047,7 +2040,7 @@ fn paint_row(
             && pos.x >= text_pos.x
         {
             let col = char_at(&galley, text_pos, pos);
-            if let Some(selection) = ident_selection(span.text, col, row, side) {
+            if let Some(selection) = word_selection(span.text, col, row, side) {
                 env.code.selection = Some(selection);
                 env.code.focused = true;
                 env.code.pressed_inside = true;
@@ -2411,7 +2404,7 @@ fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
     })
 }
 
-/// Ctrl/Cmd click jumps. A double-click selects the identifier and does not jump.
+/// Ctrl/Cmd click jumps. A double-click selects the word and does not jump.
 fn pointer_wants_jump(modified: bool, double: bool) -> bool {
     modified && !double
 }
@@ -2703,14 +2696,40 @@ fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>) {
     );
 }
 
-fn ident_selection(text: &str, col: usize, row: usize, side: u8) -> Option<CodeSelection> {
-    let (_, start, end) = ident_range(text, col)?;
+fn word_selection(text: &str, col: usize, row: usize, side: u8) -> Option<CodeSelection> {
+    let (start, end) = word_span(text, col)?;
     Some(CodeSelection {
         anchor: TextLoc { row, col: start },
         head: TextLoc { row, col: end },
         side,
         dragging: false,
     })
+}
+
+/// Maximal run of Unicode letters, numbers, and `_` that contains `char_idx`.
+/// Punctuation, including `.` and `(`, ends the run. This is not a syntax node.
+fn word_span(text: &str, char_idx: usize) -> Option<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let char_idx = char_idx.min(chars.len() - 1);
+    if !is_word_char(chars[char_idx]) {
+        return None;
+    }
+    let mut start = char_idx;
+    while start > 0 && is_word_char(chars[start - 1]) {
+        start -= 1;
+    }
+    let mut end = char_idx + 1;
+    while end < chars.len() && is_word_char(chars[end]) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric()
 }
 
 fn ident_at(text: &str, char_idx: usize) -> Option<String> {
@@ -3912,13 +3931,27 @@ fn greet() {
     }
 
     #[test]
-    fn double_click_range_is_the_identifier() {
-        let text = "self.show_cursor(name)";
-        let selection = super::ident_selection(text, 8, 0, 0).unwrap();
+    fn double_click_inside_show_cursor_selects_that_word_only() {
+        let text = "self.show_cursor(";
+        let inside = text.find("show_cursor").unwrap() + 2;
+        let selection = super::word_selection(text, inside, 0, 0).unwrap();
         assert!(!selection.dragging);
         assert_eq!(
             super::range_text(&[text], selection.anchor, selection.head),
             "show_cursor"
+        );
+        let self_word = super::word_selection(text, 1, 0, 0).unwrap();
+        assert_eq!(
+            super::range_text(&[text], self_word.anchor, self_word.head),
+            "self"
+        );
+        assert!(super::word_selection(text, text.find('.').unwrap(), 0, 0).is_none());
+        assert!(super::word_selection(text, text.find('(').unwrap(), 0, 0).is_none());
+        let unicode = "名前_2";
+        let wide = super::word_selection(unicode, 1, 0, 0).unwrap();
+        assert_eq!(
+            super::range_text(&[unicode], wide.anchor, wide.head),
+            "名前_2"
         );
         assert!(!super::pointer_wants_jump(true, true));
         assert!(super::pointer_wants_jump(true, false));
