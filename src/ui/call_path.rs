@@ -1,0 +1,549 @@
+//! Call-path diagram and the list of paths under it.
+
+use super::Center;
+use super::Cmd;
+use super::EdgeCursor;
+use crate::graph::Diagram;
+use crate::graph::PathTone;
+use crate::graph::PlacedNode;
+use crate::symbols::CallPath;
+use crate::symbols::SymbolIndex;
+
+pub(super) const PATH_ICON_NAMES: &[&str] = &["path", "git-branch", "flow-arrow", "signpost"];
+
+pub(super) fn show_call_path(
+    ui: &mut egui::Ui,
+    path: &CallPath,
+    index: &SymbolIndex,
+    cmds: &mut Vec<Cmd>,
+    editor_symbol: Option<&str>,
+) -> Option<String> {
+    let drawn = crate::graph::diagram(path, index);
+    ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
+    ui.label(
+        "Textual path from Tree-sitter. A function is listed when its body contains the call, including self.name( and Type::name(. Not a typechecked call graph and not an LLM.",
+    );
+    if path.definitions > 1 {
+        ui.label(format!(
+            "{} definitions share the name {}. The chain is not tied to one of them.",
+            path.definitions, path.target
+        ));
+    }
+    if path.chains.is_empty() {
+        ui.label("No callers found in the scanned files.");
+    }
+    let path_count = drawn.paths.len();
+    let fitted = crate::graph::fit_to_width(&drawn, (ui.available_width() - 12.0).max(1.0));
+    let raw_height = ui.available_height();
+    let available = if raw_height.is_finite() {
+        raw_height.max(1.0)
+    } else {
+        480.0
+    };
+    // Keep the path rows, then let the graph use the rest of its natural height.
+    // A short window scrolls the graph inside its rect instead of covering the rows.
+    let path_h = path_list_height(path_count).min(available * 0.45);
+    let graph_budget = (available - path_h - 40.0).max(96.0);
+    let graph_h = (fitted.height + 12.0).clamp(96.0, graph_budget);
+    let band_h = (graph_h + path_h).min(available);
+    let (band_rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), band_h),
+        egui::Sense::hover(),
+    );
+    let graph_h = if path_h > 0.0 {
+        (band_rect.height() - path_h).max(0.0)
+    } else {
+        band_rect.height()
+    };
+    let graph_rect =
+        egui::Rect::from_min_size(band_rect.min, egui::vec2(band_rect.width(), graph_h));
+    let path_rect = egui::Rect::from_min_max(
+        egui::pos2(band_rect.left(), graph_rect.bottom()),
+        band_rect.max,
+    );
+    // Interact with the rows before painting the graph so hover is this frame's path.
+    // `new_child` does not move the parent cursor, which already sits below the band.
+    let hovered = paint_path_list(ui, path_rect, &fitted, cmds);
+    let node_hover = paint_diagram_band(ui, graph_rect, &fitted, hovered, cmds, editor_symbol);
+    if path.truncated {
+        ui.label("Caller scan stopped early.");
+    }
+    node_hover
+}
+
+pub(super) fn path_list_height(paths: usize) -> f32 {
+    if paths == 0 {
+        0.0
+    } else {
+        26.0 + (paths as f32 * 30.0).min(150.0)
+    }
+}
+
+pub(super) fn paint_in_rect(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> Option<egui::Ui> {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return None;
+    }
+    let clip = rect.intersect(ui.clip_rect());
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
+    child.set_clip_rect(clip);
+    Some(child)
+}
+
+pub(super) fn paint_path_list(
+    ui: &mut egui::Ui,
+    path_rect: egui::Rect,
+    diagram: &Diagram,
+    cmds: &mut Vec<Cmd>,
+) -> Option<usize> {
+    if diagram.paths.is_empty() || path_rect.height() < 12.0 {
+        return None;
+    }
+    let mut child = paint_in_rect(ui, "call-paths", path_rect)?;
+    child.painter().rect_filled(
+        path_rect,
+        0.0,
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, 8),
+    );
+    child.painter().hline(
+        path_rect.x_range(),
+        path_rect.top(),
+        egui::Stroke::new(1.0, child.visuals().widgets.noninteractive.bg_stroke.color),
+    );
+    let mut hovered = None;
+    // Both axes stay inside the reserved rect. A wide row scrolls; it does not
+    // grow the parent and cover the symbol index.
+    egui::ScrollArea::both()
+        .id_salt("call-path-rows")
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            ui.label(egui::RichText::new("Paths").small().weak());
+            for (index, chain) in diagram.paths.iter().enumerate() {
+                let row = ui.horizontal(|ui| {
+                    if let Some((glyph, font)) = path_icon(index) {
+                        ui.label(egui::RichText::new(glyph.to_string()).font(font));
+                    }
+                    for (step, node) in chain.iter().enumerate() {
+                        if step > 0 {
+                            let from = &chain[step - 1];
+                            if ui
+                                .small_button("→")
+                                .on_hover_text("Cycle through call sites")
+                                .clicked()
+                            {
+                                cmds.push(Cmd::CycleEdge {
+                                    from: from.id.clone(),
+                                    to: node.id.clone(),
+                                });
+                            }
+                        }
+                        let clicked = ui.small_button(&node.name).clicked();
+                        if clicked && !node.path.is_empty() && node.line > 0 {
+                            cmds.push(Cmd::OpenSymbol {
+                                path: node.path.clone(),
+                                line: node.line,
+                                name: node.name.clone(),
+                            });
+                        }
+                    }
+                });
+                if row.response.contains_pointer() {
+                    hovered = Some(index);
+                    ui.painter().rect_stroke(
+                        row.response.rect.expand(1.0),
+                        4.0,
+                        egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
+                        egui::StrokeKind::Outside,
+                    );
+                }
+            }
+        });
+    hovered
+}
+
+pub(super) fn paint_diagram_band(
+    ui: &mut egui::Ui,
+    band: egui::Rect,
+    fitted: &Diagram,
+    hover: Option<usize>,
+    cmds: &mut Vec<Cmd>,
+    editor_symbol: Option<&str>,
+) -> Option<String> {
+    let mut child = paint_in_rect(ui, "call-diagram", band)?;
+    let mut node_hover = None;
+    egui::ScrollArea::both()
+        .id_salt("call-diagram-scroll")
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            let width = fitted.width.max(ui.available_width());
+            let (rect, _) = ui.allocate_exact_size(
+                egui::vec2(width, fitted.height.max(96.0)),
+                egui::Sense::hover(),
+            );
+            let origin = egui::pos2(
+                rect.left() + (width - fitted.width).max(0.0) / 2.0,
+                rect.top(),
+            );
+            let paths = &fitted.paths;
+            let highlighted = crate::graph::highlighted_path_id(paths, hover);
+            for edge in &fitted.edges {
+                let tone =
+                    crate::graph::edge_tone(&edge.from, &edge.to, highlighted.as_deref(), paths);
+                let stroke = edge_stroke(tone);
+                let screen: Vec<egui::Pos2> = edge
+                    .points
+                    .iter()
+                    .map(|(x, y)| origin + egui::vec2(*x, *y))
+                    .collect();
+                let painter = ui.painter();
+                for pair in screen.windows(2) {
+                    painter.line_segment([pair[0], pair[1]], stroke);
+                }
+                if let [.., prev, tip] = screen.as_slice() {
+                    let delta = *tip - *prev;
+                    if delta.length() > 1.0 {
+                        painter.arrow(
+                            *tip - delta.normalized() * 9.0,
+                            delta.normalized() * 9.0,
+                            stroke,
+                        );
+                    }
+                }
+            }
+            for node in &fitted.nodes {
+                let tone = crate::graph::path_tone(&node.id, highlighted.as_deref(), paths);
+                if let Some(id) = paint_node(ui, origin, node, tone, cmds, editor_symbol) {
+                    node_hover = Some(id);
+                }
+            }
+            if ui.input(|input| input.pointer.primary_clicked())
+                && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
+                && rect.contains(pos)
+            {
+                let on_node = fitted
+                    .nodes
+                    .iter()
+                    .any(|node| node_screen_rect(origin, node).contains(pos));
+                if !on_node {
+                    for edge in fitted.edges.iter().rev() {
+                        let screen: Vec<(f32, f32)> = edge
+                            .points
+                            .iter()
+                            .map(|(x, y)| (origin.x + x, origin.y + y))
+                            .collect();
+                        if point_near_polyline(&screen, pos.x, pos.y, 7.0) {
+                            cmds.push(Cmd::CycleEdge {
+                                from: edge.from.clone(),
+                                to: edge.to.clone(),
+                            });
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    node_hover
+}
+
+pub(super) fn edge_stroke(tone: PathTone) -> egui::Stroke {
+    match tone {
+        PathTone::Bright => egui::Stroke::new(2.6, egui::Color32::from_rgb(150, 210, 255)),
+        PathTone::Dim => egui::Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(150, 176, 204, 48),
+        ),
+        PathTone::Normal => egui::Stroke::new(1.6, egui::Color32::from_rgb(150, 176, 204)),
+    }
+}
+
+pub(super) fn paint_node(
+    ui: &mut egui::Ui,
+    origin: egui::Pos2,
+    node: &PlacedNode,
+    tone: PathTone,
+    cmds: &mut Vec<Cmd>,
+    editor_symbol: Option<&str>,
+) -> Option<String> {
+    let rect = egui::Rect::from_min_size(
+        origin + egui::vec2(node.x, node.y),
+        egui::vec2(node.w, node.h),
+    );
+    let response = ui.interact(
+        rect,
+        egui::Id::unique(("call-node", node.id.as_str())),
+        egui::Sense::click(),
+    );
+    let visuals = ui.visuals();
+    let base_fill = if node.target {
+        visuals.selection.bg_fill
+    } else if response.hovered() {
+        visuals.widgets.hovered.bg_fill
+    } else {
+        visuals.extreme_bg_color
+    };
+    let base_stroke = if node.target {
+        visuals.hyperlink_color
+    } else {
+        visuals.widgets.inactive.fg_stroke.color
+    };
+    let fill = tone_color(base_fill, tone);
+    let stroke_color = tone_color(base_stroke, tone);
+    let width = match tone {
+        PathTone::Bright => 2.4,
+        PathTone::Dim => 1.0,
+        PathTone::Normal => {
+            if node.target {
+                2.0
+            } else {
+                1.2
+            }
+        }
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 8.0, fill);
+    painter.rect_stroke(
+        rect,
+        8.0,
+        egui::Stroke::new(width, stroke_color),
+        egui::StrokeKind::Inside,
+    );
+    let linked = editor_symbol == Some(node.name.as_str());
+    if linked || response.hovered() {
+        painter.rect_stroke(
+            rect,
+            8.0,
+            egui::Stroke::new(2.8, visuals.hyperlink_color),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let name_color = tone_color(visuals.strong_text_color(), tone);
+    let kind_color = tone_color(visuals.weak_text_color(), tone);
+    let inner = (rect.width() - 16.0).max(8.0);
+    paint_fitted_label(
+        ui,
+        rect.center().x,
+        rect.top() + 8.0,
+        inner,
+        &node.name,
+        egui::FontId::proportional(13.0),
+        name_color,
+    );
+    paint_fitted_label(
+        ui,
+        rect.center().x,
+        rect.bottom() - 22.0,
+        inner,
+        &node.kind,
+        egui::FontId::proportional(11.0),
+        kind_color,
+    );
+    if response.clicked() && !node.path.is_empty() && node.line > 0 {
+        cmds.push(Cmd::OpenSymbol {
+            path: node.path.clone(),
+            line: node.line,
+            name: node.name.clone(),
+        });
+    }
+    response.hovered().then(|| node.id.clone())
+}
+
+pub(super) fn paint_fitted_label(
+    ui: &egui::Ui,
+    center_x: f32,
+    top: f32,
+    max_width: f32,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+) {
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping {
+            max_width: max_width.max(8.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        },
+        ..Default::default()
+    };
+    job.append(text, 0.0, egui::TextFormat::simple(font, color));
+    let galley = ui.painter().layout_job(job);
+    let x = center_x - galley.rect.width() * 0.5;
+    ui.painter().galley(egui::pos2(x, top), galley, color);
+}
+
+pub(super) fn tone_color(color: egui::Color32, tone: PathTone) -> egui::Color32 {
+    match tone {
+        PathTone::Normal => color,
+        PathTone::Bright => {
+            let lift = |channel: u8| ((u16::from(channel) * 2 + 255) / 3) as u8;
+            egui::Color32::from_rgb(lift(color.r()), lift(color.g()), lift(color.b()))
+        }
+        PathTone::Dim => egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70),
+    }
+}
+
+pub(super) fn path_icon(index: usize) -> Option<(char, egui::FontId)> {
+    let name = PATH_ICON_NAMES[index % PATH_ICON_NAMES.len()];
+    super::app::phosphor_icon(name)
+}
+
+pub(super) fn advance_edge<'a>(
+    cursor: &mut Option<EdgeCursor>,
+    from: &str,
+    to: &str,
+    sites: &'a [crate::symbols::LocatedCall],
+) -> Option<&'a crate::symbols::LocatedCall> {
+    if sites.is_empty() {
+        return None;
+    }
+    let index = match cursor {
+        Some(current) if current.from == from && current.to == to => current.next % sites.len(),
+        _ => 0,
+    };
+    *cursor = Some(EdgeCursor {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        next: index + 1,
+    });
+    sites.get(index)
+}
+
+pub(super) fn node_screen_rect(origin: egui::Pos2, node: &PlacedNode) -> egui::Rect {
+    egui::Rect::from_min_size(
+        origin + egui::vec2(node.x, node.y),
+        egui::vec2(node.w, node.h),
+    )
+}
+
+pub(super) fn point_near_polyline(points: &[(f32, f32)], x: f32, y: f32, pad: f32) -> bool {
+    points
+        .windows(2)
+        .any(|pair| dist_to_segment(x, y, pair[0].0, pair[0].1, pair[1].0, pair[1].1) <= pad)
+}
+
+pub(super) fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let len2 = abx * abx + aby * aby;
+    if len2 <= f32::EPSILON {
+        return ((px - ax) * (px - ax) + (py - ay) * (py - ay)).sqrt();
+    }
+    let t = (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0);
+    let qx = ax + abx * t;
+    let qy = ay + aby * t;
+    ((px - qx) * (px - qx) + (py - qy) * (py - qy)).sqrt()
+}
+
+impl super::ReviewApp {
+    pub(super) fn cycle_edge(&mut self, from: &str, to: &str) {
+        let sites = self
+            .session
+            .as_ref()
+            .filter(|session| session.index_ready)
+            .map(|session| crate::symbols::sites_for_edge(&session.index, from, to))
+            .unwrap_or_default();
+        let Some(site) = advance_edge(&mut self.edge_cursor, from, to, &sites) else {
+            return;
+        };
+        let site = site.clone();
+        let from_diff = self
+            .session
+            .as_ref()
+            .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+        let span = (site.start_col, site.end_col);
+        let dest = self.jumped_view(&site.path, site.line, &site.callee, from_diff);
+        self.navigate(dest, false);
+        self.jump_span = Some(span);
+    }
+
+    pub(super) fn store_call_path(&mut self, name: &str) {
+        let outcome = self.session.as_ref().map(|session| {
+            if session.index_ready {
+                Ok(session.index.textual_call_path(name))
+            } else {
+                Err("The index is still running.".to_owned())
+            }
+        });
+        match outcome {
+            Some(Ok(path)) => {
+                if let Some(session) = &mut self.session {
+                    session.call_path = Some(path);
+                }
+                self.explain_open = true;
+                self.error = None;
+            }
+            Some(Err(message)) => self.error = Some(message),
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn edge_and_arrow_share_one_cycle() {
+        let sites = vec![
+            crate::symbols::LocatedCall {
+                path: "src/ui.rs".to_owned(),
+                line: 40,
+                start_col: 4,
+                end_col: 20,
+                text: "self.show_cursor(".to_owned(),
+                callee: "show_cursor".to_owned(),
+            },
+            crate::symbols::LocatedCall {
+                path: "src/ui.rs".to_owned(),
+                line: 41,
+                start_col: 4,
+                end_col: 22,
+                text: "Type::show_cursor(".to_owned(),
+                callee: "show_cursor".to_owned(),
+            },
+        ];
+        let mut cursor = None;
+        let first = super::advance_edge(&mut cursor, "caller", "callee", &sites)
+            .unwrap()
+            .text
+            .clone();
+        let second = super::advance_edge(&mut cursor, "caller", "callee", &sites)
+            .unwrap()
+            .text
+            .clone();
+        let wrapped = super::advance_edge(&mut cursor, "caller", "callee", &sites)
+            .unwrap()
+            .text
+            .clone();
+        assert_eq!(first, "self.show_cursor(");
+        assert_eq!(second, "Type::show_cursor(");
+        assert_eq!(wrapped, first);
+        let line = "    self.show_cursor(name);";
+        let selection = super::super::text_view::span_selection(line, 4, 21, 0, 0);
+        assert_eq!(
+            super::super::text_view::range_text(&[line], selection.anchor, selection.head),
+            "self.show_cursor("
+        );
+        match super::super::tabs::jump_load(true, "src/ui.rs", 40, "show_cursor") {
+            super::super::JumpLoad::Diff { path, line, .. } => {
+                assert_eq!(path, "src/ui.rs");
+                assert_eq!(line, 40);
+            }
+            super::super::JumpLoad::File { .. } => {
+                panic!("a call site opened from a diff stays a diff")
+            }
+        }
+    }
+    #[test]
+    fn path_row_icons_resolve() {
+        for (index, name) in super::PATH_ICON_NAMES.iter().enumerate() {
+            let icon = iconflow::try_icon(
+                iconflow::Pack::Phosphor,
+                name,
+                iconflow::Style::Regular,
+                iconflow::Size::Regular,
+            )
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert!(char::from_u32(icon.codepoint).is_some());
+            let painted = super::path_icon(index).unwrap();
+            assert_eq!(painted.0, char::from_u32(icon.codepoint).unwrap());
+        }
+    }
+}
