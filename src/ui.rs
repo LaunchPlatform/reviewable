@@ -39,7 +39,6 @@ const LEFT_MIN: f32 = 180.0;
 const LEFT_MAX: f32 = 520.0;
 const CENTER_MIN: f32 = 360.0;
 const EXPLAIN_MIN: f32 = 240.0;
-const EXPLAIN_MAX: f32 = 420.0;
 const EXPLAIN_COLLAPSED: f32 = 36.0;
 /// Unchanged lines kept around a jump so the definition is inside the diff.
 const JUMP_DIFF_CONTEXT: u32 = 1_000_000;
@@ -73,6 +72,9 @@ pub struct ReviewApp {
     divider_drag: bool,
     left_handle_x: f32,
     explain_handle_x: Option<f32>,
+    /// Character columns of a call expression the next jump should select.
+    jump_span: Option<(usize, usize)>,
+    edge_cursor: Option<EdgeCursor>,
 }
 
 struct IndexWait {
@@ -221,6 +223,15 @@ struct JumpMotion {
     started: f64,
     duration: f32,
     place_caret: bool,
+    /// Call-expression columns. Absent for a definition jump, which selects the name.
+    span: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EdgeCursor {
+    from: String,
+    to: String,
+    next: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -231,6 +242,7 @@ struct PointerFrame {
     down: bool,
     shift: bool,
     jump: bool,
+    double: bool,
 }
 
 struct PaintEnv<'a> {
@@ -286,7 +298,10 @@ enum Cmd {
     PickerUp,
     PickerEnter(PathBuf),
     PickerChoose,
-    DismissPath,
+    CycleEdge {
+        from: String,
+        to: String,
+    },
 }
 
 impl ReviewApp {
@@ -319,6 +334,8 @@ impl ReviewApp {
             divider_drag: false,
             left_handle_x: f32::NAN,
             explain_handle_x: None,
+            jump_span: None,
+            edge_cursor: None,
         };
         if !app.path_input.is_empty() {
             app.open_input();
@@ -652,9 +669,15 @@ impl ReviewApp {
                     };
                 }
                 self.jump = None;
+                if scroll_to.is_none() {
+                    self.jump_span = None;
+                }
                 self.start_highlight();
             }
-            Err(err) => self.error = Some(err.to_string()),
+            Err(err) => {
+                self.jump_span = None;
+                self.error = Some(err.to_string());
+            }
         }
     }
 
@@ -690,10 +713,16 @@ impl ReviewApp {
                     };
                 }
                 self.jump = None;
+                if scroll_to.is_none() {
+                    self.jump_span = None;
+                }
                 self.error = None;
                 self.start_highlight();
             }
-            Err(err) => self.error = Some(err.to_string()),
+            Err(err) => {
+                self.jump_span = None;
+                self.error = Some(err.to_string());
+            }
         }
     }
 
@@ -747,6 +776,7 @@ impl ReviewApp {
                 line,
                 from_diff,
             } => {
+                self.jump_span = None;
                 let info = self.cursor_from(&name, &file, line);
                 let dest = info
                     .best
@@ -773,12 +803,30 @@ impl ReviewApp {
             }
             Cmd::CallPath(name) => self.store_call_path(&name),
             Cmd::OpenSymbol { path, line, name } => {
-                self.show_file(&path, Some(line), &name);
-                let info = self.cursor_from(&name, &path, Some(line));
+                self.jump_span = None;
+                let from_diff = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                let info_path = path.clone();
+                let info_name = name.clone();
+                match jump_load(from_diff, &path, line, &name) {
+                    JumpLoad::Diff {
+                        path,
+                        line,
+                        name,
+                        context,
+                    } => self.show_diff_at(&path, line, &name, context),
+                    JumpLoad::File { path, line, name } => {
+                        self.show_file(&path, Some(line), &name);
+                    }
+                }
+                let info = self.cursor_from(&info_name, &info_path, Some(line));
                 if let Some(session) = &mut self.session {
                     session.cursor = Some(info);
                 }
             }
+            Cmd::CycleEdge { from, to } => self.cycle_edge(&from, &to),
             Cmd::PickerUp => {
                 if let Some(path) = &mut self.picker {
                     path.pop();
@@ -791,11 +839,33 @@ impl ReviewApp {
                     self.open_input();
                 }
             }
-            Cmd::DismissPath => {
-                if let Some(session) = &mut self.session {
-                    session.call_path = None;
-                }
-            }
+        }
+    }
+
+    fn cycle_edge(&mut self, from: &str, to: &str) {
+        let sites = self
+            .session
+            .as_ref()
+            .filter(|session| session.index_ready)
+            .map(|session| crate::symbols::sites_for_edge(&session.index, from, to))
+            .unwrap_or_default();
+        let Some(site) = advance_edge(&mut self.edge_cursor, from, to, &sites) else {
+            return;
+        };
+        let site = site.clone();
+        let from_diff = self
+            .session
+            .as_ref()
+            .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+        self.jump_span = Some((site.start_col, site.end_col));
+        match jump_load(from_diff, &site.path, site.line, &site.callee) {
+            JumpLoad::Diff {
+                path,
+                line,
+                name,
+                context,
+            } => self.show_diff_at(&path, line, &name, context),
+            JumpLoad::File { path, line, name } => self.show_file(&path, Some(line), &name),
         }
     }
 
@@ -952,25 +1022,16 @@ impl ReviewApp {
             .is_some_and(|session| session.call_path.is_some());
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Explain").strong());
-            let expand_label = if self.explain_expanded {
-                "Collapse"
-            } else {
-                "Expand"
-            };
-            if ui
-                .button(expand_label)
-                .on_hover_text(if self.explain_expanded {
-                    "Return Explain to the side column"
-                } else {
-                    "Give Explain most of the window"
-                })
-                .clicked()
-            {
-                self.explain_expanded = !self.explain_expanded;
+            if self.explain_expanded {
+                if icon_button(ui, "corners-in", "Restore the three columns").clicked() {
+                    self.explain_expanded = false;
+                }
+            } else if icon_button(ui, "corners-out", "Cover the window with Explain").clicked() {
+                self.explain_expanded = true;
             }
             if ui.button("Hide").clicked() {
                 self.explain_open = false;
-                cmds.push(Cmd::DismissPath);
+                self.explain_expanded = false;
             }
         });
         ui.label("Local structure from Tree-sitter. Not an LLM.");
@@ -1136,7 +1197,7 @@ impl ReviewApp {
         {
             jump.place_caret = false;
         }
-        if input.pressed && !input.jump && !self.code.suppress_press {
+        if input.pressed && !input.jump && !input.double && !self.code.suppress_press {
             if let Some(pos) = input.pos
                 && let Some(hit) = loc_at(&self.code.geoms, pos)
             {
@@ -1210,13 +1271,14 @@ impl ReviewApp {
         let placed = match &session.center {
             Center::File { lines, .. } => {
                 let row = jump.line.saturating_sub(1) as usize;
-                lines
-                    .get(row)
-                    .map(|text| caret_on(text, &jump.name, row, 0))
+                lines.get(row).map(|text| match jump.span {
+                    Some((start, end)) => span_selection(text, start, end, row, 0),
+                    None => caret_on(text, &jump.name, row, 0),
+                })
             }
             Center::Diff { parsed, .. } => {
                 let row = jump.line.saturating_sub(1) as usize;
-                Some(jump_caret(parsed, mode, row, &jump.name))
+                Some(jump_caret(parsed, mode, row, &jump.name, jump.span))
             }
             Center::None => None,
         };
@@ -1338,6 +1400,7 @@ impl eframe::App for ReviewApp {
                 started: now,
                 duration: JUMP_SECS,
                 place_caret: true,
+                span: self.jump_span.take(),
             });
         }
         self.settle_jump(ui.ctx());
@@ -1393,11 +1456,15 @@ impl eframe::App for ReviewApp {
             }
         });
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        ui.painter()
-            .vline(rects.left.right(), area.y_range(), stroke);
-        ui.painter()
-            .vline(rects.right.left(), area.y_range(), stroke);
-        if let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area)) {
+        if !self.explain_expanded {
+            ui.painter()
+                .vline(rects.left.right(), area.y_range(), stroke);
+            ui.painter()
+                .vline(rects.right.left(), area.y_range(), stroke);
+        }
+        if !self.explain_expanded
+            && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
+        {
             self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
         }
         if self.explain_open
@@ -1405,7 +1472,8 @@ impl eframe::App for ReviewApp {
             && let Some(x) =
                 column_drag(ui, "handle-explain", handle_rect(rects.right.left(), area))
         {
-            self.explain_width = (area.right() - x).clamp(EXPLAIN_MIN, EXPLAIN_MAX);
+            let max_explain = (area.width() - LEFT_MIN - CENTER_MIN).max(EXPLAIN_MIN);
+            self.explain_width = clamp_width(area.right() - x, EXPLAIN_MIN, max_explain);
         }
         ui.advance_cursor_after_rect(area);
         self.diff_mode = mode;
@@ -1477,6 +1545,15 @@ impl eframe::App for ReviewApp {
             }
         }
         self.picker_window(ui.ctx(), &mut cmds);
+        if let Some(hover) = &self.hover
+            && toolbar_underline_name(Some(&hover.name), true).is_some()
+        {
+            let segment = anchored_underline(hover.token);
+            ui.painter().line_segment(
+                segment,
+                egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
+            );
+        }
         self.copy_selection(ui.ctx());
         if dragging
             || self.jump.is_some()
@@ -1952,7 +2029,7 @@ fn paint_row(
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
-    let jump = response.clicked() && env.pointer.jump;
+    let jump = response.clicked() && pointer_wants_jump(env.pointer.jump, env.pointer.double);
     let mut x = rect.left();
     let mut hit = None;
     for (index, ((span, width), galley)) in spans.iter().zip(widths).zip(galleys).enumerate() {
@@ -1964,8 +2041,21 @@ fn paint_row(
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
         let text_pos = egui::pos2(span_rect.left() + GUTTER_W, span_rect.top() + 1.0);
         if let Some(pos) = env.pointer.pos
+            && env.pointer.double
+            && !env.code.suppress_press
+            && span_rect.contains(pos)
+            && pos.x >= text_pos.x
+        {
+            let col = char_at(&galley, text_pos, pos);
+            if let Some(selection) = ident_selection(span.text, col, row, side) {
+                env.code.selection = Some(selection);
+                env.code.focused = true;
+                env.code.pressed_inside = true;
+            }
+        } else if let Some(pos) = env.pointer.pos
             && env.pointer.pressed
             && !env.pointer.jump
+            && !env.pointer.double
             && !env.code.suppress_press
             && span_rect.contains(pos)
         {
@@ -2315,7 +2405,15 @@ fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
         down: input.pointer.primary_down(),
         shift: input.modifiers.shift,
         jump: jump_modifiers(input.modifiers),
+        double: input
+            .pointer
+            .button_double_clicked(egui::PointerButton::Primary),
     })
+}
+
+/// Ctrl/Cmd click jumps. A double-click selects the identifier and does not jump.
+fn pointer_wants_jump(modified: bool, double: bool) -> bool {
+    modified && !double
 }
 
 fn pointer_over_toolbar(hover: &Option<Hover>, pos: Option<egui::Pos2>) -> bool {
@@ -2603,6 +2701,16 @@ fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>) {
         0.0,
         egui::Color32::from_rgba_unmultiplied(80, 150, 230, 140),
     );
+}
+
+fn ident_selection(text: &str, col: usize, row: usize, side: u8) -> Option<CodeSelection> {
+    let (_, start, end) = ident_range(text, col)?;
+    Some(CodeSelection {
+        anchor: TextLoc { row, col: start },
+        head: TextLoc { row, col: end },
+        side,
+        dragging: false,
+    })
 }
 
 fn ident_at(text: &str, char_idx: usize) -> Option<String> {
@@ -2916,7 +3024,17 @@ fn paint_path_list(
                     }
                     for (step, node) in chain.iter().enumerate() {
                         if step > 0 {
-                            ui.label("→");
+                            let from = &chain[step - 1];
+                            if ui
+                                .small_button("→")
+                                .on_hover_text("Cycle through call sites")
+                                .clicked()
+                            {
+                                cmds.push(Cmd::CycleEdge {
+                                    from: from.id.clone(),
+                                    to: node.id.clone(),
+                                });
+                            }
                         }
                         let clicked = ui.small_button(&node.name).clicked();
                         if clicked && !node.path.is_empty() && node.line > 0 {
@@ -2994,6 +3112,31 @@ fn paint_diagram_band(
             for node in &fitted.nodes {
                 let tone = crate::graph::path_tone(&node.id, highlighted.as_deref(), paths);
                 paint_node(ui, origin, node, tone, cmds);
+            }
+            if ui.input(|input| input.pointer.primary_clicked())
+                && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
+                && rect.contains(pos)
+            {
+                let on_node = fitted
+                    .nodes
+                    .iter()
+                    .any(|node| node_screen_rect(origin, node).contains(pos));
+                if !on_node {
+                    for edge in fitted.edges.iter().rev() {
+                        let screen: Vec<(f32, f32)> = edge
+                            .points
+                            .iter()
+                            .map(|(x, y)| (origin.x + x, origin.y + y))
+                            .collect();
+                        if point_near_polyline(&screen, pos.x, pos.y, 7.0) {
+                            cmds.push(Cmd::CycleEdge {
+                                from: edge.from.clone(),
+                                to: edge.to.clone(),
+                            });
+                            break;
+                        }
+                    }
+                }
             }
         });
 }
@@ -3280,49 +3423,42 @@ fn column_widths(
     explain_open: bool,
 ) -> ColumnWidths {
     let total = total.max(0.0);
-    let mut left = left_pref.clamp(LEFT_MIN, LEFT_MAX);
-    let mut center;
-    let mut right;
-    if !explain_open {
-        right = EXPLAIN_COLLAPSED.min(total);
-        center = (total - left - right).max(0.0);
-    } else if expanded {
-        center = CENTER_MIN;
-        right = (total - left - center).max(0.0);
-        if right < EXPLAIN_MIN && total > 0.0 {
-            let need = EXPLAIN_MIN - right;
-            let take_center = need.min(center);
-            center -= take_center;
-            right += take_center;
-            if right < EXPLAIN_MIN {
-                let take_left = (EXPLAIN_MIN - right).min(left);
-                left -= take_left;
-                right += take_left;
-            }
-        }
-    } else {
-        right = explain_pref.clamp(EXPLAIN_MIN, EXPLAIN_MAX);
-        center = total - left - right;
-        if center < CENTER_MIN {
-            let from_right = (CENTER_MIN - center).min((right - EXPLAIN_MIN).max(0.0));
-            right -= from_right;
-            center += from_right;
-            let from_left = (CENTER_MIN - center).min((left - LEFT_MIN).max(0.0));
-            left -= from_left;
-            center += from_left;
-        }
+    if explain_open && expanded {
+        return ColumnWidths {
+            left: 0.0,
+            center: 0.0,
+            right: total,
+        };
     }
-    fit_columns(
-        total,
-        expanded && explain_open,
-        &mut left,
-        &mut center,
-        &mut right,
-    );
+    let mut left = left_pref.clamp(LEFT_MIN, LEFT_MAX);
+    let mut right = if explain_open {
+        explain_pref.max(EXPLAIN_MIN)
+    } else {
+        EXPLAIN_COLLAPSED.min(total)
+    };
+    let mut center = (total - left - right).max(0.0);
+    if explain_open && center < CENTER_MIN {
+        let need = CENTER_MIN - center;
+        let from_right = need.min((right - EXPLAIN_MIN).max(0.0));
+        right -= from_right;
+        center += from_right;
+        let from_left = (CENTER_MIN - center).min((left - LEFT_MIN).max(0.0));
+        left -= from_left;
+        center += from_left;
+    }
+    fit_columns(total, false, &mut left, &mut center, &mut right);
     ColumnWidths {
         left,
         center,
         right,
+    }
+}
+
+fn clamp_width(value: f32, min: f32, max: f32) -> f32 {
+    if max < min {
+        value.min(min).max(0.0)
+    } else {
+        value.clamp(min, max)
     }
 }
 
@@ -3476,15 +3612,25 @@ fn diff_row_for_line(parsed: &ParsedDiff, line: u32, mode: DiffMode) -> Option<u
         .map(|index| index.saturating_add(1))
 }
 
-fn jump_caret(parsed: &ParsedDiff, mode: DiffMode, row: usize, name: &str) -> CodeSelection {
+fn jump_caret(
+    parsed: &ParsedDiff,
+    mode: DiffMode,
+    row: usize,
+    name: &str,
+    span: Option<(usize, usize)>,
+) -> CodeSelection {
+    let place = |text: &str, side: u8| match span {
+        Some((start, end)) => span_selection(text, start, end, row, side),
+        None => caret_on(text, name, row, side),
+    };
     if mode == DiffMode::Split {
         let data = parsed.rows.get(row);
         let right = data.and_then(|row| row.right_text.as_deref()).unwrap_or("");
         let left = data.and_then(|row| row.left_text.as_deref()).unwrap_or("");
         if name_span(right, name).is_some() {
-            caret_on(right, name, row, 1)
+            place(right, 1)
         } else {
-            caret_on(left, name, row, 0)
+            place(left, 0)
         }
     } else {
         let text = parsed
@@ -3492,7 +3638,19 @@ fn jump_caret(parsed: &ParsedDiff, mode: DiffMode, row: usize, name: &str) -> Co
             .get(row)
             .map(|line| line.text.as_str())
             .unwrap_or("");
-        caret_on(text, name, row, 0)
+        place(text, 0)
+    }
+}
+
+fn span_selection(text: &str, start: usize, end: usize, row: usize, side: u8) -> CodeSelection {
+    let count = text.chars().count();
+    let start = start.min(count);
+    let end = end.min(count).max(start);
+    CodeSelection {
+        anchor: TextLoc { row, col: start },
+        head: TextLoc { row, col: end },
+        side,
+        dragging: false,
     }
 }
 
@@ -3563,14 +3721,92 @@ fn install_icon_fonts(ctx: &egui::Context) {
     ctx.set_fonts(definitions);
 }
 
-fn path_icon(index: usize) -> Option<(char, egui::FontId)> {
-    let name = PATH_ICON_NAMES[index % PATH_ICON_NAMES.len()];
+fn icon_button(ui: &mut egui::Ui, name: &str, tip: &str) -> egui::Response {
+    match phosphor_icon(name) {
+        Some((glyph, font)) => ui
+            .add(egui::Button::new(
+                egui::RichText::new(glyph.to_string()).font(font),
+            ))
+            .on_hover_text(tip),
+        None => ui.button(name).on_hover_text(tip),
+    }
+}
+
+fn phosphor_icon(name: &str) -> Option<(char, egui::FontId)> {
     let icon = try_icon(Pack::Phosphor, name, Style::Regular, Size::Regular).ok()?;
     let glyph = char::from_u32(icon.codepoint)?;
     Some((
         glyph,
         egui::FontId::new(16.0, egui::FontFamily::Name(icon.family.into())),
     ))
+}
+
+fn path_icon(index: usize) -> Option<(char, egui::FontId)> {
+    let name = PATH_ICON_NAMES[index % PATH_ICON_NAMES.len()];
+    phosphor_icon(name)
+}
+
+fn anchored_underline(token: egui::Rect) -> [egui::Pos2; 2] {
+    [
+        egui::pos2(token.left(), token.bottom() - 1.0),
+        egui::pos2(token.right(), token.bottom() - 1.0),
+    ]
+}
+
+/// The toolbar stays open across the gap, so the anchored name stays underlined.
+fn toolbar_underline_name(name: Option<&str>, toolbar_open: bool) -> Option<String> {
+    if toolbar_open {
+        name.map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+fn advance_edge<'a>(
+    cursor: &mut Option<EdgeCursor>,
+    from: &str,
+    to: &str,
+    sites: &'a [crate::symbols::LocatedCall],
+) -> Option<&'a crate::symbols::LocatedCall> {
+    if sites.is_empty() {
+        return None;
+    }
+    let index = match cursor {
+        Some(current) if current.from == from && current.to == to => current.next % sites.len(),
+        _ => 0,
+    };
+    *cursor = Some(EdgeCursor {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        next: index + 1,
+    });
+    sites.get(index)
+}
+
+fn node_screen_rect(origin: egui::Pos2, node: &PlacedNode) -> egui::Rect {
+    egui::Rect::from_min_size(
+        origin + egui::vec2(node.x, node.y),
+        egui::vec2(node.w, node.h),
+    )
+}
+
+fn point_near_polyline(points: &[(f32, f32)], x: f32, y: f32, pad: f32) -> bool {
+    points
+        .windows(2)
+        .any(|pair| dist_to_segment(x, y, pair[0].0, pair[0].1, pair[1].0, pair[1].1) <= pad)
+}
+
+fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let abx = bx - ax;
+    let aby = by - ay;
+    let len2 = abx * abx + aby * aby;
+    if len2 <= f32::EPSILON {
+        return ((px - ax) * (px - ax) + (py - ay) * (py - ay)).sqrt();
+    }
+    let t = (((px - ax) * abx + (py - ay) * aby) / len2).clamp(0.0, 1.0);
+    let qx = ax + abx * t;
+    let qy = ay + aby * t;
+    ((px - qx) * (px - qx) + (py - qy) * (py - qy)).sqrt()
 }
 
 fn name_span(text: &str, name: &str) -> Option<(usize, usize)> {
@@ -3658,35 +3894,105 @@ fn greet() {
     }
 
     #[test]
-    fn expand_flag_changes_the_layout_share() {
+    fn fullscreen_covers_the_file_column() {
         let total = 1680.0;
-        let narrow = super::column_widths(total, 280.0, 360.0, false, true);
-        let wide = super::column_widths(total, 280.0, 360.0, true, true);
-        let beside = total - narrow.left;
-        let narrow_share = narrow.right / beside;
-        let wide_share = wide.right / beside;
-        assert!(wide.right > narrow.right);
-        assert!(wide_share > narrow_share);
-        assert!(wide_share > 0.7);
-        assert!(narrow_share < 0.4);
-        assert!(wide.center >= super::CENTER_MIN - 0.5);
-        assert!(narrow.center >= super::CENTER_MIN - 0.5);
+        let full = super::column_widths(total, 280.0, 360.0, true, true);
+        assert!(full.left < 1.0);
+        assert!(full.center < 1.0);
+        assert!((full.right - total).abs() < 1.0);
         let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(total, 800.0));
-        for widths in [narrow, wide] {
-            let rects = super::column_rects(area, widths);
-            assert!(rects.left.right() <= rects.center.left() + 0.5);
-            assert!(rects.center.right() <= rects.right.left() + 0.5);
-            assert!(!super::areas_overlap(rects.left, rects.center));
-            assert!(!super::areas_overlap(rects.center, rects.right));
-            assert!((rects.right.right() - area.right()).abs() < 1.0);
-            assert!((rects.left.left() - area.left()).abs() < 1.0);
+        let rects = super::column_rects(area, full);
+        assert!(rects.right.left() <= area.left() + 0.5);
+        assert!(rects.right.right() >= area.right() - 0.5);
+        assert!(!super::areas_overlap(rects.left, rects.right));
+        let normal = super::column_widths(total, 280.0, 900.0, false, true);
+        assert!(normal.right > 420.0);
+        assert!(normal.center >= super::CENTER_MIN - 0.5);
+        assert!(normal.left > 1.0);
+    }
+
+    #[test]
+    fn double_click_range_is_the_identifier() {
+        let text = "self.show_cursor(name)";
+        let selection = super::ident_selection(text, 8, 0, 0).unwrap();
+        assert!(!selection.dragging);
+        assert_eq!(
+            super::range_text(&[text], selection.anchor, selection.head),
+            "show_cursor"
+        );
+        assert!(!super::pointer_wants_jump(true, true));
+        assert!(super::pointer_wants_jump(true, false));
+        assert!(!super::pointer_wants_jump(false, true));
+    }
+
+    #[test]
+    fn toolbar_underline_stays_on_the_anchored_symbol() {
+        let token = egui::Rect::from_min_max(egui::pos2(100.0, 80.0), egui::pos2(180.0, 98.0));
+        let bar = egui::Rect::from_min_max(egui::pos2(100.0, 40.0), egui::pos2(280.0, 64.0));
+        let gap = egui::pos2(140.0, 72.0);
+        assert!(super::hover_region(token, bar).contains(gap));
+        assert!(super::hover_region(token, bar).contains(bar.center()));
+        assert_eq!(
+            super::toolbar_underline_name(Some("show_cursor"), true).as_deref(),
+            Some("show_cursor")
+        );
+        assert!(super::toolbar_underline_name(Some("show_cursor"), false).is_none());
+        let segment = super::anchored_underline(token);
+        assert!((segment[0].x - token.left()).abs() < 0.1);
+        assert!((segment[1].x - token.right()).abs() < 0.1);
+        assert!((segment[0].y - (token.bottom() - 1.0)).abs() < 0.1);
+        assert!(segment[0].y > gap.y);
+    }
+
+    #[test]
+    fn edge_and_arrow_share_one_cycle() {
+        let sites = vec![
+            crate::symbols::LocatedCall {
+                path: "src/ui.rs".to_owned(),
+                line: 40,
+                start_col: 4,
+                end_col: 20,
+                text: "self.show_cursor(".to_owned(),
+                callee: "show_cursor".to_owned(),
+            },
+            crate::symbols::LocatedCall {
+                path: "src/ui.rs".to_owned(),
+                line: 41,
+                start_col: 4,
+                end_col: 22,
+                text: "Type::show_cursor(".to_owned(),
+                callee: "show_cursor".to_owned(),
+            },
+        ];
+        let mut cursor = None;
+        let first = super::advance_edge(&mut cursor, "caller", "callee", &sites)
+            .unwrap()
+            .text
+            .clone();
+        let second = super::advance_edge(&mut cursor, "caller", "callee", &sites)
+            .unwrap()
+            .text
+            .clone();
+        let wrapped = super::advance_edge(&mut cursor, "caller", "callee", &sites)
+            .unwrap()
+            .text
+            .clone();
+        assert_eq!(first, "self.show_cursor(");
+        assert_eq!(second, "Type::show_cursor(");
+        assert_eq!(wrapped, first);
+        let line = "    self.show_cursor(name);";
+        let selection = super::span_selection(line, 4, 21, 0, 0);
+        assert_eq!(
+            super::range_text(&[line], selection.anchor, selection.head),
+            "self.show_cursor("
+        );
+        match super::jump_load(true, "src/ui.rs", 40, "show_cursor") {
+            super::JumpLoad::Diff { path, line, .. } => {
+                assert_eq!(path, "src/ui.rs");
+                assert_eq!(line, 40);
+            }
+            super::JumpLoad::File { .. } => panic!("a call site opened from a diff stays a diff"),
         }
-        let tight = super::column_widths(200.0, 280.0, 360.0, true, true);
-        let tight_area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 400.0));
-        let tight_rects = super::column_rects(tight_area, tight);
-        assert!(!super::areas_overlap(tight_rects.left, tight_rects.center));
-        assert!(!super::areas_overlap(tight_rects.center, tight_rects.right));
-        assert!(tight_rects.right.right() <= tight_area.right() + 0.5);
     }
 
     #[test]

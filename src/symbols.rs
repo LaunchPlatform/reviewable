@@ -216,6 +216,195 @@ pub fn mentions_call(body: &str, name: &str) -> bool {
     false
 }
 
+/// One call of `callee` inside a function body. The text is the call
+/// (`self.show_cursor(`, `Type::show_cursor(`), not the callee's definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocatedCall {
+    pub path: String,
+    pub line: u32,
+    pub start_col: usize,
+    pub end_col: usize,
+    pub text: String,
+    pub callee: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CallSiteSpan {
+    line: u32,
+    start_col: usize,
+    end_col: usize,
+    text: String,
+}
+
+/// Calls of `callee` inside `symbol`, in source order.
+pub fn call_sites_in(symbol: &Symbol, callee: &str) -> Vec<LocatedCall> {
+    call_site_spans(&symbol.body, callee)
+        .into_iter()
+        .map(|span| LocatedCall {
+            path: symbol.path.clone(),
+            line: symbol.signature_end_line.saturating_add(span.line),
+            start_col: span.start_col,
+            end_col: span.end_col,
+            text: span.text,
+            callee: callee.to_owned(),
+        })
+        .collect()
+}
+
+/// `from_id` is the caller node and `to_id` is the callee node (`path:line:name`).
+pub fn sites_for_edge(index: &SymbolIndex, from_id: &str, to_id: &str) -> Vec<LocatedCall> {
+    let Some((path, line, _)) = parse_node_id(from_id) else {
+        return Vec::new();
+    };
+    let Some((_, _, callee)) = parse_node_id(to_id) else {
+        return Vec::new();
+    };
+    let Some(symbol) = index.symbols.iter().find(|symbol| {
+        symbol.path == path && symbol.start_line == line && symbol.kind == "function"
+    }) else {
+        return Vec::new();
+    };
+    call_sites_in(symbol, callee)
+}
+
+fn parse_node_id(id: &str) -> Option<(&str, u32, &str)> {
+    let (rest, name) = id.rsplit_once(':')?;
+    let (path, line) = rest.rsplit_once(':')?;
+    let line = line.parse().ok()?;
+    if path.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((path, line, name))
+}
+
+fn call_site_spans(body: &str, callee: &str) -> Vec<CallSiteSpan> {
+    if callee.is_empty()
+        || !callee
+            .chars()
+            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    {
+        return Vec::new();
+    }
+    let bytes = body.as_bytes();
+    let needle = callee.as_bytes();
+    if needle.len() > bytes.len() {
+        return Vec::new();
+    }
+    let mut spans = Vec::new();
+    let mut index = 0;
+    while index + needle.len() <= bytes.len() {
+        if &bytes[index..index + needle.len()] == needle {
+            let before_ok = index == 0 || !is_ident_byte(bytes[index - 1]);
+            if before_ok && followed_by_call(bytes, index + needle.len()) {
+                let start = qualifier_start(bytes, index);
+                let end = call_paren_end(bytes, index + needle.len());
+                if let Some(span) = span_on_callee_line(body, start, end, index) {
+                    spans.push(span);
+                }
+                index += needle.len();
+                continue;
+            }
+        }
+        index += 1;
+    }
+    spans
+}
+
+fn qualifier_start(bytes: &[u8], name_start: usize) -> usize {
+    let mut start = name_start;
+    loop {
+        let mut cursor = start;
+        while cursor > 0 && bytes[cursor - 1].is_ascii_whitespace() && bytes[cursor - 1] != b'\n' {
+            cursor -= 1;
+        }
+        if cursor >= 2 && &bytes[cursor - 2..cursor] == b"::" {
+            cursor -= 2;
+        } else if cursor >= 1 && bytes[cursor - 1] == b'.' {
+            cursor -= 1;
+        } else {
+            break;
+        }
+        while cursor > 0 && bytes[cursor - 1].is_ascii_whitespace() && bytes[cursor - 1] != b'\n' {
+            cursor -= 1;
+        }
+        let ident_end = cursor;
+        while cursor > 0 && is_ident_byte(bytes[cursor - 1]) {
+            cursor -= 1;
+        }
+        if cursor == ident_end {
+            break;
+        }
+        start = cursor;
+    }
+    start
+}
+
+fn call_paren_end(bytes: &[u8], mut index: usize) -> usize {
+    let mut spaces = 0;
+    while index < bytes.len()
+        && bytes[index].is_ascii_whitespace()
+        && bytes[index] != b'\n'
+        && spaces < 16
+    {
+        index += 1;
+        spaces += 1;
+    }
+    if index < bytes.len() && bytes[index] == b'(' {
+        index + 1
+    } else {
+        index
+    }
+}
+
+fn span_on_callee_line(
+    body: &str,
+    start: usize,
+    end: usize,
+    name_at: usize,
+) -> Option<CallSiteSpan> {
+    let (line, line_start) = line_at_byte(body, name_at)?;
+    let line_end = next_line_byte(body, line_start);
+    let start = start.max(line_start).min(line_end);
+    let end = end.max(start).min(line_end);
+    if !body.is_char_boundary(start)
+        || !body.is_char_boundary(end)
+        || !body.is_char_boundary(line_start)
+    {
+        return None;
+    }
+    Some(CallSiteSpan {
+        line,
+        start_col: body[line_start..start].chars().count(),
+        end_col: body[line_start..end].chars().count(),
+        text: body[start..end].to_owned(),
+    })
+}
+
+fn line_at_byte(text: &str, byte: usize) -> Option<(u32, usize)> {
+    if byte > text.len() {
+        return None;
+    }
+    let mut line = 0u32;
+    let mut start = 0usize;
+    for (index, ch) in text.char_indices() {
+        if index >= byte {
+            break;
+        }
+        if ch == '\n' {
+            line = line.saturating_add(1);
+            start = index + 1;
+        }
+    }
+    Some((line, start))
+}
+
+fn next_line_byte(text: &str, line_start: usize) -> usize {
+    text[line_start..]
+        .find('\n')
+        .map(|index| line_start + index)
+        .unwrap_or(text.len())
+}
+
 fn chain(caller: &Symbol, grands: &[&Symbol], target: Option<&CallSite>) -> Vec<CallSite> {
     let mut sites = Vec::new();
     for grand in grands {
@@ -996,6 +1185,45 @@ mod tests {
             "self.poll_highlight_wait = None;",
             "poll_highlight"
         ));
+    }
+
+    #[test]
+    fn edge_sites_are_calls_in_source_order_not_the_definition() {
+        let temp = temp_dir();
+        fs::write(
+            temp.0.join("ui.rs"),
+            "\
+fn caller() {
+    self.show_cursor(1);
+    Type::show_cursor(2);
+}
+fn show_cursor() {}
+",
+        )
+        .unwrap();
+        let index = index_repo(&temp.0);
+        let caller = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "caller")
+            .unwrap();
+        let definition = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "show_cursor")
+            .unwrap();
+        let from = format!("{}:{}:caller", caller.path, caller.start_line);
+        let to = format!("{}:{}:show_cursor", definition.path, definition.start_line);
+        let sites = super::sites_for_edge(&index, &from, &to);
+        assert_eq!(
+            sites
+                .iter()
+                .map(|site| site.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["self.show_cursor(", "Type::show_cursor("]
+        );
+        assert!(sites.iter().all(|site| site.line != definition.start_line));
+        assert!(sites.iter().all(|site| site.path == caller.path));
     }
 
     #[test]
