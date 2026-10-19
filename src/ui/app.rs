@@ -334,6 +334,7 @@ impl super::ReviewApp {
             gutter: None,
             occurrence: None,
             note_edit_id: None,
+            find: super::find::FindBar::default(),
         };
         if !app.path_input.is_empty() {
             app.open_input();
@@ -1006,6 +1007,7 @@ impl eframe::App for super::ReviewApp {
             install_icon_fonts(ui.ctx());
             self.styled = true;
         }
+        self.take_find_shortcut(ui.ctx());
         let mode_now = self.diff_mode;
         let jump_request = self.session.as_mut().and_then(|session| {
             let line = session.scroll_line.take()?;
@@ -1076,6 +1078,8 @@ impl eframe::App for super::ReviewApp {
         let mut editor_symbol = None;
         column_ui(ui, rects.center, "col-center", |ui| {
             self.tab_bar(ui, &mut cmds);
+            let shown = self.show_find_bar(ui);
+            let scroll_line = scroll_line.or(shown.scroll_row);
             hit = super::text_view::paint_center(
                 ui,
                 super::text_view::CenterPaint {
@@ -1093,6 +1097,8 @@ impl eframe::App for super::ReviewApp {
                     gutter_span,
                     hunk_at,
                     note_count,
+                    find_hits: &shown.hits,
+                    find_active: shown.active,
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());

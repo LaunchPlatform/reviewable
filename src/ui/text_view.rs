@@ -62,6 +62,8 @@ pub(super) struct PaintEnv<'a> {
     split_ratio: f32,
     divider: &'a mut Option<egui::Rect>,
     track: &'a mut Option<egui::Rect>,
+    find_hits: &'a [super::find::TextHit],
+    find_active: Option<usize>,
 }
 
 pub(super) struct CenterPaint<'a> {
@@ -79,6 +81,8 @@ pub(super) struct CenterPaint<'a> {
     pub(super) gutter_span: Option<(u8, u32, u32)>,
     pub(super) hunk_at: u32,
     pub(super) note_count: usize,
+    pub(super) find_hits: &'a [super::find::TextHit],
+    pub(super) find_active: Option<usize>,
 }
 
 pub(super) struct Span<'a> {
@@ -122,6 +126,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         gutter_span,
         hunk_at,
         note_count,
+        find_hits,
+        find_active,
     } = view;
     let Some(session) = session else {
         code.geoms.clear();
@@ -203,6 +209,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 tab_id,
                 occurrence,
                 gutter_span,
+                find_hits,
+                find_active,
             };
             show_diff(
                 ui,
@@ -230,6 +238,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 tab_id,
                 occurrence,
                 gutter_span,
+                find_hits,
+                find_active,
             };
             show_file(
                 ui,
@@ -314,6 +324,7 @@ pub(super) fn hunk_bar(ui: &mut egui::Ui, lines: &[DiffLine], current: u32, cmds
     ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(previous.is_some(), egui::Button::new("Previous hunk"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
             && let Some(line) = previous
         {
@@ -322,7 +333,10 @@ pub(super) fn hunk_bar(ui: &mut egui::Ui, lines: &[DiffLine], current: u32, cmds
         for (index, mark) in marks.iter().enumerate() {
             let label = hunk_button_label(index, &mark.label, mark.line);
             if ui
-                .push_id(index, |ui| ui.selectable_label(mark.line == current, label))
+                .push_id(index, |ui| {
+                    ui.selectable_label(mark.line == current, label)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                })
                 .inner
                 .clicked()
             {
@@ -331,6 +345,7 @@ pub(super) fn hunk_bar(ui: &mut egui::Ui, lines: &[DiffLine], current: u32, cmds
         }
         if ui
             .add_enabled(next.is_some(), egui::Button::new("Next hunk"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
             && let Some(line) = next
         {
@@ -625,6 +640,9 @@ pub(super) fn paint_row(
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
         let text_pos = egui::pos2(span_rect.left() + GUTTER_W, span_rect.top() + 1.0);
+        if let Some(pos) = pointer {
+            hover_code_cursor(ui, pos, span_rect, text_pos.x, span.no);
+        }
         if let Some(pos) = env.pointer.pos
             && env.pointer.double
             && !env.code.suppress_press
@@ -703,6 +721,17 @@ pub(super) fn paint_row(
         if let Some(name) = env.occurrence {
             paint_occurrences(&painter, &galley, text_pos, span.text, name);
         }
+        if !env.find_hits.is_empty() {
+            paint_find_hits(
+                &painter,
+                &galley,
+                text_pos,
+                span_rect,
+                env.find_hits,
+                env.find_active,
+                (row, side),
+            );
+        }
         painter.galley(text_pos, galley.clone(), fg);
         paint_text_selection(
             &painter,
@@ -729,6 +758,7 @@ pub(super) fn paint_row(
                 .any(|found| found == &name)
         {
             paint_underline(ui, &galley, text_pos, start, end);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if let Some(pos) = pointer
             && span_rect.contains(pos)
@@ -866,6 +896,69 @@ pub(super) fn token_color(kind: TokenKind) -> egui::Color32 {
         TokenKind::Property => egui::Color32::from_rgb(160, 200, 255),
         TokenKind::Punct => egui::Color32::from_rgb(176, 184, 196),
         TokenKind::Variable => egui::Color32::from_rgb(226, 230, 236),
+    }
+}
+
+/// Line numbers that open a note use a pointing hand. The code itself stays a text cursor.
+pub(super) fn hover_code_cursor(
+    ui: &egui::Ui,
+    pos: egui::Pos2,
+    span_rect: egui::Rect,
+    text_x: f32,
+    line_no: Option<u32>,
+) {
+    if !span_rect.contains(pos) {
+        return;
+    }
+    if pos.x < text_x {
+        if line_no.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        return;
+    }
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+}
+
+pub(super) fn paint_find_hits(
+    painter: &egui::Painter,
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    row_rect: egui::Rect,
+    hits: &[super::find::TextHit],
+    active: Option<usize>,
+    place: (usize, u8),
+) {
+    let (row, side) = place;
+    for (index, hit) in hits.iter().enumerate() {
+        if hit.row != row || hit.side != side {
+            continue;
+        }
+        let start = galley.pos_from_cursor(egui::text::CCursor::new(hit.start));
+        let end = galley.pos_from_cursor(egui::text::CCursor::new(hit.end));
+        let x0 = origin.x + start.min.x;
+        let mut x1 = origin.x + end.min.x;
+        if x1 < x0 + 2.0 {
+            x1 = x0 + 4.0;
+        }
+        let rect = egui::Rect::from_min_max(
+            egui::pos2(x0, row_rect.top() + 1.0),
+            egui::pos2(x1, row_rect.bottom() - 1.0),
+        );
+        let current = active == Some(index);
+        let color = if current {
+            egui::Color32::from_rgba_unmultiplied(255, 170, 40, 210)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(255, 214, 80, 110)
+        };
+        painter.rect_filled(rect, 2.0, color);
+        if current {
+            painter.rect_stroke(
+                rect,
+                2.0,
+                egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 214, 102)),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 }
 
@@ -1879,7 +1972,7 @@ impl super::ReviewApp {
         let path_focused = self
             .path_edit_id
             .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)));
-        if !from_menu && (!copy_keys || path_focused) {
+        if !from_menu && (!copy_keys || path_focused || self.find_has_focus(ctx)) {
             return;
         }
         let Some(session) = &self.session else {

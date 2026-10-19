@@ -108,11 +108,14 @@ impl super::ReviewApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Explain").strong());
             if self.explain_expanded {
-                if super::app::icon_button(ui, "corners-in", "Restore the three columns").clicked()
+                if super::app::icon_button(ui, "corners-in", "Restore the three columns")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
                 {
                     self.explain_expanded = false;
                 }
             } else if super::app::icon_button(ui, "corners-out", "Cover the window with Explain")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
                 self.explain_expanded = true;

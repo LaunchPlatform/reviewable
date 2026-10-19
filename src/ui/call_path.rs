@@ -9,7 +9,7 @@ use crate::graph::PlacedNode;
 use crate::symbols::CallPath;
 use crate::symbols::SymbolIndex;
 
-pub(super) const PATH_ICON_NAMES: &[&str] = &["path", "git-branch", "flow-arrow", "signpost"];
+pub(super) const PATH_ICON_NAME: &str = "path";
 
 pub(super) fn show_call_path(
     ui: &mut egui::Ui,
@@ -127,6 +127,7 @@ pub(super) fn paint_path_list(
                             let from = &chain[step - 1];
                             if ui
                                 .small_button("→")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text("Cycle through call sites")
                                 .clicked()
                             {
@@ -136,7 +137,10 @@ pub(super) fn paint_path_list(
                                 });
                             }
                         }
-                        let clicked = ui.small_button(&node.name).clicked();
+                        let clicked = ui
+                            .small_button(&node.name)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked();
                         if clicked && !node.path.is_empty() && node.line > 0 {
                             cmds.push(Cmd::OpenSymbol {
                                 path: node.path.clone(),
@@ -215,6 +219,27 @@ pub(super) fn paint_diagram_band(
                     node_hover = Some(id);
                 }
             }
+            if let Some(pos) = ui.input(|input| input.pointer.hover_pos())
+                && ui.clip_rect().contains(pos)
+                && rect.contains(pos)
+            {
+                let on_node = fitted
+                    .nodes
+                    .iter()
+                    .any(|node| node_screen_rect(origin, node).contains(pos));
+                let on_edge = !on_node
+                    && fitted.edges.iter().any(|edge| {
+                        let screen: Vec<(f32, f32)> = edge
+                            .points
+                            .iter()
+                            .map(|(x, y)| (origin.x + x, origin.y + y))
+                            .collect();
+                        point_near_polyline(&screen, pos.x, pos.y, 7.0)
+                    });
+                if on_node || on_edge {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
             if ui.input(|input| input.pointer.primary_clicked())
                 && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
                 && rect.contains(pos)
@@ -267,11 +292,13 @@ pub(super) fn paint_node(
         origin + egui::vec2(node.x, node.y),
         egui::vec2(node.w, node.h),
     );
-    let response = ui.interact(
-        rect,
-        egui::Id::unique(("call-node", node.id.as_str())),
-        egui::Sense::click(),
-    );
+    let response = ui
+        .interact(
+            rect,
+            egui::Id::unique(("call-node", node.id.as_str())),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let visuals = ui.visuals();
     let base_fill = if node.target {
         visuals.selection.bg_fill
@@ -381,9 +408,9 @@ pub(super) fn tone_color(color: egui::Color32, tone: PathTone) -> egui::Color32 
     }
 }
 
-pub(super) fn path_icon(index: usize) -> Option<(char, egui::FontId)> {
-    let name = PATH_ICON_NAMES[index % PATH_ICON_NAMES.len()];
-    super::app::phosphor_icon(name)
+/// Every row uses the Phosphor path icon. `row` does not change the glyph.
+pub(super) fn path_icon(_row: usize) -> Option<(char, egui::FontId)> {
+    super::app::phosphor_icon(PATH_ICON_NAME)
 }
 
 pub(super) fn advance_edge<'a>(
@@ -532,18 +559,18 @@ mod tests {
         }
     }
     #[test]
-    fn path_row_icons_resolve() {
-        for (index, name) in super::PATH_ICON_NAMES.iter().enumerate() {
-            let icon = iconflow::try_icon(
-                iconflow::Pack::Phosphor,
-                name,
-                iconflow::Style::Regular,
-                iconflow::Size::Regular,
-            )
-            .unwrap_or_else(|err| panic!("{name}: {err}"));
-            assert!(char::from_u32(icon.codepoint).is_some());
-            let painted = super::path_icon(index).unwrap();
-            assert_eq!(painted.0, char::from_u32(icon.codepoint).unwrap());
-        }
+    fn two_path_rows_use_the_same_icon() {
+        let first = super::path_icon(0).expect("path icon");
+        let second = super::path_icon(1).expect("path icon");
+        assert_eq!(first.0, second.0);
+        let icon = iconflow::try_icon(
+            iconflow::Pack::Phosphor,
+            super::PATH_ICON_NAME,
+            iconflow::Style::Regular,
+            iconflow::Size::Regular,
+        )
+        .expect("phosphor path");
+        assert_eq!(u32::from(first.0), icon.codepoint);
+        assert_eq!(u32::from(second.0), icon.codepoint);
     }
 }

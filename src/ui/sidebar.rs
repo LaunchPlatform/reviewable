@@ -25,7 +25,11 @@ pub(super) fn show_tree(
                 .show(ui, |ui| show_tree(ui, child, depth + 1, selected, cmds));
         } else {
             let on = selected == Some(child.rel.as_str());
-            if ui.selectable_label(on, &child.name).clicked() {
+            if ui
+                .selectable_label(on, &child.name)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
                 cmds.push(Cmd::File {
                     path: child.rel.clone(),
                     new_tab: file_click_opens_new_tab(super::text_view::ctrl_or_cmd(ui)),
@@ -138,7 +142,11 @@ impl super::ReviewApp {
             let on = selected == Some(file.path.as_str());
             let label = change_label(file);
             let job = change_job(ui, &label, file.stat);
-            if ui.selectable_label(on, job).clicked() {
+            if ui
+                .selectable_label(on, job)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
                 cmds.push(Cmd::Change {
                     path: file.path.clone(),
                     new_tab: file_click_opens_new_tab(super::text_view::ctrl_or_cmd(ui)),

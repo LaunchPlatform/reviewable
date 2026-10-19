@@ -280,7 +280,11 @@ impl super::ReviewApp {
                 .collect();
             for (index, label) in labels.into_iter().enumerate() {
                 ui.push_id(index, |ui| {
-                    if ui.selectable_label(index == active, label).clicked() {
+                    if ui
+                        .selectable_label(index == active, label)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
                         cmds.push(Cmd::SelectTab(index));
                     }
                     if count > 1 && ui.small_button("×").on_hover_text("Close tab").clicked() {
