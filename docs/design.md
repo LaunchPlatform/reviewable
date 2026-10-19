@@ -181,31 +181,25 @@ The window is three columns. The file list, the center diff or file, and Explain
 
 Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of definitions in the working tree. The same grammars' highlight queries color the diff after the plain text is already on screen. Go to definition matches an identifier to those names. A local binding wins over a same-named function in another file. Holding Ctrl or Cmd underlines only the symbol under the pointer, and only when that symbol can be jumped to. The hover toolbar is only for a function, method, type, struct, enum, class, or const item. "Call path to here" finds functions whose body text contains the call, including `self.name(` and `Type::name(`, then one more hop, and draws that walk as boxes and arrows at the top of Explain. The fullscreen icon gives that panel the whole column area so the boxes and the path list fit. Each path row starts with an icon. Hovering a row brightens that path. A name with no caller still draws the target box. Hide collapses the panel. Explain does not list every symbol in the open file. The hover toolbar stays up across the gap between the symbol and the bar. A click on the bar is not a text selection. Double-click selects the word under the pointer and does not jump. While the toolbar is open, the anchored symbol stays underlined, including across the gap. Clicking a box jumps to that function. Clicking an edge, or a → in the path list, cycles through the call sites of the callee inside the caller, then wraps. The next click on either control continues that cycle, and a diff stays a diff. The diff keeps every line of the file. Changed lines are highlighted in place, and a newly added file is all additions. The unified diff, the split diff, and the read-only file view select a source range. In Split, a vertical line between the panes can be dragged, and the ratio stays while that file is open. Dragging the line does not select text. Unified has no divider. Ctrl+C, Cmd+C, and the right-click Copy item copy that range. A jump eases to the definition line, or pulses the line when it is already visible, and leaves the caret on the definition. A jump that starts in the diff opens the target as a diff of the selected base and the review branch, in the current Unified or Split layout. An unchanged file still shows both panes. A jump that starts in the plain file view stays there. Both the jump and the call path are textual. They are not typechecked. The Explain panel says so. It does not call a language model.
 
+More than one tab can be open. Each tab keeps its own file or diff, branch pair, scroll, and selection. A plain click stays in the current tab. Alt-click on a reference opens that definition in a new tab. Ctrl-click or Cmd-click on a file in the file list does the same for that file. Each tab has back and forward buttons. The mouse back button and Alt+Left go back in that tab. Right-click can Copy, open the call path, or open the definition.
+
+A changed file keeps its unchanged lines. A bar above the diff lists the hunks and moves to the next or previous one. The line-number margin opens a comment for that line. Dragging across the numbers selects a range. The box can be marked as a question. The file toolbar can add a note on the whole file. Notes stay in a list on this machine, and marking one submitted does not upload it. Hovering a block in How code reaches highlights that name in the editor. Hovering the name highlights the matching block. Moving the pointer away clears both.
+
+Ctrl-click or Cmd-click still jumps to a local definition when one exists. It does not open a browser for a third-party or standard-library name, because no doc page is known. The app does not call a language model, and it does not submit a review to a host.
+
 egui lays out the text. Parley is not a dependency of this shell.
 
 `cargo-deny`, nextest, typos, and coverage are not wired up yet. The gate for this prototype is fmt, clippy, and `cargo test`.
 
 ## Full context
 
-The intended diff does not hide unchanged lines. Reviewing code needs the whole file. This is not a text adventure, where the surroundings are revealed a screen at a time. Context is too important to collapse. Changed lines are highlighted inside that full context.
+The diff does not hide unchanged lines. Reviewing code needs the whole file. This is not a text adventure, where the surroundings are revealed a screen at a time. Context is too important to collapse. Changed lines are highlighted inside that full context. The diff loaded for a changed file keeps those unchanged lines.
 
 ## Later
 
-None of this is in the prototype. More than one tab can be open, and each tab is a viewing context for code, closer to a browser tab than to a traditional IDE text tab.
+The shell from this list is in the prototype. Each tab is a viewing context, closer to a browser tab than to a traditional IDE text tab. Alt-click opens a reference in a new tab. Ctrl-click or Cmd-click on a file opens that file in a new tab. A plain click stays in the current tab. Back and forward are per tab, including the mouse back button. The hunk bar, the line-number comments, the file note, and the local list are in the window. Marking a note submitted keeps it on this machine.
 
-A right-click context menu covers copy and the other basic actions. A modifier click opens a reference in a new tab. Alt was suggested for that modifier, and it is not chosen yet. Cmd-click or Ctrl-click on a file opens that file in a new tab.
-
-Each tab has its own browsing history. Back and forward buttons return to previous jump points. The mouse back button does the same.
-
-For a third-party library or the standard library, Cmd-click or Ctrl-click should open the docs when a page can be found. How a symbol maps to a doc page is an open question.
-
-A changed file often has only a few hunks. A bar at the top of the diff moves through those hunks.
-
-With text selected, the context menu can ask a question with an LLM. The provider is configurable.
-
-The line-number margin is clickable and opens a review or ask-question dialogue. Dragging across line numbers selects a range. That range can take a comment or a question.
-
-Each file's toolbar has a button to leave review feedback on that file. Review comments are batched and submitted together, the way other Git hosts batch a review.
+These parts are not in the prototype. The context menu does not ask a language model. Review notes are not uploaded to GitHub, GitLab, or Amendable. Cmd-click or Ctrl-click on a third-party or standard-library symbol does not open a doc page. How a symbol would map to a doc page is still an open question, and the app does not invent that index.
 
 ## MCP and skills
 

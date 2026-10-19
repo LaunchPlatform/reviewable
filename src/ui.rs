@@ -25,6 +25,9 @@ use crate::graph::PlacedNode;
 use crate::highlight::Highlighted;
 use crate::highlight::TokenKind;
 use crate::highlight::TokenSpan;
+use crate::shell::SymbolActivation;
+use crate::shell::file_click_opens_new_tab;
+use crate::shell::symbol_activation;
 use crate::symbols::CallPath;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
@@ -75,6 +78,18 @@ pub struct ReviewApp {
     /// Character columns of a call expression the next jump should select.
     jump_span: Option<(usize, usize)>,
     edge_cursor: Option<EdgeCursor>,
+    tabs: crate::shell::TabStrip,
+    /// Selection for each tab, in the same order as `tabs`.
+    selections: Vec<Option<CodeSelection>>,
+    restoring: bool,
+    hunk_at: u32,
+    notes: Vec<crate::shell::Note>,
+    draft: Option<crate::shell::NoteDraft>,
+    notes_open: bool,
+    gutter: Option<GutterDrag>,
+    /// Name of a graph block hovered on the previous frame.
+    occurrence: Option<String>,
+    note_edit_id: Option<egui::Id>,
 }
 
 struct IndexWait {
@@ -132,6 +147,8 @@ struct Session {
     highlight_line: Option<u32>,
     scroll_line: Option<u32>,
     scroll_name: String,
+    /// Name to land on after a jump. `scroll_name` is taken when the motion starts.
+    land_name: String,
 }
 
 enum Center {
@@ -172,6 +189,7 @@ struct IdentHit {
     line: Option<u32>,
     token: egui::Rect,
     jump: bool,
+    new_tab: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +219,30 @@ struct RowGeom {
     origin: egui::Pos2,
     rect: egui::Rect,
     galley: std::sync::Arc<egui::Galley>,
+    line_no: Option<u32>,
+}
+
+struct GutterDrag {
+    anchor: u32,
+    head: u32,
+    side: u8,
+}
+
+#[derive(Clone)]
+struct MenuIdent {
+    name: String,
+    file: String,
+    line: Option<u32>,
+}
+
+enum MenuPick {
+    CallPath(String),
+    Open {
+        name: String,
+        file: String,
+        line: Option<u32>,
+        new_tab: bool,
+    },
 }
 
 #[derive(Default)]
@@ -214,6 +256,8 @@ struct CodeState {
     suppress_press: bool,
     /// Set by the right-click Copy item. Handled after the menu closes.
     copy_menu: bool,
+    menu_ident: Option<MenuIdent>,
+    menu_pick: Option<MenuPick>,
 }
 
 struct JumpMotion {
@@ -243,6 +287,7 @@ struct PointerFrame {
     shift: bool,
     jump: bool,
     double: bool,
+    alt: bool,
 }
 
 struct PaintEnv<'a> {
@@ -250,6 +295,9 @@ struct PaintEnv<'a> {
     pointer: PointerFrame,
     line: Option<u32>,
     index: Option<&'a SymbolIndex>,
+    tab_id: u64,
+    occurrence: Option<&'a str>,
+    gutter_span: Option<(u8, u32, u32)>,
     /// 0..1 brightness added to the jump target while the scroll eases in.
     pulse: f32,
     scroll_line: Option<u32>,
@@ -276,8 +324,6 @@ enum Cmd {
     Refresh,
     Review(String),
     Base(String),
-    Change(String),
-    File(String),
     Focus {
         name: String,
         file: String,
@@ -288,6 +334,7 @@ enum Cmd {
         file: String,
         line: Option<u32>,
         from_diff: bool,
+        new_tab: bool,
     },
     CallPath(String),
     OpenSymbol {
@@ -302,6 +349,21 @@ enum Cmd {
         from: String,
         to: String,
     },
+    Change {
+        path: String,
+        new_tab: bool,
+    },
+    File {
+        path: String,
+        new_tab: bool,
+    },
+    Back,
+    Forward,
+    SelectTab(usize),
+    CloseTab(usize),
+    RevealLine(u32),
+    FileNote,
+    ToggleNotes,
 }
 
 impl ReviewApp {
@@ -336,6 +398,16 @@ impl ReviewApp {
             explain_handle_x: None,
             jump_span: None,
             edge_cursor: None,
+            tabs: crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
+            selections: vec![None],
+            restoring: false,
+            hunk_at: 0,
+            notes: Vec::new(),
+            draft: None,
+            notes_open: false,
+            gutter: None,
+            occurrence: None,
+            note_edit_id: None,
         };
         if !app.path_input.is_empty() {
             app.open_input();
@@ -523,6 +595,14 @@ impl ReviewApp {
                 Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
             };
         let first_change = changes.first().map(|file| file.path.clone());
+        let same_root = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == root);
+        if !same_root {
+            self.notes.clear();
+            self.notes_open = false;
+        }
         self.session = Some(Session {
             root,
             branches: repo.branches,
@@ -543,7 +623,14 @@ impl ReviewApp {
             highlight_line: None,
             scroll_line: None,
             scroll_name: String::new(),
+            land_name: String::new(),
         });
+        self.tabs = crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank());
+        self.selections = vec![None];
+        self.gutter = None;
+        self.occurrence = None;
+        self.hunk_at = 0;
+        self.draft = None;
         self.error = compare_error;
         if let Some(path) = first_change {
             self.show_diff(&path);
@@ -662,15 +749,20 @@ impl ReviewApp {
                     };
                     session.highlight_line = scroll_to;
                     session.scroll_line = scroll_to;
-                    session.scroll_name = if scroll_to.is_some() {
+                    let landed = if scroll_to.is_some() {
                         name.to_owned()
                     } else {
                         String::new()
                     };
+                    session.land_name.clone_from(&landed);
+                    session.scroll_name = landed;
                 }
                 self.jump = None;
                 if scroll_to.is_none() {
                     self.jump_span = None;
+                    if !self.restoring {
+                        self.hunk_at = 0;
+                    }
                 }
                 self.start_highlight();
             }
@@ -684,10 +776,12 @@ impl ReviewApp {
     fn note_split_file(&mut self, path: &str) {
         if self.split_path != path {
             self.split_path = path.to_owned();
-            self.split_ratio = 0.5;
-            self.divider_drag = false;
-            self.split_divider = None;
-            self.split_track = None;
+            if !self.restoring {
+                self.split_ratio = 0.5;
+                self.divider_drag = false;
+                self.split_divider = None;
+                self.split_track = None;
+            }
         }
     }
 
@@ -706,11 +800,13 @@ impl ReviewApp {
                     };
                     session.highlight_line = scroll_to;
                     session.scroll_line = scroll_to;
-                    session.scroll_name = if scroll_to.is_some() {
+                    let landed = if scroll_to.is_some() {
                         name.to_owned()
                     } else {
                         String::new()
                     };
+                    session.land_name.clone_from(&landed);
+                    session.scroll_name = landed;
                 }
                 self.jump = None;
                 if scroll_to.is_none() {
@@ -749,6 +845,232 @@ impl ReviewApp {
         }
     }
 
+    fn capture(&self) -> crate::shell::ViewSnapshot {
+        let Some(session) = &self.session else {
+            return self.tabs.active().view.clone();
+        };
+        let (path, kind) = match &session.center {
+            Center::None => (String::new(), crate::shell::ViewKind::None),
+            Center::Diff { path, .. } => (path.clone(), crate::shell::ViewKind::Diff),
+            Center::File { path, .. } => (path.clone(), crate::shell::ViewKind::File),
+        };
+        crate::shell::ViewSnapshot {
+            path,
+            kind,
+            line: session.highlight_line.unwrap_or(0),
+            name: session.land_name.clone(),
+            review: session.review_branch.clone(),
+            base: session.base_branch.clone(),
+            split: self.diff_mode == DiffMode::Split,
+            split_ratio: self.split_ratio,
+            hunk_at: self.hunk_at,
+        }
+    }
+
+    fn sync_tab(&mut self) {
+        if self.restoring {
+            return;
+        }
+        let view = self.capture();
+        let index = self.tabs.active_index();
+        self.tabs.active_mut().view = view;
+        if let Some(slot) = self.selections.get_mut(index) {
+            *slot = self.code.selection;
+        }
+    }
+
+    fn jumped_view(
+        &self,
+        path: &str,
+        line: u32,
+        name: &str,
+        from_diff: bool,
+    ) -> crate::shell::ViewSnapshot {
+        let mut view = self.capture();
+        if view.path != path {
+            view.split_ratio = 0.5;
+        }
+        view.path = path.to_owned();
+        view.kind = if from_diff {
+            crate::shell::ViewKind::Diff
+        } else {
+            crate::shell::ViewKind::File
+        };
+        view.line = line;
+        view.name = name.to_owned();
+        view.hunk_at = 0;
+        view
+    }
+
+    fn navigate(&mut self, dest: crate::shell::ViewSnapshot, new_tab: bool) {
+        self.sync_tab();
+        if new_tab {
+            self.tabs.open_new(dest.clone());
+            self.selections.push(None);
+            self.restore(&dest, None, true);
+        } else {
+            self.tabs.record_jump(dest.clone());
+            self.restore(&dest, None, true);
+        }
+    }
+
+    fn restore(
+        &mut self,
+        view: &crate::shell::ViewSnapshot,
+        selection: Option<CodeSelection>,
+        force_scroll: bool,
+    ) {
+        self.restoring = true;
+        self.diff_mode = if view.split {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
+        self.split_ratio = view.split_ratio;
+        self.split_path = view.path.clone();
+        self.hunk_at = view.hunk_at;
+        self.jump_span = None;
+        if self.session.is_some() {
+            self.assign_branches(&view.base, &view.review);
+            let scroll = (force_scroll && view.line > 0).then_some(view.line);
+            match view.kind {
+                crate::shell::ViewKind::None => {
+                    if let Some(session) = &mut self.session {
+                        session.center = Center::None;
+                        session.highlight_line = None;
+                        session.scroll_line = None;
+                        session.land_name.clear();
+                    }
+                }
+                crate::shell::ViewKind::Diff => {
+                    if let Some(line) = scroll {
+                        match jump_load(true, &view.path, line, &view.name) {
+                            JumpLoad::Diff {
+                                path,
+                                line,
+                                name,
+                                context,
+                            } => self.show_diff_at(&path, line, &name, context),
+                            JumpLoad::File { path, line, name } => {
+                                self.show_file(&path, Some(line), &name);
+                            }
+                        }
+                    } else {
+                        self.show_diff(&view.path);
+                        if view.line > 0
+                            && let Some(session) = &mut self.session
+                        {
+                            session.highlight_line = Some(view.line);
+                            session.land_name.clone_from(&view.name);
+                        }
+                    }
+                }
+                crate::shell::ViewKind::File => {
+                    self.show_file(&view.path, scroll, &view.name);
+                    if scroll.is_none()
+                        && view.line > 0
+                        && let Some(session) = &mut self.session
+                    {
+                        session.highlight_line = Some(view.line);
+                        session.land_name.clone_from(&view.name);
+                    }
+                }
+            }
+        }
+        self.code.selection = selection;
+        self.code.focused = selection.is_some();
+        if let Some(session) = &self.session {
+            self.code.view_key = view_key(session, self.diff_mode);
+        }
+        self.restoring = false;
+    }
+
+    fn assign_branches(&mut self, base: &str, review: &str) {
+        let same = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.base_branch == base && session.review_branch == review);
+        if same {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            session.base_branch = base.to_owned();
+            session.review_branch = review.to_owned();
+        }
+        let (root, base, review) = {
+            let Some(session) = &self.session else {
+                return;
+            };
+            (
+                session.root.clone(),
+                session.base_branch.clone(),
+                session.review_branch.clone(),
+            )
+        };
+        match crate::git::compare(&root, &base, &review) {
+            Ok(compared) => {
+                if let Some(session) = &mut self.session {
+                    session.changes = compared.files;
+                    session.three_dot = compared.three_dot;
+                    session.compare_note = compared.note;
+                }
+                self.error = None;
+            }
+            Err(err) => {
+                self.error = Some(err.to_string());
+                if let Some(session) = &mut self.session {
+                    session.changes.clear();
+                }
+            }
+        }
+    }
+
+    fn go_back_tab(&mut self) {
+        self.sync_tab();
+        let Some(previous) = self.tabs.go_back() else {
+            return;
+        };
+        self.restore(&previous, None, true);
+    }
+
+    fn go_forward_tab(&mut self) {
+        self.sync_tab();
+        let Some(next) = self.tabs.go_forward() else {
+            return;
+        };
+        self.restore(&next, None, true);
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        if index == self.tabs.active_index() {
+            return;
+        }
+        self.sync_tab();
+        let Some(view) = self.tabs.select(index) else {
+            return;
+        };
+        let selection = self.selections.get(index).cloned().flatten();
+        self.restore(&view, selection, false);
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        self.sync_tab();
+        let current_id = self.tabs.active().id;
+        let Some(view) = self.tabs.close(index) else {
+            return;
+        };
+        self.selections.remove(index);
+        if self.tabs.active().id == current_id {
+            return;
+        }
+        let selection = self
+            .selections
+            .get(self.tabs.active_index())
+            .cloned()
+            .flatten();
+        self.restore(&view, selection, false);
+    }
+
     fn apply(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::OpenPath => self.open_input(),
@@ -762,8 +1084,14 @@ impl ReviewApp {
             }
             Cmd::Review(branch) => self.set_review(branch),
             Cmd::Base(branch) => self.set_base(branch),
-            Cmd::Change(path) => self.show_diff(&path),
-            Cmd::File(path) => self.show_file(&path, None, ""),
+            Cmd::Change { path, new_tab } => {
+                let dest = self.jumped_view(&path, 0, "", true);
+                self.navigate(dest, new_tab);
+            }
+            Cmd::File { path, new_tab } => {
+                let dest = self.jumped_view(&path, 0, "", false);
+                self.navigate(dest, new_tab);
+            }
             Cmd::Focus { name, file, line } => {
                 let info = self.cursor_from(&name, &file, line);
                 if let Some(session) = &mut self.session {
@@ -775,30 +1103,20 @@ impl ReviewApp {
                 file,
                 line,
                 from_diff,
+                new_tab,
             } => {
                 self.jump_span = None;
                 let info = self.cursor_from(&name, &file, line);
-                let dest = info
+                let found = info
                     .best
                     .as_ref()
-                    .map(|symbol| (symbol.path.clone(), symbol.start_line));
+                    .map(|symbol| (symbol.path.clone(), symbol.start_line, symbol.name.clone()));
                 if let Some(session) = &mut self.session {
                     session.cursor = Some(info);
                 }
-                if let Some((path, line)) = dest {
-                    match jump_load(from_diff, &path, line, &name) {
-                        JumpLoad::Diff {
-                            path,
-                            line,
-                            name,
-                            context,
-                        } => {
-                            self.show_diff_at(&path, line, &name, context);
-                        }
-                        JumpLoad::File { path, line, name } => {
-                            self.show_file(&path, Some(line), &name);
-                        }
-                    }
+                if let Some((path, line, landed)) = found {
+                    let dest = self.jumped_view(&path, line, &landed, from_diff);
+                    self.navigate(dest, new_tab);
                 }
             }
             Cmd::CallPath(name) => self.store_call_path(&name),
@@ -808,20 +1126,9 @@ impl ReviewApp {
                     .session
                     .as_ref()
                     .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
-                let info_path = path.clone();
-                let info_name = name.clone();
-                match jump_load(from_diff, &path, line, &name) {
-                    JumpLoad::Diff {
-                        path,
-                        line,
-                        name,
-                        context,
-                    } => self.show_diff_at(&path, line, &name, context),
-                    JumpLoad::File { path, line, name } => {
-                        self.show_file(&path, Some(line), &name);
-                    }
-                }
-                let info = self.cursor_from(&info_name, &info_path, Some(line));
+                let dest = self.jumped_view(&path, line, &name, from_diff);
+                self.navigate(dest, false);
+                let info = self.cursor_from(&name, &path, Some(line));
                 if let Some(session) = &mut self.session {
                     session.cursor = Some(info);
                 }
@@ -839,6 +1146,26 @@ impl ReviewApp {
                     self.open_input();
                 }
             }
+            Cmd::Back => self.go_back_tab(),
+            Cmd::Forward => self.go_forward_tab(),
+            Cmd::SelectTab(index) => self.select_tab(index),
+            Cmd::CloseTab(index) => self.close_tab(index),
+            Cmd::RevealLine(line) => {
+                self.hunk_at = line;
+                self.jump_span = None;
+                if let Some(session) = &mut self.session {
+                    session.highlight_line = Some(line);
+                    session.scroll_line = Some(line);
+                    session.scroll_name.clear();
+                    session.land_name.clear();
+                }
+            }
+            Cmd::FileNote => {
+                if let Some(path) = self.session.as_ref().and_then(selected_path) {
+                    self.draft = Some(crate::shell::NoteDraft::on_file(path));
+                }
+            }
+            Cmd::ToggleNotes => self.notes_open = !self.notes_open,
         }
     }
 
@@ -857,16 +1184,10 @@ impl ReviewApp {
             .session
             .as_ref()
             .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
-        self.jump_span = Some((site.start_col, site.end_col));
-        match jump_load(from_diff, &site.path, site.line, &site.callee) {
-            JumpLoad::Diff {
-                path,
-                line,
-                name,
-                context,
-            } => self.show_diff_at(&path, line, &name, context),
-            JumpLoad::File { path, line, name } => self.show_file(&path, Some(line), &name),
-        }
+        let span = (site.start_col, site.end_col);
+        let dest = self.jumped_view(&site.path, site.line, &site.callee, from_diff);
+        self.navigate(dest, false);
+        self.jump_span = Some(span);
     }
 
     fn store_call_path(&mut self, name: &str) {
@@ -1000,7 +1321,10 @@ impl ReviewApp {
             let label = change_label(file);
             let job = change_job(ui, &label, file.stat);
             if ui.selectable_label(on, job).clicked() {
-                cmds.push(Cmd::Change(file.path.clone()));
+                cmds.push(Cmd::Change {
+                    path: file.path.clone(),
+                    new_tab: file_click_opens_new_tab(ctrl_or_cmd(ui)),
+                });
             }
         }
     }
@@ -1015,11 +1339,17 @@ impl ReviewApp {
         show_tree(ui, &session.tree, 0, selected, cmds);
     }
 
-    fn explain(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+    fn explain(
+        &mut self,
+        ui: &mut egui::Ui,
+        cmds: &mut Vec<Cmd>,
+        editor_symbol: Option<&str>,
+    ) -> Option<String> {
         let show_path = self
             .session
             .as_ref()
             .is_some_and(|session| session.call_path.is_some());
+        let mut node_hover = None;
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Explain").strong());
             if self.explain_expanded {
@@ -1040,7 +1370,7 @@ impl ReviewApp {
             if let Some(session) = &self.session
                 && let Some(path) = &session.call_path
             {
-                show_call_path(ui, path, &session.index, cmds);
+                node_hover = show_call_path(ui, path, &session.index, cmds, editor_symbol);
                 match &session.cursor {
                     Some(cursor) => show_cursor_line(ui, cursor),
                     None => {
@@ -1100,6 +1430,155 @@ impl ReviewApp {
                     }
                 }
             });
+        node_hover
+    }
+
+    fn tab_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(self.tabs.can_back(), egui::Button::new("←"))
+                .on_hover_text("Back in this tab")
+                .clicked()
+            {
+                cmds.push(Cmd::Back);
+            }
+            if ui
+                .add_enabled(self.tabs.can_forward(), egui::Button::new("→"))
+                .on_hover_text("Forward in this tab")
+                .clicked()
+            {
+                cmds.push(Cmd::Forward);
+            }
+            let active = self.tabs.active_index();
+            let count = self.tabs.len();
+            let labels: Vec<String> = self
+                .tabs
+                .tabs()
+                .iter()
+                .map(|tab| crate::shell::tab_label(&tab.view))
+                .collect();
+            for (index, label) in labels.into_iter().enumerate() {
+                ui.push_id(index, |ui| {
+                    if ui.selectable_label(index == active, label).clicked() {
+                        cmds.push(Cmd::SelectTab(index));
+                    }
+                    if count > 1 && ui.small_button("×").on_hover_text("Close tab").clicked() {
+                        cmds.push(Cmd::CloseTab(index));
+                    }
+                });
+            }
+        });
+    }
+
+    fn notes_window(&mut self, ctx: &egui::Context) {
+        let mut save = false;
+        let mut cancel = false;
+        let mut edit_id = None;
+        if let Some(draft) = &mut self.draft {
+            let place = if draft.file_level {
+                "whole file".to_owned()
+            } else if draft.start_line == draft.end_line {
+                format!("line {}", draft.start_line)
+            } else {
+                format!("lines {}-{}", draft.start_line, draft.end_line)
+            };
+            egui::Window::new("Comment on this machine")
+                .collapsible(false)
+                .resizable(true)
+                .default_width(380.0)
+                .show(ctx, |ui| {
+                    ui.label(format!("{} · {place}", draft.path));
+                    ui.checkbox(&mut draft.question, "Question")
+                        .on_hover_text("Stored on this machine. Not sent to a language model.");
+                    let edit = ui.add(
+                        egui::TextEdit::multiline(&mut draft.body)
+                            .desired_width(340.0)
+                            .desired_rows(4)
+                            .hint_text("Stays on this machine"),
+                    );
+                    edit_id = Some(edit.id);
+                    ui.label("This note is not uploaded.");
+                    if ui.button("Save on this machine").clicked() {
+                        save = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+        }
+        self.note_edit_id = edit_id;
+        if save {
+            if let Some(draft) = self.draft.take() {
+                crate::shell::store_range_note(
+                    &mut self.notes,
+                    &draft.path,
+                    draft.start_line,
+                    draft.end_line,
+                    &draft.body,
+                    draft.question,
+                    draft.file_level,
+                );
+                self.notes_open = true;
+            }
+        } else if cancel {
+            self.draft = None;
+        }
+        if !self.notes_open {
+            return;
+        }
+        let mut open = true;
+        let mut submitted = Vec::new();
+        egui::Window::new("Notes on this machine")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label("Nothing in this list is uploaded.");
+                if self.notes.is_empty() {
+                    ui.label("No notes yet.");
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (index, note) in self.notes.iter().enumerate() {
+                            ui.separator();
+                            let place = if note.file_level {
+                                format!("{} · whole file", note.path)
+                            } else if note.start_line == note.end_line {
+                                format!("{} · line {}", note.path, note.start_line)
+                            } else {
+                                format!(
+                                    "{} · lines {}-{}",
+                                    note.path, note.start_line, note.end_line
+                                )
+                            };
+                            ui.label(place);
+                            if note.question {
+                                ui.label("Question");
+                            }
+                            if !note.body.is_empty() {
+                                ui.label(&note.body);
+                            }
+                            ui.push_id(index, |ui| {
+                                if note.submitted {
+                                    ui.label("Submitted on this machine");
+                                } else if ui.button("Mark submitted on this machine").clicked() {
+                                    submitted.push(index);
+                                }
+                            });
+                        }
+                    });
+            });
+        for index in submitted {
+            if let Some(note) = self.notes.get_mut(index) {
+                crate::shell::mark_submitted_on_this_machine(note);
+            }
+        }
+        if !open {
+            self.notes_open = false;
+        }
     }
 
     fn picker_window(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
@@ -1197,7 +1676,41 @@ impl ReviewApp {
         {
             jump.place_caret = false;
         }
-        if input.pressed && !input.jump && !input.double && !self.code.suppress_press {
+        let plain_gutter = input.pressed
+            && !input.double
+            && !input.jump
+            && !input.alt
+            && !self.code.suppress_press;
+        if plain_gutter
+            && let Some(pos) = input.pos
+            && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
+        {
+            self.gutter = Some(GutterDrag {
+                anchor: line,
+                head: line,
+                side,
+            });
+            self.code.suppress_press = true;
+        }
+        if let Some(pos) = input.pos
+            && let Some(drag) = &mut self.gutter
+            && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
+            && side == drag.side
+        {
+            drag.head = line;
+        }
+        if !input.down
+            && let Some(drag) = self.gutter.take()
+            && let Some(path) = self.session.as_ref().and_then(selected_path)
+        {
+            self.draft = Some(crate::shell::NoteDraft::from_lines(
+                path,
+                drag.anchor,
+                drag.head,
+            ));
+        }
+        if input.pressed && !input.jump && !input.alt && !input.double && !self.code.suppress_press
+        {
             if let Some(pos) = input.pos
                 && let Some(hit) = loc_at(&self.code.geoms, pos)
             {
@@ -1433,7 +1946,17 @@ impl eframe::App for ReviewApp {
         let mut divider = None;
         let mut track = None;
         let ratio = self.split_ratio;
+        let occurrence = self.occurrence.clone();
+        let gutter_span = self.gutter.as_ref().map(|drag| {
+            let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
+            (drag.side, start, end)
+        });
+        let tab_id = self.tabs.active().id;
+        let hunk_at = self.hunk_at;
+        let note_count = self.notes.len();
+        let mut editor_symbol = None;
         column_ui(ui, rects.center, "col-center", |ui| {
+            self.tab_bar(ui, &mut cmds);
             hit = paint_center(
                 ui,
                 CenterPaint {
@@ -1445,16 +1968,28 @@ impl eframe::App for ReviewApp {
                     split_ratio: ratio,
                     divider: &mut divider,
                     track: &mut track,
+                    cmds: &mut cmds,
+                    tab_id,
+                    occurrence: occurrence.as_deref(),
+                    gutter_span,
+                    hunk_at,
+                    note_count,
                 },
             );
+            editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
         });
+        let mut node_hover = None;
         column_ui(ui, rects.right, "col-explain", |ui| {
             if self.explain_open {
-                self.explain(ui, &mut cmds);
+                node_hover = self.explain(ui, &mut cmds, editor_symbol.as_deref());
             } else if ui.button("›").on_hover_text("Show explain").clicked() {
                 self.explain_open = true;
             }
         });
+        self.occurrence = node_hover
+            .as_deref()
+            .map(crate::shell::symbol_name_from_node)
+            .map(str::to_owned);
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         if !self.explain_expanded {
             ui.painter()
@@ -1494,7 +2029,7 @@ impl eframe::App for ReviewApp {
         if dragging {
             self.hover = None;
         } else if let Some(hit) = hit {
-            if hit.jump {
+            if hit.jump || hit.new_tab {
                 let from_diff = self
                     .session
                     .as_ref()
@@ -1504,6 +2039,7 @@ impl eframe::App for ReviewApp {
                     file: hit.file.clone(),
                     line: hit.line,
                     from_diff,
+                    new_tab: hit.new_tab,
                 });
             } else {
                 cmds.push(Cmd::Focus {
@@ -1545,6 +2081,48 @@ impl eframe::App for ReviewApp {
             }
         }
         self.picker_window(ui.ctx(), &mut cmds);
+        self.notes_window(ui.ctx());
+        if let Some(pick) = self.code.menu_pick.take() {
+            match pick {
+                MenuPick::CallPath(name) => cmds.push(Cmd::CallPath(name)),
+                MenuPick::Open {
+                    name,
+                    file,
+                    line,
+                    new_tab,
+                } => {
+                    let from_diff = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                    cmds.push(Cmd::Goto {
+                        name,
+                        file,
+                        line,
+                        from_diff,
+                        new_tab,
+                    });
+                }
+            }
+        }
+        let typing = ui.ctx().memory(|mem| {
+            self.path_edit_id.is_some_and(|id| mem.has_focus(id))
+                || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
+        });
+        let (mouse_back, mouse_forward, alt_left, alt_right) = ui.ctx().input(|input| {
+            (
+                input.pointer.button_pressed(egui::PointerButton::Extra1),
+                input.pointer.button_pressed(egui::PointerButton::Extra2),
+                input.modifiers.alt && input.key_pressed(egui::Key::ArrowLeft),
+                input.modifiers.alt && input.key_pressed(egui::Key::ArrowRight),
+            )
+        });
+        if mouse_back || (alt_left && !typing) {
+            cmds.push(Cmd::Back);
+        }
+        if mouse_forward || (alt_right && !typing) {
+            cmds.push(Cmd::Forward);
+        }
         if let Some(hover) = &self.hover
             && toolbar_underline_name(Some(&hover.name), true).is_some()
         {
@@ -1565,6 +2143,7 @@ impl eframe::App for ReviewApp {
         for cmd in cmds {
             self.apply(cmd);
         }
+        self.sync_tab();
     }
 }
 
@@ -1577,6 +2156,12 @@ struct CenterPaint<'a> {
     split_ratio: f32,
     divider: &'a mut Option<egui::Rect>,
     track: &'a mut Option<egui::Rect>,
+    cmds: &'a mut Vec<Cmd>,
+    tab_id: u64,
+    occurrence: Option<&'a str>,
+    gutter_span: Option<(u8, u32, u32)>,
+    hunk_at: u32,
+    note_count: usize,
 }
 
 fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
@@ -1589,6 +2174,12 @@ fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
         split_ratio,
         divider,
         track,
+        cmds,
+        tab_id,
+        occurrence,
+        gutter_span,
+        hunk_at,
+        note_count,
     } = view;
     let Some(session) = session else {
         code.geoms.clear();
@@ -1606,6 +2197,9 @@ fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
             }
             ui.selectable_value(mode, DiffMode::Unified, "Unified");
             ui.selectable_value(mode, DiffMode::Split, "Split");
+            if ui.button("Note on this file").clicked() {
+                cmds.push(Cmd::FileNote);
+            }
         }
         Center::File {
             path, truncated, ..
@@ -1615,11 +2209,21 @@ fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
             if *truncated {
                 ui.label("first 1 MB");
             }
+            if ui.button("Note on this file").clicked() {
+                cmds.push(Cmd::FileNote);
+            }
         }
         Center::None => {
             ui.label("No file selected");
         }
     });
+    if ui
+        .button(format!("Notes ({note_count})"))
+        .on_hover_text("Notes stored on this machine")
+        .clicked()
+    {
+        cmds.push(Cmd::ToggleNotes);
+    }
     let drawn = view_key(session, *mode);
     if code.view_key != drawn {
         code.view_key = drawn;
@@ -1643,6 +2247,7 @@ fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
             if split {
                 ui.label("Base on the left. Change on the right.");
             }
+            hunk_bar(ui, &parsed.lines, hunk_at, cmds);
             let mut env = PaintEnv {
                 code,
                 pointer: pointer_frame(ui.ctx()),
@@ -1653,6 +2258,9 @@ fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
                 split_ratio,
                 divider,
                 track,
+                tab_id,
+                occurrence,
+                gutter_span,
             };
             show_diff(
                 ui,
@@ -1677,6 +2285,9 @@ fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
                 split_ratio,
                 divider: &mut ignored_divider,
                 track: &mut ignored_track,
+                tab_id,
+                occurrence,
+                gutter_span,
             };
             show_file(
                 ui,
@@ -1751,6 +2362,53 @@ fn empty_state(ui: &mut egui::Ui) {
     ui.monospace("cargo run -- path/to/repo");
 }
 
+fn hunk_bar(ui: &mut egui::Ui, lines: &[DiffLine], current: u32, cmds: &mut Vec<Cmd>) {
+    let marks = crate::diff::hunk_marks(lines);
+    if marks.is_empty() {
+        return;
+    }
+    let previous = crate::diff::prev_hunk_line(lines, current);
+    let next = crate::diff::next_hunk_line(lines, current);
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(previous.is_some(), egui::Button::new("Previous hunk"))
+            .clicked()
+            && let Some(line) = previous
+        {
+            cmds.push(Cmd::RevealLine(line));
+        }
+        for (index, mark) in marks.iter().enumerate() {
+            let label = hunk_button_label(index, &mark.label, mark.line);
+            if ui
+                .push_id(index, |ui| ui.selectable_label(mark.line == current, label))
+                .inner
+                .clicked()
+            {
+                cmds.push(Cmd::RevealLine(mark.line));
+            }
+        }
+        if ui
+            .add_enabled(next.is_some(), egui::Button::new("Next hunk"))
+            .clicked()
+            && let Some(line) = next
+        {
+            cmds.push(Cmd::RevealLine(line));
+        }
+    });
+}
+
+fn hunk_button_label(index: usize, label: &str, line: u32) -> String {
+    let label = label.trim();
+    if label.is_empty() {
+        return format!("Hunk {} · line {line}", index + 1);
+    }
+    let mut short: String = label.chars().take(42).collect();
+    if label.chars().count() > 42 {
+        short.push('…');
+    }
+    format!("{short} · {line}")
+}
+
 fn show_diff(
     ui: &mut egui::Ui,
     path: &str,
@@ -1765,7 +2423,7 @@ fn show_diff(
     } else {
         parsed.lines.len()
     };
-    let salt = format!("diff:{path}:{split}");
+    let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let scroll_line = env.scroll_line;
     let (hit, viewport) = scroll_code(ui, &salt, rows, scroll_line, |ui, index| {
         if split {
@@ -1814,7 +2472,7 @@ fn show_file(
     colored: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let salt = format!("file:{path}");
+    let salt = format!("file:{}:{path}", env.tab_id);
     let scroll_line = env.scroll_line;
     scroll_code(ui, &salt, lines.len(), scroll_line, |ui, index| {
         let line_no = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
@@ -2022,9 +2680,9 @@ fn paint_row(
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
-    let jump = response.clicked() && pointer_wants_jump(env.pointer.jump, env.pointer.double);
     let mut x = rect.left();
     let mut hit = None;
+    let mut saw_secondary_ident = false;
     for (index, ((span, width), galley)) in spans.iter().zip(widths).zip(galleys).enumerate() {
         let side = u8::try_from(index).unwrap_or(u8::MAX);
         let span_rect =
@@ -2048,6 +2706,7 @@ fn paint_row(
         } else if let Some(pos) = env.pointer.pos
             && env.pointer.pressed
             && !env.pointer.jump
+            && !env.pointer.alt
             && !env.pointer.double
             && !env.code.suppress_press
             && span_rect.contains(pos)
@@ -2077,12 +2736,28 @@ fn paint_row(
             origin: text_pos,
             rect: span_rect,
             galley: galley.clone(),
+            line_no: span.no,
         });
         let highlighted = env.line.is_some() && env.line == span.nav_line;
         let pulse = if highlighted { env.pulse } else { 0.0 };
         let (bg, fg) = line_colors(span.kind, highlighted, pulse);
         if bg != egui::Color32::TRANSPARENT {
             painter.rect_filled(span_rect, 0.0, bg);
+        }
+        if let Some((marked_side, start, end)) = env.gutter_span
+            && marked_side == side
+            && let Some(line_no) = span.no
+            && (start..=end).contains(&line_no)
+        {
+            let gutter = egui::Rect::from_min_max(
+                span_rect.left_top(),
+                egui::pos2(text_pos.x, span_rect.bottom()),
+            );
+            painter.rect_filled(
+                gutter,
+                0.0,
+                egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
+            );
         }
         painter.text(
             egui::pos2(span_rect.left() + 4.0, span_rect.top() + 1.0),
@@ -2091,6 +2766,9 @@ fn paint_row(
             font.clone(),
             egui::Color32::from_gray(145),
         );
+        if let Some(name) = env.occurrence {
+            paint_occurrences(&painter, &galley, text_pos, span.text, name);
+        }
         painter.galley(text_pos, galley.clone(), fg);
         paint_text_selection(
             &painter,
@@ -2124,12 +2802,33 @@ fn paint_row(
             && let Some((name, start, end)) = ident_at_cursor(span.text, &galley, pos - text_pos)
         {
             let token = token_rect(&galley, text_pos, start, end);
+            let linkable = span.nav_line.is_some_and(|line_no| {
+                env.index
+                    .is_some_and(|index| index.resolve_at(&name, file, Some(line_no)).is_some())
+            });
+            let activation = symbol_activation(
+                env.pointer.alt,
+                env.pointer.jump,
+                env.pointer.double,
+                linkable,
+            );
+            if response.secondary_clicked() {
+                env.code.menu_ident = Some(MenuIdent {
+                    name: name.clone(),
+                    file: file.to_owned(),
+                    line: span.nav_line,
+                });
+                saw_secondary_ident = true;
+            }
             hit = Some(IdentHit {
                 name,
                 file: file.to_owned(),
                 line: span.nav_line,
                 token,
-                jump,
+                jump: response.clicked()
+                    && activation == SymbolActivation::LocalJump
+                    && pointer_wants_jump(env.pointer.jump, env.pointer.double),
+                new_tab: response.clicked() && activation == SymbolActivation::NewTab,
             });
         }
         x += width;
@@ -2137,13 +2836,46 @@ fn paint_row(
             x += SPLIT_GAP;
         }
     }
-    if selection_nonempty(env.code.selection)
-        && (response.contains_pointer() || response.context_menu_opened())
-    {
+    if response.secondary_clicked() && !saw_secondary_ident {
+        env.code.menu_ident = None;
+    }
+    let show_menu = selection_nonempty(env.code.selection)
+        || env.code.menu_ident.is_some()
+        || response.secondary_clicked()
+        || response.context_menu_opened();
+    if show_menu {
         response.context_menu(|ui| {
-            if ui.button("Copy").clicked() {
+            let can_copy = selection_nonempty(env.code.selection);
+            if ui
+                .add_enabled(can_copy, egui::Button::new("Copy"))
+                .clicked()
+            {
                 env.code.copy_menu = true;
                 ui.close();
+            }
+            if let Some(ident) = env.code.menu_ident.clone() {
+                if ui.button("Call path to here").clicked() {
+                    env.code.menu_pick = Some(MenuPick::CallPath(ident.name.clone()));
+                    ui.close();
+                }
+                if ui.button("Open definition").clicked() {
+                    env.code.menu_pick = Some(MenuPick::Open {
+                        name: ident.name.clone(),
+                        file: ident.file.clone(),
+                        line: ident.line,
+                        new_tab: false,
+                    });
+                    ui.close();
+                }
+                if ui.button("Open in new tab").clicked() {
+                    env.code.menu_pick = Some(MenuPick::Open {
+                        name: ident.name,
+                        file: ident.file,
+                        line: ident.line,
+                        new_tab: true,
+                    });
+                    ui.close();
+                }
             }
         });
     }
@@ -2196,6 +2928,29 @@ fn token_color(kind: TokenKind) -> egui::Color32 {
         TokenKind::Property => egui::Color32::from_rgb(160, 200, 255),
         TokenKind::Punct => egui::Color32::from_rgb(176, 184, 196),
         TokenKind::Variable => egui::Color32::from_rgb(226, 230, 236),
+    }
+}
+
+fn paint_occurrences(
+    painter: &egui::Painter,
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    text: &str,
+    name: &str,
+) {
+    for range in crate::shell::highlight_ranges_for_node(name, &[text]) {
+        let (start, end) = (range.start, range.end);
+        let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
+        let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
+        let rect = egui::Rect::from_min_max(
+            origin + start_pos.min.to_vec2(),
+            origin + egui::vec2(end_pos.min.x.max(start_pos.min.x + 4.0), start_pos.max.y),
+        );
+        painter.rect_filled(
+            rect,
+            2.0,
+            egui::Color32::from_rgba_unmultiplied(255, 196, 64, 110),
+        );
     }
 }
 
@@ -2401,7 +3156,12 @@ fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
         double: input
             .pointer
             .button_double_clicked(egui::PointerButton::Primary),
+        alt: input.modifiers.alt,
     })
+}
+
+fn ctrl_or_cmd(ui: &egui::Ui) -> bool {
+    ui.input(|input| jump_modifiers(input.modifiers))
 }
 
 /// Ctrl/Cmd click jumps. A double-click selects the word and does not jump.
@@ -2558,8 +3318,17 @@ fn char_at(galley: &egui::Galley, origin: egui::Pos2, pos: egui::Pos2) -> usize 
     galley.cursor_from_pos(pos - origin).index.0
 }
 
+fn gutter_line_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<(u8, u32)> {
+    let geom = geoms
+        .iter()
+        .find(|geom| geom.rect.contains(pos) && pos.x < geom.origin.x && geom.line_no.is_some())?;
+    Some((geom.side, geom.line_no?))
+}
+
 fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit> {
-    let geom = geoms.iter().find(|geom| geom.rect.contains(pos))?;
+    let geom = geoms
+        .iter()
+        .find(|geom| geom.rect.contains(pos) && pos.x >= geom.origin.x)?;
     Some(LocHit {
         loc: TextLoc {
             row: geom.row,
@@ -2936,7 +3705,8 @@ fn show_call_path(
     path: &CallPath,
     index: &SymbolIndex,
     cmds: &mut Vec<Cmd>,
-) -> Option<usize> {
+    editor_symbol: Option<&str>,
+) -> Option<String> {
     let drawn = crate::graph::diagram(path, index);
     ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
     ui.label(
@@ -2983,11 +3753,11 @@ fn show_call_path(
     // Interact with the rows before painting the graph so hover is this frame's path.
     // `new_child` does not move the parent cursor, which already sits below the band.
     let hovered = paint_path_list(ui, path_rect, &fitted, cmds);
-    paint_diagram_band(ui, graph_rect, &fitted, hovered, cmds);
+    let node_hover = paint_diagram_band(ui, graph_rect, &fitted, hovered, cmds, editor_symbol);
     if path.truncated {
         ui.label("Caller scan stopped early.");
     }
-    hovered
+    node_hover
 }
 
 fn path_list_height(paths: usize) -> f32 {
@@ -3085,10 +3855,10 @@ fn paint_diagram_band(
     fitted: &Diagram,
     hover: Option<usize>,
     cmds: &mut Vec<Cmd>,
-) {
-    let Some(mut child) = paint_in_rect(ui, "call-diagram", band) else {
-        return;
-    };
+    editor_symbol: Option<&str>,
+) -> Option<String> {
+    let mut child = paint_in_rect(ui, "call-diagram", band)?;
+    let mut node_hover = None;
     egui::ScrollArea::both()
         .id_salt("call-diagram-scroll")
         .auto_shrink([false, false])
@@ -3130,7 +3900,9 @@ fn paint_diagram_band(
             }
             for node in &fitted.nodes {
                 let tone = crate::graph::path_tone(&node.id, highlighted.as_deref(), paths);
-                paint_node(ui, origin, node, tone, cmds);
+                if let Some(id) = paint_node(ui, origin, node, tone, cmds, editor_symbol) {
+                    node_hover = Some(id);
+                }
             }
             if ui.input(|input| input.pointer.primary_clicked())
                 && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
@@ -3158,6 +3930,7 @@ fn paint_diagram_band(
                 }
             }
         });
+    node_hover
 }
 
 fn edge_stroke(tone: PathTone) -> egui::Stroke {
@@ -3177,7 +3950,8 @@ fn paint_node(
     node: &PlacedNode,
     tone: PathTone,
     cmds: &mut Vec<Cmd>,
-) {
+    editor_symbol: Option<&str>,
+) -> Option<String> {
     let rect = egui::Rect::from_min_size(
         origin + egui::vec2(node.x, node.y),
         egui::vec2(node.w, node.h),
@@ -3221,6 +3995,15 @@ fn paint_node(
         egui::Stroke::new(width, stroke_color),
         egui::StrokeKind::Inside,
     );
+    let linked = editor_symbol == Some(node.name.as_str());
+    if linked || response.hovered() {
+        painter.rect_stroke(
+            rect,
+            8.0,
+            egui::Stroke::new(2.8, visuals.hyperlink_color),
+            egui::StrokeKind::Outside,
+        );
+    }
     let name_color = tone_color(visuals.strong_text_color(), tone);
     let kind_color = tone_color(visuals.weak_text_color(), tone);
     let inner = (rect.width() - 16.0).max(8.0);
@@ -3249,6 +4032,7 @@ fn paint_node(
             name: node.name.clone(),
         });
     }
+    response.hovered().then(|| node.id.clone())
 }
 
 fn paint_fitted_label(
@@ -3302,7 +4086,10 @@ fn show_tree(
         } else {
             let on = selected == Some(child.rel.as_str());
             if ui.selectable_label(on, &child.name).clicked() {
-                cmds.push(Cmd::File(child.rel.clone()));
+                cmds.push(Cmd::File {
+                    path: child.rel.clone(),
+                    new_tab: file_click_opens_new_tab(ctrl_or_cmd(ui)),
+                });
             }
         }
     }

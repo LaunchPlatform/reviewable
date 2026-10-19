@@ -208,9 +208,72 @@ fn parse_hunk_start(value: &str) -> Option<u32> {
     head.parse().ok()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HunkMark {
+    pub label: String,
+    pub line: u32,
+}
+
+/// First source line of each hunk. `line` is the new side, or the old side
+/// when the hunk only removes lines. A header with no function context still counts.
+pub fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
+    let mut marks = Vec::new();
+    let mut last_new: Option<u32> = None;
+    let mut last_old: Option<u32> = None;
+    let mut pending_label: Option<String> = None;
+    let mut after_hunk = false;
+    for line in lines {
+        if line.kind == LineKind::Hunk {
+            pending_label = Some(line.text.clone());
+            after_hunk = true;
+            continue;
+        }
+        let Some(number) = line.new_no.or(line.old_no) else {
+            continue;
+        };
+        let new_break = line
+            .new_no
+            .is_some_and(|next| last_new.is_some_and(|prev| next != prev + 1));
+        let old_break = line
+            .old_no
+            .is_some_and(|next| last_old.is_some_and(|prev| next != prev + 1));
+        if marks.is_empty() || after_hunk || new_break || old_break {
+            marks.push(HunkMark {
+                label: pending_label.take().unwrap_or_default(),
+                line: number,
+            });
+            after_hunk = false;
+            pending_label = None;
+        }
+        if let Some(next) = line.new_no {
+            last_new = Some(next);
+        }
+        if let Some(next) = line.old_no {
+            last_old = Some(next);
+        }
+    }
+    marks
+}
+
+/// Line the Next hunk control moves to. `current` is the line already shown.
+pub fn next_hunk_line(lines: &[DiffLine], current: u32) -> Option<u32> {
+    hunk_marks(lines)
+        .into_iter()
+        .map(|mark| mark.line)
+        .find(|line| *line > current)
+}
+
+pub fn prev_hunk_line(lines: &[DiffLine], current: u32) -> Option<u32> {
+    hunk_marks(lines)
+        .into_iter()
+        .map(|mark| mark.line)
+        .rfind(|line| *line < current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::LineKind;
+    use super::next_hunk_line;
     use super::parse_unified;
 
     #[test]
@@ -279,5 +342,19 @@ diff --git a/a.rs b/a.rs
         assert!(binary.binary);
         assert!(binary.lines.is_empty());
         assert!(binary.note.is_some());
+    }
+
+    #[test]
+    fn hunk_control_reports_the_next_hunk_line() {
+        let diff = "\
+@@ -1,2 +1,2 @@
+ alpha
+-old
++new
+@@ -40,1 +40,1 @@ later
+ beta
+";
+        let parsed = parse_unified(diff);
+        assert_eq!(next_hunk_line(&parsed.lines, 1), Some(40));
     }
 }

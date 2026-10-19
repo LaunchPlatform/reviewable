@@ -2,6 +2,7 @@ mod diff;
 mod git;
 mod graph;
 mod highlight;
+mod shell;
 mod symbols;
 mod ui;
 
