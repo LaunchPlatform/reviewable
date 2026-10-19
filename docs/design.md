@@ -184,6 +184,10 @@ egui lays out the text. Parley is not a dependency of this shell.
 
 `cargo-deny`, nextest, typos, and coverage are not wired up yet. The gate for this prototype is fmt, clippy, and `cargo test`.
 
+## Full context
+
+The intended diff does not hide unchanged lines. Reviewing code needs the whole file. This is not a text adventure, where the surroundings are revealed a screen at a time. Context is too important to collapse. Changed lines are highlighted inside that full context.
+
 ## Later
 
 None of this is in the prototype. More than one tab can be open, and each tab is a viewing context for code, closer to a browser tab than to a traditional IDE text tab.
