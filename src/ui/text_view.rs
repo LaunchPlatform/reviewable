@@ -18,10 +18,15 @@ use super::MenuPick;
 use super::RowGeom;
 use super::Session;
 use super::TextLoc;
+use crate::diff::DeletionClick;
+use crate::diff::DeletionMark;
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
 use crate::diff::ParsedDiff;
 use crate::diff::SplitRow;
+use crate::diff::UnifiedModel;
+use crate::diff::UnifiedRow;
+use crate::diff::deletion_click;
 use crate::highlight::Highlighted;
 use crate::highlight::TokenKind;
 use crate::highlight::TokenSpan;
@@ -65,6 +70,10 @@ pub(super) struct PaintEnv<'a> {
     track: &'a mut Option<egui::Rect>,
     find_hits: &'a [super::find::TextHit],
     find_active: Option<usize>,
+    /// Extra gutter width reserved for deletion marks. Zero in split and file view.
+    gutter_extra: f32,
+    open_deletion: &'a mut Option<usize>,
+    deletion_popup: &'a mut Option<egui::Rect>,
 }
 
 pub(super) struct CenterPaint<'a> {
@@ -84,6 +93,8 @@ pub(super) struct CenterPaint<'a> {
     pub(super) note_count: usize,
     pub(super) find_hits: &'a [super::find::TextHit],
     pub(super) find_active: Option<usize>,
+    pub(super) open_deletion: &'a mut Option<usize>,
+    pub(super) deletion_popup: &'a mut Option<egui::Rect>,
 }
 
 pub(super) struct Span<'a> {
@@ -129,13 +140,18 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         note_count,
         find_hits,
         find_active,
+        open_deletion,
+        deletion_popup,
     } = view;
+    *deletion_popup = None;
     let Some(session) = session else {
         code.geoms.clear();
+        code.deletion_marks.clear();
         empty_state(ui);
         return None;
     };
     code.geoms.clear();
+    code.deletion_marks.clear();
     let mode = &mut *mode;
     ui.horizontal_wrapped(|ui| match &session.center {
         Center::Diff { path, fallback, .. } => {
@@ -178,6 +194,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code.view_key = drawn;
         code.selection = None;
         code.focused = false;
+        code.deletion_marks.clear();
+        *open_deletion = None;
     }
     match &session.center {
         Center::None => {
@@ -212,6 +230,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 gutter_span,
                 find_hits,
                 find_active,
+                gutter_extra: 0.0,
+                open_deletion,
+                deletion_popup,
             };
             show_diff(
                 ui,
@@ -241,6 +262,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 gutter_span,
                 find_hits,
                 find_active,
+                gutter_extra: 0.0,
+                open_deletion,
+                deletion_popup,
             };
             show_file(
                 ui,
@@ -376,15 +400,36 @@ pub(super) fn show_diff(
     old_side: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let rows = if split {
-        parsed.rows.len()
+    let unified = if split {
+        None
     } else {
-        parsed.lines.len()
+        Some(crate::diff::unified_model(&parsed.lines))
+    };
+    if let Some(model) = &unified {
+        let stale = env
+            .open_deletion
+            .is_some_and(|index| model.marks.get(index).is_none());
+        if stale {
+            *env.open_deletion = None;
+        }
+        env.gutter_extra = deletion_gutter_extra(ui, model);
+    } else {
+        env.gutter_extra = 0.0;
+    }
+    let rows = if let Some(model) = &unified {
+        model.rows.len()
+    } else {
+        parsed.rows.len()
     };
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let scroll_line = env.scroll_line;
     let (hit, viewport) = scroll_code(ui, &salt, rows, scroll_line, |ui, index| {
-        if split {
+        if let Some(model) = &unified {
+            let row = &model.rows[index];
+            let hit = paint_row(ui, path, index, &unified_spans(row, new_side), env);
+            paint_deletion_marks(ui, env, &row.marks, &model.marks);
+            hit
+        } else if split {
             let row = &parsed.rows[index];
             if matches!(row.left_kind, Some(LineKind::Hunk)) {
                 paint_row(ui, path, index, &hunk_span(row), env)
@@ -392,14 +437,7 @@ pub(super) fn show_diff(
                 paint_row(ui, path, index, &split_spans(row, new_side, old_side), env)
             }
         } else {
-            let line = &parsed.lines[index];
-            paint_row(
-                ui,
-                path,
-                index,
-                &unified_spans(line, new_side, old_side),
-                env,
-            )
+            None
         }
     });
     if split && let Some(viewport) = viewport {
@@ -419,6 +457,28 @@ pub(super) fn show_diff(
     } else {
         *env.track = None;
         *env.divider = None;
+    }
+    if let Some(model) = &unified {
+        let open = *env.open_deletion;
+        let anchor = open.and_then(|index| {
+            env.code
+                .deletion_marks
+                .iter()
+                .find(|mark| mark.index == index)
+                .map(|mark| mark.rect)
+        });
+        if let Some(index) = open
+            && let Some(anchor) = anchor
+            && let Some(mark) = model.marks.get(index)
+        {
+            *env.deletion_popup = Some(show_deletion_frame(
+                ui.ctx(),
+                anchor,
+                mark,
+                env.tab_id,
+                index,
+            ));
+        }
     }
     hit
 }
@@ -501,25 +561,201 @@ pub(super) fn ease_to_line(ui: &mut egui::Ui, line: u32, first_row: usize, rows:
 }
 
 pub(super) fn unified_spans<'a>(
-    line: &'a DiffLine,
+    line: &'a UnifiedRow<'a>,
     new_side: Option<&'a Highlighted>,
-    old_side: Option<&'a Highlighted>,
 ) -> [Span<'a>; 1] {
     let (no, tokens) = match line.kind {
-        LineKind::Removed => (line.old_no, line_tokens(old_side, line.old_no)),
         LineKind::Added | LineKind::Context => (line.new_no, line_tokens(new_side, line.new_no)),
-        LineKind::Hunk => (None, &[][..]),
+        LineKind::Hunk | LineKind::Removed => (None, &[][..]),
     };
     [Span {
         kind: Some(line.kind),
         no,
-        text: &line.text,
-        nav_line: match line.kind {
-            LineKind::Removed | LineKind::Hunk => None,
-            LineKind::Added | LineKind::Context => line.new_no,
-        },
+        text: line.text,
+        nav_line: no,
         tokens,
     }]
+}
+
+fn deletion_gutter_extra(ui: &egui::Ui, model: &UnifiedModel<'_>) -> f32 {
+    let slots = model
+        .rows
+        .iter()
+        .map(|row| row.marks.len())
+        .max()
+        .unwrap_or(0);
+    if slots == 0 {
+        return 0.0;
+    }
+    let chip = model
+        .marks
+        .iter()
+        .map(|mark| deletion_chip_width(ui, &crate::diff::deletion_mark_label(mark.lines.len())))
+        .fold(0.0_f32, f32::max);
+    let gaps = 2.0 * slots.saturating_sub(1) as f32;
+    chip * slots as f32 + gaps + 4.0
+}
+
+fn deletion_chip_width(ui: &egui::Ui, label: &str) -> f32 {
+    mark_galley(ui, label).rect.width() + 8.0
+}
+
+fn mark_galley(ui: &egui::Ui, text: &str) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = f32::INFINITY;
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat::simple(
+            egui::FontId::monospace(CODE_SIZE),
+            egui::Color32::from_rgb(255, 206, 206),
+        ),
+    );
+    ui.painter().layout_job(job)
+}
+
+fn paint_deletion_marks(
+    ui: &mut egui::Ui,
+    env: &mut PaintEnv<'_>,
+    row_marks: &[usize],
+    marks: &[DeletionMark<'_>],
+) {
+    if row_marks.is_empty() {
+        return;
+    }
+    let Some(row_rect) = env.code.geoms.last().map(|geom| geom.rect) else {
+        return;
+    };
+    let mut x = row_rect.left() + 2.0;
+    for &index in row_marks {
+        let Some(mark) = marks.get(index) else {
+            continue;
+        };
+        let label = crate::diff::deletion_mark_label(mark.lines.len());
+        let galley = mark_galley(ui, &label);
+        let width = galley.rect.width() + 8.0;
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, row_rect.top() + 1.0),
+            egui::vec2(width, ROW_H - 2.0),
+        );
+        let id = ui.make_persistent_id(("unified-deletion-mark", index));
+        let open = *env.open_deletion == Some(index);
+        let tip = if open {
+            "Hide deleted lines".to_owned()
+        } else if mark.lines.len() == 1 {
+            "Show 1 deleted line".to_owned()
+        } else {
+            format!("Show {} deleted lines", mark.lines.len())
+        };
+        let response = ui
+            .interact(rect, id, egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tip);
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let bg = if open {
+            egui::Color32::from_rgb(128, 46, 54)
+        } else {
+            egui::Color32::from_rgb(92, 34, 40)
+        };
+        ui.painter().rect_filled(rect, 4.0, bg);
+        ui.painter().galley(
+            egui::pos2(rect.left() + 4.0, rect.top() + 1.0),
+            galley,
+            egui::Color32::from_rgb(255, 206, 206),
+        );
+        env.code
+            .deletion_marks
+            .push(super::DeletionGeom { index, rect });
+        x += width + 2.0;
+    }
+}
+
+fn show_deletion_frame(
+    ctx: &egui::Context,
+    anchor: egui::Rect,
+    mark: &DeletionMark<'_>,
+    tab_id: u64,
+    mark_index: usize,
+) -> egui::Rect {
+    let screen = ctx.viewport_rect();
+    let room_below = screen.bottom() - anchor.bottom();
+    let (pos, pivot) = if room_below > 80.0 {
+        (
+            anchor.left_bottom() + egui::vec2(0.0, 2.0),
+            egui::Align2::LEFT_TOP,
+        )
+    } else {
+        (
+            anchor.left_top() + egui::vec2(0.0, -2.0),
+            egui::Align2::LEFT_BOTTOM,
+        )
+    };
+    let shown = egui::Area::new(egui::Id::unique((
+        "unified-deletion-frame",
+        tab_id,
+        mark_index,
+    )))
+    .order(egui::Order::Foreground)
+    .fixed_pos(pos)
+    .pivot(pivot)
+    .movable(false)
+    .interactable(true)
+    .constrain(true)
+    .show(ctx, |ui| {
+        let mut frame = egui::Frame::popup(ui.style());
+        frame.fill = egui::Color32::from_rgb(48, 20, 24);
+        frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(168, 84, 90));
+        frame.show(ui, |ui| {
+            ui.set_min_width(160.0);
+            ui.set_max_width(680.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::both()
+                .max_height(240.0)
+                .auto_shrink([true, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for line in &mark.lines {
+                        let body = match line.old_no {
+                            Some(number) => format!("\u{2212}{number:>4}  {}", line.text),
+                            None => format!("\u{2212}      {}", line.text),
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(body)
+                                    .monospace()
+                                    .size(CODE_SIZE)
+                                    .color(egui::Color32::from_rgb(255, 214, 214)),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                        );
+                    }
+                });
+        });
+    });
+    shown.response.rect
+}
+
+fn deletion_target(
+    marks: &[super::DeletionGeom],
+    popup: Option<egui::Rect>,
+    open: Option<usize>,
+    pos: egui::Pos2,
+) -> Option<DeletionClick> {
+    if let Some(mark) = marks
+        .iter()
+        .find(|mark| mark.rect.contains(pos))
+        .map(|mark| mark.index)
+    {
+        return Some(DeletionClick::Mark(mark));
+    }
+    open?;
+    if popup.is_some_and(|rect| rect.expand(4.0).contains(pos)) {
+        Some(DeletionClick::InsideFrame)
+    } else {
+        Some(DeletionClick::Outside)
+    }
 }
 
 pub(super) fn split_spans<'a>(
@@ -602,6 +838,7 @@ pub(super) fn paint_row(
 ) -> Option<IdentHit> {
     let available = ui.available_width().max(1.0);
     let split = spans.len() > 1;
+    let gutter_extra = env.gutter_extra;
     let galleys: Vec<_> = spans
         .iter()
         .map(|span| {
@@ -617,7 +854,7 @@ pub(super) fn paint_row(
     } else {
         galleys
             .iter()
-            .map(|galley| (GUTTER_W + galley.rect.width() + 16.0).max(available))
+            .map(|galley| (GUTTER_W + gutter_extra + galley.rect.width() + 16.0).max(available))
             .collect()
     };
     let total = if split {
@@ -640,7 +877,10 @@ pub(super) fn paint_row(
         let painter = ui
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
-        let text_pos = egui::pos2(span_rect.left() + GUTTER_W, span_rect.top() + 1.0);
+        let text_pos = egui::pos2(
+            span_rect.left() + GUTTER_W + gutter_extra,
+            span_rect.top() + 1.0,
+        );
         if let Some(pos) = pointer {
             hover_code_cursor(ui, pos, span_rect, text_pos.x, span.no);
         }
@@ -713,7 +953,7 @@ pub(super) fn paint_row(
             );
         }
         painter.text(
-            egui::pos2(span_rect.left() + 4.0, span_rect.top() + 1.0),
+            egui::pos2(span_rect.left() + gutter_extra + 4.0, span_rect.top() + 1.0),
             egui::Align2::LEFT_TOP,
             gutter_label(span.kind, span.no),
             font.clone(),
@@ -1374,7 +1614,11 @@ pub(super) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<Str
                     })
                     .collect()
             } else {
-                parsed.lines.iter().map(|line| line.text.clone()).collect()
+                crate::diff::unified_model(&parsed.lines)
+                    .rows
+                    .into_iter()
+                    .map(|row| row.text.to_owned())
+                    .collect()
             }
         }
     }
@@ -1704,11 +1948,8 @@ pub(super) fn diff_row_for_line(parsed: &ParsedDiff, line: u32, mode: DiffMode) 
             .position(|row| row.right_no == Some(line))
             .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line)))
     } else {
-        parsed
-            .lines
-            .iter()
-            .position(|row| row.new_no == Some(line))
-            .or_else(|| parsed.lines.iter().position(|row| row.old_no == Some(line)))
+        let model = crate::diff::unified_model(&parsed.lines);
+        crate::diff::unified_row_for_line(&model, line)
     }?;
     u32::try_from(index)
         .ok()
@@ -1736,11 +1977,8 @@ pub(super) fn jump_caret(
             place(left, 0)
         }
     } else {
-        let text = parsed
-            .lines
-            .get(row)
-            .map(|line| line.text.as_str())
-            .unwrap_or("");
+        let model = crate::diff::unified_model(&parsed.lines);
+        let text = model.rows.get(row).map(|line| line.text).unwrap_or("");
         place(text, 0)
     }
 }
@@ -1839,7 +2077,10 @@ impl super::ReviewApp {
             self.code.view_key = key;
             self.code.selection = None;
             self.code.geoms.clear();
+            self.code.deletion_marks.clear();
             self.code.focused = false;
+            self.open_deletion = None;
+            self.deletion_popup = None;
         }
         self.code.pressed_inside = false;
         let input = pointer_frame(ctx);
@@ -1883,16 +2124,38 @@ impl super::ReviewApp {
             && !input.jump
             && !input.alt
             && !self.code.suppress_press;
-        if plain_gutter
-            && let Some(pos) = input.pos
-            && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
-        {
-            self.gutter = Some(GutterDrag {
-                anchor: line,
-                head: line,
-                side,
-            });
-            self.code.suppress_press = true;
+        if plain_gutter && let Some(pos) = input.pos {
+            if let Some(target) = deletion_target(
+                &self.code.deletion_marks,
+                self.deletion_popup,
+                self.open_deletion,
+                pos,
+            ) {
+                let on_gutter = if matches!(target, DeletionClick::Outside) {
+                    gutter_line_at(&self.code.geoms, pos)
+                } else {
+                    None
+                };
+                let swallow = !matches!(target, DeletionClick::Outside);
+                deletion_click(&mut self.open_deletion, target);
+                if swallow || on_gutter.is_some() {
+                    self.code.suppress_press = true;
+                }
+                if let Some((side, line)) = on_gutter {
+                    self.gutter = Some(GutterDrag {
+                        anchor: line,
+                        head: line,
+                        side,
+                    });
+                }
+            } else if let Some((side, line)) = gutter_line_at(&self.code.geoms, pos) {
+                self.gutter = Some(GutterDrag {
+                    anchor: line,
+                    head: line,
+                    side,
+                });
+                self.code.suppress_press = true;
+            }
         }
         if let Some(pos) = input.pos
             && let Some(drag) = &mut self.gutter
@@ -2242,5 +2505,32 @@ fn greet() {
             ),
             "greet"
         );
+    }
+    #[test]
+    fn deletion_press_hits_the_mark_then_the_frame_then_outside() {
+        let marks = [super::super::DeletionGeom {
+            index: 0,
+            rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(40.0, 38.0)),
+        }];
+        let popup = egui::Rect::from_min_max(egui::pos2(10.0, 40.0), egui::pos2(200.0, 120.0));
+        assert_eq!(
+            super::deletion_target(&marks, Some(popup), Some(0), egui::pos2(12.0, 22.0)),
+            Some(crate::diff::DeletionClick::Mark(0))
+        );
+        assert_eq!(
+            super::deletion_target(&marks, Some(popup), Some(0), egui::pos2(20.0, 50.0)),
+            Some(crate::diff::DeletionClick::InsideFrame)
+        );
+        assert_eq!(
+            super::deletion_target(&marks, Some(popup), Some(0), egui::pos2(300.0, 50.0)),
+            Some(crate::diff::DeletionClick::Outside)
+        );
+        assert_eq!(
+            super::deletion_target(&marks, Some(popup), None, egui::pos2(300.0, 50.0)),
+            None
+        );
+        let mut open = Some(0);
+        crate::diff::deletion_click(&mut open, crate::diff::DeletionClick::Outside);
+        assert_eq!(open, None);
     }
 }

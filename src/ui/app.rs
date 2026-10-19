@@ -333,6 +333,8 @@ impl super::ReviewApp {
             draft: None,
             notes_open: false,
             gutter: None,
+            open_deletion: None,
+            deletion_popup: None,
             occurrence: None,
             note_edit_id: None,
             find: super::find::FindBar::default(),
@@ -1133,6 +1135,8 @@ impl eframe::App for super::ReviewApp {
                     note_count,
                     find_hits: &shown.hits,
                     find_active: shown.active,
+                    open_deletion: &mut self.open_deletion,
+                    deletion_popup: &mut self.deletion_popup,
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());

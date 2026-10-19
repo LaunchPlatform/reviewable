@@ -65,6 +65,10 @@ pub struct ReviewApp {
     draft: Option<crate::shell::NoteDraft>,
     notes_open: bool,
     gutter: Option<GutterDrag>,
+    /// Unified gutter mark whose floating frame is open. One at a time.
+    open_deletion: Option<usize>,
+    /// Screen rect of that frame after the last paint, so a click outside can close it.
+    deletion_popup: Option<egui::Rect>,
     /// Name of a graph block hovered on the previous frame.
     occurrence: Option<String>,
     note_edit_id: Option<egui::Id>,
@@ -202,6 +206,11 @@ struct RowGeom {
     line_no: Option<u32>,
 }
 
+struct DeletionGeom {
+    index: usize,
+    rect: egui::Rect,
+}
+
 struct GutterDrag {
     anchor: u32,
     head: u32,
@@ -232,6 +241,7 @@ struct CodeState {
     selection: Option<CodeSelection>,
     focused: bool,
     geoms: Vec<RowGeom>,
+    deletion_marks: Vec<DeletionGeom>,
     view_key: String,
     pressed_inside: bool,
     /// Pointer is over the hover toolbar, so this press must not start a selection.
