@@ -339,6 +339,7 @@ impl super::ReviewApp {
             occurrence: None,
             note_edit_id: None,
             find: super::find::FindBar::default(),
+            find_frame: None,
         };
         if !app.path_input.is_empty() {
             app.open_input();
@@ -1161,10 +1162,11 @@ impl eframe::App for super::ReviewApp {
         let hunk_at = self.hunk_at;
         let note_count = self.notes.len();
         let mut editor_symbol = None;
+        let frame = self.find_frame;
+        let shown = self.show_find_bar(ui.ctx(), frame);
+        let scroll_line = scroll_line.or(shown.scroll_row);
         column_ui(ui, rects.center, "col-center", |ui| {
             self.tab_bar(ui, &mut cmds);
-            let shown = self.show_find_bar(ui);
-            let scroll_line = scroll_line.or(shown.scroll_row);
             hit = super::text_view::paint_center(
                 ui,
                 super::text_view::CenterPaint {
@@ -1184,6 +1186,7 @@ impl eframe::App for super::ReviewApp {
                     note_count,
                     find_hits: &shown.hits,
                     find_active: shown.active,
+                    find_frame: &mut self.find_frame,
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,
                 },
@@ -1223,6 +1226,14 @@ impl eframe::App for super::ReviewApp {
             self.explain_width = clamp_width(area.right() - x, EXPLAIN_MIN, max_explain);
         }
         ui.advance_cursor_after_rect(area);
+        if let Some(icon) = self.find.hover_cursor() {
+            ui.ctx().set_cursor_icon(icon);
+        }
+        if self.code.pressed_inside
+            && let Some(selection) = self.code.selection
+        {
+            self.find.focus_side(selection.side);
+        }
         self.diff_mode = mode;
         if mode == DiffMode::Split {
             self.split_divider = divider;

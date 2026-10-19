@@ -70,6 +70,7 @@ pub(super) struct PaintEnv<'a> {
     track: &'a mut Option<egui::Rect>,
     find_hits: &'a [super::find::TextHit],
     find_active: Option<usize>,
+    find_frame: &'a mut Option<super::find::FindFrame>,
     /// Extra gutter width reserved for deletion marks. Zero in split and file view.
     gutter_extra: f32,
     open_deletion: &'a mut Option<usize>,
@@ -93,6 +94,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) note_count: usize,
     pub(super) find_hits: &'a [super::find::TextHit],
     pub(super) find_active: Option<usize>,
+    pub(super) find_frame: &'a mut Option<super::find::FindFrame>,
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
 }
@@ -140,10 +142,12 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         note_count,
         find_hits,
         find_active,
+        find_frame,
         open_deletion,
         deletion_popup,
     } = view;
     *deletion_popup = None;
+    *find_frame = None;
     let Some(session) = session else {
         code.geoms.clear();
         code.deletion_marks.clear();
@@ -235,6 +239,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 gutter_span,
                 find_hits,
                 find_active,
+                find_frame,
                 gutter_extra: 0.0,
                 open_deletion,
                 deletion_popup,
@@ -267,6 +272,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 gutter_span,
                 find_hits,
                 find_active,
+                find_frame,
                 gutter_extra: 0.0,
                 open_deletion,
                 deletion_popup,
@@ -456,20 +462,27 @@ pub(super) fn show_diff(
             None
         }
     });
-    if split && let Some(viewport) = viewport {
-        let inner = (viewport.width() - SPLIT_GAP).max(1.0);
-        let left_w = split_left_width(inner, env.split_ratio);
-        let x = viewport.left() + left_w + SPLIT_GAP * 0.5;
-        *env.track = Some(viewport);
-        *env.divider = Some(egui::Rect::from_min_max(
-            egui::pos2(x - 3.0, viewport.top()),
-            egui::pos2(x + 3.0, viewport.bottom()),
-        ));
-        ui.painter().vline(
-            x,
-            viewport.y_range(),
-            egui::Stroke::new(1.0, egui::Color32::from_gray(96)),
-        );
+    if let Some(viewport) = viewport {
+        if split {
+            let inner = (viewport.width() - SPLIT_GAP).max(1.0);
+            let left_w = split_left_width(inner, env.split_ratio);
+            *env.find_frame = Some(super::find::FindFrame::split(viewport, left_w));
+            let x = viewport.left() + left_w + SPLIT_GAP * 0.5;
+            *env.track = Some(viewport);
+            *env.divider = Some(egui::Rect::from_min_max(
+                egui::pos2(x - 3.0, viewport.top()),
+                egui::pos2(x + 3.0, viewport.bottom()),
+            ));
+            ui.painter().vline(
+                x,
+                viewport.y_range(),
+                egui::Stroke::new(1.0, egui::Color32::from_gray(96)),
+            );
+        } else {
+            *env.find_frame = Some(super::find::FindFrame::unified(viewport));
+            *env.track = None;
+            *env.divider = None;
+        }
     } else {
         *env.track = None;
         *env.divider = None;
@@ -508,7 +521,7 @@ pub(super) fn show_file(
 ) -> Option<IdentHit> {
     let salt = format!("file:{}:{path}", env.tab_id);
     let scroll_line = env.scroll_line;
-    scroll_code(ui, &salt, lines.len(), scroll_line, |ui, index| {
+    let (hit, viewport) = scroll_code(ui, &salt, lines.len(), scroll_line, |ui, index| {
         let line_no = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
         let span = Span {
             kind: None,
@@ -518,8 +531,11 @@ pub(super) fn show_file(
             tokens: line_tokens(colored, Some(line_no)),
         };
         paint_row(ui, path, index, &[span], env)
-    })
-    .0
+    });
+    if let Some(viewport) = viewport {
+        *env.find_frame = Some(super::find::FindFrame::unified(viewport));
+    }
+    hit
 }
 
 pub(super) fn scroll_code(
@@ -2109,8 +2125,9 @@ impl super::ReviewApp {
         }
         self.code.pressed_inside = false;
         let input = pointer_frame(ctx);
-        // The bar sits on top of a code row. That press is the toolbar button, not a drag.
-        self.code.suppress_press = pointer_over_toolbar(&self.hover, input.pos);
+        // The bars sit on top of a code row. That press is the toolbar or find control, not a drag.
+        let over_find = input.pos.is_some_and(|pos| self.find.covers_pointer(pos));
+        self.code.suppress_press = pointer_over_toolbar(&self.hover, input.pos) || over_find;
         if let Some(pos) = input.pos {
             let near_left =
                 self.left_handle_x.is_finite() && (pos.x - self.left_handle_x).abs() <= 4.0;
@@ -2172,6 +2189,7 @@ impl super::ReviewApp {
                         head: line,
                         side,
                     });
+                    self.find.focus_side(side);
                 }
             } else if let Some((side, line)) = gutter_line_at(&self.code.geoms, pos) {
                 self.gutter = Some(GutterDrag {
@@ -2179,6 +2197,7 @@ impl super::ReviewApp {
                     head: line,
                     side,
                 });
+                self.find.focus_side(side);
                 self.code.suppress_press = true;
             }
         }
