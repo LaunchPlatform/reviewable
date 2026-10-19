@@ -170,6 +170,17 @@ impl TabStrip {
         self.active().history.back.iter().rev().cloned().collect()
     }
 
+    /// Later views in this tab, nearest first. That is the order Forward visits.
+    pub fn later(&self) -> Vec<ViewSnapshot> {
+        self.active()
+            .history
+            .forward
+            .iter()
+            .rev()
+            .cloned()
+            .collect()
+    }
+
     /// Restore an earlier view. `index` is into [`Self::earlier`].
     ///
     /// Views between the chosen entry and the current one stay on the forward list,
@@ -188,6 +199,27 @@ impl TabStrip {
         let here = std::mem::replace(&mut tab.view, chosen.clone());
         tab.history.forward.push(here);
         tab.history.forward.extend(skipped.into_iter().rev());
+        Some(chosen)
+    }
+
+    /// Restore a later view. `index` is into [`Self::later`].
+    ///
+    /// Views between the current one and the chosen entry stay on the back list,
+    /// so Back and Forward still walk the same stack.
+    pub fn select_later(&mut self, index: usize) -> Option<ViewSnapshot> {
+        let tab = &mut self.tabs[self.active];
+        let len = tab.history.forward.len();
+        if index >= len {
+            return None;
+        }
+        let forward_index = len - 1 - index;
+        let mut forward = std::mem::take(&mut tab.history.forward);
+        let chosen = forward.remove(forward_index);
+        let skipped = forward.split_off(forward_index);
+        tab.history.forward = forward;
+        let here = std::mem::replace(&mut tab.view, chosen.clone());
+        tab.history.back.push(here);
+        tab.history.back.extend(skipped.into_iter().rev());
         Some(chosen)
     }
 
@@ -551,6 +583,59 @@ mod tests {
             "src/diff.rs"
         );
         assert!(strip.go_forward().is_none());
+    }
+
+    #[test]
+    fn back_lists_the_past_and_forward_lists_the_future() {
+        let mut strip = TabStrip::new(named("src/a.rs", 1, "alpha"));
+        strip.record_jump(named("src/b.rs", 2, "beta"));
+        strip.record_jump(named("src/c.rs", 3, "gamma"));
+        strip.record_jump(named("src/d.rs", 4, "delta"));
+        strip.record_jump(named("src/e.rs", 5, "epsilon"));
+        assert_eq!(strip.go_back().expect("one step").name, "delta");
+        assert_eq!(strip.go_back().expect("second step").name, "gamma");
+        assert_eq!(strip.active().view.name, "gamma");
+
+        let past: Vec<String> = strip
+            .earlier()
+            .iter()
+            .map(|view| view.name.clone())
+            .collect();
+        let future: Vec<String> = strip.later().iter().map(|view| view.name.clone()).collect();
+        assert_eq!(past, ["beta", "alpha"]);
+        assert_eq!(future, ["delta", "epsilon"]);
+
+        let mut steps = strip.clone();
+        assert_eq!(steps.go_back().expect("single back").name, "beta");
+        assert_eq!(steps.go_forward().expect("undo that back").name, "gamma");
+        assert_eq!(steps.go_forward().expect("single forward").name, "delta");
+        assert_eq!(strip.active().view.name, "gamma");
+
+        let restored = strip.select_earlier(1).expect("older past entry");
+        assert_eq!(restored.name, "alpha");
+        assert_eq!(strip.active().view, restored);
+        let future: Vec<String> = strip.later().iter().map(|view| view.name.clone()).collect();
+        assert_eq!(future, ["beta", "gamma", "delta", "epsilon"]);
+
+        let restored = strip.select_later(2).expect("future entry");
+        assert_eq!(restored.name, "delta");
+        assert_eq!(restored.path, "src/d.rs");
+        assert_eq!(strip.active().view, restored);
+        assert_eq!(
+            strip.go_back().expect("one back from the choice").name,
+            "gamma"
+        );
+        assert_eq!(
+            strip.go_forward().expect("return to the choice").name,
+            "delta"
+        );
+        assert_eq!(
+            strip
+                .go_forward()
+                .expect("one forward from the choice")
+                .name,
+            "epsilon"
+        );
     }
 
     #[test]

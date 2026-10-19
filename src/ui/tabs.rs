@@ -258,9 +258,17 @@ impl super::ReviewApp {
         self.restore(&previous, None, true);
     }
 
-    pub(super) fn select_history(&mut self, index: usize) {
+    pub(super) fn select_earlier_visit(&mut self, index: usize) {
         self.sync_tab();
         let Some(view) = self.tabs.select_earlier(index) else {
+            return;
+        };
+        self.restore(&view, None, true);
+    }
+
+    pub(super) fn select_later_visit(&mut self, index: usize) {
+        self.sync_tab();
+        let Some(view) = self.tabs.select_later(index) else {
             return;
         };
         self.restore(&view, None, true);
@@ -306,21 +314,8 @@ impl super::ReviewApp {
 
     pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(self.tabs.can_back(), egui::Button::new("←"))
-                .on_hover_text("Back in this tab")
-                .clicked()
-            {
-                cmds.push(Cmd::Back);
-            }
-            self.history_menu(ui, cmds);
-            if ui
-                .add_enabled(self.tabs.can_forward(), egui::Button::new("→"))
-                .on_hover_text("Forward in this tab")
-                .clicked()
-            {
-                cmds.push(Cmd::Forward);
-            }
+            self.history_group(ui, cmds, HistorySide::Back);
+            self.history_group(ui, cmds, HistorySide::Forward);
             let active = self.tabs.active_index();
             let count = self.tabs.len();
             let labels: Vec<String> = self
@@ -346,38 +341,138 @@ impl super::ReviewApp {
         });
     }
 
-    fn history_menu(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        let labels: Vec<String> = self
-            .tabs
-            .earlier()
-            .iter()
-            .map(crate::shell::history_label)
-            .collect();
-        let enabled = !labels.is_empty();
-        let mut response = ui
-            .add_enabled(enabled, egui::Button::new(down_triangle()))
-            .on_hover_text("View history");
-        if enabled {
-            response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        }
-        egui::Popup::menu(&response).show(|ui| {
-            ui.set_min_width(220.0);
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for (index, label) in labels.iter().enumerate() {
-                        if ui
-                            .button(label)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            cmds.push(Cmd::SelectHistory(index));
-                        }
-                    }
+    fn history_group(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>, side: HistorySide) {
+        let (id, icon, fallback, step_tip, menu_tip, can_step, labels) = match side {
+            HistorySide::Back => (
+                "history-back",
+                "arrow-left",
+                "Back",
+                "Back in this tab",
+                "Earlier views",
+                self.tabs.can_back(),
+                self.tabs
+                    .earlier()
+                    .iter()
+                    .map(crate::shell::history_label)
+                    .collect::<Vec<_>>(),
+            ),
+            HistorySide::Forward => (
+                "history-forward",
+                "arrow-right",
+                "Forward",
+                "Forward in this tab",
+                "Later views",
+                self.tabs.can_forward(),
+                self.tabs
+                    .later()
+                    .iter()
+                    .map(crate::shell::history_label)
+                    .collect::<Vec<_>>(),
+            ),
+        };
+        let menu_enabled = !labels.is_empty();
+        ui.push_id(id, |ui| {
+            let radius = ui.visuals().widgets.inactive.corner_radius;
+            let seam = ui.visuals().widgets.inactive.bg_stroke.width;
+            let height = ui.spacing().interact_size.y;
+            let step_pad = ui.spacing().button_padding;
+            ui.spacing_mut().item_spacing.x = -seam;
+            let step = history_mark_button(
+                ui,
+                icon,
+                fallback,
+                can_step,
+                egui::CornerRadius {
+                    nw: radius.nw,
+                    ne: 0,
+                    sw: radius.sw,
+                    se: 0,
+                },
+                egui::vec2(height, height),
+            )
+            .on_hover_text(step_tip);
+            let step = point_when(step, can_step);
+            ui.spacing_mut().button_padding.x = (step_pad.x * 0.5).max(2.0);
+            let toggle = history_mark_button(
+                ui,
+                "caret-down",
+                "",
+                menu_enabled,
+                egui::CornerRadius {
+                    nw: 0,
+                    ne: radius.ne,
+                    sw: 0,
+                    se: radius.se,
+                },
+                egui::vec2(0.0, height),
+            )
+            .on_hover_text(menu_tip);
+            let toggle = point_when(toggle, menu_enabled);
+            ui.spacing_mut().button_padding = step_pad;
+            if step.clicked() {
+                cmds.push(match side {
+                    HistorySide::Back => Cmd::Back,
+                    HistorySide::Forward => Cmd::Forward,
                 });
+            }
+            egui::Popup::menu(&toggle).show(|ui| {
+                ui.set_min_width(220.0);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (index, label) in labels.iter().enumerate() {
+                            if ui
+                                .button(label)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                cmds.push(match side {
+                                    HistorySide::Back => Cmd::SelectEarlier(index),
+                                    HistorySide::Forward => Cmd::SelectLater(index),
+                                });
+                            }
+                        }
+                    });
+            });
         });
     }
+}
+
+#[derive(Clone, Copy)]
+enum HistorySide {
+    Back,
+    Forward,
+}
+
+fn point_when(response: egui::Response, enabled: bool) -> egui::Response {
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+fn history_mark_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    fallback: &str,
+    enabled: bool,
+    radius: egui::CornerRadius,
+    min_size: egui::Vec2,
+) -> egui::Response {
+    let button = match super::app::phosphor_icon(icon) {
+        Some((glyph, font)) => egui::Button::new(egui::RichText::new(glyph.to_string()).font(font))
+            .corner_radius(radius)
+            .min_size(min_size),
+        None if icon == "caret-down" => egui::Button::new(down_triangle())
+            .corner_radius(radius)
+            .min_size(min_size),
+        None => egui::Button::new(fallback.to_owned())
+            .corner_radius(radius)
+            .min_size(min_size),
+    };
+    ui.add_enabled(enabled, button)
 }
 
 /// Downward triangle. Rotation `0.0` points down, same as an egui combo box.
