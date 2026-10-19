@@ -205,3 +205,11 @@ With text selected, the context menu can ask a question with an LLM. The provide
 The line-number margin is clickable and opens a review or ask-question dialogue. Dragging across line numbers selects a range. That range can take a comment or a question.
 
 Each file's toolbar has a button to leave review feedback on that file. Review comments are batched and submitted together, the way other Git hosts batch a review.
+
+## MCP and skills
+
+None of this is in the prototype. The app should offer a feature-rich [MCP](https://modelcontextprotocol.io/) server so an agent from the connected upstream LLM provider can query almost anything it needs. The agent should not have to parse the code symbol by symbol or token by token.
+
+The hover toolbar, the text-selection menu, and the line-selection menu should include skill buttons. The examples named so far are wait-what, which explains what is going on, and drawing a sequence diagram, plus other common LLM-backed skills for understanding how the code works.
+
+Skills are customizable in settings. A user can define their own skill. The skill has a template that inserts the selected code, and the LLM answers the question or draws the diagram from that.
