@@ -727,7 +727,7 @@ impl super::ReviewApp {
             index: SymbolIndex::default(),
             index_ready: false,
             center: Center::None,
-            cursor: None,
+            explain: super::explain::ExplainPanes::default(),
             call_path: None,
             highlights: None,
             highlight_line: None,
@@ -1050,10 +1050,11 @@ impl super::ReviewApp {
                 line,
                 column,
                 role,
+                explain,
             } => {
                 let info = self.cursor_from(&name, &file, line, column, role);
                 if let Some(session) = &mut self.session {
-                    session.cursor = Some(info);
+                    super::explain::place_explain_focus(&mut session.explain, explain, info);
                 }
             }
             Cmd::Goto {
@@ -1064,6 +1065,7 @@ impl super::ReviewApp {
                 from_diff,
                 new_tab,
                 role,
+                explain,
             } => {
                 self.jump_span = None;
                 let info = self.cursor_from(&name, &file, line, column, role);
@@ -1072,7 +1074,7 @@ impl super::ReviewApp {
                     .as_ref()
                     .map(|symbol| (symbol.path.clone(), symbol.start_line, symbol.name.clone()));
                 if let Some(session) = &mut self.session {
-                    session.cursor = Some(info);
+                    super::explain::place_explain_focus(&mut session.explain, explain, info);
                 }
                 if let Some((path, line, landed)) = found {
                     let dest = self.jumped_view(&path, line, &landed, from_diff);
@@ -1089,8 +1091,10 @@ impl super::ReviewApp {
                 line,
                 name,
                 address,
+                pane,
             } => {
                 self.jump_span = None;
+                let info = self.cursor_pinned(&name, &path, line);
                 let from_diff = self
                     .session
                     .as_ref()
@@ -1100,10 +1104,18 @@ impl super::ReviewApp {
                     dest.address = address;
                 }
                 self.remember_visit(dest);
-                let info = self.cursor_pinned(&name, &path, line);
+                let mut expanded = self.explain_expanded;
                 if let Some(session) = &mut self.session {
-                    session.cursor = Some(info);
+                    super::explain::activate_explain_link(
+                        &mut expanded,
+                        &mut session.explain,
+                        pane,
+                        info,
+                    );
+                } else {
+                    expanded = false;
                 }
+                self.explain_expanded = expanded;
             }
             Cmd::CycleEdge { from, to } => self.cycle_edge(&from, &to),
             Cmd::PickerUp => {
@@ -1519,6 +1531,7 @@ impl eframe::App for super::ReviewApp {
                     from_diff,
                     new_tab: hit.new_tab,
                     role: hit.role,
+                    explain: hit.explain,
                 });
             } else {
                 cmds.push(Cmd::Focus {
@@ -1527,6 +1540,7 @@ impl eframe::App for super::ReviewApp {
                     line: hit.line,
                     column: hit.column,
                     role: hit.role,
+                    explain: hit.explain,
                 });
             }
         }
@@ -1579,6 +1593,7 @@ impl eframe::App for super::ReviewApp {
                     column,
                     new_tab,
                     role,
+                    explain,
                 } => {
                     let from_diff = self
                         .session
@@ -1592,6 +1607,7 @@ impl eframe::App for super::ReviewApp {
                         from_diff,
                         new_tab,
                         role,
+                        explain,
                     });
                 }
             }

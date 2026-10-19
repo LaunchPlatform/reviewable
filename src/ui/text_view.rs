@@ -711,13 +711,12 @@ pub(super) fn show_diff(
             && let Some(anchor) = anchor
             && let Some(mark) = model.marks.get(index)
         {
-            *env.deletion_popup = Some(show_deletion_frame(
-                ui.ctx(),
-                anchor,
-                mark,
-                env.tab_id,
-                index,
-            ));
+            let (rect, deleted) =
+                show_deletion_frame(ui.ctx(), anchor, mark, env.tab_id, index, path);
+            *env.deletion_popup = Some(rect);
+            if deleted.is_some() {
+                return deleted;
+            }
         }
     }
     hit
@@ -1132,7 +1131,8 @@ fn show_deletion_frame(
     mark: &DeletionMark<'_>,
     tab_id: u64,
     mark_index: usize,
-) -> egui::Rect {
+    file: &str,
+) -> (egui::Rect, Option<IdentHit>) {
     let screen = ctx.viewport_rect();
     let room_below = screen.bottom() - anchor.bottom();
     let (pos, pivot) = if room_below > 80.0 {
@@ -1146,6 +1146,7 @@ fn show_deletion_frame(
             egui::Align2::LEFT_BOTTOM,
         )
     };
+    let mut picked = None;
     let shown = egui::Area::new(egui::Id::unique((
         "unified-deletion-frame",
         tab_id,
@@ -1175,20 +1176,47 @@ fn show_deletion_frame(
                             Some(number) => format!("\u{2212}{number:>4}  {}", line.text),
                             None => format!("\u{2212}      {}", line.text),
                         };
-                        ui.add(
+                        let response = ui.add(
                             egui::Label::new(
                                 egui::RichText::new(body)
                                     .monospace()
                                     .size(CODE_SIZE)
                                     .color(egui::Color32::from_rgb(255, 214, 214)),
                             )
+                            .sense(egui::Sense::click())
                             .wrap_mode(egui::TextWrapMode::Extend),
                         );
+                        if response.clicked()
+                            && let Some(name) = super::explain::deleted_line_query(line.text)
+                        {
+                            let byte = line.text.find(&name);
+                            let start = byte
+                                .map(|byte| line.text[..byte].chars().count())
+                                .unwrap_or(0);
+                            picked = Some(IdentHit {
+                                name: name.clone(),
+                                file: file.to_owned(),
+                                line: line.old_no,
+                                column: byte.and_then(|byte| u32::try_from(byte).ok()),
+                                start,
+                                end: start + name.chars().count(),
+                                side: 0,
+                                token: response.rect,
+                                role: NameRole::Value,
+                                jump: false,
+                                new_tab: false,
+                                explain: super::explain::explain_pane_for_span(
+                                    false,
+                                    0,
+                                    Some(LineKind::Removed),
+                                ),
+                            });
+                        }
                     }
                 });
         });
     });
-    shown.response.rect
+    (shown.response.rect, picked)
 }
 
 fn deletion_target(
@@ -1528,6 +1556,7 @@ pub(super) fn paint_row(
                 linkable,
             );
             let column = span.nav_line.map(|_| byte);
+            let explain = super::explain::explain_pane_for_span(split, side, span.kind);
             if response.secondary_clicked() {
                 env.code.menu_ident = Some(MenuIdent {
                     name: name.clone(),
@@ -1535,6 +1564,7 @@ pub(super) fn paint_row(
                     line: span.nav_line,
                     column,
                     role,
+                    explain,
                 });
                 saw_secondary_ident = true;
             }
@@ -1548,6 +1578,7 @@ pub(super) fn paint_row(
                 side,
                 token,
                 role,
+                explain,
                 jump: response.clicked()
                     && activation == SymbolActivation::LocalJump
                     && pointer_wants_jump(env.pointer.jump, env.pointer.double),
@@ -1593,6 +1624,7 @@ pub(super) fn paint_row(
                         column: ident.column,
                         new_tab: false,
                         role: ident.role,
+                        explain: ident.explain,
                     });
                     ui.close();
                 }
@@ -1604,6 +1636,7 @@ pub(super) fn paint_row(
                         column: ident.column,
                         new_tab: true,
                         role: ident.role,
+                        explain: ident.explain,
                     });
                     ui.close();
                 }

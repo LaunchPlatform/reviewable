@@ -148,6 +148,7 @@ pub(super) fn paint_path_list(
                                 line: node.line,
                                 name: node.name.clone(),
                                 address: node.id.clone(),
+                                pane: super::explain::ExplainPane::Current,
                             });
                         }
                     }
@@ -389,6 +390,7 @@ pub(super) fn paint_node(
             line: node.line,
             name: node.name.clone(),
             address: node.id.clone(),
+            pane: super::explain::ExplainPane::Current,
         });
     }
     response.hovered().then(|| node.id.clone())
@@ -704,7 +706,7 @@ mod tests {
                 lines: source.lines().map(str::to_owned).collect(),
                 truncated: false,
             },
-            cursor: None,
+            explain: super::super::explain::ExplainPanes::default(),
             call_path: None,
             highlights: None,
             highlight_line: Some(target.start_line),
@@ -736,6 +738,7 @@ mod tests {
             line: caller.start_line,
             name: caller.name.clone(),
             address: caller.address.clone(),
+            pane: super::super::explain::ExplainPane::Current,
         });
         assert_eq!(app.tabs.active().view.name, "caller");
         let listed = app.tabs.earlier();
@@ -832,7 +835,7 @@ mod tests {
                 lines: source.lines().map(str::to_owned).collect(),
                 truncated: false,
             },
-            cursor: None,
+            explain: super::super::explain::ExplainPanes::default(),
             call_path: None,
             highlights: None,
             highlight_line: Some(caller.start_line),
@@ -850,6 +853,7 @@ mod tests {
             from_diff: false,
             new_tab,
             role: crate::symbols::NameRole::Method,
+            explain: None,
         };
         app.apply(open_target());
         assert_eq!(app.tabs.active().view.name, "target");
@@ -866,6 +870,7 @@ mod tests {
             line: other.start_line,
             name: other.name.clone(),
             address: other.address.clone(),
+            pane: super::super::explain::ExplainPane::Current,
         });
         assert_eq!(app.tabs.active().view.name, "other");
         let listed = app.tabs.earlier();
@@ -980,6 +985,7 @@ mod tests {
                 line,
                 name,
                 address,
+                pane: _,
             } => Some((path.clone(), *line, name.clone(), address.clone())),
             _ => None,
         })

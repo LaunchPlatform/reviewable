@@ -134,7 +134,7 @@ struct Session {
     index: SymbolIndex,
     index_ready: bool,
     center: Center,
-    cursor: Option<CursorInfo>,
+    explain: explain::ExplainPanes,
     call_path: Option<CallPath>,
     highlights: Option<FileHighlights>,
     highlight_line: Option<u32>,
@@ -199,6 +199,8 @@ struct IdentHit {
     jump: bool,
     new_tab: bool,
     role: NameRole,
+    /// Diff side this pointer belongs to. Absent on a plain file.
+    explain: Option<explain::ExplainPane>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +253,7 @@ struct MenuIdent {
     line: Option<u32>,
     column: Option<u32>,
     role: NameRole,
+    explain: Option<explain::ExplainPane>,
 }
 
 enum MenuPick {
@@ -266,6 +269,7 @@ enum MenuPick {
         column: Option<u32>,
         new_tab: bool,
         role: NameRole,
+        explain: Option<explain::ExplainPane>,
     },
 }
 
@@ -335,6 +339,8 @@ enum Cmd {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
+        /// Diff side. Absent on a plain file, which updates the current pane.
+        explain: Option<explain::ExplainPane>,
     },
     Goto {
         name: String,
@@ -344,6 +350,7 @@ enum Cmd {
         from_diff: bool,
         new_tab: bool,
         role: NameRole,
+        explain: Option<explain::ExplainPane>,
     },
     CallPath {
         name: String,
@@ -355,6 +362,9 @@ enum Cmd {
         line: u32,
         name: String,
         address: String,
+        /// Pane the link was drawn in. Expanded mode closes and this pane
+        /// receives the target.
+        pane: explain::ExplainPane,
     },
     PickerUp,
     PickerEnter(PathBuf),
