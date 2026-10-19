@@ -1,0 +1,331 @@
+//! Three-pane review shell: changes, diff, and a local explanation.
+//!
+//! Drawing lives in the submodules. Shared state stays here.
+
+mod app;
+mod call_path;
+mod explain;
+mod find;
+mod notes;
+mod sidebar;
+mod tabs;
+mod text_view;
+
+use crate::diff::ParsedDiff;
+use crate::git::ChangedFile;
+use crate::git::TreeNode;
+use crate::highlight::Highlighted;
+use crate::symbols::CallPath;
+use crate::symbols::Symbol;
+use crate::symbols::SymbolIndex;
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+/// Ease a definition into view. egui's scroll animation uses this fixed duration.
+const JUMP_SECS: f32 = 0.25;
+
+pub struct ReviewApp {
+    path_input: String,
+    session: Option<Session>,
+    error: Option<String>,
+    side_tab: SideTab,
+    diff_mode: DiffMode,
+    explain_open: bool,
+    /// Kept for the life of the window. Collapse returns to the side column.
+    explain_expanded: bool,
+    path_edit_id: Option<egui::Id>,
+    jump: Option<JumpMotion>,
+    picker: Option<PathBuf>,
+    hover: Option<Hover>,
+    code: CodeState,
+    index_wait: Option<IndexWait>,
+    highlight_wait: Option<HighlightWait>,
+    generation: u64,
+    highlight_generation: u64,
+    styled: bool,
+    sidebar_width: f32,
+    explain_width: f32,
+    split_ratio: f32,
+    split_path: String,
+    split_divider: Option<egui::Rect>,
+    split_track: Option<egui::Rect>,
+    divider_drag: bool,
+    left_handle_x: f32,
+    explain_handle_x: Option<f32>,
+    /// Character columns of a call expression the next jump should select.
+    jump_span: Option<(usize, usize)>,
+    edge_cursor: Option<EdgeCursor>,
+    tabs: crate::shell::TabStrip,
+    /// Selection for each tab, in the same order as `tabs`.
+    selections: Vec<Option<CodeSelection>>,
+    restoring: bool,
+    hunk_at: u32,
+    notes: Vec<crate::shell::Note>,
+    draft: Option<crate::shell::NoteDraft>,
+    notes_open: bool,
+    gutter: Option<GutterDrag>,
+    /// Name of a graph block hovered on the previous frame.
+    occurrence: Option<String>,
+    note_edit_id: Option<egui::Id>,
+    find: find::FindBar,
+}
+
+struct IndexWait {
+    generation: u64,
+    rx: mpsc::Receiver<(u64, SymbolIndex)>,
+}
+
+struct HighlightWait {
+    rx: mpsc::Receiver<HighlightDone>,
+}
+
+struct HighlightJob {
+    generation: u64,
+    root: PathBuf,
+    path: String,
+    base: String,
+    review: String,
+    three_dot: bool,
+    file_text: Option<String>,
+}
+
+struct HighlightDone {
+    generation: u64,
+    path: String,
+    base: String,
+    review: String,
+    file_hash: Option<u64>,
+    new_side: Option<Highlighted>,
+    old_side: Option<Highlighted>,
+}
+
+struct FileHighlights {
+    path: String,
+    new_side: Option<Highlighted>,
+    old_side: Option<Highlighted>,
+}
+
+struct Session {
+    root: PathBuf,
+    branches: Vec<String>,
+    default_branch: String,
+    review_branch: String,
+    base_branch: String,
+    three_dot: bool,
+    compare_note: String,
+    changes: Vec<ChangedFile>,
+    tree: TreeNode,
+    tree_truncated: bool,
+    index: SymbolIndex,
+    index_ready: bool,
+    center: Center,
+    cursor: Option<CursorInfo>,
+    call_path: Option<CallPath>,
+    highlights: Option<FileHighlights>,
+    highlight_line: Option<u32>,
+    scroll_line: Option<u32>,
+    scroll_name: String,
+    /// Name to land on after a jump. `scroll_name` is taken when the motion starts.
+    land_name: String,
+}
+
+enum Center {
+    None,
+    Diff {
+        path: String,
+        parsed: ParsedDiff,
+        /// The system git binary produced this diff after gitoxide failed.
+        fallback: bool,
+    },
+    File {
+        path: String,
+        lines: Vec<String>,
+        truncated: bool,
+    },
+}
+
+struct CursorInfo {
+    query: String,
+    best: Option<Symbol>,
+    alternatives: Vec<Symbol>,
+    enclosing: Option<Symbol>,
+    from_file: String,
+    pending_index: bool,
+}
+
+#[derive(Clone)]
+struct Hover {
+    name: String,
+    token: egui::Rect,
+    /// Toolbar rect from the previous frame. A press inside it is a button click.
+    bar: Option<egui::Rect>,
+}
+
+struct IdentHit {
+    name: String,
+    file: String,
+    line: Option<u32>,
+    token: egui::Rect,
+    jump: bool,
+    new_tab: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TextLoc {
+    row: usize,
+    col: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CodeSelection {
+    anchor: TextLoc,
+    head: TextLoc,
+    /// 0 is the unified view, the file view, or the left side of a split diff.
+    side: u8,
+    dragging: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LocHit {
+    loc: TextLoc,
+    side: u8,
+}
+
+struct RowGeom {
+    row: usize,
+    side: u8,
+    origin: egui::Pos2,
+    rect: egui::Rect,
+    galley: std::sync::Arc<egui::Galley>,
+    line_no: Option<u32>,
+}
+
+struct GutterDrag {
+    anchor: u32,
+    head: u32,
+    side: u8,
+}
+
+#[derive(Clone)]
+struct MenuIdent {
+    name: String,
+    file: String,
+    line: Option<u32>,
+}
+
+enum MenuPick {
+    CallPath(String),
+    Open {
+        name: String,
+        file: String,
+        line: Option<u32>,
+        new_tab: bool,
+    },
+}
+
+#[derive(Default)]
+struct CodeState {
+    selection: Option<CodeSelection>,
+    focused: bool,
+    geoms: Vec<RowGeom>,
+    view_key: String,
+    pressed_inside: bool,
+    /// Pointer is over the hover toolbar, so this press must not start a selection.
+    suppress_press: bool,
+    /// Set by the right-click Copy item. Handled after the menu closes.
+    copy_menu: bool,
+    menu_ident: Option<MenuIdent>,
+    menu_pick: Option<MenuPick>,
+}
+
+struct JumpMotion {
+    view_key: String,
+    line: u32,
+    name: String,
+    started: f64,
+    duration: f32,
+    place_caret: bool,
+    /// Call-expression columns. Absent for a definition jump, which selects the name.
+    span: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EdgeCursor {
+    from: String,
+    to: String,
+    next: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SideTab {
+    Changes,
+    Files,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiffMode {
+    Unified,
+    Split,
+}
+
+enum Cmd {
+    OpenPath,
+    Browse,
+    Refresh,
+    Review(String),
+    Base(String),
+    Focus {
+        name: String,
+        file: String,
+        line: Option<u32>,
+    },
+    Goto {
+        name: String,
+        file: String,
+        line: Option<u32>,
+        from_diff: bool,
+        new_tab: bool,
+    },
+    CallPath(String),
+    OpenSymbol {
+        path: String,
+        line: u32,
+        name: String,
+    },
+    PickerUp,
+    PickerEnter(PathBuf),
+    PickerChoose,
+    CycleEdge {
+        from: String,
+        to: String,
+    },
+    Change {
+        path: String,
+        new_tab: bool,
+    },
+    File {
+        path: String,
+        new_tab: bool,
+    },
+    Back,
+    Forward,
+    SelectTab(usize),
+    CloseTab(usize),
+    RevealLine(u32),
+    FileNote,
+    ToggleNotes,
+}
+
+enum JumpLoad {
+    Diff {
+        path: String,
+        line: u32,
+        name: String,
+        context: u32,
+    },
+    File {
+        path: String,
+        line: u32,
+        name: String,
+    },
+}

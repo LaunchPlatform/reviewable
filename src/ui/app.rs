@@ -1,0 +1,1298 @@
+//! App shell, top bar, column layout, and the open repository.
+
+use super::Center;
+use super::Cmd;
+use super::CodeState;
+use super::CursorInfo;
+use super::DiffMode;
+use super::FileHighlights;
+use super::HighlightDone;
+use super::HighlightJob;
+use super::HighlightWait;
+use super::Hover;
+use super::IndexWait;
+use super::JUMP_SECS;
+use super::JumpMotion;
+use super::MenuPick;
+use super::Session;
+use super::SideTab;
+use crate::symbols::SymbolIndex;
+use iconflow::Pack;
+use iconflow::Size;
+use iconflow::Style;
+use iconflow::fonts;
+use iconflow::try_icon;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
+
+pub(super) const LEFT_MIN: f32 = 180.0;
+pub(super) const LEFT_MAX: f32 = 520.0;
+pub(super) const CENTER_MIN: f32 = 360.0;
+pub(super) const EXPLAIN_MIN: f32 = 240.0;
+pub(super) const EXPLAIN_COLLAPSED: f32 = 36.0;
+
+pub(super) struct ColumnWidths {
+    left: f32,
+    center: f32,
+    right: f32,
+}
+
+pub(super) struct ColumnRects {
+    left: egui::Rect,
+    center: egui::Rect,
+    right: egui::Rect,
+}
+
+pub(super) fn empty_cursor(name: &str, file: &str, pending_index: bool) -> CursorInfo {
+    CursorInfo {
+        query: name.to_owned(),
+        best: None,
+        alternatives: Vec::new(),
+        enclosing: None,
+        from_file: file.to_owned(),
+        pending_index,
+    }
+}
+
+pub(super) fn browse_start(text: &str) -> PathBuf {
+    let entered = PathBuf::from(text.trim());
+    if entered.is_dir() {
+        entered
+    } else if let Some(parent) = entered.parent().filter(|path| path.is_dir()) {
+        parent.to_path_buf()
+    } else {
+        home_dir()
+    }
+}
+
+pub(super) fn home_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub(super) fn child_dirs(path: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut dirs = Vec::new();
+    let entries = std::fs::read_dir(path).map_err(|err| err.to_string())?;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        dirs.push(path);
+        if dirs.len() >= 400 {
+            break;
+        }
+    }
+    dirs.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+    Ok(dirs)
+}
+
+/// Partition the area under the top bar into three columns that share edges and do not overlap.
+pub(super) fn column_widths(
+    total: f32,
+    left_pref: f32,
+    explain_pref: f32,
+    expanded: bool,
+    explain_open: bool,
+) -> ColumnWidths {
+    let total = total.max(0.0);
+    if explain_open && expanded {
+        return ColumnWidths {
+            left: 0.0,
+            center: 0.0,
+            right: total,
+        };
+    }
+    let mut left = left_pref.clamp(LEFT_MIN, LEFT_MAX);
+    let mut right = if explain_open {
+        explain_pref.max(EXPLAIN_MIN)
+    } else {
+        EXPLAIN_COLLAPSED.min(total)
+    };
+    let mut center = (total - left - right).max(0.0);
+    if explain_open && center < CENTER_MIN {
+        let need = CENTER_MIN - center;
+        let from_right = need.min((right - EXPLAIN_MIN).max(0.0));
+        right -= from_right;
+        center += from_right;
+        let from_left = (CENTER_MIN - center).min((left - LEFT_MIN).max(0.0));
+        left -= from_left;
+        center += from_left;
+    }
+    fit_columns(total, false, &mut left, &mut center, &mut right);
+    ColumnWidths {
+        left,
+        center,
+        right,
+    }
+}
+
+pub(super) fn clamp_width(value: f32, min: f32, max: f32) -> f32 {
+    if max < min {
+        value.min(min).max(0.0)
+    } else {
+        value.clamp(min, max)
+    }
+}
+
+pub(super) fn fit_columns(
+    total: f32,
+    extra_to_explain: bool,
+    left: &mut f32,
+    center: &mut f32,
+    right: &mut f32,
+) {
+    *left = left.max(0.0);
+    *center = center.max(0.0);
+    *right = right.max(0.0);
+    let sum = *left + *center + *right;
+    if sum > total {
+        let mut overflow = sum - total;
+        let take = overflow.min(*center);
+        *center -= take;
+        overflow -= take;
+        let take = overflow.min(*right);
+        *right -= take;
+        overflow -= take;
+        *left = (*left - overflow).max(0.0);
+    }
+    let sum = *left + *center + *right;
+    if sum < total {
+        if extra_to_explain {
+            *right += total - sum;
+        } else {
+            *center += total - sum;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn areas_overlap(left: egui::Rect, right: egui::Rect) -> bool {
+    left.left() < right.right()
+        && right.left() < left.right()
+        && left.top() < right.bottom()
+        && right.top() < left.bottom()
+}
+
+pub(super) fn column_rects(area: egui::Rect, widths: ColumnWidths) -> ColumnRects {
+    let left_right = (area.left() + widths.left).min(area.right());
+    let from_center = (left_right + widths.center).min(area.right());
+    let from_right = (area.right() - widths.right).max(left_right);
+    let center_right = from_center.min(from_right).max(left_right);
+    let left = egui::Rect::from_min_max(area.left_top(), egui::pos2(left_right, area.bottom()));
+    let center = egui::Rect::from_min_max(
+        egui::pos2(left_right, area.top()),
+        egui::pos2(center_right, area.bottom()),
+    );
+    let right = egui::Rect::from_min_max(egui::pos2(center_right, area.top()), area.right_bottom());
+    ColumnRects {
+        left,
+        center,
+        right,
+    }
+}
+
+pub(super) fn column_ui(
+    parent: &mut egui::Ui,
+    rect: egui::Rect,
+    id: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    let mut child = parent.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(rect.intersect(child.clip_rect()));
+    body(&mut child);
+}
+
+pub(super) fn handle_rect(x: f32, area: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(x - 3.0, area.top()),
+        egui::pos2(x + 3.0, area.bottom()),
+    )
+}
+
+pub(super) fn column_drag(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> Option<f32> {
+    let response = ui.interact(rect, egui::Id::unique(id), egui::Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if response.dragged() {
+        response.interact_pointer_pos().map(|pos| pos.x)
+    } else {
+        None
+    }
+}
+
+pub(super) fn jump_pulse(jump: Option<&JumpMotion>, now: f64) -> f32 {
+    let Some(jump) = jump else {
+        return 0.0;
+    };
+    let duration = f64::from(jump.duration).max(0.001);
+    let t = ((now - jump.started) / duration).clamp(0.0, 1.0) as f32;
+    (t * std::f32::consts::PI).sin()
+}
+
+pub(super) fn install_icon_fonts(ctx: &egui::Context) {
+    let mut definitions = egui::FontDefinitions::default();
+    let fallback_fonts: Vec<String> = definitions.font_data.keys().cloned().collect();
+    for font in fonts() {
+        definitions.font_data.insert(
+            font.family.to_string(),
+            std::sync::Arc::new(egui::FontData::from_static(font.bytes)),
+        );
+        let family = definitions
+            .families
+            .entry(egui::FontFamily::Name(font.family.into()))
+            .or_default();
+        family.insert(0, font.family.to_string());
+        for fallback in &fallback_fonts {
+            if fallback != font.family {
+                family.push(fallback.clone());
+            }
+        }
+    }
+    ctx.set_fonts(definitions);
+}
+
+pub(super) fn icon_button(ui: &mut egui::Ui, name: &str, tip: &str) -> egui::Response {
+    match phosphor_icon(name) {
+        Some((glyph, font)) => ui
+            .add(egui::Button::new(
+                egui::RichText::new(glyph.to_string()).font(font),
+            ))
+            .on_hover_text(tip),
+        None => ui.button(name).on_hover_text(tip),
+    }
+}
+
+pub(super) fn phosphor_icon(name: &str) -> Option<(char, egui::FontId)> {
+    let icon = try_icon(Pack::Phosphor, name, Style::Regular, Size::Regular).ok()?;
+    let glyph = char::from_u32(icon.codepoint)?;
+    Some((
+        glyph,
+        egui::FontId::new(16.0, egui::FontFamily::Name(icon.family.into())),
+    ))
+}
+
+impl super::ReviewApp {
+    pub fn new(path: Option<String>) -> Self {
+        let path_input = path.unwrap_or_default();
+        let mut app = Self {
+            path_input,
+            session: None,
+            error: None,
+            side_tab: SideTab::Changes,
+            diff_mode: DiffMode::Unified,
+            explain_open: true,
+            explain_expanded: false,
+            path_edit_id: None,
+            jump: None,
+            picker: None,
+            hover: None,
+            code: CodeState::default(),
+            index_wait: None,
+            highlight_wait: None,
+            generation: 0,
+            highlight_generation: 0,
+            styled: false,
+            sidebar_width: 280.0,
+            explain_width: 360.0,
+            split_ratio: 0.5,
+            split_path: String::new(),
+            split_divider: None,
+            split_track: None,
+            divider_drag: false,
+            left_handle_x: f32::NAN,
+            explain_handle_x: None,
+            jump_span: None,
+            edge_cursor: None,
+            tabs: crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
+            selections: vec![None],
+            restoring: false,
+            hunk_at: 0,
+            notes: Vec::new(),
+            draft: None,
+            notes_open: false,
+            gutter: None,
+            occurrence: None,
+            note_edit_id: None,
+            find: super::find::FindBar::default(),
+        };
+        if !app.path_input.is_empty() {
+            app.open_input();
+        }
+        app
+    }
+
+    pub(super) fn poll_index(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(wait) = &self.index_wait else {
+                return;
+            };
+            (wait.generation, wait.rx.try_recv())
+        };
+        match received {
+            (generation, Ok((ticket, index))) => {
+                self.index_wait = None;
+                if ticket == generation
+                    && let Some(session) = &mut self.session
+                {
+                    session.index = index;
+                    session.index_ready = true;
+                }
+            }
+            (_, Err(mpsc::TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+            (_, Err(mpsc::TryRecvError::Disconnected)) => {
+                self.index_wait = None;
+            }
+        }
+    }
+
+    pub(super) fn poll_highlight(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(wait) = &self.highlight_wait else {
+                return;
+            };
+            wait.rx.try_recv()
+        };
+        match received {
+            Ok(done) => {
+                self.highlight_wait = None;
+                self.store_highlight(done);
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.highlight_wait = None;
+            }
+        }
+    }
+
+    pub(super) fn store_highlight(&mut self, done: HighlightDone) {
+        if done.generation != self.highlight_generation {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let path_matches = match &session.center {
+            Center::Diff { path, .. } | Center::File { path, .. } => path == &done.path,
+            Center::None => false,
+        };
+        if !path_matches || session.base_branch != done.base || session.review_branch != done.review
+        {
+            return;
+        }
+        if let Some(expected) = done.file_hash
+            && let Center::File { lines, .. } = &session.center
+            && super::text_view::content_hash(&super::text_view::join_lines(lines)) != expected
+        {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            session.highlights = Some(FileHighlights {
+                path: done.path,
+                new_side: done.new_side,
+                old_side: done.old_side,
+            });
+        }
+    }
+
+    pub(super) fn start_highlight(&mut self) {
+        let prepared = self.prepare_highlight();
+        let Some(mut job) = prepared else {
+            if let Some(session) = &mut self.session {
+                session.highlights = None;
+            }
+            self.highlight_wait = None;
+            return;
+        };
+        if let Some(session) = &mut self.session {
+            session.highlights = None;
+        }
+        self.highlight_generation = self.highlight_generation.saturating_add(1);
+        job.generation = self.highlight_generation;
+        let (tx, rx) = mpsc::channel();
+        match std::thread::Builder::new()
+            .name("reviewable-highlight".to_owned())
+            .spawn(move || {
+                let _ = tx.send(super::text_view::run_highlight(job));
+            }) {
+            Ok(_) => {
+                self.highlight_wait = Some(HighlightWait { rx });
+            }
+            Err(err) => {
+                self.highlight_wait = None;
+                self.error = Some(format!("Could not start highlighting: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn prepare_highlight(&self) -> Option<HighlightJob> {
+        let session = self.session.as_ref()?;
+        match &session.center {
+            Center::None => None,
+            Center::Diff { path, .. } if crate::highlight::can_highlight(path) => {
+                Some(HighlightJob {
+                    generation: 0,
+                    root: session.root.clone(),
+                    path: path.clone(),
+                    base: session.base_branch.clone(),
+                    review: session.review_branch.clone(),
+                    three_dot: session.three_dot,
+                    file_text: None,
+                })
+            }
+            Center::File {
+                path,
+                lines,
+                truncated,
+            } if !truncated && crate::highlight::can_highlight(path) => Some(HighlightJob {
+                generation: 0,
+                root: session.root.clone(),
+                path: path.clone(),
+                base: session.base_branch.clone(),
+                review: session.review_branch.clone(),
+                three_dot: session.three_dot,
+                file_text: Some(super::text_view::join_lines(lines)),
+            }),
+            Center::Diff { .. } | Center::File { .. } => None,
+        }
+    }
+
+    pub(super) fn open_input(&mut self) {
+        let text = self.path_input.trim();
+        if text.is_empty() {
+            self.error = Some("Enter a path to a Git working tree.".to_owned());
+            return;
+        }
+        match crate::git::open_repo(Path::new(text)) {
+            Ok(repo) => self.install_repo(repo),
+            Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+
+    pub(super) fn install_repo(&mut self, repo: crate::git::Repo) {
+        let root = repo.root.clone();
+        let review = repo.review_branch.clone();
+        let base = repo.default_branch.clone();
+        self.path_input = root.display().to_string();
+        self.picker = None;
+        self.generation = self.generation.saturating_add(1);
+        let generation = self.generation;
+        let (tx, rx) = mpsc::channel();
+        let index_root = root.clone();
+        match std::thread::Builder::new()
+            .name("reviewable-index".to_owned())
+            .spawn(move || {
+                let index = crate::symbols::index_repo(&index_root);
+                let _ = tx.send((generation, index));
+            }) {
+            Ok(_) => self.index_wait = Some(IndexWait { generation, rx }),
+            Err(err) => {
+                self.index_wait = None;
+                self.error = Some(format!("Could not start the indexer: {err}"));
+            }
+        }
+        let (changes, three_dot, note, compare_error) =
+            match crate::git::compare(&root, &base, &review) {
+                Ok(compared) => (compared.files, compared.three_dot, compared.note, None),
+                Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
+            };
+        let first_change = changes.first().map(|file| file.path.clone());
+        let same_root = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.root == root);
+        if !same_root {
+            self.notes.clear();
+            self.notes_open = false;
+        }
+        self.session = Some(Session {
+            root,
+            branches: repo.branches,
+            default_branch: repo.default_branch,
+            review_branch: review,
+            base_branch: base,
+            three_dot,
+            compare_note: note,
+            changes,
+            tree: repo.tree,
+            tree_truncated: repo.tree_truncated,
+            index: SymbolIndex::default(),
+            index_ready: false,
+            center: Center::None,
+            cursor: None,
+            call_path: None,
+            highlights: None,
+            highlight_line: None,
+            scroll_line: None,
+            scroll_name: String::new(),
+            land_name: String::new(),
+        });
+        self.tabs = crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank());
+        self.selections = vec![None];
+        self.gutter = None;
+        self.occurrence = None;
+        self.hunk_at = 0;
+        self.draft = None;
+        self.error = compare_error;
+        if let Some(path) = first_change {
+            self.show_diff(&path);
+        }
+    }
+
+    pub(super) fn set_review(&mut self, branch: String) {
+        let changed = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.review_branch != branch);
+        if !changed {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            session.review_branch = branch;
+        }
+        self.reload_compare();
+    }
+
+    pub(super) fn set_base(&mut self, branch: String) {
+        let changed = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.base_branch != branch);
+        if !changed {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            session.base_branch = branch;
+        }
+        self.reload_compare();
+    }
+
+    pub(super) fn reload_compare(&mut self) {
+        let (root, base, review, previous) = {
+            let Some(session) = &self.session else {
+                return;
+            };
+            let previous = match &session.center {
+                Center::Diff { path, .. } => Some(path.clone()),
+                _ => None,
+            };
+            (
+                session.root.clone(),
+                session.base_branch.clone(),
+                session.review_branch.clone(),
+                previous,
+            )
+        };
+        match crate::git::compare(&root, &base, &review) {
+            Ok(compared) => {
+                let keep = previous
+                    .as_ref()
+                    .filter(|path| compared.files.iter().any(|file| &file.path == *path))
+                    .cloned();
+                let first = compared.files.first().map(|file| file.path.clone());
+                if let Some(session) = &mut self.session {
+                    session.changes = compared.files;
+                    session.three_dot = compared.three_dot;
+                    session.compare_note = compared.note;
+                }
+                self.error = None;
+                if previous.is_some() {
+                    if let Some(path) = keep.or(first) {
+                        self.show_diff(&path);
+                    } else if let Some(session) = &mut self.session {
+                        session.center = Center::None;
+                    }
+                }
+            }
+            Err(err) => {
+                self.error = Some(err.to_string());
+                if let Some(session) = &mut self.session {
+                    session.changes.clear();
+                }
+            }
+        }
+    }
+
+    pub(super) fn show_diff(&mut self, path: &str) {
+        self.open_diff(path, None, "", crate::git::FULL_FILE_CONTEXT);
+    }
+
+    pub(super) fn show_diff_at(&mut self, path: &str, line: u32, name: &str, context: u32) {
+        self.open_diff(path, Some(line), name, context);
+    }
+
+    pub(super) fn open_diff(
+        &mut self,
+        path: &str,
+        scroll_to: Option<u32>,
+        name: &str,
+        context: u32,
+    ) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let root = session.root.clone();
+        let base = session.base_branch.clone();
+        let review = session.review_branch.clone();
+        let three_dot = session.three_dot;
+        let loaded = if context == crate::git::FULL_FILE_CONTEXT {
+            crate::git::file_diff(&root, &base, &review, path, three_dot)
+        } else {
+            crate::git::file_diff_with_context(&root, &base, &review, path, three_dot, context)
+        };
+        match loaded {
+            Ok(loaded) => {
+                let raw = if scroll_to.is_some() {
+                    super::text_view::ensure_jump_diff(&root, &review, path, &loaded.text)
+                } else {
+                    loaded.text
+                };
+                let parsed = crate::diff::parse_unified(&raw);
+                self.note_split_file(path);
+                if let Some(session) = &mut self.session {
+                    session.center = Center::Diff {
+                        path: path.to_owned(),
+                        parsed,
+                        fallback: loaded.used_binary,
+                    };
+                    session.highlight_line = scroll_to;
+                    session.scroll_line = scroll_to;
+                    let landed = if scroll_to.is_some() {
+                        name.to_owned()
+                    } else {
+                        String::new()
+                    };
+                    session.land_name.clone_from(&landed);
+                    session.scroll_name = landed;
+                }
+                self.jump = None;
+                if scroll_to.is_none() {
+                    self.jump_span = None;
+                    if !self.restoring {
+                        self.hunk_at = 0;
+                    }
+                }
+                self.start_highlight();
+            }
+            Err(err) => {
+                self.jump_span = None;
+                self.error = Some(err.to_string());
+            }
+        }
+    }
+
+    pub(super) fn note_split_file(&mut self, path: &str) {
+        if self.split_path != path {
+            self.split_path = path.to_owned();
+            if !self.restoring {
+                self.split_ratio = 0.5;
+                self.divider_drag = false;
+                self.split_divider = None;
+                self.split_track = None;
+            }
+        }
+    }
+
+    pub(super) fn show_file(&mut self, rel: &str, scroll_to: Option<u32>, name: &str) {
+        let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
+            return;
+        };
+        match crate::git::read_worktree_file(&root, rel) {
+            Ok(loaded) => {
+                self.note_split_file(rel);
+                if let Some(session) = &mut self.session {
+                    session.center = Center::File {
+                        path: rel.to_owned(),
+                        lines: loaded.lines,
+                        truncated: loaded.truncated,
+                    };
+                    session.highlight_line = scroll_to;
+                    session.scroll_line = scroll_to;
+                    let landed = if scroll_to.is_some() {
+                        name.to_owned()
+                    } else {
+                        String::new()
+                    };
+                    session.land_name.clone_from(&landed);
+                    session.scroll_name = landed;
+                }
+                self.jump = None;
+                if scroll_to.is_none() {
+                    self.jump_span = None;
+                }
+                self.error = None;
+                self.start_highlight();
+            }
+            Err(err) => {
+                self.jump_span = None;
+                self.error = Some(err.to_string());
+            }
+        }
+    }
+
+    pub(super) fn cursor_from(&self, name: &str, file: &str, line: Option<u32>) -> CursorInfo {
+        let Some(session) = &self.session else {
+            return empty_cursor(name, file, false);
+        };
+        if !session.index_ready {
+            return empty_cursor(name, file, true);
+        }
+        let resolved = session.index.resolve_at(name, file, line);
+        let best = resolved.as_ref().map(|item| item.best.clone());
+        let alternatives = resolved
+            .map(|item| item.alternatives.into_iter().cloned().collect())
+            .unwrap_or_default();
+        let enclosing = line.and_then(|line| session.index.enclosing_function(file, line).cloned());
+        CursorInfo {
+            query: name.to_owned(),
+            best,
+            alternatives,
+            enclosing,
+            from_file: file.to_owned(),
+            pending_index: false,
+        }
+    }
+
+    pub(super) fn apply(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::OpenPath => self.open_input(),
+            Cmd::Browse => {
+                self.picker = Some(browse_start(&self.path_input));
+            }
+            Cmd::Refresh => {
+                if self.session.is_some() {
+                    self.open_input();
+                }
+            }
+            Cmd::Review(branch) => self.set_review(branch),
+            Cmd::Base(branch) => self.set_base(branch),
+            Cmd::Change { path, new_tab } => {
+                let dest = self.jumped_view(&path, 0, "", true);
+                self.navigate(dest, new_tab);
+            }
+            Cmd::File { path, new_tab } => {
+                let dest = self.jumped_view(&path, 0, "", false);
+                self.navigate(dest, new_tab);
+            }
+            Cmd::Focus { name, file, line } => {
+                let info = self.cursor_from(&name, &file, line);
+                if let Some(session) = &mut self.session {
+                    session.cursor = Some(info);
+                }
+            }
+            Cmd::Goto {
+                name,
+                file,
+                line,
+                from_diff,
+                new_tab,
+            } => {
+                self.jump_span = None;
+                let info = self.cursor_from(&name, &file, line);
+                let found = info
+                    .best
+                    .as_ref()
+                    .map(|symbol| (symbol.path.clone(), symbol.start_line, symbol.name.clone()));
+                if let Some(session) = &mut self.session {
+                    session.cursor = Some(info);
+                }
+                if let Some((path, line, landed)) = found {
+                    let dest = self.jumped_view(&path, line, &landed, from_diff);
+                    self.navigate(dest, new_tab);
+                }
+            }
+            Cmd::CallPath(name) => self.store_call_path(&name),
+            Cmd::OpenSymbol { path, line, name } => {
+                self.jump_span = None;
+                let from_diff = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                let dest = self.jumped_view(&path, line, &name, from_diff);
+                self.navigate(dest, false);
+                let info = self.cursor_from(&name, &path, Some(line));
+                if let Some(session) = &mut self.session {
+                    session.cursor = Some(info);
+                }
+            }
+            Cmd::CycleEdge { from, to } => self.cycle_edge(&from, &to),
+            Cmd::PickerUp => {
+                if let Some(path) = &mut self.picker {
+                    path.pop();
+                }
+            }
+            Cmd::PickerEnter(path) => self.picker = Some(path),
+            Cmd::PickerChoose => {
+                if let Some(path) = self.picker.clone() {
+                    self.path_input = path.display().to_string();
+                    self.open_input();
+                }
+            }
+            Cmd::Back => self.go_back_tab(),
+            Cmd::Forward => self.go_forward_tab(),
+            Cmd::SelectTab(index) => self.select_tab(index),
+            Cmd::CloseTab(index) => self.close_tab(index),
+            Cmd::RevealLine(line) => {
+                self.hunk_at = line;
+                self.jump_span = None;
+                if let Some(session) = &mut self.session {
+                    session.highlight_line = Some(line);
+                    session.scroll_line = Some(line);
+                    session.scroll_name.clear();
+                    session.land_name.clear();
+                }
+            }
+            Cmd::FileNote => {
+                if let Some(path) = self
+                    .session
+                    .as_ref()
+                    .and_then(super::sidebar::selected_path)
+                {
+                    self.draft = Some(crate::shell::NoteDraft::on_file(path));
+                }
+            }
+            Cmd::ToggleNotes => self.notes_open = !self.notes_open,
+        }
+    }
+
+    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Reviewable").strong());
+            let edit = egui::TextEdit::singleline(&mut self.path_input)
+                .desired_width(280.0)
+                .hint_text("Path to a Git working tree");
+            let response = ui.add(edit);
+            self.path_edit_id = Some(response.id);
+            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                cmds.push(Cmd::OpenPath);
+            }
+            if ui.button("Open").clicked() {
+                cmds.push(Cmd::OpenPath);
+            }
+            if ui.button("Browse").clicked() {
+                cmds.push(Cmd::Browse);
+            }
+            if self.session.is_some() && ui.button("Refresh").clicked() {
+                cmds.push(Cmd::Refresh);
+            }
+            if let Some(session) = &self.session {
+                let mut review = session.review_branch.clone();
+                let mut base = session.base_branch.clone();
+                ui.label("Review");
+                egui::ComboBox::from_id_salt("review-branch")
+                    .selected_text(review.as_str())
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for branch in &session.branches {
+                            ui.selectable_value(&mut review, branch.clone(), branch);
+                        }
+                    });
+                ui.label("Base")
+                    .on_hover_text(format!("Repository default is {}", session.default_branch));
+                egui::ComboBox::from_id_salt("base-branch")
+                    .selected_text(base.as_str())
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for branch in &session.branches {
+                            ui.selectable_value(&mut base, branch.clone(), branch);
+                        }
+                    });
+                if review != session.review_branch {
+                    cmds.push(Cmd::Review(review));
+                }
+                if base != session.base_branch {
+                    cmds.push(Cmd::Base(base));
+                }
+            }
+        });
+    }
+
+    pub(super) fn status_bar(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(error) = &self.error {
+                ui.label(egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)));
+            } else if let Some(session) = &self.session {
+                ui.label(&session.compare_note);
+                if session.tree_truncated {
+                    ui.label("File tree truncated.");
+                }
+            } else {
+                ui.label("No repository open.");
+            }
+        });
+    }
+
+    pub(super) fn picker_window(&mut self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+        let Some(current) = self.picker.clone() else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Open folder")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                ui.label(current.display().to_string());
+                ui.horizontal(|ui| {
+                    if ui.button("Up").clicked() {
+                        cmds.push(Cmd::PickerUp);
+                    }
+                    if ui.button("Open this folder").clicked() {
+                        cmds.push(Cmd::PickerChoose);
+                    }
+                });
+                ui.separator();
+                match child_dirs(&current) {
+                    Ok(dirs) => {
+                        egui::ScrollArea::vertical()
+                            .max_height(360.0)
+                            .show(ui, |ui| {
+                                for dir in dirs {
+                                    let name = dir
+                                        .file_name()
+                                        .map(|name| name.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| dir.display().to_string());
+                                    if ui.button(name).clicked() {
+                                        cmds.push(Cmd::PickerEnter(dir));
+                                    }
+                                }
+                            });
+                    }
+                    Err(err) => {
+                        ui.label(err);
+                    }
+                }
+            });
+        if !open {
+            self.picker = None;
+        }
+    }
+}
+
+impl eframe::App for super::ReviewApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_index(ctx);
+        self.poll_highlight(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.styled {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            install_icon_fonts(ui.ctx());
+            self.styled = true;
+        }
+        self.take_find_shortcut(ui.ctx());
+        let mode_now = self.diff_mode;
+        let jump_request = self.session.as_mut().and_then(|session| {
+            let line = session.scroll_line.take()?;
+            let name = std::mem::take(&mut session.scroll_name);
+            let row = match &session.center {
+                Center::Diff { parsed, .. } => {
+                    super::text_view::diff_row_for_line(parsed, line, mode_now).unwrap_or(1)
+                }
+                _ => line,
+            };
+            Some((row, name))
+        });
+        let jump_key = self
+            .session
+            .as_ref()
+            .map(|session| super::text_view::view_key(session, self.diff_mode));
+        self.begin_frame_selection(ui.ctx());
+        if let Some((line, name)) = jump_request.clone() {
+            let now = ui.ctx().input(|input| input.time);
+            self.jump = Some(JumpMotion {
+                view_key: jump_key.unwrap_or_default(),
+                line,
+                name,
+                started: now,
+                duration: JUMP_SECS,
+                place_caret: true,
+                span: self.jump_span.take(),
+            });
+        }
+        self.settle_jump(ui.ctx());
+        let scroll_line = jump_request.map(|(line, _)| line);
+        let now = ui.ctx().input(|input| input.time);
+        let pulse = jump_pulse(self.jump.as_ref(), now);
+        let mut cmds = Vec::new();
+        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let area = ui.available_rect_before_wrap();
+        let widths = column_widths(
+            area.width(),
+            self.sidebar_width,
+            self.explain_width,
+            self.explain_expanded,
+            self.explain_open,
+        );
+        let rects = column_rects(area, widths);
+        self.left_handle_x = rects.left.right();
+        self.explain_handle_x = if self.explain_open && !self.explain_expanded {
+            Some(rects.right.left())
+        } else {
+            None
+        };
+        column_ui(ui, rects.left, "col-files", |ui| {
+            self.sidebar(ui, &mut cmds);
+        });
+        let mut mode = self.diff_mode;
+        let mut hit = None;
+        let mut divider = None;
+        let mut track = None;
+        let ratio = self.split_ratio;
+        let occurrence = self.occurrence.clone();
+        let gutter_span = self.gutter.as_ref().map(|drag| {
+            let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
+            (drag.side, start, end)
+        });
+        let tab_id = self.tabs.active().id;
+        let hunk_at = self.hunk_at;
+        let note_count = self.notes.len();
+        let mut editor_symbol = None;
+        column_ui(ui, rects.center, "col-center", |ui| {
+            self.tab_bar(ui, &mut cmds);
+            let shown = self.show_find_bar(ui);
+            let scroll_line = scroll_line.or(shown.scroll_row);
+            hit = super::text_view::paint_center(
+                ui,
+                super::text_view::CenterPaint {
+                    session: self.session.as_ref(),
+                    mode: &mut mode,
+                    scroll_line,
+                    pulse,
+                    code: &mut self.code,
+                    split_ratio: ratio,
+                    divider: &mut divider,
+                    track: &mut track,
+                    cmds: &mut cmds,
+                    tab_id,
+                    occurrence: occurrence.as_deref(),
+                    gutter_span,
+                    hunk_at,
+                    note_count,
+                    find_hits: &shown.hits,
+                    find_active: shown.active,
+                },
+            );
+            editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
+        });
+        let mut node_hover = None;
+        column_ui(ui, rects.right, "col-explain", |ui| {
+            if self.explain_open {
+                node_hover = self.explain(ui, &mut cmds, editor_symbol.as_deref());
+            } else if ui.button("›").on_hover_text("Show explain").clicked() {
+                self.explain_open = true;
+            }
+        });
+        self.occurrence = node_hover
+            .as_deref()
+            .map(crate::shell::symbol_name_from_node)
+            .map(str::to_owned);
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        if !self.explain_expanded {
+            ui.painter()
+                .vline(rects.left.right(), area.y_range(), stroke);
+            ui.painter()
+                .vline(rects.right.left(), area.y_range(), stroke);
+        }
+        if !self.explain_expanded
+            && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
+        {
+            self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+        }
+        if self.explain_open
+            && !self.explain_expanded
+            && let Some(x) =
+                column_drag(ui, "handle-explain", handle_rect(rects.right.left(), area))
+        {
+            let max_explain = (area.width() - LEFT_MIN - CENTER_MIN).max(EXPLAIN_MIN);
+            self.explain_width = clamp_width(area.right() - x, EXPLAIN_MIN, max_explain);
+        }
+        ui.advance_cursor_after_rect(area);
+        self.diff_mode = mode;
+        if mode == DiffMode::Split {
+            self.split_divider = divider;
+            self.split_track = track;
+        } else {
+            self.split_divider = None;
+            self.split_track = None;
+        }
+        self.finish_frame_selection(ui.ctx());
+        let dragging = self
+            .code
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging);
+        let mut anchored = false;
+        if dragging {
+            self.hover = None;
+        } else if let Some(hit) = hit {
+            if hit.jump || hit.new_tab {
+                let from_diff = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                cmds.push(Cmd::Goto {
+                    name: hit.name.clone(),
+                    file: hit.file.clone(),
+                    line: hit.line,
+                    from_diff,
+                    new_tab: hit.new_tab,
+                });
+            } else {
+                cmds.push(Cmd::Focus {
+                    name: hit.name.clone(),
+                    file: hit.file.clone(),
+                    line: hit.line,
+                });
+            }
+            let toolbar_ok = self.session.as_ref().is_some_and(|session| {
+                session.index_ready && session.index.toolbar_target(&hit.name, &hit.file, hit.line)
+            });
+            if toolbar_ok {
+                anchored = true;
+                let bar = self
+                    .hover
+                    .as_ref()
+                    .filter(|hover| hover.name == hit.name)
+                    .and_then(|hover| hover.bar);
+                self.hover = Some(Hover {
+                    name: hit.name,
+                    token: hit.token,
+                    bar,
+                });
+            } else {
+                self.hover = None;
+            }
+        }
+        if !dragging {
+            let toolbar = self.toolbar(ui.ctx(), &mut cmds);
+            if let Some(hover) = &mut self.hover {
+                hover.bar = toolbar;
+            }
+            let in_region = self.hover.as_ref().is_some_and(|hover| {
+                toolbar.is_some_and(|rect| {
+                    super::text_view::pointer_inside(
+                        ui.ctx(),
+                        super::text_view::hover_region(hover.token, rect),
+                    )
+                })
+            });
+            if !anchored && !in_region {
+                self.hover = None;
+            }
+        }
+        self.picker_window(ui.ctx(), &mut cmds);
+        self.notes_window(ui.ctx());
+        if let Some(pick) = self.code.menu_pick.take() {
+            match pick {
+                MenuPick::CallPath(name) => cmds.push(Cmd::CallPath(name)),
+                MenuPick::Open {
+                    name,
+                    file,
+                    line,
+                    new_tab,
+                } => {
+                    let from_diff = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                    cmds.push(Cmd::Goto {
+                        name,
+                        file,
+                        line,
+                        from_diff,
+                        new_tab,
+                    });
+                }
+            }
+        }
+        let typing = ui.ctx().memory(|mem| {
+            self.path_edit_id.is_some_and(|id| mem.has_focus(id))
+                || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
+        });
+        let (mouse_back, mouse_forward, alt_left, alt_right) = ui.ctx().input(|input| {
+            (
+                input.pointer.button_pressed(egui::PointerButton::Extra1),
+                input.pointer.button_pressed(egui::PointerButton::Extra2),
+                input.modifiers.alt && input.key_pressed(egui::Key::ArrowLeft),
+                input.modifiers.alt && input.key_pressed(egui::Key::ArrowRight),
+            )
+        });
+        if mouse_back || (alt_left && !typing) {
+            cmds.push(Cmd::Back);
+        }
+        if mouse_forward || (alt_right && !typing) {
+            cmds.push(Cmd::Forward);
+        }
+        if let Some(hover) = &self.hover
+            && super::text_view::toolbar_underline_name(Some(&hover.name), true).is_some()
+        {
+            let segment = super::text_view::anchored_underline(hover.token);
+            ui.painter().line_segment(
+                segment,
+                egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
+            );
+        }
+        self.copy_selection(ui.ctx());
+        if dragging
+            || self.jump.is_some()
+            || self.highlight_wait.is_some()
+            || self.index_wait.is_some()
+        {
+            ui.ctx().request_repaint();
+        }
+        for cmd in cmds {
+            self.apply(cmd);
+        }
+        self.sync_tab();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fullscreen_covers_the_file_column() {
+        let total = 1680.0;
+        let full = super::column_widths(total, 280.0, 360.0, true, true);
+        assert!(full.left < 1.0);
+        assert!(full.center < 1.0);
+        assert!((full.right - total).abs() < 1.0);
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(total, 800.0));
+        let rects = super::column_rects(area, full);
+        assert!(rects.right.left() <= area.left() + 0.5);
+        assert!(rects.right.right() >= area.right() - 0.5);
+        assert!(!super::areas_overlap(rects.left, rects.right));
+        let normal = super::column_widths(total, 280.0, 900.0, false, true);
+        assert!(normal.right > 420.0);
+        assert!(normal.center >= super::CENTER_MIN - 0.5);
+        assert!(normal.left > 1.0);
+    }
+}
