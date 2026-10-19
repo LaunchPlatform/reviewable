@@ -6,7 +6,7 @@ mod app;
 mod call_path;
 mod explain;
 mod file_icons;
-mod find;
+pub mod find;
 mod notes;
 mod sidebar;
 mod tabs;
@@ -73,7 +73,7 @@ pub struct ReviewApp {
     /// Name of a graph block hovered on the previous frame.
     occurrence: Option<String>,
     note_edit_id: Option<egui::Id>,
-    find: find::FindBar,
+    find: find::FindState,
     /// Code viewport from the last paint, so the find bar can float on it.
     find_frame: Option<find::FindFrame>,
 }

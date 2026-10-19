@@ -1,31 +1,101 @@
 //! Find in the diff or file already loaded. This does not call git.
 //!
-//! The bar floats over the upper right of the code frame. In a split diff it
-//! belongs to one side: opening find there closes the bar on the other side.
+//! `show` paints the floating bar and reports events. `apply` updates
+//! [`FindState`]. The bar stays at the upper right of one code frame.
 
 use super::Center;
 use super::DiffMode;
 use crate::diff::LineKind;
+use iconflow::Pack;
+use iconflow::Size;
+use iconflow::Style;
+use iconflow::try_icon;
 
-#[derive(Default)]
-struct FindPane {
-    open: bool,
-    query: String,
-    case_sensitive: bool,
-    active: usize,
-    pending_scroll: bool,
-    request_focus: bool,
-    edit_id: Option<egui::Id>,
+/// Which code frame the bar belongs to. Single is the unified diff or a file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FindPlace {
+    #[default]
+    Single,
+    Left,
+    Right,
+}
+
+/// One match the bar can paint. The label borrows the line already loaded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindMatch<'a> {
+    pub label: &'a str,
+}
+
+/// Borrowed snapshot for one frame. The bar does not own the file.
+#[derive(Clone, Copy, Debug)]
+pub struct FindModel<'a> {
+    pub open: bool,
+    pub query: &'a str,
+    pub place: FindPlace,
+    pub active: usize,
+    pub matches: &'a [FindMatch<'a>],
+    /// Upper-right pane the bar floats in. The shell fills this from pane rects.
+    pub anchor: Option<egui::Rect>,
+    pub case_sensitive: bool,
+    pub request_focus: bool,
+    pub keys_blocked: bool,
+    /// Unified view and the right pane sit beside the code scrollbar.
+    pub clear_scrollbar: bool,
+}
+
+/// Events from the bar, plus the shell actions that change [`FindState`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum FindOut {
+    Query(String),
+    Case(bool),
+    Next {
+        count: usize,
+    },
+    Previous {
+        count: usize,
+    },
+    Close,
+    /// Find shortcut. Opening one side clears the bar on the other.
+    Open {
+        place: FindPlace,
+    },
+    /// Code focus moved. The open bar stays where it is.
+    Focus {
+        place: FindPlace,
+    },
+    View {
+        key: String,
+        split: bool,
+    },
+    /// The text field took the focus the shell asked for.
+    Focused,
+    Region {
+        rect: egui::Rect,
+        cursor: Option<egui::CursorIcon>,
+        edit_id: egui::Id,
+    },
 }
 
 #[derive(Default)]
-pub(super) struct FindBar {
+struct FindPane {
+    query: String,
+    case_sensitive: bool,
+    active: usize,
+}
+
+/// Open flag, per-side query, match cursor, and which side is showing the bar.
+#[derive(Default)]
+pub struct FindState {
     panes: [FindPane; 2],
-    /// Side that receives the next find shortcut, and that owns `panes[focused].query`.
-    focused: u8,
-    view_key: String,
+    showing: Option<FindPlace>,
+    focused: FindPlace,
+    split: bool,
+    request_focus: bool,
+    pending_scroll: bool,
     bar_rect: Option<egui::Rect>,
     hover_cursor: Option<egui::CursorIcon>,
+    edit_id: Option<egui::Id>,
+    view_key: String,
 }
 
 /// Code viewport from the previous frame. Split view stores each pane.
@@ -65,7 +135,7 @@ impl FindFrame {
 
 /// Upper-right pane the floating bar anchors to. Unified view uses the whole frame.
 pub(super) fn find_anchor(frame: FindFrame, side: u8) -> egui::Rect {
-    if find_side(side) == 1 {
+    if side == 1 {
         frame.right.unwrap_or(frame.whole)
     } else if let (Some(left), Some(_)) = (frame.left, frame.right) {
         left
@@ -82,26 +152,15 @@ pub(super) struct TextHit {
     pub(super) end: usize,
 }
 
-#[derive(Default)]
-pub(super) struct FindShown {
-    pub(super) hits: Vec<TextHit>,
-    pub(super) active: Option<usize>,
-    pub(super) scroll_row: Option<u32>,
+pub(super) fn place_side(place: FindPlace) -> u8 {
+    match place {
+        FindPlace::Right => 1,
+        FindPlace::Single | FindPlace::Left => 0,
+    }
 }
 
-struct DrawnFind {
-    rect: egui::Rect,
-    cursor: Option<egui::CursorIcon>,
-    close: bool,
-    hits: Vec<TextHit>,
-}
-
-fn find_side(side: u8) -> u8 {
-    if side == 1 { 1 } else { 0 }
-}
-
-fn side_index(side: u8) -> usize {
-    usize::from(find_side(side))
+fn pane_index(place: FindPlace) -> usize {
+    usize::from(place_side(place))
 }
 
 fn query_field_width(pane_width: f32) -> f32 {
@@ -144,14 +203,14 @@ pub(super) fn find_in_line(text: &str, query: &str, case_sensitive: bool) -> Vec
     hits
 }
 
-pub(super) fn next_match(count: usize, current: usize) -> usize {
+fn next_match(count: usize, current: usize) -> usize {
     if count == 0 {
         return 0;
     }
     current.saturating_add(1) % count
 }
 
-pub(super) fn prev_match(count: usize, current: usize) -> usize {
+fn prev_match(count: usize, current: usize) -> usize {
     if count == 0 {
         return 0;
     }
@@ -162,7 +221,7 @@ pub(super) fn prev_match(count: usize, current: usize) -> usize {
     }
 }
 
-pub(super) fn match_label(active: usize, count: usize) -> String {
+fn match_label(active: usize, count: usize) -> String {
     if count == 0 {
         return "0 of 0".to_owned();
     }
@@ -198,11 +257,37 @@ pub(super) fn hits_on_side(
     case_sensitive: bool,
     side: u8,
 ) -> Vec<TextHit> {
-    let side = find_side(side);
+    let side = if side == 1 { 1 } else { 0 };
     find_in_center(center, mode, query, case_sensitive)
         .into_iter()
         .filter(|hit| mode != DiffMode::Split || hit.side == side)
         .collect()
+}
+
+/// Line text for a hit. Borrows the center. Does not copy the file.
+pub(super) fn line_at(center: &Center, mode: DiffMode, row: usize, side: u8) -> &str {
+    match center {
+        Center::None => "",
+        Center::File { lines, .. } => lines.get(row).map(String::as_str).unwrap_or(""),
+        Center::Diff { parsed, .. } => {
+            if mode == DiffMode::Split {
+                let Some(split) = parsed.rows.get(row) else {
+                    return "";
+                };
+                if side == 1 {
+                    split.right_text.as_deref().unwrap_or("")
+                } else {
+                    split.left_text.as_deref().unwrap_or("")
+                }
+            } else {
+                parsed
+                    .lines
+                    .get(row)
+                    .map(|line| line.text.as_str())
+                    .unwrap_or("")
+            }
+        }
+    }
 }
 
 fn same_char(left: char, right: char, case_sensitive: bool) -> bool {
@@ -276,6 +361,15 @@ fn take_enter(ui: &mut egui::Ui) -> Option<bool> {
     shift
 }
 
+fn phosphor_glyph(name: &str) -> Option<(char, egui::FontId)> {
+    let icon = try_icon(Pack::Phosphor, name, Style::Regular, Size::Regular).ok()?;
+    let glyph = char::from_u32(icon.codepoint)?;
+    Some((
+        glyph,
+        egui::FontId::new(16.0, egui::FontFamily::Name(icon.family.into())),
+    ))
+}
+
 fn step_button(
     ui: &mut egui::Ui,
     icon: &str,
@@ -283,7 +377,7 @@ fn step_button(
     tip: &str,
     enabled: bool,
 ) -> egui::Response {
-    let response = if let Some((glyph, font)) = super::app::phosphor_icon(icon) {
+    let response = if let Some((glyph, font)) = phosphor_glyph(icon) {
         ui.add_enabled(
             enabled,
             egui::Button::new(egui::RichText::new(glyph.to_string()).font(font)).small(),
@@ -296,9 +390,56 @@ fn step_button(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-impl FindBar {
+impl FindState {
+    pub fn is_open(&self) -> bool {
+        self.showing.is_some()
+    }
+
+    pub fn showing(&self) -> Option<FindPlace> {
+        self.showing
+    }
+
+    pub fn focused(&self) -> FindPlace {
+        self.focused
+    }
+
+    pub fn query_on(&self, place: FindPlace) -> &str {
+        &self.panes[pane_index(place)].query
+    }
+
+    pub fn cursor_on(&self, place: FindPlace) -> usize {
+        self.panes[pane_index(place)].active
+    }
+
+    pub fn case_on(&self, place: FindPlace) -> bool {
+        self.panes[pane_index(place)].case_sensitive
+    }
+
+    pub fn wants_focus(&self) -> bool {
+        self.request_focus
+    }
+
+    pub(super) fn bar_place(&self) -> FindPlace {
+        self.showing.unwrap_or(self.focused)
+    }
+
+    pub(super) fn same_view(&self, key: &str) -> bool {
+        self.view_key == key
+    }
+
+    pub(super) fn edit_id(&self) -> Option<egui::Id> {
+        self.edit_id
+    }
+
     pub(super) fn focus_side(&mut self, side: u8) {
-        self.focused = find_side(side);
+        let place = if side == 1 {
+            FindPlace::Right
+        } else if self.split {
+            FindPlace::Left
+        } else {
+            FindPlace::Single
+        };
+        apply(self, &FindOut::Focus { place });
     }
 
     pub(super) fn covers_pointer(&self, pos: egui::Pos2) -> bool {
@@ -310,337 +451,324 @@ impl FindBar {
         self.hover_cursor
     }
 
-    /// Side whose floating bar is visible. Code focus can move without opening find.
-    fn open_pane(&self) -> Option<u8> {
-        let focused = find_side(self.focused);
-        if self.panes[usize::from(focused)].open {
-            return Some(focused);
-        }
-        if self.panes[0].open {
-            return Some(0);
-        }
-        if self.panes[1].open { Some(1) } else { None }
+    pub(super) fn clear_bar_chrome(&mut self) {
+        self.bar_rect = None;
+        self.hover_cursor = None;
     }
 
-    fn open_on(&mut self, side: u8) {
-        let side = find_side(side);
-        let other = 1 - side;
-        let was_open = self.panes[usize::from(side)].open;
-        let scroll = !was_open && !self.panes[usize::from(side)].query.is_empty();
-        self.close_pane(other);
-        let pane = &mut self.panes[usize::from(side)];
-        pane.open = true;
-        pane.request_focus = true;
-        if scroll {
-            pane.pending_scroll = true;
-        }
-        self.focused = side;
-    }
-
-    fn close_pane(&mut self, side: u8) {
-        let pane = &mut self.panes[side_index(side)];
-        pane.open = false;
-        pane.pending_scroll = false;
-        pane.request_focus = false;
-        pane.edit_id = None;
-    }
-
-    fn on_view_changed(&mut self, split: bool) {
-        for pane in &mut self.panes {
+    pub(super) fn clamp_cursor(&mut self, count: usize) {
+        let Some(place) = self.showing else {
+            return;
+        };
+        let pane = &mut self.panes[pane_index(place)];
+        if count == 0 {
             pane.active = 0;
-            if pane.open && !pane.query.is_empty() {
-                pane.pending_scroll = true;
-            }
-        }
-        if !split {
-            self.close_pane(1);
-            if self.focused == 1 {
-                self.focused = 0;
-            }
+        } else if pane.active >= count {
+            pane.active = count - 1;
         }
     }
 
-    fn note_edit(&mut self, side: u8, edited: bool, stepped: Option<bool>, hit_count: usize) {
-        let pane = &mut self.panes[side_index(side)];
-        if hit_count == 0 {
-            pane.active = 0;
-        } else if pane.active >= hit_count {
-            pane.active = hit_count - 1;
-        }
-        if edited {
-            pane.active = 0;
-            pane.pending_scroll = hit_count > 0;
-        } else if let Some(backward) = stepped
-            && hit_count > 0
-        {
-            pane.active = if backward {
-                prev_match(hit_count, pane.active)
-            } else {
-                next_match(hit_count, pane.active)
-            };
-            pane.pending_scroll = true;
+    pub(super) fn paint_active(&self, count: usize) -> Option<usize> {
+        let place = self.showing?;
+        if count == 0 {
+            None
+        } else {
+            Some(self.cursor_on(place).min(count - 1))
         }
     }
 
-    fn take_scroll(&mut self, side: u8, hits: &[TextHit]) -> Option<u32> {
-        let pane = &mut self.panes[side_index(side)];
-        if !pane.pending_scroll || hits.is_empty() {
-            pane.pending_scroll = false;
+    pub(super) fn take_scroll_row(&mut self, hits: &[TextHit]) -> Option<u32> {
+        if !self.pending_scroll || hits.is_empty() {
+            self.pending_scroll = false;
             return None;
         }
-        let index = pane.active.min(hits.len() - 1);
-        pane.pending_scroll = false;
+        let Some(place) = self.showing else {
+            self.pending_scroll = false;
+            return None;
+        };
+        let index = self.cursor_on(place).min(hits.len() - 1);
+        self.pending_scroll = false;
         Some(scroll_index(hits[index].row))
     }
 }
 
-impl super::ReviewApp {
-    pub(super) fn find_has_focus(&self, ctx: &egui::Context) -> bool {
-        let Some(side) = self.find.open_pane() else {
-            return false;
-        };
-        self.find.panes[side_index(side)]
-            .edit_id
-            .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)))
+/// Paints the floating bar. Widget state stays in egui memory, salted from `ui`.
+pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> Vec<FindOut> {
+    if !model.open {
+        return Vec::new();
     }
-
-    pub(super) fn take_find_shortcut(&mut self, ctx: &egui::Context) {
-        let pressed = ctx.input_mut(|input| {
-            input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
-                || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
-        });
-        if !pressed {
-            return;
-        }
-        let side = if self.diff_mode == DiffMode::Split {
-            find_side(self.find.focused)
-        } else {
-            0
-        };
-        self.find.open_on(side);
-    }
-
-    pub(super) fn show_find_bar(
-        &mut self,
-        ctx: &egui::Context,
-        frame: Option<FindFrame>,
-    ) -> FindShown {
-        self.sync_find_view();
-        self.find.hover_cursor = None;
-        let Some(side) = self.find.open_pane() else {
-            self.find.bar_rect = None;
-            return FindShown::default();
-        };
-        let blocked = self.find_keys_blocked(ctx);
-        let clear_scrollbar = self.diff_mode != DiffMode::Split || side == 1;
-        let anchor = frame.map(|frame| find_anchor(frame, side));
-        let mut close = false;
-        let hits = if let Some(anchor) = anchor {
-            let drawn = self.draw_find_bar(ctx, side, anchor, blocked, clear_scrollbar);
-            self.find.bar_rect = Some(drawn.rect);
-            self.find.hover_cursor = drawn.cursor;
-            close = drawn.close;
-            drawn.hits
-        } else {
-            self.find.bar_rect = None;
-            self.hits_for(side)
-        };
-        if close {
-            self.find.close_pane(side);
-            self.find.bar_rect = None;
-            self.find.hover_cursor = None;
-            return FindShown::default();
-        }
-        let active = (!hits.is_empty()).then_some(self.find.panes[side_index(side)].active);
-        let scroll_row = self.find.take_scroll(side, &hits);
-        FindShown {
-            hits,
-            active,
-            scroll_row,
-        }
-    }
-
-    fn draw_find_bar(
-        &mut self,
-        ctx: &egui::Context,
-        side: u8,
-        anchor: egui::Rect,
-        blocked: bool,
-        clear_scrollbar: bool,
-    ) -> DrawnFind {
-        let index = side_index(side);
-        let width = query_field_width(anchor.width());
-        let inset_x = if clear_scrollbar { 14.0 } else { 8.0 };
-        let origin = anchor.right_top() + egui::vec2(-inset_x, 4.0);
-        let edit_id = egui::Id::unique(("reviewable-find-query", side));
-        let mut edited = false;
-        let mut close = false;
-        let mut stepped = None;
-        let mut cursor = None;
-        let mut refocus = false;
-        let mut hits = Vec::new();
-        let shown = egui::Area::new(egui::Id::unique(("reviewable-find-bar", side)))
-            .order(egui::Order::Foreground)
-            .fixed_pos(origin)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .movable(false)
-            .interactable(true)
-            .constrain_to(anchor)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        if let Some((glyph, font)) = super::app::phosphor_icon("magnifying-glass") {
-                            ui.label(egui::RichText::new(glyph.to_string()).font(font));
-                        } else {
-                            ui.label("Find");
+    let Some(anchor) = model.anchor else {
+        return Vec::new();
+    };
+    let bar_id = ui.make_persistent_id("find-bar");
+    let edit_id = ui.make_persistent_id("find-query");
+    let width = query_field_width(anchor.width());
+    let inset_x = if model.clear_scrollbar { 14.0 } else { 8.0 };
+    let origin = anchor.right_top() + egui::vec2(-inset_x, 4.0);
+    let mut query = model.query.to_owned();
+    let mut query_edited = false;
+    let mut case_toggled = false;
+    let mut close = false;
+    let mut stepped = None;
+    let mut cursor = None;
+    let mut refocus = false;
+    let shown = egui::Area::new(bar_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(origin)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .movable(false)
+        .interactable(true)
+        .constrain_to(anchor)
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if let Some((glyph, font)) = phosphor_glyph("magnifying-glass") {
+                        ui.label(egui::RichText::new(glyph.to_string()).font(font));
+                    } else {
+                        ui.label("Find");
+                    }
+                    if model.request_focus {
+                        ui.memory_mut(|mem| mem.request_focus(edit_id));
+                    }
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut query)
+                            .id(edit_id)
+                            .desired_width(width)
+                            .hint_text("Find in this file")
+                            .return_key(None),
+                    );
+                    if response.changed() {
+                        query_edited = true;
+                    }
+                    if response.hovered() {
+                        cursor = Some(egui::CursorIcon::Text);
+                    }
+                    if model.request_focus
+                        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id)
+                    {
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::select_all_str(&query)));
+                        state.store(ui.ctx(), edit_id);
+                    }
+                    let case = ui
+                        .selectable_label(model.case_sensitive, "Aa")
+                        .on_hover_text("Match case")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if case.hovered() {
+                        cursor = Some(egui::CursorIcon::PointingHand);
+                    }
+                    if case.clicked() {
+                        case_toggled = true;
+                        refocus = true;
+                    }
+                    let has_hits = !model.matches.is_empty();
+                    let previous = step_button(ui, "caret-up", "↑", "Previous match", has_hits);
+                    if previous.hovered() {
+                        cursor = Some(egui::CursorIcon::PointingHand);
+                    }
+                    if previous.clicked() {
+                        stepped = Some(true);
+                        refocus = true;
+                    }
+                    let next = step_button(ui, "caret-down", "↓", "Next match", has_hits);
+                    if next.hovered() {
+                        cursor = Some(egui::CursorIcon::PointingHand);
+                    }
+                    if next.clicked() {
+                        stepped = Some(false);
+                        refocus = true;
+                    }
+                    if !model.keys_blocked {
+                        if stepped.is_none() {
+                            stepped = take_enter(ui);
                         }
-                        if self.find.panes[index].request_focus {
-                            ui.memory_mut(|mem| mem.request_focus(edit_id));
-                        }
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut self.find.panes[index].query)
-                                .id(edit_id)
-                                .desired_width(width)
-                                .hint_text("Find in this file")
-                                .return_key(None),
-                        );
-                        self.find.panes[index].edit_id = Some(response.id);
-                        if response.changed() {
-                            edited = true;
-                        }
-                        if response.hovered() {
-                            cursor = Some(egui::CursorIcon::Text);
-                        }
-                        if self.find.panes[index].request_focus {
-                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
-                                state.cursor.set_char_range(Some(
-                                    egui::text::CCursorRange::select_all_str(
-                                        &self.find.panes[index].query,
-                                    ),
-                                ));
-                                state.store(ui.ctx(), edit_id);
-                            }
-                            self.find.panes[index].request_focus = false;
-                        }
-                        let case_on = self.find.panes[index].case_sensitive;
-                        let case = ui
-                            .selectable_label(case_on, "Aa")
-                            .on_hover_text("Match case")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if case.hovered() {
-                            cursor = Some(egui::CursorIcon::PointingHand);
-                        }
-                        if case.clicked() {
-                            self.find.panes[index].case_sensitive = !case_on;
-                            edited = true;
-                            refocus = true;
-                        }
-                        hits = self.hits_for(side);
-                        let has_hits = !hits.is_empty();
-                        let previous = step_button(ui, "caret-up", "↑", "Previous match", has_hits);
-                        if previous.hovered() {
-                            cursor = Some(egui::CursorIcon::PointingHand);
-                        }
-                        if previous.clicked() {
-                            stepped = Some(true);
-                            refocus = true;
-                        }
-                        let next = step_button(ui, "caret-down", "↓", "Next match", has_hits);
-                        if next.hovered() {
-                            cursor = Some(egui::CursorIcon::PointingHand);
-                        }
-                        if next.clicked() {
-                            stepped = Some(false);
-                            refocus = true;
-                        }
-                        if !blocked {
-                            if stepped.is_none() {
-                                stepped = take_enter(ui);
-                            }
-                            if ui.input_mut(|input| {
-                                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-                            }) {
-                                close = true;
-                            }
-                        }
-                        self.find.note_edit(side, edited, stepped, hits.len());
-                        if !self.find.panes[index].query.is_empty() {
-                            ui.label(
-                                egui::RichText::new(match_label(
-                                    self.find.panes[index].active,
-                                    hits.len(),
-                                ))
-                                .weak(),
-                            );
-                        }
-                        let dismiss = ui
-                            .small_button("×")
-                            .on_hover_text("Close find")
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if dismiss.hovered() {
-                            cursor = Some(egui::CursorIcon::PointingHand);
-                        }
-                        if dismiss.clicked() {
+                        if ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                        }) {
                             close = true;
                         }
-                        if refocus {
-                            ui.memory_mut(|mem| mem.request_focus(edit_id));
+                    }
+                    if !model.query.is_empty() {
+                        let count = ui.label(
+                            egui::RichText::new(match_label(model.active, model.matches.len()))
+                                .weak(),
+                        );
+                        if let Some(hit) = model.matches.get(model.active)
+                            && !hit.label.is_empty()
+                        {
+                            count.on_hover_text(hit.label);
                         }
-                    });
+                    }
+                    let dismiss = ui
+                        .small_button("×")
+                        .on_hover_text("Close find")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if dismiss.hovered() {
+                        cursor = Some(egui::CursorIcon::PointingHand);
+                    }
+                    if dismiss.clicked() {
+                        close = true;
+                    }
+                    if refocus {
+                        ui.memory_mut(|mem| mem.request_focus(edit_id));
+                    }
                 });
             });
-        if cursor.is_none() && shown.response.hovered() {
-            cursor = Some(egui::CursorIcon::Default);
+        });
+    let mut out = Vec::new();
+    if query_edited {
+        out.push(FindOut::Query(query));
+    }
+    if case_toggled {
+        out.push(FindOut::Case(!model.case_sensitive));
+    }
+    let edited = query_edited || case_toggled;
+    if !edited
+        && !model.matches.is_empty()
+        && let Some(backward) = stepped
+    {
+        let count = model.matches.len();
+        out.push(if backward {
+            FindOut::Previous { count }
+        } else {
+            FindOut::Next { count }
+        });
+    }
+    if close {
+        out.push(FindOut::Close);
+        return out;
+    }
+    if model.request_focus {
+        out.push(FindOut::Focused);
+    }
+    if cursor.is_none() && shown.response.hovered() {
+        cursor = Some(egui::CursorIcon::Default);
+    }
+    out.push(FindOut::Region {
+        rect: shown.response.rect,
+        cursor,
+        edit_id,
+    });
+    out
+}
+
+/// Updates find state from one event. Search policy stays here, not in [`show`].
+pub fn apply(state: &mut FindState, event: &FindOut) {
+    match event {
+        FindOut::Query(query) => {
+            let Some(place) = state.showing else {
+                return;
+            };
+            let pane = &mut state.panes[pane_index(place)];
+            pane.query.clone_from(query);
+            pane.active = 0;
+            state.pending_scroll = true;
         }
-        DrawnFind {
-            rect: shown.response.rect,
+        FindOut::Case(on) => {
+            let Some(place) = state.showing else {
+                return;
+            };
+            let pane = &mut state.panes[pane_index(place)];
+            pane.case_sensitive = *on;
+            pane.active = 0;
+            state.pending_scroll = true;
+        }
+        FindOut::Next { count } => step_cursor(state, *count, false),
+        FindOut::Previous { count } => step_cursor(state, *count, true),
+        FindOut::Close => {
+            state.showing = None;
+            state.request_focus = false;
+            state.pending_scroll = false;
+            state.edit_id = None;
+            state.bar_rect = None;
+            state.hover_cursor = None;
+        }
+        FindOut::Open { place } => {
+            let index = pane_index(*place);
+            let was_open = state
+                .showing
+                .is_some_and(|shown| pane_index(shown) == index);
+            let scroll = !was_open && !state.panes[index].query.is_empty();
+            state.showing = Some(*place);
+            state.request_focus = true;
+            state.focused = *place;
+            if scroll {
+                state.pending_scroll = true;
+            }
+        }
+        FindOut::Focus { place } => {
+            state.focused = *place;
+        }
+        FindOut::View { key, split } => {
+            if state.view_key == *key {
+                return;
+            }
+            state.view_key.clone_from(key);
+            state.split = *split;
+            for pane in &mut state.panes {
+                pane.active = 0;
+            }
+            if !split {
+                if state.showing == Some(FindPlace::Right) {
+                    state.showing = None;
+                    state.request_focus = false;
+                    state.pending_scroll = false;
+                    state.edit_id = None;
+                    state.bar_rect = None;
+                    state.hover_cursor = None;
+                } else if state.showing == Some(FindPlace::Left) {
+                    state.showing = Some(FindPlace::Single);
+                }
+                if matches!(state.focused, FindPlace::Left | FindPlace::Right) {
+                    state.focused = FindPlace::Single;
+                }
+            }
+            if let Some(place) = state.showing
+                && !state.panes[pane_index(place)].query.is_empty()
+            {
+                state.pending_scroll = true;
+            }
+        }
+        FindOut::Focused => {
+            state.request_focus = false;
+        }
+        FindOut::Region {
+            rect,
             cursor,
-            close,
-            hits,
+            edit_id,
+        } => {
+            state.bar_rect = Some(*rect);
+            state.hover_cursor = *cursor;
+            state.edit_id = Some(*edit_id);
         }
     }
+}
 
-    fn sync_find_view(&mut self) {
-        let key = self
-            .session
-            .as_ref()
-            .map(|session| super::text_view::view_key(session, self.diff_mode))
-            .unwrap_or_default();
-        if self.find.view_key == key {
-            return;
-        }
-        self.find.view_key = key;
-        self.find.on_view_changed(self.diff_mode == DiffMode::Split);
+fn step_cursor(state: &mut FindState, count: usize, backward: bool) {
+    if count == 0 {
+        return;
     }
-
-    fn find_keys_blocked(&self, ctx: &egui::Context) -> bool {
-        if ctx.any_popup_open() {
-            return true;
-        }
-        ctx.memory(|mem| {
-            self.path_edit_id.is_some_and(|id| mem.has_focus(id))
-                || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
-        })
-    }
-
-    fn hits_for(&self, side: u8) -> Vec<TextHit> {
-        let Some(session) = &self.session else {
-            return Vec::new();
-        };
-        let pane = &self.find.panes[side_index(side)];
-        hits_on_side(
-            &session.center,
-            self.diff_mode,
-            &pane.query,
-            pane.case_sensitive,
-            side,
-        )
-    }
+    let Some(place) = state.showing else {
+        return;
+    };
+    let pane = &mut state.panes[pane_index(place)];
+    pane.active = if backward {
+        prev_match(count, pane.active)
+    } else {
+        next_match(count, pane.active)
+    };
+    state.pending_scroll = true;
 }
 
 #[cfg(test)]
 mod tests {
+    use super::FindOut;
+    use super::FindPlace;
+    use super::FindState;
+    use super::apply;
+
     #[test]
     fn find_start_reports_two_hits_and_next_wraps() {
         let text = "let start = left.start";
@@ -669,26 +797,61 @@ mod tests {
     }
 
     #[test]
+    fn close_clears_open_and_keeps_the_query() {
+        let mut find = FindState::default();
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Single,
+            },
+        );
+        apply(&mut find, &FindOut::Query("kept".to_owned()));
+        assert!(find.is_open());
+        apply(&mut find, &FindOut::Close);
+        assert!(!find.is_open());
+        assert_eq!(find.query_on(FindPlace::Single), "kept");
+        assert!(find.showing().is_none());
+    }
+
+    #[test]
     fn opening_find_on_one_split_side_clears_the_other() {
-        let mut find = super::FindBar::default();
-        find.open_on(0);
-        find.panes[0].query = "left-only".to_owned();
-        find.panes[0].active = 2;
-        find.open_on(1);
-        assert!(!find.panes[0].open);
-        assert!(find.panes[1].open);
-        assert_eq!(find.focused, 1);
-        assert_eq!(find.panes[0].query, "left-only");
-        assert_eq!(find.panes[1].query, "");
-        assert_eq!(find.panes[0].active, 2);
-        find.panes[1].query = "right-only".to_owned();
-        find.focus_side(0);
-        assert!(find.panes[1].open);
-        assert!(!find.panes[0].open);
-        assert_eq!(find.open_pane(), Some(1));
-        assert_eq!(find.panes[usize::from(find.focused)].query, "left-only");
-        find.focus_side(1);
-        assert_eq!(find.panes[usize::from(find.focused)].query, "right-only");
+        let mut find = FindState::default();
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Left,
+            },
+        );
+        apply(&mut find, &FindOut::Query("left-only".to_owned()));
+        apply(&mut find, &FindOut::Next { count: 3 });
+        apply(&mut find, &FindOut::Next { count: 3 });
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Right,
+            },
+        );
+        assert_eq!(find.showing(), Some(FindPlace::Right));
+        assert_eq!(find.focused(), FindPlace::Right);
+        assert_eq!(find.query_on(FindPlace::Left), "left-only");
+        assert_eq!(find.query_on(FindPlace::Right), "");
+        assert_eq!(find.cursor_on(FindPlace::Left), 2);
+        apply(&mut find, &FindOut::Query("right-only".to_owned()));
+        apply(
+            &mut find,
+            &FindOut::Focus {
+                place: FindPlace::Left,
+            },
+        );
+        assert_eq!(find.showing(), Some(FindPlace::Right));
+        assert_eq!(find.query_on(find.focused()), "left-only");
+        apply(
+            &mut find,
+            &FindOut::Focus {
+                place: FindPlace::Right,
+            },
+        );
+        assert_eq!(find.query_on(find.focused()), "right-only");
     }
 
     #[test]
@@ -720,25 +883,35 @@ mod tests {
             1
         );
 
-        let mut find = super::FindBar::default();
-        find.open_on(0);
-        find.panes[0].query = "alpha".to_owned();
-        find.note_edit(0, false, Some(false), left.len());
-        assert_eq!(find.panes[0].active, 1);
-        find.open_on(1);
-        find.panes[1].query = "alpha".to_owned();
-        assert!(!find.panes[0].open);
-        assert_eq!(find.panes[0].query, "alpha");
-        assert_eq!(find.panes[0].active, 1);
+        let mut find = FindState::default();
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Left,
+            },
+        );
+        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        apply(&mut find, &FindOut::Next { count: left.len() });
+        assert_eq!(find.cursor_on(FindPlace::Left), 1);
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Right,
+            },
+        );
+        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        assert_eq!(find.showing(), Some(FindPlace::Right));
+        assert_eq!(find.query_on(FindPlace::Left), "alpha");
+        assert_eq!(find.cursor_on(FindPlace::Left), 1);
         for expected in [1, 2, 0] {
-            find.note_edit(1, false, Some(false), right.len());
-            assert_eq!(find.panes[1].active, expected);
+            apply(&mut find, &FindOut::Next { count: right.len() });
+            assert_eq!(find.cursor_on(FindPlace::Right), expected);
         }
-        find.note_edit(1, false, Some(true), right.len());
-        assert_eq!(find.panes[1].active, 2);
-        assert_eq!(find.panes[0].active, 1);
-        assert_eq!(find.focused, 1);
-        assert_eq!(find.panes[usize::from(find.focused)].query, "alpha");
+        apply(&mut find, &FindOut::Previous { count: right.len() });
+        assert_eq!(find.cursor_on(FindPlace::Right), 2);
+        assert_eq!(find.cursor_on(FindPlace::Left), 1);
+        assert_eq!(find.focused(), FindPlace::Right);
+        assert_eq!(find.query_on(find.focused()), "alpha");
     }
 
     #[test]

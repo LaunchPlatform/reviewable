@@ -16,6 +16,10 @@ use super::JumpMotion;
 use super::MenuPick;
 use super::Session;
 use super::SideTab;
+use super::find::FindMatch;
+use super::find::FindModel;
+use super::find::FindOut;
+use super::find::FindPlace;
 use crate::symbols::NameRole;
 use crate::symbols::SymbolIndex;
 use iconflow::Pack;
@@ -294,6 +298,13 @@ pub(super) fn phosphor_icon(name: &str) -> Option<(char, egui::FontId)> {
     ))
 }
 
+struct FindSnap<'a> {
+    key: String,
+    split: bool,
+    hits: Vec<super::find::TextHit>,
+    labels: Vec<&'a str>,
+}
+
 impl super::ReviewApp {
     pub fn new(path: Option<String>) -> Self {
         let path_input = path.unwrap_or_default();
@@ -338,13 +349,159 @@ impl super::ReviewApp {
             deletion_popup: None,
             occurrence: None,
             note_edit_id: None,
-            find: super::find::FindBar::default(),
+            find: super::find::FindState::default(),
             find_frame: None,
         };
         if !app.path_input.is_empty() {
             app.open_input();
         }
         app
+    }
+
+    /// The only Session read for the find bar. Hits and labels borrow the open file.
+    fn find_model(&self) -> FindSnap<'_> {
+        let split = self.diff_mode == DiffMode::Split;
+        let Some(session) = &self.session else {
+            return FindSnap {
+                key: String::new(),
+                split,
+                hits: Vec::new(),
+                labels: Vec::new(),
+            };
+        };
+        let key = super::text_view::view_key(session, self.diff_mode);
+        if !self.find.is_open() {
+            return FindSnap {
+                key,
+                split,
+                hits: Vec::new(),
+                labels: Vec::new(),
+            };
+        }
+        let place = self.find.bar_place();
+        let query = self.find.query_on(place);
+        let case_sensitive = self.find.case_on(place);
+        let side = super::find::place_side(place);
+        let hits =
+            super::find::hits_on_side(&session.center, self.diff_mode, query, case_sensitive, side);
+        let mode = self.diff_mode;
+        let labels = hits
+            .iter()
+            .map(|hit| super::find::line_at(&session.center, mode, hit.row, hit.side))
+            .collect();
+        FindSnap {
+            key,
+            split,
+            hits,
+            labels,
+        }
+    }
+
+    fn sync_find_view(&mut self) {
+        let (key, split, changed) = {
+            let snap = self.find_model();
+            let changed = !self.find.same_view(&snap.key);
+            (snap.key, snap.split, changed)
+        };
+        if changed {
+            super::find::apply(&mut self.find, &FindOut::View { key, split });
+        }
+    }
+
+    fn take_find_shortcut(&mut self, ctx: &egui::Context) {
+        let pressed = ctx.input_mut(|input| {
+            input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
+                || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
+        });
+        if !pressed {
+            return;
+        }
+        let place = if self.diff_mode == DiffMode::Split {
+            if self.find.focused() == FindPlace::Right {
+                FindPlace::Right
+            } else {
+                FindPlace::Left
+            }
+        } else {
+            FindPlace::Single
+        };
+        super::find::apply(&mut self.find, &FindOut::Open { place });
+    }
+
+    fn collect_find_events(&mut self, ui: &mut egui::Ui) -> Vec<FindOut> {
+        let Some(place) = self.find.showing() else {
+            self.find.clear_bar_chrome();
+            return Vec::new();
+        };
+        let snap = self.find_model();
+        let matches: Vec<FindMatch<'_>> = snap
+            .labels
+            .iter()
+            .copied()
+            .map(|label| FindMatch { label })
+            .collect();
+        let blocked = self.find_keys_blocked(ui.ctx());
+        let anchor = self
+            .find_frame
+            .map(|frame| super::find::find_anchor(frame, super::find::place_side(place)));
+        let model = FindModel {
+            open: true,
+            query: self.find.query_on(place),
+            place,
+            active: self.find.cursor_on(place),
+            matches: &matches,
+            anchor,
+            case_sensitive: self.find.case_on(place),
+            request_focus: self.find.wants_focus(),
+            keys_blocked: blocked,
+            clear_scrollbar: self.diff_mode != DiffMode::Split || place == FindPlace::Right,
+        };
+        ui.push_id(place, |ui| super::find::show(ui, &model)).inner
+    }
+
+    fn apply_find_events(&mut self, events: &[FindOut]) {
+        let closing = events.iter().any(|event| matches!(event, FindOut::Close));
+        let mut saw_region = false;
+        for event in events {
+            if closing && matches!(event, FindOut::Region { .. }) {
+                continue;
+            }
+            if matches!(event, FindOut::Region { .. }) {
+                saw_region = true;
+            }
+            super::find::apply(&mut self.find, event);
+        }
+        if closing || !saw_region {
+            self.find.clear_bar_chrome();
+        }
+    }
+
+    /// Next and previous update the cursor through `apply`. Scroll uses the row the text view already takes.
+    fn find_scroll(&mut self) -> (Vec<super::find::TextHit>, Option<usize>, Option<u32>) {
+        let hits = self.find_model().hits;
+        let count = hits.len();
+        self.find.clamp_cursor(count);
+        let active = self.find.paint_active(count);
+        let scroll_row = self.find.take_scroll_row(&hits);
+        (hits, active, scroll_row)
+    }
+
+    fn find_keys_blocked(&self, ctx: &egui::Context) -> bool {
+        if ctx.any_popup_open() {
+            return true;
+        }
+        ctx.memory(|mem| {
+            self.path_edit_id.is_some_and(|id| mem.has_focus(id))
+                || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
+        })
+    }
+
+    pub(super) fn find_has_focus(&self, ctx: &egui::Context) -> bool {
+        self.find.is_open()
+            && self
+                .find
+                .edit_id()
+                .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)))
     }
 
     pub(super) fn poll_index(&mut self, ctx: &egui::Context) {
@@ -1093,6 +1250,7 @@ impl eframe::App for super::ReviewApp {
             install_icon_fonts(ui.ctx());
             self.styled = true;
         }
+        self.sync_find_view();
         self.take_find_shortcut(ui.ctx());
         let mode_now = self.diff_mode;
         let jump_request = self.session.as_mut().and_then(|session| {
@@ -1162,9 +1320,10 @@ impl eframe::App for super::ReviewApp {
         let hunk_at = self.hunk_at;
         let note_count = self.notes.len();
         let mut editor_symbol = None;
-        let frame = self.find_frame;
-        let shown = self.show_find_bar(ui.ctx(), frame);
-        let scroll_line = scroll_line.or(shown.scroll_row);
+        let find_events = self.collect_find_events(ui);
+        self.apply_find_events(&find_events);
+        let (find_hits, find_active, find_scroll) = self.find_scroll();
+        let scroll_line = scroll_line.or(find_scroll);
         column_ui(ui, rects.center, "col-center", |ui| {
             self.tab_bar(ui, &mut cmds);
             hit = super::text_view::paint_center(
@@ -1184,8 +1343,8 @@ impl eframe::App for super::ReviewApp {
                     gutter_span,
                     hunk_at,
                     note_count,
-                    find_hits: &shown.hits,
-                    find_active: shown.active,
+                    find_hits: &find_hits,
+                    find_active,
                     find_frame: &mut self.find_frame,
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,

@@ -1,12 +1,3 @@
-mod diff;
-mod git;
-mod graph;
-mod highlight;
-mod index_files;
-mod shell;
-mod symbols;
-mod ui;
-
 fn main() -> eframe::Result {
     let path = std::env::args().nth(1);
     let native_options = eframe::NativeOptions {
@@ -19,6 +10,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Reviewable",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(ui::ReviewApp::new(path)))),
+        Box::new(move |_cc| Ok(Box::new(reviewable::ui::ReviewApp::new(path)))),
     )
 }
