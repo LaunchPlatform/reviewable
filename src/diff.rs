@@ -270,11 +270,187 @@ pub fn prev_hunk_line(lines: &[DiffLine], current: u32) -> Option<u32> {
         .rfind(|line| *line < current)
 }
 
+/// One removed line carried by a gutter mark. It is not a row in the unified column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeletedLine<'a> {
+    pub old_no: Option<u32>,
+    pub text: &'a str,
+}
+
+/// A run of deletions drawn beside one review-side line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeletionMark<'a> {
+    /// Index into [`UnifiedModel::rows`].
+    pub row: usize,
+    /// New-side line number of that row, when it has one.
+    pub anchor: Option<u32>,
+    pub lines: Vec<DeletedLine<'a>>,
+}
+
+/// One row of the unified column: context, an addition, or a hunk header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnifiedRow<'a> {
+    pub kind: LineKind,
+    pub old_no: Option<u32>,
+    pub new_no: Option<u32>,
+    pub text: &'a str,
+    /// Indexes into [`UnifiedModel::marks`] drawn in this row's gutter.
+    pub marks: Vec<usize>,
+}
+
+/// Review-side rows plus the deletion marks that sit in the gutter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnifiedModel<'a> {
+    pub rows: Vec<UnifiedRow<'a>>,
+    pub marks: Vec<DeletionMark<'a>>,
+}
+
+/// Where a pointer press landed relative to the open deletion frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeletionClick {
+    /// Gutter mark `usize` (an index into [`UnifiedModel::marks`]).
+    Mark(usize),
+    /// Inside the floating frame.
+    InsideFrame,
+    /// Anywhere else.
+    Outside,
+}
+
+/// Unified column for `lines`. Deleted lines are omitted. Each contiguous run
+/// becomes one gutter mark on the review line after the gap, or on the previous
+/// review line when the run ends the file.
+pub fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
+    let mut rows = Vec::new();
+    let mut marks = Vec::new();
+    let mut pending = Vec::new();
+    for line in lines {
+        match line.kind {
+            LineKind::Removed => pending.push(DeletedLine {
+                old_no: line.old_no,
+                text: line.text.as_str(),
+            }),
+            LineKind::Hunk => {
+                place_pending(&mut pending, &mut rows, &mut marks, None);
+                rows.push(UnifiedRow {
+                    kind: LineKind::Hunk,
+                    old_no: None,
+                    new_no: None,
+                    text: line.text.as_str(),
+                    marks: Vec::new(),
+                });
+            }
+            LineKind::Context | LineKind::Added => {
+                let row = rows.len();
+                rows.push(UnifiedRow {
+                    kind: line.kind,
+                    old_no: line.old_no,
+                    new_no: line.new_no,
+                    text: line.text.as_str(),
+                    marks: Vec::new(),
+                });
+                place_pending(&mut pending, &mut rows, &mut marks, Some(row));
+            }
+        }
+    }
+    place_pending(&mut pending, &mut rows, &mut marks, None);
+    if !pending.is_empty() {
+        let row = rows.len();
+        let index = marks.len();
+        rows.push(UnifiedRow {
+            kind: LineKind::Context,
+            old_no: None,
+            new_no: None,
+            text: "",
+            marks: vec![index],
+        });
+        marks.push(DeletionMark {
+            row,
+            anchor: None,
+            lines: pending,
+        });
+    }
+    UnifiedModel { rows, marks }
+}
+
+/// Row to reveal for a review line, or for a deleted line's old number.
+pub fn unified_row_for_line(model: &UnifiedModel<'_>, line: u32) -> Option<usize> {
+    if let Some(index) = model.rows.iter().position(|row| row.new_no == Some(line)) {
+        return Some(index);
+    }
+    if let Some(mark) = model.marks.iter().find(|mark| {
+        mark.lines
+            .iter()
+            .any(|deleted| deleted.old_no == Some(line))
+    }) {
+        return Some(mark.row);
+    }
+    model.rows.iter().position(|row| row.old_no == Some(line))
+}
+
+/// Gutter cue for a deletion mark. Three deleted lines read as `−3`.
+pub fn deletion_mark_label(count: usize) -> String {
+    format!("\u{2212}{count}")
+}
+
+/// Open or close the floating frame. One mark is open at a time.
+///
+/// Clicking the open mark closes it. Clicking another mark switches to that
+/// mark. A press inside the frame leaves it open. A press anywhere else closes it.
+pub fn deletion_click(open: &mut Option<usize>, target: DeletionClick) {
+    match target {
+        DeletionClick::Mark(index) => {
+            *open = if *open == Some(index) {
+                None
+            } else {
+                Some(index)
+            };
+        }
+        DeletionClick::InsideFrame => {}
+        DeletionClick::Outside => *open = None,
+    }
+}
+
+fn place_pending<'a>(
+    pending: &mut Vec<DeletedLine<'a>>,
+    rows: &mut [UnifiedRow<'a>],
+    marks: &mut Vec<DeletionMark<'a>>,
+    explicit: Option<usize>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let Some(row) = explicit.or_else(|| previous_deletion_anchor(rows)) else {
+        return;
+    };
+    if row >= rows.len() {
+        return;
+    }
+    let index = marks.len();
+    let anchor = rows[row].new_no;
+    rows[row].marks.push(index);
+    marks.push(DeletionMark {
+        row,
+        anchor,
+        lines: std::mem::take(pending),
+    });
+}
+
+fn previous_deletion_anchor(rows: &[UnifiedRow<'_>]) -> Option<usize> {
+    rows.iter()
+        .rposition(|row| matches!(row.kind, LineKind::Context | LineKind::Added))
+        .or_else(|| rows.iter().rposition(|row| row.kind == LineKind::Hunk))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::DeletionClick;
     use super::LineKind;
+    use super::deletion_click;
+    use super::deletion_mark_label;
     use super::next_hunk_line;
     use super::parse_unified;
+    use super::unified_model;
+    use super::unified_row_for_line;
 
     #[test]
     fn pairs_deletions_with_additions() {
@@ -356,5 +532,120 @@ diff --git a/a.rs b/a.rs
 ";
         let parsed = parse_unified(diff);
         assert_eq!(next_hunk_line(&parsed.lines, 1), Some(40));
+    }
+
+    #[test]
+    fn unified_model_omits_two_deletions_and_opens_their_mark() {
+        let diff = "\
+@@ -1,2 +1,1 @@
+-old one
+-old two
++new line
+";
+        let parsed = parse_unified(diff);
+        let model = unified_model(&parsed.lines);
+        assert!(model.rows.iter().all(|row| row.kind != LineKind::Removed));
+        assert_eq!(
+            model.rows.iter().map(|row| row.text).collect::<Vec<_>>(),
+            vec!["new line"]
+        );
+        assert_eq!(model.rows[0].kind, LineKind::Added);
+        assert_eq!(model.marks.len(), 1);
+        assert_eq!(model.marks[0].row, 0);
+        assert_eq!(model.marks[0].anchor, Some(1));
+        assert_eq!(
+            model.marks[0]
+                .lines
+                .iter()
+                .map(|line| line.text)
+                .collect::<Vec<_>>(),
+            vec!["old one", "old two"]
+        );
+        assert_eq!(model.rows[0].marks, vec![0]);
+        assert_eq!(deletion_mark_label(model.marks[0].lines.len()), "\u{2212}2");
+        assert_eq!(
+            parsed
+                .rows
+                .iter()
+                .filter(|row| { matches!(row.left_text.as_deref(), Some("old one" | "old two")) })
+                .count(),
+            2
+        );
+
+        let mut open = None;
+        deletion_click(&mut open, DeletionClick::Mark(0));
+        assert_eq!(open, Some(0));
+        let payload = &model.marks[open.unwrap()].lines;
+        assert_eq!(payload.len(), 2);
+        assert_eq!(payload[0].text, "old one");
+        assert_eq!(payload[1].text, "old two");
+        deletion_click(&mut open, DeletionClick::InsideFrame);
+        assert_eq!(open, Some(0));
+        deletion_click(&mut open, DeletionClick::Outside);
+        assert_eq!(open, None);
+        deletion_click(&mut open, DeletionClick::Mark(0));
+        deletion_click(&mut open, DeletionClick::Mark(1));
+        assert_eq!(open, Some(1));
+        deletion_click(&mut open, DeletionClick::Mark(1));
+        assert_eq!(open, None);
+        assert_eq!(unified_row_for_line(&model, 1), Some(0));
+        assert_eq!(unified_row_for_line(&model, 2), Some(0));
+    }
+
+    #[test]
+    fn deletion_mark_anchors_after_the_gap_or_on_the_previous_line() {
+        let middle = "\
+@@ -1,4 +1,3 @@ fn keep
+ before
+-gone one
+-gone two
++added
+ after
+";
+        let parsed = parse_unified(middle);
+        let model = unified_model(&parsed.lines);
+        assert_eq!(model.rows[0].kind, LineKind::Hunk);
+        assert_eq!(model.marks.len(), 1);
+        let row = model.marks[0].row;
+        assert_eq!(model.rows[row].text, "added");
+        assert_eq!(model.rows[row].kind, LineKind::Added);
+        assert_eq!(model.marks[0].anchor, Some(2));
+        assert!(model.rows.iter().any(|row| row.text == "before"));
+        assert!(model.rows.iter().any(|row| row.text == "after"));
+        assert!(model.rows.iter().all(|row| row.kind != LineKind::Removed));
+
+        let end = "\
+@@ -1,3 +1,1 @@
+ kept
+-gone one
+-gone two
+";
+        let parsed_end = parse_unified(end);
+        let model_end = unified_model(&parsed_end.lines);
+        assert_eq!(model_end.marks.len(), 1);
+        assert_eq!(model_end.rows[model_end.marks[0].row].text, "kept");
+        assert_eq!(model_end.marks[0].anchor, Some(1));
+        assert!(
+            model_end
+                .rows
+                .iter()
+                .all(|row| row.text != "gone one" && row.text != "gone two")
+        );
+
+        let gone = "\
+@@ -1,2 +0,0 @@
+-alpha
+-beta
+";
+        let parsed_gone = parse_unified(gone);
+        let model_gone = unified_model(&parsed_gone.lines);
+        assert_eq!(model_gone.marks.len(), 1);
+        assert_eq!(model_gone.marks[0].lines.len(), 2);
+        assert!(
+            model_gone
+                .rows
+                .iter()
+                .all(|row| row.text != "alpha" && row.text != "beta")
+        );
     }
 }
