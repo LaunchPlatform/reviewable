@@ -183,3 +183,21 @@ Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of de
 egui lays out the text. Parley is not a dependency of this shell.
 
 `cargo-deny`, nextest, typos, and coverage are not wired up yet. The gate for this prototype is fmt, clippy, and `cargo test`.
+
+## Later
+
+None of this is in the prototype. More than one tab can be open, and each tab is a viewing context for code, closer to a browser tab than to a traditional IDE text tab.
+
+A right-click context menu covers copy and the other basic actions. A modifier click opens a reference in a new tab. Alt was suggested for that modifier, and it is not chosen yet. Cmd-click or Ctrl-click on a file opens that file in a new tab.
+
+Each tab has its own browsing history. Back and forward buttons return to previous jump points. The mouse back button does the same.
+
+For a third-party library or the standard library, Cmd-click or Ctrl-click should open the docs when a page can be found. How a symbol maps to a doc page is an open question.
+
+A changed file often has only a few hunks. A bar at the top of the diff moves through those hunks.
+
+With text selected, the context menu can ask a question with an LLM. The provider is configurable.
+
+The line-number margin is clickable and opens a review or ask-question dialogue. Dragging across line numbers selects a range. That range can take a comment or a question.
+
+Each file's toolbar has a button to leave review feedback on that file. Review comments are batched and submitted together, the way other Git hosts batch a review.

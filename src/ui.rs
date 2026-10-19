@@ -16,6 +16,8 @@ use crate::diff::LineKind;
 use crate::diff::ParsedDiff;
 use crate::diff::SplitRow;
 use crate::git::ChangedFile;
+use crate::git::FileListMark;
+use crate::git::FileStat;
 use crate::git::TreeNode;
 use crate::graph::Diagram;
 use crate::graph::PathTone;
@@ -840,10 +842,8 @@ impl ReviewApp {
         for file in &session.changes {
             let on = selected == Some(file.path.as_str());
             let label = change_label(file);
-            if ui
-                .selectable_label(on, egui::RichText::new(label).monospace())
-                .clicked()
-            {
+            let job = change_job(ui, &label, file.stat);
+            if ui.selectable_label(on, job).clicked() {
                 cmds.push(Cmd::Change(file.path.clone()));
             }
         }
@@ -2974,6 +2974,51 @@ fn change_label(file: &ChangedFile) -> String {
     match &file.old_path {
         Some(old) => format!("{mark}  {old} -> {}", file.path),
         None => format!("{mark}  {}", file.path),
+    }
+}
+
+fn change_job(ui: &egui::Ui, label: &str, stat: FileStat) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let font_id = egui::FontId::new(
+        egui::TextStyle::Body.resolve(ui.style()).size,
+        egui::FontFamily::Monospace,
+    );
+    let format = |color: egui::Color32| egui::TextFormat {
+        font_id: font_id.clone(),
+        color,
+        ..Default::default()
+    };
+    job.append(label, 0.0, format(egui::Color32::PLACEHOLDER));
+    match stat.list_mark() {
+        Some(FileListMark::Counts { added, removed }) => {
+            job.append(&format!("  {added}"), 0.0, format(added_count_color(ui)));
+            job.append(&format!(" {removed}"), 0.0, format(removed_count_color(ui)));
+        }
+        Some(FileListMark::Marker(marker)) => {
+            job.append(
+                &format!("  {marker}"),
+                0.0,
+                format(ui.visuals().weak_text_color()),
+            );
+        }
+        None => {}
+    }
+    job
+}
+
+fn added_count_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(126, 231, 135)
+    } else {
+        egui::Color32::from_rgb(15, 122, 55)
+    }
+}
+
+fn removed_count_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(255, 123, 114)
+    } else {
+        egui::Color32::from_rgb(207, 34, 46)
     }
 }
 

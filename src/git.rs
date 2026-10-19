@@ -1,5 +1,6 @@
 //! Local Git state via the system `git` binary.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::Component;
@@ -32,6 +33,42 @@ pub struct ChangedFile {
     pub status: String,
     pub path: String,
     pub old_path: Option<String>,
+    pub stat: FileStat,
+}
+
+/// Added and removed lines for one changed file.
+///
+/// A rename or a binary file keeps a short marker. Those are not line counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStat {
+    Lines { added: u32, removed: u32 },
+    Binary,
+    Renamed,
+    Copied,
+    Unknown,
+}
+
+/// What the changed-file list draws for a [`FileStat`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileListMark {
+    Counts { added: String, removed: String },
+    Marker(&'static str),
+}
+
+impl FileStat {
+    /// `+N` and `−N` (U+2212) for a text diff. Markers stay words.
+    pub fn list_mark(self) -> Option<FileListMark> {
+        match self {
+            Self::Lines { added, removed } => Some(FileListMark::Counts {
+                added: format!("+{added}"),
+                removed: format!("\u{2212}{removed}"),
+            }),
+            Self::Binary => Some(FileListMark::Marker("binary")),
+            Self::Renamed => Some(FileListMark::Marker("renamed")),
+            Self::Copied => Some(FileListMark::Marker("copied")),
+            Self::Unknown => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -116,7 +153,7 @@ pub fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, GitErro
     } else {
         format!("{base}..{review}")
     };
-    let bytes = run_git(
+    let status_bytes = run_git(
         root,
         &[
             "diff",
@@ -126,6 +163,10 @@ pub fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, GitErro
             spec.as_str(),
         ],
     )?;
+    let numstat_bytes = run_git(
+        root,
+        &["diff", "-z", "--numstat", "--find-renames", spec.as_str()],
+    )?;
     let note = if three_dot {
         format!("Changes on {review} since the merge base with {base}.")
     } else {
@@ -134,7 +175,7 @@ pub fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, GitErro
         )
     };
     Ok(Compare {
-        files: parse_name_status_z(&bytes),
+        files: with_numstat(parse_name_status_z(&status_bytes), &numstat_bytes),
         three_dot,
         note,
     })
@@ -463,6 +504,7 @@ fn parse_name_status_z(bytes: &[u8]) -> Vec<ChangedFile> {
                 status,
                 path,
                 old_path: Some(old_path),
+                stat: FileStat::Unknown,
             });
         } else if index < parts.len() {
             let path = String::from_utf8_lossy(parts[index]).into_owned();
@@ -471,10 +513,141 @@ fn parse_name_status_z(bytes: &[u8]) -> Vec<ChangedFile> {
                 status,
                 path,
                 old_path: None,
+                stat: FileStat::Unknown,
             });
         }
     }
     files
+}
+
+struct NumstatRow {
+    path: String,
+    kind: NumKind,
+}
+
+#[derive(Clone, Copy)]
+enum NumKind {
+    Lines { added: u32, removed: u32 },
+    Binary,
+}
+
+fn with_numstat(mut files: Vec<ChangedFile>, numstat: &[u8]) -> Vec<ChangedFile> {
+    let rows = parse_numstat(numstat);
+    let by_path: HashMap<&str, &NumstatRow> =
+        rows.iter().map(|row| (row.path.as_str(), row)).collect();
+    for file in &mut files {
+        let row = by_path.get(file.path.as_str()).copied();
+        file.stat = file_stat(&file.status, row);
+    }
+    files
+}
+
+fn file_stat(status: &str, row: Option<&NumstatRow>) -> FileStat {
+    match status.chars().next().unwrap_or('?') {
+        'R' => FileStat::Renamed,
+        'C' => FileStat::Copied,
+        _ => match row.map(|row| row.kind) {
+            Some(NumKind::Binary) => FileStat::Binary,
+            Some(NumKind::Lines { added, removed }) => FileStat::Lines { added, removed },
+            None => FileStat::Unknown,
+        },
+    }
+}
+
+fn parse_numstat(bytes: &[u8]) -> Vec<NumstatRow> {
+    if bytes.contains(&0) {
+        parse_numstat_z(bytes)
+    } else {
+        parse_numstat_lines(bytes)
+    }
+}
+
+fn parse_numstat_lines(bytes: &[u8]) -> Vec<NumstatRow> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        if let Some(row) = numstat_record(line) {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+fn parse_numstat_z(bytes: &[u8]) -> Vec<NumstatRow> {
+    let mut rows = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (record, next) = split_nul(rest);
+        rest = next;
+        if record.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(record);
+        let mut parts = text.splitn(3, '\t');
+        let Some(added) = parts.next() else {
+            continue;
+        };
+        let Some(removed) = parts.next() else {
+            continue;
+        };
+        let path = parts.next().unwrap_or("");
+        let Some(kind) = num_kind(added, removed) else {
+            continue;
+        };
+        if path.is_empty() {
+            let (_old, next) = split_nul(rest);
+            rest = next;
+            let (new_path, next) = split_nul(rest);
+            rest = next;
+            if new_path.is_empty() {
+                continue;
+            }
+            rows.push(NumstatRow {
+                path: String::from_utf8_lossy(new_path).into_owned(),
+                kind,
+            });
+        } else {
+            rows.push(NumstatRow {
+                path: path.to_owned(),
+                kind,
+            });
+        }
+    }
+    rows
+}
+
+fn numstat_record(line: &str) -> Option<NumstatRow> {
+    if line.is_empty() {
+        return None;
+    }
+    let mut parts = line.splitn(3, '\t');
+    let added = parts.next()?;
+    let removed = parts.next()?;
+    let path = parts.next().unwrap_or("").to_owned();
+    if path.is_empty() {
+        return None;
+    }
+    Some(NumstatRow {
+        path,
+        kind: num_kind(added, removed)?,
+    })
+}
+
+fn num_kind(added: &str, removed: &str) -> Option<NumKind> {
+    if added == "-" || removed == "-" {
+        return Some(NumKind::Binary);
+    }
+    Some(NumKind::Lines {
+        added: added.parse().ok()?,
+        removed: removed.parse().ok()?,
+    })
+}
+
+fn split_nul(bytes: &[u8]) -> (&[u8], &[u8]) {
+    match bytes.iter().position(|byte| *byte == 0) {
+        Some(index) => (&bytes[..index], &bytes[index + 1..]),
+        None => (bytes, &[]),
+    }
 }
 
 fn check_rev_name(name: &str) -> Result<(), GitError> {
@@ -542,9 +715,13 @@ mod tests {
     use std::process::Command;
     use std::time::SystemTime;
 
+    use super::FileListMark;
+    use super::FileStat;
     use super::compare;
+    use super::file_stat;
     use super::open_repo;
     use super::parse_name_status_z;
+    use super::parse_numstat;
     use super::read_worktree_file;
     use super::skip_dir;
 
@@ -611,7 +788,18 @@ mod tests {
         assert_eq!(repo.review_branch, "feature");
         let compared = compare(&repo.root, "main", "feature").unwrap();
         assert!(compared.three_dot);
-        assert!(compared.files.iter().any(|file| file.path == "src/lib.rs"));
+        let lib = compared
+            .files
+            .iter()
+            .find(|file| file.path == "src/lib.rs")
+            .unwrap();
+        assert_eq!(
+            lib.stat,
+            super::FileStat::Lines {
+                added: 1,
+                removed: 0
+            }
+        );
         let diff = super::file_diff(&repo.root, "main", "feature", "src/lib.rs", true).unwrap();
         assert!(diff.contains("fn added()"));
         let blob = super::show_blob(&repo.root, "feature", "src/lib.rs").unwrap();
@@ -675,6 +863,87 @@ mod tests {
         assert_eq!(files[0].path, "src/lib.rs");
         assert_eq!(files[1].old_path.as_deref(), Some("old.rs"));
         assert_eq!(files[1].path, "new.rs");
+    }
+
+    #[test]
+    fn numstat_12_3_becomes_plus_12_and_minus_3() {
+        let rows = parse_numstat(b"12\t3\tsrc/git.rs");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].path, "src/git.rs");
+        assert_eq!(
+            file_stat("M", Some(&rows[0])).list_mark(),
+            Some(FileListMark::Counts {
+                added: "+12".to_owned(),
+                removed: "\u{2212}3".to_owned(),
+            })
+        );
+
+        let binary = parse_numstat(b"-\t-\tassets/logo.png\n");
+        assert_eq!(
+            file_stat("M", Some(&binary[0])).list_mark(),
+            Some(FileListMark::Marker("binary"))
+        );
+        let dirty_rename = parse_numstat(b"4\t1\told.rs");
+        assert_eq!(
+            file_stat("R090", Some(&dirty_rename[0])).list_mark(),
+            Some(FileListMark::Marker("renamed"))
+        );
+        assert_eq!(
+            file_stat("C100", None).list_mark(),
+            Some(FileListMark::Marker("copied"))
+        );
+    }
+
+    #[test]
+    fn git_numstat_counts_text_and_marks_rename_and_binary() {
+        let temp = temp_git();
+        init_repo(&temp.0);
+        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::write(temp.0.join("src/git.rs"), "a\nb\nc\n").unwrap();
+        fs::write(temp.0.join("old.rs"), "same\n").unwrap();
+        fs::write(temp.0.join("pic.bin"), [0, 1, 2]).unwrap();
+        git(&temp.0, &["add", "."]);
+        git(&temp.0, &["commit", "-m", "base"]);
+        git(&temp.0, &["switch", "-c", "feature"]);
+        let rewritten: String = (0..12).map(|index| format!("n{index}\n")).collect();
+        fs::write(temp.0.join("src/git.rs"), rewritten).unwrap();
+        git(&temp.0, &["mv", "old.rs", "new.rs"]);
+        fs::write(temp.0.join("pic.bin"), [0, 255]).unwrap();
+        git(&temp.0, &["add", "."]);
+        git(&temp.0, &["commit", "-m", "change"]);
+
+        let compared = compare(&temp.0, "main", "feature").unwrap();
+        let text = compared
+            .files
+            .iter()
+            .find(|file| file.path == "src/git.rs")
+            .unwrap();
+        assert_eq!(
+            text.stat.list_mark(),
+            Some(FileListMark::Counts {
+                added: "+12".to_owned(),
+                removed: "\u{2212}3".to_owned(),
+            })
+        );
+        let renamed = compared
+            .files
+            .iter()
+            .find(|file| file.path == "new.rs")
+            .unwrap();
+        assert_eq!(
+            renamed.stat.list_mark(),
+            Some(FileListMark::Marker("renamed"))
+        );
+        let binary = compared
+            .files
+            .iter()
+            .find(|file| file.path == "pic.bin")
+            .unwrap();
+        assert_eq!(binary.stat, FileStat::Binary);
+        assert_eq!(
+            binary.stat.list_mark(),
+            Some(FileListMark::Marker("binary"))
+        );
     }
 
     fn flatten(node: &super::TreeNode) -> Vec<String> {
