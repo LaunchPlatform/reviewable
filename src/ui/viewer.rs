@@ -1,0 +1,590 @@
+//! Document layout that can insert a block between source lines.
+//!
+//! The code painter draws one row per source line. A review note is not a
+//! window on top of that list. It is a block in the same flow, under the end
+//! line of the range, and the following lines continue after it.
+//!
+//! Each code row has slots for that block, for a later gutter bookmark, and
+//! for a later fold. This module does not collapse rows and it does not draw
+//! bookmarks. It records the empty slots so those can attach to a line without
+//! a second layout.
+
+use crate::diff::DiffLine;
+use crate::diff::SplitRow;
+use crate::diff::unified_model;
+
+/// Widget id for the note that is still being written.
+pub(super) const DRAFT_KEY: u64 = u64::MAX;
+
+/// One source row the viewer can attach to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CodeRow {
+    /// Unified review line, file line, or the left pane of a split diff.
+    pub(super) side0: Option<u32>,
+    /// Right pane of a split diff. Empty in a one-column view.
+    pub(super) side1: Option<u32>,
+    /// Base line number of a unified context row. Deletion anchors use
+    /// [`MappedRows::omitted`] instead.
+    pub(super) base_line: Option<u32>,
+}
+
+/// Rows actually drawn, plus base lines the unified column dropped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct MappedRows {
+    pub(super) rows: Vec<CodeRow>,
+    /// Old line number, and the surviving row that carries that deletion.
+    pub(super) omitted: Vec<(u32, usize)>,
+    /// 1 for unified and file view. 2 for a split diff.
+    pub(super) columns: u8,
+}
+
+/// A review note to place. The block sits under `end_line`.
+#[derive(Clone, Debug)]
+pub(super) struct LineAttachment {
+    pub(super) side: u8,
+    pub(super) end_line: u32,
+    pub(super) file_level: bool,
+    pub(super) base_lines: bool,
+    pub(super) order: u32,
+    pub(super) key: u64,
+    pub(super) editing: bool,
+    pub(super) body_lines: usize,
+    pub(super) has_address: bool,
+    pub(super) question: bool,
+}
+
+/// How wide a block is. A split selection stays in its pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BlockSpan {
+    Full,
+    Pane(u8),
+}
+
+/// One step in the document, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Strip {
+    Code {
+        row: usize,
+        /// A later fold would skip painting this row. None are attached yet.
+        folded: bool,
+        /// Gutter bookmarks attached to this row. Empty until one is added.
+        bookmarks: usize,
+    },
+    Block {
+        /// `None` is the top of the file (a whole-file note).
+        after_row: Option<usize>,
+        span: BlockSpan,
+        key: u64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct PlacedStrip {
+    pub(super) strip: Strip,
+    pub(super) y: f32,
+    pub(super) height: f32,
+}
+
+struct BlockSpec {
+    key: u64,
+    span: BlockSpan,
+    height: f32,
+}
+
+pub(super) struct LineSlots {
+    below: Vec<BlockSpec>,
+    /// Reserved for a gutter bookmark on this line.
+    pub(super) gutter: Vec<u64>,
+    /// Reserved for a fold anchored on this line.
+    pub(super) fold: Option<u64>,
+}
+
+pub(super) struct ViewerLayout {
+    pub(super) strips: Vec<PlacedStrip>,
+    pub(super) height: f32,
+    /// Per-row attachments. Review blocks are copied into `strips`. Tests and a
+    /// later bookmark or fold read the slot itself.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) slots: Vec<LineSlots>,
+}
+
+impl ViewerLayout {
+    pub(super) fn strip_for_key(&self, key: u64) -> Option<&PlacedStrip> {
+        self.strips
+            .iter()
+            .find(|placed| matches!(placed.strip, Strip::Block { key: found, .. } if found == key))
+    }
+}
+
+/// Unified column. Deleted lines are not rows. Their old numbers stay in
+/// [`MappedRows::omitted`], on the row the deletion mark already uses.
+pub(super) fn map_unified(lines: &[DiffLine]) -> MappedRows {
+    let model = unified_model(lines);
+    let mut omitted = Vec::new();
+    for mark in &model.marks {
+        for line in &mark.lines {
+            if let Some(old) = line.old_no {
+                omitted.push((old, mark.row));
+            }
+        }
+    }
+    let rows = model
+        .rows
+        .iter()
+        .map(|row| CodeRow {
+            side0: row.new_no,
+            side1: None,
+            base_line: row.old_no,
+        })
+        .collect();
+    MappedRows {
+        rows,
+        omitted,
+        columns: 1,
+    }
+}
+
+pub(super) fn map_split(rows: &[SplitRow]) -> MappedRows {
+    let rows = rows
+        .iter()
+        .map(|row| CodeRow {
+            side0: row.left_no,
+            side1: row.right_no,
+            base_line: None,
+        })
+        .collect();
+    MappedRows {
+        rows,
+        omitted: Vec::new(),
+        columns: 2,
+    }
+}
+
+pub(super) fn map_file(line_count: usize) -> MappedRows {
+    let rows = (0..line_count)
+        .map(|index| CodeRow {
+            side0: u32::try_from(index).ok().map(|line| line.saturating_add(1)),
+            side1: None,
+            base_line: None,
+        })
+        .collect();
+    MappedRows {
+        rows,
+        omitted: Vec::new(),
+        columns: 1,
+    }
+}
+
+pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
+    if note.editing {
+        return 320.0;
+    }
+    let lines = note.body_lines.clamp(1, 8) as f32;
+    let address = if note.has_address { 36.0 } else { 0.0 };
+    let question = if note.question { 22.0 } else { 0.0 };
+    96.0 + address + question + lines * 18.0
+}
+
+pub(super) fn layout_document(
+    mapped: &MappedRows,
+    attachments: &[LineAttachment],
+    row_height: f32,
+    block_height: impl Fn(&LineAttachment) -> f32,
+) -> ViewerLayout {
+    let mut top = Vec::new();
+    let mut slots = Vec::new();
+    slots.resize_with(mapped.rows.len(), || LineSlots {
+        below: Vec::new(),
+        gutter: Vec::new(),
+        fold: None,
+    });
+    for note in attachments {
+        match anchor_of(mapped, note) {
+            Anchor::Drop => {}
+            Anchor::Top => top.push(note),
+            Anchor::Row(row) => slots[row].below.push(BlockSpec {
+                key: note.key,
+                span: span_for(mapped, note),
+                height: block_height(note),
+            }),
+        }
+    }
+    top.sort_by_key(|note| note.order);
+    for slot in &mut slots {
+        slot.below.sort_by_key(|block| {
+            attachments
+                .iter()
+                .find(|note| note.key == block.key)
+                .map(|note| note.order)
+                .unwrap_or(0)
+        });
+    }
+
+    let mut strips = Vec::new();
+    let mut y = 0.0;
+    for note in &top {
+        push_block(
+            &mut strips,
+            &mut y,
+            None,
+            span_for(mapped, note),
+            note.key,
+            block_height(note),
+        );
+    }
+    for (row, slot) in slots.iter().enumerate() {
+        strips.push(PlacedStrip {
+            strip: Strip::Code {
+                row,
+                folded: slot.fold.is_some(),
+                bookmarks: slot.gutter.len(),
+            },
+            y,
+            height: row_height,
+        });
+        y += row_height;
+        for block in &slot.below {
+            push_block(
+                &mut strips,
+                &mut y,
+                Some(row),
+                block.span,
+                block.key,
+                block.height,
+            );
+        }
+    }
+    ViewerLayout {
+        strips,
+        height: y,
+        slots,
+    }
+}
+
+fn push_block(
+    strips: &mut Vec<PlacedStrip>,
+    y: &mut f32,
+    after_row: Option<usize>,
+    span: BlockSpan,
+    key: u64,
+    height: f32,
+) {
+    strips.push(PlacedStrip {
+        strip: Strip::Block {
+            after_row,
+            span,
+            key,
+        },
+        y: *y,
+        height,
+    });
+    *y += height;
+}
+
+enum Anchor {
+    Top,
+    Row(usize),
+    Drop,
+}
+
+fn anchor_of(mapped: &MappedRows, note: &LineAttachment) -> Anchor {
+    if note.file_level {
+        return Anchor::Top;
+    }
+    if let Some(row) = find_row(mapped, note) {
+        return Anchor::Row(row);
+    }
+    if mapped.columns >= 2 {
+        return Anchor::Drop;
+    }
+    match mapped.rows.len().checked_sub(1) {
+        Some(row) => Anchor::Row(row),
+        None => Anchor::Top,
+    }
+}
+
+fn find_row(mapped: &MappedRows, note: &LineAttachment) -> Option<usize> {
+    let line = note.end_line;
+    if mapped.columns >= 2 {
+        return mapped
+            .rows
+            .iter()
+            .rposition(|row| pane_line(row, note.side) == Some(line));
+    }
+    if note.base_lines {
+        if let Some((_, row)) = mapped.omitted.iter().find(|(old, _)| *old == line) {
+            return Some(*row);
+        }
+        return mapped
+            .rows
+            .iter()
+            .rposition(|row| row.base_line == Some(line));
+    }
+    if let Some(row) = mapped.rows.iter().rposition(|row| row.side0 == Some(line)) {
+        return Some(row);
+    }
+    mapped
+        .omitted
+        .iter()
+        .find(|(old, _)| *old == line)
+        .map(|(_, row)| *row)
+}
+
+fn pane_line(row: &CodeRow, side: u8) -> Option<u32> {
+    if side == 1 { row.side1 } else { row.side0 }
+}
+
+fn span_for(mapped: &MappedRows, note: &LineAttachment) -> BlockSpan {
+    if mapped.columns < 2 || note.file_level {
+        BlockSpan::Full
+    } else {
+        BlockSpan::Pane(note.side)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlockSpan;
+    use super::LineAttachment;
+    use super::Strip;
+    use super::layout_document;
+    use super::map_file;
+    use super::map_unified;
+    use crate::diff::LineKind;
+    use crate::diff::parse_unified;
+
+    fn note(key: u64, side: u8, end_line: u32, order: u32, base_lines: bool) -> LineAttachment {
+        LineAttachment {
+            side,
+            end_line,
+            file_level: false,
+            base_lines,
+            order,
+            key,
+            editing: false,
+            body_lines: 1,
+            has_address: false,
+            question: false,
+        }
+    }
+
+    fn block_keys(layout: &super::ViewerLayout) -> Vec<u64> {
+        layout
+            .strips
+            .iter()
+            .filter_map(|placed| match placed.strip {
+                Strip::Block { key, .. } => Some(key),
+                Strip::Code { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_range_note_is_a_block_after_that_range() {
+        let mapped = map_file(110);
+        let notes = [note(7, 0, 101, 0, false)];
+        let layout = layout_document(&mapped, &notes, 18.0, |_| 64.0);
+        let at = layout
+            .strips
+            .iter()
+            .position(|placed| matches!(placed.strip, Strip::Code { row: 100, .. }))
+            .expect("line 101");
+        assert!(
+            matches!(
+                layout.strips[at + 1].strip,
+                Strip::Block {
+                    after_row: Some(100),
+                    span: BlockSpan::Full,
+                    key: 7,
+                }
+            ),
+            "the note is the next strip after line 101"
+        );
+        assert!(matches!(
+            layout.strips[at + 2].strip,
+            Strip::Code { row: 101, .. }
+        ));
+        // A floating window would leave the two code rows one row apart.
+        assert_eq!(layout.strips[at + 2].y - layout.strips[at].y, 18.0 + 64.0);
+        assert!(layout.strips[at + 1].y + layout.strips[at + 1].height <= layout.height);
+        assert!(layout.slots[97].below.is_empty());
+        assert_eq!(
+            layout.slots[100]
+                .below
+                .iter()
+                .map(|block| block.key)
+                .collect::<Vec<_>>(),
+            vec![7]
+        );
+        assert!(layout.slots[100].gutter.is_empty());
+        assert!(layout.slots[100].fold.is_none());
+    }
+
+    #[test]
+    fn two_notes_on_different_ranges_stay_in_order() {
+        let mapped = map_file(60);
+        // Stored with the later range first.
+        let notes = [note(1, 0, 40, 0, false), note(2, 0, 12, 1, false)];
+        let layout = layout_document(&mapped, &notes, 18.0, |_| 30.0);
+        assert_eq!(block_keys(&layout), vec![2, 1]);
+        let earlier = layout.strip_for_key(2).expect("line 12");
+        let later = layout.strip_for_key(1).expect("line 40");
+        assert!(earlier.y < later.y);
+        assert!(matches!(
+            earlier.strip,
+            Strip::Block {
+                after_row: Some(11),
+                ..
+            }
+        ));
+        assert!(matches!(
+            later.strip,
+            Strip::Block {
+                after_row: Some(39),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_note_survives_when_unified_omits_pure_deletion_rows() {
+        let diff = "\
+@@ -20,4 +40,3 @@ fn keep
+ before
+-gone
+ mid
+ after
+";
+        let parsed = parse_unified(diff);
+        assert!(parsed.lines.iter().any(|line| {
+            line.kind == LineKind::Removed && line.old_no == Some(21) && line.text == "gone"
+        }));
+        let mapped = map_unified(&parsed.lines);
+        let new_40 = mapped
+            .rows
+            .iter()
+            .position(|row| row.side0 == Some(40))
+            .expect("before");
+        let new_41 = mapped
+            .rows
+            .iter()
+            .position(|row| row.side0 == Some(41))
+            .expect("mid");
+        let new_42 = mapped
+            .rows
+            .iter()
+            .position(|row| row.side0 == Some(42))
+            .expect("after");
+        let diff_42 = parsed
+            .lines
+            .iter()
+            .position(|line| line.new_no == Some(42))
+            .expect("after in the diff");
+        assert_ne!(diff_42, new_42);
+        assert!(mapped.rows.iter().all(|row| row.side0 != Some(21)));
+        assert_eq!(
+            mapped
+                .omitted
+                .iter()
+                .find(|(line, _)| *line == 21)
+                .map(|(_, row)| *row),
+            Some(new_41)
+        );
+        assert!(new_41 + 1 < mapped.rows.len());
+
+        let notes = [
+            note(3, 0, 42, 2, false),
+            note(2, 0, 21, 1, true),
+            note(1, 0, 40, 0, false),
+        ];
+        let layout = layout_document(&mapped, &notes, 18.0, |_| 40.0);
+        assert_eq!(block_keys(&layout), vec![1, 2, 3]);
+        let gone = layout.strip_for_key(2).expect("deleted line");
+        let after = layout.strip_for_key(3).expect("line 42");
+        assert!(matches!(
+            gone.strip,
+            Strip::Block {
+                after_row: Some(row),
+                ..
+            } if row == new_41
+        ));
+        assert!(matches!(
+            after.strip,
+            Strip::Block {
+                after_row: Some(row),
+                ..
+            } if row == new_42
+        ));
+        let gone_at = layout
+            .strips
+            .iter()
+            .position(|placed| matches!(placed.strip, Strip::Block { key: 2, .. }))
+            .expect("gone block");
+        assert!(
+            matches!(layout.strips[gone_at + 1].strip, Strip::Code { .. }),
+            "the deleted line's note is not dropped onto the end of the file"
+        );
+        assert!(matches!(
+            layout.strip_for_key(1).expect("line 40").strip,
+            Strip::Block {
+                after_row: Some(row),
+                ..
+            } if row == new_40
+        ));
+    }
+
+    #[test]
+    fn a_split_note_stays_on_the_selected_pane() {
+        let mapped = super::MappedRows {
+            rows: vec![
+                super::CodeRow {
+                    side0: Some(4),
+                    side1: Some(10),
+                    base_line: None,
+                },
+                super::CodeRow {
+                    side0: None,
+                    side1: Some(11),
+                    base_line: None,
+                },
+            ],
+            omitted: Vec::new(),
+            columns: 2,
+        };
+        let mut file = note(9, 0, 0, 0, false);
+        file.file_level = true;
+        let notes = [
+            file,
+            note(1, 0, 4, 1, true),
+            note(2, 1, 11, 2, false),
+            note(3, 1, 4, 3, false),
+        ];
+        let layout = layout_document(&mapped, &notes, 18.0, |_| 24.0);
+        assert_eq!(block_keys(&layout), vec![9, 1, 2]);
+        assert!(matches!(
+            layout.strips[0].strip,
+            Strip::Block {
+                after_row: None,
+                span: BlockSpan::Full,
+                key: 9,
+            }
+        ));
+        assert!(matches!(
+            layout.strip_for_key(1).expect("left").strip,
+            Strip::Block {
+                after_row: Some(0),
+                span: BlockSpan::Pane(0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            layout.strip_for_key(2).expect("right").strip,
+            Strip::Block {
+                after_row: Some(1),
+                span: BlockSpan::Pane(1),
+                ..
+            }
+        ));
+        assert!(layout.strip_for_key(3).is_none());
+    }
+}

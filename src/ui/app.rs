@@ -343,6 +343,8 @@ impl super::ReviewApp {
             notes: Vec::new(),
             draft: None,
             notes_open: false,
+            draft_scroll: false,
+            draft_focus: false,
             gutter: None,
             open_deletion: None,
             deletion_popup: None,
@@ -740,6 +742,8 @@ impl super::ReviewApp {
         self.occurrence = None;
         self.hunk_at = 0;
         self.draft = None;
+        self.draft_scroll = false;
+        self.draft_focus = false;
         self.error = compare_error;
         if let Some(path) = first_change {
             self.show_diff(&path);
@@ -1143,6 +1147,8 @@ impl super::ReviewApp {
                         draft.address = crate::symbols::line_note_address(Some(&oid), &path, 0, 0);
                     }
                     self.draft = Some(draft);
+                    self.draft_scroll = true;
+                    self.draft_focus = true;
                 }
             }
             Cmd::ToggleNotes => self.notes_open = !self.notes_open,
@@ -1342,10 +1348,27 @@ impl eframe::App for super::ReviewApp {
         let mut track = None;
         let ratio = self.split_ratio;
         let occurrence = self.occurrence.clone();
-        let gutter_span = self.gutter.as_ref().map(|drag| {
-            let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
-            (drag.side, start, end)
-        });
+        let open_path = self
+            .session
+            .as_ref()
+            .and_then(super::sidebar::selected_path)
+            .map(str::to_owned);
+        let gutter_span = self
+            .gutter
+            .as_ref()
+            .map(|drag| {
+                let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
+                (drag.side, start, end)
+            })
+            .or_else(|| {
+                self.draft.as_ref().and_then(|draft| {
+                    if draft.file_level || open_path.as_deref() != Some(draft.path.as_str()) {
+                        None
+                    } else {
+                        Some((draft.side, draft.start_line, draft.end_line))
+                    }
+                })
+            });
         let tab_id = self.tabs.active().id;
         let hunk_at = self.hunk_at;
         let note_count = self.notes.len();
@@ -1378,6 +1401,14 @@ impl eframe::App for super::ReviewApp {
                     find_frame: &mut self.find_frame,
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,
+                    notes: super::notes::NoteUi {
+                        notes: &mut self.notes,
+                        draft: &mut self.draft,
+                        edit_id: &mut self.note_edit_id,
+                        draft_scroll: &mut self.draft_scroll,
+                        draft_focus: &mut self.draft_focus,
+                        open_list: &mut self.notes_open,
+                    },
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());

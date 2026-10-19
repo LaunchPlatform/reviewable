@@ -185,7 +185,7 @@ Tree-sitter (Rust, Python, JavaScript, and TypeScript) builds a name index of de
 
 More than one tab can be open. Each tab keeps its own file or diff, branch pair, scroll, and selection. A plain click stays in the current tab. Alt-click on a reference opens that definition in a new tab. Ctrl-click or Cmd-click on a file in the file list does the same for that file. Each tab has back and forward buttons. Each is a button with a small attached menu. The menu mark is a triangle pointing down. Back's menu lists earlier views, newest first. Forward's menu lists later views, nearest first. Choosing an entry restores that view. Call path to here records that function in the tab history first, so a later click in Explain can still return to it. Opening a symbol records that visit the same way when it is not already the current entry. Ctrl-click or Cmd-click on a symbol does that for the definition it opens. The mouse back button and Alt+Left still step back one view. Right-click can Copy, open the call path, or open the definition.
 
-A changed file keeps its unchanged lines. A bar above the diff lists the hunks and moves to the next or previous one. The line-number margin opens a comment for that line. Dragging across the numbers selects a range. The box can be marked as a question. The file toolbar can add a note on the whole file. Notes stay in a list on this machine, and marking one submitted does not upload it. Hovering a block in How code reaches highlights that name in the editor. Hovering the name highlights the matching block. Moving the pointer away clears both.
+A changed file keeps its unchanged lines. A bar above the diff lists the hunks and moves to the next or previous one. The line-number margin opens a comment under that line. Dragging across the numbers selects a range, and the editor expands under the last line of the range. It can be marked as a question. In a split diff the block stays in the pane that was selected. The file toolbar can add a note on the whole file, which expands at the top of the file. Notes stay in a list on this machine, and marking one submitted does not upload it. Hovering a block in How code reaches highlights that name in the editor. Hovering the name highlights the matching block. Moving the pointer away clears both.
 
 Ctrl-click or Cmd-click still jumps to a local definition when one exists. While Ctrl or Cmd is held, a symbol that can be jumped to uses a pointing-hand cursor. Graph nodes, edges, path arrows, file rows, tabs, the history menu buttons, hunk controls, line numbers, and the fullscreen controls do the same. Plain text keeps the text cursor. It does not open a browser for a third-party or standard-library name, because no doc page is known. The app does not call a language model, and it does not submit a review to a host.
 
@@ -205,11 +205,11 @@ These parts are not in the prototype. The context menu does not ask a language m
 
 ## Selection and comments
 
-This is not built yet. The UI module split has landed, and this is the next piece after that, not part of the split.
+The comment block is in the prototype.
 
 When the selection covers more than one line, the highlight fills the whole width of each of those lines, not only the glyphs.
 
-The comment editor sits in the text view, directly under the selected lines. It is not a floating window. A line-number click or a drag across line numbers opens that embedded editor for the line or the range. The anchor stored for that line or range is an address from Addresses and the code model.
+The comment editor is a block in the text view, directly under the end line of the selection. A line-number click or a drag across line numbers opens that block for the line or the range. In a split diff the block stays in the pane that was selected. The anchor stored for that line or range is an address from Addresses and the code model. A unified diff omits pure deletion rows, and the block stays on the row that still carries that line.
 
 ## Addresses and the code model
 

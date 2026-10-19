@@ -11,6 +11,7 @@ mod notes;
 mod sidebar;
 mod tabs;
 mod text_view;
+mod viewer;
 
 use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
@@ -65,6 +66,10 @@ pub struct ReviewApp {
     notes: Vec<crate::shell::Note>,
     draft: Option<crate::shell::NoteDraft>,
     notes_open: bool,
+    /// Scroll the open draft into view once, on the frame it is created.
+    draft_scroll: bool,
+    /// Focus the draft editor once it has been painted.
+    draft_focus: bool,
     gutter: Option<GutterDrag>,
     /// Unified gutter mark whose floating frame is open. One at a time.
     open_deletion: Option<usize>,

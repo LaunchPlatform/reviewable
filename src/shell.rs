@@ -342,6 +342,10 @@ pub struct Note {
     pub file_level: bool,
     pub submitted: bool,
     pub address: String,
+    /// 0 is the unified column, the file, or the left pane. 1 is the right pane.
+    pub side: u8,
+    /// Line numbers belong to the base pane (split left), not the review side.
+    pub base_lines: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,10 +357,12 @@ pub struct NoteDraft {
     pub question: bool,
     pub file_level: bool,
     pub address: String,
+    pub side: u8,
+    pub base_lines: bool,
 }
 
 impl NoteDraft {
-    pub fn from_lines(path: &str, anchor: u32, head: u32) -> Self {
+    pub fn from_lines(path: &str, anchor: u32, head: u32, side: u8, base_lines: bool) -> Self {
         let (start_line, end_line) = ordered_lines(anchor, head);
         Self {
             path: path.to_owned(),
@@ -366,6 +372,8 @@ impl NoteDraft {
             question: false,
             file_level: false,
             address: crate::symbols::line_note_address(None, path, start_line, end_line),
+            side,
+            base_lines,
         }
     }
 
@@ -378,6 +386,8 @@ impl NoteDraft {
             question: false,
             file_level: true,
             address: crate::symbols::line_note_address(None, path, 0, 0),
+            side: 0,
+            base_lines: false,
         }
     }
 }
@@ -390,31 +400,29 @@ pub fn ordered_lines(anchor: u32, head: u32) -> (u32, u32) {
     }
 }
 
-/// Store a gutter drag. The note stays in this process. Nothing is uploaded.
-pub fn store_range_note(
-    notes: &mut Vec<Note>,
-    path: &str,
-    anchor: u32,
-    head: u32,
-    body: &str,
-    question: bool,
-    file_level: bool,
-) {
-    let (start_line, end_line) = if file_level {
+/// Store a gutter drag or a whole-file note. The note stays in this process.
+pub fn store_range_note(notes: &mut Vec<Note>, draft: &NoteDraft) {
+    let (start_line, end_line) = if draft.file_level {
         (0, 0)
     } else {
-        ordered_lines(anchor, head)
+        ordered_lines(draft.start_line, draft.end_line)
     };
-    let address = crate::symbols::line_note_address(None, path, start_line, end_line);
+    let address = if draft.address.is_empty() {
+        crate::symbols::line_note_address(None, &draft.path, start_line, end_line)
+    } else {
+        draft.address.clone()
+    };
     notes.push(Note {
-        path: path.to_owned(),
+        path: draft.path.clone(),
         start_line,
         end_line,
-        body: body.to_owned(),
-        question,
-        file_level,
+        body: draft.body.clone(),
+        question: draft.question,
+        file_level: draft.file_level,
         submitted: false,
         address,
+        side: draft.side,
+        base_lines: draft.base_lines,
     });
 }
 
@@ -477,6 +485,7 @@ fn is_ident_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::EditorRange;
+    use super::NoteDraft;
     use super::TabStrip;
     use super::ViewKind;
     use super::ViewSnapshot;
@@ -653,15 +662,10 @@ mod tests {
     #[test]
     fn a_line_number_drag_stores_a_range_note() {
         let mut notes = Vec::new();
-        store_range_note(
-            &mut notes,
-            "src/ui.rs",
-            14,
-            10,
-            "why this range",
-            true,
-            false,
-        );
+        let mut draft = NoteDraft::from_lines("src/ui.rs", 14, 10, 1, false);
+        draft.body = "why this range".to_owned();
+        draft.question = true;
+        store_range_note(&mut notes, &draft);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].path, "src/ui.rs");
         assert_eq!(notes[0].start_line, 10);
@@ -669,6 +673,8 @@ mod tests {
         assert!(notes[0].question);
         assert!(!notes[0].file_level);
         assert!(!notes[0].submitted);
+        assert_eq!(notes[0].side, 1);
+        assert!(!notes[0].base_lines);
         assert_eq!(notes[0].body, "why this range");
         assert_eq!(
             notes[0].address,
