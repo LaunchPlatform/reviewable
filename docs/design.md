@@ -213,7 +213,7 @@ The comment editor sits in the text view, directly under the selected lines. It 
 
 ## Addresses and the code model
 
-19 October 2026. This is not built yet. The prototype still indexes the working tree in memory and labels a diagram node with `path:line:name`. The scheme below is what replaces that.
+19 October 2026. This is not built yet. The prototype still indexes the working tree in memory and labels a diagram node with `path:line:name`. The scheme below is what replaces that. The row layout was measured on public repositories. The results and the archive those measurements suggest are in [Code model findings](code-model-findings.md).
 
 Everything a person or an agent can open has one address. A file, a line, a character range, a function, a nested function, a variable, a type, and a reference each have an address that no other object shares. Viewing a file is opening its address. A button, a Cmd-click or Ctrl-click, a graph node, a hunk, and a comment anchor all open an address. The UI and the MCP tools use that same URL. The line, the column, and the byte range are fields on the object the URL resolves to, so the view can scroll and select.
 
@@ -234,7 +234,9 @@ reviewable://worktree/<path>
 
 Lines and columns are 1-based. A range ends on an exclusive column. Byte offsets are 0-based indexes into the Git blob. `@b0` is the first byte. The decimal integers have no leading zeros.
 
-A symbol segment is `<kind>:<name>@b<start>`. The chain runs from the outermost definition down to the symbol. `@b` is the first byte of that definition's name. A name occupies its own span, including each name in a pattern such as `let (left, right)`, so the byte is unique among symbols in the blob. An unnamed definition uses the first byte of its expression. The symbol also stores the full span, which may begin earlier than the name (`fn`, `let`, `class`) and runs through the end of the body. Opening the address scrolls to the name. Enclosure and the line index use the full span. Every parent segment has to name the real parent. A URL with the right byte and the wrong parent does not resolve.
+A symbol segment is `<kind>:<name>@b<start>`. The chain runs from the outermost definition down to the symbol. `@b` is the first byte of that definition's name. A name occupies its own span, including each name in a pattern such as `let (left, right)`. An unnamed definition uses the first byte of its expression. The chain is the identity. A name byte can belong to more than one symbol. An unparenthesized JavaScript arrow starts on its parameter, so the closure and the parameter share `@b` and differ by kind, name, and parent. The findings measured two such pairs in one TypeScript repository and none in the other seven, and every full address in those repositories was unique. Opening an address matches the chain against the symbols at that byte.
+
+The symbol stores a syntax span and a scope end. The syntax span may begin earlier than the name (`fn`, `class`) and runs through the end of the body. A binding's syntax span is its name. Its scope runs through the end of the block, and the next binding's scope overlaps it. Opening the address scrolls to the name. Enclosure and the line index use the syntax span. Name resolution uses the scope. Every parent segment has to name the real parent. A URL with the right byte and the wrong parent does not resolve.
 
 The starting kinds are `fn`, `class`, `struct`, `enum`, `union`, `trait`, `impl`, `type`, `iface`, `mod`, `const`, `field`, `var`, and `macro`. The name is the identifier the UI shows, percent-encoded. An impl uses the type name, or `Trait for Type` when it implements a trait. A definition the language leaves unnamed uses `_`. The model can store a finer role for display, such as method, parameter, or closure. The address kind stays in this list. A new kind arrives with the processor change that emits it, and that change bumps the format version below.
 
@@ -282,29 +284,30 @@ The model supports navigation. Resolution is still textual, as in the prototype.
 One file model is one blob read with one grammar. It contains:
 
 - A pool of distinct names.
-- A symbol table. Each symbol stores a kind, a display role, a name id, a parent id, the name's byte, the full span, the start and end line and column of the name, and the signature's end byte.
-- A reference table. Each reference stores an origin symbol, a name id, a kind (`call`, `type`, `read`, `write`, or `import`), the byte range, the line and column range, and the same-file symbol that scope resolved, when it resolved one.
-- A hash map from a name to the symbol ids that use it.
-- The symbol ids ordered by name byte, for opening an address.
-- The symbol ids ordered by span start, and by span end when two spans start together, with the inner span later in that order.
-- A line index: one symbol id per source line, the innermost symbol covering that line.
-- Child slices, so the methods, fields, nested functions, and variables under a symbol are contiguous.
+- A symbol table. Each symbol stores a kind, a display role, a name id, a parent id, the name byte, the syntax span, the scope end, and the signature's end byte. The findings measured that row at 32 bytes. Line and column are recovered from the newline table and the blob.
+- A reference table for `call`, `type`, and `import`. Each reference stores an origin symbol, a name id, the kind, the byte range, and the same-file symbol that scope resolved, when it resolved one. A read or a write is resolved from the token under the cursor and the symbol table.
+- The symbol ids sorted by name id, for a name lookup inside the file.
+- The symbol ids ordered by name byte. Several symbols may share a byte, and the chain selects one.
+- The symbol ids ordered by syntax span start, and by span end when two spans start together, with the inner span later in that order.
+- A newline table: the byte offset of each line.
+- A line index: one symbol id per source line, the tightest syntax span covering that line. A binding covers its name, so a gutter click on a later line resolves to the enclosing function or type.
 - Caller slices and callee slices for each function, filled from `call` references that resolved inside the file.
 
-Ids are `u32` indexes into those tables. The model does not copy the source. A signature shown in the UI is a slice of the Git blob.
+Ids are `u32` indexes into those tables. The archive stores ranges into the Git blob. A signature shown in the UI is a slice of that blob. Listing the methods, fields, nested functions, and variables under a symbol scans that file's symbol table by parent id. The findings' 95th percentile file has a few hundred symbols. A sibling index can be added in the processor if a frame needs that list without a scan.
 
 The queries the UI needs are lookups on those indexes:
 
-- Opening a symbol address binary-searches the name-byte order for the last `@b`, then checks the parent chain.
-- The innermost symbol at a byte uses the span order. Take the rightmost symbol whose span starts at or before that byte. When that span contains the byte, it is the innermost, because a nested span starts later, or starts at the same byte and is ordered after its parent. When the candidate ends before the byte, follow parent links until a span contains it.
-- A gutter click loads the line index. A character click turns the column into a byte and uses the byte query.
-- A name lookup hits the hash map.
+- Opening a symbol address binary-searches the name-byte order and matches the chain. The byte can hit a short list.
+- The innermost syntax span at a byte uses the span order. Take the rightmost symbol whose syntax span starts at or before that byte. When that span contains the byte, it is the innermost, because a nested span starts later, or starts at the same byte and is ordered after its parent. When the candidate ends before the byte, follow parent links until a syntax span contains it. The parent is the syntax node that contains the symbol. An enum variant is the parent of the fields in its body. A function prototype is the parent of its parameters.
+- The binding in scope at a byte is the tightest symbol whose scope covers that byte. Sibling bindings overlap, so this query scans those candidates by scope length.
+- A gutter click loads the line index. A character click turns the column into a byte with the newline table and uses the syntax query.
+- A name lookup inside the file binary-searches the sorted name list. The repository-wide name map lives on the tree model.
 - Callers of a function in the same file are that function's caller slice.
 - The reference under a cursor binary-searches references by the start of their byte range.
 
 The parent walk is bounded. The prototype already stops a structural walk at depth 64, and the processor keeps that bound.
 
-The indexes are built once, in the processing job, so a query is a hash lookup or a binary search. They repeat ids that a scan could recompute. The extra space stays linear in the number of symbols, references, and lines. We take that cost so the review interactions stay cheap. The source text and the syntax tree stay out of the archive.
+The indexes are built once, in the processing job, so a query inside a file is a binary search. The tree model's name map is a hash map. The indexes repeat ids that a scan could recompute. The extra space stays linear in the number of symbols, references, and lines. We take that cost so the review interactions stay cheap. The source text and the syntax tree stay out of the archive.
 
 Cross-file questions use a second model, keyed by the tree object id of the commit. It records each source path, the blob id at that path, the definitions required to build an address, a name map, and the cross-file call edges. Facts that depend only on one blob stay in the file model. A cross-file target depends on the other files, so it lives on the tree model. The file cache is then still valid after some other file changes.
 
@@ -343,9 +346,9 @@ A worktree view uses that same blob archive. Its blob id is the hash Git would s
 
 A write goes to a temporary file in the same directory, then renames into place. When `access` rejects a file, we delete it and process again. The processor is deterministic for one blob, one grammar, and one format version. If two processes fill the same key, each may write, and the rename leaves one complete archive. Both results are the same bytes.
 
-An archive remains valid until the format version changes or the cache has to shrink. A newer commit is not a reason to delete it. Past the cache's byte budget, tree indexes go first, because they are a join over file models that can be rebuilt from archives. After that, the least recently used blob archives go. Reading an archive updates its last-use time. Anything the open window has loaded stays. The budget is a setting, and the number waits until real repositories have been processed. Eviction is for disk pressure.
+An archive remains valid until the format version changes or the cache has to shrink. A newer commit is not a reason to delete it. Past the cache's byte budget, tree indexes go first, because they are a join over file models that can be rebuilt from archives. After that, the least recently used blob archives go. Reading an archive updates its last-use time. Anything the open window has loaded stays. The budget is a setting. The findings put the recommended archive at about the size of the source. The number for the budget stays unset until we choose a disk limit. Eviction is for disk pressure.
 
-Until we measure, the prototype's size cap still applies. A blob over 256 KiB is not processed. Its address opens the bytes, and it has no symbol model. Symlinks, gitlinks, and paths with no grammar are not processed.
+The prototype's size cap still applies until the processor exists. A blob over 256 KiB is not processed. The findings saw two Django tests over that cap. Its address opens the bytes, and it has no symbol model. Symlinks, gitlinks, and paths with no grammar are not processed.
 
 ## MCP and skills
 
