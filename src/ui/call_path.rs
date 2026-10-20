@@ -484,16 +484,39 @@ impl super::ReviewApp {
         self.jump_span = Some(span);
     }
 
-    pub(super) fn store_call_path(&mut self, name: &str) {
+    pub(super) fn store_call_path(&mut self, name: &str, file: &str, line: Option<u32>) {
         let outcome = self.session.as_ref().map(|session| {
-            if session.index_ready {
-                Ok(session.index.textual_call_path(name))
-            } else {
-                Err("The index is still running.".to_owned())
+            if !session.index_ready {
+                return Err("The index is still running.".to_owned());
             }
+            let from_file = if file.is_empty() {
+                open_path(session)
+            } else {
+                file.to_owned()
+            };
+            let at = line.or(session.highlight_line);
+            let visit = session
+                .index
+                .resolve_at(name, &from_file, at)
+                .filter(|resolved| resolved.unique)
+                .map(|resolved| resolved.best.clone());
+            Ok((session.index.textual_call_path(name), visit))
         });
         match outcome {
-            Some(Ok(path)) => {
+            Some(Ok((path, visit))) => {
+                if let Some(symbol) = visit {
+                    let from_diff = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                    let mut dest =
+                        self.jumped_view(&symbol.path, symbol.start_line, &symbol.name, from_diff);
+                    if symbol.address.starts_with("reviewable://") {
+                        dest.address = symbol.address;
+                    }
+                    // Record the function before a later explain click replaces the view.
+                    self.remember_visit(dest);
+                }
                 if let Some(session) = &mut self.session {
                     session.call_path = Some(path);
                 }
@@ -503,6 +526,13 @@ impl super::ReviewApp {
             Some(Err(message)) => self.error = Some(message),
             None => {}
         }
+    }
+}
+
+fn open_path(session: &super::Session) -> String {
+    match &session.center {
+        Center::Diff { path, .. } | Center::File { path, .. } => path.clone(),
+        Center::None => String::new(),
     }
 }
 
@@ -576,5 +606,239 @@ mod tests {
         .expect("phosphor path");
         assert_eq!(u32::from(first.0), icon.codepoint);
         assert_eq!(u32::from(second.0), icon.codepoint);
+    }
+
+    #[test]
+    fn call_path_keeps_the_function_when_explain_moves_on() {
+        let root = std::env::temp_dir().join(format!(
+            "reviewable-call-path-history-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _cleanup = TempDir(root.clone());
+        let source = "fn caller() {\n    target();\n}\nfn target() {}\n";
+        std::fs::write(root.join("lib.rs"), source).unwrap();
+        let index = crate::symbols::index_repo(&root);
+        let target = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "target" && symbol.kind == "function")
+            .expect("target function")
+            .clone();
+        let caller = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "caller" && symbol.kind == "function")
+            .expect("caller function")
+            .clone();
+        let mut app = super::super::ReviewApp::new(None);
+        app.session = Some(super::super::Session {
+            root,
+            branches: Vec::new(),
+            default_branch: String::new(),
+            review_branch: String::new(),
+            base_branch: String::new(),
+            review_oid: String::new(),
+            base_oid: String::new(),
+            three_dot: false,
+            compare_note: String::new(),
+            changes: Vec::new(),
+            tree: crate::git::TreeNode {
+                name: String::new(),
+                rel: String::new(),
+                is_dir: true,
+                children: Vec::new(),
+            },
+            tree_truncated: false,
+            index,
+            index_ready: true,
+            center: super::super::Center::File {
+                path: target.path.clone(),
+                lines: source.lines().map(str::to_owned).collect(),
+                truncated: false,
+            },
+            cursor: None,
+            call_path: None,
+            highlights: None,
+            highlight_line: Some(target.start_line),
+            scroll_line: None,
+            scroll_name: String::new(),
+            land_name: String::new(),
+        });
+
+        app.apply(super::super::Cmd::CallPath {
+            name: "target".to_owned(),
+            file: target.path.clone(),
+            line: Some(target.start_line),
+        });
+        assert_eq!(app.tabs.active().view.name, "target");
+        assert_eq!(app.tabs.active().view.path, target.path);
+        assert_eq!(app.tabs.active().view.line, target.start_line);
+        let stacked = app.tabs.earlier().len();
+        app.apply(super::super::Cmd::CallPath {
+            name: "target".to_owned(),
+            file: target.path.clone(),
+            line: Some(target.start_line),
+        });
+        assert_eq!(app.tabs.earlier().len(), stacked);
+        assert_eq!(app.tabs.active().view.name, "target");
+
+        app.apply(super::super::Cmd::OpenSymbol {
+            path: caller.path.clone(),
+            line: caller.start_line,
+            name: caller.name.clone(),
+            address: caller.address.clone(),
+        });
+        assert_eq!(app.tabs.active().view.name, "caller");
+        let listed = app.tabs.earlier();
+        assert_eq!(listed[0].name, "target");
+        assert_eq!(listed[0].path, target.path);
+        assert_eq!(listed[0].line, target.start_line);
+        let label = crate::shell::history_label(&listed[0]);
+        assert!(label.contains("target") && label.contains(&target.path));
+        assert_eq!(
+            listed.iter().filter(|view| view.name == "target").count(),
+            1
+        );
+
+        app.go_back_tab();
+        assert_eq!(app.tabs.active().view.name, "target");
+        assert_eq!(app.tabs.active().view.path, target.path);
+        assert_eq!(app.tabs.active().view.line, target.start_line);
+    }
+
+    #[test]
+    fn ctrl_or_cmd_click_records_the_symbol_it_opens() {
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let command = egui::Modifiers {
+            command: true,
+            ..Default::default()
+        };
+        let mac = egui::Modifiers {
+            mac_cmd: true,
+            ..Default::default()
+        };
+        assert!(super::super::text_view::jump_modifiers(ctrl));
+        assert!(super::super::text_view::jump_modifiers(command));
+        assert!(super::super::text_view::jump_modifiers(mac));
+        let activation = crate::shell::symbol_activation(false, true, false, true);
+        assert_eq!(activation, crate::shell::SymbolActivation::LocalJump);
+        let opens_here = activation == crate::shell::SymbolActivation::LocalJump
+            && super::super::text_view::pointer_wants_jump(true, false);
+        let new_tab = activation == crate::shell::SymbolActivation::NewTab;
+        assert!(opens_here);
+        assert!(!new_tab);
+
+        let root = std::env::temp_dir().join(format!(
+            "reviewable-symbol-click-history-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let _cleanup = TempDir(root.clone());
+        let source = "fn caller() {\n    target();\n}\nfn target() {}\nfn other() {}\n";
+        std::fs::write(root.join("lib.rs"), source).unwrap();
+        let index = crate::symbols::index_repo(&root);
+        let symbol = |name: &str| {
+            index
+                .symbols
+                .iter()
+                .find(|symbol| symbol.name == name && symbol.kind == "function")
+                .unwrap_or_else(|| panic!("{name} function"))
+                .clone()
+        };
+        let caller = symbol("caller");
+        let target = symbol("target");
+        let other = symbol("other");
+        let call_line = source
+            .lines()
+            .position(|line| line.contains("target();"))
+            .expect("call site") as u32
+            + 1;
+        let mut app = super::super::ReviewApp::new(None);
+        app.session = Some(super::super::Session {
+            root,
+            branches: Vec::new(),
+            default_branch: String::new(),
+            review_branch: String::new(),
+            base_branch: String::new(),
+            review_oid: String::new(),
+            base_oid: String::new(),
+            three_dot: false,
+            compare_note: String::new(),
+            changes: Vec::new(),
+            tree: crate::git::TreeNode {
+                name: String::new(),
+                rel: String::new(),
+                is_dir: true,
+                children: Vec::new(),
+            },
+            tree_truncated: false,
+            index,
+            index_ready: true,
+            center: super::super::Center::File {
+                path: caller.path.clone(),
+                lines: source.lines().map(str::to_owned).collect(),
+                truncated: false,
+            },
+            cursor: None,
+            call_path: None,
+            highlights: None,
+            highlight_line: Some(caller.start_line),
+            scroll_line: None,
+            scroll_name: String::new(),
+            land_name: caller.name.clone(),
+        });
+
+        let open_target = || super::super::Cmd::Goto {
+            name: target.name.clone(),
+            file: caller.path.clone(),
+            line: Some(call_line),
+            from_diff: false,
+            new_tab,
+            role: crate::symbols::NameRole::Method,
+        };
+        app.apply(open_target());
+        assert_eq!(app.tabs.active().view.name, "target");
+        assert_eq!(app.tabs.active().view.path, target.path);
+        assert_eq!(app.tabs.active().view.line, target.start_line);
+        let stacked = app.tabs.earlier().len();
+        assert_eq!(app.tabs.earlier()[0].name, "caller");
+        app.apply(open_target());
+        assert_eq!(app.tabs.earlier().len(), stacked);
+        assert_eq!(app.tabs.active().view.name, "target");
+
+        app.apply(super::super::Cmd::OpenSymbol {
+            path: other.path.clone(),
+            line: other.start_line,
+            name: other.name.clone(),
+            address: other.address.clone(),
+        });
+        assert_eq!(app.tabs.active().view.name, "other");
+        let listed = app.tabs.earlier();
+        assert_eq!(listed[0].name, "target");
+        assert_eq!(listed[0].path, target.path);
+        assert_eq!(listed[0].line, target.start_line);
+        assert_eq!(
+            listed.iter().filter(|view| view.name == "target").count(),
+            1
+        );
+
+        app.go_back_tab();
+        assert_eq!(app.tabs.active().view.name, "target");
+        assert_eq!(app.tabs.active().view.path, target.path);
+        assert_eq!(app.tabs.active().view.line, target.start_line);
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
