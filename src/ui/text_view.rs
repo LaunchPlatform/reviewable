@@ -2645,7 +2645,10 @@ fn greet() {
         let rows = unified.rows.len();
         let mut current = 0;
         let mut landed = Vec::new();
-        while let Some(mark) = crate::diff::next_hunk(&marks, current) {
+        while landed.len() < marks.len() {
+            let Some(mark) = crate::diff::next_hunk(&marks, current) else {
+                break;
+            };
             let address = reviewable_model::address::parse(&mark.address).unwrap();
             assert_eq!(address.line(), Some(mark.line));
             assert!(mark.address.starts_with("reviewable://commit/"));
@@ -2699,7 +2702,10 @@ fn greet() {
         let rows = unified.rows.len();
         let mut current = 0;
         let mut landed = Vec::new();
-        while let Some(mark) = crate::diff::next_hunk(&marks, current) {
+        while landed.len() < marks.len() {
+            let Some(mark) = crate::diff::next_hunk(&marks, current) else {
+                break;
+            };
             let cmd = super::hunk_reveal(mark, false, Some(&unified));
             let super::super::Cmd::RevealHunk { line, row, .. } = cmd else {
                 panic!("next hunk reveals a row");
@@ -2760,6 +2766,63 @@ fn greet() {
             super::hunk_toolbar(&marks, marks[11].line).unwrap().counter,
             "12 / 12"
         );
-        assert!(!super::hunk_toolbar(&marks, marks[11].line).unwrap().next);
+        let wrapped = crate::diff::next_hunk(&marks, marks[11].line).unwrap();
+        assert_eq!(wrapped.line, marks[0].line);
+        assert_eq!(
+            super::hunk_toolbar(&marks, wrapped.line).unwrap().counter,
+            "1 / 12"
+        );
+    }
+
+    #[test]
+    fn next_and_previous_cycle_three_hunks() {
+        let diff = "\
+@@ -1,1 +1,1 @@
+ alpha
+@@ -40,1 +40,1 @@ later
+ beta
+@@ -80,1 +80,1 @@ end
+ gamma
+";
+        let parsed = crate::diff::parse_unified(diff);
+        let marks = crate::diff::hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 3);
+        let from_last = crate::diff::next_hunk(&marks, marks[2].line).unwrap();
+        assert_eq!(from_last.line, marks[0].line);
+        assert_ne!(from_last.unified_row, marks[2].unified_row);
+        assert_eq!(
+            super::hunk_toolbar(&marks, from_last.line).unwrap().counter,
+            "1 / 3"
+        );
+        let from_first = crate::diff::prev_hunk(&marks, marks[0].line).unwrap();
+        assert_eq!(from_first.line, marks[2].line);
+        assert_ne!(from_first.split_row, marks[0].split_row);
+        assert_eq!(
+            super::hunk_toolbar(&marks, from_first.line)
+                .unwrap()
+                .counter,
+            "3 / 3"
+        );
+        assert_eq!(
+            super::hunk_toolbar(&marks, marks[1].line).unwrap().counter,
+            "2 / 3"
+        );
+
+        let one =
+            crate::diff::hunk_marks(&crate::diff::parse_unified("@@ -4,1 +4,1 @@\n only\n").lines);
+        assert_eq!(one.len(), 1);
+        assert_eq!(
+            crate::diff::next_hunk(&one, one[0].line).map(|mark| mark.line),
+            Some(one[0].line)
+        );
+        assert_eq!(
+            crate::diff::prev_hunk(&one, one[0].line).map(|mark| mark.line),
+            Some(one[0].line)
+        );
+        assert_eq!(
+            super::hunk_toolbar(&one, one[0].line).unwrap().counter,
+            "1 / 1"
+        );
+        assert!(super::hunk_toolbar(&[], 0).is_none());
     }
 }

@@ -352,25 +352,35 @@ impl HunkBuild {
 }
 
 /// Next hunk in file order. `current` is that hunk's source line, or `0`
-/// when none is selected. A later deletion can have a smaller line number
-/// than an earlier insertion, so the walk follows the marks, not the numbers.
+/// when none is selected. The last hunk wraps to the first. One hunk stays
+/// there. A later deletion can have a smaller line number than an earlier
+/// insertion, so the walk follows the marks, not the numbers.
 pub fn next_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+    if marks.is_empty() {
+        return None;
+    }
     if let Some(index) = marks.iter().position(|mark| mark.line == current) {
-        return marks.get(index + 1);
+        return marks.get((index + 1) % marks.len());
     }
     if current == 0 {
         return marks.first();
     }
-    marks.iter().find(|mark| mark.line > current)
+    marks
+        .iter()
+        .find(|mark| mark.line > current)
+        .or_else(|| marks.first())
 }
 
+/// Previous hunk in file order. The first hunk wraps to the last. One hunk
+/// stays there. `None` when `current` is not one of the marks.
 pub fn prev_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
     let index = marks.iter().position(|mark| mark.line == current)?;
-    if index == 0 {
-        None
+    let prev = if index == 0 {
+        marks.len() - 1
     } else {
-        marks.get(index - 1)
-    }
+        index - 1
+    };
+    marks.get(prev)
 }
 
 /// 1-based viewport row for the scroller. This is not the source line.
@@ -930,11 +940,13 @@ diff --git a/a.rs b/a.rs
         let mut current = 0;
         let mut unified_rows = Vec::new();
         let mut split_rows = Vec::new();
-        while let Some(mark) = next_hunk(&marks, current) {
+        while unified_rows.len() < marks.len() {
+            let Some(mark) = next_hunk(&marks, current) else {
+                break;
+            };
             unified_rows.push(mark.unified_row);
             split_rows.push(mark.split_row);
             current = mark.line;
-            assert!(unified_rows.len() <= marks.len());
         }
         assert_eq!(unified_rows.len(), 3);
         assert!(unified_rows.windows(2).all(|pair| pair[0] < pair[1]));
@@ -1012,16 +1024,18 @@ diff --git a/a.rs b/a.rs
         );
         let mut current = 0;
         let mut rows = Vec::new();
-        while let Some(mark) = next_hunk(&marks, current) {
+        while rows.len() < marks.len() {
+            let Some(mark) = next_hunk(&marks, current) else {
+                break;
+            };
             rows.push(mark.unified_row);
             current = mark.line;
-            assert!(rows.len() <= marks.len());
         }
         assert_eq!(rows, vec![0, 2, 4]);
         assert!(rows.windows(2).all(|pair| pair[0] < pair[1]));
         assert_eq!(prev_hunk(&marks, 80).map(|mark| mark.unified_row), Some(2));
         assert_eq!(prev_hunk(&marks, 40).map(|mark| mark.line), Some(1));
-        assert!(prev_hunk(&marks, 1).is_none());
+        assert_eq!(prev_hunk(&marks, 1).map(|mark| mark.line), Some(80));
         let row_count = unified_model(&parsed.lines).rows.len();
         let treated_as_lines = marks
             .iter()
