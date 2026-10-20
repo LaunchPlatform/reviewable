@@ -45,6 +45,9 @@ pub(super) const HOVER_PAD: f32 = 6.0;
 #[derive(Clone, Copy)]
 pub(super) struct PointerFrame {
     pos: Option<egui::Pos2>,
+    /// Where the primary press began. Cleared on release, so a same-frame click
+    /// falls back to `pos`.
+    press_origin: Option<egui::Pos2>,
     pressed: bool,
     released: bool,
     down: bool,
@@ -52,6 +55,131 @@ pub(super) struct PointerFrame {
     jump: bool,
     double: bool,
     alt: bool,
+    /// `Context::egui_is_using_pointer`: some widget has this press or drag.
+    pointer_in_use: bool,
+}
+
+/// What the code surface should do with one pointer snapshot.
+///
+/// egui 0.37 does not consume `pointer.primary_pressed`. A scrollbar or a nav
+/// button claims the pointer through `Sense` (`egui_is_using_pointer` /
+/// `dragged_id`), and the raw position still lies on the row underneath.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PointerIntent {
+    None,
+    SelectText,
+    /// A drag that already started in the code viewport.
+    DragText,
+    StartNote,
+    OpenNote,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PointerClaim {
+    pub pressed: bool,
+    pub down: bool,
+    pub released: bool,
+    /// Press began inside the code viewport, not on a nav button or the explain pane.
+    pub press_in_code: bool,
+    /// The code row under the pointer is the widget egui gave this press to.
+    pub code_owns_pointer: bool,
+    /// A scrollbar, nav button, or other widget already has this pointer.
+    pub other_owns_pointer: bool,
+    pub over_text: bool,
+    pub over_gutter: bool,
+    pub selecting: bool,
+    pub noting: bool,
+    pub jump: bool,
+    pub alt: bool,
+    pub double_click: bool,
+    pub suppress: bool,
+}
+
+/// The code surface may start a press. A drag already in progress is separate.
+pub(super) fn pointer_reaches_code(claim: &PointerClaim) -> bool {
+    !claim.suppress && !claim.other_owns_pointer && claim.code_owns_pointer && claim.press_in_code
+}
+
+pub(super) fn pointer_intent(claim: PointerClaim) -> PointerIntent {
+    // Crossing a scrollbar or a nav button must not steal a drag that started
+    // on the code, and must not cancel the note that drag will open.
+    if claim.selecting && (claim.down || claim.released) {
+        return PointerIntent::DragText;
+    }
+    if claim.noting && !claim.down {
+        return PointerIntent::OpenNote;
+    }
+    if !pointer_reaches_code(&claim)
+        || claim.jump
+        || claim.alt
+        || claim.double_click
+        || !claim.pressed
+    {
+        return PointerIntent::None;
+    }
+    if claim.over_gutter {
+        return PointerIntent::StartNote;
+    }
+    if claim.over_text {
+        return PointerIntent::SelectText;
+    }
+    PointerIntent::None
+}
+
+pub(super) fn press_started_in_code(
+    origin: Option<egui::Pos2>,
+    pos: Option<egui::Pos2>,
+    use_pos_if_origin_gone: bool,
+    viewport: Option<egui::Rect>,
+) -> bool {
+    let Some(rect) = viewport else {
+        return false;
+    };
+    let point = match origin {
+        Some(origin) => Some(origin),
+        None if use_pos_if_origin_gone => pos,
+        None => None,
+    };
+    point.is_some_and(|point| rect.contains(point))
+}
+
+fn response_owns_pointer(response: &egui::Response) -> bool {
+    response.is_pointer_button_down_on() || response.clicked() || response.dragged()
+}
+
+fn code_row_owns_pointer(ctx: &egui::Context, geoms: &[RowGeom], pos: Option<egui::Pos2>) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    geoms.iter().any(|geom| {
+        geom.rect.contains(pos)
+            && ctx
+                .read_response(geom.id)
+                .is_some_and(|response| response_owns_pointer(&response))
+    })
+}
+
+fn deletion_mark_owns_pointer(
+    ctx: &egui::Context,
+    marks: &[super::DeletionGeom],
+    pos: Option<egui::Pos2>,
+) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    marks.iter().any(|mark| {
+        mark.rect.contains(pos)
+            && ctx
+                .read_response(mark.id)
+                .is_some_and(|response| response_owns_pointer(&response))
+    })
+}
+
+fn other_widget_owns(ctx: &egui::Context, row_owns: bool, mark_owns: bool) -> bool {
+    if row_owns || mark_owns {
+        return false;
+    }
+    ctx.egui_is_using_pointer() || ctx.dragged_id().is_some()
 }
 
 pub(super) struct PaintEnv<'a> {
@@ -151,6 +279,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     let Some(session) = session else {
         code.geoms.clear();
         code.deletion_marks.clear();
+        code.viewport = None;
         empty_state(ui);
         return None;
     };
@@ -203,11 +332,13 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     }
     match &session.center {
         Center::None => {
+            code.viewport = None;
             ui.label("Pick a changed file, or open one from the file list.");
             None
         }
         Center::Diff { path, parsed, .. } => {
             if let Some(message) = crate::diff::empty_diff_message(parsed) {
+                code.viewport = None;
                 ui.label(message);
                 return None;
             }
@@ -486,6 +617,7 @@ pub(super) fn show_diff(
             None
         }
     });
+    env.code.viewport = viewport;
     if let Some(viewport) = viewport {
         if split {
             let inner = (viewport.width() - SPLIT_GAP).max(1.0);
@@ -556,6 +688,7 @@ pub(super) fn show_file(
         };
         paint_row(ui, path, index, &[span], env)
     });
+    env.code.viewport = viewport;
     if let Some(viewport) = viewport {
         *env.find_frame = Some(super::find::FindFrame::unified(viewport));
     }
@@ -732,9 +865,11 @@ fn paint_deletion_marks(
             galley,
             egui::Color32::from_rgb(255, 206, 206),
         );
-        env.code
-            .deletion_marks
-            .push(super::DeletionGeom { index, rect });
+        env.code.deletion_marks.push(super::DeletionGeom {
+            id: response.id,
+            index,
+            rect,
+        });
         x += width + 2.0;
     }
 }
@@ -929,7 +1064,16 @@ pub(super) fn paint_row(
     } else {
         widths.iter().copied().sum::<f32>().max(available)
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click_and_drag());
+    let row_owns = response_owns_pointer(&response);
+    let press_in_code = press_started_in_code(
+        env.pointer.press_origin,
+        env.pointer.pos,
+        env.pointer.pressed || env.pointer.double,
+        env.code.viewport,
+    );
+    let other_owns = env.pointer.pointer_in_use && !row_owns;
     let font = egui::FontId::monospace(CODE_SIZE);
     let pointer = response
         .hover_pos()
@@ -951,11 +1095,38 @@ pub(super) fn paint_row(
         if let Some(pos) = pointer {
             hover_code_cursor(ui, pos, span_rect, text_pos.x, span.no);
         }
-        if let Some(pos) = env.pointer.pos
-            && env.pointer.double
-            && !env.code.suppress_press
-            && span_rect.contains(pos)
-            && pos.x >= text_pos.x
+        let over_text = env
+            .pointer
+            .pos
+            .is_some_and(|pos| span_rect.contains(pos) && pos.x >= text_pos.x);
+        let over_gutter = env
+            .pointer
+            .pos
+            .is_some_and(|pos| span_rect.contains(pos) && pos.x < text_pos.x);
+        let claim = PointerClaim {
+            pressed: env.pointer.pressed,
+            down: env.pointer.down,
+            released: env.pointer.released,
+            press_in_code,
+            code_owns_pointer: row_owns,
+            other_owns_pointer: other_owns,
+            over_text,
+            over_gutter,
+            selecting: env
+                .code
+                .selection
+                .is_some_and(|selection| selection.dragging),
+            noting: false,
+            jump: env.pointer.jump,
+            alt: env.pointer.alt,
+            double_click: env.pointer.double,
+            suppress: env.code.suppress_press,
+        };
+        if env.pointer.double
+            && !env.pointer.jump
+            && pointer_reaches_code(&claim)
+            && over_text
+            && let Some(pos) = env.pointer.pos
         {
             let col = char_at(&galley, text_pos, pos);
             if let Some(selection) = word_selection(span.text, col, row, side) {
@@ -963,13 +1134,8 @@ pub(super) fn paint_row(
                 env.code.focused = true;
                 env.code.pressed_inside = true;
             }
-        } else if let Some(pos) = env.pointer.pos
-            && env.pointer.pressed
-            && !env.pointer.jump
-            && !env.pointer.alt
-            && !env.pointer.double
-            && !env.code.suppress_press
-            && span_rect.contains(pos)
+        } else if pointer_intent(claim) == PointerIntent::SelectText
+            && let Some(pos) = env.pointer.pos
         {
             apply_press(
                 &mut env.code.selection,
@@ -991,6 +1157,7 @@ pub(super) fn paint_row(
             env.code.pressed_inside = true;
         }
         env.code.geoms.push(RowGeom {
+            id: response.id,
             row,
             side,
             origin: text_pos,
@@ -1551,17 +1718,25 @@ pub(super) fn jump_modifiers(mods: egui::Modifiers) -> bool {
 }
 
 pub(super) fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
-    ctx.input(|input| PointerFrame {
-        pos: input.pointer.interact_pos().or(input.pointer.hover_pos()),
-        pressed: input.pointer.primary_pressed(),
-        released: input.pointer.primary_released(),
-        down: input.pointer.primary_down(),
-        shift: input.modifiers.shift,
-        jump: jump_modifiers(input.modifiers),
-        double: input
+    let pointer_in_use = ctx.egui_is_using_pointer();
+    ctx.input(|input| {
+        let pos = input.pointer.interact_pos().or(input.pointer.hover_pos());
+        let pressed = input.pointer.primary_pressed();
+        let double = input
             .pointer
-            .button_double_clicked(egui::PointerButton::Primary),
-        alt: input.modifiers.alt,
+            .button_double_clicked(egui::PointerButton::Primary);
+        PointerFrame {
+            pos,
+            press_origin: input.pointer.press_origin(),
+            pressed,
+            released: input.pointer.primary_released(),
+            down: input.pointer.primary_down(),
+            shift: input.modifiers.shift,
+            jump: jump_modifiers(input.modifiers),
+            double,
+            alt: input.modifiers.alt,
+            pointer_in_use,
+        }
     })
 }
 
@@ -2144,6 +2319,30 @@ pub(super) fn selection_nonempty(selection: Option<CodeSelection>) -> bool {
 }
 
 impl super::ReviewApp {
+    fn open_gutter_draft(&mut self) {
+        let Some(drag) = self.gutter.take() else {
+            return;
+        };
+        let Some(path) = self
+            .session
+            .as_ref()
+            .and_then(super::sidebar::selected_path)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let mut draft = crate::shell::NoteDraft::from_lines(&path, drag.anchor, drag.head);
+        if let Some(oid) = self.diff_commit_oid(drag.side) {
+            draft.address = crate::symbols::line_note_address(
+                Some(&oid),
+                &path,
+                draft.start_line,
+                draft.end_line,
+            );
+        }
+        self.draft = Some(draft);
+    }
+
     pub(super) fn begin_frame_selection(&mut self, ctx: &egui::Context) {
         let key = match &self.session {
             Some(session) => view_key(session, self.diff_mode),
@@ -2196,44 +2395,109 @@ impl super::ReviewApp {
         {
             jump.place_caret = false;
         }
-        let plain_gutter = input.pressed
+        let row_owns = code_row_owns_pointer(ctx, &self.code.geoms, input.pos);
+        let mark_owns = deletion_mark_owns_pointer(ctx, &self.code.deletion_marks, input.pos);
+        let other_owns = other_widget_owns(ctx, row_owns, mark_owns);
+        let press_in_code = press_started_in_code(
+            input.press_origin,
+            input.pos,
+            input.pressed || input.double,
+            self.code.viewport,
+        );
+        let foreign = !press_in_code || other_owns;
+        let plain_press = input.pressed
             && !input.double
             && !input.jump
             && !input.alt
             && !self.code.suppress_press;
-        if plain_gutter && let Some(pos) = input.pos {
-            if let Some(target) = deletion_target(
+        if plain_press
+            && let Some(pos) = input.pos
+            && let Some(target) = deletion_target(
                 &self.code.deletion_marks,
                 self.deletion_popup,
                 self.open_deletion,
                 pos,
-            ) {
-                let on_gutter = if matches!(target, DeletionClick::Outside) {
-                    gutter_line_at(&self.code.geoms, pos)
-                } else {
-                    None
-                };
-                let swallow = !matches!(target, DeletionClick::Outside);
-                deletion_click(&mut self.open_deletion, target);
-                if swallow || on_gutter.is_some() {
-                    self.code.suppress_press = true;
-                }
-                if let Some((side, line)) = on_gutter {
-                    self.gutter = Some(GutterDrag {
-                        anchor: line,
-                        head: line,
-                        side,
-                    });
-                    self.find.focus_side(side);
-                }
-            } else if let Some((side, line)) = gutter_line_at(&self.code.geoms, pos) {
+            )
+        {
+            let on_gutter = if !foreign && matches!(target, DeletionClick::Outside) {
+                gutter_line_at(&self.code.geoms, pos)
+            } else {
+                None
+            };
+            let swallow = !matches!(target, DeletionClick::Outside);
+            deletion_click(&mut self.open_deletion, target);
+            if swallow || on_gutter.is_some() {
+                self.code.suppress_press = true;
+            }
+            if let Some((side, line)) = on_gutter {
                 self.gutter = Some(GutterDrag {
                     anchor: line,
                     head: line,
                     side,
                 });
                 self.find.focus_side(side);
-                self.code.suppress_press = true;
+            }
+        }
+        let claim = PointerClaim {
+            pressed: input.pressed,
+            down: input.down,
+            released: input.released,
+            press_in_code,
+            code_owns_pointer: row_owns,
+            other_owns_pointer: other_owns,
+            over_text: input
+                .pos
+                .is_some_and(|pos| loc_at(&self.code.geoms, pos).is_some()),
+            over_gutter: input
+                .pos
+                .is_some_and(|pos| gutter_line_at(&self.code.geoms, pos).is_some()),
+            selecting: self
+                .code
+                .selection
+                .as_ref()
+                .is_some_and(|selection| selection.dragging),
+            noting: self.gutter.is_some(),
+            jump: input.jump,
+            alt: input.alt,
+            double_click: input.double,
+            suppress: self.code.suppress_press,
+        };
+        let intent = pointer_intent(claim);
+        match intent {
+            PointerIntent::None | PointerIntent::OpenNote => {}
+            PointerIntent::SelectText => {
+                if let Some(pos) = input.pos
+                    && let Some(hit) = loc_at(&self.code.geoms, pos)
+                {
+                    apply_press(&mut self.code.selection, hit, input.shift);
+                    self.code.focused = true;
+                    self.code.pressed_inside = true;
+                    ctx.memory_mut(|mem| mem.stop_text_input());
+                }
+            }
+            PointerIntent::DragText => {
+                if let Some(pos) = input.pos {
+                    let side = self.code.selection.map(|selection| selection.side);
+                    if let Some(side) = side
+                        && let Some(loc) = loc_on_side(&self.code.geoms, pos, side)
+                        && let Some(selection) = &mut self.code.selection
+                    {
+                        selection.head = loc;
+                    }
+                }
+            }
+            PointerIntent::StartNote => {
+                if let Some(pos) = input.pos
+                    && let Some((side, line)) = gutter_line_at(&self.code.geoms, pos)
+                {
+                    self.gutter = Some(GutterDrag {
+                        anchor: line,
+                        head: line,
+                        side,
+                    });
+                    self.find.focus_side(side);
+                    self.code.suppress_press = true;
+                }
             }
         }
         if let Some(pos) = input.pos
@@ -2243,52 +2507,10 @@ impl super::ReviewApp {
         {
             drag.head = line;
         }
-        if !input.down
-            && let Some(drag) = self.gutter.take()
+        if matches!(intent, PointerIntent::OpenNote)
+            || (matches!(intent, PointerIntent::StartNote) && !input.down)
         {
-            let path = self
-                .session
-                .as_ref()
-                .and_then(super::sidebar::selected_path)
-                .map(str::to_owned);
-            if let Some(path) = path {
-                let mut draft = crate::shell::NoteDraft::from_lines(&path, drag.anchor, drag.head);
-                if let Some(oid) = self.diff_commit_oid(drag.side) {
-                    draft.address = crate::symbols::line_note_address(
-                        Some(&oid),
-                        &path,
-                        draft.start_line,
-                        draft.end_line,
-                    );
-                }
-                self.draft = Some(draft);
-            }
-        }
-        if input.pressed && !input.jump && !input.alt && !input.double && !self.code.suppress_press
-        {
-            if let Some(pos) = input.pos
-                && let Some(hit) = loc_at(&self.code.geoms, pos)
-            {
-                apply_press(&mut self.code.selection, hit, input.shift);
-                self.code.focused = true;
-                self.code.pressed_inside = true;
-                ctx.memory_mut(|mem| mem.stop_text_input());
-            }
-        } else if let Some(pos) = input.pos
-            && (input.down || input.released)
-            && self
-                .code
-                .selection
-                .as_ref()
-                .is_some_and(|selection| selection.dragging)
-        {
-            let side = self.code.selection.map(|selection| selection.side);
-            if let Some(side) = side
-                && let Some(loc) = loc_on_side(&self.code.geoms, pos, side)
-                && let Some(selection) = &mut self.code.selection
-            {
-                selection.head = loc;
-            }
+            self.open_gutter_draft();
         }
         // A missed release must not leave the toolbar hidden.
         if !input.down
@@ -2600,6 +2822,7 @@ fn greet() {
     #[test]
     fn deletion_press_hits_the_mark_then_the_frame_then_outside() {
         let marks = [super::super::DeletionGeom {
+            id: egui::Id::unique("deletion-test"),
             index: 0,
             rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(40.0, 38.0)),
         }];
@@ -2824,5 +3047,90 @@ fn greet() {
             "1 / 1"
         );
         assert!(super::hunk_toolbar(&[], 0).is_none());
+    }
+
+    fn code_claim() -> super::PointerClaim {
+        super::PointerClaim {
+            pressed: true,
+            down: true,
+            released: false,
+            press_in_code: true,
+            code_owns_pointer: true,
+            other_owns_pointer: false,
+            over_text: false,
+            over_gutter: false,
+            selecting: false,
+            noting: false,
+            jump: false,
+            alt: false,
+            double_click: false,
+            suppress: false,
+        }
+    }
+
+    #[test]
+    fn scrollbar_press_does_not_select_the_text_under_it() {
+        let mut claim = code_claim();
+        claim.over_text = true;
+        claim.code_owns_pointer = false;
+        claim.other_owns_pointer = true;
+        assert_eq!(super::pointer_intent(claim), super::PointerIntent::None);
+    }
+
+    #[test]
+    fn nav_button_click_does_not_open_the_note_dialogue() {
+        let mut claim = code_claim();
+        claim.over_gutter = true;
+        claim.press_in_code = false;
+        claim.code_owns_pointer = false;
+        claim.other_owns_pointer = true;
+        assert_eq!(super::pointer_intent(claim), super::PointerIntent::None);
+        claim.pressed = false;
+        claim.down = false;
+        claim.released = true;
+        assert_eq!(super::pointer_intent(claim), super::PointerIntent::None);
+    }
+
+    #[test]
+    fn press_in_the_code_viewport_selects_text_and_can_open_a_note() {
+        let mut text = code_claim();
+        text.over_text = true;
+        assert_eq!(
+            super::pointer_intent(text),
+            super::PointerIntent::SelectText
+        );
+
+        let mut gutter = code_claim();
+        gutter.over_gutter = true;
+        assert_eq!(
+            super::pointer_intent(gutter),
+            super::PointerIntent::StartNote
+        );
+
+        gutter.pressed = false;
+        gutter.down = false;
+        gutter.released = true;
+        gutter.noting = true;
+        gutter.code_owns_pointer = false;
+        gutter.press_in_code = false;
+        assert_eq!(
+            super::pointer_intent(gutter),
+            super::PointerIntent::OpenNote
+        );
+    }
+
+    #[test]
+    fn code_drag_keeps_selecting_when_the_pointer_crosses_a_bar() {
+        let mut claim = code_claim();
+        claim.pressed = false;
+        claim.selecting = true;
+        claim.over_text = true;
+        assert_eq!(super::pointer_intent(claim), super::PointerIntent::DragText);
+
+        claim.over_text = false;
+        claim.code_owns_pointer = false;
+        claim.other_owns_pointer = true;
+        claim.press_in_code = true;
+        assert_eq!(super::pointer_intent(claim), super::PointerIntent::DragText);
     }
 }

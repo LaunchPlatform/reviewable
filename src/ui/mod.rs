@@ -208,6 +208,7 @@ struct LocHit {
 }
 
 struct RowGeom {
+    id: egui::Id,
     row: usize,
     side: u8,
     origin: egui::Pos2,
@@ -217,6 +218,7 @@ struct RowGeom {
 }
 
 struct DeletionGeom {
+    id: egui::Id,
     index: usize,
     rect: egui::Rect,
 }
@@ -256,6 +258,9 @@ struct CodeState {
     focused: bool,
     geoms: Vec<RowGeom>,
     deletion_marks: Vec<DeletionGeom>,
+    /// Previous frame's code viewport. Nav buttons and the explain pane sit
+    /// outside it. A floating scrollbar is inside it but claims the pointer itself.
+    viewport: Option<egui::Rect>,
     view_key: String,
     pressed_inside: bool,
     /// Pointer is over the hover toolbar, so this press must not start a selection.
