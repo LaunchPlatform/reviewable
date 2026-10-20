@@ -218,12 +218,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             if split {
                 ui.label("Base on the left. Change on the right.");
             }
-            let commit = if session.review_oid.is_empty() {
-                None
-            } else {
-                Some(session.review_oid.as_str())
-            };
-            hunk_bar(ui, path, commit, &parsed.lines, hunk_at, split, cmds);
+            hunk_bar(ui, &parsed.lines, hunk_at, split, cmds);
             let mut env = PaintEnv {
                 code,
                 pointer: pointer_frame(ui.ctx()),
@@ -350,22 +345,47 @@ pub(super) fn empty_state(ui: &mut egui::Ui) {
     ui.monospace("cargo run -- path/to/repo");
 }
 
+/// Previous, the current index, and Next. Not one button per hunk.
+pub(super) struct HunkToolbar {
+    pub previous: bool,
+    pub counter: String,
+    pub next: bool,
+}
+
+impl HunkToolbar {
+    /// The only widgets the bar draws, in order.
+    pub(super) fn widgets(&self) -> [&str; 3] {
+        ["Previous hunk", self.counter.as_str(), "Next hunk"]
+    }
+}
+
+/// `None` when the file has no hunks, so the bar does not show a fake `1 / 1`.
+/// The counter is the 1-based index of `current`, or `0 / N` when none is selected.
+pub(super) fn hunk_toolbar(marks: &[crate::diff::HunkMark], current: u32) -> Option<HunkToolbar> {
+    let count = marks.len();
+    if count == 0 {
+        return None;
+    }
+    let index = marks.iter().position(|mark| mark.line == current);
+    let shown = index.map_or(0, |index| index + 1);
+    Some(HunkToolbar {
+        previous: crate::diff::prev_hunk(marks, current).is_some(),
+        counter: format!("{shown} / {count}"),
+        next: crate::diff::next_hunk(marks, current).is_some(),
+    })
+}
+
 pub(super) fn hunk_bar(
     ui: &mut egui::Ui,
-    path: &str,
-    commit: Option<&str>,
     lines: &[DiffLine],
     current: u32,
     split: bool,
     cmds: &mut Vec<Cmd>,
 ) {
-    let mut marks = crate::diff::hunk_marks(lines);
-    for mark in &mut marks {
-        mark.address = reviewable_model::line_address(commit, path, mark.line);
-    }
-    if marks.is_empty() {
+    let marks = crate::diff::hunk_marks(lines);
+    let Some(bar) = hunk_toolbar(&marks, current) else {
         return;
-    }
+    };
     let unified = if split {
         None
     } else {
@@ -374,31 +394,19 @@ pub(super) fn hunk_bar(
     let reveal = |mark: &crate::diff::HunkMark| hunk_reveal(mark, split, unified.as_ref());
     let previous = crate::diff::prev_hunk(&marks, current);
     let next = crate::diff::next_hunk(&marks, current);
-    ui.horizontal_wrapped(|ui| {
+    let widgets = bar.widgets();
+    ui.horizontal(|ui| {
         if ui
-            .add_enabled(previous.is_some(), egui::Button::new("Previous hunk"))
+            .add_enabled(bar.previous, egui::Button::new(widgets[0]))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
             && let Some(mark) = previous
         {
             cmds.push(reveal(mark));
         }
-        for (index, mark) in marks.iter().enumerate() {
-            let label = hunk_button_label(index, &mark.label, mark.line);
-            if ui
-                .push_id(index, |ui| {
-                    ui.selectable_label(mark.line == current, label)
-                        .on_hover_text(&mark.address)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                })
-                .inner
-                .clicked()
-            {
-                cmds.push(reveal(mark));
-            }
-        }
+        ui.label(widgets[1]);
         if ui
-            .add_enabled(next.is_some(), egui::Button::new("Next hunk"))
+            .add_enabled(bar.next, egui::Button::new(widgets[2]))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
             && let Some(mark) = next
@@ -427,18 +435,6 @@ fn hunk_reveal(
         row: crate::diff::hunk_scroll_row(mark, split),
         nav,
     }
-}
-
-pub(super) fn hunk_button_label(index: usize, label: &str, line: u32) -> String {
-    let label = label.trim();
-    if label.is_empty() {
-        return format!("Hunk {} · line {line}", index + 1);
-    }
-    let mut short: String = label.chars().take(42).collect();
-    if label.chars().count() > 42 {
-        short.push('…');
-    }
-    format!("{short} · {line}")
 }
 
 pub(super) fn show_diff(
@@ -2735,5 +2731,35 @@ fn greet() {
             Some(marks[1].split_row)
         );
         assert_ne!(marks[1].split_row, marks[0].split_row);
+    }
+
+    #[test]
+    fn hunk_toolbar_is_previous_counter_and_next() {
+        assert!(super::hunk_toolbar(&[], 0).is_none());
+        let mut diff = String::from("@@ -1,24 +1,36 @@\n");
+        for region in 1..=12 {
+            diff.push_str(" kept\n");
+            diff.push_str(&format!("+region {region}\n"));
+        }
+        let parsed = crate::diff::parse_unified(&diff);
+        let marks = crate::diff::hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 12);
+        let fourth = super::hunk_toolbar(&marks, marks[3].line).unwrap();
+        assert_eq!(fourth.widgets(), ["Previous hunk", "4 / 12", "Next hunk"]);
+        assert_ne!(fourth.widgets().len(), marks.len());
+        assert!(fourth.previous);
+        assert!(fourth.next);
+        let later = crate::diff::next_hunk(&marks, marks[3].line).unwrap();
+        assert_eq!(later.line, marks[4].line);
+        assert_ne!(later.unified_row, marks[0].unified_row);
+        assert_eq!(
+            super::hunk_toolbar(&marks, later.line).unwrap().counter,
+            "5 / 12"
+        );
+        assert_eq!(
+            super::hunk_toolbar(&marks, marks[11].line).unwrap().counter,
+            "12 / 12"
+        );
+        assert!(!super::hunk_toolbar(&marks, marks[11].line).unwrap().next);
     }
 }
