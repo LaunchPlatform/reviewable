@@ -669,6 +669,7 @@ mod tests {
             highlights: None,
             highlight_line: Some(target.start_line),
             scroll_line: None,
+            scroll_row: None,
             scroll_name: String::new(),
             land_name: String::new(),
         });
@@ -796,6 +797,7 @@ mod tests {
             highlights: None,
             highlight_line: Some(caller.start_line),
             scroll_line: None,
+            scroll_row: None,
             scroll_name: String::new(),
             land_name: caller.name.clone(),
         });
