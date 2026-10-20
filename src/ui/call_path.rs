@@ -25,7 +25,7 @@ pub(super) fn show_call_path(
     );
     if path.definitions > 1 {
         ui.label(format!(
-            "{} definitions share the name {}. The chain is not tied to one of them.",
+            "{} definitions share the name {}. Each path ends at the definition the call resolves to.",
             path.definitions, path.target
         ));
     }
@@ -214,9 +214,9 @@ pub(super) fn paint_diagram_band(
                     }
                 }
             }
-            for node in &fitted.nodes {
+            for (index, node) in fitted.nodes.iter().enumerate() {
                 let tone = crate::graph::path_tone(&node.id, highlighted.as_deref(), paths);
-                if let Some(id) = paint_node(ui, origin, node, tone, cmds, editor_symbol) {
+                if let Some(id) = paint_node(ui, origin, index, node, tone, cmds, editor_symbol) {
                     node_hover = Some(id);
                 }
             }
@@ -281,9 +281,15 @@ pub(super) fn edge_stroke(tone: PathTone) -> egui::Stroke {
     }
 }
 
+/// Widget id for one drawn box. The index distinguishes a later visit of the same function.
+pub(super) fn call_node_widget_id(index: usize, address: &str) -> egui::Id {
+    egui::Id::unique(("call-node", index, address))
+}
+
 pub(super) fn paint_node(
     ui: &mut egui::Ui,
     origin: egui::Pos2,
+    index: usize,
     node: &PlacedNode,
     tone: PathTone,
     cmds: &mut Vec<Cmd>,
@@ -296,7 +302,7 @@ pub(super) fn paint_node(
     let response = ui
         .interact(
             rect,
-            egui::Id::unique(("call-node", node.id.as_str())),
+            call_node_widget_id(index, node.id.as_str()),
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -840,5 +846,153 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn second_visit_of_a_function_opens_the_same_symbol() {
+        let address = "reviewable://worktree/src/walk.rs#sym/fn:walk@b20";
+        let outer = "reviewable://worktree/src/walk.rs#sym/fn:outer@b80";
+        let mut index = crate::symbols::SymbolIndex::default();
+        index.symbols.push(function("walk", 4, address));
+        index.symbols.push(function("outer", 20, outer));
+        let path = crate::symbols::CallPath {
+            target: "walk".to_owned(),
+            chains: vec![vec![
+                call("walk", 4, address),
+                call("outer", 20, outer),
+                call("walk", 4, address),
+            ]],
+            truncated: false,
+            definitions: 1,
+        };
+        let drawn = crate::graph::diagram(&path, &index);
+        let visits: Vec<usize> = drawn
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.name == "walk")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(visits.len(), 2, "a recursive visit stays a second box");
+        let first = &drawn.nodes[visits[0]];
+        let second = &drawn.nodes[visits[1]];
+        assert_eq!(first.id, address);
+        assert_eq!(second.id, address);
+        assert_eq!(first.path, second.path);
+        assert!(first.line > 0 && second.line > 0);
+        assert_ne!(
+            super::call_node_widget_id(visits[0], &first.id),
+            super::call_node_widget_id(visits[1], &second.id)
+        );
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        let opened = |index: usize| {
+            let node = &drawn.nodes[index];
+            let pos = egui::pos2(node.x + node.w * 0.5, node.y + node.h * 0.5);
+            open_action(&activate(&ctx, &drawn.nodes, pos))
+        };
+        let from_first = opened(visits[0]);
+        let from_second = opened(visits[1]);
+        let expect = Some((
+            first.path.clone(),
+            first.line,
+            first.name.clone(),
+            address.to_owned(),
+        ));
+        assert_eq!(from_first, expect);
+        assert_eq!(from_second, expect);
+    }
+
+    fn function(name: &str, line: u32, address: &str) -> crate::symbols::Symbol {
+        crate::symbols::Symbol {
+            name: name.to_owned(),
+            kind: "function".to_owned(),
+            path: "src/walk.rs".to_owned(),
+            start_line: line,
+            end_line: line + 3,
+            signature_end_line: line,
+            signature: format!("fn {name}()"),
+            enclosing: None,
+            body: String::new(),
+            body_start: 0,
+            address: address.to_owned(),
+        }
+    }
+
+    fn call(name: &str, line: u32, address: &str) -> crate::symbols::CallSite {
+        crate::symbols::CallSite {
+            name: name.to_owned(),
+            path: "src/walk.rs".to_owned(),
+            line,
+            address: address.to_owned(),
+        }
+    }
+
+    fn open_action(cmds: &[super::Cmd]) -> Option<(String, u32, String, String)> {
+        cmds.iter().find_map(|cmd| match cmd {
+            super::Cmd::OpenSymbol {
+                path,
+                line,
+                name,
+                address,
+            } => Some((path.clone(), *line, name.clone(), address.clone())),
+            _ => None,
+        })
+    }
+
+    fn activate(
+        ctx: &egui::Context,
+        nodes: &[crate::graph::PlacedNode],
+        pos: egui::Pos2,
+    ) -> Vec<super::Cmd> {
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 700.0),
+        ));
+        let show = |events: Vec<egui::Event>, cmds: &mut Vec<super::Cmd>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    for (index, node) in nodes.iter().enumerate() {
+                        super::paint_node(
+                            ui,
+                            egui::Pos2::ZERO,
+                            index,
+                            node,
+                            crate::graph::PathTone::Normal,
+                            cmds,
+                            None,
+                        );
+                    }
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let mut ignored = Vec::new();
+        show(vec![egui::Event::PointerMoved(pos)], &mut ignored);
+        show(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            &mut ignored,
+        );
+        let mut cmds = Vec::new();
+        show(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            }],
+            &mut cmds,
+        );
+        cmds
     }
 }

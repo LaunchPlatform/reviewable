@@ -41,7 +41,6 @@ const MAX_BODY: usize = 8 * 1024;
 const MAX_DIRECT: usize = 8;
 const MAX_GRAND: usize = 3;
 const MAX_CHAINS: usize = 16;
-const MAX_BODY_CHECKS: usize = 8_000;
 const SIGNATURE_CAP: usize = 160;
 
 /// How a clicked name is used. The grammar decides this, not the spelling.
@@ -233,35 +232,55 @@ impl SymbolIndex {
             .min_by_key(|symbol| symbol.end_line.saturating_sub(symbol.start_line))
     }
 
-    /// Callers whose body text contains `name(`, plus one more hop when it is cheap.
+    /// Callers of each function named `name`, plus one more hop.
+    ///
+    /// A caller is a function that contains a call resolved to that function,
+    /// including `self.name(` and `Type::name(`. The stored body text is only
+    /// a prefix, so the walk uses the call edges instead of that prefix. Two
+    /// functions that share a display name keep separate callers. A call that
+    /// does not resolve to this function is not attached to it.
     pub fn textual_call_path(&self, name: &str) -> CallPath {
         let definitions = self.by_name.get(name).map(Vec::len).unwrap_or(0);
-        let target = self
-            .resolve(name, "")
-            .filter(|resolved| resolved.unique)
-            .map(|resolved| site_of(resolved.best));
-        let mut budget = MAX_BODY_CHECKS;
-        let mut truncated = false;
-        let direct = callers_of(self, name, &mut budget, &mut truncated, MAX_DIRECT);
+        let targets: Vec<usize> = self
+            .symbols
+            .iter()
+            .enumerate()
+            .filter(|(_, symbol)| symbol.name == name && symbol.kind == "function")
+            .map(|(index, _)| index)
+            .collect();
         let mut chains = Vec::new();
-        for caller in &direct {
-            if chains.len() >= MAX_CHAINS {
-                truncated = true;
-                break;
-            }
-            let grands = callers_of(self, &caller.name, &mut budget, &mut truncated, MAX_GRAND);
-            if grands.is_empty() {
-                chains.push(chain(caller, &[], target.as_ref()));
-            } else {
+        let mut truncated = false;
+        let mut direct_count = 0usize;
+        'targets: for target_index in targets {
+            for caller_index in self.caller_indexes(target_index) {
+                if direct_count >= MAX_DIRECT {
+                    truncated = true;
+                    break 'targets;
+                }
+                direct_count += 1;
+                if chains.len() >= MAX_CHAINS {
+                    truncated = true;
+                    break 'targets;
+                }
+                let grand_indexes = self.caller_indexes(caller_index);
+                let target = &self.symbols[target_index];
+                let caller = &self.symbols[caller_index];
+                let grands: Vec<&Symbol> = grand_indexes
+                    .iter()
+                    .filter_map(|index| self.symbols.get(*index))
+                    .filter(|grand| !same_symbol(grand, caller))
+                    .take(MAX_GRAND)
+                    .collect();
+                if grands.is_empty() {
+                    chains.push(chain(caller, &[], Some(target)));
+                    continue;
+                }
                 for grand in grands {
                     if chains.len() >= MAX_CHAINS {
                         truncated = true;
-                        break;
+                        break 'targets;
                     }
-                    if grand.path == caller.path && grand.start_line == caller.start_line {
-                        continue;
-                    }
-                    chains.push(chain(caller, &[grand], target.as_ref()));
+                    chains.push(chain(caller, &[grand], Some(target)));
                 }
             }
         }
@@ -271,6 +290,80 @@ impl SymbolIndex {
             truncated,
             definitions,
         }
+    }
+
+    /// Functions that call the symbol at `target_index`.
+    ///
+    /// Same-file edges come from that file's caller slice. Cross-file edges
+    /// come from the tree model, and only when the call resolved to this
+    /// symbol rather than to another function with the same display name.
+    fn caller_indexes(&self, target_index: usize) -> Vec<usize> {
+        let mut found = self.same_file_caller_indexes(target_index);
+        for caller in self.cross_file_caller_indexes(target_index) {
+            if !found.contains(&caller) {
+                found.push(caller);
+            }
+        }
+        found
+    }
+
+    fn same_file_caller_indexes(&self, target_index: usize) -> Vec<usize> {
+        let Some((file_index, packed_id)) = self.origin.get(target_index).copied() else {
+            return Vec::new();
+        };
+        let Some(file) = self.files.get(file_index as usize) else {
+            return Vec::new();
+        };
+        let Some(range) = caller_range(&file.model, packed_id) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for packed in file.model.caller_ids[range].iter().copied() {
+            let Some(index) = self.symbol_position(file_index, packed) else {
+                continue;
+            };
+            if self
+                .symbols
+                .get(index)
+                .is_some_and(|symbol| symbol.kind == "function")
+            {
+                found.push(index);
+            }
+        }
+        found
+    }
+
+    fn cross_file_caller_indexes(&self, target_index: usize) -> Vec<usize> {
+        let Some(target) = self.symbols.get(target_index) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for call in &self.tree.calls {
+            if !call_targets_symbol(&call.target, target) {
+                continue;
+            }
+            let Some(path) = self.tree.paths.get(call.path_index as usize) else {
+                continue;
+            };
+            if path == &target.path {
+                continue;
+            }
+            let Some(index) = self.symbols.iter().position(|symbol| {
+                symbol.kind == "function" && symbol.path == *path && origin_is(&call.origin, symbol)
+            }) else {
+                continue;
+            };
+            if !found.contains(&index) {
+                found.push(index);
+            }
+        }
+        found
+    }
+
+    fn symbol_position(&self, file_index: u32, packed_id: u32) -> Option<usize> {
+        self.origin
+            .iter()
+            .position(|(file, packed)| *file == file_index && *packed == packed_id)
     }
 
     fn resolve_at_column<'a>(
@@ -700,6 +793,7 @@ fn is_ident_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+#[cfg(test)]
 pub fn mentions_call(body: &str, name: &str) -> bool {
     if name.is_empty()
         || !name
@@ -771,13 +865,80 @@ pub fn call_sites_in(symbol: &Symbol, callee: &str) -> Vec<LocatedCall> {
 /// Either id may be a `reviewable://` symbol address or the legacy
 /// `path:line:name` label.
 pub fn sites_for_edge(index: &SymbolIndex, from_id: &str, to_id: &str) -> Vec<LocatedCall> {
-    let Some(symbol) = caller_symbol(index, from_id) else {
+    let Some(caller) = caller_symbol(index, from_id) else {
         return Vec::new();
     };
+    if let Some(callee) = caller_symbol(index, to_id) {
+        return sites_between(index, caller, callee);
+    }
     let Some(callee) = node_symbol_name(to_id) else {
         return Vec::new();
     };
-    call_sites_in(symbol, callee)
+    call_sites_in(caller, callee)
+}
+
+fn sites_between(index: &SymbolIndex, caller: &Symbol, callee: &Symbol) -> Vec<LocatedCall> {
+    let Some(source) = source_of(index, &caller.path) else {
+        return Vec::new();
+    };
+    let mut sites = Vec::new();
+    for call in &index.tree.calls {
+        if !call_targets_symbol(&call.target, callee) {
+            continue;
+        }
+        let Some(path) = index.tree.paths.get(call.path_index as usize) else {
+            continue;
+        };
+        if path != &caller.path || !origin_is(&call.origin, caller) {
+            continue;
+        }
+        let Some(located) = located_call(source, caller, call.start, call.end, &callee.name) else {
+            continue;
+        };
+        if !sites.iter().any(|site: &LocatedCall| {
+            site.line == located.line && site.start_col == located.start_col
+        }) {
+            sites.push(located);
+        }
+    }
+    sites
+}
+
+fn source_of<'a>(index: &'a SymbolIndex, path: &str) -> Option<&'a str> {
+    let file_index = index.file_at.get(path).copied()?;
+    Some(index.files.get(file_index)?.source.as_str())
+}
+
+fn located_call(
+    source: &str,
+    caller: &Symbol,
+    name_start: u32,
+    name_end: u32,
+    callee: &str,
+) -> Option<LocatedCall> {
+    let name_at = usize::try_from(name_start).ok()?;
+    let name_stop = usize::try_from(name_end).ok()?;
+    if name_at > source.len() || name_stop > source.len() {
+        return None;
+    }
+    let bytes = source.as_bytes();
+    let start = qualifier_start(bytes, name_at);
+    let end = call_paren_end(bytes, name_stop);
+    let span = span_on_callee_line(source, start, end, name_at)?;
+    Some(LocatedCall {
+        path: caller.path.clone(),
+        line: span.line.saturating_add(1),
+        start_col: span.start_col,
+        end_col: span.end_col,
+        text: span.text,
+        callee: callee.to_owned(),
+        address: Address::worktree(&caller.path)
+            .with_focus(Focus::Reference {
+                start: u32::try_from(start).unwrap_or(name_start),
+                end: u32::try_from(end).unwrap_or(name_end),
+            })
+            .to_string(),
+    })
 }
 
 fn caller_symbol<'a>(index: &'a SymbolIndex, id: &str) -> Option<&'a Symbol> {
@@ -953,14 +1114,14 @@ fn next_line_byte(text: &str, line_start: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-fn chain(caller: &Symbol, grands: &[&Symbol], target: Option<&CallSite>) -> Vec<CallSite> {
+fn chain(caller: &Symbol, grands: &[&Symbol], target: Option<&Symbol>) -> Vec<CallSite> {
     let mut sites = Vec::new();
     for grand in grands {
         sites.push(site_of(grand));
     }
     sites.push(site_of(caller));
     if let Some(target) = target {
-        sites.push(target.clone());
+        sites.push(site_of(target));
     }
     sites
 }
@@ -974,31 +1135,45 @@ fn site_of(symbol: &Symbol) -> CallSite {
     }
 }
 
-fn callers_of<'a>(
-    index: &'a SymbolIndex,
-    name: &str,
-    budget: &mut usize,
-    truncated: &mut bool,
-    limit: usize,
-) -> Vec<&'a Symbol> {
-    let mut found = Vec::new();
-    for symbol in &index.symbols {
-        if *budget == 0 {
-            *truncated = true;
-            break;
-        }
-        if symbol.kind != "function" || symbol.name == name || symbol.body.is_empty() {
-            continue;
-        }
-        *budget = budget.saturating_sub(1);
-        if mentions_call(&symbol.body, name) {
-            found.push(symbol);
-            if found.len() >= limit {
-                break;
-            }
-        }
+fn caller_range(file: &PackedFile, packed_id: u32) -> Option<std::ops::Range<usize>> {
+    let slot = usize::try_from(packed_id).ok()?.checked_mul(2)?;
+    let start = usize::try_from(*file.caller_range.get(slot)?).ok()?;
+    let end = usize::try_from(*file.caller_range.get(slot + 1)?).ok()?;
+    if start <= end && end <= file.caller_ids.len() {
+        Some(start..end)
+    } else {
+        None
     }
-    found
+}
+
+fn same_symbol(left: &Symbol, right: &Symbol) -> bool {
+    if !left.address.is_empty() && left.address == right.address {
+        return true;
+    }
+    left.path == right.path && left.start_line == right.start_line && left.name == right.name
+}
+
+fn call_targets_symbol(call_target: &str, symbol: &Symbol) -> bool {
+    let Some((path, fragment)) = call_target.split_once('#') else {
+        return false;
+    };
+    if path != symbol.path {
+        return false;
+    }
+    let Some((_, address_fragment)) = symbol.address.split_once('#') else {
+        return false;
+    };
+    fragment == address_fragment
+}
+
+fn origin_is(origin: &str, symbol: &Symbol) -> bool {
+    let Some(fragment) = origin.strip_prefix('#') else {
+        return false;
+    };
+    symbol
+        .address
+        .split_once('#')
+        .is_some_and(|(_, address_fragment)| address_fragment == fragment)
 }
 
 #[cfg(test)]
@@ -1010,6 +1185,7 @@ mod tests {
     use super::MAX_FILE_BYTES;
     use super::NameRole;
     use super::index_repo;
+    use super::index_repo_cached;
     use super::mentions_call;
 
     struct TempDir(PathBuf);
@@ -1128,6 +1304,168 @@ fn lonely() {}
                 .any(|chain| chain.iter().any(|site| site.name == "field"))
         );
         assert!(index.textual_call_path("lonely").chains.is_empty());
+    }
+
+    #[test]
+    fn method_call_past_the_stored_body_in_another_module_is_a_caller() {
+        let temp = temp_dir();
+        fs::create_dir_all(temp.0.join("src/ui")).unwrap();
+        fs::write(
+            temp.0.join("src/engine.rs"),
+            "\
+struct Session;
+impl Session {
+    fn apply(&mut self) {}
+}
+fn lonely() {}
+",
+        )
+        .unwrap();
+        let mut panel = String::from(
+            "\
+struct Session;
+impl Session {
+    fn paint(&mut self) {
+",
+        );
+        let pad = "        // keep this method call outside the stored body prefix\n";
+        while panel.len() < 12_000 {
+            panel.push_str(pad);
+        }
+        panel.push_str(
+            "\
+        self.apply();
+    }
+}
+",
+        );
+        assert!(
+            !panel[..8 * 1024].contains("self.apply("),
+            "the fixture must place the call past the stored body prefix"
+        );
+        fs::write(temp.0.join("src/ui/panel.rs"), panel).unwrap();
+        let index = index_repo_cached(&temp.0, None);
+        let apply = symbol(&index, "apply", "src/engine.rs");
+        let paint = symbol(&index, "paint", "src/ui/panel.rs");
+        let path = index.textual_call_path("apply");
+        assert!(
+            path.chains.iter().any(|chain| {
+                chain.iter().any(|site| {
+                    site.name == "paint"
+                        && site.path == "src/ui/panel.rs"
+                        && site.line == paint.start_line
+                        && site.address == paint.address
+                }) && chain.last().is_some_and(|site| {
+                    site.name == "apply"
+                        && site.path == "src/engine.rs"
+                        && site.line == apply.start_line
+                        && site.address == apply.address
+                })
+            }),
+            "paint should call engine apply, got {path:?}"
+        );
+        let sites = super::sites_for_edge(&index, &paint.address, &apply.address);
+        assert!(
+            sites.iter().any(|site| {
+                site.text == "self.apply("
+                    && site.path == "src/ui/panel.rs"
+                    && site.callee == "apply"
+                    && site
+                        .address
+                        .starts_with("reviewable://worktree/src/ui/panel.rs#ref@b")
+            }),
+            "the method call itself should be the edge, got {sites:?}"
+        );
+        assert!(
+            index.textual_call_path("lonely").chains.is_empty(),
+            "a function with no callers stays an empty list"
+        );
+    }
+
+    #[test]
+    fn same_display_name_does_not_hide_or_steal_a_caller() {
+        let temp = temp_dir();
+        fs::create_dir_all(temp.0.join("src/ui")).unwrap();
+        fs::write(
+            temp.0.join("src/engine.rs"),
+            "\
+struct Session;
+impl Session {
+    fn apply(&mut self) {}
+    fn paint(&mut self) {
+        self.apply();
+    }
+}
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("src/other.rs"),
+            "\
+fn apply() {}
+fn noise() {
+    apply();
+}
+",
+        )
+        .unwrap();
+        let index = index_repo_cached(&temp.0, None);
+        let engine = symbol(&index, "apply", "src/engine.rs");
+        let other = symbol(&index, "apply", "src/other.rs");
+        let paint = symbol(&index, "paint", "src/engine.rs");
+        let noise = symbol(&index, "noise", "src/other.rs");
+        assert_ne!(engine.address, other.address);
+        let path = index.textual_call_path("apply");
+        assert!(
+            path.chains
+                .iter()
+                .any(|chain| { chain_has(chain, paint) && chain_ends(chain, engine) }),
+            "paint's method call is a caller of the engine function, got {path:?}"
+        );
+        assert!(
+            path.chains
+                .iter()
+                .any(|chain| chain_has(chain, noise) && chain_ends(chain, other)),
+            "noise stays a caller of the other function, got {path:?}"
+        );
+        assert!(
+            path.chains
+                .iter()
+                .all(|chain| !(chain_has(chain, paint) && chain_ends(chain, other))),
+            "paint is not a caller of the other apply, got {path:?}"
+        );
+        assert!(
+            path.chains
+                .iter()
+                .all(|chain| !(chain_has(chain, noise) && chain_ends(chain, engine))),
+            "noise is not a caller of the engine apply, got {path:?}"
+        );
+    }
+
+    fn symbol<'a>(index: &'a super::SymbolIndex, name: &str, path: &str) -> &'a super::Symbol {
+        index
+            .symbols
+            .iter()
+            .find(|item| item.name == name && item.path == path && item.kind == "function")
+            .unwrap_or_else(|| panic!("missing function {name} in {path}"))
+    }
+
+    fn chain_has(chain: &[super::CallSite], symbol: &super::Symbol) -> bool {
+        chain.iter().any(|site| {
+            site.name == symbol.name
+                && site.path == symbol.path
+                && site.line == symbol.start_line
+                && site.address == symbol.address
+        })
+    }
+
+    fn chain_ends(chain: &[super::CallSite], symbol: &super::Symbol) -> bool {
+        chain.last().is_some_and(|site| {
+            site.name == symbol.name
+                && site.path == symbol.path
+                && site.line == symbol.start_line
+                && site.address == symbol.address
+        })
     }
 
     #[test]
