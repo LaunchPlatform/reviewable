@@ -1656,6 +1656,46 @@ mod tests {
     }
 
     #[test]
+    fn a_nul_in_the_middle_of_a_buffer_is_binary() {
+        let mut text = b"pub fn render() {\n".to_vec();
+        text.extend_from_slice(b"    let notice = \"Binary files a/a.png and b/a.png differ\";\n");
+        text.extend_from_slice(b"    let patch = \"GIT binary patch\";\n");
+        for n in 0..600 {
+            text.extend(format!("    let line_{n} = {n};\n").into_bytes());
+        }
+        text.extend_from_slice(b"}\n");
+        let mut changed = text.clone();
+        changed.extend_from_slice(b"pub fn extra() {}\n");
+        assert!(matches!(
+            super::lines_or_binary(&text, &changed),
+            FileStat::Lines { added: 1, .. }
+        ));
+        let diff =
+            super::diff_sides(Some(&text), Some(&changed), super::FULL_FILE_CONTEXT).unwrap();
+        let parsed = crate::diff::parse_unified(&diff);
+        assert!(!parsed.binary);
+        assert!(crate::diff::empty_diff_message(&parsed).is_none());
+        assert!(
+            parsed
+                .lines
+                .iter()
+                .any(|line| line.text.contains("Binary files "))
+        );
+
+        let mut nulled = text.clone();
+        nulled.insert(text.len() / 2, 0);
+        assert!(matches!(
+            super::lines_or_binary(&text, &nulled),
+            FileStat::Binary
+        ));
+        let binary =
+            super::diff_sides(Some(&text), Some(&nulled), super::FULL_FILE_CONTEXT).unwrap();
+        let parsed = crate::diff::parse_unified(&binary);
+        assert!(parsed.binary);
+        assert!(parsed.lines.is_empty());
+    }
+
+    #[test]
     fn gitoxide_is_attempted_before_the_binary() {
         let order = std::cell::RefCell::new(Vec::new());
         let failed = super::prefer_gix(

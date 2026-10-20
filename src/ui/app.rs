@@ -731,6 +731,7 @@ impl super::ReviewApp {
             highlights: None,
             highlight_line: None,
             scroll_line: None,
+            scroll_row: None,
             scroll_name: String::new(),
             land_name: String::new(),
         });
@@ -866,6 +867,7 @@ impl super::ReviewApp {
                     };
                     session.highlight_line = scroll_to;
                     session.scroll_line = scroll_to;
+                    session.scroll_row = None;
                     let landed = if scroll_to.is_some() {
                         name.to_owned()
                     } else {
@@ -917,6 +919,7 @@ impl super::ReviewApp {
                     };
                     session.highlight_line = scroll_to;
                     session.scroll_line = scroll_to;
+                    session.scroll_row = None;
                     let landed = if scroll_to.is_some() {
                         name.to_owned()
                     } else {
@@ -1113,12 +1116,13 @@ impl super::ReviewApp {
             Cmd::SelectLater(index) => self.select_later_visit(index),
             Cmd::SelectTab(index) => self.select_tab(index),
             Cmd::CloseTab(index) => self.close_tab(index),
-            Cmd::RevealLine(line) => {
+            Cmd::RevealHunk { line, row, nav } => {
                 self.hunk_at = line;
                 self.jump_span = None;
                 if let Some(session) = &mut self.session {
-                    session.highlight_line = Some(line);
-                    session.scroll_line = Some(line);
+                    session.highlight_line = nav;
+                    session.scroll_row = Some(row);
+                    session.scroll_line = None;
                     session.scroll_name.clear();
                     session.land_name.clear();
                 }
@@ -1272,8 +1276,12 @@ impl eframe::App for super::ReviewApp {
         self.take_find_shortcut(ui.ctx());
         let mode_now = self.diff_mode;
         let jump_request = self.session.as_mut().and_then(|session| {
-            let line = session.scroll_line.take()?;
             let name = std::mem::take(&mut session.scroll_name);
+            if let Some(row) = session.scroll_row.take() {
+                session.scroll_line = None;
+                return Some((row, name));
+            }
+            let line = session.scroll_line.take()?;
             let row = match &session.center {
                 Center::Diff { parsed, .. } => {
                     super::text_view::diff_row_for_line(parsed, line, mode_now).unwrap_or(1)

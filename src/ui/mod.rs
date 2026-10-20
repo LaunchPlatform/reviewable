@@ -134,6 +134,9 @@ struct Session {
     highlights: Option<FileHighlights>,
     highlight_line: Option<u32>,
     scroll_line: Option<u32>,
+    /// 1-based viewport row. Set by hunk navigation so a source line is not
+    /// scrolled as a row. Jumps leave this empty and use `scroll_line`.
+    scroll_row: Option<u32>,
     scroll_name: String,
     /// Name to land on after a jump. `scroll_name` is taken when the motion starts.
     land_name: String,
@@ -345,7 +348,13 @@ enum Cmd {
     SelectLater(usize),
     SelectTab(usize),
     CloseTab(usize),
-    RevealLine(u32),
+    /// Scroll to a hunk's viewport row. `line` selects the hunk button.
+    /// `row` is the 1-based row in the open diff view. `nav` pulses that row.
+    RevealHunk {
+        line: u32,
+        row: u32,
+        nav: Option<u32>,
+    },
     FileNote,
     ToggleNotes,
 }
