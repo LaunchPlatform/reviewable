@@ -80,6 +80,7 @@ impl eframe::App for Gallery {
                         &mut self.split.state,
                         &FindOut::Open {
                             place: FindPlace::Left,
+                            selection: None,
                         },
                     );
                 }
@@ -88,6 +89,7 @@ impl eframe::App for Gallery {
                         &mut self.split.state,
                         &FindOut::Open {
                             place: FindPlace::Right,
+                            selection: None,
                         },
                     );
                 }
@@ -112,6 +114,7 @@ impl eframe::App for Gallery {
                     &mut self.close.state,
                     &FindOut::Open {
                         place: FindPlace::Single,
+                        selection: None,
                     },
                 );
             }
@@ -123,7 +126,13 @@ impl eframe::App for Gallery {
 
 fn open_story(place: FindPlace, query: &str, lines: &[&str]) -> Story {
     let mut state = FindState::default();
-    apply(&mut state, &FindOut::Open { place });
+    apply(
+        &mut state,
+        &FindOut::Open {
+            place,
+            selection: None,
+        },
+    );
     if !query.is_empty() {
         apply(&mut state, &FindOut::Query(query.to_owned()));
     }
@@ -156,6 +165,7 @@ fn split_story() -> SplitStory {
         &mut state,
         &FindOut::Open {
             place: FindPlace::Left,
+            selection: None,
         },
     );
     apply(&mut state, &FindOut::Query("left".to_owned()));
@@ -163,6 +173,7 @@ fn split_story() -> SplitStory {
         &mut state,
         &FindOut::Open {
             place: FindPlace::Right,
+            selection: None,
         },
     );
     apply(&mut state, &FindOut::Query("right".to_owned()));

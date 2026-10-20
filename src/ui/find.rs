@@ -56,8 +56,10 @@ pub enum FindOut {
     },
     Close,
     /// Find shortcut. Opening one side clears the bar on the other.
+    /// `selection` replaces the query when the code view has a range selected.
     Open {
         place: FindPlace,
+        selection: Option<String>,
     },
     /// Code focus moved. The open bar stays where it is.
     Focus {
@@ -697,17 +699,25 @@ pub fn apply(state: &mut FindState, event: &FindOut) {
             state.bar_rect = None;
             state.hover_cursor = None;
         }
-        FindOut::Open { place } => {
+        FindOut::Open { place, selection } => {
             let index = pane_index(*place);
             let was_open = state
                 .showing
                 .is_some_and(|shown| pane_index(shown) == index);
-            let scroll = !was_open && !state.panes[index].query.is_empty();
+            if let Some(text) = selection {
+                let pane = &mut state.panes[index];
+                if pane.query != *text {
+                    pane.query.clone_from(text);
+                    pane.active = 0;
+                }
+            }
             state.showing = Some(*place);
             state.request_focus = true;
             state.focused = *place;
-            if scroll {
-                state.pending_scroll = true;
+            // Reopening, or seeding the query from a selection, does not reveal a hit.
+            // Next, previous, and edits still scroll.
+            if !was_open || selection.is_some() {
+                state.pending_scroll = false;
             }
         }
         FindOut::Focus { place } => {
@@ -815,6 +825,7 @@ mod tests {
             &mut find,
             &FindOut::Open {
                 place: FindPlace::Single,
+                selection: None,
             },
         );
         apply(&mut find, &FindOut::Query("kept".to_owned()));
@@ -832,6 +843,7 @@ mod tests {
             &mut find,
             &FindOut::Open {
                 place: FindPlace::Left,
+                selection: None,
             },
         );
         apply(&mut find, &FindOut::Query("left-only".to_owned()));
@@ -841,6 +853,7 @@ mod tests {
             &mut find,
             &FindOut::Open {
                 place: FindPlace::Right,
+                selection: None,
             },
         );
         assert_eq!(find.showing(), Some(FindPlace::Right));
@@ -900,6 +913,7 @@ mod tests {
             &mut find,
             &FindOut::Open {
                 place: FindPlace::Left,
+                selection: None,
             },
         );
         apply(&mut find, &FindOut::Query("alpha".to_owned()));
@@ -909,6 +923,7 @@ mod tests {
             &mut find,
             &FindOut::Open {
                 place: FindPlace::Right,
+                selection: None,
             },
         );
         apply(&mut find, &FindOut::Query("alpha".to_owned()));
@@ -1030,6 +1045,7 @@ mod tests {
             &mut find,
             &FindOut::Open {
                 place: FindPlace::Single,
+                selection: None,
             },
         );
         apply(&mut find, &FindOut::Query("kept".to_owned()));
@@ -1038,6 +1054,7 @@ mod tests {
             &mut find,
             &FindOut::Open {
                 place: FindPlace::Single,
+                selection: None,
             },
         );
         assert!(find.wants_focus());
@@ -1086,6 +1103,101 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         assert!(!find.wants_focus());
+    }
+
+    fn hits() -> Vec<super::TextHit> {
+        vec![
+            super::TextHit {
+                row: 2,
+                side: 0,
+                start: 1,
+                end: 5,
+            },
+            super::TextHit {
+                row: 8,
+                side: 0,
+                start: 0,
+                end: 4,
+            },
+            super::TextHit {
+                row: 11,
+                side: 0,
+                start: 3,
+                end: 7,
+            },
+        ]
+    }
+
+    fn open(find: &mut FindState, selection: Option<String>) {
+        apply(
+            find,
+            &FindOut::Open {
+                place: FindPlace::Single,
+                selection,
+            },
+        );
+    }
+
+    #[test]
+    fn close_then_open_keeps_the_match_and_does_not_reveal() {
+        let mut find = FindState::default();
+        open(&mut find, None);
+        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        apply(&mut find, &FindOut::Next { count: 3 });
+        let hits = hits();
+        assert_eq!(find.take_scroll_row(&hits), Some(super::scroll_index(8)));
+        let cursor = find.cursor_on(FindPlace::Single);
+        assert_eq!(cursor, 1);
+        apply(&mut find, &FindOut::Close);
+        open(&mut find, None);
+        assert!(find.is_open());
+        assert_eq!(find.cursor_on(FindPlace::Single), cursor);
+        assert_eq!(find.query_on(FindPlace::Single), "alpha");
+        assert!(find.wants_focus());
+        assert!(find.take_scroll_row(&hits).is_none());
+    }
+
+    #[test]
+    fn open_with_selection_replaces_the_query_without_reveal() {
+        let mut find = FindState::default();
+        open(&mut find, None);
+        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        apply(&mut find, &FindOut::Next { count: 3 });
+        let hits = hits();
+        assert!(find.take_scroll_row(&hits).is_some());
+        apply(&mut find, &FindOut::Close);
+        open(&mut find, Some("picked".to_owned()));
+        assert_eq!(find.query_on(FindPlace::Single), "picked");
+        assert_eq!(find.cursor_on(FindPlace::Single), 0);
+        assert!(find.wants_focus());
+        assert!(find.take_scroll_row(&hits).is_none());
+    }
+
+    #[test]
+    fn open_without_selection_keeps_the_query() {
+        let mut find = FindState::default();
+        open(&mut find, None);
+        apply(&mut find, &FindOut::Query("kept".to_owned()));
+        assert!(find.take_scroll_row(&hits()).is_some());
+        apply(&mut find, &FindOut::Close);
+        open(&mut find, None);
+        assert_eq!(find.query_on(FindPlace::Single), "kept");
+        assert!(find.take_scroll_row(&hits()).is_none());
+    }
+
+    #[test]
+    fn next_still_advances_while_the_bar_is_open() {
+        let mut find = FindState::default();
+        open(&mut find, None);
+        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        let hits = hits();
+        assert!(find.take_scroll_row(&hits).is_some());
+        open(&mut find, None);
+        assert_eq!(find.cursor_on(FindPlace::Single), 0);
+        assert!(find.take_scroll_row(&hits).is_none());
+        apply(&mut find, &FindOut::Next { count: 3 });
+        assert_eq!(find.cursor_on(FindPlace::Single), 1);
+        assert_eq!(find.take_scroll_row(&hits), Some(super::scroll_index(8)));
     }
 
     fn show_open(ui: &mut egui::Ui, state: &FindState, anchor: egui::Rect) -> Vec<FindOut> {

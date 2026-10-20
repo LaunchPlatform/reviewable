@@ -425,8 +425,25 @@ impl super::ReviewApp {
         } else {
             FindPlace::Single
         };
-        super::find::apply(&mut self.find, &FindOut::Open { place });
+        let selection = self.find_selection_query();
+        super::find::apply(&mut self.find, &FindOut::Open { place, selection });
         self.code.focused = false;
+    }
+
+    /// Selected code for the find shortcut. A caret with no range leaves the query alone.
+    fn find_selection_query(&self) -> Option<String> {
+        let selection = self.code.selection?;
+        if !super::text_view::selection_nonempty(Some(selection)) {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        let text = super::text_view::selected_text(session, self.diff_mode, selection);
+        let line = text.split(['\n', '\r']).next().unwrap_or("");
+        if line.is_empty() {
+            None
+        } else {
+            Some(line.to_owned())
+        }
     }
 
     fn collect_find_events(&mut self, ui: &mut egui::Ui) -> Vec<FindOut> {
