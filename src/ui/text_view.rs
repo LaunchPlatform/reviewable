@@ -1001,6 +1001,10 @@ fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32) {
 
 /// 0-based index for a 1-based viewport row. The argument is a row, not a
 /// source line, so callers must not pass `line` from a diff hunk.
+///
+/// The document scroller finds the placed code strip instead. Hunk tests still
+/// check this row map.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
     if rows == 0 {
         return None;
