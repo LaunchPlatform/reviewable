@@ -289,6 +289,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     };
     code.geoms.clear();
     code.deletion_marks.clear();
+    code.scrolled = false;
+    code.viewport = None;
     let mode = &mut *mode;
     ui.horizontal_wrapped(|ui| match &session.center {
         Center::Diff { path, fallback, .. } => {
@@ -630,7 +632,7 @@ pub(super) fn show_diff(
     let scroll_line = env.scroll_line;
     let scroll_target = draft_target(&layout, env);
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
-    let (hit, viewport) = scroll_document(
+    let (hit, viewport, offset) = scroll_document(
         ui,
         &salt,
         &layout,
@@ -670,7 +672,7 @@ pub(super) fn show_diff(
             }
         },
     );
-    env.code.viewport = viewport;
+    remember_scroll(env.code, viewport, offset);
     if let Some(viewport) = viewport {
         if split {
             let inner = (viewport.width() - SPLIT_GAP).max(1.0);
@@ -733,7 +735,7 @@ pub(super) fn show_file(
     let scroll_line = env.scroll_line;
     let scroll_target = draft_target(&layout, env);
     let salt = format!("file:{}:{path}", env.tab_id);
-    let (hit, viewport) = scroll_document(
+    let (hit, viewport, offset) = scroll_document(
         ui,
         &salt,
         &layout,
@@ -767,7 +769,7 @@ pub(super) fn show_file(
             }
         },
     );
-    env.code.viewport = viewport;
+    remember_scroll(env.code, viewport, offset);
     if let Some(viewport) = viewport {
         *env.find_frame = Some(super::find::FindFrame::unified(viewport));
     }
@@ -813,12 +815,14 @@ fn paint_loose_notes(ui: &mut egui::Ui, path: &str, env: &mut PaintEnv<'_>) {
     }
     let scroll_target = draft_target(&layout, env);
     let salt = format!("notes:{}:{path}", env.tab_id);
-    scroll_document(ui, &salt, &layout, None, scroll_target, |ui, placed| {
-        if let super::viewer::Strip::Block { key, span, .. } = placed.strip {
-            paint_block_strip(ui, placed, span, key, env, false);
-        }
-        None
-    });
+    let (_hit, viewport, offset) =
+        scroll_document(ui, &salt, &layout, None, scroll_target, |ui, placed| {
+            if let super::viewer::Strip::Block { key, span, .. } = placed.strip {
+                paint_block_strip(ui, placed, span, key, env, false);
+            }
+            None
+        });
+    remember_scroll(env.code, viewport, offset);
 }
 
 fn paint_block_strip(
@@ -881,9 +885,9 @@ fn scroll_document(
     scroll_line: Option<u32>,
     scroll_target: Option<(f32, f32)>,
     mut draw: impl FnMut(&mut egui::Ui, &super::viewer::PlacedStrip) -> Option<IdentHit>,
-) -> (Option<IdentHit>, Option<egui::Rect>) {
+) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
     if layout.strips.is_empty() {
-        return (None, None);
+        return (None, None, None);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
     let area = egui::ScrollArea::both()
@@ -918,7 +922,23 @@ fn scroll_document(
             }
         });
     });
-    (hit, Some(output.inner_rect))
+    (
+        hit,
+        Some(output.inner_rect),
+        Some(output.state.unclamped_offset()),
+    )
+}
+
+fn remember_scroll(
+    code: &mut super::CodeState,
+    viewport: Option<egui::Rect>,
+    offset: Option<egui::Vec2>,
+) {
+    code.viewport = viewport;
+    if let Some(offset) = offset {
+        code.scrolled = code.scroll_offset.is_some_and(|prev| prev != offset);
+        code.scroll_offset = Some(offset);
+    }
 }
 
 fn visible_strips(
@@ -1519,6 +1539,9 @@ pub(super) fn paint_row(
                 file: file.to_owned(),
                 line: span.nav_line,
                 column,
+                start,
+                end,
+                side,
                 token,
                 role,
                 jump: response.clicked()
@@ -2013,6 +2036,9 @@ pub(super) struct HoverHit {
     pub name: String,
     pub file: String,
     pub line: Option<u32>,
+    pub start: usize,
+    pub end: usize,
+    pub side: u8,
     pub token: egui::Rect,
     pub toolbar_ok: bool,
 }
@@ -2029,12 +2055,15 @@ fn hover_contains(hover: &super::Hover, pos: egui::Pos2) -> bool {
 }
 
 /// Keep the open toolbar across the gap and across text underneath it.
-/// A pointer outside that union dismisses it, unless it is on a new callable symbol.
+/// A pointer outside that union dismisses it, unless it is on a new callable
+/// symbol. A scroll frame keeps the current symbol when the pointer has not
+/// landed on a different one, so the toolbar can follow the row.
 pub(super) fn settle_hover(
-    current: Option<super::Hover>,
+    mut current: Option<super::Hover>,
     pointer: Option<egui::Pos2>,
     hit: Option<HoverHit>,
     dragging: bool,
+    scrolled: bool,
 ) -> Option<super::Hover> {
     if dragging {
         return None;
@@ -2043,41 +2072,52 @@ pub(super) fn settle_hover(
         .as_ref()
         .is_some_and(|hover| pointer.is_some_and(|pos| hover_contains(hover, pos)));
     if inside {
-        if let Some(hover) = current.as_ref()
+        if let Some(hover) = current.as_mut()
             && let Some(hit) = hit.as_ref()
             && hit.toolbar_ok
             && same_hover(hover, hit)
         {
-            let mut next = hover.clone();
-            next.token = hit.token;
-            return Some(next);
+            hover.token = hit.token;
+            hover.start = hit.start;
+            hover.end = hit.end;
+            hover.side = hit.side;
         }
         return current;
     }
-    let hit = hit?;
-    if !hit.toolbar_ok {
-        return None;
+    if let Some(hit) = hit.filter(|hit| hit.toolbar_ok) {
+        return Some(super::Hover {
+            name: hit.name,
+            file: hit.file,
+            line: hit.line,
+            start: hit.start,
+            end: hit.end,
+            side: hit.side,
+            token: hit.token,
+            bar: None,
+        });
     }
-    Some(super::Hover {
-        name: hit.name,
-        file: hit.file,
-        line: hit.line,
-        token: hit.token,
-        bar: None,
-    })
+    if scrolled {
+        return current;
+    }
+    None
 }
 
 /// Store the toolbar rect just painted, then drop the hover if the pointer
-/// left both that rect and the one from the previous frame.
+/// left both that rect and the one from the previous frame. A scroll frame
+/// keeps it so the row can move out from under a still pointer.
 pub(super) fn finish_hover(
     hover: Option<super::Hover>,
     pointer: Option<egui::Pos2>,
     toolbar: Option<egui::Rect>,
+    scrolled: bool,
 ) -> Option<super::Hover> {
     let mut hover = hover?;
     let previous = hover.bar;
     if let Some(rect) = toolbar {
         hover.bar = Some(rect);
+    }
+    if scrolled {
+        return Some(hover);
     }
     let pos = pointer?;
     let open = hover_contains(&hover, pos)
@@ -2597,6 +2637,52 @@ pub(super) fn ensure_jump_diff(root: &Path, review: &str, path: &str, raw: &str)
     raw.to_owned()
 }
 
+/// Where the name sits on its line. The screen rect is derived from the row
+/// that is on screen now, not from the rect saved at the last mouse move.
+#[derive(Clone, Copy)]
+pub(super) struct HoverAnchor {
+    pub(super) line: u32,
+    pub(super) side: u8,
+    pub(super) start: usize,
+    pub(super) end: usize,
+}
+
+/// Token rect after the code pane moves. `None` when that line is outside the
+/// visible pane, so the caller does not keep painting the cached rect.
+pub(super) fn relocated_token(
+    anchor: HoverAnchor,
+    geoms: &[super::RowGeom],
+    viewport: egui::Rect,
+) -> Option<egui::Rect> {
+    let geom = geoms
+        .iter()
+        .find(|geom| geom.line_no == Some(anchor.line) && geom.side == anchor.side)?;
+    if !viewport.intersects(geom.rect) {
+        return None;
+    }
+    let token = token_rect(&geom.galley, geom.origin, anchor.start, anchor.end);
+    if viewport.intersects(token) {
+        Some(token)
+    } else {
+        None
+    }
+}
+
+/// Top-left of the hover toolbar, just above or below the symbol.
+pub(super) fn toolbar_anchor(token: egui::Rect, screen: egui::Rect) -> (egui::Pos2, egui::Align2) {
+    if token.top() > screen.top() + 52.0 {
+        (
+            token.left_top() + egui::vec2(0.0, -2.0),
+            egui::Align2::LEFT_BOTTOM,
+        )
+    } else {
+        (
+            token.left_bottom() + egui::vec2(0.0, 2.0),
+            egui::Align2::LEFT_TOP,
+        )
+    }
+}
+
 pub(super) fn anchored_underline(token: egui::Rect) -> [egui::Pos2; 2] {
     [
         egui::pos2(token.left(), token.bottom() - 1.0),
@@ -2938,19 +3024,7 @@ impl super::ReviewApp {
         cmds: &mut Vec<Cmd>,
     ) -> Option<egui::Rect> {
         let hover = self.hover.clone()?;
-        let screen = ctx.viewport_rect();
-        let above = hover.token.top() > screen.top() + 52.0;
-        let (pos, pivot) = if above {
-            (
-                hover.token.left_top() + egui::vec2(0.0, -2.0),
-                egui::Align2::LEFT_BOTTOM,
-            )
-        } else {
-            (
-                hover.token.left_bottom() + egui::vec2(0.0, 2.0),
-                egui::Align2::LEFT_TOP,
-            )
-        };
+        let (pos, pivot) = toolbar_anchor(hover.token, ctx.viewport_rect());
         let shown = egui::Area::new(egui::Id::unique("ident-toolbar"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
@@ -3033,6 +3107,9 @@ mod tests {
             name: "greet".to_owned(),
             file: "src/near.rs".to_owned(),
             line: Some(3),
+            start: 0,
+            end: 5,
+            side: 0,
             token: symbol,
             toolbar_ok: true,
         };
@@ -3040,6 +3117,9 @@ mod tests {
             name: "message".to_owned(),
             file: "src/near.rs".to_owned(),
             line: Some(2),
+            start: 0,
+            end: 7,
+            side: 0,
             token: egui::Rect::from_min_max(egui::pos2(40.0, 64.0), egui::pos2(100.0, 78.0)),
             toolbar_ok: false,
         };
@@ -3071,6 +3151,9 @@ mod tests {
             name: "greet".to_owned(),
             file: "src/near.rs".to_owned(),
             line: Some(3),
+            start: 0,
+            end: 5,
+            side: 0,
             token: symbol,
             bar: Some(toolbar),
         });
@@ -3081,6 +3164,9 @@ mod tests {
                 name: "other_fn".to_owned(),
                 file: "src/far.rs".to_owned(),
                 line: Some(9),
+                start: 0,
+                end: 8,
+                side: 0,
                 token: far,
                 toolbar_ok: true,
             }),
@@ -3098,8 +3184,44 @@ mod tests {
         hit: Option<super::HoverHit>,
         toolbar: egui::Rect,
     ) -> Option<super::super::Hover> {
-        let settled = super::settle_hover(hover, Some(pos), hit, false);
-        super::finish_hover(settled, Some(pos), Some(toolbar))
+        let settled = super::settle_hover(hover, Some(pos), hit, false, false);
+        super::finish_hover(settled, Some(pos), Some(toolbar), false)
+    }
+    #[test]
+    fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
+        let toolbar = egui::Rect::from_min_max(egui::pos2(40.0, 40.0), egui::pos2(220.0, 64.0));
+        let moved = egui::Rect::from_min_max(egui::pos2(40.0, 140.0), egui::pos2(90.0, 156.0));
+        let outside = egui::pos2(50.0, 200.0);
+        assert!(!super::hover_region(moved, toolbar).contains(outside));
+        let open = Some(super::super::Hover {
+            name: "greet".to_owned(),
+            file: "src/near.rs".to_owned(),
+            line: Some(3),
+            start: 4,
+            end: 9,
+            side: 1,
+            token: moved,
+            bar: Some(toolbar),
+        });
+        let kept = super::finish_hover(
+            super::settle_hover(open.clone(), Some(outside), None, false, true),
+            Some(outside),
+            Some(toolbar),
+            true,
+        );
+        let kept = kept.expect("scroll keeps the symbol");
+        assert_eq!(kept.name, "greet");
+        assert_eq!(kept.start, 4);
+        assert_eq!(kept.side, 1);
+        assert!(
+            super::finish_hover(
+                super::settle_hover(Some(kept), Some(outside), None, false, false),
+                Some(outside),
+                Some(toolbar),
+                false,
+            )
+            .is_none()
+        );
     }
     #[test]
     fn definition_name_byte_is_underlined_and_an_ambiguous_call_is_not() {
@@ -3240,6 +3362,83 @@ fn greet() {
         assert!(super::pointer_wants_jump(true, false));
         assert!(!super::pointer_wants_jump(false, true));
     }
+    #[test]
+    fn a_scroll_moves_the_hover_with_the_text_or_hides_it() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut galley = None;
+        let output = ctx.run_ui(input, |ui| {
+            galley = Some(ui.painter().layout(
+                "place_label(note)".to_owned(),
+                egui::FontId::monospace(13.0),
+                egui::Color32::WHITE,
+                400.0,
+            ));
+        });
+        output.drop_without_applying_deltas();
+        let galley = galley.expect("galley");
+        let end = "place_label".chars().count();
+        let anchor = super::HoverAnchor {
+            line: 134,
+            side: 0,
+            start: 0,
+            end,
+        };
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 40.0), egui::vec2(900.0, 500.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let origin = egui::pos2(90.0, 220.0);
+        let delta = egui::vec2(0.0, -64.0);
+        let before_row = hover_geom(origin, 134, 0, galley.clone());
+        let after_row = hover_geom(origin + delta, 134, 0, galley.clone());
+        let other_line = hover_geom(egui::pos2(90.0, 300.0), 200, 0, galley.clone());
+        let cached = super::relocated_token(anchor, &[before_row], viewport).expect("on screen");
+        let drawn = super::relocated_token(anchor, &[other_line, after_row], viewport)
+            .expect("still on screen");
+        assert_ne!(drawn, cached);
+        assert!((drawn.left() - cached.left() - delta.x).abs() < 0.5);
+        assert!((drawn.top() - cached.top() - delta.y).abs() < 0.5);
+        let under_before = super::anchored_underline(cached);
+        let under_after = super::anchored_underline(drawn);
+        assert!((under_after[0].x - under_before[0].x - delta.x).abs() < 0.5);
+        assert!((under_after[0].y - under_before[0].y - delta.y).abs() < 0.5);
+        let (bar_before, _) = super::toolbar_anchor(cached, screen);
+        let (bar_after, _) = super::toolbar_anchor(drawn, screen);
+        assert!((bar_after.x - bar_before.x - delta.x).abs() < 0.5);
+        assert!((bar_after.y - bar_before.y - delta.y).abs() < 0.5);
+        let above = hover_geom(egui::pos2(90.0, 8.0), 134, 0, galley.clone());
+        assert!(super::relocated_token(anchor, &[above], viewport).is_none());
+        let below = hover_geom(egui::pos2(90.0, 700.0), 134, 0, galley.clone());
+        assert!(super::relocated_token(anchor, &[below], viewport).is_none());
+        let other_side = hover_geom(origin, 134, 1, galley);
+        assert!(super::relocated_token(anchor, &[other_side], viewport).is_none());
+    }
+
+    fn hover_geom(
+        origin: egui::Pos2,
+        line: u32,
+        side: u8,
+        galley: std::sync::Arc<egui::Galley>,
+    ) -> super::super::RowGeom {
+        super::super::RowGeom {
+            id: egui::Id::unique(("hover-geom", line, side)),
+            row: 0,
+            side,
+            origin,
+            rect: egui::Rect::from_min_size(
+                egui::pos2(0.0, origin.y - 1.0),
+                egui::vec2(900.0, super::ROW_H),
+            ),
+            galley,
+            line_no: Some(line),
+        }
+    }
+
     #[test]
     fn toolbar_underline_stays_on_the_anchored_symbol() {
         let token = egui::Rect::from_min_max(egui::pos2(100.0, 80.0), egui::pos2(180.0, 98.0));

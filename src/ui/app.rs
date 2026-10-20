@@ -1268,6 +1268,39 @@ impl super::ReviewApp {
             self.picker = None;
         }
     }
+
+    /// Move the hover to the symbol's current row, or drop it when that row
+    /// has scrolled out of the pane. The stored screen rect is not reused.
+    fn place_hover(&mut self, path: Option<&str>) {
+        let Some((line, anchor, same_file)) = self.hover.as_ref().map(|hover| {
+            (
+                hover.line,
+                super::text_view::HoverAnchor {
+                    line: hover.line.unwrap_or(0),
+                    side: hover.side,
+                    start: hover.start,
+                    end: hover.end,
+                },
+                path.is_some_and(|path| path == hover.file),
+            )
+        }) else {
+            return;
+        };
+        let next = if same_file && line.is_some() {
+            self.code.viewport.and_then(|viewport| {
+                super::text_view::relocated_token(anchor, &self.code.geoms, viewport)
+            })
+        } else {
+            None
+        };
+        if let Some(token) = next {
+            if let Some(hover) = &mut self.hover {
+                hover.token = token;
+            }
+        } else {
+            self.hover = None;
+        }
+    }
 }
 
 impl eframe::App for super::ReviewApp {
@@ -1463,6 +1496,7 @@ impl eframe::App for super::ReviewApp {
             self.split_track = None;
         }
         self.finish_frame_selection(ui.ctx());
+        self.place_hover(open_path.as_deref());
         let dragging = self
             .code
             .selection
@@ -1507,18 +1541,30 @@ impl eframe::App for super::ReviewApp {
                 name: hit.name.clone(),
                 file: hit.file.clone(),
                 line: hit.line,
+                start: hit.start,
+                end: hit.end,
+                side: hit.side,
                 token: hit.token,
                 toolbar_ok,
             }
         });
-        self.hover =
-            super::text_view::settle_hover(self.hover.take(), pointer, hover_hit, dragging);
+        // A scroll with no pointer move still follows the symbol. A different
+        // name inside the gap does not replace it. Leaving the region closes
+        // the toolbar only once the pane has settled.
+        let scrolled = self.code.scrolled;
+        self.hover = super::text_view::settle_hover(
+            self.hover.take(),
+            pointer,
+            hover_hit,
+            dragging,
+            scrolled,
+        );
         let toolbar = if dragging {
             None
         } else {
             self.toolbar(ui.ctx(), &mut cmds)
         };
-        self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar);
+        self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scrolled);
         self.picker_window(ui.ctx(), &mut cmds);
         self.notes_window(ui.ctx());
         if let Some(pick) = self.code.menu_pick.take() {
