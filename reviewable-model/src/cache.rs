@@ -289,7 +289,7 @@ mod tests {
     use crate::extract::extract_with;
     use crate::hash::ObjectHash;
     use crate::hash::blob_id;
-    use crate::model::Lang;
+    use crate::language::by_id;
     use crate::model::publish;
     use std::fs;
     use std::path::PathBuf;
@@ -315,9 +315,10 @@ mod tests {
     }
 
     fn model(src: &str) -> crate::model::PackedFile {
+        let lang = by_id("rust").expect("rust");
         let mut parser = tree_sitter::Parser::new();
-        parser.set_language(&Lang::Rust.grammar()).unwrap();
-        publish(extract_with(&mut parser, Lang::Rust, src).unwrap().file)
+        parser.set_language(&lang.grammar()).unwrap();
+        publish(extract_with(&mut parser, lang, src).unwrap().file)
     }
 
     #[test]

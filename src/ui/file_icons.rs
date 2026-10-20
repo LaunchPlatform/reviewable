@@ -7,9 +7,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use reviewable_model::Lang;
-
-use crate::index_files::language_of;
+use reviewable_model::Language;
+use reviewable_model::for_path;
 
 pub(super) const SETI_FAMILY: &str = "seti";
 
@@ -40,16 +39,17 @@ pub(super) enum FileIcon {
 }
 
 impl FileIcon {
-    fn for_grammar(lang: Lang) -> Self {
-        match lang {
-            Lang::Rust => Self::Rust,
-            Lang::Python => Self::Python,
-            Lang::JavaScript => Self::JavaScript,
-            Lang::TypeScript => Self::TypeScript,
-            Lang::Tsx => Self::Tsx,
-            Lang::Go => Self::Go,
-            Lang::Java => Self::Java,
-            Lang::C => Self::C,
+    fn for_grammar(lang: &dyn Language) -> Self {
+        match lang.id() {
+            "rust" => Self::Rust,
+            "python" => Self::Python,
+            "javascript" => Self::JavaScript,
+            "typescript" => Self::TypeScript,
+            "tsx" => Self::Tsx,
+            "go" => Self::Go,
+            "java" => Self::Java,
+            "c" => Self::C,
+            _ => Self::File,
         }
     }
 
@@ -110,14 +110,14 @@ impl FileIcon {
 
 /// Icon for one tree row.
 ///
-/// A directory is a folder. A file uses the grammar `language_of` selects
+/// A directory is a folder. A file uses the grammar `for_path` selects
 /// from its name and extension. Anything that grammar does not know uses the
 /// generic file icon.
 pub(super) fn file_icon(path: &str, is_dir: bool) -> FileIcon {
     if is_dir {
         return FileIcon::Folder;
     }
-    match language_of(Path::new(path)) {
+    match for_path(Path::new(path)) {
         Some(lang) => FileIcon::for_grammar(lang),
         None => FileIcon::File,
     }
@@ -178,13 +178,13 @@ mod tests {
     use std::collections::HashSet;
     use std::path::Path;
 
-    use reviewable_model::Lang;
+    use reviewable_model::for_path;
+    use reviewable_model::languages;
 
     use super::FileIcon;
     use super::SETI_TTF;
     use super::file_icon;
     use super::install_file_icon_font;
-    use crate::index_files::language_of;
 
     #[test]
     fn file_icon_follows_name_extension_and_grammar() {
@@ -206,7 +206,7 @@ mod tests {
         ];
         for (path, icon) in known {
             assert_eq!(file_icon(path, false), icon, "{path}");
-            let lang = language_of(Path::new(path)).unwrap_or_else(|| panic!("{path}"));
+            let lang = for_path(Path::new(path)).unwrap_or_else(|| panic!("{path}"));
             assert_eq!(FileIcon::for_grammar(lang), icon, "{path}");
             assert_eq!(file_icon(path, true), FileIcon::Folder, "{path}");
         }
@@ -227,7 +227,7 @@ mod tests {
             "",
         ];
         for path in unknown {
-            assert!(language_of(Path::new(path)).is_none(), "{path}");
+            assert!(for_path(Path::new(path)).is_none(), "{path}");
             assert_eq!(file_icon(path, false), FileIcon::File, "{path}");
             assert_eq!(file_icon(path, true), FileIcon::Folder, "{path}");
         }
@@ -235,18 +235,10 @@ mod tests {
 
     #[test]
     fn every_grammar_has_a_distinct_visible_glyph() {
-        let icons = [
-            FileIcon::Folder,
-            FileIcon::for_grammar(Lang::Rust),
-            FileIcon::for_grammar(Lang::Python),
-            FileIcon::for_grammar(Lang::JavaScript),
-            FileIcon::for_grammar(Lang::TypeScript),
-            FileIcon::for_grammar(Lang::Tsx),
-            FileIcon::for_grammar(Lang::Go),
-            FileIcon::for_grammar(Lang::Java),
-            FileIcon::for_grammar(Lang::C),
-            FileIcon::File,
-        ];
+        let mut icons = vec![FileIcon::Folder, FileIcon::File];
+        for lang in languages() {
+            icons.push(FileIcon::for_grammar(*lang));
+        }
         let mut seen = HashSet::new();
         for icon in icons {
             let glyph = icon.glyph();
@@ -258,19 +250,10 @@ mod tests {
                 "{icon:?} is missing from the Seti font"
             );
         }
-        for lang in [
-            Lang::Rust,
-            Lang::Python,
-            Lang::JavaScript,
-            Lang::TypeScript,
-            Lang::Tsx,
-            Lang::Go,
-            Lang::Java,
-            Lang::C,
-        ] {
-            let icon = FileIcon::for_grammar(lang);
-            assert_ne!(icon, FileIcon::File, "{}", lang.name());
-            assert_ne!(icon, FileIcon::Folder, "{}", lang.name());
+        for lang in languages() {
+            let icon = FileIcon::for_grammar(*lang);
+            assert_ne!(icon, FileIcon::File, "{}", lang.id());
+            assert_ne!(icon, FileIcon::Folder, "{}", lang.id());
         }
     }
 

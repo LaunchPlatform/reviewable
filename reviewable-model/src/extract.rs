@@ -1,13 +1,25 @@
 //! Walk a Tree-sitter tree into the packed file model.
 //!
-//! The walk is structural. It is not a typechecker. Names come from the grammar's
-//! name fields, and references are identifier nodes that are not those names.
+//! Language rules live in [`crate::language`]. This walk records the symbols
+//! and references a language module describes. It does not match on a language
+//! name.
 
 use std::collections::HashMap;
 
 use tree_sitter::Node;
 use tree_sitter::Parser;
 
+use crate::language::Binding;
+use crate::language::Container;
+use crate::language::Declarator;
+use crate::language::Definition;
+use crate::language::Language;
+use crate::language::NameUse;
+use crate::language::Parent;
+use crate::language::Scope;
+use crate::language::SymbolName;
+use crate::language::collapse;
+use crate::language::first_type_ident;
 use crate::model::KIND_CLASS;
 use crate::model::KIND_CONST;
 use crate::model::KIND_ENUM;
@@ -15,14 +27,10 @@ use crate::model::KIND_FIELD;
 use crate::model::KIND_FN;
 use crate::model::KIND_IFACE;
 use crate::model::KIND_IMPL;
-use crate::model::KIND_MACRO;
-use crate::model::KIND_MOD;
 use crate::model::KIND_STRUCT;
 use crate::model::KIND_TRAIT;
 use crate::model::KIND_TYPE;
-use crate::model::KIND_UNION;
 use crate::model::KIND_VAR;
-use crate::model::Lang;
 use crate::model::NONE;
 use crate::model::PackedFile;
 use crate::model::PackedSite;
@@ -32,8 +40,6 @@ use crate::model::REF_IMPORT;
 use crate::model::REF_READ;
 use crate::model::REF_TYPE;
 use crate::model::REF_WRITE;
-use crate::model::ROLE_CLOSURE;
-use crate::model::ROLE_CONSTRUCTOR;
 use crate::model::ROLE_ITEM;
 use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_METHOD;
@@ -62,7 +68,7 @@ struct PendingRecv {
 }
 
 struct Ctx<'a> {
-    lang: Lang,
+    lang: &'a dyn Language,
     src: &'a str,
     pool: HashMap<String, u32>,
     strings: Vec<String>,
@@ -100,7 +106,7 @@ impl HashSetBytes {
     }
 }
 
-pub fn extract_with(parser: &mut Parser, lang: Lang, src: &str) -> Option<Extracted> {
+pub fn extract_with(parser: &mut Parser, lang: &dyn Language, src: &str) -> Option<Extracted> {
     let tree = parser.parse(src, None)?;
     let mut ctx = Ctx {
         lang,
@@ -195,17 +201,35 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let kind = node.kind();
-    if is_block(kind) {
+    let lang = ctx.lang;
+    if lang.is_block(kind) {
         let saved = ctx.scope_end;
         ctx.scope_end = end_byte(node);
         walk_children(node, ctx);
         ctx.scope_end = saved;
         return;
     }
-    if try_container(node, ctx) || try_binding(node, ctx) {
+    if let Some(at) = ctx.reuse_fn_at
+        && at == start_byte(node)
+        && lang.is_fn_value(kind)
+    {
+        ctx.reuse_fn_at = None;
+        emit_sole_parameter(node, ctx);
+        walk_children(node, ctx);
         return;
     }
-    if is_ident(kind) {
+    if node.is_named() {
+        let defined = {
+            let scope = scope_of(ctx);
+            lang.define(node, &scope)
+        };
+        if let Some(defined) = defined
+            && apply_definition(node, ctx, defined)
+        {
+            return;
+        }
+    }
+    if lang.is_ident(kind) {
         record_occurrence(node, ctx);
         maybe_ref(node, ctx);
         return;
@@ -214,6 +238,20 @@ fn walk(node: Node<'_>, ctx: &mut Ctx<'_>) {
         *ctx.unhandled.entry(kind.to_owned()).or_default() += 1;
     }
     walk_children(node, ctx);
+}
+
+fn scope_of<'a>(ctx: &'a Ctx<'_>) -> Scope<'a> {
+    Scope {
+        src: ctx.src,
+        stack: &ctx.stack,
+        container: ctx.container,
+        container_kind: ctx
+            .symbols
+            .get(ctx.container as usize)
+            .map(|symbol| symbol.kind),
+        scope_end: ctx.scope_end,
+        symbols: &ctx.symbols,
+    }
 }
 
 fn walk_children(node: Node<'_>, ctx: &mut Ctx<'_>) {
@@ -225,109 +263,72 @@ fn walk_children(node: Node<'_>, ctx: &mut Ctx<'_>) {
     }
 }
 
-fn try_container(node: Node<'_>, ctx: &mut Ctx<'_>) -> bool {
-    // Keyword tokens share a kind string with real nodes (`function`, `module`).
-    // A token is not a definition.
-    if !node.is_named() {
+fn apply_definition(node: Node<'_>, ctx: &mut Ctx<'_>, defined: Definition<'_>) -> bool {
+    match defined {
+        Definition::Container(spec) => apply_container(node, ctx, spec),
+        Definition::Binding(spec) => apply_binding(node, ctx, spec),
+    }
+}
+
+fn apply_container(node: Node<'_>, ctx: &mut Ctx<'_>, spec: Container<'_>) -> bool {
+    if spec.needs_body && node.child_by_field_name("body").is_none() && !spec.allow_nobody {
         return false;
     }
-    let kind = node.kind();
-    if let Some(at) = ctx.reuse_fn_at
-        && at == start_byte(node)
-        && is_fn_value(kind)
-    {
-        ctx.reuse_fn_at = None;
-        emit_bare_arrow_param(node, ctx);
-        walk_children(node, ctx);
-        return true;
-    }
-    let Some(built) = container_kind(ctx.lang, kind, node) else {
+    let role = fn_role(ctx, spec.kind, spec.role);
+    let Some((name_id, name_node, name_end)) = placed_name(ctx, node, spec.name) else {
         return false;
     };
-    if built.needs_body && node.child_by_field_name("body").is_none() && !built.allow_nobody {
-        return false;
-    }
-    if ctx.lang == Lang::Go && kind == "method_declaration" {
-        return go_method(node, ctx);
-    }
-    let role = fn_role(ctx, built.kind, built.role);
-    let (name_id, name_node, name_text_end) = match &built.label {
-        Label::Unnamed => {
+    let name_byte = name_node
+        .map(start_byte)
+        .unwrap_or_else(|| start_byte(node));
+    let (parent, receiver) = match spec.parent {
+        Parent::Enclosing => (ctx.container, None),
+        Parent::Receiver(ident) => (NONE, ident.and_then(|ident| receiver_link(ctx, ident))),
+    };
+    emit_container(
+        node, ctx, spec.kind, role, name_id, name_node, name_byte, name_end, parent, receiver,
+    );
+    true
+}
+
+fn receiver_link(ctx: &mut Ctx<'_>, ident: Node<'_>) -> Option<(u32, u32, u32)> {
+    let text = node_text(ident, ctx.src)?.to_owned();
+    let id = intern(ctx, &text);
+    Some((id, start_byte(ident), end_byte(ident)))
+}
+
+fn placed_name<'a>(
+    ctx: &mut Ctx<'_>,
+    node: Node<'a>,
+    spec_name: SymbolName<'a>,
+) -> Option<(u32, Option<Node<'a>>, u32)> {
+    match spec_name {
+        SymbolName::Unnamed => {
             let id = intern(ctx, "_");
-            (id, None, start_byte(node))
+            Some((id, None, start_byte(node)))
         }
-        Label::Impl => {
-            let text = impl_label(node, ctx.src);
+        SymbolName::Label { text, at } => {
             let id = intern(ctx, &text);
-            let name_at = node
-                .child_by_field_name("type")
-                .and_then(first_type_ident)
-                .unwrap_or(node);
-            (id, Some(name_at), end_byte(name_at))
+            Some((id, Some(at), end_byte(at)))
         }
-        Label::Declarator => {
-            let Some(name_at) = c_function_name(node) else {
-                return false;
-            };
-            let text = node_text(name_at, ctx.src).unwrap_or("_").to_owned();
-            let id = intern(ctx, &text);
-            (id, Some(name_at), end_byte(name_at))
-        }
-        Label::Field(field) => {
-            let Some(name_at) = node.child_by_field_name(field).and_then(|child| {
-                if is_ident(child.kind()) {
-                    Some(child)
-                } else {
-                    first_type_ident(child).or(Some(child))
-                }
-            }) else {
-                if built.kind == KIND_FN && is_fn_value(kind) {
-                    let id = intern(ctx, "_");
-                    let id_byte = start_byte(node);
-                    emit_container(
-                        node,
-                        ctx,
-                        built.kind,
-                        ROLE_CLOSURE,
-                        id,
-                        None,
-                        id_byte,
-                        id_byte,
-                    );
-                    return true;
-                }
-                return false;
-            };
-            if !is_ident(name_at.kind()) && first_type_ident(name_at).is_none() {
+        SymbolName::Node(name_at) => {
+            let lang = ctx.lang;
+            if !lang.is_ident(name_at.kind()) && first_type_ident(name_at).is_none() {
                 let text = collapse(node_text(name_at, ctx.src).unwrap_or("_"));
                 let id = intern(ctx, &text);
-                (id, Some(name_at), end_byte(name_at))
+                Some((id, Some(name_at), end_byte(name_at)))
             } else {
-                let leaf = if is_ident(name_at.kind()) {
+                let leaf = if lang.is_ident(name_at.kind()) {
                     name_at
                 } else {
                     first_type_ident(name_at).unwrap_or(name_at)
                 };
                 let text = node_text(leaf, ctx.src).unwrap_or("_").to_owned();
                 let id = intern(ctx, &text);
-                (id, Some(leaf), end_byte(leaf))
+                Some((id, Some(leaf), end_byte(leaf)))
             }
         }
-    };
-    let name_byte = name_node
-        .map(start_byte)
-        .unwrap_or_else(|| start_byte(node));
-    emit_container(
-        node,
-        ctx,
-        built.kind,
-        role,
-        name_id,
-        name_node,
-        name_byte,
-        name_text_end,
-    );
-    true
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -340,8 +341,9 @@ fn emit_container(
     name_node: Option<Node<'_>>,
     name_byte: u32,
     _name_end: u32,
+    parent: u32,
+    receiver: Option<(u32, u32, u32)>,
 ) {
-    let parent = ctx.container;
     let span_start = start_byte(node);
     let span_end = end_byte(node);
     let sig_end = node
@@ -351,13 +353,19 @@ fn emit_container(
     let id = push_symbol(
         ctx, kind, role, name, parent, name_byte, span_start, span_end, sig_end,
     );
+    if let Some((recv_name, recv_byte, recv_end)) = receiver {
+        ctx.pending_recv.push(PendingRecv {
+            method: id,
+            name: recv_name,
+            name_byte: recv_byte,
+            name_end: recv_end,
+        });
+    }
     if let Some(name_node) = name_node {
         ctx.def_bytes.insert(start_byte(name_node));
     } else {
         ctx.def_bytes.insert(name_byte);
     }
-    // A variant's body contains fields. Those fields parent to the variant,
-    // so a parent walk can step from a field back into the variant.
     if !is_container(kind) && role != ROLE_VARIANT {
         if let Some(name_node) = name_node {
             walk_children_except(node, ctx, start_byte(name_node));
@@ -371,7 +379,7 @@ fn emit_container(
     ctx.container = id;
     ctx.scope_end = span_end;
     ctx.stack.push(kind);
-    emit_bare_arrow_param(node, ctx);
+    emit_sole_parameter(node, ctx);
     if let Some(name_node) = name_node {
         walk_children_except(node, ctx, start_byte(name_node));
     } else {
@@ -382,175 +390,64 @@ fn emit_container(
     ctx.scope_end = saved_end;
 }
 
-fn go_method(node: Node<'_>, ctx: &mut Ctx<'_>) -> bool {
-    let Some(name_node) = node.child_by_field_name("name") else {
-        return false;
-    };
-    let text = node_text(name_node, ctx.src).unwrap_or("_").to_owned();
-    let name = intern(ctx, &text);
-    let name_byte = start_byte(name_node);
-    let span_start = start_byte(node);
-    let span_end = end_byte(node);
-    let sig_end = node
-        .child_by_field_name("body")
-        .map(start_byte)
-        .unwrap_or(span_end);
-    let id = push_symbol(
-        ctx,
-        KIND_FN,
-        ROLE_METHOD,
-        name,
-        NONE,
-        name_byte,
-        span_start,
-        span_end,
-        sig_end,
-    );
-    ctx.def_bytes.insert(name_byte);
-    if let Some((recv_name, recv_byte, recv_end)) = go_receiver(node, ctx) {
-        ctx.pending_recv.push(PendingRecv {
-            method: id,
-            name: recv_name,
-            name_byte: recv_byte,
-            name_end: recv_end,
-        });
-    }
-    let saved_container = ctx.container;
-    let saved_end = ctx.scope_end;
-    ctx.container = id;
-    ctx.scope_end = span_end;
-    ctx.stack.push(KIND_FN);
-    walk_children_except(node, ctx, name_byte);
-    ctx.stack.pop();
-    ctx.container = saved_container;
-    ctx.scope_end = saved_end;
-    true
-}
-
-fn go_receiver(node: Node<'_>, ctx: &mut Ctx<'_>) -> Option<(u32, u32, u32)> {
-    let recv = node.child_by_field_name("receiver")?;
-    let param = (0..recv.named_child_count())
-        .find_map(|index| recv.named_child(u32::try_from(index).unwrap_or(0)))?;
-    let ty = param.child_by_field_name("type").unwrap_or(param);
-    let ident = first_type_ident(ty)?;
-    let text = node_text(ident, ctx.src)?.to_owned();
-    let id = intern(ctx, &text);
-    Some((id, start_byte(ident), end_byte(ident)))
-}
-
-fn try_binding(node: Node<'_>, ctx: &mut Ctx<'_>) -> bool {
-    let kind = node.kind();
-    if !is_binding_node(ctx.lang, kind) {
-        return false;
-    }
-    if ctx.lang == Lang::Python && try_python_field(node, ctx) {
-        return true;
-    }
-    if ctx.lang == Lang::C && kind == "declaration" && looks_like_function_decl(node) {
-        let Some(name_node) = c_decl_function_name(node) else {
-            return false;
-        };
-        let text = node_text(name_node, ctx.src).unwrap_or("_").to_owned();
-        let name = intern(ctx, &text);
-        let id = push_symbol(
-            ctx,
-            KIND_FN,
-            ROLE_ITEM,
-            name,
-            ctx.container,
-            start_byte(name_node),
-            start_byte(node),
-            end_byte(node),
-            end_byte(node),
-        );
-        ctx.def_bytes.insert(start_byte(name_node));
-        let saved_container = ctx.container;
-        let saved_end = ctx.scope_end;
-        ctx.container = id;
-        ctx.scope_end = end_byte(node);
-        ctx.stack.push(KIND_FN);
-        walk_children_except(node, ctx, start_byte(name_node));
-        ctx.stack.pop();
-        ctx.container = saved_container;
-        ctx.scope_end = saved_end;
-        return true;
-    }
-    if matches!(kind, "lexical_declaration" | "variable_declaration") {
-        return bind_js_declaration(node, ctx);
-    }
-    if is_function_value_declarator(node) {
-        return bind_function_value(node, ctx);
-    }
-    let (sym_kind, role) = sym_kind_for_binding(ctx, node);
-    let mut names = Vec::new();
-    collect_binding_names(node, &mut names);
-    if names.is_empty() {
-        return false;
-    }
-    let span_end = if matches!(kind, "for_expression" | "for_statement" | "range_clause") {
-        end_byte(node)
-    } else {
-        ctx.scope_end.max(end_byte(node))
-    };
-    for name_node in names {
-        emit_binding(ctx, name_node, sym_kind, role, span_end);
-    }
-    walk_children(node, ctx);
-    true
-}
-
-fn bind_js_declaration(node: Node<'_>, ctx: &mut Ctx<'_>) -> bool {
-    let (sym_kind, role) = sym_kind_for_binding(ctx, node);
-    let mut saw = false;
-    let count = node.named_child_count();
-    for index in 0..count {
-        let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0)) else {
-            continue;
-        };
-        if child.kind() == "variable_declarator" && is_function_value_declarator(child) {
-            saw = bind_function_value(child, ctx) || saw;
-            continue;
+fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> bool {
+    match binding {
+        Binding::Field { name, parent } => {
+            emit_named_field(ctx, name, parent);
+            walk_children(node, ctx);
+            true
         }
-        if child.kind() == "variable_declarator" {
-            let mut names = Vec::new();
-            if let Some(name) = child.child_by_field_name("name") {
-                collect_idents(name, &mut names, 0);
+        Binding::Names {
+            kind,
+            role,
+            names,
+            scope_is_node,
+        } => {
+            if names.is_empty() {
+                return false;
             }
+            let span_end = if scope_is_node {
+                end_byte(node)
+            } else {
+                ctx.scope_end.max(end_byte(node))
+            };
             for name_node in names {
-                emit_binding(
-                    ctx,
-                    name_node,
-                    sym_kind,
-                    role,
-                    ctx.scope_end.max(end_byte(child)),
-                );
-                saw = true;
+                emit_binding(ctx, name_node, kind, role, span_end);
             }
-            walk_children(child, ctx);
+            walk_children(node, ctx);
+            true
+        }
+        Binding::Declarators { kind, role, items } => {
+            if items.is_empty() {
+                return false;
+            }
+            let mut saw = false;
+            for item in items {
+                match item {
+                    Declarator::Names {
+                        node,
+                        names,
+                        scope_end,
+                    } => {
+                        for name_node in names {
+                            emit_binding(ctx, name_node, kind, role, scope_end);
+                            saw = true;
+                        }
+                        walk_children(node, ctx);
+                    }
+                    Declarator::Function { name, value } => {
+                        saw = emit_function_value(ctx, name, value) || saw;
+                    }
+                }
+            }
+            saw
         }
     }
-    saw
 }
 
-fn bind_function_value(node: Node<'_>, ctx: &mut Ctx<'_>) -> bool {
-    let Some(name_node) = node
-        .child_by_field_name("name")
-        .or_else(|| node.child_by_field_name("pattern"))
-    else {
-        return false;
-    };
-    let leaf = if is_ident(name_node.kind()) {
-        name_node
-    } else {
-        match first_ident(name_node) {
-            Some(leaf) => leaf,
-            None => return false,
-        }
-    };
+fn emit_function_value(ctx: &mut Ctx<'_>, leaf: Node<'_>, value: Node<'_>) -> bool {
     let text = node_text(leaf, ctx.src).unwrap_or("_").to_owned();
     let name = intern(ctx, &text);
-    let value = node.child_by_field_name("value");
-    let span_node = value.unwrap_or(node);
     let role = if ctx.stack.last().copied() == Some(KIND_FN) {
         ROLE_NESTED
     } else if in_type_scope(ctx) {
@@ -565,44 +462,37 @@ fn bind_function_value(node: Node<'_>, ctx: &mut Ctx<'_>) -> bool {
         name,
         ctx.container,
         start_byte(leaf),
-        start_byte(span_node),
-        end_byte(span_node),
-        value.map(start_byte).unwrap_or_else(|| start_byte(node)),
+        start_byte(value),
+        end_byte(value),
+        start_byte(value),
     );
     ctx.def_bytes.insert(start_byte(leaf));
-    if let Some(value) = value {
-        let saved_container = ctx.container;
-        let saved_end = ctx.scope_end;
-        ctx.container = id;
-        ctx.scope_end = end_byte(value);
-        ctx.stack.push(KIND_FN);
-        ctx.reuse_fn_at = Some(start_byte(value));
-        walk(value, ctx);
-        ctx.stack.pop();
-        ctx.container = saved_container;
-        ctx.scope_end = saved_end;
-    }
+    let saved_container = ctx.container;
+    let saved_end = ctx.scope_end;
+    ctx.container = id;
+    ctx.scope_end = end_byte(value);
+    ctx.stack.push(KIND_FN);
+    ctx.reuse_fn_at = Some(start_byte(value));
+    walk(value, ctx);
+    ctx.stack.pop();
+    ctx.container = saved_container;
+    ctx.scope_end = saved_end;
     true
 }
 
-fn emit_bare_arrow_param(node: Node<'_>, ctx: &mut Ctx<'_>) {
-    if node.kind() != "arrow_function" {
-        return;
-    }
-    let Some(param) = node.child_by_field_name("parameter") else {
+fn emit_sole_parameter(node: Node<'_>, ctx: &mut Ctx<'_>) {
+    let Some(param) = ctx.lang.sole_parameter(node) else {
         return;
     };
-    if is_ident(param.kind()) {
-        emit_binding(ctx, param, KIND_VAR, ROLE_PARAM, ctx.scope_end);
-    }
+    emit_binding(ctx, param, KIND_VAR, ROLE_PARAM, ctx.scope_end);
 }
 
 fn emit_binding(ctx: &mut Ctx<'_>, name_node: Node<'_>, sym_kind: u8, role: u8, span_end: u32) {
-    if !is_ident(name_node.kind()) {
+    if !ctx.lang.is_ident(name_node.kind()) {
         return;
     }
     let text = node_text(name_node, ctx.src).unwrap_or("_");
-    if text == "_" || text == "self" || text == "cls" {
+    if text == "_" || ctx.lang.ignored_binding(text) {
         ctx.def_bytes.insert(start_byte(name_node));
         return;
     }
@@ -624,48 +514,16 @@ fn emit_binding(ctx: &mut Ctx<'_>, name_node: Node<'_>, sym_kind: u8, role: u8, 
     ctx.def_bytes.insert(start_byte(name_node));
 }
 
-fn sym_kind_for_binding(ctx: &Ctx<'_>, node: Node<'_>) -> (u8, u8) {
-    let kind = node.kind();
-    let role = binding_role(ctx, kind);
-    if ctx.lang == Lang::Java && kind == "field_declaration" {
-        return (KIND_FIELD, ROLE_ITEM);
-    }
-    if matches!(ctx.lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx)
-        && kind == "lexical_declaration"
-        && keyword_is(node, ctx.src, "const")
-        && ctx.stack.last().copied() != Some(KIND_FN)
-    {
-        return (KIND_CONST, ROLE_ITEM);
-    }
-    if ctx.lang == Lang::Go && kind == "const_spec" && ctx.stack.last().copied() != Some(KIND_FN) {
-        return (KIND_CONST, ROLE_ITEM);
-    }
-    (KIND_VAR, role)
-}
-
-fn keyword_is(node: Node<'_>, src: &str, keyword: &str) -> bool {
-    let count = node.child_count();
-    for index in 0..count {
-        if let Some(child) = node.child(index)
-            && !child.is_named()
-            && node_text(child, src) == Some(keyword)
-        {
-            return true;
-        }
-    }
-    false
-}
-
 fn walk_children_except(node: Node<'_>, ctx: &mut Ctx<'_>, skip_start: u32) {
     let count = node.child_count();
     for index in 0..count {
         if let Some(child) = node.child(index) {
-            if start_byte(child) == skip_start && end_byte(child) <= skip_start.saturating_add(512)
+            // Skip the name leaf. A wider node that merely starts there is still walked.
+            if start_byte(child) == skip_start
+                && end_byte(child) <= skip_start.saturating_add(512)
+                && ctx.lang.is_ident(child.kind())
             {
-                // Skip the name leaf, still walk a wide node that merely starts there.
-                if is_ident(child.kind()) {
-                    continue;
-                }
+                continue;
             }
             walk(child, ctx);
         }
@@ -684,7 +542,7 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let name = intern(ctx, text);
-    let ref_kind = classify_ref(node);
+    let ref_kind = classify_ref(ctx.lang, node);
     ctx.sites.push(PackedSite {
         origin: ctx.container,
         name,
@@ -696,39 +554,39 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
     });
 }
 
-fn classify_ref(node: Node<'_>) -> u8 {
-    if is_call_leaf(node) {
+fn classify_ref(lang: &dyn Language, node: Node<'_>) -> u8 {
+    if is_call_leaf(lang, node) {
         return REF_CALL;
     }
-    if node.kind() == "type_identifier" {
+    if lang.is_type_ident(node.kind()) {
         return REF_TYPE;
     }
-    if has_import_ancestor(node) {
+    if has_import_ancestor(lang, node) {
         return REF_IMPORT;
     }
-    if is_write_target(node) {
+    if is_write_target(lang, node) {
         return REF_WRITE;
     }
     REF_READ
 }
 
-fn is_call_leaf(node: Node<'_>) -> bool {
+fn is_call_leaf(lang: &dyn Language, node: Node<'_>) -> bool {
     let mut cursor = node;
     for _ in 0..8 {
         let Some(parent) = cursor.parent() else {
             return false;
         };
-        if is_call_node(parent.kind()) {
+        if lang.is_call_node(parent.kind()) {
             let callee = parent
                 .child_by_field_name("function")
                 .or_else(|| parent.child_by_field_name("name"));
             if let Some(callee) = callee {
                 return callee.start_byte() <= node.start_byte()
                     && node.end_byte() <= callee.end_byte()
-                    && trailing_ident_end(callee) == end_byte(node);
+                    && trailing_ident_end(lang, callee) == end_byte(node);
             }
         }
-        if !is_path_node(parent.kind()) {
+        if !lang.is_path_node(parent.kind()) {
             return false;
         }
         cursor = parent;
@@ -736,8 +594,8 @@ fn is_call_leaf(node: Node<'_>) -> bool {
     false
 }
 
-fn trailing_ident_end(node: Node<'_>) -> u32 {
-    if is_ident(node.kind()) {
+fn trailing_ident_end(lang: &dyn Language, node: Node<'_>) -> u32 {
+    if lang.is_ident(node.kind()) {
         return end_byte(node);
     }
     if let Some(field) = node
@@ -746,273 +604,46 @@ fn trailing_ident_end(node: Node<'_>) -> u32 {
         .or_else(|| node.child_by_field_name("attribute"))
         .or_else(|| node.child_by_field_name("property"))
     {
-        return trailing_ident_end(field);
+        return trailing_ident_end(lang, field);
     }
     let mut last = end_byte(node);
     let count = node.named_child_count();
     for index in 0..count {
         if let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0))
-            && (is_ident(child.kind()) || is_path_node(child.kind()))
+            && (lang.is_ident(child.kind()) || lang.is_path_node(child.kind()))
         {
-            last = trailing_ident_end(child);
+            last = trailing_ident_end(lang, child);
         }
     }
     last
 }
 
-fn is_call_node(kind: &str) -> bool {
-    matches!(
-        kind,
-        "call_expression" | "call" | "method_invocation" | "macro_invocation"
-    )
-}
-
-fn is_path_node(kind: &str) -> bool {
-    matches!(
-        kind,
-        "scoped_identifier"
-            | "field_expression"
-            | "attribute"
-            | "member_expression"
-            | "selector_expression"
-            | "navigation_expression"
-            | "qualified_identifier"
-    )
-}
-
-fn has_import_ancestor(node: Node<'_>) -> bool {
+fn has_import_ancestor(lang: &dyn Language, node: Node<'_>) -> bool {
     let mut cursor = node;
     for _ in 0..12 {
         let Some(parent) = cursor.parent() else {
             return false;
         };
-        if matches!(
-            parent.kind(),
-            "use_declaration"
-                | "use_as_clause"
-                | "import_statement"
-                | "import_from_statement"
-                | "import_spec"
-                | "import_declaration"
-                | "export_statement"
-        ) {
-            return parent.kind() != "export_statement";
+        if lang.is_import_node(parent.kind()) {
+            return true;
+        }
+        if lang.stops_import_search(parent.kind()) {
+            return false;
         }
         cursor = parent;
     }
     false
 }
 
-fn is_write_target(node: Node<'_>) -> bool {
+fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
     let Some(parent) = node.parent() else {
         return false;
     };
-    if !matches!(
-        parent.kind(),
-        "assignment_expression"
-            | "augmented_assignment_expression"
-            | "assignment"
-            | "augmented_assignment"
-            | "assign_expression"
-    ) {
+    if !lang.is_write_node(parent.kind()) {
         return false;
     }
     parent.child_by_field_name("left").is_some_and(|left| {
         left.start_byte() <= node.start_byte() && node.end_byte() <= left.end_byte()
-    })
-}
-
-struct Built {
-    kind: u8,
-    role: u8,
-    label: Label,
-    needs_body: bool,
-    allow_nobody: bool,
-}
-
-enum Label {
-    Field(&'static str),
-    Impl,
-    Unnamed,
-    Declarator,
-}
-
-fn container_kind(lang: Lang, kind: &str, node: Node<'_>) -> Option<Built> {
-    let item = |kind| Built {
-        kind,
-        role: ROLE_ITEM,
-        label: Label::Field("name"),
-        needs_body: false,
-        allow_nobody: true,
-    };
-    Some(match (lang, kind) {
-        (Lang::Rust, "function_item" | "function_signature_item") => item(KIND_FN),
-        (Lang::Rust, "struct_item") => item(KIND_STRUCT),
-        (Lang::Rust, "enum_item") => item(KIND_ENUM),
-        (Lang::Rust, "union_item") => item(KIND_UNION),
-        (Lang::Rust, "trait_item") => item(KIND_TRAIT),
-        (Lang::Rust, "impl_item") => Built {
-            kind: KIND_IMPL,
-            role: ROLE_ITEM,
-            label: Label::Impl,
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Rust, "type_item") => item(KIND_TYPE),
-        (Lang::Rust, "mod_item") => item(KIND_MOD),
-        (Lang::Rust, "enum_variant") => Built {
-            kind: KIND_FIELD,
-            role: ROLE_VARIANT,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Rust, "field_declaration") => Built {
-            kind: KIND_FIELD,
-            role: ROLE_ITEM,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Rust, "const_item" | "static_item") => item(KIND_CONST),
-        (Lang::Rust, "macro_definition") => item(KIND_MACRO),
-        (Lang::Rust, "closure_expression") => Built {
-            kind: KIND_FN,
-            role: ROLE_CLOSURE,
-            label: Label::Unnamed,
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Python, "function_definition") => item(KIND_FN),
-        (Lang::Python, "class_definition") => item(KIND_CLASS),
-        (
-            Lang::JavaScript | Lang::TypeScript | Lang::Tsx,
-            "function_declaration" | "generator_function_declaration",
-        ) => item(KIND_FN),
-        (
-            Lang::JavaScript | Lang::TypeScript | Lang::Tsx,
-            "method_definition" | "method_signature",
-        ) => Built {
-            kind: KIND_FN,
-            role: ROLE_METHOD,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (
-            Lang::JavaScript | Lang::TypeScript | Lang::Tsx,
-            "class_declaration" | "abstract_class_declaration",
-        ) => item(KIND_CLASS),
-        (Lang::TypeScript | Lang::Tsx, "interface_declaration") => item(KIND_IFACE),
-        (Lang::TypeScript | Lang::Tsx, "type_alias_declaration") => item(KIND_TYPE),
-        (Lang::TypeScript | Lang::Tsx, "enum_declaration") => item(KIND_ENUM),
-        (Lang::TypeScript | Lang::Tsx, "internal_module" | "module" | "ambient_declaration") => {
-            item(KIND_MOD)
-        }
-        (
-            Lang::JavaScript | Lang::TypeScript | Lang::Tsx,
-            "public_field_definition" | "property_signature" | "property_definition",
-        ) => Built {
-            kind: KIND_FIELD,
-            role: ROLE_ITEM,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (
-            Lang::JavaScript | Lang::TypeScript | Lang::Tsx,
-            "arrow_function" | "function_expression" | "generator_function",
-        ) => Built {
-            kind: KIND_FN,
-            role: ROLE_CLOSURE,
-            label: Label::Unnamed,
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Go, "function_declaration") => item(KIND_FN),
-        (Lang::Go, "method_declaration") => Built {
-            kind: KIND_FN,
-            role: ROLE_METHOD,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Go, "func_literal") => Built {
-            kind: KIND_FN,
-            role: ROLE_CLOSURE,
-            label: Label::Unnamed,
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Go, "type_spec") => go_type_spec(node)?,
-        (Lang::Go, "field_declaration") => Built {
-            kind: KIND_FIELD,
-            role: ROLE_ITEM,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Java, "class_declaration" | "record_declaration") => item(KIND_CLASS),
-        (Lang::Java, "interface_declaration" | "annotation_type_declaration") => item(KIND_IFACE),
-        (Lang::Java, "enum_declaration") => item(KIND_ENUM),
-        (Lang::Java, "method_declaration") => Built {
-            kind: KIND_FN,
-            role: ROLE_METHOD,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Java, "constructor_declaration") => Built {
-            kind: KIND_FN,
-            role: ROLE_CONSTRUCTOR,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::Java, "enum_constant") => Built {
-            kind: KIND_FIELD,
-            role: ROLE_VARIANT,
-            label: Label::Field("name"),
-            needs_body: false,
-            allow_nobody: true,
-        },
-        (Lang::C, "function_definition") => Built {
-            kind: KIND_FN,
-            role: ROLE_ITEM,
-            label: Label::Declarator,
-            needs_body: true,
-            allow_nobody: false,
-        },
-        (Lang::C, "struct_specifier") => {
-            node.child_by_field_name("body")?;
-            item(KIND_STRUCT)
-        }
-        (Lang::C, "enum_specifier") => {
-            node.child_by_field_name("body")?;
-            item(KIND_ENUM)
-        }
-        (Lang::C, "union_specifier") => {
-            node.child_by_field_name("body")?;
-            item(KIND_UNION)
-        }
-        (Lang::C, "type_definition") => item(KIND_TYPE),
-        _ => return None,
-    })
-}
-
-fn go_type_spec(node: Node<'_>) -> Option<Built> {
-    let ty = node.child_by_field_name("type")?;
-    let kind = match ty.kind() {
-        "struct_type" => KIND_STRUCT,
-        "interface_type" => KIND_IFACE,
-        _ => KIND_TYPE,
-    };
-    Some(Built {
-        kind,
-        role: ROLE_ITEM,
-        label: Label::Field("name"),
-        needs_body: false,
-        allow_nobody: true,
     })
 }
 
@@ -1026,7 +657,10 @@ fn fn_role(ctx: &Ctx<'_>, kind: u8, role: u8) -> u8 {
         }
         return role;
     }
-    if role == ROLE_CLOSURE || role == ROLE_METHOD || role == ROLE_CONSTRUCTOR {
+    if role == crate::model::ROLE_CLOSURE
+        || role == ROLE_METHOD
+        || role == crate::model::ROLE_CONSTRUCTOR
+    {
         return role;
     }
     if ctx.stack.last().copied() == Some(KIND_FN) {
@@ -1043,404 +677,11 @@ fn fn_role(ctx: &Ctx<'_>, kind: u8, role: u8) -> u8 {
     ROLE_ITEM
 }
 
-fn is_binding_node(lang: Lang, kind: &str) -> bool {
-    match lang {
-        Lang::Rust => matches!(kind, "let_declaration" | "parameter" | "for_expression"),
-        Lang::Python => matches!(
-            kind,
-            "assignment" | "annotated_assignment" | "parameters" | "for_statement"
-        ),
-        Lang::JavaScript | Lang::TypeScript | Lang::Tsx => matches!(
-            kind,
-            "lexical_declaration" | "variable_declaration" | "formal_parameters"
-        ),
-        Lang::Go => matches!(
-            kind,
-            "parameter_declaration"
-                | "short_var_declaration"
-                | "var_spec"
-                | "const_spec"
-                | "range_clause"
-        ),
-        Lang::Java => matches!(
-            kind,
-            "formal_parameter"
-                | "spread_parameter"
-                | "local_variable_declaration"
-                | "field_declaration"
-                | "lambda_expression"
-        ),
-        Lang::C => matches!(kind, "parameter_declaration" | "declaration"),
-    }
-}
-
-fn is_function_value_declarator(node: Node<'_>) -> bool {
-    let Some(value) = node.child_by_field_name("value") else {
-        return false;
-    };
-    is_fn_value(value.kind())
-}
-
-fn is_fn_value(kind: &str) -> bool {
-    matches!(
-        kind,
-        "arrow_function"
-            | "function"
-            | "function_expression"
-            | "generator_function"
-            | "func_literal"
-            | "closure_expression"
-            | "lambda"
-            | "lambda_expression"
-    )
-}
-
-fn binding_role(ctx: &Ctx<'_>, kind: &str) -> u8 {
-    if matches!(
-        kind,
-        "parameter"
-            | "parameters"
-            | "formal_parameters"
-            | "formal_parameter"
-            | "spread_parameter"
-            | "parameter_declaration"
-            | "required_parameter"
-            | "optional_parameter"
-            | "rest_parameter"
-    ) {
-        return ROLE_PARAM;
-    }
-    if ctx.lang == Lang::C && kind == "parameter_declaration" {
-        return ROLE_PARAM;
-    }
-    ROLE_LOCAL
-}
-
-fn collect_binding_names<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
-    match node.kind() {
-        "let_declaration" | "parameter" | "for_expression" | "for_statement" => {
-            if let Some(pattern) = node
-                .child_by_field_name("pattern")
-                .or_else(|| node.child_by_field_name("left"))
-                .or_else(|| node.child_by_field_name("name"))
-                && !is_assign_target_skip(pattern.kind())
-            {
-                collect_idents(pattern, out, 0);
-            }
-        }
-        "assignment" | "annotated_assignment" => {
-            if let Some(left) = node.child_by_field_name("left")
-                && !is_assign_target_skip(left.kind())
-            {
-                collect_idents(left, out, 0);
-            }
-        }
-        "parameters"
-        | "formal_parameters"
-        | "formal_parameter"
-        | "spread_parameter"
-        | "parameter_declaration"
-        | "local_variable_declaration"
-        | "field_declaration"
-        | "short_var_declaration"
-        | "var_spec"
-        | "const_spec"
-        | "range_clause"
-        | "declaration" => {
-            if matches!(node.kind(), "parameters" | "formal_parameters") {
-                let count = node.named_child_count();
-                for index in 0..count {
-                    let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0)) else {
-                        continue;
-                    };
-                    if is_ident(child.kind()) {
-                        out.push(child);
-                        continue;
-                    }
-                    if let Some(name) = child
-                        .child_by_field_name("name")
-                        .or_else(|| child.child_by_field_name("pattern"))
-                    {
-                        collect_idents(name, out, 0);
-                    } else if let Some(name) = first_ident(child) {
-                        // typed_parameter and friends keep the type as a later sibling.
-                        // first_ident stops at the first identifier and does not walk type nodes.
-                        out.push(name);
-                    }
-                }
-                return;
-            }
-            if node.kind() == "declaration" {
-                if let Some(declarator) = node.child_by_field_name("declarator") {
-                    declarator_names(declarator, out);
-                }
-                return;
-            }
-            if matches!(
-                node.kind(),
-                "local_variable_declaration" | "field_declaration"
-            ) {
-                let count = node.named_child_count();
-                for index in 0..count {
-                    if let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0))
-                        && child.kind() == "variable_declarator"
-                        && let Some(name) = child.child_by_field_name("name")
-                    {
-                        collect_idents(name, out, 0);
-                    }
-                }
-                return;
-            }
-            if let Some(name) = node
-                .child_by_field_name("name")
-                .or_else(|| node.child_by_field_name("declarator"))
-                .or_else(|| node.child_by_field_name("left"))
-                .or_else(|| node.child_by_field_name("pattern"))
-            {
-                if node.kind() == "parameter_declaration" {
-                    declarator_names(name, out);
-                } else {
-                    collect_idents(name, out, 0);
-                }
-                return;
-            }
-            let count = node.named_child_count();
-            for index in 0..count {
-                if let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0)) {
-                    if matches!(
-                        child.kind(),
-                        "type_identifier"
-                            | "primitive_type"
-                            | "sized_type_specifier"
-                            | "type"
-                            | "struct_specifier"
-                            | "enum_specifier"
-                            | "union_specifier"
-                    ) {
-                        continue;
-                    }
-                    if matches!(child.kind(), "variable_declarator" | "init_declarator") {
-                        if let Some(name) = child
-                            .child_by_field_name("name")
-                            .or_else(|| child.child_by_field_name("declarator"))
-                        {
-                            declarator_names(name, out);
-                        }
-                        continue;
-                    }
-                    collect_idents(child, out, 0);
-                }
-            }
-        }
-        "lambda_expression" => {
-            if let Some(params) = node.child_by_field_name("parameters") {
-                collect_binding_names(params, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn declarator_names<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) {
-    match node.kind() {
-        "identifier" | "field_identifier" => out.push(node),
-        "init_declarator"
-        | "attributed_declarator"
-        | "parenthesized_declarator"
-        | "pointer_declarator"
-        | "array_declarator"
-        | "function_declarator" => {
-            if let Some(inner) = node.child_by_field_name("declarator") {
-                declarator_names(inner, out);
-            }
-        }
-        _ => collect_idents(node, out, 0),
-    }
-}
-
-fn looks_like_function_decl(node: Node<'_>) -> bool {
-    node.child_by_field_name("declarator")
-        .is_some_and(|decl| looks_like_function(decl).is_some())
-}
-
-fn c_decl_function_name(node: Node<'_>) -> Option<Node<'_>> {
-    looks_like_function(node.child_by_field_name("declarator")?)
-}
-
-fn c_function_name(node: Node<'_>) -> Option<Node<'_>> {
-    looks_like_function(node.child_by_field_name("declarator")?)
-}
-
-fn looks_like_function(decl: Node<'_>) -> Option<Node<'_>> {
-    match decl.kind() {
-        "function_declarator" => ident_under_pointers(decl.child_by_field_name("declarator")?),
-        "parenthesized_declarator" | "attributed_declarator" => {
-            looks_like_function(decl.child_by_field_name("declarator")?)
-        }
-        "pointer_declarator" => None,
-        _ => None,
-    }
-}
-
-fn ident_under_pointers(node: Node<'_>) -> Option<Node<'_>> {
-    match node.kind() {
-        "identifier" => Some(node),
-        "pointer_declarator" | "parenthesized_declarator" | "attributed_declarator" => {
-            ident_under_pointers(node.child_by_field_name("declarator")?)
-        }
-        _ => None,
-    }
-}
-
-fn is_assign_target_skip(kind: &str) -> bool {
-    matches!(
-        kind,
-        "attribute"
-            | "subscript"
-            | "member_expression"
-            | "field_expression"
-            | "selector_expression"
-    )
-}
-
-fn collect_idents<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>, depth: usize) {
-    if depth > 16 {
-        return;
-    }
-    match node.kind() {
-        "identifier"
-        | "field_identifier"
-        | "shorthand_property_identifier"
-        | "shorthand_property_identifier_pattern" => out.push(node),
-        "type_identifier"
-        | "primitive_type"
-        | "scoped_type_identifier"
-        | "generic_type"
-        | "reference_type"
-        | "pointer_type"
-        | "array_type"
-        | "tuple_type"
-        | "function_type"
-        | "type_arguments"
-        | "type_parameters"
-        | "type_annotation"
-        | "predefined_type"
-        | "type"
-        | "sized_type_specifier"
-        | "attribute"
-        | "subscript"
-        | "member_expression"
-        | "field_expression"
-        | "selector_expression" => {}
-        _ => {
-            let count = node.named_child_count();
-            for index in 0..count {
-                if let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0)) {
-                    collect_idents(child, out, depth + 1);
-                }
-            }
-        }
-    }
-}
-
-fn first_ident(node: Node<'_>) -> Option<Node<'_>> {
-    let mut names = Vec::new();
-    collect_idents(node, &mut names, 0);
-    names.into_iter().next()
-}
-
-fn first_type_ident(node: Node<'_>) -> Option<Node<'_>> {
-    if matches!(node.kind(), "type_identifier" | "identifier") {
-        return Some(node);
-    }
-    let count = node.named_child_count();
-    for index in 0..count.min(8) {
-        if let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0))
-            && let Some(found) = first_type_ident(child)
-        {
-            return Some(found);
-        }
-    }
-    None
-}
-
-fn impl_label(node: Node<'_>, src: &str) -> String {
-    let ty = node
-        .child_by_field_name("type")
-        .and_then(|child| node_text(child, src))
-        .unwrap_or("_");
-    let tr = node
-        .child_by_field_name("trait")
-        .and_then(|child| node_text(child, src));
-    let label = match tr {
-        Some(tr) => format!("{} for {}", collapse(tr), collapse(ty)),
-        None => collapse(ty),
-    };
-    if label.chars().count() > 120 {
-        label.chars().take(120).collect()
-    } else {
-        label
-    }
-}
-
-fn collapse(text: &str) -> String {
-    let mut out = String::new();
-    let mut space = false;
-    for ch in text.chars() {
-        if ch.is_whitespace() {
-            space = !out.is_empty();
-            continue;
-        }
-        if space {
-            out.push(' ');
-            space = false;
-        }
-        out.push(ch);
-    }
-    if out.is_empty() { "_".to_owned() } else { out }
-}
-
-fn try_python_field(node: Node<'_>, ctx: &mut Ctx<'_>) -> bool {
-    let kind = node.kind();
-    if !matches!(kind, "assignment" | "annotated_assignment") {
-        return false;
-    }
-    let Some(left) = node.child_by_field_name("left") else {
-        return false;
-    };
-    if left.kind() == "attribute" {
-        let Some(object) = left.child_by_field_name("object") else {
-            return false;
-        };
-        if node_text(object, ctx.src) != Some("self") && node_text(object, ctx.src) != Some("cls") {
-            return false;
-        }
-        let Some(attr) = left.child_by_field_name("attribute") else {
-            return false;
-        };
-        if !is_ident(attr.kind()) {
-            return false;
-        }
-        let Some(class_id) = enclosing_kind(ctx, KIND_CLASS) else {
-            return false;
-        };
-        emit_named_field(ctx, attr, class_id);
-        walk_children(node, ctx);
-        return true;
-    }
-    if left.kind() == "identifier" && container_kind_now(ctx) == Some(KIND_CLASS) {
-        emit_named_field(ctx, left, ctx.container);
-        walk_children(node, ctx);
-        return true;
-    }
-    false
-}
-
 fn emit_named_field(ctx: &mut Ctx<'_>, name_node: Node<'_>, parent: u32) {
     let Some(text) = node_text(name_node, ctx.src) else {
         return;
     };
-    if text == "_" || text == "self" || text == "cls" {
+    if text == "_" || ctx.lang.ignored_binding(text) {
         ctx.def_bytes.insert(start_byte(name_node));
         return;
     }
@@ -1456,29 +697,8 @@ fn emit_named_field(ctx: &mut Ctx<'_>, name_node: Node<'_>, parent: u32) {
     ctx.def_bytes.insert(start);
 }
 
-fn container_kind_now(ctx: &Ctx<'_>) -> Option<u8> {
-    ctx.symbols
-        .get(ctx.container as usize)
-        .map(|symbol| symbol.kind)
-}
-
-fn enclosing_kind(ctx: &Ctx<'_>, kind: u8) -> Option<u32> {
-    let mut cur = ctx.container;
-    for _ in 0..64 {
-        if cur == NONE {
-            return None;
-        }
-        let symbol = ctx.symbols.get(cur as usize)?;
-        if symbol.kind == kind {
-            return Some(cur);
-        }
-        cur = symbol.parent;
-    }
-    None
-}
-
 fn record_occurrence(node: Node<'_>, ctx: &mut Ctx<'_>) {
-    let Some(role) = occurrence_role(node) else {
+    let Some(role) = ctx.lang.name_use(node) else {
         return;
     };
     let start = start_byte(node);
@@ -1487,83 +707,9 @@ fn record_occurrence(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     match role {
-        Occur::Field => ctx.field_spans.push((start, end)),
-        Occur::Method => ctx.method_spans.push((start, end)),
+        NameUse::Field => ctx.field_spans.push((start, end)),
+        NameUse::Method => ctx.method_spans.push((start, end)),
     }
-}
-
-enum Occur {
-    Field,
-    Method,
-}
-
-fn occurrence_role(node: Node<'_>) -> Option<Occur> {
-    match node.kind() {
-        "field_identifier" => Some(rust_field_role(node)),
-        "property_identifier" => property_role(node),
-        "identifier" => python_attribute_role(node),
-        _ => None,
-    }
-}
-
-fn rust_field_role(node: Node<'_>) -> Occur {
-    match node.parent() {
-        Some(parent)
-            if parent.kind() == "field_expression"
-                && named_child(parent, "field", node)
-                && is_call_target(parent) =>
-        {
-            Occur::Method
-        }
-        _ => Occur::Field,
-    }
-}
-
-fn python_attribute_role(node: Node<'_>) -> Option<Occur> {
-    let parent = node.parent()?;
-    if parent.kind() != "attribute" || !named_child(parent, "attribute", node) {
-        return None;
-    }
-    Some(if is_call_target(parent) {
-        Occur::Method
-    } else {
-        Occur::Field
-    })
-}
-
-fn property_role(node: Node<'_>) -> Option<Occur> {
-    let Some(parent) = node.parent() else {
-        return Some(Occur::Field);
-    };
-    match parent.kind() {
-        "method_definition" | "method_signature" | "abstract_method_signature" => None,
-        "member_expression" | "decorator_member_expression" => {
-            if !named_child(parent, "property", node) {
-                return None;
-            }
-            Some(if is_call_target(parent) {
-                Occur::Method
-            } else {
-                Occur::Field
-            })
-        }
-        _ => Some(Occur::Field),
-    }
-}
-
-fn named_child(parent: Node<'_>, field: &str, node: Node<'_>) -> bool {
-    parent.child_by_field_name(field) == Some(node)
-}
-
-fn is_call_target(expr: Node<'_>) -> bool {
-    let Some(parent) = expr.parent() else {
-        return false;
-    };
-    let function = parent.child_by_field_name("function");
-    matches!(
-        parent.kind(),
-        "call_expression" | "call" | "generic_function"
-    ) && function == Some(expr)
 }
 
 fn in_type_scope(ctx: &Ctx<'_>) -> bool {
@@ -1587,8 +733,6 @@ fn push_symbol(
     span_end: u32,
     sig_end: u32,
 ) -> u32 {
-    // A const item inside a function is addressed as a var. The role records
-    // that it was a const or a static.
     let (kind, role) = if kind == KIND_CONST && ctx.stack.last().copied() == Some(KIND_FN) {
         let role = if role == ROLE_STATIC {
             ROLE_STATIC
@@ -1596,8 +740,6 @@ fn push_symbol(
             ROLE_LOCAL
         };
         (KIND_VAR, role)
-    } else if kind == KIND_CONST && role == ROLE_ITEM && ctx.lang == Lang::Rust {
-        (KIND_CONST, role)
     } else {
         (kind, role)
     };
@@ -1640,29 +782,6 @@ fn end_byte(node: Node<'_>) -> u32 {
     u32::try_from(node.end_byte()).unwrap_or(u32::MAX)
 }
 
-fn is_block(kind: &str) -> bool {
-    matches!(
-        kind,
-        "block"
-            | "statement_block"
-            | "compound_statement"
-            | "declaration_list"
-            | "field_declaration_list"
-    )
-}
-
-fn is_ident(kind: &str) -> bool {
-    matches!(
-        kind,
-        "identifier"
-            | "field_identifier"
-            | "property_identifier"
-            | "type_identifier"
-            | "shorthand_property_identifier"
-            | "shorthand_property_identifier_pattern"
-    )
-}
-
 fn interesting(kind: &str) -> bool {
     let lower = kind.to_ascii_lowercase();
     [
@@ -1679,13 +798,11 @@ fn interesting(kind: &str) -> bool {
     .iter()
     .any(|needle| lower.contains(needle))
 }
-
 #[cfg(test)]
 mod tests {
     use super::extract_with;
     use crate::model::KIND_FN;
     use crate::model::KIND_VAR;
-    use crate::model::Lang;
     use crate::model::REF_CALL;
     use std::collections::HashMap;
     use std::collections::HashSet;
@@ -1702,7 +819,8 @@ mod tests {
     use crate::model::tightest_scope;
     use tree_sitter::Parser;
 
-    fn parse(lang: Lang, src: &str) -> crate::model::PackedFile {
+    fn parse(id: &str, src: &str) -> crate::model::PackedFile {
+        let lang = crate::language::by_id(id).expect("language");
         let mut parser = Parser::new();
         parser.set_language(&lang.grammar()).expect("language");
         extract_with(&mut parser, lang, src).expect("parsed").file
@@ -1721,7 +839,7 @@ mod tests {
     #[test]
     fn rust_design_snippet_addresses_match_the_note() {
         let src = "fn parse(src: &str) {\n    let name = \"x\";\n    fn inner() {\n        let name = \"y\";\n    }\n}\n";
-        let file = parse(Lang::Rust, src);
+        let file = parse("rust", src);
         let parse_sym = named(&file, "parse")
             .into_iter()
             .find(|symbol| symbol.kind == KIND_FN)
@@ -1774,7 +892,7 @@ mod tests {
     #[test]
     fn rust_call_resolves_inside_the_file() {
         let src = "fn caller() { target(); }\nfn target() {}\n";
-        let file = parse(Lang::Rust, src);
+        let file = parse("rust", src);
         let call = file
             .sites
             .iter()
@@ -1791,7 +909,7 @@ mod tests {
     #[test]
     fn python_nested_function_and_class_method() {
         let src = "class Box:\n    def hello(self, name):\n        value = name\n        def inner():\n            return value\n";
-        let file = parse(Lang::Python, src);
+        let file = parse("python", src);
         let hello = named(&file, "hello").into_iter().next().expect("hello");
         assert_eq!(hello.kind, KIND_FN);
         let parent = &file.symbols[hello.parent as usize];
@@ -1839,7 +957,7 @@ mod tests {
 
     #[test]
     fn javascript_unparenthesized_arrow_shares_its_start_byte() {
-        let file = parse(Lang::JavaScript, "items.map(x => x + 1);\n");
+        let file = parse("javascript", "items.map(x => x + 1);\n");
         let collisions = colliding_bytes(&file);
         assert!(
             !collisions.is_empty(),
@@ -1856,7 +974,7 @@ mod tests {
             dump_symbols(&file)
         );
         assert_addresses_unique(&file);
-        let named_arrow = parse(Lang::JavaScript, "const f = x => x + 1;\n");
+        let named_arrow = parse("javascript", "const f = x => x + 1;\n");
         assert!(
             colliding_bytes(&named_arrow).is_empty(),
             "a named arrow reuses the binding, {:?}",
@@ -1872,7 +990,7 @@ mod tests {
                 .iter()
                 .any(|symbol| symbol.kind == KIND_VAR && symbol.role == ROLE_PARAM)
         );
-        let parenthesized = parse(Lang::JavaScript, "items.map((x) => x + 1);\n");
+        let parenthesized = parse("javascript", "items.map((x) => x + 1);\n");
         assert!(
             colliding_bytes(&parenthesized).is_empty(),
             "parentheses move the parameter off the arrow's first byte, {:?}",
@@ -1889,13 +1007,13 @@ mod tests {
                 .iter()
                 .any(|symbol| symbol.role == ROLE_PARAM)
         );
-        let async_arrow = parse(Lang::JavaScript, "items.map(async x => x);\n");
+        let async_arrow = parse("javascript", "items.map(async x => x);\n");
         assert!(
             colliding_bytes(&async_arrow).is_empty(),
             "async starts before the parameter, {:?}",
             dump_symbols(&async_arrow)
         );
-        let anon = parse(Lang::JavaScript, "describe('x', function () {});\n");
+        let anon = parse("javascript", "describe('x', function () {});\n");
         assert_eq!(
             named(&anon, "_").len(),
             1,
@@ -1929,7 +1047,7 @@ mod tests {
     #[test]
     fn syntax_spans_nest_and_scopes_overlap() {
         let src = "fn outer() {\n    let name = 1;\n    fn inner() {}\n    let later = name;\n}\n";
-        let file = parse(Lang::Rust, src);
+        let file = parse("rust", src);
         let inner = named(&file, "inner")
             .into_iter()
             .find(|symbol| symbol.kind == KIND_FN)
@@ -1963,7 +1081,7 @@ mod tests {
     #[test]
     fn javascript_class_method_and_nested_function() {
         let src = "class Greeter {\n  hello(name) {\n    const value = name;\n    return value;\n  }\n}\nfunction outer() {\n  function inner() {}\n}\n";
-        let file = parse(Lang::JavaScript, src);
+        let file = parse("javascript", src);
         let hello = named(&file, "hello").into_iter().next().expect("hello");
         let parent = &file.symbols[hello.parent as usize];
         assert_eq!(file.strings[parent.name as usize], "Greeter");
@@ -1980,7 +1098,7 @@ mod tests {
     #[test]
     fn java_overloads_share_a_parent_and_differ_by_byte() {
         let src = "class Box {\n  int get(int i) { return i; }\n  int get(int i, int j) { return i; }\n}\n";
-        let file = parse(Lang::Java, src);
+        let file = parse("java", src);
         let gets: Vec<_> = named(&file, "get")
             .into_iter()
             .filter(|symbol| symbol.kind == KIND_FN)
@@ -2002,7 +1120,7 @@ mod tests {
     fn go_methods_attach_to_the_receiver_type() {
         let src =
             "type Server struct{}\nfunc (s *Server) Listen() {}\nfunc (c *Client) Close() {}\n";
-        let file = parse(Lang::Go, src);
+        let file = parse("go", src);
         let listen = named(&file, "Listen").into_iter().next().expect("Listen");
         let parent = &file.symbols[listen.parent as usize];
         assert_eq!(file.strings[parent.name as usize], "Server");
@@ -2014,7 +1132,7 @@ mod tests {
     #[test]
     fn c_function_struct_and_parameter() {
         let src = "struct Greeter { int name; };\nint hello(int name) { return name; }\n";
-        let file = parse(Lang::C, src);
+        let file = parse("c", src);
         assert!(
             named(&file, "Greeter")
                 .iter()

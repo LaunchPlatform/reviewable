@@ -1,0 +1,170 @@
+//! Go definitions.
+//!
+//! A method's parent is its receiver type, not the enclosing function. A
+//! selector name is a field use. The call itself is still a call reference.
+
+use tree_sitter::Node;
+
+use super::Binding;
+use super::Container;
+use super::Definition;
+use super::Language;
+use super::NameUse;
+use super::Parent;
+use super::Scope;
+use super::SymbolName;
+use super::named_container;
+use super::syntax;
+use super::unnamed_function;
+use crate::model::KIND_CONST;
+use crate::model::KIND_FIELD;
+use crate::model::KIND_FN;
+use crate::model::KIND_IFACE;
+use crate::model::KIND_STRUCT;
+use crate::model::KIND_TYPE;
+use crate::model::KIND_VAR;
+use crate::model::ROLE_CLOSURE;
+use crate::model::ROLE_ITEM;
+use crate::model::ROLE_LOCAL;
+use crate::model::ROLE_METHOD;
+use crate::model::ROLE_PARAM;
+
+pub struct Go;
+
+pub static LANGUAGE: Go = Go;
+
+impl Language for Go {
+    fn id(&self) -> &'static str {
+        "go"
+    }
+
+    fn extensions(&self) -> &'static [&'static str] {
+        &["go"]
+    }
+
+    fn grammar(&self) -> tree_sitter::Language {
+        tree_sitter_go::LANGUAGE.into()
+    }
+
+    fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
+        match node.kind() {
+            "function_declaration" => named_container(KIND_FN, ROLE_ITEM, node),
+            "method_declaration" => method(node),
+            "func_literal" => Some(unnamed_function(ROLE_CLOSURE)),
+            "type_spec" => type_spec(node),
+            "field_declaration" => named_container(KIND_FIELD, ROLE_ITEM, node),
+            "parameter_declaration"
+            | "short_var_declaration"
+            | "var_spec"
+            | "const_spec"
+            | "range_clause" => binding(node, scope),
+            _ => None,
+        }
+    }
+
+    fn name_use(&self, node: Node<'_>) -> Option<NameUse> {
+        if node.kind() == "field_identifier" {
+            // Selectors are `selector_expression`, not `field_expression`, so a
+            // method call's name stays a field use. The call reference is separate.
+            Some(syntax::dotted_name_use(node, "field_expression", "field"))
+        } else {
+            None
+        }
+    }
+}
+
+fn method<'a>(node: Node<'a>) -> Option<Definition<'a>> {
+    let name = SymbolName::Node(node.child_by_field_name("name")?);
+    Some(Definition::Container(Container {
+        kind: KIND_FN,
+        role: ROLE_METHOD,
+        name,
+        needs_body: false,
+        allow_nobody: true,
+        parent: Parent::Receiver(receiver_ident(node)),
+    }))
+}
+
+fn receiver_ident(node: Node<'_>) -> Option<Node<'_>> {
+    let recv = node.child_by_field_name("receiver")?;
+    let param = (0..recv.named_child_count())
+        .find_map(|index| recv.named_child(u32::try_from(index).unwrap_or(0)))?;
+    let ty = param.child_by_field_name("type").unwrap_or(param);
+    syntax::first_type_ident(ty)
+}
+
+fn type_spec(node: Node<'_>) -> Option<Definition<'_>> {
+    let ty = node.child_by_field_name("type")?;
+    let kind = match ty.kind() {
+        "struct_type" => KIND_STRUCT,
+        "interface_type" => KIND_IFACE,
+        _ => KIND_TYPE,
+    };
+    named_container(kind, ROLE_ITEM, node)
+}
+
+fn binding<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
+    let names = declared_names(node);
+    if names.is_empty() {
+        return None;
+    }
+    let (kind, role) = if node.kind() == "const_spec" && !scope.in_function() {
+        (KIND_CONST, ROLE_ITEM)
+    } else if node.kind() == "parameter_declaration" {
+        (KIND_VAR, ROLE_PARAM)
+    } else {
+        (KIND_VAR, ROLE_LOCAL)
+    };
+    Some(Definition::Binding(Binding::Names {
+        kind,
+        role,
+        names,
+        scope_is_node: node.kind() == "range_clause",
+    }))
+}
+
+fn declared_names(node: Node<'_>) -> Vec<Node<'_>> {
+    let mut out = Vec::new();
+    if let Some(name) = node
+        .child_by_field_name("name")
+        .or_else(|| node.child_by_field_name("declarator"))
+        .or_else(|| node.child_by_field_name("left"))
+        .or_else(|| node.child_by_field_name("pattern"))
+    {
+        if node.kind() == "parameter_declaration" {
+            syntax::declarator_names(name, &mut out);
+        } else {
+            syntax::collect_idents(name, &mut out, 0);
+        }
+        return out;
+    }
+    let count = node.named_child_count();
+    for index in 0..count {
+        let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0)) else {
+            continue;
+        };
+        if matches!(
+            child.kind(),
+            "type_identifier"
+                | "primitive_type"
+                | "sized_type_specifier"
+                | "type"
+                | "struct_specifier"
+                | "enum_specifier"
+                | "union_specifier"
+        ) {
+            continue;
+        }
+        if matches!(child.kind(), "variable_declarator" | "init_declarator") {
+            if let Some(name) = child
+                .child_by_field_name("name")
+                .or_else(|| child.child_by_field_name("declarator"))
+            {
+                syntax::declarator_names(name, &mut out);
+            }
+            continue;
+        }
+        syntax::collect_idents(child, &mut out, 0);
+    }
+    out
+}
