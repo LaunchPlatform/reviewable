@@ -321,6 +321,7 @@ pub(super) fn call_node_widget_id(
     egui::Id::unique((super::explain::pane_salt(pane), "call-node", index, address))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_node(
     ui: &mut egui::Ui,
     origin: egui::Pos2,
