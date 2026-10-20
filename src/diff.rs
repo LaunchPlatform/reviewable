@@ -49,9 +49,19 @@ pub fn empty_diff_message(parsed: &ParsedDiff) -> Option<String> {
     }
 }
 
+/// Git's own binary notice, not a source line that happens to mention one.
+///
+/// A full-file diff keeps every line, so a Rust file that contains
+/// `Binary files … differ` or `GIT binary patch` is still text. Those notices
+/// are whole lines. A changed line is prefixed with `+`, `-`, or a space.
+fn git_binary_marker(line: &str) -> bool {
+    let line = line.trim_end_matches('\r');
+    line == "GIT binary patch" || (line.starts_with("Binary files ") && line.ends_with(" differ"))
+}
+
 /// Parse `git diff` unified output. Non-hunk headers are ignored.
 pub fn parse_unified(diff: &str) -> ParsedDiff {
-    let binary = diff.contains("Binary files ") || diff.contains("GIT binary patch");
+    let binary = diff.lines().any(git_binary_marker);
     let truncated = diff.contains("[diff truncated]");
     let mut note = None;
     if binary {
@@ -676,6 +686,7 @@ mod tests {
     use super::LineKind;
     use super::deletion_click;
     use super::deletion_mark_label;
+    use super::empty_diff_message;
     use super::hunk_marks;
     use super::hunk_scroll_row;
     use super::next_hunk;
@@ -750,6 +761,58 @@ diff --git a/a.rs b/a.rs
         assert!(binary.binary);
         assert!(binary.lines.is_empty());
         assert!(binary.note.is_some());
+        let patch = parse_unified("GIT binary patch\nliteral 4\n");
+        assert!(patch.binary);
+        assert!(patch.lines.is_empty());
+    }
+
+    #[test]
+    fn a_large_rust_diff_that_mentions_binary_markers_stays_text() {
+        // Same shape as a full-file diff of this source file: hundreds of
+        // added lines, a few removed, and unchanged lines that quote git's
+        // binary notices. Those quotes are source text.
+        let mut diff = String::from("@@ -1,40 +1,586 @@\n");
+        for n in 0..38 {
+            diff.push_str(&format!("-old line {n}\n"));
+        }
+        for n in 0..584 {
+            if n == 10 {
+                diff.push_str(
+                    "+    diff.contains(\"Binary files \") || diff.contains(\"GIT binary patch\")\n",
+                );
+            } else if n == 11 {
+                diff.push_str("+    let sample = \"Binary files a/a.png and b/a.png differ\";\n");
+            } else {
+                diff.push_str(&format!("+    let value_{n} = {n};\n"));
+            }
+        }
+        diff.push_str(" fn untouched() {}\n");
+        diff.push_str(" let quoted = \"Binary files a/logo.png and b/logo.png differ\";\n");
+        diff.push_str(" let patch = \"GIT binary patch\";\n");
+        let parsed = parse_unified(&diff);
+        assert!(!parsed.binary);
+        assert!(empty_diff_message(&parsed).is_none());
+        assert_eq!(
+            parsed
+                .lines
+                .iter()
+                .filter(|line| line.kind == LineKind::Added)
+                .count(),
+            584
+        );
+        assert_eq!(
+            parsed
+                .lines
+                .iter()
+                .filter(|line| line.kind == LineKind::Removed)
+                .count(),
+            38
+        );
+        assert!(
+            parsed.lines.iter().any(|line| {
+                line.kind == LineKind::Added && line.text.contains("Binary files ")
+            })
+        );
     }
 
     #[test]
