@@ -39,8 +39,11 @@ pub const REF_TYPE: u8 = 2;
 pub const REF_WRITE: u8 = 3;
 pub const REF_READ: u8 = 4;
 pub const REF_IMPORT: u8 = 5;
-/// A function name passed as a value. [`publish`] keeps it as [`REF_CALL`]
-/// when the name resolves to a function, and drops it otherwise.
+/// A function name passed as a value (`any(name)`, a callback argument).
+/// [`publish`] keeps this kind when the name resolves to a function, and when
+/// a bare name is still unresolved so another file can supply the target. A
+/// local that is not a function is dropped. The kind stays `value`, distinct
+/// from [`REF_CALL`].
 pub const REF_VALUE: u8 = 6;
 
 /// A call whose callee is a bare name (`show()`).
@@ -585,7 +588,9 @@ fn link_targets(file: &mut PackedFile) {
     for index in 0..count {
         let kind = file.sites[index].ref_kind;
         if kind == REF_VALUE {
-            link_function_value(file, index);
+            if !link_function_value(file, index) {
+                file.sites[index].ref_kind = 0;
+            }
             continue;
         }
         let target = if kind == REF_CALL {
@@ -600,26 +605,22 @@ fn link_targets(file: &mut PackedFile) {
         };
         file.sites[index].target = target.unwrap_or(NONE);
     }
-    file.sites.retain(|site| site.ref_kind != REF_VALUE);
+    file.sites.retain(|site| site.ref_kind != 0);
 }
 
 /// A bare value resolves like any other name: a local binding wins, and the
 /// edge exists only when that binding is a function. An unresolved bare name
-/// stays a call so a unique function in another file can still be the target.
-/// Several same-file functions stay unresolved. A qualified path already chose
-/// its target. It does not fall back to another function with the same
-/// display name.
-fn link_function_value(file: &mut PackedFile, index: usize) {
+/// stays a value use so a unique function in another file can still be the
+/// target. Several same-file functions stay unresolved. A qualified path
+/// already chose its target. It does not fall back to another function with
+/// the same display name. A kept site stays [`REF_VALUE`], not [`REF_CALL`].
+fn link_function_value(file: &mut PackedFile, index: usize) -> bool {
     let site = file.sites[index];
     if site.form == CALL_SCOPED {
-        if file
+        return file
             .symbols
             .get(site.target as usize)
-            .is_some_and(|symbol| symbol.kind == KIND_FN)
-        {
-            file.sites[index].ref_kind = REF_CALL;
-        }
-        return;
+            .is_some_and(|symbol| symbol.kind == KIND_FN);
     }
     match resolve_kept(file, site.name, site.start, |_| true) {
         ResolvedId::Unique(id)
@@ -629,14 +630,14 @@ fn link_function_value(file: &mut PackedFile, index: usize) {
                 .is_some_and(|symbol| symbol.kind == KIND_FN) =>
         {
             file.sites[index].target = id;
-            file.sites[index].ref_kind = REF_CALL;
+            true
         }
-        ResolvedId::Unique(_) => {}
+        ResolvedId::Unique(_) => false,
         ResolvedId::Candidates(ids) if ids.is_empty() => {
             file.sites[index].target = NONE;
-            file.sites[index].ref_kind = REF_CALL;
+            true
         }
-        ResolvedId::Candidates(_) => {}
+        ResolvedId::Candidates(_) => false,
     }
 }
 
@@ -1010,7 +1011,10 @@ fn fill_calls(file: &mut PackedFile) {
     let mut callers: Vec<Vec<u32>> = vec![Vec::new(); file.symbols.len()];
     let mut callees: Vec<Vec<u32>> = vec![Vec::new(); file.symbols.len()];
     for site in &file.sites {
-        if site.ref_kind != REF_CALL || site.target == NONE || site.origin == NONE {
+        if !matches!(site.ref_kind, REF_CALL | REF_VALUE)
+            || site.target == NONE
+            || site.origin == NONE
+        {
             continue;
         }
         let Some(origin) = file.symbols.get(site.origin as usize) else {

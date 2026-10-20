@@ -3,6 +3,7 @@
 //! Rank 0 is the outermost caller. The target sits on the last rank so several
 //! callers fan in, the same way the draft review shell drew "how code reaches".
 
+use crate::symbols::CallEdgeKind;
 use crate::symbols::CallPath;
 use crate::symbols::CallSite;
 use crate::symbols::SymbolIndex;
@@ -38,6 +39,7 @@ pub struct DiagramEdge {
     pub from: String,
     pub to: String,
     pub points: Vec<(f32, f32)>,
+    pub kind: CallEdgeKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,7 +60,7 @@ pub struct Diagram {
 
 struct Built {
     nodes: Vec<CallNode>,
-    edges: Vec<(usize, usize)>,
+    edges: Vec<(usize, usize, CallEdgeKind)>,
     paths: Vec<Vec<CallNode>>,
 }
 
@@ -76,7 +78,7 @@ pub fn diagram(path: &CallPath, index: &SymbolIndex) -> Diagram {
 
 fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
     let mut nodes: Vec<CallNode> = Vec::new();
-    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut edges: Vec<(usize, usize, CallEdgeKind)> = Vec::new();
     let mut paths = Vec::new();
     let target_node = node_for_target(path, index);
     for chain in &path.chains {
@@ -101,10 +103,15 @@ fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
             row.push(upsert_node(&mut nodes, sink));
         }
         for pair in row.windows(2) {
-            let edge = (pair[0], pair[1]);
-            if edge.0 != edge.1 && !edges.contains(&edge) {
-                edges.push(edge);
+            if pair[0] == pair[1]
+                || edges
+                    .iter()
+                    .any(|edge| edge.0 == pair[0] && edge.1 == pair[1])
+            {
+                continue;
             }
+            let kind = index.call_edge_kind(&nodes[pair[0]].id, &nodes[pair[1]].id);
+            edges.push((pair[0], pair[1], kind));
         }
         paths.push(row.iter().map(|slot| nodes[*slot].clone()).collect());
     }
@@ -269,7 +276,7 @@ struct Placed {
     height: f32,
 }
 
-fn place(nodes: &[CallNode], edges: &[(usize, usize)]) -> Placed {
+fn place(nodes: &[CallNode], edges: &[(usize, usize, CallEdgeKind)]) -> Placed {
     if nodes.is_empty() {
         return Placed {
             nodes: Vec::new(),
@@ -279,7 +286,7 @@ fn place(nodes: &[CallNode], edges: &[(usize, usize)]) -> Placed {
         };
     }
     let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
-    for &(source, target) in edges {
+    for &(source, target, _) in edges {
         if source == target || source >= nodes.len() || target >= nodes.len() {
             continue;
         }
@@ -347,7 +354,7 @@ fn place(nodes: &[CallNode], edges: &[(usize, usize)]) -> Placed {
         })
         .collect();
     let mut routed = Vec::new();
-    for &(source, target) in edges {
+    for &(source, target, kind) in edges {
         let (Some(from), Some(to)) = (placed_nodes.get(source), placed_nodes.get(target)) else {
             continue;
         };
@@ -358,6 +365,7 @@ fn place(nodes: &[CallNode], edges: &[(usize, usize)]) -> Placed {
             from: from.id.clone(),
             to: to.id.clone(),
             points: edge_points(from, to),
+            kind,
         });
     }
     let mut max_x = board + pad * 2.0;
@@ -463,6 +471,7 @@ pub fn fit_to_width(diagram: &Diagram, available: f32) -> Diagram {
             .map(|edge| DiagramEdge {
                 from: edge.from.clone(),
                 to: edge.to.clone(),
+                kind: edge.kind,
                 points: edge
                     .points
                     .iter()

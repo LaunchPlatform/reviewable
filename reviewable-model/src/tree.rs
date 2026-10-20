@@ -13,6 +13,7 @@ use crate::model::KIND_VAR;
 use crate::model::NONE;
 use crate::model::PackedFile;
 use crate::model::REF_CALL;
+use crate::model::REF_VALUE;
 use crate::model::ResolvedId;
 use crate::model::call_owner;
 use crate::model::encode_name;
@@ -43,6 +44,8 @@ pub struct TreeCall {
     pub qualifier: String,
     /// Enclosing type for `self` / `this` / the receiver parameter. Empty otherwise.
     pub owner: String,
+    /// The name was passed as a value. A direct call is false.
+    pub value: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
@@ -129,7 +132,7 @@ pub fn build(inputs: &[TreeInput<'_>]) -> TreeModel {
     for (path_index, input) in inputs.iter().enumerate() {
         let path_index = u32::try_from(path_index).unwrap_or(u32::MAX);
         for (site_index, site) in input.file.sites.iter().enumerate() {
-            if site.ref_kind != REF_CALL {
+            if !matches!(site.ref_kind, REF_CALL | REF_VALUE) {
                 continue;
             }
             let name = input
@@ -153,7 +156,17 @@ pub fn build(inputs: &[TreeInput<'_>]) -> TreeModel {
                 }
             };
             let owner = call_owner(input.file, site);
-            let resolved = resolve_call_site(input.file, site_index);
+            let value = site.ref_kind == REF_VALUE;
+            let resolved = if value && site.target != NONE {
+                ResolvedId::Unique(site.target)
+            } else if value && site.form == CALL_SCOPED {
+                // A qualified path already failed. Do not attach another name.
+                ResolvedId::Candidates(vec![0, 1])
+            } else if value {
+                ResolvedId::Candidates(Vec::new())
+            } else {
+                resolve_call_site(input.file, site_index)
+            };
             let (target, candidates) = if let Some(id) = resolved.clone().unique() {
                 (locator(input.path, input.file, id), Vec::new())
             } else if matches!(&resolved, ResolvedId::Candidates(ids) if !ids.is_empty()) {
@@ -186,6 +199,7 @@ pub fn build(inputs: &[TreeInput<'_>]) -> TreeModel {
                 form: site.form,
                 qualifier,
                 owner,
+                value,
             });
         }
     }

@@ -81,6 +81,17 @@ pub struct CallSite {
     pub address: String,
 }
 
+/// How one function reaches another.
+///
+/// [`CallEdgeKind::Direct`] is a call expression. [`CallEdgeKind::Value`] is
+/// the function passed as a value. The kind is stored on the call, not inferred
+/// from the display name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallEdgeKind {
+    Direct,
+    Value,
+}
+
 #[derive(Clone, Debug)]
 pub struct CallPath {
     pub target: String,
@@ -403,6 +414,42 @@ impl SymbolIndex {
             }
         }
         found
+    }
+
+    /// Kind of the edge from `from_id` to `to_id`.
+    ///
+    /// Both ids are symbol addresses (or the legacy `path:line:name` label).
+    /// A value pass is [`CallEdgeKind::Value`] only when every recorded site
+    /// between those two functions is a value pass. One direct call keeps the
+    /// edge direct. A missing site stays direct.
+    pub(crate) fn call_edge_kind(&self, from_id: &str, to_id: &str) -> CallEdgeKind {
+        let Some(caller) = caller_symbol(self, from_id) else {
+            return CallEdgeKind::Direct;
+        };
+        let Some(callee) = caller_symbol(self, to_id) else {
+            return CallEdgeKind::Direct;
+        };
+        let mut saw_value = false;
+        for call in &self.tree.calls {
+            if !call_targets_symbol(&call.target, callee) {
+                continue;
+            }
+            let Some(path) = self.tree.paths.get(call.path_index as usize) else {
+                continue;
+            };
+            if path != &caller.path || !origin_is(&call.origin, caller) {
+                continue;
+            }
+            if !call.value {
+                return CallEdgeKind::Direct;
+            }
+            saw_value = true;
+        }
+        if saw_value {
+            CallEdgeKind::Value
+        } else {
+            CallEdgeKind::Direct
+        }
     }
 
     fn callee_sites(&self, origin_index: usize) -> Vec<CallSite> {
@@ -1904,6 +1951,86 @@ fn elsewhere() {
                     .iter()
                     .all(|chain| !chain_has(chain, left_parse)),
             "left::parse does not attach to another shared, got {shared:?}"
+        );
+    }
+
+    #[test]
+    fn value_pass_and_direct_call_keep_different_edge_kinds() {
+        let temp = temp_dir();
+        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::write(
+            temp.0.join("src/diff.rs"),
+            "\
+fn parse_unified(diff: &str) -> bool {
+    diff.lines().any(git_binary_marker)
+}
+fn direct(diff: &str) -> bool {
+    git_binary_marker(diff)
+}
+fn git_binary_marker(line: &str) -> bool {
+    false
+}
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("src/other.rs"),
+            "\
+fn git_binary_marker(line: &str) -> bool {
+    false
+}
+fn elsewhere() {
+    git_binary_marker(\"\");
+}
+",
+        )
+        .unwrap();
+        let index = index_repo_cached(&temp.0, None);
+        let parse = function_named(&index, "parse_unified", "src/diff.rs", None);
+        let direct = function_named(&index, "direct", "src/diff.rs", None);
+        let marker = function_named(&index, "git_binary_marker", "src/diff.rs", None);
+        let other = function_named(&index, "git_binary_marker", "src/other.rs", None);
+        let elsewhere = function_named(&index, "elsewhere", "src/other.rs", None);
+        assert_ne!(marker.address, other.address);
+        assert!(
+            index
+                .textual_call_path("git_binary_marker")
+                .chains
+                .is_empty(),
+            "two functions named git_binary_marker do not share one graph"
+        );
+        let here = crate::graph::diagram(&index.call_path_for(&marker.address), &index);
+        let there = crate::graph::diagram(&index.call_path_for(&other.address), &index);
+        let kind = |drawn: &crate::graph::Diagram, from: &super::Symbol, to: &super::Symbol| {
+            drawn
+                .edges
+                .iter()
+                .find(|edge| edge.from == from.address && edge.to == to.address)
+                .map(|edge| edge.kind)
+        };
+        assert_eq!(
+            kind(&here, parse, marker),
+            Some(super::CallEdgeKind::Value),
+            "any(git_binary_marker) is a value edge, got {:?}",
+            here.edges
+        );
+        assert_eq!(
+            kind(&here, direct, marker),
+            Some(super::CallEdgeKind::Direct),
+            "git_binary_marker() stays a direct edge, got {:?}",
+            here.edges
+        );
+        assert_eq!(
+            kind(&there, elsewhere, other),
+            Some(super::CallEdgeKind::Direct),
+            "the other git_binary_marker keeps its direct call, got {:?}",
+            there.edges
+        );
+        assert!(
+            kind(&here, parse, other).is_none() && kind(&there, elsewhere, marker).is_none(),
+            "same display names do not swap edge kinds, got {:?} {:?}",
+            here.edges,
+            there.edges
         );
     }
 
