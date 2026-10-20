@@ -245,7 +245,10 @@ impl SymbolIndex {
     ///
     /// Two functions that share the display name do not share this path. The
     /// chains stay empty until the caller picks one address with
-    /// [`Self::call_path_for`].
+    /// [`Self::call_path_for`]. A caller is a function that contains a call
+    /// resolved to that address, or that passes the function by value
+    /// (`any(name)`, `module::name`) when that use resolves to the same
+    /// address. A different function with the same display name does not.
     pub fn textual_call_path(&self, name: &str) -> CallPath {
         let functions = self.functions_named(name);
         if let [only] = functions.as_slice() {
@@ -1679,6 +1682,249 @@ fn noise() {
         );
     }
 
+    #[test]
+    fn function_passed_by_value_lists_the_enclosing_caller() {
+        let temp = temp_dir();
+        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::write(
+            temp.0.join("src/diff.rs"),
+            "\
+fn parse_unified(diff: &str) -> bool {
+    let binary = diff.lines().any(git_binary_marker);
+    let _mapped = diff.lines().map(normalize);
+    let _kept = diff.lines().filter(keep_line);
+    emit(on_binary);
+    let _qualified = diff.lines().any(checks::marker);
+    binary
+}
+fn direct(diff: &str) -> bool {
+    git_binary_marker(diff)
+}
+fn git_binary_marker(line: &str) -> bool {
+    false
+}
+fn normalize(line: &str) -> &str {
+    line
+}
+fn keep_line(line: &str) -> bool {
+    true
+}
+fn on_binary(line: &str) {}
+fn emit(callback: fn(&str)) {}
+mod checks {
+    pub fn marker(line: &str) -> bool {
+        false
+    }
+}
+fn marker(line: &str) -> bool {
+    true
+}
+fn shadowed() {
+    let git_binary_marker = 1;
+    let _ = items.any(git_binary_marker);
+}
+mod left {
+    fn shared() {}
+    fn parse() {
+        list.any(shared);
+    }
+}
+mod right {
+    fn shared() {}
+}
+",
+        )
+        .unwrap();
+        fs::write(
+            temp.0.join("src/other.rs"),
+            "\
+fn git_binary_marker(line: &str) -> bool {
+    false
+}
+fn normalize(line: &str) -> &str {
+    line
+}
+fn keep_line(line: &str) -> bool {
+    false
+}
+fn on_binary(line: &str) {}
+fn marker(line: &str) -> bool {
+    false
+}
+fn shared() {}
+fn elsewhere() {
+    git_binary_marker(\"\");
+}
+",
+        )
+        .unwrap();
+        let index = index_repo_cached(&temp.0, None);
+        let parse = function_named(&index, "parse_unified", "src/diff.rs", None);
+        let direct = function_named(&index, "direct", "src/diff.rs", None);
+        let shadowed = function_named(&index, "shadowed", "src/diff.rs", None);
+        let marker = function_named(&index, "git_binary_marker", "src/diff.rs", None);
+        let other_marker = function_named(&index, "git_binary_marker", "src/other.rs", None);
+        let elsewhere = function_named(&index, "elsewhere", "src/other.rs", None);
+        assert_ne!(marker.address, other_marker.address);
+        assert!(
+            index
+                .textual_call_path("git_binary_marker")
+                .chains
+                .is_empty(),
+            "two functions named git_binary_marker do not share one graph"
+        );
+        let path = index.call_path_for(&marker.address);
+        assert!(
+            path.chains
+                .iter()
+                .any(|chain| chain_has(chain, parse) && chain_ends(chain, marker)),
+            "parse_unified passes git_binary_marker by value, got {path:?}"
+        );
+        assert!(
+            path.chains
+                .iter()
+                .any(|chain| chain_has(chain, direct) && chain_ends(chain, marker)),
+            "a direct call still lists its caller, got {path:?}"
+        );
+        assert!(
+            path.chains.iter().all(|chain| {
+                !chain_has(chain, elsewhere)
+                    && !chain_ends(chain, other_marker)
+                    && !chain_has(chain, shadowed)
+            }),
+            "a same-named function does not take the edge, got {path:?}"
+        );
+        let other_path = index.call_path_for(&other_marker.address);
+        assert!(
+            other_path
+                .chains
+                .iter()
+                .any(|chain| chain_has(chain, elsewhere) && chain_ends(chain, other_marker)),
+            "the other file's direct call stays on that file's function, got {other_path:?}"
+        );
+        assert!(
+            other_path
+                .chains
+                .iter()
+                .all(|chain| !chain_has(chain, parse) && !chain_has(chain, direct)),
+            "the other git_binary_marker does not take this file's callers, got {other_path:?}"
+        );
+        let passed = super::sites_for_edge(&index, &parse.address, &marker.address);
+        assert!(
+            passed.iter().any(|site| {
+                site.text == "git_binary_marker"
+                    && site.path == parse.path
+                    && site.callee == "git_binary_marker"
+            }),
+            "the value pass is the edge, got {passed:?}"
+        );
+        let called = super::sites_for_edge(&index, &direct.address, &marker.address);
+        assert!(
+            called
+                .iter()
+                .any(|site| site.text == "git_binary_marker(" && site.path == direct.path),
+            "the direct call is still an edge, got {called:?}"
+        );
+        for (name, label) in [
+            ("normalize", "map"),
+            ("keep_line", "filter"),
+            ("on_binary", "callback"),
+        ] {
+            let target = function_named(&index, name, "src/diff.rs", None);
+            let other = function_named(&index, name, "src/other.rs", None);
+            assert_ne!(target.address, other.address);
+            let path = index.call_path_for(&target.address);
+            assert!(
+                path.chains
+                    .iter()
+                    .any(|chain| chain_has(chain, parse) && chain_ends(chain, target)),
+                "{label} should list parse_unified, got {path:?}"
+            );
+            assert!(
+                path.chains.iter().all(|chain| !chain_ends(chain, other)),
+                "{label} must not attach parse_unified to the other file, got {path:?}"
+            );
+            assert!(
+                index
+                    .call_path_for(&other.address)
+                    .chains
+                    .iter()
+                    .all(|chain| !chain_has(chain, parse)),
+                "{label} must not attach parse_unified to the other address"
+            );
+        }
+        let checks = function_named(&index, "marker", "src/diff.rs", Some("checks"));
+        let root_marker = function_named(&index, "marker", "src/diff.rs", None);
+        let far_marker = function_named(&index, "marker", "src/other.rs", None);
+        assert_ne!(checks.address, root_marker.address);
+        assert_ne!(checks.address, far_marker.address);
+        let qualified = index.call_path_for(&checks.address);
+        assert!(
+            qualified
+                .chains
+                .iter()
+                .any(|chain| chain_has(chain, parse) && chain_ends(chain, checks)),
+            "checks::marker is the qualified value, got {qualified:?}"
+        );
+        assert!(
+            index
+                .call_path_for(&root_marker.address)
+                .chains
+                .iter()
+                .all(|chain| !chain_has(chain, parse))
+                && index
+                    .call_path_for(&far_marker.address)
+                    .chains
+                    .iter()
+                    .all(|chain| !chain_has(chain, parse)),
+            "the qualified path does not attach to another marker, got {qualified:?}"
+        );
+        let left_parse = function_named(&index, "parse", "src/diff.rs", Some("left"));
+        let left_shared = function_named(&index, "shared", "src/diff.rs", Some("left"));
+        let right_shared = function_named(&index, "shared", "src/diff.rs", Some("right"));
+        let other_shared = function_named(&index, "shared", "src/other.rs", None);
+        assert_ne!(left_shared.address, right_shared.address);
+        let shared = index.call_path_for(&left_shared.address);
+        assert!(
+            shared
+                .chains
+                .iter()
+                .any(|chain| { chain_has(chain, left_parse) && chain_ends(chain, left_shared) }),
+            "left::parse passes left::shared, got {shared:?}"
+        );
+        assert!(
+            index
+                .call_path_for(&right_shared.address)
+                .chains
+                .iter()
+                .all(|chain| !chain_has(chain, left_parse))
+                && index
+                    .call_path_for(&other_shared.address)
+                    .chains
+                    .iter()
+                    .all(|chain| !chain_has(chain, left_parse)),
+            "left::parse does not attach to another shared, got {shared:?}"
+        );
+    }
+
+    fn function_named<'a>(
+        index: &'a super::SymbolIndex,
+        name: &str,
+        path: &str,
+        enclosing: Option<&str>,
+    ) -> &'a super::Symbol {
+        index
+            .symbols
+            .iter()
+            .find(|symbol| {
+                symbol.kind == "function"
+                    && symbol.name == name
+                    && symbol.path == path
+                    && symbol.enclosing.as_deref() == enclosing
+            })
+            .unwrap_or_else(|| panic!("missing function {name} in {path} enclosing {enclosing:?}"))
+    }
+
     fn symbol<'a>(index: &'a super::SymbolIndex, name: &str, path: &str) -> &'a super::Symbol {
         index
             .symbols
@@ -2663,23 +2909,16 @@ mod b {
         fs::write(repo.join("src/c.rs"), "fn parse() { let name = 2; }\n").unwrap();
         let cache = reviewable_model::Cache::open(&cache_root);
         let index = super::index_repo_cached(&repo, Some(&cache));
-        let version = reviewable_model::cache::FORMAT_VERSION;
-        let blobs = rkyv_count(&cache_root.join(format!("code/{version}/blobs")));
-        let trees = rkyv_count(&cache_root.join(format!("code/{version}/trees")));
+        let blobs = rkyv_count(&version_dir(&cache_root, "blobs"));
+        let trees = rkyv_count(&version_dir(&cache_root, "trees"));
         assert_eq!(
             blobs, 2,
             "two distinct blobs share a grammar and one archive each"
         );
         assert_eq!(trees, 1, "the worktree join is one tree archive");
         let again = super::index_repo_cached(&repo, Some(&cache));
-        assert_eq!(
-            rkyv_count(&cache_root.join(format!("code/{version}/blobs"))),
-            blobs
-        );
-        assert_eq!(
-            rkyv_count(&cache_root.join(format!("code/{version}/trees"))),
-            trees
-        );
+        assert_eq!(rkyv_count(&version_dir(&cache_root, "blobs")), blobs);
+        assert_eq!(rkyv_count(&version_dir(&cache_root, "trees")), trees);
         assert_eq!(again.symbols.len(), index.symbols.len());
         let address = |path: &str| {
             index
@@ -2696,12 +2935,12 @@ mod b {
         fs::write(&edited, "fn parse() { let name = 3; }\n").unwrap();
         let _ = super::index_repo_cached(&repo, Some(&cache));
         assert_eq!(
-            rkyv_count(&cache_root.join(format!("code/{version}/blobs"))),
+            rkyv_count(&version_dir(&cache_root, "blobs")),
             3,
             "an edit is a new blob id and the old archive stays"
         );
         assert_eq!(
-            rkyv_count(&cache_root.join(format!("code/{version}/trees"))),
+            rkyv_count(&version_dir(&cache_root, "trees")),
             2,
             "the previous tree archive stays until eviction"
         );
@@ -2716,6 +2955,12 @@ mod b {
                 )
                 .exists()
         );
+    }
+
+    fn version_dir(root: &std::path::Path, kind: &str) -> PathBuf {
+        root.join("code")
+            .join(reviewable_model::cache::FORMAT_VERSION)
+            .join(kind)
     }
 
     fn rkyv_count(root: &std::path::Path) -> usize {

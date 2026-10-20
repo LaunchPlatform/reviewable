@@ -21,7 +21,7 @@ pub(super) fn show_call_path(
     let drawn = crate::graph::diagram(path, index);
     ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
     ui.label(
-        "Textual path from Tree-sitter. An edge is a call that resolves to this symbol's address. A different function with the same name is not included. Not a typechecked call graph and not an LLM.",
+        "Textual path from Tree-sitter. An edge is a call or a function passed by value that resolves to this symbol's address. A different function with the same name is not included. Not a typechecked call graph and not an LLM.",
     );
     if path.definitions > 1 {
         ui.label(format!(
