@@ -270,6 +270,7 @@ pub(super) fn install_icon_fonts(ctx: &egui::Context) {
             }
         }
     }
+    super::file_icons::install_file_icon_font(&mut definitions);
     ctx.set_fonts(definitions);
 }
 
@@ -534,11 +535,13 @@ impl super::ReviewApp {
             self.notes_open = false;
         }
         self.session = Some(Session {
-            root,
+            root: root.clone(),
             branches: repo.branches,
             default_branch: repo.default_branch,
-            review_branch: review,
-            base_branch: base,
+            review_branch: review.clone(),
+            base_branch: base.clone(),
+            review_oid: crate::git::commit_id(&root, &review).unwrap_or_default(),
+            base_oid: crate::git::commit_id(&root, &base).unwrap_or_default(),
             three_dot,
             compare_note: note,
             changes,
@@ -622,6 +625,8 @@ impl super::ReviewApp {
                     session.changes = compared.files;
                     session.three_dot = compared.three_dot;
                     session.compare_note = compared.note;
+                    session.review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
+                    session.base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
                 }
                 self.error = None;
                 if previous.is_some() {
@@ -758,6 +763,23 @@ impl super::ReviewApp {
         }
     }
 
+    pub(super) fn diff_commit_oid(&self, side: u8) -> Option<String> {
+        let session = self.session.as_ref()?;
+        if !matches!(session.center, super::Center::Diff { .. }) {
+            return None;
+        }
+        let oid = if self.diff_mode == super::DiffMode::Split && side == 0 {
+            &session.base_oid
+        } else {
+            &session.review_oid
+        };
+        if oid.is_empty() {
+            None
+        } else {
+            Some(oid.clone())
+        }
+    }
+
     pub(super) fn cursor_from(
         &self,
         name: &str,
@@ -772,10 +794,18 @@ impl super::ReviewApp {
             return empty_cursor(name, file, true);
         }
         let resolved = session.index.resolve_role(name, file, line, role);
-        let best = resolved.as_ref().map(|item| item.best.clone());
-        let alternatives = resolved
-            .map(|item| item.alternatives.into_iter().cloned().collect())
-            .unwrap_or_default();
+        let (best, alternatives) = match resolved {
+            Some(item) if item.unique => (
+                Some(item.best.clone()),
+                item.alternatives.into_iter().cloned().collect(),
+            ),
+            Some(item) => {
+                let mut all = vec![item.best.clone()];
+                all.extend(item.alternatives.into_iter().cloned());
+                (None, all)
+            }
+            None => (None, Vec::new()),
+        };
         let enclosing = line.and_then(|line| session.index.enclosing_function(file, line).cloned());
         CursorInfo {
             query: name.to_owned(),
@@ -863,13 +893,21 @@ impl super::ReviewApp {
                 }
             }
             Cmd::CallPath(name) => self.store_call_path(&name),
-            Cmd::OpenSymbol { path, line, name } => {
+            Cmd::OpenSymbol {
+                path,
+                line,
+                name,
+                address,
+            } => {
                 self.jump_span = None;
                 let from_diff = self
                     .session
                     .as_ref()
                     .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
-                let dest = self.jumped_view(&path, line, &name, from_diff);
+                let mut dest = self.jumped_view(&path, line, &name, from_diff);
+                if address.starts_with("reviewable://") {
+                    dest.address = address;
+                }
                 self.navigate(dest, false);
                 let info = self.cursor_pinned(&name, &path, line);
                 if let Some(session) = &mut self.session {
@@ -908,8 +946,13 @@ impl super::ReviewApp {
                     .session
                     .as_ref()
                     .and_then(super::sidebar::selected_path)
+                    .map(str::to_owned)
                 {
-                    self.draft = Some(crate::shell::NoteDraft::on_file(path));
+                    let mut draft = crate::shell::NoteDraft::on_file(&path);
+                    if let Some(oid) = self.diff_commit_oid(0) {
+                        draft.address = crate::symbols::line_note_address(Some(&oid), &path, 0, 0);
+                    }
+                    self.draft = Some(draft);
                 }
             }
             Cmd::ToggleNotes => self.notes_open = !self.notes_open,

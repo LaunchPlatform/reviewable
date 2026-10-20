@@ -38,7 +38,7 @@ impl super::ReviewApp {
             Center::File { path, .. } => (path.clone(), crate::shell::ViewKind::File),
         };
         crate::shell::ViewSnapshot {
-            path,
+            path: path.clone(),
             kind,
             line: session.highlight_line.unwrap_or(0),
             name: session.land_name.clone(),
@@ -47,6 +47,11 @@ impl super::ReviewApp {
             split: self.diff_mode == DiffMode::Split,
             split_ratio: self.split_ratio,
             hunk_at: self.hunk_at,
+            address: self.view_address(
+                &path,
+                session.highlight_line.unwrap_or(0),
+                &session.land_name,
+            ),
         }
     }
 
@@ -82,7 +87,35 @@ impl super::ReviewApp {
         view.line = line;
         view.name = name.to_owned();
         view.hunk_at = 0;
+        view.address = self.view_address(path, line, name);
         view
+    }
+
+    fn view_address(&self, path: &str, line: u32, name: &str) -> String {
+        if path.is_empty() {
+            return String::new();
+        }
+        if !name.is_empty()
+            && let Some(session) = &self.session
+            && let Some(symbol) = session.index.symbols.iter().find(|symbol| {
+                symbol.path == path && symbol.name == name && symbol.start_line == line
+            })
+        {
+            return symbol.address.clone();
+        }
+        let commit = self.session.as_ref().and_then(|session| {
+            let diff = matches!(session.center, super::Center::Diff { .. });
+            if diff && !session.review_oid.is_empty() {
+                Some(session.review_oid.as_str())
+            } else {
+                None
+            }
+        });
+        if line == 0 {
+            reviewable_model::line_span_address(commit.filter(|oid| !oid.is_empty()), path, 0, 0)
+        } else {
+            reviewable_model::line_address(commit.filter(|oid| !oid.is_empty()), path, line)
+        }
     }
 
     pub(super) fn navigate(&mut self, dest: crate::shell::ViewSnapshot, new_tab: bool) {

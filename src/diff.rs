@@ -212,6 +212,9 @@ fn parse_hunk_start(value: &str) -> Option<u32> {
 pub struct HunkMark {
     pub label: String,
     pub line: u32,
+    /// Address of this hunk in the view that owns the diff. Empty until the
+    /// window knows the commit. Next and previous still move by `line`.
+    pub address: String,
 }
 
 /// First source line of each hunk. `line` is the new side, or the old side
@@ -241,6 +244,7 @@ pub fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
             marks.push(HunkMark {
                 label: pending_label.take().unwrap_or_default(),
                 line: number,
+                address: String::new(),
             });
             after_hunk = false;
             pending_label = None;

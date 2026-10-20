@@ -8,6 +8,7 @@ description = "Desktop prototype for reading a local Git diff and the structure 
 
 [workspace]
 resolver = "3"
+members = [".", "reviewable-model"]
 
 [workspace.package]
 edition = "2024"
@@ -39,3 +40,4 @@ tree-sitter-javascript = "0.25"
 tree-sitter-python = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
+reviewable-model = { path = "reviewable-model" }

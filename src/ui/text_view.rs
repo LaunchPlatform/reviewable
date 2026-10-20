@@ -214,7 +214,12 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             if split {
                 ui.label("Base on the left. Change on the right.");
             }
-            hunk_bar(ui, &parsed.lines, hunk_at, cmds);
+            let commit = if session.review_oid.is_empty() {
+                None
+            } else {
+                Some(session.review_oid.as_str())
+            };
+            hunk_bar(ui, path, commit, &parsed.lines, hunk_at, cmds);
             let mut env = PaintEnv {
                 code,
                 pointer: pointer_frame(ui.ctx()),
@@ -339,8 +344,18 @@ pub(super) fn empty_state(ui: &mut egui::Ui) {
     ui.monospace("cargo run -- path/to/repo");
 }
 
-pub(super) fn hunk_bar(ui: &mut egui::Ui, lines: &[DiffLine], current: u32, cmds: &mut Vec<Cmd>) {
-    let marks = crate::diff::hunk_marks(lines);
+pub(super) fn hunk_bar(
+    ui: &mut egui::Ui,
+    path: &str,
+    commit: Option<&str>,
+    lines: &[DiffLine],
+    current: u32,
+    cmds: &mut Vec<Cmd>,
+) {
+    let mut marks = crate::diff::hunk_marks(lines);
+    for mark in &mut marks {
+        mark.address = reviewable_model::line_address(commit, path, mark.line);
+    }
     if marks.is_empty() {
         return;
     }
@@ -360,6 +375,7 @@ pub(super) fn hunk_bar(ui: &mut egui::Ui, lines: &[DiffLine], current: u32, cmds
             if ui
                 .push_id(index, |ui| {
                     ui.selectable_label(mark.line == current, label)
+                        .on_hover_text(&mark.address)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                 })
                 .inner
@@ -1024,7 +1040,9 @@ pub(super) fn paint_row(
             let linkable = span.nav_line.is_some_and(|line_no| {
                 env.index.is_some_and(|index| {
                     !in_string_or_comment(span.text, span.tokens, start, end)
-                        && index.resolve_at_byte(&name, file, line_no, byte).is_some()
+                        && index
+                            .resolve_at_byte(&name, file, line_no, byte)
+                            .is_some_and(|resolved| resolved.unique)
                 })
             });
             let activation = symbol_activation(
@@ -1286,7 +1304,10 @@ pub(super) fn hovered_underline_names(
         if name != hovered || in_string_or_comment(text, tokens, start, end) {
             return Vec::new();
         }
-        if index.resolve_at_byte(&name, file, line, byte).is_some() {
+        if index
+            .resolve_at_byte(&name, file, line, byte)
+            .is_some_and(|resolved| resolved.unique)
+        {
             return vec![name];
         }
         return Vec::new();
@@ -1310,7 +1331,7 @@ pub(super) fn linkable_idents(
     for (name, start, end) in scan_idents(text, tokens) {
         if index
             .resolve_at_byte(&name, file, line, column_byte(text, start))
-            .is_none()
+            .is_none_or(|resolved| !resolved.unique)
         {
             continue;
         }
@@ -2166,16 +2187,24 @@ impl super::ReviewApp {
         }
         if !input.down
             && let Some(drag) = self.gutter.take()
-            && let Some(path) = self
+        {
+            let path = self
                 .session
                 .as_ref()
                 .and_then(super::sidebar::selected_path)
-        {
-            self.draft = Some(crate::shell::NoteDraft::from_lines(
-                path,
-                drag.anchor,
-                drag.head,
-            ));
+                .map(str::to_owned);
+            if let Some(path) = path {
+                let mut draft = crate::shell::NoteDraft::from_lines(&path, drag.anchor, drag.head);
+                if let Some(oid) = self.diff_commit_oid(drag.side) {
+                    draft.address = crate::symbols::line_note_address(
+                        Some(&oid),
+                        &path,
+                        draft.start_line,
+                        draft.end_line,
+                    );
+                }
+                self.draft = Some(draft);
+            }
         }
         if input.pressed && !input.jump && !input.alt && !input.double && !self.code.suppress_press
         {

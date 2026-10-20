@@ -1,0 +1,419 @@
+//! On-disk rkyv cache for file models and tree models.
+//!
+//! The key is the format version, the grammar, and the blob id. A write lands
+//! in a temporary file in the same directory and then renames into place.
+//! `access` checks the bytes. A rejected file is deleted and the caller
+//! processes the blob again.
+
+use std::fs;
+use std::path::Path;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use rkyv::util::AlignedVec;
+
+use crate::model::PackedFile;
+use crate::tree::TreeModel;
+
+pub const FORMAT_VERSION: &str = "v1";
+
+#[derive(Debug)]
+pub struct Cache {
+    root: PathBuf,
+    budget: Option<u64>,
+}
+
+impl Cache {
+    pub fn open(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            budget: None,
+        }
+    }
+
+    /// Platform cache directory from `directories`. `None` when the home
+    /// directory cannot be found.
+    pub fn project() -> Option<Self> {
+        directories::ProjectDirs::from("io.amendable", "Amendable", "reviewable")
+            .map(|dirs| Self::open(dirs.cache_dir()))
+    }
+
+    pub fn with_budget(mut self, budget: u64) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn load_or_build(
+        &self,
+        grammar: &str,
+        blob_id: &str,
+        build: impl FnOnce() -> PackedFile,
+    ) -> Result<AlignedVec, CacheError> {
+        if let Some(bytes) = self.load_blob(grammar, blob_id)? {
+            return Ok(bytes);
+        }
+        let model = build();
+        self.store_blob(grammar, blob_id, &model)
+    }
+
+    pub fn load_blob(
+        &self,
+        grammar: &str,
+        blob_id: &str,
+    ) -> Result<Option<AlignedVec>, CacheError> {
+        let path = self.blob_path(grammar, blob_id);
+        load_checked(&path, |bytes| {
+            rkyv::access::<crate::model::ArchivedPackedFile, rkyv::rancor::Error>(bytes).is_ok()
+        })
+    }
+
+    pub fn store_blob(
+        &self,
+        grammar: &str,
+        blob_id: &str,
+        model: &PackedFile,
+    ) -> Result<AlignedVec, CacheError> {
+        let path = self.blob_path(grammar, blob_id);
+        let bytes =
+            rkyv::to_bytes::<rkyv::rancor::Error>(model).map_err(|_| CacheError::Archive)?;
+        let bytes = store_checked(&path, &bytes, |bytes| {
+            rkyv::access::<crate::model::ArchivedPackedFile, rkyv::rancor::Error>(bytes).is_ok()
+        })?;
+        self.evict(&[])?;
+        Ok(bytes)
+    }
+
+    pub fn load_tree(&self, tree_id: &str) -> Result<Option<AlignedVec>, CacheError> {
+        let path = self.tree_path(tree_id);
+        load_checked(&path, |bytes| {
+            rkyv::access::<crate::tree::ArchivedTreeModel, rkyv::rancor::Error>(bytes).is_ok()
+        })
+    }
+
+    pub fn store_tree(&self, tree_id: &str, model: &TreeModel) -> Result<AlignedVec, CacheError> {
+        let path = self.tree_path(tree_id);
+        let bytes =
+            rkyv::to_bytes::<rkyv::rancor::Error>(model).map_err(|_| CacheError::Archive)?;
+        let bytes = store_checked(&path, &bytes, |bytes| {
+            rkyv::access::<crate::tree::ArchivedTreeModel, rkyv::rancor::Error>(bytes).is_ok()
+        })?;
+        self.evict(&[])?;
+        Ok(bytes)
+    }
+
+    pub fn blob_path(&self, grammar: &str, blob_id: &str) -> PathBuf {
+        let prefix = blob_id.get(..2).unwrap_or("00");
+        self.root
+            .join("code")
+            .join(FORMAT_VERSION)
+            .join("blobs")
+            .join(grammar)
+            .join(prefix)
+            .join(format!("{blob_id}.rkyv"))
+    }
+
+    pub fn tree_path(&self, tree_id: &str) -> PathBuf {
+        let prefix = tree_id.get(..2).unwrap_or("00");
+        self.root
+            .join("code")
+            .join(FORMAT_VERSION)
+            .join("trees")
+            .join(prefix)
+            .join(format!("{tree_id}.rkyv"))
+    }
+
+    /// Tree archives go first. Then the least recently used blob archives.
+    /// `protected` blob ids stay, even past the budget.
+    pub fn evict(&self, protected: &[String]) -> Result<(), CacheError> {
+        let Some(budget) = self.budget else {
+            return Ok(());
+        };
+        let mut files = Vec::new();
+        collect(&self.root.join("code").join(FORMAT_VERSION), &mut files)?;
+        let mut total: u64 = files.iter().map(|file| file.len).sum();
+        files.sort_by(|left, right| {
+            left.tree
+                .cmp(&right.tree)
+                .reverse()
+                .then(left.modified.cmp(&right.modified))
+        });
+        for file in files {
+            if total <= budget {
+                break;
+            }
+            if !file.tree && protected.iter().any(|id| id == &file.key) {
+                continue;
+            }
+            if fs::remove_file(&file.path).is_ok() {
+                total = total.saturating_sub(file.len);
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Listed {
+    path: PathBuf,
+    len: u64,
+    modified: SystemTime,
+    tree: bool,
+    key: String,
+}
+
+fn collect(dir: &Path, out: &mut Vec<Listed>) -> Result<(), CacheError> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let entries = fs::read_dir(dir).map_err(|err| CacheError::io(dir, err))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| CacheError::io(dir, err))?;
+        let path = entry.path();
+        let meta = entry.metadata().map_err(|err| CacheError::io(&path, err))?;
+        if meta.is_dir() {
+            collect(&path, out)?;
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rkyv") {
+            continue;
+        }
+        let key = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let tree = path
+            .components()
+            .any(|component| component.as_os_str() == "trees");
+        out.push(Listed {
+            path,
+            len: meta.len(),
+            modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            tree,
+            key,
+        });
+    }
+    Ok(())
+}
+
+fn read_aligned(path: &Path) -> Result<Option<AlignedVec>, CacheError> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read(path).map_err(|err| CacheError::io(path, err))?;
+    let mut bytes = AlignedVec::new();
+    bytes.extend_from_slice(&raw);
+    Ok(Some(bytes))
+}
+
+fn touch(path: &Path) {
+    if let Ok(file) = fs::File::options().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &AlignedVec) -> Result<(), CacheError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| CacheError::io(parent, err))?;
+    }
+    let tmp = path.with_extension(format!("rkyv.tmp-{}", std::process::id()));
+    fs::write(&tmp, bytes.as_slice()).map_err(|err| CacheError::io(&tmp, err))?;
+    fs::rename(&tmp, path).map_err(|err| CacheError::io(path, err))?;
+    Ok(())
+}
+
+fn load_checked(
+    path: &Path,
+    accept: impl FnOnce(&[u8]) -> bool,
+) -> Result<Option<AlignedVec>, CacheError> {
+    let Some(bytes) = read_aligned(path)? else {
+        return Ok(None);
+    };
+    if accept(&bytes) {
+        touch(path);
+        Ok(Some(bytes))
+    } else {
+        let _ = fs::remove_file(path);
+        Ok(None)
+    }
+}
+
+fn store_checked(
+    path: &Path,
+    bytes: &AlignedVec,
+    accept: impl FnOnce(&[u8]) -> bool,
+) -> Result<AlignedVec, CacheError> {
+    if !accept(bytes) {
+        return Err(CacheError::Archive);
+    }
+    write_atomic(path, bytes)?;
+    let mut owned = AlignedVec::new();
+    owned.extend_from_slice(bytes);
+    Ok(owned)
+}
+
+#[derive(Debug)]
+pub enum CacheError {
+    Io { path: PathBuf, message: String },
+    Archive,
+}
+
+impl CacheError {
+    fn io(path: &Path, err: std::io::Error) -> Self {
+        Self::Io {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for CacheError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io { path, message } => {
+                write!(formatter, "cache io {}: {message}", path.display())
+            }
+            Self::Archive => formatter.write_str("code model archive was rejected"),
+        }
+    }
+}
+
+impl std::error::Error for CacheError {}
+
+#[cfg(test)]
+mod tests {
+    use super::Cache;
+    use crate::extract::extract_with;
+    use crate::hash::ObjectHash;
+    use crate::hash::blob_id;
+    use crate::model::Lang;
+    use crate::model::publish;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::SystemTime;
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir() -> TempDir {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("reviewable-cache-{nanos}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn model(src: &str) -> crate::model::PackedFile {
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&Lang::Rust.grammar()).unwrap();
+        publish(extract_with(&mut parser, Lang::Rust, src).unwrap().file)
+    }
+
+    #[test]
+    fn hit_miss_grammar_edit_and_a_rejected_file() {
+        let temp = temp_dir();
+        let cache = Cache::open(&temp.0);
+        let source = "fn parse() {}\n";
+        let id = blob_id(source.as_bytes(), ObjectHash::Sha1);
+        let mut builds = 0;
+        let first = cache
+            .load_or_build("rust", &id, || {
+                builds += 1;
+                model(source)
+            })
+            .unwrap();
+        let second = cache
+            .load_or_build("rust", &id, || {
+                builds += 1;
+                model(source)
+            })
+            .unwrap();
+        assert_eq!(builds, 1);
+        assert_eq!(first.as_slice(), second.as_slice());
+        let other_grammar = cache
+            .load_or_build("python", &id, || {
+                builds += 1;
+                model(source)
+            })
+            .unwrap();
+        assert_eq!(builds, 2);
+        assert!(cache.blob_path("rust", &id).exists());
+        assert!(cache.blob_path("python", &id).exists());
+        assert_ne!(cache.blob_path("rust", &id), cache.blob_path("python", &id));
+        let _ = other_grammar;
+        let edited = "fn parse() { let name = 1; }\n";
+        let edited_id = blob_id(edited.as_bytes(), ObjectHash::Sha1);
+        assert_ne!(id, edited_id);
+        cache
+            .load_or_build("rust", &edited_id, || {
+                builds += 1;
+                model(edited)
+            })
+            .unwrap();
+        assert_eq!(builds, 3);
+        assert!(cache.blob_path("rust", &id).exists());
+        fs::write(cache.blob_path("rust", &id), b"not an archive").unwrap();
+        cache
+            .load_or_build("rust", &id, || {
+                builds += 1;
+                model(source)
+            })
+            .unwrap();
+        assert_eq!(builds, 4);
+        let bytes = cache.load_blob("rust", &id).unwrap().unwrap();
+        assert!(
+            rkyv::access::<crate::model::ArchivedPackedFile, rkyv::rancor::Error>(&bytes).is_ok()
+        );
+        let rust_path = cache.blob_path("rust", &id);
+        let python_path = cache.blob_path("python", &id);
+        assert!(rust_path.starts_with(cache.root().join("code").join(super::FORMAT_VERSION)));
+        assert_ne!(rust_path, python_path);
+    }
+
+    #[test]
+    fn eviction_drops_tree_archives_before_protected_blobs() {
+        let temp = temp_dir();
+        let cache = Cache::open(&temp.0);
+        let source = "fn parse() {}\n";
+        let id = blob_id(source.as_bytes(), ObjectHash::Sha1);
+        let file = model(source);
+        cache.store_blob("rust", &id, &file).unwrap();
+        let tree = crate::tree::TreeModel {
+            paths: vec!["src/a.rs".to_owned()],
+            blob_ids: vec![id.clone()],
+            grammars: vec!["rust".to_owned()],
+            defs: Vec::new(),
+            names: Vec::new(),
+            name_range: Vec::new(),
+            name_defs: Vec::new(),
+            calls: Vec::new(),
+        };
+        let tree_id = "ab".to_owned() + &"cd".repeat(19);
+        cache.store_tree(&tree_id, &tree).unwrap();
+        assert!(cache.tree_path(&tree_id).exists());
+        let tight = Cache::open(&temp.0).with_budget(1);
+        tight.evict(std::slice::from_ref(&id)).unwrap();
+        assert!(
+            !tight.tree_path(&tree_id).exists(),
+            "a tree archive is the first victim once the budget is exceeded"
+        );
+        tight.evict(std::slice::from_ref(&id)).unwrap();
+        assert!(
+            cache.blob_path("rust", &id).exists(),
+            "a blob the window has loaded stays"
+        );
+        tight.evict(&[]).unwrap();
+        assert!(!cache.blob_path("rust", &id).exists());
+    }
+}

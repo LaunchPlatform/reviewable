@@ -5,6 +5,7 @@
 mod app;
 mod call_path;
 mod explain;
+mod file_icons;
 mod find;
 mod notes;
 mod sidebar;
@@ -116,6 +117,8 @@ struct Session {
     default_branch: String,
     review_branch: String,
     base_branch: String,
+    review_oid: String,
+    base_oid: String,
     three_dot: bool,
     compare_note: String,
     changes: Vec<ChangedFile>,
@@ -307,6 +310,7 @@ enum Cmd {
         path: String,
         line: u32,
         name: String,
+        address: String,
     },
     PickerUp,
     PickerEnter(PathBuf),
