@@ -846,6 +846,7 @@ mod tests {
             name: target.name.clone(),
             file: caller.path.clone(),
             line: Some(call_line),
+            column: None,
             from_diff: false,
             new_tab,
             role: crate::symbols::NameRole::Method,

@@ -180,6 +180,8 @@ struct IdentHit {
     name: String,
     file: String,
     line: Option<u32>,
+    /// Name byte on `line`. Hover resolves this occurrence, not the line's end.
+    column: Option<u32>,
     token: egui::Rect,
     jump: bool,
     new_tab: bool,
@@ -234,6 +236,7 @@ struct MenuIdent {
     name: String,
     file: String,
     line: Option<u32>,
+    column: Option<u32>,
     role: NameRole,
 }
 
@@ -247,6 +250,7 @@ enum MenuPick {
         name: String,
         file: String,
         line: Option<u32>,
+        column: Option<u32>,
         new_tab: bool,
         role: NameRole,
     },
@@ -311,12 +315,14 @@ enum Cmd {
         name: String,
         file: String,
         line: Option<u32>,
+        column: Option<u32>,
         role: NameRole,
     },
     Goto {
         name: String,
         file: String,
         line: Option<u32>,
+        column: Option<u32>,
         from_diff: bool,
         new_tab: bool,
         role: NameRole,

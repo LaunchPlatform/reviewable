@@ -1269,11 +1269,13 @@ pub(super) fn paint_row(
                 env.pointer.double,
                 linkable,
             );
+            let column = span.nav_line.map(|_| byte);
             if response.secondary_clicked() {
                 env.code.menu_ident = Some(MenuIdent {
                     name: name.clone(),
                     file: file.to_owned(),
                     line: span.nav_line,
+                    column,
                     role,
                 });
                 saw_secondary_ident = true;
@@ -1282,6 +1284,7 @@ pub(super) fn paint_row(
                 name,
                 file: file.to_owned(),
                 line: span.nav_line,
+                column,
                 token,
                 role,
                 jump: response.clicked()
@@ -1326,6 +1329,7 @@ pub(super) fn paint_row(
                         name: ident.name.clone(),
                         file: ident.file.clone(),
                         line: ident.line,
+                        column: ident.column,
                         new_tab: false,
                         role: ident.role,
                     });
@@ -1336,6 +1340,7 @@ pub(super) fn paint_row(
                         name: ident.name,
                         file: ident.file,
                         line: ident.line,
+                        column: ident.column,
                         new_tab: true,
                         role: ident.role,
                     });
@@ -2848,6 +2853,86 @@ mod tests {
     ) -> Option<super::super::Hover> {
         let settled = super::settle_hover(hover, Some(pos), hit, false);
         super::finish_hover(settled, Some(pos), Some(toolbar))
+    }
+    #[test]
+    fn definition_name_byte_is_underlined_and_an_ambiguous_call_is_not() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("reviewable-ui-def-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let signature = "    fn ui(&mut self, ui: i32) {";
+        let app = format!(
+            "\
+struct App;
+impl App {{
+{signature}
+        let _ = ui;
+    }}
+}}
+"
+        );
+        std::fs::write(dir.join("src/app.rs"), &app).unwrap();
+        std::fs::write(
+            dir.join("src/gallery.rs"),
+            "fn ui(ui: i32) { let _ = ui; }\n",
+        )
+        .unwrap();
+        let java = "\
+class Box {
+    void put(int x) {}
+    void put(String x) {}
+    void run() { put(1); }
+}
+";
+        std::fs::write(dir.join("Box.java"), java).unwrap();
+        let index = crate::symbols::index_repo(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let name_col = u32::try_from(signature.find("ui").unwrap()).unwrap();
+        let line_no = u32::try_from(
+            app[..app.find(signature).unwrap()]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count(),
+        )
+        .unwrap()
+            + 1;
+        assert_eq!(
+            super::hovered_underline_names(
+                signature,
+                &[],
+                &index,
+                "src/app.rs",
+                line_no,
+                Some("ui"),
+                Some(name_col),
+            ),
+            vec!["ui".to_owned()]
+        );
+        let call = "    void run() { put(1); }";
+        let call_line = u32::try_from(
+            java[..java.find(call).unwrap()]
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count(),
+        )
+        .unwrap()
+            + 1;
+        let call_col = u32::try_from(call.find("put").unwrap()).unwrap();
+        assert!(
+            super::hovered_underline_names(
+                call,
+                &[],
+                &index,
+                "Box.java",
+                call_line,
+                Some("put"),
+                Some(call_col),
+            )
+            .is_empty()
+        );
     }
     #[test]
     fn modifier_underline_is_only_the_hovered_symbol() {
