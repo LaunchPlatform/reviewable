@@ -42,7 +42,8 @@ pub(super) fn column_widths(
     } else {
         EXPLAIN_COLLAPSED.min(total)
     };
-    let mut center = (total - left - right).max(0.0);
+    // Negative until the side columns give width back, so a wide stored Explain shrinks enough.
+    let mut center = total - left - right;
     if explain_open && center < CENTER_MIN {
         let need = CENTER_MIN - center;
         let from_right = need.min((right - EXPLAIN_MIN).max(0.0));
@@ -190,5 +191,53 @@ mod tests {
         assert!(normal.right > 420.0);
         assert!(normal.center >= super::CENTER_MIN - 0.5);
         assert!(normal.left > 1.0);
+    }
+
+    #[test]
+    fn columns_fill_the_window_and_keep_the_center_minimum_when_it_fits() {
+        let fits = super::LEFT_MIN + super::CENTER_MIN + super::EXPLAIN_MIN;
+        for total in [0.0, 200.0, 600.0, fits, 1000.0, 1680.0, 3000.0] {
+            for left_pref in [0.0, 280.0, 2000.0] {
+                for explain_pref in [0.0, 360.0, 5000.0] {
+                    for explain_open in [false, true] {
+                        let widths = super::column_widths(
+                            total,
+                            left_pref,
+                            explain_pref,
+                            false,
+                            explain_open,
+                        );
+                        let case = format!("{total} {left_pref} {explain_pref} {explain_open}");
+                        assert!(widths.left >= 0.0 && widths.center >= 0.0 && widths.right >= 0.0);
+                        let sum = widths.left + widths.center + widths.right;
+                        assert!((sum - total).abs() < 0.01, "{case}: sum {sum}");
+                        assert!(widths.left <= super::LEFT_MAX + 0.01, "{case}");
+                        if explain_open && total >= fits {
+                            assert!(widths.center >= super::CENTER_MIN - 0.01, "{case}");
+                        }
+                        if !explain_open && total >= fits {
+                            assert!(
+                                (widths.right - super::EXPLAIN_COLLAPSED).abs() < 0.01,
+                                "{case}"
+                            );
+                        }
+                        let area =
+                            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(total, 600.0));
+                        let rects = super::column_rects(area, widths);
+                        assert!(!super::areas_overlap(rects.left, rects.center), "{case}");
+                        assert!(!super::areas_overlap(rects.center, rects.right), "{case}");
+                        assert!(!super::areas_overlap(rects.left, rects.right), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clamp_with_an_impossible_range_stays_at_or_under_the_minimum() {
+        assert!((super::clamp_width(500.0, 100.0, 300.0) - 300.0).abs() < f32::EPSILON);
+        assert!((super::clamp_width(50.0, 100.0, 300.0) - 100.0).abs() < f32::EPSILON);
+        assert!((super::clamp_width(500.0, 300.0, 100.0) - 300.0).abs() < f32::EPSILON);
+        assert!((super::clamp_width(-5.0, 300.0, 100.0)).abs() < f32::EPSILON);
     }
 }
