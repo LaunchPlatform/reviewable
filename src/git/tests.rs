@@ -1,5 +1,7 @@
 use std::fs;
 
+use reviewable_model::ObjectHash;
+
 use crate::test_support::TempDir;
 use crate::test_support::git;
 
@@ -360,4 +362,23 @@ fn lines_inserted_at_the_start_stay_in_the_diff() {
             .any(|line| { line.kind == crate::diff::LineKind::Context && line.text == "keep" })
     );
     assert!(crate::diff::empty_diff_message(&parsed).is_none());
+}
+
+#[test]
+fn object_hash_reads_sha256_and_linked_worktrees() {
+    let sha256 = temp_git();
+    git(&sha256, &["init", "--object-format=sha256", "-b", "main"]);
+    assert_eq!(super::object_hash(&sha256), Some(ObjectHash::Sha256));
+
+    let plain = temp_git();
+    init_repo(&plain);
+    fs::write(plain.join("a.txt"), "one\n").unwrap();
+    git(&plain, &["add", "a.txt"]);
+    git(&plain, &["commit", "-m", "base"]);
+    let linked = plain.join("linked");
+    git(&plain, &["worktree", "add", &linked.to_string_lossy()]);
+    assert_eq!(super::object_hash(&linked), Some(ObjectHash::Sha1));
+
+    let not_a_repo = TempDir::new("no-repo");
+    assert_eq!(super::object_hash(&not_a_repo), None);
 }

@@ -269,12 +269,15 @@ pub fn commit_id(root: &Path, rev: &str) -> Option<String> {
     oxide::commit_id(root, rev)
 }
 
-/// Object hash of the repository at `root`, or `None` when gitoxide cannot open it.
+/// Object hash of the repository at `root`, or `None` when it is not a repository.
 ///
 /// `extensions.objectFormat = sha256` selects SHA-256. The hash is part of the
-/// cache key, so the two formats never share an archive.
+/// cache key, so the two formats never share an archive. This gitoxide build
+/// only opens SHA-1 repositories, so a SHA-256 one is read by the binary.
 pub fn object_hash(root: &Path) -> Option<reviewable_model::ObjectHash> {
-    oxide::object_hash(root)
+    prefer_gix(|| oxide::object_hash(root), || cli::object_hash(root))
+        .ok()
+        .map(|found| found.value)
 }
 
 fn check_rev_name(name: &str) -> Result<(), GitError> {

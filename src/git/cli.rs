@@ -4,6 +4,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 
+use reviewable_model::ObjectHash;
+
 use super::ChangedFile;
 use super::GitError;
 use super::cli_output::parse_name_status_z;
@@ -206,4 +208,15 @@ fn show_raw(root: &Path, rev: &str, path: &str) -> Option<String> {
     let spec = format!("{rev}:{path}");
     let bytes = run(root, &["show", "--no-color", "--format=", spec.as_str()]).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
+    let bytes = run(root, &["rev-parse", "--show-object-format"])?;
+    match String::from_utf8_lossy(&bytes).trim() {
+        "sha1" => Ok(ObjectHash::Sha1),
+        "sha256" => Ok(ObjectHash::Sha256),
+        other => Err(GitError::Message(format!(
+            "unknown object format {other:?}"
+        ))),
+    }
 }

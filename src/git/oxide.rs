@@ -323,13 +323,13 @@ pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {
     Some(commit.id.to_hex().to_string())
 }
 
-pub(super) fn object_hash(root: &Path) -> Option<ObjectHash> {
-    let repo = open(root).ok()?;
+pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
+    let repo = open(root)?;
     let sha256 = repo
         .config_snapshot()
         .string("extensions.objectFormat")
         .is_some_and(|format| format.eq_ignore_ascii_case(b"sha256"));
-    Some(if sha256 {
+    Ok(if sha256 {
         ObjectHash::Sha256
     } else {
         ObjectHash::Sha1
