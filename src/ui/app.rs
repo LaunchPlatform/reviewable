@@ -963,6 +963,7 @@ impl super::ReviewApp {
         name: &str,
         file: &str,
         line: Option<u32>,
+        column: Option<u32>,
         role: NameRole,
     ) -> CursorInfo {
         let Some(session) = &self.session else {
@@ -971,7 +972,9 @@ impl super::ReviewApp {
         if !session.index_ready {
             return empty_cursor(name, file, true);
         }
-        let resolved = session.index.resolve_role(name, file, line, role);
+        let resolved = session
+            .index
+            .resolve_at_column(name, file, line, column, role);
         let (best, alternatives) = match resolved {
             Some(item) if item.unique => (
                 Some(item.best.clone()),
@@ -1003,7 +1006,7 @@ impl super::ReviewApp {
             return empty_cursor(name, path, true);
         }
         let Some(resolved) = session.index.pin(name, path, line) else {
-            return self.cursor_from(name, path, Some(line), NameRole::Value);
+            return self.cursor_from(name, path, Some(line), None, NameRole::Value);
         };
         let enclosing = session.index.enclosing_function(path, line).cloned();
         CursorInfo {
@@ -1041,9 +1044,10 @@ impl super::ReviewApp {
                 name,
                 file,
                 line,
+                column,
                 role,
             } => {
-                let info = self.cursor_from(&name, &file, line, role);
+                let info = self.cursor_from(&name, &file, line, column, role);
                 if let Some(session) = &mut self.session {
                     session.cursor = Some(info);
                 }
@@ -1052,12 +1056,13 @@ impl super::ReviewApp {
                 name,
                 file,
                 line,
+                column,
                 from_diff,
                 new_tab,
                 role,
             } => {
                 self.jump_span = None;
-                let info = self.cursor_from(&name, &file, line, role);
+                let info = self.cursor_from(&name, &file, line, column, role);
                 let found = info
                     .best
                     .as_ref()
@@ -1445,6 +1450,7 @@ impl eframe::App for super::ReviewApp {
                     name: hit.name.clone(),
                     file: hit.file.clone(),
                     line: hit.line,
+                    column: hit.column,
                     from_diff,
                     new_tab: hit.new_tab,
                     role: hit.role,
@@ -1454,6 +1460,7 @@ impl eframe::App for super::ReviewApp {
                     name: hit.name.clone(),
                     file: hit.file.clone(),
                     line: hit.line,
+                    column: hit.column,
                     role: hit.role,
                 });
             }
@@ -1463,7 +1470,7 @@ impl eframe::App for super::ReviewApp {
                 session.index_ready
                     && session
                         .index
-                        .shows_toolbar(&hit.name, &hit.file, hit.line, hit.role)
+                        .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
             });
             super::text_view::HoverHit {
                 name: hit.name.clone(),
@@ -1492,6 +1499,7 @@ impl eframe::App for super::ReviewApp {
                     name,
                     file,
                     line,
+                    column,
                     new_tab,
                     role,
                 } => {
@@ -1503,6 +1511,7 @@ impl eframe::App for super::ReviewApp {
                         name,
                         file,
                         line,
+                        column,
                         from_diff,
                         new_tab,
                         role,

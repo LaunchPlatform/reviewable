@@ -190,15 +190,21 @@ impl SymbolIndex {
     }
 
     /// Hover toolbar names: indexed definitions, not local bindings or fields.
-    /// An ambiguous name does not offer a jump.
+    ///
+    /// `column` is the name byte on `line`, the same occurrence Ctrl/Cmd-click
+    /// resolves. A definition's scope covers that byte, so the definition stays
+    /// the hit when another file reuses the display name. Several remaining
+    /// in-scope candidates do not offer a jump. Without a column, the line's
+    /// last byte is the occurrence.
     pub fn shows_toolbar(
         &self,
         name: &str,
         from_file: &str,
         line: Option<u32>,
+        column: Option<u32>,
         role: NameRole,
     ) -> bool {
-        self.resolve_role(name, from_file, line, role)
+        self.resolve_at_column(name, from_file, line, column, role)
             .is_some_and(|resolved| {
                 resolved.unique && resolved.best.kind != BINDING && resolved.best.kind != FIELD
             })
@@ -525,7 +531,10 @@ impl SymbolIndex {
             .position(|(file, packed)| *file == file_index && *packed == packed_id)
     }
 
-    fn resolve_at_column<'a>(
+    /// Resolve `name` at `column` on `line` using the same scope rule as a click.
+    ///
+    /// `column` is the name byte. None uses the last byte of the line.
+    pub fn resolve_at_column<'a>(
         &'a self,
         name: &str,
         from_file: &str,
@@ -2131,9 +2140,9 @@ function greet(name: string): number {
         )
         .unwrap();
         let index = index_repo(&temp.0);
-        assert!(!index.shows_toolbar("message", "src/near.rs", Some(4), NameRole::Value));
-        assert!(index.shows_toolbar("greet", "src/near.rs", Some(8), NameRole::Value));
-        assert!(index.shows_toolbar("FLAG", "src/near.rs", Some(11), NameRole::Value));
+        assert!(!index.shows_toolbar("message", "src/near.rs", Some(4), None, NameRole::Value));
+        assert!(index.shows_toolbar("greet", "src/near.rs", Some(8), None, NameRole::Value));
+        assert!(index.shows_toolbar("FLAG", "src/near.rs", Some(11), None, NameRole::Value));
         let resolved = index.resolve_at("message", "src/near.rs", Some(4)).unwrap();
         assert_eq!(resolved.best.kind, "binding");
         assert_eq!(resolved.best.path, "src/near.rs");
@@ -2186,9 +2195,9 @@ function greet(name: string): number {
                 .kind,
             "binding"
         );
-        assert!(index.shows_toolbar("greet", "web.js", Some(2), NameRole::Value));
-        assert!(!index.shows_toolbar("value", "web.js", Some(3), NameRole::Value));
-        assert!(index.shows_toolbar("FLAG", "web.js", Some(5), NameRole::Value));
+        assert!(index.shows_toolbar("greet", "web.js", Some(2), None, NameRole::Value));
+        assert!(!index.shows_toolbar("value", "web.js", Some(3), None, NameRole::Value));
+        assert!(index.shows_toolbar("FLAG", "web.js", Some(5), None, NameRole::Value));
         assert_eq!(
             index
                 .resolve_at("name", "web.ts", Some(3))
@@ -2197,7 +2206,7 @@ function greet(name: string): number {
                 .kind,
             "binding"
         );
-        assert!(!index.shows_toolbar("value", "web.ts", Some(3), NameRole::Value));
+        assert!(!index.shows_toolbar("value", "web.ts", Some(3), None, NameRole::Value));
     }
 
     #[test]
@@ -2369,12 +2378,14 @@ trait Task {
             "ease_to_line",
             "z_call.rs",
             Some(ease.start_line),
+            None,
             NameRole::Value
         ));
         assert!(index.shows_toolbar(
             "ease_to_line",
             "z_call.rs",
             Some(call_line),
+            None,
             NameRole::Value
         ));
         let resolved = index
@@ -2400,7 +2411,13 @@ trait Task {
             let symbol = find(name, "z_call.rs");
             assert_eq!(symbol.kind, "function", "{name}");
             assert!(
-                index.shows_toolbar(name, "z_call.rs", Some(symbol.start_line), NameRole::Value),
+                index.shows_toolbar(
+                    name,
+                    "z_call.rs",
+                    Some(symbol.start_line),
+                    None,
+                    NameRole::Value
+                ),
                 "{name}"
             );
         }
@@ -2410,6 +2427,7 @@ trait Task {
             "message",
             "z_call.rs",
             Some(message.start_line),
+            None,
             NameRole::Value
         ));
         let path = index.call_path_for(&ease.address);
@@ -3144,5 +3162,91 @@ mod b {
             index += 1;
         }
         panic!("missing value {name} in {line}");
+    }
+
+    #[test]
+    fn definition_name_byte_stays_that_definition_when_other_files_reuse_it() {
+        let temp = temp_dir();
+        fs::create_dir_all(temp.0.join("src")).unwrap();
+        let app = "\
+struct App;
+impl App {
+    fn ui(&mut self, ui: i32) {
+        let _ = ui;
+    }
+}
+";
+        fs::write(temp.0.join("src/app.rs"), app).unwrap();
+        fs::write(
+            temp.0.join("src/gallery.rs"),
+            "fn ui(ui: i32) { let _ = ui; }\n",
+        )
+        .unwrap();
+        let index = index_repo(&temp.0);
+        let signature = "    fn ui(&mut self, ui: i32) {";
+        let line = line_of(app, signature);
+        let name_col = value_col(signature, "ui");
+        let param_at = signature.find("self, ui").unwrap() + "self, ".len();
+        let param_col = u32::try_from(param_at).unwrap();
+        let resolved = index
+            .resolve_at_byte("ui", "src/app.rs", line, name_col)
+            .unwrap();
+        assert!(resolved.unique);
+        assert_eq!(resolved.best.kind, "function");
+        assert_eq!(resolved.best.path, "src/app.rs");
+        assert!(resolved.best.address.contains("src/app.rs"));
+        assert!(resolved.best.address.contains("/fn:ui@"));
+        assert!(!resolved.best.address.contains("/var:"));
+        let other = index
+            .symbols
+            .iter()
+            .find(|symbol| {
+                symbol.path == "src/gallery.rs" && symbol.name == "ui" && symbol.kind == "function"
+            })
+            .unwrap();
+        assert_ne!(resolved.best.address, other.address);
+        assert!(
+            resolved
+                .alternatives
+                .iter()
+                .any(|symbol| symbol.address == other.address)
+        );
+        let role = index.role_at("src/app.rs", line, name_col);
+        assert!(index.shows_toolbar("ui", "src/app.rs", Some(line), Some(name_col), role));
+        assert!(!index.shows_toolbar(
+            "ui",
+            "src/app.rs",
+            Some(line),
+            Some(param_col),
+            index.role_at("src/app.rs", line, param_col)
+        ));
+    }
+
+    #[test]
+    fn ambiguous_reference_does_not_offer_a_hover_jump() {
+        let temp = temp_dir();
+        let source = "\
+class Box {
+    void put(int x) {}
+    void put(String x) {}
+    void run() { put(1); }
+}
+";
+        fs::write(temp.0.join("Box.java"), source).unwrap();
+        let index = index_repo(&temp.0);
+        let call = "    void run() { put(1); }";
+        let line = line_of(source, call);
+        let column = value_col(call, "put");
+        let resolved = index
+            .resolve_at_byte("put", "Box.java", line, column)
+            .unwrap();
+        assert!(!resolved.unique);
+        assert!(!index.shows_toolbar(
+            "put",
+            "Box.java",
+            Some(line),
+            Some(column),
+            index.role_at("Box.java", line, column)
+        ));
     }
 }
