@@ -29,7 +29,7 @@ impl SymbolIndex {
 
     /// Nearest enclosing binding, then the same file, then another file.
     ///
-    /// Value uses ignore field definitions. A field name uses [`resolve_role`]
+    /// Value uses ignore field definitions. A field name uses [`Self::resolve_role`]
     /// with [`NameRole::Field`].
     pub fn resolve_at<'a>(
         &'a self,
