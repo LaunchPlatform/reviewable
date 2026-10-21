@@ -911,7 +911,7 @@ impl super::ReviewApp {
         let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
             return;
         };
-        match crate::git::read_worktree_file(&root, rel) {
+        match crate::worktree::read_worktree_file(&root, rel) {
             Ok(loaded) => {
                 self.note_split_file(rel);
                 if let Some(session) = &mut self.session {

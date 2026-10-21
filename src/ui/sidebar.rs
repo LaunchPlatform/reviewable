@@ -9,8 +9,8 @@ use super::file_icons::icon_label;
 use crate::git::ChangedFile;
 use crate::git::FileListMark;
 use crate::git::FileStat;
-use crate::git::TreeNode;
 use crate::shell::file_click_opens_new_tab;
+use crate::worktree::TreeNode;
 
 pub(super) fn show_tree(
     ui: &mut egui::Ui,

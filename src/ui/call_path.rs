@@ -715,7 +715,7 @@ mod tests {
             three_dot: false,
             compare_note: String::new(),
             changes: Vec::new(),
-            tree: crate::git::TreeNode {
+            tree: crate::worktree::TreeNode {
                 name: String::new(),
                 rel: String::new(),
                 is_dir: true,
@@ -840,7 +840,7 @@ mod tests {
             three_dot: false,
             compare_note: String::new(),
             changes: Vec::new(),
-            tree: crate::git::TreeNode {
+            tree: crate::worktree::TreeNode {
                 name: String::new(),
                 rel: String::new(),
                 is_dir: true,

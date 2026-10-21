@@ -8,7 +8,7 @@ use tree_sitter::Query;
 use tree_sitter::QueryCursor;
 use tree_sitter::StreamingIterator;
 
-use crate::symbols::MAX_FILE_BYTES;
+use reviewable_model::MAX_FILE_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -185,6 +185,8 @@ fn token_kind(name: &str) -> Option<TokenKind> {
 
 #[cfg(test)]
 mod tests {
+    use reviewable_model::MAX_FILE_BYTES;
+
     use super::TokenKind;
     use super::can_highlight;
     use super::highlight_source;
@@ -231,7 +233,7 @@ mod tests {
         assert!(!can_highlight("notes.txt"));
         assert!(highlight_source("notes.txt", "fn greet() {}\n").is_none());
         let huge = "fn main() {}\n".repeat(40_000);
-        assert!(huge.len() as u64 > crate::symbols::MAX_FILE_BYTES);
+        assert!(huge.len() as u64 > MAX_FILE_BYTES);
         assert!(highlight_source("huge.rs", &huge).is_none());
     }
 }

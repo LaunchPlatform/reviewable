@@ -10,3 +10,4 @@ mod symbols;
 #[cfg(test)]
 mod test_support;
 pub mod ui;
+mod worktree;

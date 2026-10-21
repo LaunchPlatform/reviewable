@@ -25,7 +25,8 @@ use reviewable_model::from_archived_bytes;
 use reviewable_model::publish;
 use reviewable_model::tree_from_archived_bytes;
 
-use crate::git::skip_dir;
+use crate::worktree::rel_slash;
+use crate::worktree::skip_dir;
 
 const MAX_FILES: usize = 1_500;
 
@@ -216,17 +217,4 @@ fn read_source(path: &Path) -> Result<String, bool> {
         Ok(text) => Ok(text),
         Err(err) => Ok(String::from_utf8_lossy(err.as_bytes()).into_owned()),
     }
-}
-
-fn rel_slash(root: &Path, path: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    if rel.as_os_str().is_empty() {
-        return None;
-    }
-    Some(
-        rel.components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
 }

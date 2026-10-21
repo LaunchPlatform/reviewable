@@ -3,9 +3,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
 use std::ops::Range;
-use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -13,9 +11,11 @@ use std::process::Command;
 use gix::bstr::ByteSlice;
 use thiserror::Error;
 
+use crate::worktree::TreeNode;
+use crate::worktree::safe_rel;
+use crate::worktree::working_tree;
+
 const DIFF_BYTE_CAP: usize = 1_000_000;
-const FILE_BYTE_CAP: u64 = 1_000_000;
-const TREE_BUDGET: usize = 8_000;
 /// Unchanged lines kept around a change. Large enough that the review shows
 /// the whole file, with additions and deletions highlighted in place.
 pub const FULL_FILE_CONTEXT: u32 = 2_000_000_000;
@@ -78,14 +78,6 @@ impl FileStat {
 }
 
 #[derive(Clone, Debug)]
-pub struct TreeNode {
-    pub name: String,
-    pub rel: String,
-    pub is_dir: bool,
-    pub children: Vec<TreeNode>,
-}
-
-#[derive(Clone, Debug)]
 pub struct Repo {
     pub root: PathBuf,
     pub branches: Vec<String>,
@@ -100,12 +92,6 @@ pub struct Compare {
     pub files: Vec<ChangedFile>,
     pub three_dot: bool,
     pub note: String,
-}
-
-#[derive(Clone, Debug)]
-pub struct LoadedFile {
-    pub lines: Vec<String>,
-    pub truncated: bool,
 }
 
 /// Text produced for one Git call, plus whether the system binary had to run.
@@ -286,39 +272,6 @@ pub fn identical_unified(text: &str) -> String {
     out
 }
 
-pub fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, GitError> {
-    if !safe_rel(rel) {
-        return Err(GitError::Message(
-            "Path is outside the repository.".to_owned(),
-        ));
-    }
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let path = root.join(rel);
-    let canon = path
-        .canonicalize()
-        .map_err(|err| GitError::Message(format!("Could not read {}: {err}", path.display())))?;
-    if !canon.starts_with(&root) {
-        return Err(GitError::Message(
-            "Path is outside the repository.".to_owned(),
-        ));
-    }
-    let meta = fs::metadata(&canon)
-        .map_err(|err| GitError::Message(format!("Could not read {}: {err}", canon.display())))?;
-    let truncated = meta.len() > FILE_BYTE_CAP;
-    let mut file = fs::File::open(&canon)
-        .map_err(|err| GitError::Message(format!("Could not read {}: {err}", canon.display())))?;
-    let mut bytes = Vec::new();
-    file.by_ref()
-        .take(FILE_BYTE_CAP)
-        .read_to_end(&mut bytes)
-        .map_err(|err| GitError::Message(format!("Could not read {}: {err}", canon.display())))?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(LoadedFile {
-        lines: split_lines(&text),
-        truncated,
-    })
-}
-
 /// Full lowercase commit id for `rev`, or `None` when it does not resolve.
 pub fn commit_id(root: &Path, rev: &str) -> Option<String> {
     if check_rev_name(rev).is_err() {
@@ -352,102 +305,6 @@ pub fn object_hash(root: &Path) -> Option<reviewable_model::ObjectHash> {
     } else {
         reviewable_model::ObjectHash::Sha1
     })
-}
-
-pub fn skip_dir(name: &str) -> bool {
-    matches!(
-        name,
-        ".git"
-            | "target"
-            | "node_modules"
-            | "dist"
-            | "build"
-            | "__pycache__"
-            | ".venv"
-            | "venv"
-            | ".next"
-    )
-}
-
-fn working_tree(root: &Path) -> (TreeNode, bool) {
-    let mut budget = TREE_BUDGET;
-    let mut truncated = false;
-    let children = read_dir_nodes(root, root, &mut budget, &mut truncated);
-    let name = root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| root.display().to_string());
-    (
-        TreeNode {
-            name,
-            rel: String::new(),
-            is_dir: true,
-            children,
-        },
-        truncated,
-    )
-}
-
-fn read_dir_nodes(
-    root: &Path,
-    dir: &Path,
-    budget: &mut usize,
-    truncated: &mut bool,
-) -> Vec<TreeNode> {
-    if *budget == 0 {
-        *truncated = true;
-        return Vec::new();
-    }
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return Vec::new(),
-    };
-    let mut nodes = Vec::new();
-    for entry in entries {
-        if *budget == 0 {
-            *truncated = true;
-            break;
-        }
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let rel = rel_slash(root, &entry.path()).unwrap_or_else(|| name.clone());
-        if meta.is_dir() {
-            if skip_dir(&name) {
-                continue;
-            }
-            *budget = budget.saturating_sub(1);
-            let children = read_dir_nodes(root, &entry.path(), budget, truncated);
-            nodes.push(TreeNode {
-                name,
-                rel,
-                is_dir: true,
-                children,
-            });
-        } else if meta.is_file() {
-            *budget = budget.saturating_sub(1);
-            nodes.push(TreeNode {
-                name,
-                rel,
-                is_dir: false,
-                children: Vec::new(),
-            });
-        }
-    }
-    nodes.sort_by(|left, right| {
-        right
-            .is_dir
-            .cmp(&left.is_dir)
-            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-    });
-    nodes
 }
 
 fn list_branches(root: &Path) -> Result<Vec<String>, GitError> {
@@ -716,35 +573,6 @@ fn check_rev_name(name: &str) -> Result<(), GitError> {
         )));
     }
     Ok(())
-}
-
-pub fn safe_rel(rel: &str) -> bool {
-    let path = Path::new(rel);
-    if path.is_absolute() {
-        return false;
-    }
-    for component in path.components() {
-        if matches!(
-            component,
-            Component::ParentDir | Component::RootDir | Component::Prefix(_)
-        ) {
-            return false;
-        }
-    }
-    true
-}
-
-fn rel_slash(root: &Path, path: &Path) -> Option<String> {
-    let rel = path.strip_prefix(root).ok()?;
-    if rel.as_os_str().is_empty() {
-        return None;
-    }
-    Some(
-        rel.components()
-            .map(|component| component.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
 }
 
 fn gix_err(err: impl std::fmt::Display) -> GitError {
@@ -1154,7 +982,7 @@ fn git_show_raw(root: &Path, rev: &str, path: &str) -> Option<String> {
 }
 
 fn blob_text(bytes: Vec<u8>) -> Option<String> {
-    if bytes.len() as u64 > crate::symbols::MAX_FILE_BYTES || bytes.contains(&0) {
+    if bytes.len() as u64 > reviewable_model::MAX_FILE_BYTES || bytes.contains(&0) {
         return None;
     }
     let mut text = String::from_utf8(bytes).ok()?;
@@ -1365,22 +1193,6 @@ fn fallback_default(branches: &[String]) -> String {
         .unwrap_or_else(|| "main".to_owned())
 }
 
-fn split_lines(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = text
-        .split('\n')
-        .map(|line| line.trim_end_matches('\r').to_owned())
-        .collect();
-    if (text.ends_with('\n') || text.ends_with("\r\n"))
-        && lines.last().is_some_and(String::is_empty)
-    {
-        lines.pop();
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -1395,8 +1207,6 @@ mod tests {
     use super::open_repo;
     use super::parse_name_status_z;
     use super::parse_numstat;
-    use super::read_worktree_file;
-    use super::skip_dir;
 
     fn temp_git() -> TempDir {
         TempDir::new("git")
@@ -1485,36 +1295,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_paths_outside_the_worktree() {
+    fn open_repo_rejects_a_missing_path() {
         let temp = temp_git();
-        init_repo(&temp);
-        fs::write(temp.join("a.txt"), "one\n").unwrap();
-        git(&temp, &["add", "a.txt"]);
-        git(&temp, &["commit", "-m", "base"]);
-        let error = read_worktree_file(&temp, "../a.txt").unwrap_err();
-        assert!(error.to_string().contains("outside"));
         assert!(open_repo(&temp.join("missing")).is_err());
     }
 
     #[test]
-    fn tree_skips_build_dirs_and_name_status_renames() {
-        let temp = temp_git();
-        fs::create_dir_all(temp.join("src")).unwrap();
-        fs::create_dir_all(temp.join("target")).unwrap();
-        fs::create_dir_all(temp.join("node_modules/pkg")).unwrap();
-        fs::write(temp.join("src/lib.rs"), "fn kept() {}\n").unwrap();
-        fs::write(temp.join("target/secret.rs"), "fn hidden() {}\n").unwrap();
-        fs::write(temp.join("node_modules/pkg/index.js"), "exports.x = 1;\n").unwrap();
-        let (tree, _) = super::working_tree(&temp);
-        let rels = flatten(&tree);
-        assert!(rels.iter().any(|rel| rel == "src/lib.rs"));
-        assert!(
-            !rels
-                .iter()
-                .any(|rel| rel.contains("target") || rel.contains("node_modules"))
-        );
-        assert!(skip_dir("target"));
-
+    fn name_status_keeps_both_paths_of_a_rename() {
         let files = parse_name_status_z(b"M\0src/lib.rs\0R100\0old.rs\0new.rs\0");
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].path, "src/lib.rs");
@@ -1808,16 +1595,5 @@ mod tests {
                 .any(|line| { line.kind == crate::diff::LineKind::Context && line.text == "keep" })
         );
         assert!(crate::diff::empty_diff_message(&parsed).is_none());
-    }
-
-    fn flatten(node: &super::TreeNode) -> Vec<String> {
-        let mut rels = Vec::new();
-        if !node.rel.is_empty() && !node.is_dir {
-            rels.push(node.rel.clone());
-        }
-        for child in &node.children {
-            rels.extend(flatten(child));
-        }
-        rels
     }
 }

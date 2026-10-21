@@ -36,8 +36,6 @@ use reviewable_model::symbol_address;
 use crate::index_files::IndexedSource;
 use crate::index_files::index_worktree;
 
-pub use reviewable_model::MAX_FILE_BYTES;
-
 const MAX_SYMBOLS_PER_FILE: usize = 2_000;
 const MAX_BODY: usize = 8 * 1024;
 const MAX_DIRECT: usize = 8;
@@ -1429,11 +1427,11 @@ mod tests {
 
     use crate::test_support::TempDir;
 
-    use super::MAX_FILE_BYTES;
     use super::NameRole;
     use super::index_repo;
     use super::index_repo_cached;
     use super::mentions_call;
+    use reviewable_model::MAX_FILE_BYTES;
 
     fn temp_dir() -> TempDir {
         TempDir::new("sym")

@@ -1,0 +1,287 @@
+//! The working tree on disk: the Files tab listing and read-only file loads.
+//!
+//! Nothing here runs Git. The walk skips `.git`, common build directories,
+//! and symlinks, and it stops at a node budget so a huge tree stays usable.
+
+use std::fs;
+use std::io::Read;
+use std::path::Component;
+use std::path::Path;
+
+use thiserror::Error;
+
+const FILE_BYTE_CAP: u64 = 1_000_000;
+const TREE_BUDGET: usize = 8_000;
+
+#[derive(Debug, Error)]
+pub enum WorktreeError {
+    #[error("Path is outside the repository.")]
+    OutsideRepo,
+    #[error("Could not read {path}: {source}")]
+    Read {
+        path: String,
+        source: std::io::Error,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TreeNode {
+    pub name: String,
+    pub rel: String,
+    pub is_dir: bool,
+    pub children: Vec<TreeNode>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadedFile {
+    pub lines: Vec<String>,
+    pub truncated: bool,
+}
+
+/// The first [`FILE_BYTE_CAP`] bytes of `rel`, split into lines.
+///
+/// `rel` must stay inside `root` after symlinks resolve.
+pub fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, WorktreeError> {
+    if !safe_rel(rel) {
+        return Err(WorktreeError::OutsideRepo);
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let path = root.join(rel);
+    let canon = path.canonicalize().map_err(read_error(&path))?;
+    if !canon.starts_with(&root) {
+        return Err(WorktreeError::OutsideRepo);
+    }
+    let meta = fs::metadata(&canon).map_err(read_error(&canon))?;
+    let truncated = meta.len() > FILE_BYTE_CAP;
+    let file = fs::File::open(&canon).map_err(read_error(&canon))?;
+    let mut bytes = Vec::new();
+    file.take(FILE_BYTE_CAP)
+        .read_to_end(&mut bytes)
+        .map_err(read_error(&canon))?;
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(LoadedFile {
+        lines: split_lines(&text),
+        truncated,
+    })
+}
+
+fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> WorktreeError + '_ {
+    move |source| WorktreeError::Read {
+        path: path.display().to_string(),
+        source,
+    }
+}
+
+/// The Files tab tree rooted at `root`, and whether the node budget cut it short.
+pub fn working_tree(root: &Path) -> (TreeNode, bool) {
+    let mut budget = TREE_BUDGET;
+    let mut truncated = false;
+    let children = read_dir_nodes(root, root, &mut budget, &mut truncated);
+    let name = root.file_name().map_or_else(
+        || root.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    (
+        TreeNode {
+            name,
+            rel: String::new(),
+            is_dir: true,
+            children,
+        },
+        truncated,
+    )
+}
+
+fn read_dir_nodes(
+    root: &Path,
+    dir: &Path,
+    budget: &mut usize,
+    truncated: &mut bool,
+) -> Vec<TreeNode> {
+    if *budget == 0 {
+        *truncated = true;
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut nodes = Vec::new();
+    for entry in entries {
+        if *budget == 0 {
+            *truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = rel_slash(root, &entry.path()).unwrap_or_else(|| name.clone());
+        if meta.is_dir() {
+            if skip_dir(&name) {
+                continue;
+            }
+            *budget = budget.saturating_sub(1);
+            let children = read_dir_nodes(root, &entry.path(), budget, truncated);
+            nodes.push(TreeNode {
+                name,
+                rel,
+                is_dir: true,
+                children,
+            });
+        } else if meta.is_file() {
+            *budget = budget.saturating_sub(1);
+            nodes.push(TreeNode {
+                name,
+                rel,
+                is_dir: false,
+                children: Vec::new(),
+            });
+        }
+    }
+    nodes.sort_by(|left, right| {
+        right
+            .is_dir
+            .cmp(&left.is_dir)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+    nodes
+}
+
+/// Directories neither the Files tab nor the indexer walk into.
+pub fn skip_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "target"
+            | "node_modules"
+            | "dist"
+            | "build"
+            | "__pycache__"
+            | ".venv"
+            | "venv"
+            | ".next"
+    )
+}
+
+/// A relative path with no root, prefix, or `..` component.
+pub fn safe_rel(rel: &str) -> bool {
+    let path = Path::new(rel);
+    !path.is_absolute()
+        && path.components().all(|component| {
+            !matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+}
+
+/// `path` relative to `root`, joined with `/` on every platform.
+pub fn rel_slash(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
+    if rel.as_os_str().is_empty() {
+        return None;
+    }
+    Some(
+        rel.components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+fn split_lines(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .map(|line| line.trim_end_matches('\r').to_owned())
+        .collect();
+    if text.ends_with('\n') && lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::TempDir;
+
+    use super::TreeNode;
+    use super::read_worktree_file;
+    use super::rel_slash;
+    use super::safe_rel;
+    use super::skip_dir;
+    use super::split_lines;
+    use super::working_tree;
+
+    fn flatten(node: &TreeNode) -> Vec<String> {
+        let mut out = Vec::new();
+        for child in &node.children {
+            out.push(child.rel.clone());
+            out.extend(flatten(child));
+        }
+        out
+    }
+
+    #[test]
+    fn tree_skips_build_dirs_and_lists_directories_first() {
+        let temp = TempDir::with_files(
+            "tree",
+            &[
+                ("src/lib.rs", "fn kept() {}\n"),
+                ("target/secret.rs", "fn hidden() {}\n"),
+                ("node_modules/pkg/index.js", "exports.x = 1;\n"),
+                ("README.md", "hi\n"),
+            ],
+        );
+        let (tree, truncated) = working_tree(&temp);
+        assert!(!truncated);
+        let rels = flatten(&tree);
+        assert!(rels.iter().any(|rel| rel == "src/lib.rs"));
+        assert!(
+            !rels
+                .iter()
+                .any(|rel| rel.contains("target") || rel.contains("node_modules"))
+        );
+        assert!(tree.children[0].is_dir);
+        assert!(skip_dir("target"));
+        assert!(!skip_dir("src"));
+    }
+
+    #[test]
+    fn rejects_paths_that_leave_the_root() {
+        let temp = TempDir::with_files("outside", &[("a.txt", "one\n")]);
+        assert!(!safe_rel("../a.txt"));
+        assert!(!safe_rel("/etc/passwd"));
+        assert!(safe_rel("src/a.txt"));
+        let error = read_worktree_file(&temp, "../a.txt").unwrap_err();
+        assert!(error.to_string().contains("outside"));
+        let missing = read_worktree_file(&temp, "missing.txt").unwrap_err();
+        assert!(missing.to_string().starts_with("Could not read"));
+    }
+
+    #[test]
+    fn reads_lines_without_carriage_returns() {
+        let temp = TempDir::with_files("read", &[("a.txt", "one\r\ntwo\n")]);
+        let loaded = read_worktree_file(&temp, "a.txt").unwrap();
+        assert_eq!(loaded.lines, ["one", "two"]);
+        assert!(!loaded.truncated);
+        assert_eq!(split_lines(""), [""]);
+        assert_eq!(split_lines("a\n\n"), ["a", ""]);
+    }
+
+    #[test]
+    fn rel_slash_joins_components_with_forward_slashes() {
+        let temp = TempDir::new("rel");
+        let nested = temp.join("a").join("b.rs");
+        assert_eq!(rel_slash(&temp, &nested).as_deref(), Some("a/b.rs"));
+        assert_eq!(rel_slash(&temp, &temp), None);
+    }
+}

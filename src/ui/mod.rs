@@ -15,11 +15,11 @@ mod viewer;
 
 use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
-use crate::git::TreeNode;
 use crate::highlight::Highlighted;
 use crate::symbols::NameRole;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
+use crate::worktree::TreeNode;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
