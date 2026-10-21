@@ -9,7 +9,6 @@ use super::FileHighlights;
 use super::HighlightDone;
 use super::HighlightJob;
 use super::HighlightWait;
-use super::Hover;
 use super::IndexWait;
 use super::JUMP_SECS;
 use super::JumpMotion;
@@ -1433,10 +1432,10 @@ impl eframe::App for super::ReviewApp {
             .selection
             .as_ref()
             .is_some_and(|selection| selection.dragging);
-        let mut anchored = false;
-        if dragging {
-            self.hover = None;
-        } else if let Some(hit) = hit {
+        let pointer = ui
+            .ctx()
+            .input(|input| input.pointer.interact_pos().or(input.pointer.hover_pos()));
+        if let Some(hit) = &hit {
             if hit.jump || hit.new_tab {
                 let from_diff = self
                     .session
@@ -1458,47 +1457,30 @@ impl eframe::App for super::ReviewApp {
                     role: hit.role,
                 });
             }
+        }
+        let hover_hit = hit.as_ref().map(|hit| {
             let toolbar_ok = self.session.as_ref().is_some_and(|session| {
                 session.index_ready
                     && session
                         .index
                         .shows_toolbar(&hit.name, &hit.file, hit.line, hit.role)
             });
-            if toolbar_ok {
-                anchored = true;
-                let bar = self
-                    .hover
-                    .as_ref()
-                    .filter(|hover| hover.name == hit.name)
-                    .and_then(|hover| hover.bar);
-                self.hover = Some(Hover {
-                    name: hit.name,
-                    file: hit.file,
-                    line: hit.line,
-                    token: hit.token,
-                    bar,
-                });
-            } else {
-                self.hover = None;
+            super::text_view::HoverHit {
+                name: hit.name.clone(),
+                file: hit.file.clone(),
+                line: hit.line,
+                token: hit.token,
+                toolbar_ok,
             }
-        }
-        if !dragging {
-            let toolbar = self.toolbar(ui.ctx(), &mut cmds);
-            if let Some(hover) = &mut self.hover {
-                hover.bar = toolbar;
-            }
-            let in_region = self.hover.as_ref().is_some_and(|hover| {
-                toolbar.is_some_and(|rect| {
-                    super::text_view::pointer_inside(
-                        ui.ctx(),
-                        super::text_view::hover_region(hover.token, rect),
-                    )
-                })
-            });
-            if !anchored && !in_region {
-                self.hover = None;
-            }
-        }
+        });
+        self.hover =
+            super::text_view::settle_hover(self.hover.take(), pointer, hover_hit, dragging);
+        let toolbar = if dragging {
+            None
+        } else {
+            self.toolbar(ui.ctx(), &mut cmds)
+        };
+        self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar);
         self.picker_window(ui.ctx(), &mut cmds);
         self.notes_window(ui.ctx());
         if let Some(pick) = self.code.menu_pick.take() {
