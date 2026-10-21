@@ -50,7 +50,7 @@ impl SymbolIndex {
         let Some(target_index) = self
             .symbols
             .iter()
-            .position(|symbol| symbol.address == address && symbol.kind == "function")
+            .position(|symbol| symbol.address == address && symbol.is_function())
         else {
             return CallPath {
                 target: String::new(),
@@ -112,7 +112,7 @@ impl SymbolIndex {
         self.symbols
             .iter()
             .enumerate()
-            .filter(|(_, symbol)| symbol.name == name && symbol.kind == "function")
+            .filter(|(_, symbol)| symbol.name == name && symbol.is_function())
             .map(|(index, _)| index)
             .collect()
     }
@@ -150,7 +150,7 @@ impl SymbolIndex {
             if self
                 .symbols
                 .get(index)
-                .is_some_and(|symbol| symbol.kind == "function")
+                .is_some_and(|symbol| symbol.is_function())
             {
                 found.push(index);
             }
@@ -174,7 +174,7 @@ impl SymbolIndex {
                 continue;
             }
             let Some(index) = self.symbols.iter().position(|symbol| {
-                symbol.kind == "function" && symbol.path == *path && origin_is(&call.origin, symbol)
+                symbol.is_function() && symbol.path == *path && origin_is(&call.origin, symbol)
             }) else {
                 continue;
             };
@@ -253,7 +253,7 @@ impl SymbolIndex {
             if self
                 .symbols
                 .get(index)
-                .is_some_and(|symbol| symbol.kind == "function")
+                .is_some_and(|symbol| symbol.is_function())
             {
                 found.push(index);
             }
@@ -277,7 +277,7 @@ impl SymbolIndex {
                 continue;
             }
             let Some(index) = self.symbols.iter().position(|symbol| {
-                symbol.kind == "function" && call_targets_symbol(&call.target, symbol)
+                symbol.is_function() && call_targets_symbol(&call.target, symbol)
             }) else {
                 continue;
             };

@@ -321,7 +321,10 @@ pub(super) fn call_node_widget_id(
     egui::Id::unique((super::explain::pane_salt(pane), "call-node", index, address))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one node paint needs its geometry, tone, and hover state"
+)]
 pub(super) fn paint_node(
     ui: &mut egui::Ui,
     origin: egui::Pos2,
@@ -551,14 +554,14 @@ impl super::ReviewApp {
             let at = line.or(session.highlight_line);
             if let Some(line) = at
                 && let Some(pinned) = session.index.pin(name, &from_file, line)
-                && pinned.best.kind == "function"
+                && pinned.best.is_function()
             {
                 let symbol = pinned.best.clone();
                 return Ok((session.index.call_path_for(&symbol.address), Some(symbol)));
             }
             let resolved = session.index.resolve_at(name, &from_file, at);
             match resolved {
-                Some(resolved) if resolved.unique && resolved.best.kind == "function" => {
+                Some(resolved) if resolved.unique && resolved.best.is_function() => {
                     let symbol = resolved.best.clone();
                     Ok((session.index.call_path_for(&symbol.address), Some(symbol)))
                 }

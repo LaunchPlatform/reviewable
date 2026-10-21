@@ -136,14 +136,15 @@ pub(super) fn caller_symbol<'a>(index: &'a SymbolIndex, id: &str) -> Option<&'a 
     if let Some(symbol) = index
         .symbols
         .iter()
-        .find(|symbol| symbol.address == id && symbol.kind == "function")
+        .find(|symbol| symbol.address == id && symbol.is_function())
     {
         return Some(symbol);
     }
     let (path, line, _) = parse_node_id(id)?;
-    index.symbols.iter().find(|symbol| {
-        symbol.path == path && symbol.start_line == line && symbol.kind == "function"
-    })
+    index
+        .symbols
+        .iter()
+        .find(|symbol| symbol.path == path && symbol.start_line == line && symbol.is_function())
 }
 
 /// Display name from a symbol address or a legacy `path:line:name` id.

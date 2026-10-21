@@ -8,8 +8,8 @@ use reviewable_model::ResolvedId;
 use reviewable_model::TreeDef;
 use reviewable_model::resolve_kept;
 
-use super::BINDING;
 use super::FIELD;
+use super::FUNCTION;
 use super::NameRole;
 use super::Resolved;
 use super::Symbol;
@@ -100,7 +100,7 @@ impl SymbolIndex {
     ) -> bool {
         self.resolve_at_column(name, from_file, line, column, role)
             .is_some_and(|resolved| {
-                resolved.unique && resolved.best.kind != BINDING && resolved.best.kind != FIELD
+                resolved.unique && !resolved.best.is_binding() && !resolved.best.is_field()
             })
     }
 
@@ -111,7 +111,7 @@ impl SymbolIndex {
         let position = symbols
             .iter()
             .position(|symbol| {
-                symbol.path == path && symbol.start_line == line && symbol.kind == FIELD
+                symbol.path == path && symbol.start_line == line && symbol.is_field()
             })
             .or_else(|| {
                 symbols
@@ -119,7 +119,7 @@ impl SymbolIndex {
                     .position(|symbol| symbol.path == path && symbol.start_line == line)
             })?;
         let best = symbols[position];
-        let role = if best.kind == FIELD {
+        let role = if best.is_field() {
             NameRole::Field
         } else {
             NameRole::Value
@@ -273,7 +273,7 @@ impl SymbolIndex {
         let mut same = Vec::new();
         let mut other = Vec::new();
         for (index, symbol) in self.symbols.iter().enumerate() {
-            if symbol.name != name || symbol.kind != FIELD {
+            if symbol.name != name || !symbol.is_field() {
                 continue;
             }
             if symbol.path == from_file {
@@ -384,7 +384,7 @@ fn tree_keeps(kind: u8, role: NameRole) -> bool {
 fn display_keeps(kind: &str, role: NameRole) -> bool {
     match role {
         NameRole::Field => kind == FIELD,
-        NameRole::Method => kind == "function" || kind == FIELD,
+        NameRole::Method => kind == FUNCTION || kind == FIELD,
         NameRole::Value => kind != FIELD,
     }
 }

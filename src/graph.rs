@@ -266,7 +266,7 @@ fn kind_of(index: &SymbolIndex, site: &CallSite) -> String {
             symbol.name == site.name && symbol.path == site.path && symbol.start_line == site.line
         })
         .map(|symbol| symbol.kind.clone())
-        .unwrap_or_else(|| "function".to_owned())
+        .unwrap_or_else(|| crate::symbols::FUNCTION.to_owned())
 }
 
 struct Placed {

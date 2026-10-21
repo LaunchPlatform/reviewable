@@ -79,6 +79,20 @@ pub struct Symbol {
     pub address: String,
 }
 
+impl Symbol {
+    pub fn is_function(&self) -> bool {
+        self.kind == FUNCTION
+    }
+
+    pub fn is_field(&self) -> bool {
+        self.kind == FIELD
+    }
+
+    pub fn is_binding(&self) -> bool {
+        self.kind == BINDING
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CallSite {
     pub name: String,
@@ -107,7 +121,10 @@ pub struct CallPath {
     pub chains: Vec<Vec<CallSite>>,
     /// Direct callees of [`Self::address`] only. The caller diagram does not
     /// draw these boxes. Callers of this path, including tests, read the list.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the caller diagram does not draw callees yet")
+    )]
     pub callees: Vec<CallSite>,
     pub truncated: bool,
     pub definitions: usize,
@@ -121,6 +138,8 @@ pub struct SymbolIndex {
     file_at: HashMap<String, usize>,
     /// Parallel to `symbols`: file index and packed symbol id.
     origin: Vec<(u32, u32)>,
+    /// Inverse of `origin`, so a packed id finds its symbol without a scan.
+    position: HashMap<(u32, u32), usize>,
     tree: TreeModel,
     pub files_indexed: usize,
     pub files_skipped: usize,
@@ -140,7 +159,7 @@ impl SymbolIndex {
             .iter()
             .filter(|symbol| {
                 symbol.path == path
-                    && symbol.kind == "function"
+                    && symbol.is_function()
                     && symbol.start_line <= line
                     && line <= symbol.end_line
             })
@@ -148,18 +167,12 @@ impl SymbolIndex {
     }
 
     fn symbol_position(&self, file_index: u32, packed_id: u32) -> Option<usize> {
-        self.origin
-            .iter()
-            .position(|(file, packed)| *file == file_index && *packed == packed_id)
+        self.position.get(&(file_index, packed_id)).copied()
     }
 
     fn symbol_in(&self, file_index: usize, id: u32) -> Option<&Symbol> {
-        let file_index = u32::try_from(file_index).unwrap_or(u32::MAX);
-        let position = self
-            .origin
-            .iter()
-            .position(|(file, packed)| *file == file_index && *packed == id)?;
-        self.symbols.get(position)
+        let file_index = u32::try_from(file_index).ok()?;
+        self.symbols.get(self.symbol_position(file_index, id)?)
     }
 
     fn packed(&self, path: &str) -> Option<&PackedFile> {
@@ -188,7 +201,7 @@ impl SymbolIndex {
             if file.model.symbols.len() > MAX_SYMBOLS_PER_FILE {
                 self.truncated = true;
             }
-            let file_index = self.files.len();
+            let file_index = u32::try_from(self.files.len()).unwrap_or(u32::MAX);
             let base = Address::worktree(&file.path);
             for (packed_id, symbol) in file.model.symbols.iter().copied().enumerate() {
                 let id = u32::try_from(packed_id).unwrap_or(NONE);
@@ -199,12 +212,12 @@ impl SymbolIndex {
                     .cloned()
                     .unwrap_or_else(|| "_".to_owned());
                 let address = symbol_address(&base, &file.model, id).unwrap_or_default();
-                self.origin
-                    .push((u32::try_from(file_index).unwrap_or(u32::MAX), id));
+                self.position.insert((file_index, id), self.symbols.len());
+                self.origin.push((file_index, id));
                 self.symbols
                     .push(project_symbol(&file, &symbol, &name, address));
             }
-            self.file_at.insert(file.path.clone(), file_index);
+            self.file_at.insert(file.path.clone(), self.files.len());
             self.files.push(file);
         }
         self.files_indexed = self.files.len();
@@ -264,7 +277,7 @@ fn parent_name(file: &PackedFile, parent: u32) -> Option<String> {
 
 fn display_kind(kind: u8) -> &'static str {
     match kind {
-        KIND_FN => "function",
+        KIND_FN => FUNCTION,
         KIND_VAR => BINDING,
         KIND_IFACE => "interface",
         KIND_MOD => "module",
@@ -313,7 +326,11 @@ fn body_text(src: &str, start: u32, end: u32) -> String {
     text[..end].to_owned()
 }
 
+/// [`Symbol::kind`] of a function or method.
+pub const FUNCTION: &str = "function";
+/// [`Symbol::kind`] of a parameter, a local, or a loop variable.
 const BINDING: &str = "binding";
+/// [`Symbol::kind`] of a struct, enum, class, or property field.
 const FIELD: &str = "field";
 
 pub fn line_note_address(commit: Option<&str>, path: &str, start: u32, end: u32) -> String {
