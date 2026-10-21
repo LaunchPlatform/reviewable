@@ -3,9 +3,11 @@
 use super::deletions::deletion_target;
 use super::dragged_split_ratio;
 use super::hover::pointer_over_toolbar;
-use super::hover::toolbar_anchor;
+use super::hover::toolbar_pose;
 use super::pointer::PointerClaim;
 use super::pointer::PointerIntent;
+use super::pointer::code_row_owns_pointer;
+use super::pointer::deletion_mark_owns_pointer;
 use super::pointer::other_widget_owns;
 use super::pointer::pointer_frame;
 use super::pointer::pointer_intent;
@@ -116,8 +118,8 @@ impl crate::ui::ReviewApp {
         {
             jump.place_caret = false;
         }
-        let row_owns = self.code.owns_pointer;
-        let mark_owns = self.code.mark_owns_pointer;
+        let row_owns = code_row_owns_pointer(ctx, &self.code.geoms, input.pos);
+        let mark_owns = deletion_mark_owns_pointer(ctx, &self.code.deletion_marks, input.pos);
         let other_owns = other_widget_owns(ctx, row_owns, mark_owns);
         let press_in_code = press_started_in_code(
             input.press_origin,
@@ -337,7 +339,8 @@ impl crate::ui::ReviewApp {
         cmds: &mut Vec<Cmd>,
     ) -> Option<egui::Rect> {
         let hover = self.hover.clone()?;
-        let (pos, pivot) = toolbar_anchor(hover.token, ctx.viewport_rect());
+        let pointer = ctx.input(|input| input.pointer.hover_pos());
+        let (pos, pivot) = toolbar_pose(hover.token, ctx.viewport_rect(), hover.bar, pointer);
         let shown = egui::Area::new(egui::Id::unique("ident-toolbar"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)

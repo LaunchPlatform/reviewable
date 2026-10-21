@@ -328,6 +328,7 @@ impl eframe::App for super::ReviewApp {
                         draft_focus: &mut self.draft_focus,
                         open_list: &mut self.notes_open,
                     },
+                    hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());

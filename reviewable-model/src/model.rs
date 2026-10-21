@@ -743,7 +743,9 @@ fn children(
 /// A direct call binds only when one symbol address wins. Several overloads
 /// stay a candidate list. A method call on an unknown receiver, a dynamic
 /// call, and a name hidden by a local stay unresolved. They do not attach to
-/// another symbol that happens to use the same display name.
+/// another symbol that happens to use the same display name. A `self` call
+/// binds to the one method of that name on the same type, including a method
+/// declared in another impl block.
 pub fn resolve_call_site(file: &PackedFile, index: usize) -> ResolvedId {
     let Some(site) = file.sites.get(index).copied() else {
         return ResolvedId::Candidates(Vec::new());
@@ -772,7 +774,9 @@ pub fn call_owner(file: &PackedFile, site: &PackedSite) -> String {
     if site.form == CALL_METHOD && receiver
         || site.form == CALL_SCOPED && is_receiver_word(qualifier)
     {
-        return enclosing_type_name(file, site.origin).unwrap_or_default();
+        return enclosing_type_name(file, site.origin)
+            .map(|name| implemented_type(&name).to_owned())
+            .unwrap_or_default();
     }
     if site.form == CALL_METHOD && type_ids_named(file, qualifier).len() == 1 {
         return qualifier.to_owned();
@@ -828,7 +832,7 @@ fn resolve_method_call(file: &PackedFile, site: &PackedSite) -> ResolvedId {
         let Some(type_id) = enclosing_type(file, site.origin) else {
             return ResolvedId::Candidates(Vec::new());
         };
-        return methods_of(file, &[type_id], site.name);
+        return methods_of(file, &type_scope(file, type_id), site.name);
     }
     let types = type_ids_named(file, qualifier);
     if types.len() == 1 {
@@ -843,7 +847,7 @@ fn resolve_scoped_call(file: &PackedFile, site: &PackedSite) -> ResolvedId {
         let Some(type_id) = enclosing_type(file, site.origin) else {
             return ResolvedId::Candidates(Vec::new());
         };
-        return methods_of(file, &[type_id], site.name);
+        return methods_of(file, &type_scope(file, type_id), site.name);
     }
     let types = type_ids_named(file, qualifier);
     if !types.is_empty() {
@@ -894,6 +898,42 @@ fn method_outside_type(file: &PackedFile, id: u32, byte: u32) -> bool {
         return false;
     }
     !(parent.span_start <= byte && byte < parent.span_end)
+}
+
+/// The type an impl block is for. `Trait for Type` is `Type`. An inherent impl
+/// is already the type. Other labels stay as written.
+pub(crate) fn implemented_type(label: &str) -> &str {
+    label
+        .rsplit_once(" for ")
+        .map(|(_, ty)| ty)
+        .unwrap_or(label)
+}
+
+/// Impl blocks of the same type as `type_id`, or just that symbol.
+///
+/// Rust methods live on the impl, not on the struct. `self.method(` inside
+/// `impl Trait for Type` still names a method declared in `impl Type`.
+fn type_scope(file: &PackedFile, type_id: u32) -> Vec<u32> {
+    let Some(symbol) = file.symbols.get(type_id as usize) else {
+        return Vec::new();
+    };
+    if symbol.kind != KIND_IMPL {
+        return vec![type_id];
+    }
+    let ty = implemented_type(site_string(file, symbol.name)).to_owned();
+    if ty.is_empty() {
+        return vec![type_id];
+    }
+    let mut ids = Vec::new();
+    for (index, other) in file.symbols.iter().enumerate() {
+        if other.kind != KIND_IMPL {
+            continue;
+        }
+        if implemented_type(site_string(file, other.name)) == ty {
+            ids.push(u32::try_from(index).unwrap_or(NONE));
+        }
+    }
+    if ids.is_empty() { vec![type_id] } else { ids }
 }
 
 fn methods_of(file: &PackedFile, types: &[u32], name: u32) -> ResolvedId {

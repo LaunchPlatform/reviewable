@@ -165,6 +165,26 @@ pub(in crate::ui) fn relocated_token(
     }
 }
 
+/// Where the toolbar paints.
+///
+/// A pointer that is already on the bar keeps that rect. A wheel can then
+/// scroll the code without sliding the bar off the pointer, which would
+/// dismiss it on the next frame. The symbol token still moves with the code.
+/// Once the pointer leaves the bar, the bar anchors to the token again.
+pub(super) fn toolbar_pose(
+    token: egui::Rect,
+    screen: egui::Rect,
+    bar: Option<egui::Rect>,
+    pointer: Option<egui::Pos2>,
+) -> (egui::Pos2, egui::Align2) {
+    if let Some(bar) = bar
+        && pointer.is_some_and(|pos| bar.contains(pos))
+    {
+        return (bar.left_top(), egui::Align2::LEFT_TOP);
+    }
+    toolbar_anchor(token, screen)
+}
+
 /// Top-left of the hover toolbar, just above or below the symbol.
 pub(super) fn toolbar_anchor(token: egui::Rect, screen: egui::Rect) -> (egui::Pos2, egui::Align2) {
     if token.top() > screen.top() + 52.0 {

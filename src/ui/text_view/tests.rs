@@ -360,6 +360,7 @@ fn hover_geom(
     galley: std::sync::Arc<egui::Galley>,
 ) -> crate::ui::RowGeom {
     crate::ui::RowGeom {
+        id: egui::Id::NULL,
         row: 0,
         side,
         origin,
@@ -370,6 +371,20 @@ fn hover_geom(
         galley,
         line_no: Some(line),
     }
+}
+
+#[test]
+fn wheel_over_the_toolbar_keeps_the_bar_under_the_pointer() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+    let token = egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(180.0, 218.0));
+    let moved = token.translate(egui::vec2(0.0, -80.0));
+    let bar = egui::Rect::from_min_max(egui::pos2(100.0, 160.0), egui::pos2(280.0, 188.0));
+    let (pos, pivot) = super::hover::toolbar_pose(moved, screen, Some(bar), Some(bar.center()));
+    assert_eq!(pos, bar.left_top());
+    assert_eq!(pivot, egui::Align2::LEFT_TOP);
+    let (follow, _) = super::hover::toolbar_pose(moved, screen, Some(bar), Some(moved.center()));
+    let (anchored, _) = super::hover::toolbar_anchor(moved, screen);
+    assert_eq!(follow, anchored);
 }
 
 #[test]
@@ -440,6 +455,7 @@ fn drag_maps_to_source_range() {
 #[test]
 fn deletion_press_hits_the_mark_then_the_frame_then_outside() {
     let marks = [crate::ui::DeletionGeom {
+        id: egui::Id::NULL,
         index: 0,
         rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(40.0, 38.0)),
     }];
@@ -701,66 +717,6 @@ fn code_claim() -> super::pointer::PointerClaim {
 }
 
 #[test]
-fn scrollbar_press_does_not_select_the_text_under_it() {
-    let mut claim = code_claim();
-    claim.over_text = true;
-    claim.code_owns_pointer = false;
-    claim.other_owns_pointer = true;
-    assert_eq!(
-        super::pointer::pointer_intent(claim),
-        super::pointer::PointerIntent::None
-    );
-}
-
-#[test]
-fn nav_button_click_does_not_open_the_note_dialogue() {
-    let mut claim = code_claim();
-    claim.over_gutter = true;
-    claim.press_in_code = false;
-    claim.code_owns_pointer = false;
-    claim.other_owns_pointer = true;
-    assert_eq!(
-        super::pointer::pointer_intent(claim),
-        super::pointer::PointerIntent::None
-    );
-    claim.pressed = false;
-    claim.down = false;
-    claim.released = true;
-    assert_eq!(
-        super::pointer::pointer_intent(claim),
-        super::pointer::PointerIntent::None
-    );
-}
-
-#[test]
-fn press_in_the_code_viewport_selects_text_and_can_open_a_note() {
-    let mut text = code_claim();
-    text.over_text = true;
-    assert_eq!(
-        super::pointer::pointer_intent(text),
-        super::pointer::PointerIntent::SelectText
-    );
-
-    let mut gutter = code_claim();
-    gutter.over_gutter = true;
-    assert_eq!(
-        super::pointer::pointer_intent(gutter),
-        super::pointer::PointerIntent::StartNote
-    );
-
-    gutter.pressed = false;
-    gutter.down = false;
-    gutter.released = true;
-    gutter.noting = true;
-    gutter.code_owns_pointer = false;
-    gutter.press_in_code = false;
-    assert_eq!(
-        super::pointer::pointer_intent(gutter),
-        super::pointer::PointerIntent::OpenNote
-    );
-}
-
-#[test]
 fn code_drag_keeps_selecting_when_the_pointer_crosses_a_bar() {
     let mut claim = code_claim();
     claim.pressed = false;
@@ -837,4 +793,481 @@ fn split_block_column_does_not_cross_the_divider() {
     assert!(left_x + left_w <= right_x + 0.01);
     assert!((left_x + left_w + super::SPLIT_GAP - right_x).abs() < 0.01);
     assert!((right_x + right_w - full).abs() < 0.01);
+}
+
+fn open_file_app() -> crate::ui::ReviewApp {
+    let mut app = crate::ui::ReviewApp::new(None);
+    let lines = (0..48)
+        .map(|index| format!("abcdefghijklmnopqrstuvwxyz 0123456789 line {index}"))
+        .collect();
+    app.session = Some(crate::ui::Session {
+        root: std::path::PathBuf::from("/tmp/reviewable-gesture"),
+        branches: vec!["main".to_owned()],
+        default_branch: "main".to_owned(),
+        review_branch: "main".to_owned(),
+        base_branch: "main".to_owned(),
+        review_oid: String::new(),
+        base_oid: String::new(),
+        three_dot: false,
+        compare_note: String::new(),
+        changes: Vec::new(),
+        tree: crate::worktree::TreeNode {
+            name: String::new(),
+            rel: String::new(),
+            is_dir: true,
+            children: Vec::new(),
+        },
+        tree_truncated: false,
+        index: crate::symbols::SymbolIndex::default(),
+        index_ready: false,
+        center: crate::ui::Center::File {
+            path: "src/demo.rs".to_owned(),
+            lines,
+            truncated: false,
+        },
+        explain: crate::ui::explain::ExplainPanes::default(),
+        highlights: None,
+        highlight_line: None,
+        scroll_line: None,
+        scroll_row: None,
+        scroll_name: String::new(),
+        land_name: String::new(),
+    });
+    app
+}
+
+fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
+    let mut mode = app.diff_mode;
+    let mut divider = None;
+    let mut track = None;
+    let mut cmds = Vec::new();
+    let mut find_frame = None;
+    let gutter_span = app.gutter.as_ref().map(|drag| {
+        let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
+        (drag.side, start, end)
+    });
+    let occurrence = app.occurrence.clone();
+    let tab_id = app.tabs.active().id;
+    let hunk_at = app.hunk_at;
+    let note_count = app.notes.len();
+    let ratio = app.split_ratio;
+    super::paint_center(
+        ui,
+        super::CenterPaint {
+            session: app.session.as_ref(),
+            mode: &mut mode,
+            scroll_line: None,
+            pulse: 0.0,
+            code: &mut app.code,
+            split_ratio: ratio,
+            divider: &mut divider,
+            track: &mut track,
+            cmds: &mut cmds,
+            tab_id,
+            occurrence: occurrence.as_deref(),
+            gutter_span,
+            hunk_at,
+            note_count,
+            find_hits: &[],
+            find_active: None,
+            find_frame: &mut find_frame,
+            open_deletion: &mut app.open_deletion,
+            deletion_popup: &mut app.deletion_popup,
+            notes: crate::ui::notes::NoteUi {
+                notes: &mut app.notes,
+                draft: &mut app.draft,
+                edit_id: &mut app.note_edit_id,
+                draft_scroll: &mut app.draft_scroll,
+                draft_focus: &mut app.draft_focus,
+                open_list: &mut app.notes_open,
+            },
+            hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
+        },
+    );
+    app.diff_mode = mode;
+    app.find_frame = find_frame;
+}
+
+/// One real frame: the same begin, paint, and finish the window uses.
+fn run_code_frame(
+    app: &mut crate::ui::ReviewApp,
+    ctx: &egui::Context,
+    time: f64,
+    pos: Option<egui::Pos2>,
+    press: Option<bool>,
+) -> egui::Rect {
+    let mut events = Vec::new();
+    if let Some(pos) = pos {
+        events.push(egui::Event::PointerMoved(pos));
+        if let Some(pressed) = press {
+            events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 640.0),
+        )),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let mut notes_rect = None;
+    let output = ctx.run_ui(input, |ui| {
+        ui.ctx().set_visuals(egui::Visuals::dark());
+        app.begin_frame_selection(ui.ctx());
+        let notes = ui.button("Notes");
+        notes_rect = Some(notes.rect);
+        paint_open_file(app, ui);
+        app.finish_frame_selection(ui.ctx());
+    });
+    output.drop_without_applying_deltas();
+    notes_rect.expect("notes button")
+}
+
+#[test]
+fn dragging_a_code_row_selects_text() {
+    let mut app = open_file_app();
+    let ctx = egui::Context::default();
+    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    let geom = app.code.geoms.first().expect("a code row is on screen");
+    let start = egui::pos2(geom.origin.x + 6.0, geom.rect.center().y);
+    let end = egui::pos2(geom.origin.x + 96.0, geom.rect.center().y);
+    assert!(
+        geom.rect.contains(start) && start.x >= geom.origin.x,
+        "drag must start on the code text"
+    );
+    run_code_frame(&mut app, &ctx, 0.2, Some(start), None);
+    run_code_frame(&mut app, &ctx, 0.3, Some(start), Some(true));
+    run_code_frame(&mut app, &ctx, 0.4, Some(end), None);
+    run_code_frame(&mut app, &ctx, 0.5, Some(end), Some(false));
+    let selection = app
+        .code
+        .selection
+        .expect("a drag that starts on a code row selects text");
+    let text = super::selection::selected_text(
+        app.session.as_ref().expect("file"),
+        app.diff_mode,
+        selection,
+    );
+    assert!(
+        text.chars().count() >= 2,
+        "drag produced {text:?} from {selection:?}"
+    );
+    assert!(app.draft.is_none(), "a text drag does not open a note");
+}
+
+#[test]
+fn dragging_the_gutter_opens_a_note_draft() {
+    let mut app = open_file_app();
+    let ctx = egui::Context::default();
+    run_code_frame(&mut app, &ctx, 0.1, None, None);
+    let geom = app.code.geoms.first().expect("a code row is on screen");
+    let start = egui::pos2(geom.rect.left() + 12.0, geom.rect.center().y);
+    let end = egui::pos2(start.x, start.y + super::ROW_H * 2.0);
+    assert!(
+        geom.rect.contains(start) && start.x < geom.origin.x,
+        "drag must start in the gutter"
+    );
+    run_code_frame(&mut app, &ctx, 0.2, Some(start), None);
+    run_code_frame(&mut app, &ctx, 0.3, Some(start), Some(true));
+    run_code_frame(&mut app, &ctx, 0.4, Some(end), None);
+    run_code_frame(&mut app, &ctx, 0.5, Some(end), Some(false));
+    let draft = app
+        .draft
+        .as_ref()
+        .expect("a gutter drag opens a note draft");
+    assert_eq!(draft.path, "src/demo.rs");
+    assert!(
+        draft.end_line > draft.start_line,
+        "the drag should cover more than one line, got {draft:?}"
+    );
+    assert!(
+        app.code.selection.is_none(),
+        "a gutter drag does not select text"
+    );
+}
+
+#[test]
+fn scrollbar_and_nav_presses_do_not_select_text_or_open_a_note() {
+    let mut app = open_file_app();
+    let ctx = egui::Context::default();
+    let notes = run_code_frame(&mut app, &ctx, 0.1, None, None);
+    let viewport = app.code.viewport.expect("code viewport");
+    assert!(
+        notes.bottom() <= viewport.top() + 1.0,
+        "the nav button must sit outside the code rows"
+    );
+    let notes_at = notes.center();
+    run_code_frame(&mut app, &ctx, 0.2, Some(notes_at), None);
+    run_code_frame(&mut app, &ctx, 0.3, Some(notes_at), Some(true));
+    let notes = run_code_frame(&mut app, &ctx, 0.4, Some(notes_at), Some(false));
+    assert!(
+        notes.contains(notes_at),
+        "release missed the nav button at {notes_at:?}"
+    );
+    assert!(
+        app.code.selection.is_none(),
+        "a nav button press selected text"
+    );
+    assert!(app.draft.is_none(), "a nav button press opened a note");
+
+    let viewport = app.code.viewport.expect("code viewport");
+    let on_bar = egui::pos2(viewport.right() - 4.0, viewport.top() + 40.0);
+    let dragged = egui::pos2(on_bar.x, on_bar.y + 160.0);
+    let before = app.code.scroll_offset;
+    run_code_frame(&mut app, &ctx, 0.5, Some(on_bar), None);
+    run_code_frame(&mut app, &ctx, 0.6, Some(on_bar), Some(true));
+    run_code_frame(&mut app, &ctx, 0.7, Some(dragged), None);
+    run_code_frame(&mut app, &ctx, 0.8, Some(dragged), Some(false));
+    let offset = app.code.scroll_offset.expect("scroll offset");
+    assert!(
+        offset.y > 1.0 && before.is_none_or(|prev| (offset.y - prev.y).abs() > 1.0),
+        "the press missed the scrollbar, offset {offset:?} was {before:?}"
+    );
+    assert!(
+        app.code.selection.is_none(),
+        "a scrollbar press selected the text under it"
+    );
+    assert!(app.draft.is_none(), "a scrollbar press opened a note");
+}
+
+#[test]
+fn self_method_call_is_the_hover_target_and_an_unknown_show_is_not() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir =
+        std::env::temp_dir().join(format!("reviewable-ui-self-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    let source = "\
+struct ReviewApp;
+impl super::ReviewApp {
+    fn poll_index(&mut self) {}
+    fn poll_highlight(&mut self) {}
+}
+impl eframe::App for super::ReviewApp {
+    fn logic(&mut self) {
+        self.poll_index(ctx);
+        self.poll_highlight(ctx);
+    }
+}
+fn show() {}
+fn foreign() {
+    something.show();
+}
+";
+    std::fs::write(dir.join("src/app.rs"), source).unwrap();
+    let index = crate::symbols::index_repo(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let call = "        self.poll_index(ctx);";
+    let call_line = source[..source.find(call).unwrap()]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count() as u32
+        + 1;
+    let call_col = call.find("poll_index").unwrap() as u32;
+    let method = index
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "poll_index" && symbol.path == "src/app.rs")
+        .expect("poll_index");
+    let resolved = index
+        .resolve_at_byte("poll_index", "src/app.rs", call_line, call_col)
+        .expect("self.poll_index( resolves");
+    assert!(resolved.unique);
+    assert_eq!(resolved.best.address, method.address);
+    assert_eq!(
+        super::row::hovered_underline_names(
+            call,
+            &[],
+            &index,
+            "src/app.rs",
+            call_line,
+            Some("poll_index"),
+            Some(call_col),
+        ),
+        vec!["poll_index".to_owned()]
+    );
+    let show = "    something.show();";
+    let show_line = source[..source.find(show).unwrap()]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count() as u32
+        + 1;
+    let show_col = show.find("show").unwrap() as u32;
+    assert!(
+        super::row::hovered_underline_names(
+            show,
+            &[],
+            &index,
+            "src/app.rs",
+            show_line,
+            Some("show"),
+            Some(show_col),
+        )
+        .is_empty()
+    );
+    assert!(
+        index
+            .resolve_at_byte("show", "src/app.rs", show_line, show_col)
+            .is_none_or(|hit| !hit.unique)
+    );
+}
+
+#[test]
+fn wheel_over_the_toolbar_changes_code_scroll_and_a_scrollbar_does_not() {
+    let offset = egui::vec2(8.0, 120.0);
+    let delta = egui::vec2(0.0, -36.0);
+    let toolbar = egui::Rect::from_min_max(egui::pos2(40.0, 40.0), egui::pos2(240.0, 68.0));
+    let scrollbar = egui::Rect::from_min_max(egui::pos2(880.0, 40.0), egui::pos2(896.0, 520.0));
+    assert!(!toolbar.intersects(scrollbar));
+    let moved = super::wheel::code_scroll_after_wheel(
+        offset,
+        delta,
+        toolbar.center(),
+        toolbar,
+        &[scrollbar],
+    );
+    assert_ne!(moved, offset);
+    assert_eq!(moved, offset - delta);
+    let held = super::wheel::code_scroll_after_wheel(
+        offset,
+        delta,
+        scrollbar.center(),
+        toolbar,
+        &[scrollbar],
+    );
+    assert_eq!(held, offset);
+}
+
+#[test]
+fn wheel_over_the_painted_toolbar_scrolls_and_the_scrollbar_stays_the_same() {
+    let over_toolbar = wheel_delta(true, false);
+    assert!(
+        over_toolbar.abs() > 0.5,
+        "a wheel whose pointer is inside the toolbar should move the code, got {over_toolbar}"
+    );
+    let bar = wheel_delta(false, true);
+    let bar_with_toolbar = wheel_delta(true, true);
+    assert!(
+        (bar - bar_with_toolbar).abs() < 0.5,
+        "a wheel on the scrollbar changed from {bar} to {bar_with_toolbar} when the toolbar was open"
+    );
+}
+
+fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
+    let mut app = open_file_app();
+    let ctx = egui::Context::default();
+    let _ = run_wheel_frame(&mut app, &ctx, 0.20, None, None, None);
+    let viewport = app.code.viewport.expect("code viewport");
+    let requested = egui::Rect::from_min_size(
+        egui::pos2(viewport.left() + 96.0, viewport.top() + 40.0),
+        egui::vec2(180.0, 28.0),
+    );
+    assert!(viewport.contains(requested.center()));
+    let painted = if toolbar {
+        let painted =
+            run_wheel_frame(&mut app, &ctx, 0.30, None, None, Some(requested)).expect("toolbar");
+        app.hover = Some(crate::ui::Hover {
+            name: "line".to_owned(),
+            file: "src/demo.rs".to_owned(),
+            line: Some(2),
+            start: 0,
+            end: 4,
+            side: 0,
+            token: egui::Rect::from_min_size(
+                egui::pos2(requested.left(), requested.bottom() + 8.0),
+                egui::vec2(48.0, super::ROW_H),
+            ),
+            bar: Some(painted),
+            explain: None,
+        });
+        Some(painted)
+    } else {
+        None
+    };
+    let before = app.code.scroll_offset.unwrap_or(egui::Vec2::ZERO);
+    let pointer = if on_scrollbar {
+        let at = egui::pos2(viewport.right() - 4.0, viewport.center().y);
+        assert!(
+            painted.is_none_or(|bar| !bar.contains(at)),
+            "the scrollbar probe must sit outside the toolbar"
+        );
+        at
+    } else {
+        painted.expect("toolbar wheel").center()
+    };
+    let _ = run_wheel_frame(
+        &mut app,
+        &ctx,
+        0.40,
+        Some(pointer),
+        Some(egui::vec2(0.0, -4.0)),
+        toolbar.then_some(requested),
+    );
+    let after = app.code.scroll_offset.expect("scroll offset");
+    after.y - before.y
+}
+
+fn run_wheel_frame(
+    app: &mut crate::ui::ReviewApp,
+    ctx: &egui::Context,
+    time: f64,
+    pointer: Option<egui::Pos2>,
+    wheel: Option<egui::Vec2>,
+    toolbar: Option<egui::Rect>,
+) -> Option<egui::Rect> {
+    let mut events = Vec::new();
+    if let Some(pos) = pointer {
+        events.push(egui::Event::PointerMoved(pos));
+    }
+    if let Some(delta) = wheel {
+        events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 640.0),
+        )),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let mut painted = None;
+    let output = ctx.run_ui(input, |ui| {
+        ui.ctx().set_visuals(egui::Visuals::dark());
+        app.begin_frame_selection(ui.ctx());
+        paint_open_file(app, ui);
+        if let Some(rect) = toolbar {
+            let shown = egui::Area::new(egui::Id::unique("test-hover-toolbar"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.left_top())
+                .pivot(egui::Align2::LEFT_TOP)
+                .interactable(true)
+                .movable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_size(rect.size());
+                    let _ = ui.button("Call path to here");
+                    let _ = ui.add_enabled(false, egui::Button::new("Explain"));
+                    let _ = ui.add_enabled(false, egui::Button::new("References"));
+                });
+            painted = Some(shown.response.rect);
+        }
+        app.finish_frame_selection(ui.ctx());
+    });
+    output.drop_without_applying_deltas();
+    painted
 }

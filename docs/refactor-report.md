@@ -1,10 +1,10 @@
 # Refactor report
 
-21 October 2026. Branch `refactor/code-reorg`, cut from `master` at `64a31e2`.
+21 October 2026. Branch `refactor/code-reorg`, cut from `master` at `64a31e2`, then merged with `master` at `dc7d1e6` (see [Merge with master](#merge-with-master)).
 
 ## Summary
 
-The three largest modules (`ui/text_view.rs`, `symbols.rs`, `git.rs`) and four more are now directories of small files with one job each. The `git` → `symbols` → `index_files` → `git` module cycle is gone. The gate is green: fmt, clippy with `-D warnings`, 157 tests (139 before), `cargo deny check`, and rustdoc with `-D warnings`. Fifteen more Clippy lints are enforced in the workspace. Three bugs were found and fixed. Each has a test that fails without the fix.
+The three largest modules (`ui/text_view.rs`, `symbols.rs`, `git.rs`) and four more are now directories of small files with one job each. The `git` → `symbols` → `index_files` → `git` module cycle is gone. The gate is green: fmt, clippy with `-D warnings`, 162 tests (144 on `master`), `cargo deny check`, and rustdoc with `-D warnings`. Fifteen more Clippy lints are enforced in the workspace. Three bugs were found and fixed. Each has a test that fails without the fix.
 
 - A SHA-256 repository was indexed with SHA-1 blob ids, because this gitoxide build cannot open it and there was no fallback for the object format.
 - With a wide stored Explain width, shrinking the window squeezed the center diff to zero width.
@@ -42,10 +42,10 @@ Problems found on review:
 
 | Tool | Before | After |
 | --- | --- | --- |
-| `cargo build` / `cargo test` | green, 139 tests | green, 157 tests |
+| `cargo build` / `cargo test` | green, 139 tests | green, 157 tests; 162 after the merge |
 | `cargo fmt --check` | clean | clean |
 | `cargo clippy --all-targets --all-features -D warnings` | clean | clean, with 15 more lints enforced |
-| Clippy pedantic + nursery survey | 396 findings | 337 findings |
+| Clippy pedantic + nursery survey | 396 findings | 337 findings; 347 after the merge |
 | `cargo machete` | no unused dependencies | no unused dependencies |
 | `cargo audit` (548 crates) | 0 vulnerabilities, 4 unmaintained warnings | same, ignored in `deny.toml` with reasons |
 | `cargo deny check` | no `deny.toml` | advisories, bans, licenses, sources ok |
@@ -162,18 +162,18 @@ shell/
   history.rs            295   tab strip and back/forward history
   notes.rs              133   local review notes
 symbols/
-  mod.rs                368   SymbolIndex, kinds, projection from the file model
+  mod.rs                369   SymbolIndex, kinds, projection from the file model
   resolve.rs            390   name resolution and roles
   call_graph.rs         322   callers and call paths
   call_sites.rs         359   located call sites
   packed.rs              60   PackedFile line and byte arithmetic
   index_files.rs        211   working-tree indexer
   identity_tests.rs   1,019   tests only (was symbol_identity.rs)
-  tests.rs            1,810
+  tests.rs            1,873
 test_support.rs          79   TempDir and git helper for tests
 ui/
   app/
-    mod.rs              540   ReviewApp::new, eframe::App, top and status bars
+    mod.rs              541   ReviewApp::new, eframe::App, top and status bars
     commands.rs         156   Cmd dispatch
     find_bar.rs         188   find-bar glue
     icons.rs             50   Phosphor icon font and buttons
@@ -185,22 +185,23 @@ ui/
   explain.rs          1,253
   file_icons.rs         420
   find.rs             1,219
-  mod.rs                423
+  mod.rs                420
   notes.rs              392
   sidebar.rs            211
   tabs.rs               741
   text_view/
-    mod.rs              641   paint_center, spans, view keys, re-exports
-    pointer.rs          172   which widget owns the pointer
+    mod.rs              662   paint_center, spans, view keys, re-exports
+    pointer.rs          209   which widget owns the pointer
     idents.rs           241   identifier scanning
     selection.rs        334   text selection and copy
-    hover.rs            200   hover toolbar anchoring
-    row.rs              623   row painting, colors, underlines
+    hover.rs            220   hover toolbar anchoring
+    row.rs              625   row painting, colors, underlines
     hunks.rs             96   hunk bar
-    deletions.rs        225   deletion marks
-    document.rs         254   scrolling and inline note blocks
-    input.rs            371   per-frame input handlers
-    tests.rs            840
+    deletions.rs        223   deletion marks
+    document.rs         277   scrolling and inline note blocks
+    input.rs            374   per-frame input handlers
+    wheel.rs             71   wheel over the hover toolbar scrolls the code
+    tests.rs          1,273
   viewer.rs             658
 worktree.rs             287   working-tree walk and file reads
 ```
@@ -240,7 +241,7 @@ Round 3, after writing this report:
 
 ## Tests and coverage
 
-157 tests pass: 142 in `reviewable`, 15 in `reviewable-model` (139 before). New tests:
+162 tests pass after the merge: 147 in `reviewable`, 15 in `reviewable-model`. `master` at `dc7d1e6` has 144. Before the merge the branch had 157 against 139 on `master` at `64a31e2`. Every test on `master` is on this branch, under the same name or, for the two `git.rs` tests that moved to `worktree.rs` and `git/cli_output.rs`, split by module. New tests:
 
 - `gitoxide_and_the_binary_agree_on_a_diverged_history`. It runs `toplevel`, `branches`, `default_branch`, `current_branch`, `merge_base`, `name_status`, `file_diff`, `blob_text`, and `object_hash` on both backends against one repository with an add, edit, delete, and rename, and requires the same result.
 - `both_backends_use_a_two_dot_diff_without_a_merge_base` and `the_binary_reports_a_missing_blob_and_rejects_a_missing_rev`.
@@ -252,7 +253,7 @@ Round 3, after writing this report:
 - `a_stored_note_orders_its_lines_and_fills_a_missing_address`.
 - Four `worktree` tests carried over with the module.
 
-Coverage from `cargo llvm-cov --workspace --all-features`:
+Coverage from `cargo llvm-cov --workspace --all-features`, measured before the merge:
 
 | | Lines | Uncovered | Line coverage |
 | --- | --- | --- | --- |
@@ -282,6 +283,27 @@ Run on Linux under X11 against this repository, with `refactor/code-reorg` as th
 - Ctrl+F found 25 matches on the focused side.
 - Closing the window exited with code 0.
 - `storybook` opened its find-bar stories through `reviewable::ui::find` and exited with code 0.
+
+## Merge with master
+
+`master` moved on after the branch was cut, with two commits: `c637868` (code-row pointer ownership from that row's response) and `dc7d1e6` (a `self` call resolves on another impl of the same type, and a wheel over the hover toolbar keeps scrolling the code). Together they added about 730 lines to `src/ui/text_view.rs`, which this branch had split. The branch merges `master` in a regular merge commit. Nothing was rebased or force pushed.
+
+Git merged `reviewable-model/src/model.rs`, `reviewable-model/src/tree.rs` (the `self` call resolution), and `src/ui/mod.rs` (`RowGeom` and `DeletionGeom` gain the widget `id`, and `CodeState` loses the `owns_pointer` flags) without conflicts. The three files the branch had split were ported by hand:
+
+- `src/ui/text_view.rs`:
+  - `ui/text_view/pointer.rs` gains `code_row_owns_pointer` and `deletion_mark_owns_pointer`, which read each row's and mark's response by id.
+  - `row.rs` and `deletions.rs` record that id instead of setting the flags.
+  - `hover.rs` gains `toolbar_pose`.
+  - The new `wheel.rs` holds `code_scroll_after_wheel`, `toolbar_scroll_offset`, and `CodeWheel`.
+  - `document.rs` applies the toolbar wheel in `scroll_document`.
+  - `mod.rs` carries `hover_bar` and the prior viewport through `PaintEnv`.
+  - `input.rs` uses the new pointer and toolbar helpers.
+- `src/ui/app.rs`: the `hover_bar` field of `CenterPaint` is set in `ui/app/mod.rs`.
+- `src/symbols.rs`: the module doc change is in `symbols/mod.rs`, and the new test is in `symbols/tests.rs`.
+
+Master's tests came across unchanged except for module paths. That includes the frame-driven gesture and wheel tests, which run `begin_frame_selection`, `paint_center`, and `finish_frame_selection` on a real `egui::Context`. Master deleted three claim-level pointer tests and replaced them with those frame tests, and the merge drops them as well. The pedantic survey rose from 337 to 347. All ten new findings are in the ported code, and none of them is an enforced lint.
+
+Smoke test after the merge, on the same setup as below: the window listed 69 changed files and indexed 72 files and 8,991 symbols. A drag on a code row selected the word under it and opened the hover toolbar. A wheel with the pointer over the toolbar scrolled the code from line 1 to line 23. The close button exited the app with no panic.
 
 ## Remaining issues
 

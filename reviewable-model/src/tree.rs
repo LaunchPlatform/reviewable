@@ -342,10 +342,26 @@ fn bare_visible(def: &TreeDef) -> bool {
 }
 
 fn on_type(symbol: &str, owner_encoded: &str) -> bool {
-    matches!(
-        parent_kind_and_name(symbol),
-        Some((kind, name)) if is_type_address_kind(kind) && name == owner_encoded
-    )
+    let Some((kind, name)) = parent_kind_and_name(symbol) else {
+        return false;
+    };
+    if !is_type_address_kind(kind) {
+        return false;
+    }
+    let name = if kind == "impl" {
+        implemented_type_encoded(name)
+    } else {
+        name
+    };
+    name == owner_encoded
+}
+
+/// `Trait%20for%20Type` is the encoded form of `Trait for Type`.
+fn implemented_type_encoded(encoded: &str) -> &str {
+    encoded
+        .rsplit_once("%20for%20")
+        .map(|(_, ty)| ty)
+        .unwrap_or(encoded)
 }
 
 fn parent_kind_and_name(symbol: &str) -> Option<(&str, &str)> {

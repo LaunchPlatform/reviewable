@@ -10,8 +10,9 @@
 //! local, and it does not jump when no field is indexed. A call `obj.name()`
 //! does not use that local. It resolves only when one function address wins.
 //! A method call on an unknown receiver stays unresolved, so it does not jump
-//! to a different function that shares the name. A value use of the name still
-//! resolves to the local.
+//! to a different function that shares the name. A `self` call in an impl
+//! resolves to a method of that same type, including one declared in another
+//! impl block. A value use of the name still resolves to the local.
 
 mod call_graph;
 mod call_sites;

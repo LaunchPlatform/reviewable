@@ -77,15 +77,16 @@ pub(super) fn paint_row(
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click_and_drag());
     let row_owns = response_owns_pointer(&response);
-    let press_in_code = press_started_in_code(
-        env.pointer.press_origin,
-        env.pointer.pos,
-        env.pointer.pressed || env.pointer.double,
-        env.code.viewport,
-    );
-    if row_owns {
-        env.code.owns_pointer = true;
-    }
+    // The viewport rect is stored after these rows paint, so it is empty here.
+    // The row response is the press that began on this row. A scrollbar or a
+    // nav button has its own response, and this one stays idle.
+    let press_in_code = row_owns
+        || press_started_in_code(
+            env.pointer.press_origin,
+            env.pointer.pos,
+            env.pointer.pressed || env.pointer.double,
+            env.code.viewport,
+        );
     let other_owns = env.pointer.pointer_in_use && !row_owns;
     let font = egui::FontId::monospace(CODE_SIZE);
     let pointer = response
@@ -170,6 +171,7 @@ pub(super) fn paint_row(
             env.code.pressed_inside = true;
         }
         env.code.geoms.push(RowGeom {
+            id: response.id,
             row,
             side,
             origin: text_pos,

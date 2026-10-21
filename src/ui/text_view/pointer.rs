@@ -1,5 +1,8 @@
 //! Which widget owns the pointer this frame, and what a press in the code means.
 
+use crate::ui::DeletionGeom;
+use crate::ui::RowGeom;
+
 #[derive(Clone, Copy)]
 pub(super) struct PointerFrame {
     pub(super) pos: Option<egui::Pos2>,
@@ -105,9 +108,43 @@ pub(super) fn response_owns_pointer(response: &egui::Response) -> bool {
     response.is_pointer_button_down_on() || response.clicked() || response.dragged()
 }
 
+/// The row's own `Response` for a press that began on that row.
+///
+/// `begin_pass` has already given the press to the widget under the pointer.
+/// A flag saved during the previous paint is still false on that press.
+pub(super) fn code_row_owns_pointer(
+    ctx: &egui::Context,
+    geoms: &[RowGeom],
+    pos: Option<egui::Pos2>,
+) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    geoms.iter().any(|geom| {
+        geom.rect.contains(pos)
+            && ctx
+                .read_response(geom.id)
+                .is_some_and(|response| response_owns_pointer(&response))
+    })
+}
+
+pub(super) fn deletion_mark_owns_pointer(
+    ctx: &egui::Context,
+    marks: &[DeletionGeom],
+    pos: Option<egui::Pos2>,
+) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    marks.iter().any(|mark| {
+        mark.rect.contains(pos)
+            && ctx
+                .read_response(mark.id)
+                .is_some_and(|response| response_owns_pointer(&response))
+    })
+}
+
 /// True when some widget other than the code row or a deletion mark has the pointer.
-/// Those two record ownership from the `Response` they allocated. This does not
-/// look them up again.
 pub(super) fn other_widget_owns(ctx: &egui::Context, code_owns: bool, mark_owns: bool) -> bool {
     if code_owns || mark_owns {
         return false;

@@ -3,7 +3,6 @@
 use super::CODE_SIZE;
 use super::PaintEnv;
 use super::ROW_H;
-use super::pointer::response_owns_pointer;
 use crate::diff::DeletionClick;
 use crate::diff::DeletionMark;
 use crate::diff::LineKind;
@@ -99,12 +98,11 @@ pub(super) fn paint_deletion_marks(
             galley,
             egui::Color32::from_rgb(255, 206, 206),
         );
-        if response_owns_pointer(&response) {
-            env.code.mark_owns_pointer = true;
-        }
-        env.code
-            .deletion_marks
-            .push(crate::ui::DeletionGeom { index, rect });
+        env.code.deletion_marks.push(crate::ui::DeletionGeom {
+            id: response.id,
+            index,
+            rect,
+        });
         x += width + 2.0;
     }
 }

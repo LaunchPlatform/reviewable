@@ -27,6 +27,7 @@ use hunks::hunk_bar;
 use pointer::PointerFrame;
 use pointer::pointer_frame;
 use row::paint_row;
+use wheel::CodeWheel;
 
 mod deletions;
 mod document;
@@ -39,6 +40,7 @@ mod row;
 mod selection;
 #[cfg(test)]
 mod tests;
+mod wheel;
 
 pub(super) use hover::HoverAnchor;
 pub(super) use hover::HoverHit;
@@ -87,6 +89,10 @@ pub(super) struct PaintEnv<'a> {
     open_deletion: &'a mut Option<usize>,
     deletion_popup: &'a mut Option<egui::Rect>,
     notes: super::notes::NoteUi<'a>,
+    /// Hover toolbar from the previous frame. A wheel over it still scrolls the code.
+    hover_bar: Option<egui::Rect>,
+    /// Code viewport from the previous frame, used to recognize the scrollbars.
+    prior_viewport: Option<egui::Rect>,
 }
 
 pub(super) struct CenterPaint<'a> {
@@ -110,6 +116,8 @@ pub(super) struct CenterPaint<'a> {
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
     pub(super) notes: super::notes::NoteUi<'a>,
+    /// Hover toolbar rect. The wheel over it belongs to the code scroll.
+    pub(super) hover_bar: Option<egui::Rect>,
 }
 
 pub(super) struct Span<'a> {
@@ -142,13 +150,12 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         open_deletion,
         deletion_popup,
         notes,
+        hover_bar,
     } = view;
+    let prior_viewport = code.viewport;
     *notes.edit_id = None;
     *deletion_popup = None;
     *find_frame = None;
-    // The previous paint's responses were already read. This paint records them again.
-    code.owns_pointer = false;
-    code.mark_owns_pointer = false;
     let Some(session) = session else {
         code.geoms.clear();
         code.deletion_marks.clear();
@@ -235,6 +242,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                     open_deletion,
                     deletion_popup,
                     notes,
+                    hover_bar,
+                    prior_viewport,
                 };
                 paint_loose_notes(ui, path, &mut env);
                 return None;
@@ -267,6 +276,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 open_deletion,
                 deletion_popup,
                 notes,
+                hover_bar,
+                prior_viewport,
             };
             show_diff(
                 ui,
@@ -301,6 +312,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 open_deletion,
                 deletion_popup,
                 notes,
+                hover_bar,
+                prior_viewport,
             };
             show_file(
                 ui,
@@ -360,6 +373,10 @@ pub(super) fn show_diff(
         &layout,
         scroll_line,
         scroll_target,
+        CodeWheel {
+            hover_bar: env.hover_bar,
+            prior_viewport: env.prior_viewport,
+        },
         |ui, placed| match placed.strip {
             super::viewer::Strip::Code {
                 row: index,
@@ -462,6 +479,10 @@ pub(super) fn show_file(
         &layout,
         scroll_line,
         scroll_target,
+        CodeWheel {
+            hover_bar: env.hover_bar,
+            prior_viewport: env.prior_viewport,
+        },
         |ui, placed| match placed.strip {
             super::viewer::Strip::Code {
                 row: index,

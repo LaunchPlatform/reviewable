@@ -4,6 +4,8 @@ use super::PaintEnv;
 use super::ROW_H;
 use super::SPLIT_GAP;
 use super::split_left_width;
+use super::wheel::CodeWheel;
+use super::wheel::toolbar_scroll_offset;
 use crate::ui::IdentHit;
 use crate::ui::JUMP_SECS;
 
@@ -46,13 +48,23 @@ pub(super) fn paint_loose_notes(ui: &mut egui::Ui, path: &str, env: &mut PaintEn
     }
     let scroll_target = draft_target(&layout, env);
     let salt = format!("notes:{}:{path}", env.tab_id);
-    let (_hit, viewport, offset) =
-        scroll_document(ui, &salt, &layout, None, scroll_target, |ui, placed| {
+    let (_hit, viewport, offset) = scroll_document(
+        ui,
+        &salt,
+        &layout,
+        None,
+        scroll_target,
+        CodeWheel {
+            hover_bar: env.hover_bar,
+            prior_viewport: env.prior_viewport,
+        },
+        |ui, placed| {
             if let crate::ui::viewer::Strip::Block { key, span, .. } = placed.strip {
                 paint_block_strip(ui, placed, span, key, env, false);
             }
             None
-        });
+        },
+    );
     remember_scroll(env.code, viewport, offset);
 }
 
@@ -115,15 +127,26 @@ pub(super) fn scroll_document(
     layout: &crate::ui::viewer::ViewerLayout,
     scroll_line: Option<u32>,
     scroll_target: Option<(f32, f32)>,
+    wheel: CodeWheel,
     mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip) -> Option<IdentHit>,
 ) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
     if layout.strips.is_empty() {
         return (None, None, None);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    let area = egui::ScrollArea::both()
+    // `.id_salt` stores `IdSalt::new(salt)`, and `Id::with` hashes that salt
+    // again. Load with the same double hash so the offset we set is this area.
+    let scroll_id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    let mut area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
+    if let Some(next) = toolbar_scroll_offset(ui, scroll_id, wheel.hover_bar, wheel.prior_viewport)
+    {
+        area = area.scroll_offset(next);
+        ui.ctx().input_mut(|input| {
+            input.smooth_scroll_delta = egui::Vec2::ZERO;
+        });
+    }
     let mut hit = None;
     let output = area.show_viewport(ui, |ui, viewport| {
         ui.spacing_mut().item_spacing.y = 0.0;
