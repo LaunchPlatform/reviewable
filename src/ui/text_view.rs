@@ -1759,21 +1759,91 @@ pub(super) fn pointer_over_toolbar(hover: &Option<Hover>, pos: Option<egui::Pos2
         .is_some_and(|rect| rect.expand(4.0).contains(pos))
 }
 
-pub(super) fn pointer_inside(ctx: &egui::Context, region: egui::Rect) -> bool {
-    ctx.input(|input| {
-        input
-            .pointer
-            .hover_pos()
-            .is_some_and(|pos| region.contains(pos))
-    })
-}
-
 /// Symbol rect, toolbar rect, and the gap between them, plus a few pixels.
 pub(super) fn hover_region(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rect {
     symbol
         .union(toolbar)
         .union(bridge_rect(symbol, toolbar))
         .expand(HOVER_PAD)
+}
+
+/// Symbol under the pointer this frame. The text row still reports it when the
+/// toolbar is covering that row.
+#[derive(Clone)]
+pub(super) struct HoverHit {
+    pub name: String,
+    pub file: String,
+    pub line: Option<u32>,
+    pub token: egui::Rect,
+    pub toolbar_ok: bool,
+}
+
+fn same_hover(hover: &super::Hover, hit: &HoverHit) -> bool {
+    hover.name == hit.name && hover.file == hit.file && hover.line == hit.line
+}
+
+fn hover_contains(hover: &super::Hover, pos: egui::Pos2) -> bool {
+    match hover.bar {
+        Some(bar) => hover_region(hover.token, bar).contains(pos),
+        None => hover.token.expand(HOVER_PAD).contains(pos),
+    }
+}
+
+/// Keep the open toolbar across the gap and across text underneath it.
+/// A pointer outside that union dismisses it, unless it is on a new callable symbol.
+pub(super) fn settle_hover(
+    current: Option<super::Hover>,
+    pointer: Option<egui::Pos2>,
+    hit: Option<HoverHit>,
+    dragging: bool,
+) -> Option<super::Hover> {
+    if dragging {
+        return None;
+    }
+    let inside = current
+        .as_ref()
+        .is_some_and(|hover| pointer.is_some_and(|pos| hover_contains(hover, pos)));
+    if inside {
+        if let Some(hover) = current.as_ref()
+            && let Some(hit) = hit.as_ref()
+            && hit.toolbar_ok
+            && same_hover(hover, hit)
+        {
+            let mut next = hover.clone();
+            next.token = hit.token;
+            return Some(next);
+        }
+        return current;
+    }
+    let hit = hit?;
+    if !hit.toolbar_ok {
+        return None;
+    }
+    Some(super::Hover {
+        name: hit.name,
+        file: hit.file,
+        line: hit.line,
+        token: hit.token,
+        bar: None,
+    })
+}
+
+/// Store the toolbar rect just painted, then drop the hover if the pointer
+/// left both that rect and the one from the previous frame.
+pub(super) fn finish_hover(
+    hover: Option<super::Hover>,
+    pointer: Option<egui::Pos2>,
+    toolbar: Option<egui::Rect>,
+) -> Option<super::Hover> {
+    let mut hover = hover?;
+    let previous = hover.bar;
+    if let Some(rect) = toolbar {
+        hover.bar = Some(rect);
+    }
+    let pos = pointer?;
+    let open = hover_contains(&hover, pos)
+        || previous.is_some_and(|bar| hover_region(hover.token, bar).contains(pos));
+    open.then_some(hover)
 }
 
 pub(super) fn bridge_rect(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rect {
@@ -2694,6 +2764,90 @@ mod tests {
         assert!(!symbol.contains(gap_below));
         assert!(!below.contains(gap_below));
         assert!(hover_region(symbol, below).contains(gap_below));
+    }
+    #[test]
+    fn pointer_path_across_the_gap_keeps_the_toolbar() {
+        let symbol = egui::Rect::from_min_max(egui::pos2(40.0, 80.0), egui::pos2(90.0, 96.0));
+        let toolbar = egui::Rect::from_min_max(egui::pos2(40.0, 40.0), egui::pos2(220.0, 64.0));
+        let gap = egui::pos2(50.0, 72.0);
+        let wide_gap = egui::pos2(180.0, 72.0);
+        let outside = egui::pos2(400.0, 72.0);
+        assert!(!symbol.expand(super::HOVER_PAD).contains(gap));
+        assert!(!toolbar.expand(super::HOVER_PAD).contains(gap));
+        assert!(!symbol.expand(super::HOVER_PAD).contains(wide_gap));
+        assert!(!toolbar.expand(super::HOVER_PAD).contains(wide_gap));
+        assert!(!super::hover_region(symbol, toolbar).contains(outside));
+        let greet = super::HoverHit {
+            name: "greet".to_owned(),
+            file: "src/near.rs".to_owned(),
+            line: Some(3),
+            token: symbol,
+            toolbar_ok: true,
+        };
+        let under = super::HoverHit {
+            name: "message".to_owned(),
+            file: "src/near.rs".to_owned(),
+            line: Some(2),
+            token: egui::Rect::from_min_max(egui::pos2(40.0, 64.0), egui::pos2(100.0, 78.0)),
+            toolbar_ok: false,
+        };
+        let mut other_fn = under.clone();
+        other_fn.name = "other_fn".to_owned();
+        other_fn.toolbar_ok = true;
+        let mut hover = None;
+        let path = [
+            (symbol.center(), Some(greet)),
+            (gap, None),
+            (gap, Some(under.clone())),
+            (wide_gap, Some(other_fn)),
+            (toolbar.center(), Some(under)),
+        ];
+        for (pos, hit) in path {
+            hover = step_hover(hover, pos, hit, toolbar);
+            assert_eq!(
+                hover.as_ref().map(|hover| hover.name.as_str()),
+                Some("greet")
+            );
+            assert!(super::hover_region(symbol, toolbar).contains(pos));
+        }
+        hover = step_hover(hover, outside, None, toolbar);
+        assert!(hover.is_none());
+        let far = egui::Rect::from_min_max(egui::pos2(390.0, 64.0), egui::pos2(450.0, 80.0));
+        let far_bar = egui::Rect::from_min_max(egui::pos2(390.0, 20.0), egui::pos2(560.0, 44.0));
+        assert!(!super::hover_region(symbol, toolbar).contains(far.center()));
+        let opened = Some(super::super::Hover {
+            name: "greet".to_owned(),
+            file: "src/near.rs".to_owned(),
+            line: Some(3),
+            token: symbol,
+            bar: Some(toolbar),
+        });
+        let switched = step_hover(
+            opened,
+            far.center(),
+            Some(super::HoverHit {
+                name: "other_fn".to_owned(),
+                file: "src/far.rs".to_owned(),
+                line: Some(9),
+                token: far,
+                toolbar_ok: true,
+            }),
+            far_bar,
+        );
+        assert_eq!(
+            switched.as_ref().map(|hover| hover.name.as_str()),
+            Some("other_fn")
+        );
+        assert!(step_hover(switched, egui::pos2(20.0, 200.0), None, far_bar).is_none());
+    }
+    fn step_hover(
+        hover: Option<super::super::Hover>,
+        pos: egui::Pos2,
+        hit: Option<super::HoverHit>,
+        toolbar: egui::Rect,
+    ) -> Option<super::super::Hover> {
+        let settled = super::settle_hover(hover, Some(pos), hit, false);
+        super::finish_hover(settled, Some(pos), Some(toolbar))
     }
     #[test]
     fn modifier_underline_is_only_the_hovered_symbol() {
