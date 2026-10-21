@@ -364,7 +364,10 @@ fn placed_name<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the columns of one symbol row"
+)]
 fn emit_container(
     node: Node<'_>,
     ctx: &mut Ctx<'_>,
@@ -921,7 +924,10 @@ fn in_type_scope(ctx: &Ctx<'_>) -> bool {
     }) && ctx.stack.last().copied() != Some(KIND_FN)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the columns of one symbol row"
+)]
 fn push_symbol(
     ctx: &mut Ctx<'_>,
     kind: u8,

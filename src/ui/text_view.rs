@@ -981,7 +981,7 @@ fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32) {
 ///
 /// The document scroller finds the placed code strip instead. Hunk tests still
 /// check this row map.
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
     if rows == 0 {
         return None;

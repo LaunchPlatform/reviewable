@@ -199,7 +199,6 @@ pub fn newlines(src: &str) -> Vec<u32> {
 }
 
 /// 1-based line and column. Column counts Unicode scalars on that line.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn line_col(src: &str, table: &[u32], byte: u32) -> (u32, u32) {
     let byte_usize = usize::try_from(byte).unwrap_or(src.len()).min(src.len());
     let index = table

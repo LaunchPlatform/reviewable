@@ -104,7 +104,10 @@ pub(super) struct ViewerLayout {
     pub(super) height: f32,
     /// Per-row attachments. Review blocks are copied into `strips`. Tests and a
     /// later bookmark or fold read the slot itself.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "read by tests and by a later bookmark or fold")
+    )]
     pub(super) slots: Vec<LineSlots>,
 }
 
