@@ -228,7 +228,6 @@ struct LocHit {
 }
 
 struct RowGeom {
-    id: egui::Id,
     row: usize,
     side: u8,
     origin: egui::Pos2,
@@ -238,7 +237,6 @@ struct RowGeom {
 }
 
 struct DeletionGeom {
-    id: egui::Id,
     index: usize,
     rect: egui::Rect,
 }
@@ -293,6 +291,11 @@ struct CodeState {
     scroll_offset: Option<egui::Vec2>,
     /// The code pane moved since the previous frame.
     scrolled: bool,
+    /// The code row's own `Response` had this pointer last paint.
+    /// A scrollbar or nav control is not on this list.
+    owns_pointer: bool,
+    /// A deletion mark's own `Response` had this pointer last paint.
+    mark_owns_pointer: bool,
     /// Pointer is over the hover toolbar, so this press must not start a selection.
     suppress_press: bool,
     /// Set by the right-click Copy item. Handled after the menu closes.

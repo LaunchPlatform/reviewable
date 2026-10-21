@@ -147,36 +147,11 @@ fn response_owns_pointer(response: &egui::Response) -> bool {
     response.is_pointer_button_down_on() || response.clicked() || response.dragged()
 }
 
-fn code_row_owns_pointer(ctx: &egui::Context, geoms: &[RowGeom], pos: Option<egui::Pos2>) -> bool {
-    let Some(pos) = pos else {
-        return false;
-    };
-    geoms.iter().any(|geom| {
-        geom.rect.contains(pos)
-            && ctx
-                .read_response(geom.id)
-                .is_some_and(|response| response_owns_pointer(&response))
-    })
-}
-
-fn deletion_mark_owns_pointer(
-    ctx: &egui::Context,
-    marks: &[super::DeletionGeom],
-    pos: Option<egui::Pos2>,
-) -> bool {
-    let Some(pos) = pos else {
-        return false;
-    };
-    marks.iter().any(|mark| {
-        mark.rect.contains(pos)
-            && ctx
-                .read_response(mark.id)
-                .is_some_and(|response| response_owns_pointer(&response))
-    })
-}
-
-fn other_widget_owns(ctx: &egui::Context, row_owns: bool, mark_owns: bool) -> bool {
-    if row_owns || mark_owns {
+/// True when some widget other than the code row or a deletion mark has the pointer.
+/// Those two record ownership from the `Response` they allocated. This does not
+/// look them up again.
+fn other_widget_owns(ctx: &egui::Context, code_owns: bool, mark_owns: bool) -> bool {
+    if code_owns || mark_owns {
         return false;
     }
     ctx.egui_is_using_pointer() || ctx.dragged_id().is_some()
@@ -280,6 +255,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     *notes.edit_id = None;
     *deletion_popup = None;
     *find_frame = None;
+    // The previous paint's responses were already read. This paint records them again.
+    code.owns_pointer = false;
+    code.mark_owns_pointer = false;
     let Some(session) = session else {
         code.geoms.clear();
         code.deletion_marks.clear();
@@ -1116,11 +1094,12 @@ fn paint_deletion_marks(
             galley,
             egui::Color32::from_rgb(255, 206, 206),
         );
-        env.code.deletion_marks.push(super::DeletionGeom {
-            id: response.id,
-            index,
-            rect,
-        });
+        if response_owns_pointer(&response) {
+            env.code.mark_owns_pointer = true;
+        }
+        env.code
+            .deletion_marks
+            .push(super::DeletionGeom { index, rect });
         x += width + 2.0;
     }
 }
@@ -1363,6 +1342,9 @@ pub(super) fn paint_row(
         env.pointer.pressed || env.pointer.double,
         env.code.viewport,
     );
+    if row_owns {
+        env.code.owns_pointer = true;
+    }
     let other_owns = env.pointer.pointer_in_use && !row_owns;
     let font = egui::FontId::monospace(CODE_SIZE);
     let pointer = response
@@ -1447,7 +1429,6 @@ pub(super) fn paint_row(
             env.code.pressed_inside = true;
         }
         env.code.geoms.push(RowGeom {
-            id: response.id,
             row,
             side,
             origin: text_pos,
@@ -2844,8 +2825,8 @@ impl super::ReviewApp {
         {
             jump.place_caret = false;
         }
-        let row_owns = code_row_owns_pointer(ctx, &self.code.geoms, input.pos);
-        let mark_owns = deletion_mark_owns_pointer(ctx, &self.code.deletion_marks, input.pos);
+        let row_owns = self.code.owns_pointer;
+        let mark_owns = self.code.mark_owns_pointer;
         let other_owns = other_widget_owns(ctx, row_owns, mark_owns);
         let press_in_code = press_started_in_code(
             input.press_origin,
@@ -3473,7 +3454,6 @@ fn greet() {
         galley: std::sync::Arc<egui::Galley>,
     ) -> super::super::RowGeom {
         super::super::RowGeom {
-            id: egui::Id::unique(("hover-geom", line, side)),
             row: 0,
             side,
             origin,
@@ -3554,7 +3534,6 @@ fn greet() {
     #[test]
     fn deletion_press_hits_the_mark_then_the_frame_then_outside() {
         let marks = [super::super::DeletionGeom {
-            id: egui::Id::unique("deletion-test"),
             index: 0,
             rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(40.0, 38.0)),
         }];

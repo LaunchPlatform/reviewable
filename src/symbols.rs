@@ -260,6 +260,10 @@ impl SymbolIndex {
 
     /// Callers and callees of the one function named `name`.
     ///
+    /// Production graphs call [`Self::call_path_for`]. This entry stays for
+    /// tests that a shared display name does not merge two addresses.
+    #[cfg(test)]
+    ///
     /// Two functions that share the display name do not share this path. The
     /// chains stay empty until the caller picks one address with
     /// [`Self::call_path_for`]. A caller is a function that contains a call

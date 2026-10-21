@@ -1,28 +1,71 @@
-//! Find-bar stories. No repository and no review shell.
+//! Component stories. No repository and no review shell.
+//!
+//! The left column lists components. The main area shows the selected story.
+//! Each story draws the same widget the app draws, on the same dark surface.
 
 use reviewable::ui::find::FindMatch;
 use reviewable::ui::find::FindModel;
 use reviewable::ui::find::FindOut;
 use reviewable::ui::find::FindPlace;
 use reviewable::ui::find::FindState;
-use reviewable::ui::find::{apply, show};
+use reviewable::ui::find::apply;
+use reviewable::ui::find::show;
 
 fn main() -> eframe::Result {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Find bar")
+            .with_title("Storybook")
             .with_inner_size([960.0, 780.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Find bar",
+        "Storybook",
         native_options,
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             install_icon_fonts(&cc.egui_ctx);
-            Ok(Box::new(Gallery::new()))
+            Ok(Box::new(Storybook::new()))
         }),
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoryId {
+    Empty,
+    CurrentMatch,
+    Split,
+    Cycle,
+    Close,
+}
+
+impl StoryId {
+    const ALL: [Self; 5] = [
+        Self::Empty,
+        Self::CurrentMatch,
+        Self::Split,
+        Self::Cycle,
+        Self::Close,
+    ];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Empty => "Empty query",
+            Self::CurrentMatch => "Current match",
+            Self::Split => "Split view",
+            Self::Cycle => "Next and previous",
+            Self::Close => "Close",
+        }
+    }
+
+    fn salt(self) -> &'static str {
+        match self {
+            Self::Empty => "empty",
+            Self::CurrentMatch => "indexed",
+            Self::Split => "split",
+            Self::Cycle => "cycle",
+            Self::Close => "close",
+        }
+    }
 }
 
 struct Story {
@@ -36,7 +79,8 @@ struct SplitStory {
     right: Vec<String>,
 }
 
-struct Gallery {
+struct Storybook {
+    selected: StoryId,
     empty: Story,
     indexed: Story,
     split: SplitStory,
@@ -44,9 +88,10 @@ struct Gallery {
     close: Story,
 }
 
-impl Gallery {
+impl Storybook {
     fn new() -> Self {
         Self {
+            selected: StoryId::Empty,
             empty: open_story(FindPlace::Single, "", &["fn untouched() {}"]),
             indexed: indexed_story(),
             split: split_story(),
@@ -58,69 +103,110 @@ impl Gallery {
             close: open_story(FindPlace::Single, "close", &["close this bar"]),
         }
     }
+
+    fn show_selected(&mut self, ui: &mut egui::Ui) {
+        match self.selected {
+            StoryId::Empty => {
+                host(
+                    ui,
+                    StoryId::Empty.salt(),
+                    &mut self.empty.state,
+                    &self.empty.lines,
+                );
+                status(ui, &self.empty.state);
+            }
+            StoryId::CurrentMatch => {
+                host(
+                    ui,
+                    StoryId::CurrentMatch.salt(),
+                    &mut self.indexed.state,
+                    &self.indexed.lines,
+                );
+                status(ui, &self.indexed.state);
+            }
+            StoryId::Split => {
+                ui.horizontal(|ui| {
+                    if ui.button("Left").clicked() {
+                        apply(
+                            &mut self.split.state,
+                            &FindOut::Open {
+                                place: FindPlace::Left,
+                                selection: None,
+                            },
+                        );
+                    }
+                    if ui.button("Right").clicked() {
+                        apply(
+                            &mut self.split.state,
+                            &FindOut::Open {
+                                place: FindPlace::Right,
+                                selection: None,
+                            },
+                        );
+                    }
+                });
+                let lines = if self.split.state.showing() == Some(FindPlace::Right) {
+                    &self.split.right
+                } else {
+                    &self.split.left
+                };
+                host(ui, StoryId::Split.salt(), &mut self.split.state, lines);
+                status(ui, &self.split.state);
+            }
+            StoryId::Cycle => {
+                host(
+                    ui,
+                    StoryId::Cycle.salt(),
+                    &mut self.cycle.state,
+                    &self.cycle.lines,
+                );
+                status(ui, &self.cycle.state);
+            }
+            StoryId::Close => {
+                if ui.button("Open find").clicked() {
+                    apply(
+                        &mut self.close.state,
+                        &FindOut::Open {
+                            place: FindPlace::Single,
+                            selection: None,
+                        },
+                    );
+                }
+                host(
+                    ui,
+                    StoryId::Close.salt(),
+                    &mut self.close.state,
+                    &self.close.lines,
+                );
+                status(ui, &self.close.state);
+            }
+        }
+    }
 }
 
-impl eframe::App for Gallery {
+impl eframe::App for Storybook {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Empty query");
-            host(ui, "empty", &mut self.empty.state, &self.empty.lines);
-            status(ui, &self.empty.state);
-
-            ui.add_space(18.0);
-            ui.heading("Current match");
-            host(ui, "indexed", &mut self.indexed.state, &self.indexed.lines);
-            status(ui, &self.indexed.state);
-
-            ui.add_space(18.0);
-            ui.heading("Split view");
-            ui.horizontal(|ui| {
-                if ui.button("Left").clicked() {
-                    apply(
-                        &mut self.split.state,
-                        &FindOut::Open {
-                            place: FindPlace::Left,
-                            selection: None,
-                        },
-                    );
-                }
-                if ui.button("Right").clicked() {
-                    apply(
-                        &mut self.split.state,
-                        &FindOut::Open {
-                            place: FindPlace::Right,
-                            selection: None,
-                        },
-                    );
+        egui::Panel::left("storybook-components")
+            .exact_size(240.0)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.heading("Components");
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Find bar").strong());
+                ui.add_space(4.0);
+                for story in StoryId::ALL {
+                    if ui
+                        .selectable_label(self.selected == story, story.name())
+                        .clicked()
+                    {
+                        self.selected = story;
+                    }
                 }
             });
-            let lines = if self.split.state.showing() == Some(FindPlace::Right) {
-                &self.split.right
-            } else {
-                &self.split.left
-            };
-            host(ui, "split", &mut self.split.state, lines);
-            status(ui, &self.split.state);
-
-            ui.add_space(18.0);
-            ui.heading("Next and previous");
-            host(ui, "cycle", &mut self.cycle.state, &self.cycle.lines);
-            status(ui, &self.cycle.state);
-
-            ui.add_space(18.0);
-            ui.heading("Close");
-            if ui.button("Open find").clicked() {
-                apply(
-                    &mut self.close.state,
-                    &FindOut::Open {
-                        place: FindPlace::Single,
-                        selection: None,
-                    },
-                );
-            }
-            host(ui, "close", &mut self.close.state, &self.close.lines);
-            status(ui, &self.close.state);
-        });
+        ui.heading(self.selected.name());
+        ui.label("The find bar from the review window, over a code frame.");
+        ui.add_space(12.0);
+        self.show_selected(ui);
     }
 }
 
