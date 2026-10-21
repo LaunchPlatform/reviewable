@@ -1384,9 +1384,9 @@ fn split_lines(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
-    use std::process::Command;
-    use std::time::SystemTime;
+
+    use crate::test_support::TempDir;
+    use crate::test_support::git;
 
     use super::FileListMark;
     use super::FileStat;
@@ -1398,39 +1398,8 @@ mod tests {
     use super::read_worktree_file;
     use super::skip_dir;
 
-    struct TempGit(PathBuf);
-
-    impl Drop for TempGit {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn temp_git() -> TempGit {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("reviewable-git-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        TempGit(dir)
-    }
-
-    fn git(dir: &std::path::Path, args: &[&str]) {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+    fn temp_git() -> TempDir {
+        TempDir::new("git")
     }
 
     fn init_repo(dir: &std::path::Path) {
@@ -1448,22 +1417,22 @@ mod tests {
     #[test]
     fn feature_branch_lists_the_changed_file() {
         let temp = temp_git();
-        init_repo(&temp.0);
-        fs::create_dir_all(temp.0.join("src")).unwrap();
-        fs::write(temp.0.join("src/lib.rs"), "fn kept() {}\n").unwrap();
-        fs::write(temp.0.join("notes.txt"), "same\nfn kept() {}\n").unwrap();
-        git(&temp.0, &["add", "src/lib.rs", "notes.txt"]);
-        git(&temp.0, &["commit", "-m", "base"]);
-        git(&temp.0, &["switch", "-c", "feature"]);
+        init_repo(&temp);
+        fs::create_dir_all(temp.join("src")).unwrap();
+        fs::write(temp.join("src/lib.rs"), "fn kept() {}\n").unwrap();
+        fs::write(temp.join("notes.txt"), "same\nfn kept() {}\n").unwrap();
+        git(&temp, &["add", "src/lib.rs", "notes.txt"]);
+        git(&temp, &["commit", "-m", "base"]);
+        git(&temp, &["switch", "-c", "feature"]);
         fs::write(
-            temp.0.join("src/lib.rs"),
+            temp.join("src/lib.rs"),
             "fn kept() {}\nfn added() { kept(); }\n",
         )
         .unwrap();
-        git(&temp.0, &["add", "src/lib.rs"]);
-        git(&temp.0, &["commit", "-m", "add fn"]);
+        git(&temp, &["add", "src/lib.rs"]);
+        git(&temp, &["commit", "-m", "add fn"]);
 
-        let repo = open_repo(&temp.0).unwrap();
+        let repo = open_repo(&temp).unwrap();
         assert_eq!(repo.default_branch, "main");
         assert_eq!(repo.review_branch, "feature");
         let compared = compare(&repo.root, "main", "feature").unwrap();
@@ -1499,18 +1468,18 @@ mod tests {
     #[test]
     fn unrelated_histories_fall_back_to_tip_diff() {
         let temp = temp_git();
-        init_repo(&temp.0);
-        fs::write(temp.0.join("a.txt"), "one\n").unwrap();
-        git(&temp.0, &["add", "a.txt"]);
-        git(&temp.0, &["commit", "-m", "main"]);
-        git(&temp.0, &["checkout", "--orphan", "side"]);
-        git(&temp.0, &["read-tree", "--empty"]);
-        let _ = fs::remove_file(temp.0.join("a.txt"));
-        fs::write(temp.0.join("b.txt"), "two\n").unwrap();
-        git(&temp.0, &["add", "b.txt"]);
-        git(&temp.0, &["commit", "-m", "side"]);
+        init_repo(&temp);
+        fs::write(temp.join("a.txt"), "one\n").unwrap();
+        git(&temp, &["add", "a.txt"]);
+        git(&temp, &["commit", "-m", "main"]);
+        git(&temp, &["checkout", "--orphan", "side"]);
+        git(&temp, &["read-tree", "--empty"]);
+        let _ = fs::remove_file(temp.join("a.txt"));
+        fs::write(temp.join("b.txt"), "two\n").unwrap();
+        git(&temp, &["add", "b.txt"]);
+        git(&temp, &["commit", "-m", "side"]);
 
-        let compared = compare(&temp.0, "main", "side").unwrap();
+        let compared = compare(&temp, "main", "side").unwrap();
         assert!(!compared.three_dot);
         assert!(compared.files.iter().any(|file| file.path == "b.txt"));
     }
@@ -1518,25 +1487,25 @@ mod tests {
     #[test]
     fn rejects_paths_outside_the_worktree() {
         let temp = temp_git();
-        init_repo(&temp.0);
-        fs::write(temp.0.join("a.txt"), "one\n").unwrap();
-        git(&temp.0, &["add", "a.txt"]);
-        git(&temp.0, &["commit", "-m", "base"]);
-        let error = read_worktree_file(&temp.0, "../a.txt").unwrap_err();
+        init_repo(&temp);
+        fs::write(temp.join("a.txt"), "one\n").unwrap();
+        git(&temp, &["add", "a.txt"]);
+        git(&temp, &["commit", "-m", "base"]);
+        let error = read_worktree_file(&temp, "../a.txt").unwrap_err();
         assert!(error.to_string().contains("outside"));
-        assert!(open_repo(&temp.0.join("missing")).is_err());
+        assert!(open_repo(&temp.join("missing")).is_err());
     }
 
     #[test]
     fn tree_skips_build_dirs_and_name_status_renames() {
         let temp = temp_git();
-        fs::create_dir_all(temp.0.join("src")).unwrap();
-        fs::create_dir_all(temp.0.join("target")).unwrap();
-        fs::create_dir_all(temp.0.join("node_modules/pkg")).unwrap();
-        fs::write(temp.0.join("src/lib.rs"), "fn kept() {}\n").unwrap();
-        fs::write(temp.0.join("target/secret.rs"), "fn hidden() {}\n").unwrap();
-        fs::write(temp.0.join("node_modules/pkg/index.js"), "exports.x = 1;\n").unwrap();
-        let (tree, _) = super::working_tree(&temp.0);
+        fs::create_dir_all(temp.join("src")).unwrap();
+        fs::create_dir_all(temp.join("target")).unwrap();
+        fs::create_dir_all(temp.join("node_modules/pkg")).unwrap();
+        fs::write(temp.join("src/lib.rs"), "fn kept() {}\n").unwrap();
+        fs::write(temp.join("target/secret.rs"), "fn hidden() {}\n").unwrap();
+        fs::write(temp.join("node_modules/pkg/index.js"), "exports.x = 1;\n").unwrap();
+        let (tree, _) = super::working_tree(&temp);
         let rels = flatten(&tree);
         assert!(rels.iter().any(|rel| rel == "src/lib.rs"));
         assert!(
@@ -1585,22 +1554,22 @@ mod tests {
     #[test]
     fn git_numstat_counts_text_and_marks_rename_and_binary() {
         let temp = temp_git();
-        init_repo(&temp.0);
-        fs::create_dir_all(temp.0.join("src")).unwrap();
-        fs::write(temp.0.join("src/git.rs"), "a\nb\nc\n").unwrap();
-        fs::write(temp.0.join("old.rs"), "same\n").unwrap();
-        fs::write(temp.0.join("pic.bin"), [0, 1, 2]).unwrap();
-        git(&temp.0, &["add", "."]);
-        git(&temp.0, &["commit", "-m", "base"]);
-        git(&temp.0, &["switch", "-c", "feature"]);
+        init_repo(&temp);
+        fs::create_dir_all(temp.join("src")).unwrap();
+        fs::write(temp.join("src/git.rs"), "a\nb\nc\n").unwrap();
+        fs::write(temp.join("old.rs"), "same\n").unwrap();
+        fs::write(temp.join("pic.bin"), [0, 1, 2]).unwrap();
+        git(&temp, &["add", "."]);
+        git(&temp, &["commit", "-m", "base"]);
+        git(&temp, &["switch", "-c", "feature"]);
         let rewritten: String = (0..12).map(|index| format!("n{index}\n")).collect();
-        fs::write(temp.0.join("src/git.rs"), rewritten).unwrap();
-        git(&temp.0, &["mv", "old.rs", "new.rs"]);
-        fs::write(temp.0.join("pic.bin"), [0, 255]).unwrap();
-        git(&temp.0, &["add", "."]);
-        git(&temp.0, &["commit", "-m", "change"]);
+        fs::write(temp.join("src/git.rs"), rewritten).unwrap();
+        git(&temp, &["mv", "old.rs", "new.rs"]);
+        fs::write(temp.join("pic.bin"), [0, 255]).unwrap();
+        git(&temp, &["add", "."]);
+        git(&temp, &["commit", "-m", "change"]);
 
-        let compared = compare(&temp.0, "main", "feature").unwrap();
+        let compared = compare(&temp, "main", "feature").unwrap();
         let text = compared
             .files
             .iter()
@@ -1712,21 +1681,21 @@ mod tests {
     #[test]
     fn added_file_numstat_3296_is_not_an_empty_diff() {
         let temp = temp_git();
-        init_repo(&temp.0);
-        fs::create_dir_all(temp.0.join("src")).unwrap();
-        fs::write(temp.0.join("src/kept.rs"), "fn kept() {}\n").unwrap();
-        git(&temp.0, &["add", "src/kept.rs"]);
-        git(&temp.0, &["commit", "-m", "base"]);
-        git(&temp.0, &["switch", "-c", "feature"]);
+        init_repo(&temp);
+        fs::create_dir_all(temp.join("src")).unwrap();
+        fs::write(temp.join("src/kept.rs"), "fn kept() {}\n").unwrap();
+        git(&temp, &["add", "src/kept.rs"]);
+        git(&temp, &["commit", "-m", "base"]);
+        git(&temp, &["switch", "-c", "feature"]);
         let mut body = String::new();
         for n in 1..=3296 {
             body.push_str(&format!("fn line_{n}() {{}}\n"));
         }
-        fs::write(temp.0.join("src/ui.rs"), &body).unwrap();
-        git(&temp.0, &["add", "src/ui.rs"]);
-        git(&temp.0, &["commit", "-m", "add ui"]);
+        fs::write(temp.join("src/ui.rs"), &body).unwrap();
+        git(&temp, &["add", "src/ui.rs"]);
+        git(&temp, &["commit", "-m", "add ui"]);
 
-        let compared = compare(&temp.0, "main", "feature").unwrap();
+        let compared = compare(&temp, "main", "feature").unwrap();
         let file = compared
             .files
             .iter()
@@ -1739,7 +1708,7 @@ mod tests {
             }
             other => panic!("expected +3296 line counts, got {other:?}"),
         }
-        let diff = super::file_diff(&temp.0, "main", "feature", "src/ui.rs", true).unwrap();
+        let diff = super::file_diff(&temp, "main", "feature", "src/ui.rs", true).unwrap();
         let parsed = crate::diff::parse_unified(&diff.text);
         let added_lines = parsed
             .lines
@@ -1775,21 +1744,21 @@ mod tests {
     #[test]
     fn whole_file_keeps_unchanged_lines_around_a_change() {
         let temp = temp_git();
-        init_repo(&temp.0);
+        init_repo(&temp);
         let mut before = String::new();
         for n in 1..=40 {
             before.push_str(&format!("line {n}\n"));
         }
-        fs::write(temp.0.join("notes.txt"), &before).unwrap();
-        git(&temp.0, &["add", "notes.txt"]);
-        git(&temp.0, &["commit", "-m", "base"]);
-        git(&temp.0, &["switch", "-c", "feature"]);
+        fs::write(temp.join("notes.txt"), &before).unwrap();
+        git(&temp, &["add", "notes.txt"]);
+        git(&temp, &["commit", "-m", "base"]);
+        git(&temp, &["switch", "-c", "feature"]);
         let after = before.replacen("line 20\n", "line 20 changed\n", 1);
-        fs::write(temp.0.join("notes.txt"), &after).unwrap();
-        git(&temp.0, &["add", "notes.txt"]);
-        git(&temp.0, &["commit", "-m", "edit"]);
+        fs::write(temp.join("notes.txt"), &after).unwrap();
+        git(&temp, &["add", "notes.txt"]);
+        git(&temp, &["commit", "-m", "edit"]);
 
-        let diff = super::file_diff(&temp.0, "main", "feature", "notes.txt", true).unwrap();
+        let diff = super::file_diff(&temp, "main", "feature", "notes.txt", true).unwrap();
         let parsed = crate::diff::parse_unified(&diff.text);
         assert!(
             parsed.lines.iter().any(|line| {
@@ -1815,16 +1784,16 @@ mod tests {
     #[test]
     fn lines_inserted_at_the_start_stay_in_the_diff() {
         let temp = temp_git();
-        init_repo(&temp.0);
-        fs::write(temp.0.join("notes.txt"), "keep\nstay\n").unwrap();
-        git(&temp.0, &["add", "notes.txt"]);
-        git(&temp.0, &["commit", "-m", "base"]);
-        git(&temp.0, &["switch", "-c", "feature"]);
-        fs::write(temp.0.join("notes.txt"), "added\nkeep\nstay\n").unwrap();
-        git(&temp.0, &["add", "notes.txt"]);
-        git(&temp.0, &["commit", "-m", "insert"]);
+        init_repo(&temp);
+        fs::write(temp.join("notes.txt"), "keep\nstay\n").unwrap();
+        git(&temp, &["add", "notes.txt"]);
+        git(&temp, &["commit", "-m", "base"]);
+        git(&temp, &["switch", "-c", "feature"]);
+        fs::write(temp.join("notes.txt"), "added\nkeep\nstay\n").unwrap();
+        git(&temp, &["add", "notes.txt"]);
+        git(&temp, &["commit", "-m", "insert"]);
 
-        let diff = super::file_diff(&temp.0, "main", "feature", "notes.txt", true).unwrap();
+        let diff = super::file_diff(&temp, "main", "feature", "notes.txt", true).unwrap();
         let parsed = crate::diff::parse_unified(&diff.text);
         assert!(
             parsed

@@ -5,9 +5,6 @@
 //! passing result: callers, callees, and diagram endpoints are addresses.
 
 use std::collections::HashSet;
-use std::fs;
-use std::path::PathBuf;
-use std::time::SystemTime;
 
 use crate::graph::diagram;
 use crate::symbols::CallPath;
@@ -15,33 +12,10 @@ use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
 use crate::symbols::index_repo;
 use crate::symbols::sites_for_edge;
-
-struct TempDir(PathBuf);
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use crate::test_support::TempDir;
 
 fn write_tree(label: &str, files: &[(&str, &str)]) -> TempDir {
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let dir = std::env::temp_dir().join(format!(
-        "reviewable-id-{label}-{}-{nanos}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    for (name, src) in files {
-        let path = dir.join(name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&path, src).unwrap();
-    }
-    TempDir(dir)
+    TempDir::with_files(&format!("id-{label}"), files)
 }
 
 fn functions<'a>(index: &'a SymbolIndex, name: &str) -> Vec<&'a Symbol> {
@@ -362,7 +336,7 @@ fn rust_show_graphs_keep_each_address() {
     let find = RUST_FIND;
     assert_value_is_not_a_call("rust", host, "show", "passed", "bare");
     let temp = write_tree("rust", &[("host.rs", host), ("find.rs", find)]);
-    let index = index_repo(&temp.0);
+    let index = index_repo(&temp);
     let shows = functions(&index, "show");
     let host_free = require(&shows, "host.rs", "#sym/fn:show@");
     let host_method = require(&shows, "host.rs", "/impl:Host@");
@@ -497,7 +471,7 @@ fn python_show_graphs_keep_each_address() {
     assert_value_is_not_a_call("python", ui, "show", "passed", "bare");
     assert_dynamic_unresolved("python", ui, "show", "dynamic");
     let temp = write_tree("python", &[("ui.py", ui), ("other.py", PYTHON_OTHER)]);
-    let index = index_repo(&temp.0);
+    let index = index_repo(&temp);
     let shows = functions(&index, "show");
     let free = require(&shows, "ui.py", "#sym/fn:show@");
     let ui_method = require(&shows, "ui.py", "/class:Ui@");
@@ -577,7 +551,7 @@ fn javascript_show_graphs_keep_each_address() {
     assert_value_is_not_a_call("javascript", ui, "show", "passed", "bare");
     assert_dynamic_unresolved("javascript", ui, "show", "dynamic");
     let temp = write_tree("javascript", &[("ui.js", ui), ("other.js", JS_OTHER)]);
-    let index = index_repo(&temp.0);
+    let index = index_repo(&temp);
     let shows = functions(&index, "show");
     let free = require(&shows, "ui.js", "#sym/fn:show@");
     let ui_method = require(&shows, "ui.js", "/class:Ui@");
@@ -671,7 +645,7 @@ fn typescript_overloads_do_not_collapse_show() {
             ("other.ts", TS_OTHER),
         ],
     );
-    let index = index_repo(&temp.0);
+    let index = index_repo(&temp);
     let shows = functions(&index, "show");
     let free = require(&shows, "methods.ts", "#sym/fn:show@");
     let ui_method = require(&shows, "methods.ts", "/class:Ui@");
@@ -801,7 +775,7 @@ fn go_receivers_do_not_share_a_show_node() {
     assert_value_is_not_a_call("go", host, "show", "passed", "bare");
     assert_dynamic_unresolved("go", host, "show", "dynamic");
     let temp = write_tree("go", &[("host.go", host), ("other.go", GO_OTHER)]);
-    let index = index_repo(&temp.0);
+    let index = index_repo(&temp);
     let shows = functions(&index, "show");
     let free = require(&shows, "host.go", "#sym/fn:show@");
     let ui_method = require(&shows, "host.go", "Ui@");
@@ -900,7 +874,7 @@ fn java_overloads_stay_unresolved_and_distinct() {
     let box_src = JAVA_BOX;
     assert_value_is_not_a_call("java", box_src, "show", "pass", "run");
     let temp = write_tree("java", &[("Box.java", box_src), ("Other.java", JAVA_OTHER)]);
-    let index = index_repo(&temp.0);
+    let index = index_repo(&temp);
     let shows = functions(&index, "show");
     let overloads: Vec<&Symbol> = shows
         .iter()
@@ -1008,7 +982,7 @@ fn c_files_do_not_share_a_show_node() {
     let a = C_A;
     assert_value_is_not_a_call("c", a, "show", "pass", "run");
     let temp = write_tree("c", &[("a.c", a), ("b.c", C_B)]);
-    let index = index_repo(&temp.0);
+    let index = index_repo(&temp);
     let shows = functions(&index, "show");
     let a_show = require(&shows, "a.c", "#sym/fn:show@");
     let b_show = require(&shows, "b.c", "#sym/fn:show@");

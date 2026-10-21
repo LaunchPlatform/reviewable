@@ -686,13 +686,8 @@ mod tests {
 
     #[test]
     fn call_path_keeps_the_function_when_explain_moves_on() {
-        let root = std::env::temp_dir().join(format!(
-            "reviewable-call-path-history-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let _cleanup = TempDir(root.clone());
+        let temp = crate::test_support::TempDir::new("call-path-history");
+        let root = temp.to_path_buf();
         let source = "fn caller() {\n    target();\n}\nfn target() {}\n";
         std::fs::write(root.join("lib.rs"), source).unwrap();
         let index = crate::symbols::index_repo(&root);
@@ -812,13 +807,8 @@ mod tests {
         assert!(opens_here);
         assert!(!new_tab);
 
-        let root = std::env::temp_dir().join(format!(
-            "reviewable-symbol-click-history-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let _cleanup = TempDir(root.clone());
+        let temp = crate::test_support::TempDir::new("symbol-click-history");
+        let root = temp.to_path_buf();
         let source = "fn caller() {\n    target();\n}\nfn target() {}\nfn other() {}\n";
         std::fs::write(root.join("lib.rs"), source).unwrap();
         let index = crate::symbols::index_repo(&root);
@@ -914,14 +904,6 @@ mod tests {
         assert_eq!(app.tabs.active().view.name, "target");
         assert_eq!(app.tabs.active().view.path, target.path);
         assert_eq!(app.tabs.active().view.line, target.start_line);
-    }
-
-    struct TempDir(std::path::PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
     }
 
     #[test]

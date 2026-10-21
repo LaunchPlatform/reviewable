@@ -3253,12 +3253,7 @@ mod tests {
     }
     #[test]
     fn definition_name_byte_is_underlined_and_an_ambiguous_call_is_not() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("reviewable-ui-def-{}-{nanos}", std::process::id()));
+        let dir = crate::test_support::TempDir::new("ui-def");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let signature = "    fn ui(&mut self, ui: i32) {";
         let app = format!(
@@ -3286,7 +3281,6 @@ class Box {
 ";
         std::fs::write(dir.join("Box.java"), java).unwrap();
         let index = crate::symbols::index_repo(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
         let name_col = u32::try_from(signature.find("ui").unwrap()).unwrap();
         let line_no = u32::try_from(
             app[..app.find(signature).unwrap()]
@@ -3333,12 +3327,7 @@ class Box {
     }
     #[test]
     fn modifier_underline_is_only_the_hovered_symbol() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("reviewable-ui-{}-{nanos}", std::process::id()));
+        let dir = crate::test_support::TempDir::new("ui");
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/far.rs"), "fn message() {}\n").unwrap();
         std::fs::write(
@@ -3352,7 +3341,6 @@ fn greet() {
         )
         .unwrap();
         let index = crate::symbols::index_repo(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
         let line = "    let _ = message + greet();";
         let names = |hovered: Option<&str>| {
             super::hovered_underline_names(line, &[], &index, "src/near.rs", 3, hovered, None)

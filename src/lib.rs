@@ -7,4 +7,6 @@ mod shell;
 #[cfg(test)]
 mod symbol_identity;
 mod symbols;
+#[cfg(test)]
+mod test_support;
 pub mod ui;

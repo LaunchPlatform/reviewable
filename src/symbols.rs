@@ -1426,7 +1426,8 @@ fn origin_is(origin: &str, symbol: &Symbol) -> bool {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
-    use std::time::SystemTime;
+
+    use crate::test_support::TempDir;
 
     use super::MAX_FILE_BYTES;
     use super::NameRole;
@@ -1434,23 +1435,8 @@ mod tests {
     use super::index_repo_cached;
     use super::mentions_call;
 
-    struct TempDir(PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn temp_dir() -> TempDir {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("reviewable-sym-{}-{nanos}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
+        TempDir::new("sym")
     }
 
     #[test]
@@ -1475,7 +1461,7 @@ mod tests {
     fn edge_sites_are_calls_in_source_order_not_the_definition() {
         let temp = temp_dir();
         fs::write(
-            temp.0.join("ui.rs"),
+            temp.join("ui.rs"),
             "\
 struct Type;
 impl Type {
@@ -1488,7 +1474,7 @@ impl Type {
 ",
         )
         .unwrap();
-        let index = index_repo(&temp.0);
+        let index = index_repo(&temp);
         let caller = index
             .symbols
             .iter()
@@ -1517,7 +1503,7 @@ impl Type {
     fn method_and_qualified_calls_are_callers() {
         let temp = temp_dir();
         fs::write(
-            temp.0.join("ui.rs"),
+            temp.join("ui.rs"),
             "\
 struct Painter;
 impl Painter {
@@ -1541,7 +1527,7 @@ fn lonely() {}
 ",
         )
         .unwrap();
-        let index = index_repo(&temp.0);
+        let index = index_repo(&temp);
         let poll = symbol(&index, "poll_highlight", "ui.rs");
         let logic = symbol(&index, "logic", "ui.rs");
         let path = index.call_path_for(&poll.address);
@@ -1599,9 +1585,9 @@ fn lonely() {}
     #[test]
     fn method_call_past_the_stored_body_in_another_module_is_a_caller() {
         let temp = temp_dir();
-        fs::create_dir_all(temp.0.join("src/ui")).unwrap();
+        fs::create_dir_all(temp.join("src/ui")).unwrap();
         fs::write(
-            temp.0.join("src/engine.rs"),
+            temp.join("src/engine.rs"),
             "\
 struct Session;
 impl Session {
@@ -1633,8 +1619,8 @@ impl Session {
             !panel[..8 * 1024].contains("self.apply("),
             "the fixture must place the call past the stored body prefix"
         );
-        fs::write(temp.0.join("src/ui/panel.rs"), panel).unwrap();
-        let index = index_repo_cached(&temp.0, None);
+        fs::write(temp.join("src/ui/panel.rs"), panel).unwrap();
+        let index = index_repo_cached(&temp, None);
         let apply = symbol(&index, "apply", "src/engine.rs");
         let paint = symbol(&index, "paint", "src/ui/panel.rs");
         let path = index.textual_call_path("apply");
@@ -1675,9 +1661,9 @@ impl Session {
     #[test]
     fn same_display_name_does_not_hide_or_steal_a_caller() {
         let temp = temp_dir();
-        fs::create_dir_all(temp.0.join("src/ui")).unwrap();
+        fs::create_dir_all(temp.join("src/ui")).unwrap();
         fs::write(
-            temp.0.join("src/engine.rs"),
+            temp.join("src/engine.rs"),
             "\
 struct Session;
 impl Session {
@@ -1690,7 +1676,7 @@ impl Session {
         )
         .unwrap();
         fs::write(
-            temp.0.join("src/other.rs"),
+            temp.join("src/other.rs"),
             "\
 fn apply() {}
 fn noise() {
@@ -1699,7 +1685,7 @@ fn noise() {
 ",
         )
         .unwrap();
-        let index = index_repo_cached(&temp.0, None);
+        let index = index_repo_cached(&temp, None);
         let engine = symbol(&index, "apply", "src/engine.rs");
         let other = symbol(&index, "apply", "src/other.rs");
         let paint = symbol(&index, "paint", "src/engine.rs");
@@ -1745,9 +1731,9 @@ fn noise() {
     #[test]
     fn function_passed_by_value_lists_the_enclosing_caller() {
         let temp = temp_dir();
-        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::create_dir_all(temp.join("src")).unwrap();
         fs::write(
-            temp.0.join("src/diff.rs"),
+            temp.join("src/diff.rs"),
             "\
 fn parse_unified(diff: &str) -> bool {
     let binary = diff.lines().any(git_binary_marker);
@@ -1796,7 +1782,7 @@ mod right {
         )
         .unwrap();
         fs::write(
-            temp.0.join("src/other.rs"),
+            temp.join("src/other.rs"),
             "\
 fn git_binary_marker(line: &str) -> bool {
     false
@@ -1818,7 +1804,7 @@ fn elsewhere() {
 ",
         )
         .unwrap();
-        let index = index_repo_cached(&temp.0, None);
+        let index = index_repo_cached(&temp, None);
         let parse = function_named(&index, "parse_unified", "src/diff.rs", None);
         let direct = function_named(&index, "direct", "src/diff.rs", None);
         let shadowed = function_named(&index, "shadowed", "src/diff.rs", None);
@@ -1970,9 +1956,9 @@ fn elsewhere() {
     #[test]
     fn value_pass_and_direct_call_keep_different_edge_kinds() {
         let temp = temp_dir();
-        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::create_dir_all(temp.join("src")).unwrap();
         fs::write(
-            temp.0.join("src/diff.rs"),
+            temp.join("src/diff.rs"),
             "\
 fn parse_unified(diff: &str) -> bool {
     diff.lines().any(git_binary_marker)
@@ -1987,7 +1973,7 @@ fn git_binary_marker(line: &str) -> bool {
         )
         .unwrap();
         fs::write(
-            temp.0.join("src/other.rs"),
+            temp.join("src/other.rs"),
             "\
 fn git_binary_marker(line: &str) -> bool {
     false
@@ -1998,7 +1984,7 @@ fn elsewhere() {
 ",
         )
         .unwrap();
-        let index = index_repo_cached(&temp.0, None);
+        let index = index_repo_cached(&temp, None);
         let parse = function_named(&index, "parse_unified", "src/diff.rs", None);
         let direct = function_named(&index, "direct", "src/diff.rs", None);
         let marker = function_named(&index, "git_binary_marker", "src/diff.rs", None);
@@ -2094,10 +2080,10 @@ fn elsewhere() {
     #[test]
     fn local_let_is_not_a_toolbar_target_and_beats_a_far_function() {
         let temp = temp_dir();
-        fs::create_dir_all(temp.0.join("src")).unwrap();
-        fs::write(temp.0.join("src/far.rs"), "fn message() {}\n").unwrap();
+        fs::create_dir_all(temp.join("src")).unwrap();
+        fs::write(temp.join("src/far.rs"), "fn message() {}\n").unwrap();
         fs::write(
-            temp.0.join("src/near.rs"),
+            temp.join("src/near.rs"),
             "\
 fn demo(name: &str) {
     let message = 1;
@@ -2114,7 +2100,7 @@ const FLAG: i32 = 1;
         )
         .unwrap();
         fs::write(
-            temp.0.join("app.py"),
+            temp.join("app.py"),
             "\
 def greet(name):
     value = name
@@ -2123,7 +2109,7 @@ def greet(name):
         )
         .unwrap();
         fs::write(
-            temp.0.join("web.js"),
+            temp.join("web.js"),
             "\
 function greet(name) {
   const value = name;
@@ -2134,7 +2120,7 @@ const FLAG = 1;
         )
         .unwrap();
         fs::write(
-            temp.0.join("web.ts"),
+            temp.join("web.ts"),
             "\
 function greet(name: string): number {
   const value = 1;
@@ -2143,7 +2129,7 @@ function greet(name: string): number {
 ",
         )
         .unwrap();
-        let index = index_repo(&temp.0);
+        let index = index_repo(&temp);
         assert!(!index.shows_toolbar("message", "src/near.rs", Some(4), None, NameRole::Value));
         assert!(index.shows_toolbar("greet", "src/near.rs", Some(8), None, NameRole::Value));
         assert!(index.shows_toolbar("FLAG", "src/near.rs", Some(11), None, NameRole::Value));
@@ -2217,7 +2203,7 @@ function greet(name: string): number {
     fn indexes_rust_python_and_typescript_and_builds_a_call_path() {
         let temp = temp_dir();
         fs::write(
-            temp.0.join("lib.rs"),
+            temp.join("lib.rs"),
             "\
 struct Greeter;
 impl Greeter {
@@ -2229,13 +2215,13 @@ fn target() {}
 ",
         )
         .unwrap();
-        fs::write(temp.0.join("app.py"), "def greet(name):\n    return name\n").unwrap();
+        fs::write(temp.join("app.py"), "def greet(name):\n    return name\n").unwrap();
         fs::write(
-            temp.0.join("web.ts"),
+            temp.join("web.ts"),
             "interface Item { id: number }\nfunction load(item: Item) { return item; }\nconst arrow = () => 1;\n",
         )
         .unwrap();
-        let index = index_repo(&temp.0);
+        let index = index_repo(&temp);
         let greeter = index.resolve("Greeter", "lib.rs").unwrap();
         assert_eq!(greeter.best.kind, "struct");
         let hello = index.resolve("hello", "lib.rs").unwrap();
@@ -2273,19 +2259,19 @@ fn target() {}
     #[test]
     fn nearest_definition_prefers_the_closer_file_and_skips_build_dirs() {
         let temp = temp_dir();
-        fs::create_dir_all(temp.0.join("src/near")).unwrap();
-        fs::create_dir_all(temp.0.join("src/far")).unwrap();
-        fs::create_dir_all(temp.0.join("target")).unwrap();
-        fs::write(temp.0.join("src/near/a.rs"), "fn foo() {}\n").unwrap();
-        fs::write(temp.0.join("src/far/b.rs"), "fn foo() {}\n").unwrap();
-        fs::write(temp.0.join("target/skip.rs"), "fn hidden_build_fn() {}\n").unwrap();
-        let big = temp.0.join("src/big.rs");
+        fs::create_dir_all(temp.join("src/near")).unwrap();
+        fs::create_dir_all(temp.join("src/far")).unwrap();
+        fs::create_dir_all(temp.join("target")).unwrap();
+        fs::write(temp.join("src/near/a.rs"), "fn foo() {}\n").unwrap();
+        fs::write(temp.join("src/far/b.rs"), "fn foo() {}\n").unwrap();
+        fs::write(temp.join("target/skip.rs"), "fn hidden_build_fn() {}\n").unwrap();
+        let big = temp.join("src/big.rs");
         fs::write(
             &big,
             vec![b'a'; usize::try_from(MAX_FILE_BYTES).unwrap() + 8],
         )
         .unwrap();
-        let index = index_repo(&temp.0);
+        let index = index_repo(&temp);
         let resolved = index.resolve("foo", "src/near/c.rs").unwrap();
         assert!(
             !resolved.unique,
@@ -2337,10 +2323,10 @@ fn target() {}
             filler.push_str(&format!("    let v{index} = {index};\n"));
         }
         filler.push_str("}\n");
-        fs::write(temp.0.join("a_fill.rs"), filler).unwrap();
-        fs::write(temp.0.join("m_other.rs"), "fn ease_to_line() {}\n").unwrap();
+        fs::write(temp.join("a_fill.rs"), filler).unwrap();
+        fs::write(temp.join("m_other.rs"), "fn ease_to_line() {}\n").unwrap();
         fs::write(
-            temp.0.join("z_call.rs"),
+            temp.join("z_call.rs"),
             "\
 pub(super) fn scroll_code() {
     ease_to_line(ui, line, range.start, rows);
@@ -2366,7 +2352,7 @@ trait Task {
 ",
         )
         .unwrap();
-        let index = index_repo(&temp.0);
+        let index = index_repo(&temp);
         let find = |name: &str, path: &str| {
             index
                 .symbols
@@ -2484,7 +2470,7 @@ trait Task {
     #[test]
     fn field_click_resolves_to_the_struct_field_and_the_local_use_to_the_let() {
         let temp = temp_dir();
-        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::create_dir_all(temp.join("src")).unwrap();
         let source = "\
 struct RawSpan {
     start: usize,
@@ -2519,9 +2505,9 @@ fn only_local() {
     let _ = gap;
 }
 ";
-        fs::write(temp.0.join("src/highlight.rs"), source).unwrap();
+        fs::write(temp.join("src/highlight.rs"), source).unwrap();
         fs::write(
-            temp.0.join("src/other.rs"),
+            temp.join("src/other.rs"),
             "\
 struct Far {
     start: usize,
@@ -2533,7 +2519,7 @@ enum Mark {
 ",
         )
         .unwrap();
-        let index = index_repo(&temp.0);
+        let index = index_repo(&temp);
         let path = "src/highlight.rs";
         let access_line = line_of(source, "let start = left.start");
         let access = line_text(source, access_line);
@@ -2747,10 +2733,10 @@ function call(left: RawSpan): number {
   return left.start();
 }
 ";
-        fs::write(temp.0.join("app.py"), python).unwrap();
-        fs::write(temp.0.join("web.js"), javascript).unwrap();
-        fs::write(temp.0.join("web.ts"), typescript).unwrap();
-        let index = index_repo(&temp.0);
+        fs::write(temp.join("app.py"), python).unwrap();
+        fs::write(temp.join("web.js"), javascript).unwrap();
+        fs::write(temp.join("web.ts"), typescript).unwrap();
+        let index = index_repo(&temp);
 
         let py_access = line_of(python, "return left.start + start");
         let py_field = index
@@ -2882,7 +2868,7 @@ function call(left: RawSpan): number {
     fn nested_bindings_and_overloads_are_different_addresses() {
         let temp = temp_dir();
         fs::write(
-            temp.0.join("main.rs"),
+            temp.join("main.rs"),
             "\
 fn parse(src: &str) {
     let name = \"x\";
@@ -2901,7 +2887,7 @@ mod b {
         )
         .unwrap();
         fs::write(
-            temp.0.join("Box.java"),
+            temp.join("Box.java"),
             "\
 class Box {
     void put(int x) {}
@@ -2912,7 +2898,7 @@ class Box {
         )
         .unwrap();
         fs::write(
-            temp.0.join("main.go"),
+            temp.join("main.go"),
             "\
 package main
 func ping() {}
@@ -2922,7 +2908,7 @@ func (s Server) ping() {}
         )
         .unwrap();
         fs::write(
-            temp.0.join("main.c"),
+            temp.join("main.c"),
             "\
 int length;
 void left(void) { int length; }
@@ -2930,7 +2916,7 @@ void right(void) { int length; }
 ",
         )
         .unwrap();
-        let index = super::index_repo(&temp.0);
+        let index = super::index_repo(&temp);
         let names: Vec<&super::Symbol> = index
             .symbols
             .iter()
@@ -3049,8 +3035,8 @@ mod b {
     #[test]
     fn identical_blobs_share_one_archive_and_an_edit_does_not() {
         let temp = temp_dir();
-        let repo = temp.0.join("repo");
-        let cache_root = temp.0.join("cache");
+        let repo = temp.join("repo");
+        let cache_root = temp.join("cache");
         fs::create_dir_all(repo.join("src")).unwrap();
         let shared = "fn parse() { let name = 1; }\n";
         fs::write(repo.join("src/a.rs"), shared).unwrap();
@@ -3171,7 +3157,7 @@ mod b {
     #[test]
     fn definition_name_byte_stays_that_definition_when_other_files_reuse_it() {
         let temp = temp_dir();
-        fs::create_dir_all(temp.0.join("src")).unwrap();
+        fs::create_dir_all(temp.join("src")).unwrap();
         let app = "\
 struct App;
 impl App {
@@ -3180,13 +3166,13 @@ impl App {
     }
 }
 ";
-        fs::write(temp.0.join("src/app.rs"), app).unwrap();
+        fs::write(temp.join("src/app.rs"), app).unwrap();
         fs::write(
-            temp.0.join("src/gallery.rs"),
+            temp.join("src/gallery.rs"),
             "fn ui(ui: i32) { let _ = ui; }\n",
         )
         .unwrap();
-        let index = index_repo(&temp.0);
+        let index = index_repo(&temp);
         let signature = "    fn ui(&mut self, ui: i32) {";
         let line = line_of(app, signature);
         let name_col = value_col(signature, "ui");
@@ -3236,8 +3222,8 @@ class Box {
     void run() { put(1); }
 }
 ";
-        fs::write(temp.0.join("Box.java"), source).unwrap();
-        let index = index_repo(&temp.0);
+        fs::write(temp.join("Box.java"), source).unwrap();
+        let index = index_repo(&temp);
         let call = "    void run() { put(1); }";
         let line = line_of(source, call);
         let column = value_col(call, "put");
