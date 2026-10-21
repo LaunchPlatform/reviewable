@@ -318,13 +318,12 @@ impl super::ReviewApp {
             self.history_controls(ui, cmds);
             let active = self.tabs.active_index();
             let count = self.tabs.len();
-            let labels: Vec<String> = self
+            let labels = self
                 .tabs
                 .tabs()
                 .iter()
-                .map(|tab| crate::shell::tab_label(&tab.view))
-                .collect();
-            for (index, label) in labels.into_iter().enumerate() {
+                .map(|tab| crate::shell::tab_label(&tab.view));
+            for (index, label) in labels.enumerate() {
                 ui.push_id(index, |ui| {
                     if ui
                         .selectable_label(index == active, label)

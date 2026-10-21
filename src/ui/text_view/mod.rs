@@ -273,8 +273,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 path,
                 parsed,
                 split,
-                side(&session.highlights, path, true),
-                side(&session.highlights, path, false),
+                side(session.highlights.as_ref(), path, true),
+                side(session.highlights.as_ref(), path, false),
                 &mut env,
             )
         }
@@ -306,7 +306,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 ui,
                 path,
                 lines,
-                side(&session.highlights, path, true),
+                side(session.highlights.as_ref(), path, true),
                 &mut env,
             )
         }
@@ -570,11 +570,11 @@ pub(super) fn line_tokens(hl: Option<&Highlighted>, line_no: Option<u32>) -> &[T
 }
 
 pub(super) fn side<'a>(
-    highlights: &'a Option<FileHighlights>,
+    highlights: Option<&'a FileHighlights>,
     path: &str,
     new_side: bool,
 ) -> Option<&'a Highlighted> {
-    let highlights = highlights.as_ref()?;
+    let highlights = highlights?;
     if highlights.path != path {
         return None;
     }
