@@ -203,6 +203,7 @@ pub(super) struct PaintEnv<'a> {
     gutter_extra: f32,
     open_deletion: &'a mut Option<usize>,
     deletion_popup: &'a mut Option<egui::Rect>,
+    notes: super::notes::NoteUi<'a>,
 }
 
 pub(super) struct CenterPaint<'a> {
@@ -225,6 +226,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) find_frame: &'a mut Option<super::find::FindFrame>,
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
+    pub(super) notes: super::notes::NoteUi<'a>,
 }
 
 pub(super) struct Span<'a> {
@@ -273,7 +275,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         find_frame,
         open_deletion,
         deletion_popup,
+        notes,
     } = view;
+    *notes.edit_id = None;
     *deletion_popup = None;
     *find_frame = None;
     let Some(session) = session else {
@@ -285,6 +289,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     };
     code.geoms.clear();
     code.deletion_marks.clear();
+    code.scrolled = false;
+    code.viewport = None;
     let mode = &mut *mode;
     ui.horizontal_wrapped(|ui| match &session.center {
         Center::Diff { path, fallback, .. } => {
@@ -340,6 +346,28 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             if let Some(message) = crate::diff::empty_diff_message(parsed) {
                 code.viewport = None;
                 ui.label(message);
+                let mut env = PaintEnv {
+                    code,
+                    pointer: pointer_frame(ui.ctx()),
+                    line: session.highlight_line,
+                    index: session.index_ready.then_some(&session.index),
+                    pulse,
+                    scroll_line,
+                    split_ratio,
+                    divider,
+                    track,
+                    tab_id,
+                    occurrence,
+                    gutter_span,
+                    find_hits,
+                    find_active,
+                    find_frame,
+                    gutter_extra: 0.0,
+                    open_deletion,
+                    deletion_popup,
+                    notes,
+                };
+                paint_loose_notes(ui, path, &mut env);
                 return None;
             }
             if let Some(note) = &parsed.note {
@@ -369,6 +397,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 gutter_extra: 0.0,
                 open_deletion,
                 deletion_popup,
+                notes,
             };
             show_diff(
                 ui,
@@ -402,6 +431,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 gutter_extra: 0.0,
                 open_deletion,
                 deletion_popup,
+                notes,
             };
             show_file(
                 ui,
@@ -593,31 +623,56 @@ pub(super) fn show_diff(
     } else {
         env.gutter_extra = 0.0;
     }
-    let rows = if let Some(model) = &unified {
-        model.rows.len()
+    let mapped = if split {
+        super::viewer::map_split(&parsed.rows)
     } else {
-        parsed.rows.len()
+        super::viewer::map_unified(&parsed.lines)
     };
-    let salt = format!("diff:{}:{path}:{split}", env.tab_id);
+    let layout = note_layout(path, &mapped, env);
     let scroll_line = env.scroll_line;
-    let (hit, viewport) = scroll_code(ui, &salt, rows, scroll_line, |ui, index| {
-        if let Some(model) = &unified {
-            let row = &model.rows[index];
-            let hit = paint_row(ui, path, index, &unified_spans(row, new_side), env);
-            paint_deletion_marks(ui, env, &row.marks, &model.marks);
-            hit
-        } else if split {
-            let row = &parsed.rows[index];
-            if matches!(row.left_kind, Some(LineKind::Hunk)) {
-                paint_row(ui, path, index, &hunk_span(row), env)
-            } else {
-                paint_row(ui, path, index, &split_spans(row, new_side, old_side), env)
+    let scroll_target = draft_target(&layout, env);
+    let salt = format!("diff:{}:{path}:{split}", env.tab_id);
+    let (hit, viewport, offset) = scroll_document(
+        ui,
+        &salt,
+        &layout,
+        scroll_line,
+        scroll_target,
+        |ui, placed| match placed.strip {
+            super::viewer::Strip::Code {
+                row: index,
+                folded,
+                bookmarks,
+            } => {
+                if folded {
+                    return None;
+                }
+                if bookmarks > 0 {
+                    // A gutter bookmark would paint beside this line.
+                }
+                if let Some(model) = &unified {
+                    let row = &model.rows[index];
+                    let hit = paint_row(ui, path, index, &unified_spans(row, new_side), env);
+                    paint_deletion_marks(ui, env, &row.marks, &model.marks);
+                    hit
+                } else if split {
+                    let row = &parsed.rows[index];
+                    if matches!(row.left_kind, Some(LineKind::Hunk)) {
+                        paint_row(ui, path, index, &hunk_span(row), env)
+                    } else {
+                        paint_row(ui, path, index, &split_spans(row, new_side, old_side), env)
+                    }
+                } else {
+                    None
+                }
             }
-        } else {
-            None
-        }
-    });
-    env.code.viewport = viewport;
+            super::viewer::Strip::Block { key, span, .. } => {
+                paint_block_strip(ui, placed, span, key, env, split);
+                None
+            }
+        },
+    );
+    remember_scroll(env.code, viewport, offset);
     if let Some(viewport) = viewport {
         if split {
             let inner = (viewport.width() - SPLIT_GAP).max(1.0);
@@ -675,70 +730,263 @@ pub(super) fn show_file(
     colored: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let salt = format!("file:{}:{path}", env.tab_id);
+    let mapped = super::viewer::map_file(lines.len());
+    let layout = note_layout(path, &mapped, env);
     let scroll_line = env.scroll_line;
-    let (hit, viewport) = scroll_code(ui, &salt, lines.len(), scroll_line, |ui, index| {
-        let line_no = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
-        let span = Span {
-            kind: None,
-            no: Some(line_no),
-            text: lines[index].as_str(),
-            nav_line: Some(line_no),
-            tokens: line_tokens(colored, Some(line_no)),
-        };
-        paint_row(ui, path, index, &[span], env)
-    });
-    env.code.viewport = viewport;
+    let scroll_target = draft_target(&layout, env);
+    let salt = format!("file:{}:{path}", env.tab_id);
+    let (hit, viewport, offset) = scroll_document(
+        ui,
+        &salt,
+        &layout,
+        scroll_line,
+        scroll_target,
+        |ui, placed| match placed.strip {
+            super::viewer::Strip::Code {
+                row: index,
+                folded,
+                bookmarks,
+            } => {
+                if folded {
+                    return None;
+                }
+                if bookmarks > 0 {
+                    // A gutter bookmark would paint beside this line.
+                }
+                let line_no = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
+                let span = Span {
+                    kind: None,
+                    no: Some(line_no),
+                    text: lines[index].as_str(),
+                    nav_line: Some(line_no),
+                    tokens: line_tokens(colored, Some(line_no)),
+                };
+                paint_row(ui, path, index, &[span], env)
+            }
+            super::viewer::Strip::Block { key, span, .. } => {
+                paint_block_strip(ui, placed, span, key, env, false);
+                None
+            }
+        },
+    );
+    remember_scroll(env.code, viewport, offset);
     if let Some(viewport) = viewport {
         *env.find_frame = Some(super::find::FindFrame::unified(viewport));
     }
     hit
 }
 
-pub(super) fn scroll_code(
+fn note_layout(
+    path: &str,
+    mapped: &super::viewer::MappedRows,
+    env: &PaintEnv<'_>,
+) -> super::viewer::ViewerLayout {
+    let attachments =
+        super::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
+    super::viewer::layout_document(
+        mapped,
+        &attachments,
+        ROW_H,
+        super::viewer::review_block_height,
+    )
+}
+
+fn draft_target(
+    layout: &super::viewer::ViewerLayout,
+    env: &mut PaintEnv<'_>,
+) -> Option<(f32, f32)> {
+    if !*env.notes.draft_scroll {
+        return None;
+    }
+    let found = layout
+        .strip_for_key(super::viewer::DRAFT_KEY)
+        .map(|strip| (strip.y, strip.height));
+    if found.is_some() {
+        *env.notes.draft_scroll = false;
+    }
+    found
+}
+
+fn paint_loose_notes(ui: &mut egui::Ui, path: &str, env: &mut PaintEnv<'_>) {
+    let mapped = super::viewer::map_file(0);
+    let layout = note_layout(path, &mapped, env);
+    if layout.strips.is_empty() {
+        return;
+    }
+    let scroll_target = draft_target(&layout, env);
+    let salt = format!("notes:{}:{path}", env.tab_id);
+    let (_hit, viewport, offset) =
+        scroll_document(ui, &salt, &layout, None, scroll_target, |ui, placed| {
+            if let super::viewer::Strip::Block { key, span, .. } = placed.strip {
+                paint_block_strip(ui, placed, span, key, env, false);
+            }
+            None
+        });
+    remember_scroll(env.code, viewport, offset);
+}
+
+fn paint_block_strip(
+    ui: &mut egui::Ui,
+    placed: &super::viewer::PlacedStrip,
+    span: super::viewer::BlockSpan,
+    key: u64,
+    env: &mut PaintEnv<'_>,
+    split: bool,
+) {
+    let width = ui.available_width().max(1.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
+    let visual = block_rect(rect, span, split, env.split_ratio);
+    super::notes::paint_inline_block(ui, visual, key, &mut env.notes);
+}
+
+fn block_rect(
+    full: egui::Rect,
+    span: super::viewer::BlockSpan,
+    split: bool,
+    ratio: f32,
+) -> egui::Rect {
+    let super::viewer::BlockSpan::Pane(side) = span else {
+        return inset_block(full);
+    };
+    if !split {
+        return inset_block(full);
+    }
+    let (x, width) = block_column(full.width(), ratio, side);
+    let column = egui::Rect::from_min_size(
+        egui::pos2(full.left() + x, full.top()),
+        egui::vec2(width, full.height()),
+    );
+    inset_block(column)
+}
+
+fn inset_block(rect: egui::Rect) -> egui::Rect {
+    if rect.width() < 12.0 || rect.height() < 8.0 {
+        return rect;
+    }
+    rect.shrink2(egui::vec2(2.0, 2.0))
+}
+
+/// Left edge and width of one pane inside a split row of `full` pixels.
+pub(super) fn block_column(full: f32, ratio: f32, side: u8) -> (f32, f32) {
+    let inner = (full - SPLIT_GAP).max(1.0);
+    let left = split_left_width(inner, ratio);
+    if side == 0 {
+        (0.0, left)
+    } else {
+        let x = left + SPLIT_GAP;
+        (x, (inner - left).max(1.0))
+    }
+}
+
+fn scroll_document(
     ui: &mut egui::Ui,
     salt: &str,
-    rows: usize,
+    layout: &super::viewer::ViewerLayout,
     scroll_line: Option<u32>,
-    mut draw: impl FnMut(&mut egui::Ui, usize) -> Option<IdentHit>,
-) -> (Option<IdentHit>, Option<egui::Rect>) {
-    if rows == 0 {
-        return (None, None);
+    scroll_target: Option<(f32, f32)>,
+    mut draw: impl FnMut(&mut egui::Ui, &super::viewer::PlacedStrip) -> Option<IdentHit>,
+) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
+    if layout.strips.is_empty() {
+        return (None, None, None);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
     let area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
     let mut hit = None;
-    let output = area.show_rows(ui, ROW_H, rows, |ui, range| {
+    let output = area.show_viewport(ui, |ui, viewport| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        if let Some(line) = scroll_line {
-            ease_to_line(ui, line, range.start, rows);
+        ui.set_height(layout.height);
+        let range = visible_strips(&layout.strips, viewport);
+        if range.is_empty() {
+            return;
         }
-        for index in range {
-            if let Some(next) = draw(ui, index) {
-                hit = Some(next);
+        let first = &layout.strips[range.start];
+        let last = &layout.strips[range.end - 1];
+        let y_min = ui.max_rect().top() + first.y;
+        let y_max = ui.max_rect().top() + last.y + last.height;
+        let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y_min..=y_max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.skip_ahead_auto_ids(range.start);
+            let origin = ui.max_rect().top() - first.y;
+            if let Some((y, height)) = scroll_target {
+                ease_to_y(ui, origin, y, height);
+            } else if let Some(line) = scroll_line {
+                ease_to_code_row(ui, layout, line, origin);
             }
-        }
+            for placed in &layout.strips[range] {
+                if let Some(next) = draw(ui, placed) {
+                    hit = Some(next);
+                }
+            }
+        });
     });
-    (hit, Some(output.inner_rect))
+    (
+        hit,
+        Some(output.inner_rect),
+        Some(output.state.unclamped_offset()),
+    )
 }
 
-/// Scroll toward a 1-based viewport row over [`JUMP_SECS`] when it is outside
-/// the viewport. A row already on screen is left where it is so the pulse can
-/// mark it. `row` is not a source line. A file's line number matches its row.
-/// A diff passes the visible row from the hunk map or from `diff_row_for_line`.
-pub(super) fn ease_to_line(ui: &mut egui::Ui, row: u32, first_row: usize, rows: usize) {
-    let Some(index) = scrolled_row(row, rows) else {
-        return;
-    };
-    let row = index;
-    let content_top = ui.max_rect().top() - first_row as f32 * ROW_H;
-    let y = content_top + row as f32 * ROW_H;
+fn remember_scroll(
+    code: &mut super::CodeState,
+    viewport: Option<egui::Rect>,
+    offset: Option<egui::Vec2>,
+) {
+    code.viewport = viewport;
+    if let Some(offset) = offset {
+        code.scrolled = code.scroll_offset.is_some_and(|prev| prev != offset);
+        code.scroll_offset = Some(offset);
+    }
+}
+
+fn visible_strips(
+    strips: &[super::viewer::PlacedStrip],
+    viewport: egui::Rect,
+) -> std::ops::Range<usize> {
+    if strips.is_empty() {
+        return 0..0;
+    }
+    let start = strips
+        .partition_point(|strip| strip.y + strip.height <= viewport.min.y)
+        .saturating_sub(1);
+    let end = strips
+        .partition_point(|strip| strip.y < viewport.max.y)
+        .saturating_add(1)
+        .min(strips.len());
+    start.min(end)..end
+}
+
+fn ease_to_code_row(
+    ui: &mut egui::Ui,
+    layout: &super::viewer::ViewerLayout,
+    line: u32,
+    origin: f32,
+) {
+    let row = line.saturating_sub(1) as usize;
+    let placed = layout
+        .strips
+        .iter()
+        .find(|placed| matches!(placed.strip, super::viewer::Strip::Code { row: found, .. } if found == row))
+        .or_else(|| {
+            layout.strips.iter().rev().find(|placed| {
+                matches!(placed.strip, super::viewer::Strip::Code { .. })
+            })
+        });
+    if let Some(placed) = placed {
+        ease_to_y(ui, origin, placed.y, placed.height);
+    }
+}
+
+/// Scroll toward a document y over [`JUMP_SECS`] when it is outside the viewport.
+/// A block already on screen is left where it is.
+fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32) {
+    let top = origin + y;
     let clip = ui.clip_rect();
     let rect = egui::Rect::from_min_max(
-        egui::pos2(clip.left(), y),
-        egui::pos2(clip.right(), y + ROW_H),
+        egui::pos2(clip.left(), top),
+        egui::pos2(clip.right(), top + height),
     );
     let in_view = rect.top() >= clip.top() - 1.0 && rect.bottom() <= clip.bottom() + 1.0;
     if in_view {
@@ -753,6 +1001,10 @@ pub(super) fn ease_to_line(ui: &mut egui::Ui, row: u32, first_row: usize, rows: 
 
 /// 0-based index for a 1-based viewport row. The argument is a row, not a
 /// source line, so callers must not pass `line` from a diff hunk.
+///
+/// The document scroller finds the placed code strip instead. Hunk tests still
+/// check this row map.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
     if rows == 0 {
         return None;
@@ -1031,6 +1283,16 @@ pub(super) fn side<'a>(
     }
 }
 
+/// Review-note highlight for one code row.
+///
+/// `text_x` is where the source glyphs start. The band does not stop there.
+/// It runs from the left edge of the pane to the right edge, and it is exactly
+/// one row tall so the next selected line meets it with no gap.
+pub(super) fn note_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
+    let right = row.right().max(text_x);
+    egui::Rect::from_min_max(row.left_top(), egui::pos2(right, row.bottom()))
+}
+
 pub(super) fn paint_row(
     ui: &mut egui::Ui,
     file: &str,
@@ -1176,12 +1438,8 @@ pub(super) fn paint_row(
             && let Some(line_no) = span.no
             && (start..=end).contains(&line_no)
         {
-            let gutter = egui::Rect::from_min_max(
-                span_rect.left_top(),
-                egui::pos2(text_pos.x, span_rect.bottom()),
-            );
             painter.rect_filled(
-                gutter,
+                note_line_band(span_rect, text_pos.x),
                 0.0,
                 egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
             );
@@ -1285,6 +1543,9 @@ pub(super) fn paint_row(
                 file: file.to_owned(),
                 line: span.nav_line,
                 column,
+                start,
+                end,
+                side,
                 token,
                 role,
                 jump: response.clicked()
@@ -1779,6 +2040,9 @@ pub(super) struct HoverHit {
     pub name: String,
     pub file: String,
     pub line: Option<u32>,
+    pub start: usize,
+    pub end: usize,
+    pub side: u8,
     pub token: egui::Rect,
     pub toolbar_ok: bool,
 }
@@ -1795,12 +2059,15 @@ fn hover_contains(hover: &super::Hover, pos: egui::Pos2) -> bool {
 }
 
 /// Keep the open toolbar across the gap and across text underneath it.
-/// A pointer outside that union dismisses it, unless it is on a new callable symbol.
+/// A pointer outside that union dismisses it, unless it is on a new callable
+/// symbol. A scroll frame keeps the current symbol when the pointer has not
+/// landed on a different one, so the toolbar can follow the row.
 pub(super) fn settle_hover(
-    current: Option<super::Hover>,
+    mut current: Option<super::Hover>,
     pointer: Option<egui::Pos2>,
     hit: Option<HoverHit>,
     dragging: bool,
+    scrolled: bool,
 ) -> Option<super::Hover> {
     if dragging {
         return None;
@@ -1809,41 +2076,52 @@ pub(super) fn settle_hover(
         .as_ref()
         .is_some_and(|hover| pointer.is_some_and(|pos| hover_contains(hover, pos)));
     if inside {
-        if let Some(hover) = current.as_ref()
+        if let Some(hover) = current.as_mut()
             && let Some(hit) = hit.as_ref()
             && hit.toolbar_ok
             && same_hover(hover, hit)
         {
-            let mut next = hover.clone();
-            next.token = hit.token;
-            return Some(next);
+            hover.token = hit.token;
+            hover.start = hit.start;
+            hover.end = hit.end;
+            hover.side = hit.side;
         }
         return current;
     }
-    let hit = hit?;
-    if !hit.toolbar_ok {
-        return None;
+    if let Some(hit) = hit.filter(|hit| hit.toolbar_ok) {
+        return Some(super::Hover {
+            name: hit.name,
+            file: hit.file,
+            line: hit.line,
+            start: hit.start,
+            end: hit.end,
+            side: hit.side,
+            token: hit.token,
+            bar: None,
+        });
     }
-    Some(super::Hover {
-        name: hit.name,
-        file: hit.file,
-        line: hit.line,
-        token: hit.token,
-        bar: None,
-    })
+    if scrolled {
+        return current;
+    }
+    None
 }
 
 /// Store the toolbar rect just painted, then drop the hover if the pointer
-/// left both that rect and the one from the previous frame.
+/// left both that rect and the one from the previous frame. A scroll frame
+/// keeps it so the row can move out from under a still pointer.
 pub(super) fn finish_hover(
     hover: Option<super::Hover>,
     pointer: Option<egui::Pos2>,
     toolbar: Option<egui::Rect>,
+    scrolled: bool,
 ) -> Option<super::Hover> {
     let mut hover = hover?;
     let previous = hover.bar;
     if let Some(rect) = toolbar {
         hover.bar = Some(rect);
+    }
+    if scrolled {
+        return Some(hover);
     }
     let pos = pointer?;
     let open = hover_contains(&hover, pos)
@@ -2363,6 +2641,52 @@ pub(super) fn ensure_jump_diff(root: &Path, review: &str, path: &str, raw: &str)
     raw.to_owned()
 }
 
+/// Where the name sits on its line. The screen rect is derived from the row
+/// that is on screen now, not from the rect saved at the last mouse move.
+#[derive(Clone, Copy)]
+pub(super) struct HoverAnchor {
+    pub(super) line: u32,
+    pub(super) side: u8,
+    pub(super) start: usize,
+    pub(super) end: usize,
+}
+
+/// Token rect after the code pane moves. `None` when that line is outside the
+/// visible pane, so the caller does not keep painting the cached rect.
+pub(super) fn relocated_token(
+    anchor: HoverAnchor,
+    geoms: &[super::RowGeom],
+    viewport: egui::Rect,
+) -> Option<egui::Rect> {
+    let geom = geoms
+        .iter()
+        .find(|geom| geom.line_no == Some(anchor.line) && geom.side == anchor.side)?;
+    if !viewport.intersects(geom.rect) {
+        return None;
+    }
+    let token = token_rect(&geom.galley, geom.origin, anchor.start, anchor.end);
+    if viewport.intersects(token) {
+        Some(token)
+    } else {
+        None
+    }
+}
+
+/// Top-left of the hover toolbar, just above or below the symbol.
+pub(super) fn toolbar_anchor(token: egui::Rect, screen: egui::Rect) -> (egui::Pos2, egui::Align2) {
+    if token.top() > screen.top() + 52.0 {
+        (
+            token.left_top() + egui::vec2(0.0, -2.0),
+            egui::Align2::LEFT_BOTTOM,
+        )
+    } else {
+        (
+            token.left_bottom() + egui::vec2(0.0, 2.0),
+            egui::Align2::LEFT_TOP,
+        )
+    }
+}
+
 pub(super) fn anchored_underline(token: egui::Rect) -> [egui::Pos2; 2] {
     [
         egui::pos2(token.left(), token.bottom() - 1.0),
@@ -2406,7 +2730,18 @@ impl super::ReviewApp {
         else {
             return;
         };
-        let mut draft = crate::shell::NoteDraft::from_lines(&path, drag.anchor, drag.head);
+        let split = self.diff_mode == super::DiffMode::Split
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| matches!(session.center, super::Center::Diff { .. }));
+        let mut draft = crate::shell::NoteDraft::from_lines(
+            &path,
+            drag.anchor,
+            drag.head,
+            drag.side,
+            split && drag.side == 0,
+        );
         if let Some(oid) = self.diff_commit_oid(drag.side) {
             draft.address = crate::symbols::line_note_address(
                 Some(&oid),
@@ -2416,6 +2751,8 @@ impl super::ReviewApp {
             );
         }
         self.draft = Some(draft);
+        self.draft_scroll = true;
+        self.draft_focus = true;
     }
 
     pub(super) fn begin_frame_selection(&mut self, ctx: &egui::Context) {
@@ -2691,19 +3028,7 @@ impl super::ReviewApp {
         cmds: &mut Vec<Cmd>,
     ) -> Option<egui::Rect> {
         let hover = self.hover.clone()?;
-        let screen = ctx.viewport_rect();
-        let above = hover.token.top() > screen.top() + 52.0;
-        let (pos, pivot) = if above {
-            (
-                hover.token.left_top() + egui::vec2(0.0, -2.0),
-                egui::Align2::LEFT_BOTTOM,
-            )
-        } else {
-            (
-                hover.token.left_bottom() + egui::vec2(0.0, 2.0),
-                egui::Align2::LEFT_TOP,
-            )
-        };
+        let (pos, pivot) = toolbar_anchor(hover.token, ctx.viewport_rect());
         let shown = egui::Area::new(egui::Id::unique("ident-toolbar"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
@@ -2786,6 +3111,9 @@ mod tests {
             name: "greet".to_owned(),
             file: "src/near.rs".to_owned(),
             line: Some(3),
+            start: 0,
+            end: 5,
+            side: 0,
             token: symbol,
             toolbar_ok: true,
         };
@@ -2793,6 +3121,9 @@ mod tests {
             name: "message".to_owned(),
             file: "src/near.rs".to_owned(),
             line: Some(2),
+            start: 0,
+            end: 7,
+            side: 0,
             token: egui::Rect::from_min_max(egui::pos2(40.0, 64.0), egui::pos2(100.0, 78.0)),
             toolbar_ok: false,
         };
@@ -2824,6 +3155,9 @@ mod tests {
             name: "greet".to_owned(),
             file: "src/near.rs".to_owned(),
             line: Some(3),
+            start: 0,
+            end: 5,
+            side: 0,
             token: symbol,
             bar: Some(toolbar),
         });
@@ -2834,6 +3168,9 @@ mod tests {
                 name: "other_fn".to_owned(),
                 file: "src/far.rs".to_owned(),
                 line: Some(9),
+                start: 0,
+                end: 8,
+                side: 0,
                 token: far,
                 toolbar_ok: true,
             }),
@@ -2851,8 +3188,44 @@ mod tests {
         hit: Option<super::HoverHit>,
         toolbar: egui::Rect,
     ) -> Option<super::super::Hover> {
-        let settled = super::settle_hover(hover, Some(pos), hit, false);
-        super::finish_hover(settled, Some(pos), Some(toolbar))
+        let settled = super::settle_hover(hover, Some(pos), hit, false, false);
+        super::finish_hover(settled, Some(pos), Some(toolbar), false)
+    }
+    #[test]
+    fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
+        let toolbar = egui::Rect::from_min_max(egui::pos2(40.0, 40.0), egui::pos2(220.0, 64.0));
+        let moved = egui::Rect::from_min_max(egui::pos2(40.0, 140.0), egui::pos2(90.0, 156.0));
+        let outside = egui::pos2(50.0, 200.0);
+        assert!(!super::hover_region(moved, toolbar).contains(outside));
+        let open = Some(super::super::Hover {
+            name: "greet".to_owned(),
+            file: "src/near.rs".to_owned(),
+            line: Some(3),
+            start: 4,
+            end: 9,
+            side: 1,
+            token: moved,
+            bar: Some(toolbar),
+        });
+        let kept = super::finish_hover(
+            super::settle_hover(open.clone(), Some(outside), None, false, true),
+            Some(outside),
+            Some(toolbar),
+            true,
+        );
+        let kept = kept.expect("scroll keeps the symbol");
+        assert_eq!(kept.name, "greet");
+        assert_eq!(kept.start, 4);
+        assert_eq!(kept.side, 1);
+        assert!(
+            super::finish_hover(
+                super::settle_hover(Some(kept), Some(outside), None, false, false),
+                Some(outside),
+                Some(toolbar),
+                false,
+            )
+            .is_none()
+        );
     }
     #[test]
     fn definition_name_byte_is_underlined_and_an_ambiguous_call_is_not() {
@@ -2993,6 +3366,83 @@ fn greet() {
         assert!(super::pointer_wants_jump(true, false));
         assert!(!super::pointer_wants_jump(false, true));
     }
+    #[test]
+    fn a_scroll_moves_the_hover_with_the_text_or_hides_it() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut galley = None;
+        let output = ctx.run_ui(input, |ui| {
+            galley = Some(ui.painter().layout(
+                "place_label(note)".to_owned(),
+                egui::FontId::monospace(13.0),
+                egui::Color32::WHITE,
+                400.0,
+            ));
+        });
+        output.drop_without_applying_deltas();
+        let galley = galley.expect("galley");
+        let end = "place_label".chars().count();
+        let anchor = super::HoverAnchor {
+            line: 134,
+            side: 0,
+            start: 0,
+            end,
+        };
+        let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 40.0), egui::vec2(900.0, 500.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let origin = egui::pos2(90.0, 220.0);
+        let delta = egui::vec2(0.0, -64.0);
+        let before_row = hover_geom(origin, 134, 0, galley.clone());
+        let after_row = hover_geom(origin + delta, 134, 0, galley.clone());
+        let other_line = hover_geom(egui::pos2(90.0, 300.0), 200, 0, galley.clone());
+        let cached = super::relocated_token(anchor, &[before_row], viewport).expect("on screen");
+        let drawn = super::relocated_token(anchor, &[other_line, after_row], viewport)
+            .expect("still on screen");
+        assert_ne!(drawn, cached);
+        assert!((drawn.left() - cached.left() - delta.x).abs() < 0.5);
+        assert!((drawn.top() - cached.top() - delta.y).abs() < 0.5);
+        let under_before = super::anchored_underline(cached);
+        let under_after = super::anchored_underline(drawn);
+        assert!((under_after[0].x - under_before[0].x - delta.x).abs() < 0.5);
+        assert!((under_after[0].y - under_before[0].y - delta.y).abs() < 0.5);
+        let (bar_before, _) = super::toolbar_anchor(cached, screen);
+        let (bar_after, _) = super::toolbar_anchor(drawn, screen);
+        assert!((bar_after.x - bar_before.x - delta.x).abs() < 0.5);
+        assert!((bar_after.y - bar_before.y - delta.y).abs() < 0.5);
+        let above = hover_geom(egui::pos2(90.0, 8.0), 134, 0, galley.clone());
+        assert!(super::relocated_token(anchor, &[above], viewport).is_none());
+        let below = hover_geom(egui::pos2(90.0, 700.0), 134, 0, galley.clone());
+        assert!(super::relocated_token(anchor, &[below], viewport).is_none());
+        let other_side = hover_geom(origin, 134, 1, galley);
+        assert!(super::relocated_token(anchor, &[other_side], viewport).is_none());
+    }
+
+    fn hover_geom(
+        origin: egui::Pos2,
+        line: u32,
+        side: u8,
+        galley: std::sync::Arc<egui::Galley>,
+    ) -> super::super::RowGeom {
+        super::super::RowGeom {
+            id: egui::Id::unique(("hover-geom", line, side)),
+            row: 0,
+            side,
+            origin,
+            rect: egui::Rect::from_min_size(
+                egui::pos2(0.0, origin.y - 1.0),
+                egui::vec2(900.0, super::ROW_H),
+            ),
+            galley,
+            line_no: Some(line),
+        }
+    }
+
     #[test]
     fn toolbar_underline_stays_on_the_anchored_symbol() {
         let token = egui::Rect::from_min_max(egui::pos2(100.0, 80.0), egui::pos2(180.0, 98.0));
@@ -3371,5 +3821,65 @@ fn greet() {
         claim.other_owns_pointer = true;
         claim.press_in_code = true;
         assert_eq!(super::pointer_intent(claim), super::PointerIntent::DragText);
+    }
+
+    #[test]
+    fn a_line_selection_spans_the_pane_not_the_gutter() {
+        let pane =
+            egui::Rect::from_min_size(egui::pos2(0.0, 80.0), egui::vec2(800.0, super::ROW_H));
+        let text_x = super::GUTTER_W;
+        let band = super::note_line_band(pane, text_x);
+        assert!(
+            (band.width() - pane.width()).abs() < 0.5,
+            "highlight width {} stopped short of the pane {}",
+            band.width(),
+            pane.width()
+        );
+        assert!(band.right() > text_x + 100.0);
+        assert!((band.left() - pane.left()).abs() < 0.5);
+        assert!((band.height() - super::ROW_H).abs() < 0.5);
+        // A split pane is the row that was passed in, not the other side.
+        let right =
+            egui::Rect::from_min_size(egui::pos2(420.0, 80.0), egui::vec2(300.0, super::ROW_H));
+        let right_band = super::note_line_band(right, right.left() + super::GUTTER_W);
+        assert!((right_band.width() - 300.0).abs() < 0.5);
+        assert!((right_band.left() - 420.0).abs() < 0.5);
+        assert!(right_band.width() > super::GUTTER_W + 40.0);
+    }
+
+    #[test]
+    fn a_three_line_selection_is_full_rows_without_a_gap() {
+        let width = 640.0;
+        let text_x = super::GUTTER_W + 12.0;
+        let bands: Vec<_> = (0..3)
+            .map(|index| {
+                let row = egui::Rect::from_min_size(
+                    egui::pos2(16.0, 40.0 + index as f32 * super::ROW_H),
+                    egui::vec2(width, super::ROW_H),
+                );
+                super::note_line_band(row, text_x)
+            })
+            .collect();
+        for band in &bands {
+            assert!((band.width() - width).abs() < 0.5);
+            assert!(band.right() > text_x + 100.0);
+            assert!((band.height() - super::ROW_H).abs() < 0.5);
+        }
+        assert!((bands[0].bottom() - bands[1].top()).abs() < 0.5);
+        assert!((bands[1].bottom() - bands[2].top()).abs() < 0.5);
+        let covered = bands[2].bottom() - bands[0].top();
+        assert!((covered - 3.0 * super::ROW_H).abs() < 0.5);
+    }
+
+    #[test]
+    fn split_block_column_does_not_cross_the_divider() {
+        let full = 500.0;
+        let (left_x, left_w) = super::block_column(full, 0.35, 0);
+        let (right_x, right_w) = super::block_column(full, 0.35, 1);
+        assert!(left_w > 40.0);
+        assert!(right_w > 40.0);
+        assert!(left_x + left_w <= right_x + 0.01);
+        assert!((left_x + left_w + super::SPLIT_GAP - right_x).abs() < 0.01);
+        assert!((right_x + right_w - full).abs() < 0.01);
     }
 }

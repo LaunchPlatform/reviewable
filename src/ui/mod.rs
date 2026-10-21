@@ -11,6 +11,7 @@ mod notes;
 mod sidebar;
 mod tabs;
 mod text_view;
+mod viewer;
 
 use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
@@ -65,6 +66,10 @@ pub struct ReviewApp {
     notes: Vec<crate::shell::Note>,
     draft: Option<crate::shell::NoteDraft>,
     notes_open: bool,
+    /// Scroll the open draft into view once, on the frame it is created.
+    draft_scroll: bool,
+    /// Focus the draft editor once it has been painted.
+    draft_focus: bool,
     gutter: Option<GutterDrag>,
     /// Unified gutter mark whose floating frame is open. One at a time.
     open_deletion: Option<usize>,
@@ -171,6 +176,10 @@ struct Hover {
     name: String,
     file: String,
     line: Option<u32>,
+    /// Char range of the name on that line. A scroll rebuilds `token` from it.
+    start: usize,
+    end: usize,
+    side: u8,
     token: egui::Rect,
     /// Toolbar rect from the previous frame. A press inside it is a button click.
     bar: Option<egui::Rect>,
@@ -182,6 +191,10 @@ struct IdentHit {
     line: Option<u32>,
     /// Name byte on `line`. Hover resolves this occurrence, not the line's end.
     column: Option<u32>,
+    /// Char range of the name on that line. A scroll rebuilds the token from it.
+    start: usize,
+    end: usize,
+    side: u8,
     token: egui::Rect,
     jump: bool,
     new_tab: bool,
@@ -262,11 +275,16 @@ struct CodeState {
     focused: bool,
     geoms: Vec<RowGeom>,
     deletion_marks: Vec<DeletionGeom>,
-    /// Previous frame's code viewport. Nav buttons and the explain pane sit
-    /// outside it. A floating scrollbar is inside it but claims the pointer itself.
+    /// Code pane this frame. Nav and explain sit outside it. A floating
+    /// scrollbar is inside it but claims the pointer itself. Hover hides when
+    /// its line leaves this rect.
     viewport: Option<egui::Rect>,
     view_key: String,
     pressed_inside: bool,
+    /// Previous code scroll offset, so a wheel or scrollbar move is visible.
+    scroll_offset: Option<egui::Vec2>,
+    /// The code pane moved since the previous frame.
+    scrolled: bool,
     /// Pointer is over the hover toolbar, so this press must not start a selection.
     suppress_press: bool,
     /// Set by the right-click Copy item. Handled after the menu closes.
