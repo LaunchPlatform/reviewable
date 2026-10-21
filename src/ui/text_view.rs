@@ -209,6 +209,10 @@ pub(super) struct PaintEnv<'a> {
     open_deletion: &'a mut Option<usize>,
     deletion_popup: &'a mut Option<egui::Rect>,
     notes: super::notes::NoteUi<'a>,
+    /// Hover toolbar from the previous frame. A wheel over it still scrolls the code.
+    hover_bar: Option<egui::Rect>,
+    /// Code viewport from the previous frame, used to recognize the scrollbars.
+    prior_viewport: Option<egui::Rect>,
 }
 
 pub(super) struct CenterPaint<'a> {
@@ -232,6 +236,8 @@ pub(super) struct CenterPaint<'a> {
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
     pub(super) notes: super::notes::NoteUi<'a>,
+    /// Hover toolbar rect. The wheel over it belongs to the code scroll.
+    pub(super) hover_bar: Option<egui::Rect>,
 }
 
 pub(super) struct Span<'a> {
@@ -281,7 +287,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         open_deletion,
         deletion_popup,
         notes,
+        hover_bar,
     } = view;
+    let prior_viewport = code.viewport;
     *notes.edit_id = None;
     *deletion_popup = None;
     *find_frame = None;
@@ -371,6 +379,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                     open_deletion,
                     deletion_popup,
                     notes,
+                    hover_bar,
+                    prior_viewport,
                 };
                 paint_loose_notes(ui, path, &mut env);
                 return None;
@@ -403,6 +413,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 open_deletion,
                 deletion_popup,
                 notes,
+                hover_bar,
+                prior_viewport,
             };
             show_diff(
                 ui,
@@ -437,6 +449,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 open_deletion,
                 deletion_popup,
                 notes,
+                hover_bar,
+                prior_viewport,
             };
             show_file(
                 ui,
@@ -643,6 +657,10 @@ pub(super) fn show_diff(
         &layout,
         scroll_line,
         scroll_target,
+        CodeWheel {
+            hover_bar: env.hover_bar,
+            prior_viewport: env.prior_viewport,
+        },
         |ui, placed| match placed.strip {
             super::viewer::Strip::Code {
                 row: index,
@@ -745,6 +763,10 @@ pub(super) fn show_file(
         &layout,
         scroll_line,
         scroll_target,
+        CodeWheel {
+            hover_bar: env.hover_bar,
+            prior_viewport: env.prior_viewport,
+        },
         |ui, placed| match placed.strip {
             super::viewer::Strip::Code {
                 row: index,
@@ -819,13 +841,23 @@ fn paint_loose_notes(ui: &mut egui::Ui, path: &str, env: &mut PaintEnv<'_>) {
     }
     let scroll_target = draft_target(&layout, env);
     let salt = format!("notes:{}:{path}", env.tab_id);
-    let (_hit, viewport, offset) =
-        scroll_document(ui, &salt, &layout, None, scroll_target, |ui, placed| {
+    let (_hit, viewport, offset) = scroll_document(
+        ui,
+        &salt,
+        &layout,
+        None,
+        scroll_target,
+        CodeWheel {
+            hover_bar: env.hover_bar,
+            prior_viewport: env.prior_viewport,
+        },
+        |ui, placed| {
             if let super::viewer::Strip::Block { key, span, .. } = placed.strip {
                 paint_block_strip(ui, placed, span, key, env, false);
             }
             None
-        });
+        },
+    );
     remember_scroll(env.code, viewport, offset);
 }
 
@@ -882,21 +914,102 @@ pub(super) fn block_column(full: f32, ratio: f32, side: u8) -> (f32, f32) {
     }
 }
 
+/// Next code scroll offset after one wheel delta.
+///
+/// `delta` is egui's `smooth_scroll_delta`. Positive Y moves the content down
+/// and decreases the offset. The code `ScrollArea` ignores that delta when the
+/// pointer is over the hover toolbar, because the toolbar is a foreground
+/// area. The delta still belongs to the code. A scrollbar already receives the
+/// wheel, so this leaves `offset` alone.
+pub(super) fn code_scroll_after_wheel(
+    offset: egui::Vec2,
+    delta: egui::Vec2,
+    pointer: egui::Pos2,
+    toolbar: egui::Rect,
+    scrollbars: &[egui::Rect],
+) -> egui::Vec2 {
+    if scrollbars.iter().any(|bar| bar.contains(pointer)) {
+        return offset;
+    }
+    if toolbar.contains(pointer) {
+        return offset - delta;
+    }
+    offset
+}
+
+fn scrollbar_rects(viewport: Option<egui::Rect>, width: f32) -> Vec<egui::Rect> {
+    let Some(viewport) = viewport else {
+        return Vec::new();
+    };
+    let width = width.max(1.0);
+    vec![
+        egui::Rect::from_min_max(
+            egui::pos2(viewport.right() - width, viewport.top()),
+            viewport.right_bottom(),
+        ),
+        egui::Rect::from_min_max(
+            egui::pos2(viewport.left(), viewport.bottom() - width),
+            viewport.right_bottom(),
+        ),
+    ]
+}
+
+fn toolbar_scroll_offset(
+    ui: &egui::Ui,
+    scroll_id: egui::Id,
+    toolbar: Option<egui::Rect>,
+    prior_viewport: Option<egui::Rect>,
+) -> Option<egui::Vec2> {
+    let toolbar = toolbar?;
+    let pointer = ui.input(|input| input.pointer.hover_pos())?;
+    let delta = ui.input(|input| input.smooth_scroll_delta);
+    if delta == egui::Vec2::ZERO {
+        return None;
+    }
+    let offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
+        .map(|state| state.unclamped_offset())
+        .unwrap_or(egui::Vec2::ZERO);
+    let bars = scrollbar_rects(prior_viewport, ui.spacing().scroll.bar_width);
+    let next = code_scroll_after_wheel(offset, delta, pointer, toolbar, &bars);
+    (next != offset).then_some(next)
+}
+
+/// Previous-frame toolbar and code viewport.
+///
+/// A wheel over the toolbar still belongs to this scroll. The viewport locates
+/// the scrollbars, which already receive the wheel.
+#[derive(Clone, Copy)]
+struct CodeWheel {
+    hover_bar: Option<egui::Rect>,
+    prior_viewport: Option<egui::Rect>,
+}
+
 fn scroll_document(
     ui: &mut egui::Ui,
     salt: &str,
     layout: &super::viewer::ViewerLayout,
     scroll_line: Option<u32>,
     scroll_target: Option<(f32, f32)>,
+    wheel: CodeWheel,
     mut draw: impl FnMut(&mut egui::Ui, &super::viewer::PlacedStrip) -> Option<IdentHit>,
 ) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
     if layout.strips.is_empty() {
         return (None, None, None);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    let area = egui::ScrollArea::both()
+    // `.id_salt` stores `IdSalt::new(salt)`, and `Id::with` hashes that salt
+    // again. Load with the same double hash so the offset we set is this area.
+    let scroll_id = ui.make_persistent_id(egui::IdSalt::new(salt));
+    let mut area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
+    if let Some(next) = toolbar_scroll_offset(ui, scroll_id, wheel.hover_bar, wheel.prior_viewport)
+    {
+        area = area.scroll_offset(next);
+        ui.ctx().input_mut(|input| {
+            input.smooth_scroll_delta = egui::Vec2::ZERO;
+        });
+    }
     let mut hit = None;
     let output = area.show_viewport(ui, |ui, viewport| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -2718,6 +2831,26 @@ pub(super) fn relocated_token(
     }
 }
 
+/// Where the toolbar paints.
+///
+/// A pointer that is already on the bar keeps that rect. A wheel can then
+/// scroll the code without sliding the bar off the pointer, which would
+/// dismiss it on the next frame. The symbol token still moves with the code.
+/// Once the pointer leaves the bar, the bar anchors to the token again.
+pub(super) fn toolbar_pose(
+    token: egui::Rect,
+    screen: egui::Rect,
+    bar: Option<egui::Rect>,
+    pointer: Option<egui::Pos2>,
+) -> (egui::Pos2, egui::Align2) {
+    if let Some(bar) = bar
+        && pointer.is_some_and(|pos| bar.contains(pos))
+    {
+        return (bar.left_top(), egui::Align2::LEFT_TOP);
+    }
+    toolbar_anchor(token, screen)
+}
+
 /// Top-left of the hover toolbar, just above or below the symbol.
 pub(super) fn toolbar_anchor(token: egui::Rect, screen: egui::Rect) -> (egui::Pos2, egui::Align2) {
     if token.top() > screen.top() + 52.0 {
@@ -3074,7 +3207,8 @@ impl super::ReviewApp {
         cmds: &mut Vec<Cmd>,
     ) -> Option<egui::Rect> {
         let hover = self.hover.clone()?;
-        let (pos, pivot) = toolbar_anchor(hover.token, ctx.viewport_rect());
+        let pointer = ctx.input(|input| input.pointer.hover_pos());
+        let (pos, pivot) = toolbar_pose(hover.token, ctx.viewport_rect(), hover.bar, pointer);
         let shown = egui::Area::new(egui::Id::unique("ident-toolbar"))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
@@ -3496,6 +3630,20 @@ fn greet() {
     }
 
     #[test]
+    fn wheel_over_the_toolbar_keeps_the_bar_under_the_pointer() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
+        let token = egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(180.0, 218.0));
+        let moved = token.translate(egui::vec2(0.0, -80.0));
+        let bar = egui::Rect::from_min_max(egui::pos2(100.0, 160.0), egui::pos2(280.0, 188.0));
+        let (pos, pivot) = super::toolbar_pose(moved, screen, Some(bar), Some(bar.center()));
+        assert_eq!(pos, bar.left_top());
+        assert_eq!(pivot, egui::Align2::LEFT_TOP);
+        let (follow, _) = super::toolbar_pose(moved, screen, Some(bar), Some(moved.center()));
+        let (anchored, _) = super::toolbar_anchor(moved, screen);
+        assert_eq!(follow, anchored);
+    }
+
+    #[test]
     fn toolbar_underline_stays_on_the_anchored_symbol() {
         let token = egui::Rect::from_min_max(egui::pos2(100.0, 80.0), egui::pos2(180.0, 98.0));
         let bar = egui::Rect::from_min_max(egui::pos2(100.0, 40.0), egui::pos2(280.0, 64.0));
@@ -3895,6 +4043,7 @@ fn greet() {
                     draft_focus: &mut app.draft_focus,
                     open_list: &mut app.notes_open,
                 },
+                hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
             },
         );
         app.diff_mode = mode;
@@ -4063,5 +4212,295 @@ fn greet() {
         claim.other_owns_pointer = true;
         claim.press_in_code = true;
         assert_eq!(super::pointer_intent(claim), super::PointerIntent::DragText);
+    }
+
+    #[test]
+    fn a_line_selection_spans_the_pane_not_the_gutter() {
+        let pane =
+            egui::Rect::from_min_size(egui::pos2(0.0, 80.0), egui::vec2(800.0, super::ROW_H));
+        let text_x = super::GUTTER_W;
+        let band = super::note_line_band(pane, text_x);
+        assert!(
+            (band.width() - pane.width()).abs() < 0.5,
+            "highlight width {} stopped short of the pane {}",
+            band.width(),
+            pane.width()
+        );
+        assert!(band.right() > text_x + 100.0);
+        assert!((band.left() - pane.left()).abs() < 0.5);
+        assert!((band.height() - super::ROW_H).abs() < 0.5);
+        // A split pane is the row that was passed in, not the other side.
+        let right =
+            egui::Rect::from_min_size(egui::pos2(420.0, 80.0), egui::vec2(300.0, super::ROW_H));
+        let right_band = super::note_line_band(right, right.left() + super::GUTTER_W);
+        assert!((right_band.width() - 300.0).abs() < 0.5);
+        assert!((right_band.left() - 420.0).abs() < 0.5);
+        assert!(right_band.width() > super::GUTTER_W + 40.0);
+    }
+
+    #[test]
+    fn a_three_line_selection_is_full_rows_without_a_gap() {
+        let width = 640.0;
+        let text_x = super::GUTTER_W + 12.0;
+        let bands: Vec<_> = (0..3)
+            .map(|index| {
+                let row = egui::Rect::from_min_size(
+                    egui::pos2(16.0, 40.0 + index as f32 * super::ROW_H),
+                    egui::vec2(width, super::ROW_H),
+                );
+                super::note_line_band(row, text_x)
+            })
+            .collect();
+        for band in &bands {
+            assert!((band.width() - width).abs() < 0.5);
+            assert!(band.right() > text_x + 100.0);
+            assert!((band.height() - super::ROW_H).abs() < 0.5);
+        }
+        assert!((bands[0].bottom() - bands[1].top()).abs() < 0.5);
+        assert!((bands[1].bottom() - bands[2].top()).abs() < 0.5);
+        let covered = bands[2].bottom() - bands[0].top();
+        assert!((covered - 3.0 * super::ROW_H).abs() < 0.5);
+    }
+
+    #[test]
+    fn split_block_column_does_not_cross_the_divider() {
+        let full = 500.0;
+        let (left_x, left_w) = super::block_column(full, 0.35, 0);
+        let (right_x, right_w) = super::block_column(full, 0.35, 1);
+        assert!(left_w > 40.0);
+        assert!(right_w > 40.0);
+        assert!(left_x + left_w <= right_x + 0.01);
+        assert!((left_x + left_w + super::SPLIT_GAP - right_x).abs() < 0.01);
+        assert!((right_x + right_w - full).abs() < 0.01);
+    }
+
+    #[test]
+    fn self_method_call_is_the_hover_target_and_an_unknown_show_is_not() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("reviewable-ui-self-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let source = "\
+struct ReviewApp;
+impl super::ReviewApp {
+    fn poll_index(&mut self) {}
+    fn poll_highlight(&mut self) {}
+}
+impl eframe::App for super::ReviewApp {
+    fn logic(&mut self) {
+        self.poll_index(ctx);
+        self.poll_highlight(ctx);
+    }
+}
+fn show() {}
+fn foreign() {
+    something.show();
+}
+";
+        std::fs::write(dir.join("src/app.rs"), source).unwrap();
+        let index = crate::symbols::index_repo(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        let call = "        self.poll_index(ctx);";
+        let call_line = source[..source.find(call).unwrap()]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count() as u32
+            + 1;
+        let call_col = call.find("poll_index").unwrap() as u32;
+        let method = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "poll_index" && symbol.path == "src/app.rs")
+            .expect("poll_index");
+        let resolved = index
+            .resolve_at_byte("poll_index", "src/app.rs", call_line, call_col)
+            .expect("self.poll_index( resolves");
+        assert!(resolved.unique);
+        assert_eq!(resolved.best.address, method.address);
+        assert_eq!(
+            super::hovered_underline_names(
+                call,
+                &[],
+                &index,
+                "src/app.rs",
+                call_line,
+                Some("poll_index"),
+                Some(call_col),
+            ),
+            vec!["poll_index".to_owned()]
+        );
+        let show = "    something.show();";
+        let show_line = source[..source.find(show).unwrap()]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count() as u32
+            + 1;
+        let show_col = show.find("show").unwrap() as u32;
+        assert!(
+            super::hovered_underline_names(
+                show,
+                &[],
+                &index,
+                "src/app.rs",
+                show_line,
+                Some("show"),
+                Some(show_col),
+            )
+            .is_empty()
+        );
+        assert!(
+            index
+                .resolve_at_byte("show", "src/app.rs", show_line, show_col)
+                .is_none_or(|hit| !hit.unique)
+        );
+    }
+
+    #[test]
+    fn wheel_over_the_toolbar_changes_code_scroll_and_a_scrollbar_does_not() {
+        let offset = egui::vec2(8.0, 120.0);
+        let delta = egui::vec2(0.0, -36.0);
+        let toolbar = egui::Rect::from_min_max(egui::pos2(40.0, 40.0), egui::pos2(240.0, 68.0));
+        let scrollbar = egui::Rect::from_min_max(egui::pos2(880.0, 40.0), egui::pos2(896.0, 520.0));
+        assert!(!toolbar.intersects(scrollbar));
+        let moved =
+            super::code_scroll_after_wheel(offset, delta, toolbar.center(), toolbar, &[scrollbar]);
+        assert_ne!(moved, offset);
+        assert_eq!(moved, offset - delta);
+        let held = super::code_scroll_after_wheel(
+            offset,
+            delta,
+            scrollbar.center(),
+            toolbar,
+            &[scrollbar],
+        );
+        assert_eq!(held, offset);
+    }
+
+    #[test]
+    fn wheel_over_the_painted_toolbar_scrolls_and_the_scrollbar_stays_the_same() {
+        let over_toolbar = wheel_delta(true, false);
+        assert!(
+            over_toolbar.abs() > 0.5,
+            "a wheel whose pointer is inside the toolbar should move the code, got {over_toolbar}"
+        );
+        let bar = wheel_delta(false, true);
+        let bar_with_toolbar = wheel_delta(true, true);
+        assert!(
+            (bar - bar_with_toolbar).abs() < 0.5,
+            "a wheel on the scrollbar changed from {bar} to {bar_with_toolbar} when the toolbar was open"
+        );
+    }
+
+    fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
+        let mut app = open_file_app();
+        let ctx = egui::Context::default();
+        let _ = run_wheel_frame(&mut app, &ctx, 0.20, None, None, None);
+        let viewport = app.code.viewport.expect("code viewport");
+        let requested = egui::Rect::from_min_size(
+            egui::pos2(viewport.left() + 96.0, viewport.top() + 40.0),
+            egui::vec2(180.0, 28.0),
+        );
+        assert!(viewport.contains(requested.center()));
+        let painted = if toolbar {
+            let painted = run_wheel_frame(&mut app, &ctx, 0.30, None, None, Some(requested))
+                .expect("toolbar");
+            app.hover = Some(super::super::Hover {
+                name: "line".to_owned(),
+                file: "src/demo.rs".to_owned(),
+                line: Some(2),
+                start: 0,
+                end: 4,
+                side: 0,
+                token: egui::Rect::from_min_size(
+                    egui::pos2(requested.left(), requested.bottom() + 8.0),
+                    egui::vec2(48.0, super::ROW_H),
+                ),
+                bar: Some(painted),
+                explain: None,
+            });
+            Some(painted)
+        } else {
+            None
+        };
+        let before = app.code.scroll_offset.unwrap_or(egui::Vec2::ZERO);
+        let pointer = if on_scrollbar {
+            let at = egui::pos2(viewport.right() - 4.0, viewport.center().y);
+            assert!(
+                painted.is_none_or(|bar| !bar.contains(at)),
+                "the scrollbar probe must sit outside the toolbar"
+            );
+            at
+        } else {
+            painted.expect("toolbar wheel").center()
+        };
+        let _ = run_wheel_frame(
+            &mut app,
+            &ctx,
+            0.40,
+            Some(pointer),
+            Some(egui::vec2(0.0, -4.0)),
+            toolbar.then_some(requested),
+        );
+        let after = app.code.scroll_offset.expect("scroll offset");
+        after.y - before.y
+    }
+
+    fn run_wheel_frame(
+        app: &mut super::super::ReviewApp,
+        ctx: &egui::Context,
+        time: f64,
+        pointer: Option<egui::Pos2>,
+        wheel: Option<egui::Vec2>,
+        toolbar: Option<egui::Rect>,
+    ) -> Option<egui::Rect> {
+        let mut events = Vec::new();
+        if let Some(pos) = pointer {
+            events.push(egui::Event::PointerMoved(pos));
+        }
+        if let Some(delta) = wheel {
+            events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 640.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut painted = None;
+        let output = ctx.run_ui(input, |ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            app.begin_frame_selection(ui.ctx());
+            paint_open_file(app, ui);
+            if let Some(rect) = toolbar {
+                let shown = egui::Area::new(egui::Id::unique("test-hover-toolbar"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(rect.left_top())
+                    .pivot(egui::Align2::LEFT_TOP)
+                    .interactable(true)
+                    .movable(false)
+                    .show(ui.ctx(), |ui| {
+                        ui.set_min_size(rect.size());
+                        let _ = ui.button("Call path to here");
+                        let _ = ui.add_enabled(false, egui::Button::new("Explain"));
+                        let _ = ui.add_enabled(false, egui::Button::new("References"));
+                    });
+                painted = Some(shown.response.rect);
+            }
+            app.finish_frame_selection(ui.ctx());
+        });
+        output.drop_without_applying_deltas();
+        painted
     }
 }

@@ -10,8 +10,9 @@
 //! local, and it does not jump when no field is indexed. A call `obj.name()`
 //! does not use that local. It resolves only when one function address wins.
 //! A method call on an unknown receiver stays unresolved, so it does not jump
-//! to a different function that shares the name. A value use of the name still
-//! resolves to the local.
+//! to a different function that shares the name. A `self` call in an impl
+//! resolves to a method of that same type, including one declared in another
+//! impl block. A value use of the name still resolves to the local.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -1594,6 +1595,69 @@ fn lonely() {}
             "the free function does not take the method's callers, got {free_path:?}"
         );
         assert!(index.textual_call_path("lonely").chains.is_empty());
+    }
+
+    #[test]
+    fn self_call_in_another_impl_of_the_same_type_resolves_to_that_method() {
+        let temp = temp_dir();
+        fs::create_dir_all(temp.0.join("src")).unwrap();
+        let source = "\
+struct ReviewApp;
+impl super::ReviewApp {
+    fn poll_index(&mut self) {}
+    fn poll_highlight(&mut self) {}
+}
+impl eframe::App for super::ReviewApp {
+    fn logic(&mut self) {
+        self.poll_index(ctx);
+        self.poll_highlight(ctx);
+    }
+}
+fn show() {}
+fn foreign() {
+    something.show();
+}
+";
+        fs::write(temp.0.join("src/app.rs"), source).unwrap();
+        let index = index_repo(&temp.0);
+        let path = "src/app.rs";
+        let poll = symbol(&index, "poll_index", path);
+        let highlight = symbol(&index, "poll_highlight", path);
+        let free = symbol(&index, "show", path);
+        let call = "        self.poll_index(ctx);";
+        let call_line = line_of(source, call);
+        let resolved = index
+            .resolve_at_byte("poll_index", path, call_line, field_col(call, "poll_index"))
+            .expect("self.poll_index( in this impl resolves");
+        assert!(resolved.unique);
+        assert_eq!(resolved.best.address, poll.address);
+        assert_eq!(resolved.best.start_line, poll.start_line);
+        let other = "        self.poll_highlight(ctx);";
+        let other_hit = index
+            .resolve_at_byte(
+                "poll_highlight",
+                path,
+                line_of(source, other),
+                field_col(other, "poll_highlight"),
+            )
+            .expect("self.poll_highlight( resolves to that method");
+        assert!(other_hit.unique);
+        assert_eq!(other_hit.best.address, highlight.address);
+        let show_line_text = "    something.show();";
+        let show_hit = index.resolve_at_byte(
+            "show",
+            path,
+            line_of(source, show_line_text),
+            field_col(show_line_text, "show"),
+        );
+        let bound = show_hit
+            .filter(|hit| hit.unique)
+            .map(|hit| hit.best.address.clone());
+        assert!(
+            bound.is_none(),
+            "something.show() must not bind to the free function {}, got {bound:?}",
+            free.address
+        );
     }
 
     #[test]
