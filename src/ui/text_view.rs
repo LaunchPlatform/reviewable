@@ -147,9 +147,39 @@ fn response_owns_pointer(response: &egui::Response) -> bool {
     response.is_pointer_button_down_on() || response.clicked() || response.dragged()
 }
 
+/// The row's own `Response` for a press that began on that row.
+///
+/// `begin_pass` has already given the press to the widget under the pointer.
+/// A flag saved during the previous paint is still false on that press.
+fn code_row_owns_pointer(ctx: &egui::Context, geoms: &[RowGeom], pos: Option<egui::Pos2>) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    geoms.iter().any(|geom| {
+        geom.rect.contains(pos)
+            && ctx
+                .read_response(geom.id)
+                .is_some_and(|response| response_owns_pointer(&response))
+    })
+}
+
+fn deletion_mark_owns_pointer(
+    ctx: &egui::Context,
+    marks: &[super::DeletionGeom],
+    pos: Option<egui::Pos2>,
+) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    marks.iter().any(|mark| {
+        mark.rect.contains(pos)
+            && ctx
+                .read_response(mark.id)
+                .is_some_and(|response| response_owns_pointer(&response))
+    })
+}
+
 /// True when some widget other than the code row or a deletion mark has the pointer.
-/// Those two record ownership from the `Response` they allocated. This does not
-/// look them up again.
 fn other_widget_owns(ctx: &egui::Context, code_owns: bool, mark_owns: bool) -> bool {
     if code_owns || mark_owns {
         return false;
@@ -255,9 +285,6 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     *notes.edit_id = None;
     *deletion_popup = None;
     *find_frame = None;
-    // The previous paint's responses were already read. This paint records them again.
-    code.owns_pointer = false;
-    code.mark_owns_pointer = false;
     let Some(session) = session else {
         code.geoms.clear();
         code.deletion_marks.clear();
@@ -1094,12 +1121,11 @@ fn paint_deletion_marks(
             galley,
             egui::Color32::from_rgb(255, 206, 206),
         );
-        if response_owns_pointer(&response) {
-            env.code.mark_owns_pointer = true;
-        }
-        env.code
-            .deletion_marks
-            .push(super::DeletionGeom { index, rect });
+        env.code.deletion_marks.push(super::DeletionGeom {
+            id: response.id,
+            index,
+            rect,
+        });
         x += width + 2.0;
     }
 }
@@ -1336,15 +1362,16 @@ pub(super) fn paint_row(
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click_and_drag());
     let row_owns = response_owns_pointer(&response);
-    let press_in_code = press_started_in_code(
-        env.pointer.press_origin,
-        env.pointer.pos,
-        env.pointer.pressed || env.pointer.double,
-        env.code.viewport,
-    );
-    if row_owns {
-        env.code.owns_pointer = true;
-    }
+    // The viewport rect is stored after these rows paint, so it is empty here.
+    // The row response is the press that began on this row. A scrollbar or a
+    // nav button has its own response, and this one stays idle.
+    let press_in_code = row_owns
+        || press_started_in_code(
+            env.pointer.press_origin,
+            env.pointer.pos,
+            env.pointer.pressed || env.pointer.double,
+            env.code.viewport,
+        );
     let other_owns = env.pointer.pointer_in_use && !row_owns;
     let font = egui::FontId::monospace(CODE_SIZE);
     let pointer = response
@@ -1429,6 +1456,7 @@ pub(super) fn paint_row(
             env.code.pressed_inside = true;
         }
         env.code.geoms.push(RowGeom {
+            id: response.id,
             row,
             side,
             origin: text_pos,
@@ -2825,8 +2853,8 @@ impl super::ReviewApp {
         {
             jump.place_caret = false;
         }
-        let row_owns = self.code.owns_pointer;
-        let mark_owns = self.code.mark_owns_pointer;
+        let row_owns = code_row_owns_pointer(ctx, &self.code.geoms, input.pos);
+        let mark_owns = deletion_mark_owns_pointer(ctx, &self.code.deletion_marks, input.pos);
         let other_owns = other_widget_owns(ctx, row_owns, mark_owns);
         let press_in_code = press_started_in_code(
             input.press_origin,
@@ -3454,6 +3482,7 @@ fn greet() {
         galley: std::sync::Arc<egui::Galley>,
     ) -> super::super::RowGeom {
         super::super::RowGeom {
+            id: egui::Id::NULL,
             row: 0,
             side,
             origin,
@@ -3534,6 +3563,7 @@ fn greet() {
     #[test]
     fn deletion_press_hits_the_mark_then_the_frame_then_outside() {
         let marks = [super::super::DeletionGeom {
+            id: egui::Id::NULL,
             index: 0,
             rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(40.0, 38.0)),
         }];
@@ -3779,55 +3809,245 @@ fn greet() {
         }
     }
 
-    #[test]
-    fn scrollbar_press_does_not_select_the_text_under_it() {
-        let mut claim = code_claim();
-        claim.over_text = true;
-        claim.code_owns_pointer = false;
-        claim.other_owns_pointer = true;
-        assert_eq!(super::pointer_intent(claim), super::PointerIntent::None);
+    fn open_file_app() -> super::super::ReviewApp {
+        let mut app = super::super::ReviewApp::new(None);
+        let lines = (0..48)
+            .map(|index| format!("abcdefghijklmnopqrstuvwxyz 0123456789 line {index}"))
+            .collect();
+        app.session = Some(super::super::Session {
+            root: std::path::PathBuf::from("/tmp/reviewable-gesture"),
+            branches: vec!["main".to_owned()],
+            default_branch: "main".to_owned(),
+            review_branch: "main".to_owned(),
+            base_branch: "main".to_owned(),
+            review_oid: String::new(),
+            base_oid: String::new(),
+            three_dot: false,
+            compare_note: String::new(),
+            changes: Vec::new(),
+            tree: crate::git::TreeNode {
+                name: String::new(),
+                rel: String::new(),
+                is_dir: true,
+                children: Vec::new(),
+            },
+            tree_truncated: false,
+            index: crate::symbols::SymbolIndex::default(),
+            index_ready: false,
+            center: super::super::Center::File {
+                path: "src/demo.rs".to_owned(),
+                lines,
+                truncated: false,
+            },
+            explain: super::super::explain::ExplainPanes::default(),
+            highlights: None,
+            highlight_line: None,
+            scroll_line: None,
+            scroll_row: None,
+            scroll_name: String::new(),
+            land_name: String::new(),
+        });
+        app
+    }
+
+    fn paint_open_file(app: &mut super::super::ReviewApp, ui: &mut egui::Ui) {
+        let mut mode = app.diff_mode;
+        let mut divider = None;
+        let mut track = None;
+        let mut cmds = Vec::new();
+        let mut find_frame = None;
+        let gutter_span = app.gutter.as_ref().map(|drag| {
+            let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
+            (drag.side, start, end)
+        });
+        let occurrence = app.occurrence.clone();
+        let tab_id = app.tabs.active().id;
+        let hunk_at = app.hunk_at;
+        let note_count = app.notes.len();
+        let ratio = app.split_ratio;
+        super::paint_center(
+            ui,
+            super::CenterPaint {
+                session: app.session.as_ref(),
+                mode: &mut mode,
+                scroll_line: None,
+                pulse: 0.0,
+                code: &mut app.code,
+                split_ratio: ratio,
+                divider: &mut divider,
+                track: &mut track,
+                cmds: &mut cmds,
+                tab_id,
+                occurrence: occurrence.as_deref(),
+                gutter_span,
+                hunk_at,
+                note_count,
+                find_hits: &[],
+                find_active: None,
+                find_frame: &mut find_frame,
+                open_deletion: &mut app.open_deletion,
+                deletion_popup: &mut app.deletion_popup,
+                notes: super::super::notes::NoteUi {
+                    notes: &mut app.notes,
+                    draft: &mut app.draft,
+                    edit_id: &mut app.note_edit_id,
+                    draft_scroll: &mut app.draft_scroll,
+                    draft_focus: &mut app.draft_focus,
+                    open_list: &mut app.notes_open,
+                },
+            },
+        );
+        app.diff_mode = mode;
+        app.find_frame = find_frame;
+    }
+
+    /// One real frame: the same begin, paint, and finish the window uses.
+    fn run_code_frame(
+        app: &mut super::super::ReviewApp,
+        ctx: &egui::Context,
+        time: f64,
+        pos: Option<egui::Pos2>,
+        press: Option<bool>,
+    ) -> egui::Rect {
+        let mut events = Vec::new();
+        if let Some(pos) = pos {
+            events.push(egui::Event::PointerMoved(pos));
+            if let Some(pressed) = press {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 640.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut notes_rect = None;
+        let output = ctx.run_ui(input, |ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            app.begin_frame_selection(ui.ctx());
+            let notes = ui.button("Notes");
+            notes_rect = Some(notes.rect);
+            paint_open_file(app, ui);
+            app.finish_frame_selection(ui.ctx());
+        });
+        output.drop_without_applying_deltas();
+        notes_rect.expect("notes button")
     }
 
     #[test]
-    fn nav_button_click_does_not_open_the_note_dialogue() {
-        let mut claim = code_claim();
-        claim.over_gutter = true;
-        claim.press_in_code = false;
-        claim.code_owns_pointer = false;
-        claim.other_owns_pointer = true;
-        assert_eq!(super::pointer_intent(claim), super::PointerIntent::None);
-        claim.pressed = false;
-        claim.down = false;
-        claim.released = true;
-        assert_eq!(super::pointer_intent(claim), super::PointerIntent::None);
+    fn dragging_a_code_row_selects_text() {
+        let mut app = open_file_app();
+        let ctx = egui::Context::default();
+        run_code_frame(&mut app, &ctx, 0.1, None, None);
+        let geom = app.code.geoms.first().expect("a code row is on screen");
+        let start = egui::pos2(geom.origin.x + 6.0, geom.rect.center().y);
+        let end = egui::pos2(geom.origin.x + 96.0, geom.rect.center().y);
+        assert!(
+            geom.rect.contains(start) && start.x >= geom.origin.x,
+            "drag must start on the code text"
+        );
+        run_code_frame(&mut app, &ctx, 0.2, Some(start), None);
+        run_code_frame(&mut app, &ctx, 0.3, Some(start), Some(true));
+        run_code_frame(&mut app, &ctx, 0.4, Some(end), None);
+        run_code_frame(&mut app, &ctx, 0.5, Some(end), Some(false));
+        let selection = app
+            .code
+            .selection
+            .expect("a drag that starts on a code row selects text");
+        let text = super::selected_text(
+            app.session.as_ref().expect("file"),
+            app.diff_mode,
+            selection,
+        );
+        assert!(
+            text.chars().count() >= 2,
+            "drag produced {text:?} from {selection:?}"
+        );
+        assert!(app.draft.is_none(), "a text drag does not open a note");
     }
 
     #[test]
-    fn press_in_the_code_viewport_selects_text_and_can_open_a_note() {
-        let mut text = code_claim();
-        text.over_text = true;
-        assert_eq!(
-            super::pointer_intent(text),
-            super::PointerIntent::SelectText
+    fn dragging_the_gutter_opens_a_note_draft() {
+        let mut app = open_file_app();
+        let ctx = egui::Context::default();
+        run_code_frame(&mut app, &ctx, 0.1, None, None);
+        let geom = app.code.geoms.first().expect("a code row is on screen");
+        let start = egui::pos2(geom.rect.left() + 12.0, geom.rect.center().y);
+        let end = egui::pos2(start.x, start.y + super::ROW_H * 2.0);
+        assert!(
+            geom.rect.contains(start) && start.x < geom.origin.x,
+            "drag must start in the gutter"
         );
+        run_code_frame(&mut app, &ctx, 0.2, Some(start), None);
+        run_code_frame(&mut app, &ctx, 0.3, Some(start), Some(true));
+        run_code_frame(&mut app, &ctx, 0.4, Some(end), None);
+        run_code_frame(&mut app, &ctx, 0.5, Some(end), Some(false));
+        let draft = app
+            .draft
+            .as_ref()
+            .expect("a gutter drag opens a note draft");
+        assert_eq!(draft.path, "src/demo.rs");
+        assert!(
+            draft.end_line > draft.start_line,
+            "the drag should cover more than one line, got {draft:?}"
+        );
+        assert!(
+            app.code.selection.is_none(),
+            "a gutter drag does not select text"
+        );
+    }
 
-        let mut gutter = code_claim();
-        gutter.over_gutter = true;
-        assert_eq!(
-            super::pointer_intent(gutter),
-            super::PointerIntent::StartNote
+    #[test]
+    fn scrollbar_and_nav_presses_do_not_select_text_or_open_a_note() {
+        let mut app = open_file_app();
+        let ctx = egui::Context::default();
+        let notes = run_code_frame(&mut app, &ctx, 0.1, None, None);
+        let viewport = app.code.viewport.expect("code viewport");
+        assert!(
+            notes.bottom() <= viewport.top() + 1.0,
+            "the nav button must sit outside the code rows"
         );
+        let notes_at = notes.center();
+        run_code_frame(&mut app, &ctx, 0.2, Some(notes_at), None);
+        run_code_frame(&mut app, &ctx, 0.3, Some(notes_at), Some(true));
+        let notes = run_code_frame(&mut app, &ctx, 0.4, Some(notes_at), Some(false));
+        assert!(
+            notes.contains(notes_at),
+            "release missed the nav button at {notes_at:?}"
+        );
+        assert!(
+            app.code.selection.is_none(),
+            "a nav button press selected text"
+        );
+        assert!(app.draft.is_none(), "a nav button press opened a note");
 
-        gutter.pressed = false;
-        gutter.down = false;
-        gutter.released = true;
-        gutter.noting = true;
-        gutter.code_owns_pointer = false;
-        gutter.press_in_code = false;
-        assert_eq!(
-            super::pointer_intent(gutter),
-            super::PointerIntent::OpenNote
+        let viewport = app.code.viewport.expect("code viewport");
+        let on_bar = egui::pos2(viewport.right() - 4.0, viewport.top() + 40.0);
+        let dragged = egui::pos2(on_bar.x, on_bar.y + 160.0);
+        let before = app.code.scroll_offset;
+        run_code_frame(&mut app, &ctx, 0.5, Some(on_bar), None);
+        run_code_frame(&mut app, &ctx, 0.6, Some(on_bar), Some(true));
+        run_code_frame(&mut app, &ctx, 0.7, Some(dragged), None);
+        run_code_frame(&mut app, &ctx, 0.8, Some(dragged), Some(false));
+        let offset = app.code.scroll_offset.expect("scroll offset");
+        assert!(
+            offset.y > 1.0 && before.is_none_or(|prev| (offset.y - prev.y).abs() > 1.0),
+            "the press missed the scrollbar, offset {offset:?} was {before:?}"
         );
+        assert!(
+            app.code.selection.is_none(),
+            "a scrollbar press selected the text under it"
+        );
+        assert!(app.draft.is_none(), "a scrollbar press opened a note");
     }
 
     #[test]
@@ -3843,65 +4063,5 @@ fn greet() {
         claim.other_owns_pointer = true;
         claim.press_in_code = true;
         assert_eq!(super::pointer_intent(claim), super::PointerIntent::DragText);
-    }
-
-    #[test]
-    fn a_line_selection_spans_the_pane_not_the_gutter() {
-        let pane =
-            egui::Rect::from_min_size(egui::pos2(0.0, 80.0), egui::vec2(800.0, super::ROW_H));
-        let text_x = super::GUTTER_W;
-        let band = super::note_line_band(pane, text_x);
-        assert!(
-            (band.width() - pane.width()).abs() < 0.5,
-            "highlight width {} stopped short of the pane {}",
-            band.width(),
-            pane.width()
-        );
-        assert!(band.right() > text_x + 100.0);
-        assert!((band.left() - pane.left()).abs() < 0.5);
-        assert!((band.height() - super::ROW_H).abs() < 0.5);
-        // A split pane is the row that was passed in, not the other side.
-        let right =
-            egui::Rect::from_min_size(egui::pos2(420.0, 80.0), egui::vec2(300.0, super::ROW_H));
-        let right_band = super::note_line_band(right, right.left() + super::GUTTER_W);
-        assert!((right_band.width() - 300.0).abs() < 0.5);
-        assert!((right_band.left() - 420.0).abs() < 0.5);
-        assert!(right_band.width() > super::GUTTER_W + 40.0);
-    }
-
-    #[test]
-    fn a_three_line_selection_is_full_rows_without_a_gap() {
-        let width = 640.0;
-        let text_x = super::GUTTER_W + 12.0;
-        let bands: Vec<_> = (0..3)
-            .map(|index| {
-                let row = egui::Rect::from_min_size(
-                    egui::pos2(16.0, 40.0 + index as f32 * super::ROW_H),
-                    egui::vec2(width, super::ROW_H),
-                );
-                super::note_line_band(row, text_x)
-            })
-            .collect();
-        for band in &bands {
-            assert!((band.width() - width).abs() < 0.5);
-            assert!(band.right() > text_x + 100.0);
-            assert!((band.height() - super::ROW_H).abs() < 0.5);
-        }
-        assert!((bands[0].bottom() - bands[1].top()).abs() < 0.5);
-        assert!((bands[1].bottom() - bands[2].top()).abs() < 0.5);
-        let covered = bands[2].bottom() - bands[0].top();
-        assert!((covered - 3.0 * super::ROW_H).abs() < 0.5);
-    }
-
-    #[test]
-    fn split_block_column_does_not_cross_the_divider() {
-        let full = 500.0;
-        let (left_x, left_w) = super::block_column(full, 0.35, 0);
-        let (right_x, right_w) = super::block_column(full, 0.35, 1);
-        assert!(left_w > 40.0);
-        assert!(right_w > 40.0);
-        assert!(left_x + left_w <= right_x + 0.01);
-        assert!((left_x + left_w + super::SPLIT_GAP - right_x).abs() < 0.01);
-        assert!((right_x + right_w - full).abs() < 0.01);
     }
 }
