@@ -59,30 +59,23 @@ pub fn index_worktree(root: &Path, cache: Option<&Cache>) -> WorktreeIndex {
         let Some(lang) = for_path(&path) else {
             continue;
         };
-        match read_source(&path) {
-            Ok(source) => {
-                let rel = rel_slash(root, &path).unwrap_or_else(|| path.display().to_string());
-                let id = blob_id(source.as_bytes(), hash);
-                let grammar = lang.id();
-                match load_model(cache, &mut parser, lang, grammar, &id, &source) {
-                    Some(model) => {
-                        files.push(IndexedSource {
-                            path: rel,
-                            blob_id: id,
-                            grammar: grammar.to_owned(),
-                            model,
-                            source,
-                        });
-                    }
-                    None => files_skipped += 1,
-                }
-            }
-            Err(skipped) => {
-                if skipped {
-                    files_skipped += 1;
-                }
-            }
-        }
+        let Some(source) = read_source(&path) else {
+            files_skipped += 1;
+            continue;
+        };
+        let id = blob_id(source.as_bytes(), hash);
+        let grammar = lang.id();
+        let Some(model) = load_model(cache, &mut parser, lang, grammar, &id, &source) else {
+            files_skipped += 1;
+            continue;
+        };
+        files.push(IndexedSource {
+            path: rel_slash(root, &path).unwrap_or_else(|| path.display().to_string()),
+            blob_id: id,
+            grammar: grammar.to_owned(),
+            model,
+            source,
+        });
     }
     let tree = load_tree(cache, &files);
     WorktreeIndex {
@@ -200,21 +193,19 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>, truncated: &mut bool) {
     }
 }
 
-fn read_source(path: &Path) -> Result<String, bool> {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return Err(true);
-    };
+/// Text of an indexable source file. `None` when it is unreadable, binary,
+/// or over [`MAX_FILE_BYTES`]. Invalid UTF-8 is replaced, not skipped.
+fn read_source(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
     if meta.len() > MAX_FILE_BYTES {
-        return Err(true);
+        return None;
     }
-    let Ok(bytes) = fs::read(path) else {
-        return Err(true);
-    };
+    let bytes = fs::read(path).ok()?;
     if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
-        return Err(true);
+        return None;
     }
-    match String::from_utf8(bytes) {
-        Ok(text) => Ok(text),
-        Err(err) => Ok(String::from_utf8_lossy(err.as_bytes()).into_owned()),
-    }
+    Some(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
 }
