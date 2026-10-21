@@ -41,6 +41,7 @@ use crate::model::REF_CALL;
 use crate::model::REF_IMPORT;
 use crate::model::REF_READ;
 use crate::model::REF_TYPE;
+use crate::model::REF_VALUE;
 use crate::model::REF_WRITE;
 use crate::model::ROLE_ITEM;
 use crate::model::ROLE_LOCAL;
@@ -86,6 +87,12 @@ struct Ctx<'a> {
     truncated: bool,
     reuse_fn_at: Option<u32>,
     pending_recv: Vec<PendingRecv>,
+    value_paths: Vec<ValueUse>,
+}
+
+struct ValueUse {
+    site: u32,
+    qualifiers: Vec<u32>,
 }
 
 struct HashSetBytes {
@@ -127,9 +134,11 @@ pub fn extract_with(parser: &mut Parser, lang: &dyn Language, src: &str) -> Opti
         truncated: false,
         reuse_fn_at: None,
         pending_recv: Vec::new(),
+        value_paths: Vec::new(),
     };
     walk(tree.root_node(), &mut ctx);
     link_receivers(&mut ctx);
+    resolve_value_paths(&mut ctx);
     let Ctx {
         strings,
         symbols,
@@ -146,6 +155,28 @@ pub fn extract_with(parser: &mut Parser, lang: &dyn Language, src: &str) -> Opti
         unhandled,
         truncated,
     })
+}
+
+fn resolve_value_paths(ctx: &mut Ctx<'_>) {
+    let pending: Vec<(u32, Vec<u32>)> = ctx
+        .value_paths
+        .iter()
+        .map(|value| (value.site, value.qualifiers.clone()))
+        .collect();
+    for (site_index, qualifiers) in pending {
+        let Some(site) = ctx.sites.get(site_index as usize) else {
+            continue;
+        };
+        let name = site.name;
+        let byte = site.start;
+        let target = crate::model::resolve_qualified_fn(&ctx.symbols, &qualifiers, name, byte);
+        if let Some(site) = ctx.sites.get_mut(site_index as usize) {
+            site.pad[0] = 1;
+            if let Some(target) = target {
+                site.target = target;
+            }
+        }
+    }
 }
 
 fn link_receivers(ctx: &mut Ctx<'_>) {
@@ -544,6 +575,47 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let name = intern(ctx, text);
+    // A direct call keeps the symbol-identity form. A function passed into a
+    // call is not that call: it is a value use, resolved to one address later.
+    if direct_call(ctx.lang, node, ctx.src).is_none()
+        && let Some(path) = ctx.lang.function_value(node)
+    {
+        let site_index = u32::try_from(ctx.sites.len()).unwrap_or(NONE);
+        let qualified = !path.is_empty();
+        ctx.sites.push(PackedSite {
+            origin: ctx.container,
+            name,
+            ref_kind: REF_VALUE,
+            form: if qualified {
+                CALL_SCOPED
+            } else {
+                crate::model::CALL_BARE
+            },
+            pad: [0; 2],
+            start,
+            end: end_byte(node),
+            target: NONE,
+            qualifier: NONE,
+        });
+        if qualified {
+            let mut qualifiers = Vec::with_capacity(path.len());
+            let mut complete = true;
+            for qualifier in &path {
+                if let Some(text) = node_text(*qualifier, ctx.src) {
+                    qualifiers.push(intern(ctx, text));
+                } else {
+                    complete = false;
+                }
+            }
+            if complete {
+                ctx.value_paths.push(ValueUse {
+                    site: site_index,
+                    qualifiers,
+                });
+            }
+        }
+        return;
+    }
     let (ref_kind, form, qualifier) = classify_ref(ctx.lang, node, ctx.src);
     let qualifier = qualifier.map(|text| intern(ctx, &text)).unwrap_or(NONE);
     ctx.sites.push(PackedSite {

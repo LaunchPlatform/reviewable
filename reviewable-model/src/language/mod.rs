@@ -193,6 +193,16 @@ pub trait Language: Send + Sync {
     fn is_fn_value(&self, kind: &str) -> bool {
         syntax::is_fn_value(kind)
     }
+
+    /// Qualifiers when `node` is a function passed as a value, not a call.
+    ///
+    /// `Some` with an empty path is a bare name (`map(foo)`, `filter(foo)`, a
+    /// callback argument). `Some` with nodes is a qualified path
+    /// (`module::func`); those nodes are the qualifiers, left to right, and
+    /// do not include the function. `None` is any other occurrence.
+    fn function_value<'a>(&self, _node: Node<'a>) -> Option<Vec<Node<'a>>> {
+        None
+    }
 }
 
 pub(crate) use syntax::collapse;

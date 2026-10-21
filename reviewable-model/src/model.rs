@@ -39,6 +39,12 @@ pub const REF_TYPE: u8 = 2;
 pub const REF_WRITE: u8 = 3;
 pub const REF_READ: u8 = 4;
 pub const REF_IMPORT: u8 = 5;
+/// A function name passed as a value (`any(name)`, a callback argument).
+/// [`publish`] keeps this kind when the name resolves to a function, and when
+/// a bare name is still unresolved so another file can supply the target. A
+/// local that is not a function is dropped. The kind stays `value`, distinct
+/// from [`REF_CALL`].
+pub const REF_VALUE: u8 = 6;
 
 /// A call whose callee is a bare name (`show()`).
 pub const CALL_BARE: u8 = 0;
@@ -92,6 +98,7 @@ pub fn ref_name(kind: u8) -> &'static str {
         REF_WRITE => "write",
         REF_READ => "read",
         REF_IMPORT => "import",
+        REF_VALUE => "value",
         _ => "?",
     }
 }
@@ -496,7 +503,7 @@ pub fn from_archived_bytes(bytes: &[u8]) -> Option<PackedFile> {
 }
 
 pub fn kept_call_like(site: &PackedSite) -> bool {
-    matches!(site.ref_kind, REF_CALL | REF_TYPE | REF_IMPORT)
+    matches!(site.ref_kind, REF_CALL | REF_TYPE | REF_IMPORT | REF_VALUE)
 }
 
 /// Drop bare closures and read/write references, resolve same-file targets,
@@ -535,7 +542,7 @@ pub fn publish(file: PackedFile) -> PackedFile {
         }
         let mut site = *site;
         site.origin = remap_parent(site.origin, &file.symbols, &dropped, &new_id);
-        site.target = NONE;
+        site.target = remap_parent(site.target, &file.symbols, &dropped, &new_id);
         sites.push(site);
     }
     let strings = file.strings;
@@ -580,6 +587,12 @@ fn link_targets(file: &mut PackedFile) {
     let count = file.sites.len();
     for index in 0..count {
         let kind = file.sites[index].ref_kind;
+        if kind == REF_VALUE {
+            if !link_function_value(file, index) {
+                file.sites[index].ref_kind = 0;
+            }
+            continue;
+        }
         let target = if kind == REF_CALL {
             resolve_call_site(file, index).unique()
         } else {
@@ -592,6 +605,137 @@ fn link_targets(file: &mut PackedFile) {
         };
         file.sites[index].target = target.unwrap_or(NONE);
     }
+    file.sites.retain(|site| site.ref_kind != 0);
+}
+
+/// A bare value resolves like any other name: a local binding wins, and the
+/// edge exists only when that binding is a function. An unresolved bare name
+/// stays a value use so a unique function in another file can still be the
+/// target. Several same-file functions stay unresolved. A qualified path
+/// already chose its target. It does not fall back to another function with
+/// the same display name. A kept site stays [`REF_VALUE`], not [`REF_CALL`].
+fn link_function_value(file: &mut PackedFile, index: usize) -> bool {
+    let site = file.sites[index];
+    if site.form == CALL_SCOPED {
+        return file
+            .symbols
+            .get(site.target as usize)
+            .is_some_and(|symbol| symbol.kind == KIND_FN);
+    }
+    match resolve_kept(file, site.name, site.start, |_| true) {
+        ResolvedId::Unique(id)
+            if file
+                .symbols
+                .get(id as usize)
+                .is_some_and(|symbol| symbol.kind == KIND_FN) =>
+        {
+            file.sites[index].target = id;
+            true
+        }
+        ResolvedId::Unique(_) => false,
+        ResolvedId::Candidates(ids) if ids.is_empty() => {
+            file.sites[index].target = NONE;
+            true
+        }
+        ResolvedId::Candidates(_) => false,
+    }
+}
+
+/// Function named `name` under the path `qualifiers`, at a use at `byte`.
+///
+/// The qualifiers are container names (`module`, or `module` then `nested`).
+/// One function under that path is the target. Several stay unresolved, so a
+/// same-named function outside the path is not selected.
+pub(crate) fn resolve_qualified_fn(
+    symbols: &[PackedSym],
+    qualifiers: &[u32],
+    name: u32,
+    byte: u32,
+) -> Option<u32> {
+    let (first, rest) = qualifiers.split_first()?;
+    let mut containers = containers_named(symbols, *first, byte);
+    if containers.is_empty() {
+        return None;
+    }
+    for segment in rest {
+        let mut next = Vec::new();
+        for parent in &containers {
+            next.extend(children(symbols, *parent, *segment, |symbol| {
+                is_path_container(symbol.kind)
+            }));
+        }
+        if next.is_empty() {
+            return None;
+        }
+        containers = next;
+    }
+    let mut functions = Vec::new();
+    for parent in containers {
+        functions.extend(children(symbols, parent, name, |symbol| {
+            symbol.kind == KIND_FN
+        }));
+    }
+    if functions.len() == 1 {
+        functions.pop()
+    } else {
+        None
+    }
+}
+
+fn is_path_container(kind: u8) -> bool {
+    matches!(
+        kind,
+        KIND_MOD
+            | KIND_STRUCT
+            | KIND_ENUM
+            | KIND_UNION
+            | KIND_TRAIT
+            | KIND_IMPL
+            | KIND_TYPE
+            | KIND_CLASS
+            | KIND_IFACE
+    )
+}
+
+fn containers_named(symbols: &[PackedSym], name: u32, byte: u32) -> Vec<u32> {
+    let mut covering: Option<(u32, u32)> = None;
+    let mut outside = Vec::new();
+    for (index, symbol) in symbols.iter().enumerate() {
+        if symbol.name != name || !is_path_container(symbol.kind) {
+            continue;
+        }
+        let id = u32::try_from(index).unwrap_or(NONE);
+        if symbol.span_start <= byte && byte < symbol.scope_end {
+            let len = symbol.scope_end.saturating_sub(symbol.span_start);
+            if covering.map(|(prev, _)| len < prev).unwrap_or(true) {
+                covering = Some((len, id));
+            }
+        } else {
+            outside.push(id);
+        }
+    }
+    if let Some((_, id)) = covering {
+        return vec![id];
+    }
+    match container_choice(symbols, &outside, byte) {
+        Some(ResolvedId::Unique(id)) => vec![id],
+        Some(ResolvedId::Candidates(ids)) if !ids.is_empty() => ids,
+        _ => outside,
+    }
+}
+
+fn children(
+    symbols: &[PackedSym],
+    parent: u32,
+    name: u32,
+    keep: impl Fn(&PackedSym) -> bool,
+) -> Vec<u32> {
+    symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, symbol)| symbol.parent == parent && symbol.name == name && keep(symbol))
+        .map(|(index, _)| u32::try_from(index).unwrap_or(NONE))
+        .collect()
 }
 
 /// Same-file resolution for one call site.
@@ -606,6 +750,11 @@ pub fn resolve_call_site(file: &PackedFile, index: usize) -> ResolvedId {
     };
     if site.ref_kind != REF_CALL {
         return ResolvedId::Candidates(Vec::new());
+    }
+    // A qualified value pass already selected one symbol address. Re-resolving
+    // by display name would attach it to a different function.
+    if site.target != NONE {
+        return ResolvedId::Unique(site.target);
     }
     match site.form {
         CALL_DYNAMIC => ResolvedId::Candidates(Vec::new()),
@@ -862,7 +1011,10 @@ fn fill_calls(file: &mut PackedFile) {
     let mut callers: Vec<Vec<u32>> = vec![Vec::new(); file.symbols.len()];
     let mut callees: Vec<Vec<u32>> = vec![Vec::new(); file.symbols.len()];
     for site in &file.sites {
-        if site.ref_kind != REF_CALL || site.target == NONE || site.origin == NONE {
+        if !matches!(site.ref_kind, REF_CALL | REF_VALUE)
+            || site.target == NONE
+            || site.origin == NONE
+        {
             continue;
         }
         let Some(origin) = file.symbols.get(site.origin as usize) else {
@@ -958,7 +1110,7 @@ pub fn resolve_kept(
     if let Some((_, id)) = best {
         return ResolvedId::Unique(id);
     }
-    if let Some(id) = container_choice(file, &outside, byte) {
+    if let Some(id) = container_choice(&file.symbols, &outside, byte) {
         return id;
     }
     if outside.len() == 1 {
@@ -977,15 +1129,15 @@ pub fn resolve_kept(
     }
 }
 
-fn container_choice(file: &PackedFile, outside: &[u32], byte: u32) -> Option<ResolvedId> {
+fn container_choice(symbols: &[PackedSym], outside: &[u32], byte: u32) -> Option<ResolvedId> {
     let mut groups: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     for &id in outside {
-        let Some(container) = nearest_covering(file, file.symbols.get(id as usize)?.parent, byte)
+        let Some(container) = nearest_covering(symbols, symbols.get(id as usize)?.parent, byte)
         else {
             continue;
         };
         let len = {
-            let symbol = &file.symbols[container as usize];
+            let symbol = &symbols[container as usize];
             symbol.span_end - symbol.span_start
         };
         if let Some(group) = groups.iter_mut().find(|group| group.0 == container) {
@@ -1002,12 +1154,12 @@ fn container_choice(file: &PackedFile, outside: &[u32], byte: u32) -> Option<Res
     }
 }
 
-fn nearest_covering(file: &PackedFile, mut id: u32, byte: u32) -> Option<u32> {
+fn nearest_covering(symbols: &[PackedSym], mut id: u32, byte: u32) -> Option<u32> {
     for _ in 0..64 {
         if id == NONE {
             return None;
         }
-        let symbol = file.symbols.get(id as usize)?;
+        let symbol = symbols.get(id as usize)?;
         if symbol.span_start <= byte && byte < symbol.span_end {
             return Some(id);
         }

@@ -79,6 +79,89 @@ impl Language for Rust {
             None
         }
     }
+
+    fn function_value<'a>(&self, node: Node<'a>) -> Option<Vec<Node<'a>>> {
+        rust_function_value(node)
+    }
+}
+
+/// A function item passed into a call, rather than written as a call.
+///
+/// `any(foo)`, `map(foo)`, `filter(foo)`, and a callback argument are a bare
+/// name. `any(module::func)` is that path. The callee of `foo()` is not this
+/// shape.
+fn rust_function_value<'a>(node: Node<'a>) -> Option<Vec<Node<'a>>> {
+    if node.kind() != "identifier" {
+        return None;
+    }
+    let (expr, qualifiers) = value_expression(node)?;
+    if !is_call_argument(expr) {
+        return None;
+    }
+    Some(qualifiers)
+}
+
+fn value_expression<'a>(node: Node<'a>) -> Option<(Node<'a>, Vec<Node<'a>>)> {
+    let mut expr = node;
+    let mut qualifiers = Vec::new();
+    if let Some(parent) = node.parent()
+        && parent.kind() == "scoped_identifier"
+    {
+        let name = parent.child_by_field_name("name")?;
+        if name != node {
+            return None;
+        }
+        qualifiers = path_qualifiers(parent)?;
+        expr = parent;
+    }
+    if let Some(parent) = expr.parent()
+        && parent.kind() == "generic_function"
+        && parent.child_by_field_name("function") == Some(expr)
+    {
+        expr = parent;
+    }
+    Some((expr, qualifiers))
+}
+
+fn path_qualifiers<'a>(scoped: Node<'a>) -> Option<Vec<Node<'a>>> {
+    let mut out = Vec::new();
+    let path = scoped.child_by_field_name("path")?;
+    push_qualifier(path, &mut out)?;
+    if out.is_empty() { None } else { Some(out) }
+}
+
+fn push_qualifier<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>) -> Option<()> {
+    match node.kind() {
+        "identifier" => {
+            out.push(node);
+            Some(())
+        }
+        "scoped_identifier" => {
+            if let Some(path) = node.child_by_field_name("path") {
+                push_qualifier(path, out)?;
+            }
+            let name = node.child_by_field_name("name")?;
+            if name.kind() != "identifier" {
+                return None;
+            }
+            out.push(name);
+            Some(())
+        }
+        _ => None,
+    }
+}
+
+fn is_call_argument(expr: Node<'_>) -> bool {
+    let Some(parent) = expr.parent() else {
+        return false;
+    };
+    if parent.kind() != "arguments" {
+        return false;
+    }
+    let Some(call) = parent.parent() else {
+        return false;
+    };
+    call.kind() == "call_expression" && call.child_by_field_name("arguments") == Some(parent)
 }
 
 fn impl_item<'a>(node: Node<'a>, src: &str) -> Definition<'a> {

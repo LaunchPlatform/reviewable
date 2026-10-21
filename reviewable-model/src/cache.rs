@@ -15,7 +15,7 @@ use rkyv::util::AlignedVec;
 use crate::model::PackedFile;
 use crate::tree::TreeModel;
 
-pub const FORMAT_VERSION: &str = "v2";
+pub const FORMAT_VERSION: &str = "v3";
 
 #[derive(Debug)]
 pub struct Cache {

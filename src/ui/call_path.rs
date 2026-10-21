@@ -6,6 +6,7 @@ use super::EdgeCursor;
 use crate::graph::Diagram;
 use crate::graph::PathTone;
 use crate::graph::PlacedNode;
+use crate::symbols::CallEdgeKind;
 use crate::symbols::CallPath;
 use crate::symbols::SymbolIndex;
 
@@ -21,7 +22,7 @@ pub(super) fn show_call_path(
     let drawn = crate::graph::diagram(path, index);
     ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
     ui.label(
-        "Textual path from Tree-sitter. An edge is a call that resolves to this symbol's address. A different function with the same name is not included. Not a typechecked call graph and not an LLM.",
+        "Textual path from Tree-sitter. An edge is a call or a function passed by value that resolves to this symbol's address. A different function with the same name is not included. Not a typechecked call graph and not an LLM.",
     );
     if path.definitions > 1 {
         ui.label(format!(
@@ -193,15 +194,21 @@ pub(super) fn paint_diagram_band(
             for edge in &fitted.edges {
                 let tone =
                     crate::graph::edge_tone(&edge.from, &edge.to, highlighted.as_deref(), paths);
-                let stroke = edge_stroke(tone);
+                let stroke = edge_stroke(tone, edge.kind);
                 let screen: Vec<egui::Pos2> = edge
                     .points
                     .iter()
                     .map(|(x, y)| origin + egui::vec2(*x, *y))
                     .collect();
                 let painter = ui.painter();
-                for pair in screen.windows(2) {
-                    painter.line_segment([pair[0], pair[1]], stroke);
+                if edge.kind == CallEdgeKind::Value {
+                    for shape in egui::Shape::dashed_line(&screen, stroke, 8.0, 5.0) {
+                        painter.add(shape);
+                    }
+                } else {
+                    for pair in screen.windows(2) {
+                        painter.line_segment([pair[0], pair[1]], stroke);
+                    }
                 }
                 if let [.., prev, tip] = screen.as_slice() {
                     let delta = *tip - *prev;
@@ -270,15 +277,21 @@ pub(super) fn paint_diagram_band(
     node_hover
 }
 
-pub(super) fn edge_stroke(tone: PathTone) -> egui::Stroke {
-    match tone {
-        PathTone::Bright => egui::Stroke::new(2.6, egui::Color32::from_rgb(150, 210, 255)),
-        PathTone::Dim => egui::Stroke::new(
+pub(super) fn edge_stroke(tone: PathTone, kind: CallEdgeKind) -> egui::Stroke {
+    let (width, color) = match (kind, tone) {
+        (CallEdgeKind::Value, PathTone::Bright) => (2.6, egui::Color32::from_rgb(255, 196, 112)),
+        (CallEdgeKind::Value, PathTone::Dim) => {
+            (1.0, egui::Color32::from_rgba_unmultiplied(214, 164, 86, 48))
+        }
+        (CallEdgeKind::Value, PathTone::Normal) => (1.6, egui::Color32::from_rgb(214, 164, 86)),
+        (CallEdgeKind::Direct, PathTone::Bright) => (2.6, egui::Color32::from_rgb(150, 210, 255)),
+        (CallEdgeKind::Direct, PathTone::Dim) => (
             1.0,
             egui::Color32::from_rgba_unmultiplied(150, 176, 204, 48),
         ),
-        PathTone::Normal => egui::Stroke::new(1.6, egui::Color32::from_rgb(150, 176, 204)),
-    }
+        (CallEdgeKind::Direct, PathTone::Normal) => (1.6, egui::Color32::from_rgb(150, 176, 204)),
+    };
+    egui::Stroke::new(width, color)
 }
 
 /// Widget id for one drawn box. The index distinguishes a later visit of the same function.
