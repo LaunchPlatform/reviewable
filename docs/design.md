@@ -191,7 +191,7 @@ Ctrl-click or Cmd-click still jumps to a local definition when one exists. While
 
 egui lays out the text. Parley is not a dependency of this shell.
 
-`cargo-deny`, nextest, typos, and coverage are not wired up yet. The gate for this prototype is fmt, clippy, and `cargo test`.
+`deny.toml` holds the supply chain policy above, with per-crate license exceptions and named advisory ignores. Nextest, typos, and coverage are not wired up yet. The gate for this prototype is fmt, clippy, `cargo test`, and `cargo deny check`.
 
 ## Full context
 

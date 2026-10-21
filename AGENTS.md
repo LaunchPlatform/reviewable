@@ -17,6 +17,7 @@ Before handing work back:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
+cargo deny check
 ```
 
 Run the app with `cargo run -- /path/to/repo`.
