@@ -1,0 +1,254 @@
+//! The scrolled document: code rows interleaved with inline note blocks.
+
+use super::PaintEnv;
+use super::ROW_H;
+use super::SPLIT_GAP;
+use super::split_left_width;
+use crate::ui::IdentHit;
+use crate::ui::JUMP_SECS;
+
+pub(super) fn note_layout(
+    path: &str,
+    mapped: &crate::ui::viewer::MappedRows,
+    env: &PaintEnv<'_>,
+) -> crate::ui::viewer::ViewerLayout {
+    let attachments =
+        crate::ui::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
+    crate::ui::viewer::layout_document(
+        mapped,
+        &attachments,
+        ROW_H,
+        crate::ui::viewer::review_block_height,
+    )
+}
+
+pub(super) fn draft_target(
+    layout: &crate::ui::viewer::ViewerLayout,
+    env: &mut PaintEnv<'_>,
+) -> Option<(f32, f32)> {
+    if !*env.notes.draft_scroll {
+        return None;
+    }
+    let found = layout
+        .strip_for_key(crate::ui::viewer::DRAFT_KEY)
+        .map(|strip| (strip.y, strip.height));
+    if found.is_some() {
+        *env.notes.draft_scroll = false;
+    }
+    found
+}
+
+pub(super) fn paint_loose_notes(ui: &mut egui::Ui, path: &str, env: &mut PaintEnv<'_>) {
+    let mapped = crate::ui::viewer::map_file(0);
+    let layout = note_layout(path, &mapped, env);
+    if layout.strips.is_empty() {
+        return;
+    }
+    let scroll_target = draft_target(&layout, env);
+    let salt = format!("notes:{}:{path}", env.tab_id);
+    let (_hit, viewport, offset) =
+        scroll_document(ui, &salt, &layout, None, scroll_target, |ui, placed| {
+            if let crate::ui::viewer::Strip::Block { key, span, .. } = placed.strip {
+                paint_block_strip(ui, placed, span, key, env, false);
+            }
+            None
+        });
+    remember_scroll(env.code, viewport, offset);
+}
+
+pub(super) fn paint_block_strip(
+    ui: &mut egui::Ui,
+    placed: &crate::ui::viewer::PlacedStrip,
+    span: crate::ui::viewer::BlockSpan,
+    key: u64,
+    env: &mut PaintEnv<'_>,
+    split: bool,
+) {
+    let width = ui.available_width().max(1.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
+    let visual = block_rect(rect, span, split, env.split_ratio);
+    crate::ui::notes::paint_inline_block(ui, visual, key, &mut env.notes);
+}
+
+fn block_rect(
+    full: egui::Rect,
+    span: crate::ui::viewer::BlockSpan,
+    split: bool,
+    ratio: f32,
+) -> egui::Rect {
+    let crate::ui::viewer::BlockSpan::Pane(side) = span else {
+        return inset_block(full);
+    };
+    if !split {
+        return inset_block(full);
+    }
+    let (x, width) = block_column(full.width(), ratio, side);
+    let column = egui::Rect::from_min_size(
+        egui::pos2(full.left() + x, full.top()),
+        egui::vec2(width, full.height()),
+    );
+    inset_block(column)
+}
+
+fn inset_block(rect: egui::Rect) -> egui::Rect {
+    if rect.width() < 12.0 || rect.height() < 8.0 {
+        return rect;
+    }
+    rect.shrink2(egui::vec2(2.0, 2.0))
+}
+
+/// Left edge and width of one pane inside a split row of `full` pixels.
+pub(in crate::ui) fn block_column(full: f32, ratio: f32, side: u8) -> (f32, f32) {
+    let inner = (full - SPLIT_GAP).max(1.0);
+    let left = split_left_width(inner, ratio);
+    if side == 0 {
+        (0.0, left)
+    } else {
+        let x = left + SPLIT_GAP;
+        (x, (inner - left).max(1.0))
+    }
+}
+
+pub(super) fn scroll_document(
+    ui: &mut egui::Ui,
+    salt: &str,
+    layout: &crate::ui::viewer::ViewerLayout,
+    scroll_line: Option<u32>,
+    scroll_target: Option<(f32, f32)>,
+    mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip) -> Option<IdentHit>,
+) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
+    if layout.strips.is_empty() {
+        return (None, None, None);
+    }
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let area = egui::ScrollArea::both()
+        .id_salt(salt)
+        .auto_shrink([false, false]);
+    let mut hit = None;
+    let output = area.show_viewport(ui, |ui, viewport| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.set_height(layout.height);
+        let range = visible_strips(&layout.strips, viewport);
+        if range.is_empty() {
+            return;
+        }
+        let first = &layout.strips[range.start];
+        let last = &layout.strips[range.end - 1];
+        let y_min = ui.max_rect().top() + first.y;
+        let y_max = ui.max_rect().top() + last.y + last.height;
+        let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), y_min..=y_max);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.skip_ahead_auto_ids(range.start);
+            let origin = ui.max_rect().top() - first.y;
+            if let Some((y, height)) = scroll_target {
+                ease_to_y(ui, origin, y, height);
+            } else if let Some(line) = scroll_line {
+                ease_to_code_row(ui, layout, line, origin);
+            }
+            for placed in &layout.strips[range] {
+                if let Some(next) = draw(ui, placed) {
+                    hit = Some(next);
+                }
+            }
+        });
+    });
+    (
+        hit,
+        Some(output.inner_rect),
+        Some(output.state.unclamped_offset()),
+    )
+}
+
+pub(super) fn remember_scroll(
+    code: &mut crate::ui::CodeState,
+    viewport: Option<egui::Rect>,
+    offset: Option<egui::Vec2>,
+) {
+    code.viewport = viewport;
+    if let Some(offset) = offset {
+        code.scrolled = code.scroll_offset.is_some_and(|prev| prev != offset);
+        code.scroll_offset = Some(offset);
+    }
+}
+
+fn visible_strips(
+    strips: &[crate::ui::viewer::PlacedStrip],
+    viewport: egui::Rect,
+) -> std::ops::Range<usize> {
+    if strips.is_empty() {
+        return 0..0;
+    }
+    let start = strips
+        .partition_point(|strip| strip.y + strip.height <= viewport.min.y)
+        .saturating_sub(1);
+    let end = strips
+        .partition_point(|strip| strip.y < viewport.max.y)
+        .saturating_add(1)
+        .min(strips.len());
+    start.min(end)..end
+}
+
+fn ease_to_code_row(
+    ui: &mut egui::Ui,
+    layout: &crate::ui::viewer::ViewerLayout,
+    line: u32,
+    origin: f32,
+) {
+    let row = line.saturating_sub(1) as usize;
+    let placed = layout
+        .strips
+        .iter()
+        .find(|placed| matches!(placed.strip, crate::ui::viewer::Strip::Code { row: found, .. } if found == row))
+        .or_else(|| {
+            layout.strips.iter().rev().find(|placed| {
+                matches!(placed.strip, crate::ui::viewer::Strip::Code { .. })
+            })
+        });
+    if let Some(placed) = placed {
+        ease_to_y(ui, origin, placed.y, placed.height);
+    }
+}
+
+/// Scroll toward a document y over [`JUMP_SECS`] when it is outside the viewport.
+/// A block already on screen is left where it is.
+fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32) {
+    let top = origin + y;
+    let clip = ui.clip_rect();
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(clip.left(), top),
+        egui::pos2(clip.right(), top + height),
+    );
+    let in_view = rect.top() >= clip.top() - 1.0 && rect.bottom() <= clip.bottom() + 1.0;
+    if in_view {
+        return;
+    }
+    ui.scroll_to_rect_animation(
+        rect,
+        Some(egui::Align::Center),
+        egui::style::ScrollAnimation::duration(JUMP_SECS),
+    );
+}
+
+/// 0-based index for a 1-based viewport row. The argument is a row, not a
+/// source line, so callers must not pass `line` from a diff hunk.
+///
+/// The document scroller finds the placed code strip instead. Hunk tests still
+/// check this row map.
+#[cfg(test)]
+pub(in crate::ui) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
+    if rows == 0 {
+        return None;
+    }
+    Some((row.saturating_sub(1) as usize).min(rows - 1))
+}
+
+/// Review-note highlight for one code row.
+///
+/// `text_x` is where the source glyphs start. The band does not stop there.
+/// It runs from the left edge of the pane to the right edge, and it is exactly
+/// one row tall so the next selected line meets it with no gap.
+pub(in crate::ui) fn note_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
+    let right = row.right().max(text_x);
+    egui::Rect::from_min_max(row.left_top(), egui::pos2(right, row.bottom()))
+}

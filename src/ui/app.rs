@@ -19,6 +19,7 @@ use super::find::FindMatch;
 use super::find::FindModel;
 use super::find::FindOut;
 use super::find::FindPlace;
+use crate::diff::LineKind;
 use crate::symbols::NameRole;
 use crate::symbols::SymbolIndex;
 use iconflow::Pack;
@@ -589,7 +590,7 @@ impl super::ReviewApp {
         }
         if let Some(expected) = done.file_hash
             && let Center::File { lines, .. } = &session.center
-            && super::text_view::content_hash(&super::text_view::join_lines(lines)) != expected
+            && content_hash(&join_lines(lines)) != expected
         {
             return;
         }
@@ -620,7 +621,7 @@ impl super::ReviewApp {
         match std::thread::Builder::new()
             .name("reviewable-highlight".to_owned())
             .spawn(move || {
-                let _ = tx.send(super::text_view::run_highlight(job));
+                let _ = tx.send(run_highlight(job));
             }) {
             Ok(_) => {
                 self.highlight_wait = Some(HighlightWait { rx });
@@ -658,7 +659,7 @@ impl super::ReviewApp {
                 base: session.base_branch.clone(),
                 review: session.review_branch.clone(),
                 three_dot: session.three_dot,
-                file_text: Some(super::text_view::join_lines(lines)),
+                file_text: Some(join_lines(lines)),
             }),
             Center::Diff { .. } | Center::File { .. } => None,
         }
@@ -856,7 +857,7 @@ impl super::ReviewApp {
         match loaded {
             Ok(loaded) => {
                 let raw = if scroll_to.is_some() {
-                    super::text_view::ensure_jump_diff(&root, &review, path, &loaded.text)
+                    ensure_jump_diff(&root, &review, path, &loaded.text)
                 } else {
                     loaded.text
                 };
@@ -1668,6 +1669,73 @@ impl eframe::App for super::ReviewApp {
         }
         self.sync_tab();
     }
+}
+
+pub(super) fn join_lines(lines: &[String]) -> String {
+    let mut out = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+pub(super) fn content_hash(text: &str) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hash;
+    use std::hash::Hasher;
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+pub(super) fn run_highlight(job: HighlightJob) -> HighlightDone {
+    if let Some(text) = &job.file_text {
+        let file_hash = content_hash(text);
+        let new_side = crate::highlight::highlight_source(&job.path, text);
+        return HighlightDone {
+            generation: job.generation,
+            path: job.path,
+            base: job.base,
+            review: job.review,
+            file_hash: Some(file_hash),
+            new_side,
+            old_side: None,
+        };
+    }
+    let new_side = crate::git::show_blob(&job.root, &job.review, &job.path)
+        .and_then(|text| crate::highlight::highlight_source(&job.path, &text));
+    let old_rev = if job.three_dot {
+        crate::git::merge_base_commit(&job.root, &job.base, &job.review)
+            .unwrap_or_else(|| job.base.clone())
+    } else {
+        job.base.clone()
+    };
+    let old_side = crate::git::show_blob(&job.root, &old_rev, &job.path)
+        .and_then(|text| crate::highlight::highlight_source(&job.path, &text));
+    HighlightDone {
+        generation: job.generation,
+        path: job.path,
+        base: job.base,
+        review: job.review,
+        file_hash: None,
+        new_side,
+        old_side,
+    }
+}
+
+pub(super) fn ensure_jump_diff(root: &Path, review: &str, path: &str, raw: &str) -> String {
+    let parsed = crate::diff::parse_unified(raw);
+    let has_text = parsed.lines.iter().any(|line| line.kind != LineKind::Hunk);
+    if parsed.binary || has_text {
+        return raw.to_owned();
+    }
+    if let Some(text) = crate::git::show_blob(root, review, path) {
+        return crate::git::identical_unified(&text);
+    }
+    raw.to_owned()
 }
 
 #[cfg(test)]

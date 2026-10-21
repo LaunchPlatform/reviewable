@@ -1,0 +1,342 @@
+//! Text selection: locations, ranges, copy text, and the selection paint.
+
+use super::idents::name_span;
+use super::idents::word_span;
+use crate::diff::ParsedDiff;
+use crate::ui::Center;
+use crate::ui::CodeSelection;
+use crate::ui::DiffMode;
+use crate::ui::LocHit;
+use crate::ui::RowGeom;
+use crate::ui::Session;
+use crate::ui::TextLoc;
+
+pub(in crate::ui) struct SelCols {
+    from: usize,
+    to: usize,
+    caret: bool,
+}
+
+pub(in crate::ui) struct SelPaint<'a> {
+    pub(super) galley: &'a egui::Galley,
+    pub(super) origin: egui::Pos2,
+    pub(super) row_rect: egui::Rect,
+    pub(super) text: &'a str,
+    pub(super) row: usize,
+    pub(super) side: u8,
+    pub(super) selection: Option<CodeSelection>,
+    pub(super) focused: bool,
+}
+
+pub(in crate::ui) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc) {
+    if (anchor.row, anchor.col) <= (head.row, head.col) {
+        (anchor, head)
+    } else {
+        (head, anchor)
+    }
+}
+
+pub(in crate::ui) fn slice_chars(text: &str, start: usize, end: usize) -> String {
+    if end <= start {
+        return String::new();
+    }
+    text.chars().skip(start).take(end - start).collect()
+}
+
+/// Source text between two carets. A drag and its reverse select the same range.
+pub(in crate::ui) fn range_text(lines: &[&str], anchor: TextLoc, head: TextLoc) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let (start, end) = ordered_locs(anchor, head);
+    let last = lines.len() - 1;
+    if start.row > last {
+        return String::new();
+    }
+    let end_row = end.row.min(last);
+    if start.row == end_row && start.col == end.col {
+        return String::new();
+    }
+    if start.row == end_row {
+        return slice_chars(lines[start.row], start.col, end.col);
+    }
+    let mut out = slice_chars(lines[start.row], start.col, usize::MAX);
+    for line in &lines[start.row + 1..end_row] {
+        out.push('\n');
+        out.push_str(line);
+    }
+    out.push('\n');
+    out.push_str(&slice_chars(lines[end_row], 0, end.col));
+    out
+}
+
+pub(in crate::ui) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<String> {
+    match center {
+        Center::None => Vec::new(),
+        Center::File { lines, .. } => lines.clone(),
+        Center::Diff { parsed, .. } => {
+            if mode == DiffMode::Split {
+                parsed
+                    .rows
+                    .iter()
+                    .map(|row| {
+                        if side == 1 {
+                            row.right_text.clone().unwrap_or_default()
+                        } else {
+                            row.left_text.clone().unwrap_or_default()
+                        }
+                    })
+                    .collect()
+            } else {
+                crate::diff::unified_model(&parsed.lines)
+                    .rows
+                    .into_iter()
+                    .map(|row| row.text.to_owned())
+                    .collect()
+            }
+        }
+    }
+}
+
+pub(in crate::ui) fn selected_text(
+    session: &Session,
+    mode: DiffMode,
+    selection: CodeSelection,
+) -> String {
+    let owned = center_lines(&session.center, mode, selection.side);
+    let lines: Vec<&str> = owned.iter().map(String::as_str).collect();
+    range_text(&lines, selection.anchor, selection.head)
+}
+
+pub(in crate::ui) fn apply_press(selection: &mut Option<CodeSelection>, hit: LocHit, shift: bool) {
+    if shift
+        && let Some(current) = selection.as_mut()
+        && current.side == hit.side
+    {
+        current.head = hit.loc;
+        current.dragging = true;
+        return;
+    }
+    *selection = Some(CodeSelection {
+        anchor: hit.loc,
+        head: hit.loc,
+        side: hit.side,
+        dragging: true,
+    });
+}
+
+pub(in crate::ui) fn char_at(galley: &egui::Galley, origin: egui::Pos2, pos: egui::Pos2) -> usize {
+    galley.cursor_from_pos(pos - origin).index.0
+}
+
+pub(in crate::ui) fn gutter_line_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<(u8, u32)> {
+    let geom = geoms
+        .iter()
+        .find(|geom| geom.rect.contains(pos) && pos.x < geom.origin.x && geom.line_no.is_some())?;
+    Some((geom.side, geom.line_no?))
+}
+
+pub(in crate::ui) fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit> {
+    let geom = geoms
+        .iter()
+        .find(|geom| geom.rect.contains(pos) && pos.x >= geom.origin.x)?;
+    Some(LocHit {
+        loc: TextLoc {
+            row: geom.row,
+            col: char_at(&geom.galley, geom.origin, pos),
+        },
+        side: geom.side,
+    })
+}
+
+pub(in crate::ui) fn loc_on_side(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -> Option<TextLoc> {
+    let geom = nearest_geom(geoms, pos, side)?;
+    Some(TextLoc {
+        row: geom.row,
+        col: char_at(&geom.galley, geom.origin, pos),
+    })
+}
+
+pub(in crate::ui) fn nearest_geom(
+    geoms: &[RowGeom],
+    pos: egui::Pos2,
+    side: u8,
+) -> Option<&RowGeom> {
+    let mut best: Option<&RowGeom> = None;
+    let mut best_dy = f32::INFINITY;
+    for geom in geoms.iter().filter(|geom| geom.side == side) {
+        let dy = vertical_distance(geom.rect, pos.y);
+        let replace = match best {
+            None => true,
+            Some(current) => {
+                dy < best_dy
+                    || (dy <= best_dy && geom.rect.contains(pos) && !current.rect.contains(pos))
+            }
+        };
+        if replace {
+            best = Some(geom);
+            best_dy = dy;
+        }
+    }
+    best
+}
+
+pub(in crate::ui) fn vertical_distance(rect: egui::Rect, y: f32) -> f32 {
+    if y < rect.top() {
+        rect.top() - y
+    } else if y > rect.bottom() {
+        y - rect.bottom()
+    } else {
+        0.0
+    }
+}
+
+pub(in crate::ui) fn selection_cols(
+    text: &str,
+    row: usize,
+    selection: CodeSelection,
+) -> Option<SelCols> {
+    let (start, end) = ordered_locs(selection.anchor, selection.head);
+    if row < start.row || row > end.row {
+        return None;
+    }
+    let count = text.chars().count();
+    let caret = start.row == end.row && start.col == end.col;
+    let from = if row == start.row {
+        start.col.min(count)
+    } else {
+        0
+    };
+    let to = if caret {
+        from
+    } else if row == end.row {
+        end.col.min(count)
+    } else {
+        count
+    };
+    Some(SelCols { from, to, caret })
+}
+
+pub(in crate::ui) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>) {
+    let Some(selection) = paint.selection else {
+        return;
+    };
+    if selection.side != paint.side {
+        return;
+    }
+    let Some(cols) = selection_cols(paint.text, paint.row, selection) else {
+        return;
+    };
+    if cols.caret {
+        if !paint.focused {
+            return;
+        }
+        let cursor = paint
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(cols.from));
+        let x = paint.origin.x + cursor.min.x;
+        let caret = egui::Rect::from_min_max(
+            egui::pos2(x, paint.row_rect.top() + 1.0),
+            egui::pos2(x + 1.0, paint.row_rect.bottom() - 1.0),
+        );
+        painter.rect_filled(caret, 0.0, egui::Color32::from_rgb(236, 242, 255));
+        return;
+    }
+    let start = paint
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(cols.from));
+    let end = paint
+        .galley
+        .pos_from_cursor(egui::text::CCursor::new(cols.to));
+    let mut x0 = paint.origin.x + start.min.x;
+    let mut x1 = paint.origin.x + end.min.x;
+    if (x1 - x0).abs() < 1.0 {
+        x1 = x0 + 4.0;
+    }
+    if x1 < x0 {
+        std::mem::swap(&mut x0, &mut x1);
+    }
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(x0, paint.row_rect.top()),
+        egui::pos2(x1, paint.row_rect.bottom()),
+    );
+    painter.rect_filled(
+        rect,
+        0.0,
+        egui::Color32::from_rgba_unmultiplied(80, 150, 230, 140),
+    );
+}
+
+pub(in crate::ui) fn word_selection(
+    text: &str,
+    col: usize,
+    row: usize,
+    side: u8,
+) -> Option<CodeSelection> {
+    let (start, end) = word_span(text, col)?;
+    Some(CodeSelection {
+        anchor: TextLoc { row, col: start },
+        head: TextLoc { row, col: end },
+        side,
+        dragging: false,
+    })
+}
+
+pub(in crate::ui) fn jump_caret(
+    parsed: &ParsedDiff,
+    mode: DiffMode,
+    row: usize,
+    name: &str,
+    span: Option<(usize, usize)>,
+) -> CodeSelection {
+    let place = |text: &str, side: u8| match span {
+        Some((start, end)) => span_selection(text, start, end, row, side),
+        None => caret_on(text, name, row, side),
+    };
+    if mode == DiffMode::Split {
+        let data = parsed.rows.get(row);
+        let right = data.and_then(|row| row.right_text.as_deref()).unwrap_or("");
+        let left = data.and_then(|row| row.left_text.as_deref()).unwrap_or("");
+        if name_span(right, name).is_some() {
+            place(right, 1)
+        } else {
+            place(left, 0)
+        }
+    } else {
+        let model = crate::diff::unified_model(&parsed.lines);
+        let text = model.rows.get(row).map(|line| line.text).unwrap_or("");
+        place(text, 0)
+    }
+}
+
+pub(in crate::ui) fn span_selection(
+    text: &str,
+    start: usize,
+    end: usize,
+    row: usize,
+    side: u8,
+) -> CodeSelection {
+    let count = text.chars().count();
+    let start = start.min(count);
+    let end = end.min(count).max(start);
+    CodeSelection {
+        anchor: TextLoc { row, col: start },
+        head: TextLoc { row, col: end },
+        side,
+        dragging: false,
+    }
+}
+
+pub(in crate::ui) fn caret_on(text: &str, name: &str, row: usize, side: u8) -> CodeSelection {
+    let (start, end) = name_span(text, name).unwrap_or((0, 0));
+    CodeSelection {
+        anchor: TextLoc { row, col: start },
+        head: TextLoc { row, col: end },
+        side,
+        dragging: false,
+    }
+}
+
+pub(in crate::ui) fn selection_nonempty(selection: Option<CodeSelection>) -> bool {
+    selection.is_some_and(|selection| selection.anchor != selection.head)
+}
