@@ -97,3 +97,37 @@ pub fn store_range_note(notes: &mut Vec<Note>, draft: &NoteDraft) {
 pub fn mark_submitted_on_this_machine(note: &mut Note) {
     note.submitted = true;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::NoteDraft;
+    use super::store_range_note;
+
+    #[test]
+    fn a_stored_note_orders_its_lines_and_fills_a_missing_address() {
+        let mut notes = Vec::new();
+        let mut upward = NoteDraft::from_lines("src/lib.rs", 9, 4, 1, true);
+        assert_eq!((upward.start_line, upward.end_line), (4, 9));
+        upward.start_line = 9;
+        upward.end_line = 4;
+        upward.address.clear();
+        store_range_note(&mut notes, &upward);
+        let stored = &notes[0];
+        assert_eq!((stored.start_line, stored.end_line), (4, 9));
+        assert_eq!(
+            stored.address,
+            crate::symbols::line_note_address(None, "src/lib.rs", 4, 9)
+        );
+        assert_eq!(
+            (stored.side, stored.base_lines, stored.submitted),
+            (1, true, false)
+        );
+
+        let mut whole = NoteDraft::on_file("src/lib.rs");
+        whole.start_line = 3;
+        whole.end_line = 7;
+        store_range_note(&mut notes, &whole);
+        assert_eq!((notes[1].start_line, notes[1].end_line), (0, 0));
+        assert_ne!(notes[1].address, notes[0].address);
+    }
+}
