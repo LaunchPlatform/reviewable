@@ -40,6 +40,15 @@ pub const REF_WRITE: u8 = 3;
 pub const REF_READ: u8 = 4;
 pub const REF_IMPORT: u8 = 5;
 
+/// A call whose callee is a bare name (`show()`).
+pub const CALL_BARE: u8 = 0;
+/// A call whose callee is a field or selector (`obj.show()`).
+pub const CALL_METHOD: u8 = 1;
+/// A path call (`Type::show()`, `super::show()`).
+pub const CALL_SCOPED: u8 = 2;
+/// A call the grammar cannot bind to one symbol. It never becomes an edge.
+pub const CALL_DYNAMIC: u8 = 3;
+
 pub fn kind_name(kind: u8) -> &'static str {
     match kind {
         KIND_FN => "fn",
@@ -109,18 +118,21 @@ pub struct PackedSym {
     pub sig_end: u32,
 }
 
-/// One reference row. The layout is 24 bytes. `target` is [`NONE`] until
-/// same-file resolution fills it.
+/// One reference row. The layout is 28 bytes. `target` is [`NONE`] until
+/// resolution selects one symbol address. `form` is a [`CALL_BARE`] family
+/// value. `qualifier` is a string id for the receiver or path, or [`NONE`].
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
 pub struct PackedSite {
     pub origin: u32,
     pub name: u32,
     pub ref_kind: u8,
-    pub pad: [u8; 3],
+    pub form: u8,
+    pub pad: [u8; 2],
     pub start: u32,
     pub end: u32,
     pub target: u32,
+    pub qualifier: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
@@ -567,12 +579,12 @@ fn remap_parent(mut id: u32, symbols: &[PackedSym], dropped: &[bool], new_id: &[
 fn link_targets(file: &mut PackedFile) {
     let count = file.sites.len();
     for index in 0..count {
-        let name = file.sites[index].name;
-        let byte = file.sites[index].start;
         let kind = file.sites[index].ref_kind;
         let target = if kind == REF_CALL {
-            resolve_kept(file, name, byte, |sym| sym.kind == KIND_FN).unique()
+            resolve_call_site(file, index).unique()
         } else {
+            let name = file.sites[index].name;
+            let byte = file.sites[index].start;
             resolve_kept(file, name, byte, |sym| {
                 sym.kind != KIND_VAR && sym.kind != KIND_FIELD
             })
@@ -580,6 +592,270 @@ fn link_targets(file: &mut PackedFile) {
         };
         file.sites[index].target = target.unwrap_or(NONE);
     }
+}
+
+/// Same-file resolution for one call site.
+///
+/// A direct call binds only when one symbol address wins. Several overloads
+/// stay a candidate list. A method call on an unknown receiver, a dynamic
+/// call, and a name hidden by a local stay unresolved. They do not attach to
+/// another symbol that happens to use the same display name.
+pub fn resolve_call_site(file: &PackedFile, index: usize) -> ResolvedId {
+    let Some(site) = file.sites.get(index).copied() else {
+        return ResolvedId::Candidates(Vec::new());
+    };
+    if site.ref_kind != REF_CALL {
+        return ResolvedId::Candidates(Vec::new());
+    }
+    match site.form {
+        CALL_DYNAMIC => ResolvedId::Candidates(Vec::new()),
+        CALL_METHOD => resolve_method_call(file, &site),
+        CALL_SCOPED => resolve_scoped_call(file, &site),
+        _ => resolve_bare_call(file, &site),
+    }
+}
+
+/// Enclosing type name when `self` / `this` / the receiver parameter is the
+/// qualifier. Empty when the receiver is some other value.
+pub fn call_owner(file: &PackedFile, site: &PackedSite) -> String {
+    let qualifier = site_string(file, site.qualifier);
+    let receiver = is_receiver_word(qualifier) || receiver_param_is(file, site.origin, qualifier);
+    if site.form == CALL_METHOD && receiver
+        || site.form == CALL_SCOPED && is_receiver_word(qualifier)
+    {
+        return enclosing_type_name(file, site.origin).unwrap_or_default();
+    }
+    if site.form == CALL_METHOD && type_ids_named(file, qualifier).len() == 1 {
+        return qualifier.to_owned();
+    }
+    String::new()
+}
+
+fn resolve_bare_call(file: &PackedFile, site: &PackedSite) -> ResolvedId {
+    if value_hides(file, site.name, site.start) {
+        return ResolvedId::Candidates(Vec::new());
+    }
+    let resolved = resolve_kept(file, site.name, site.start, |sym| sym.kind == KIND_FN);
+    let resolved = drop_methods_outside(file, site.start, resolved);
+    bare_in_scope(file, site.start, resolved)
+}
+
+/// A tie between a root function and one nested in another module is not a
+/// merge. The call keeps the function whose container covers this byte.
+fn bare_in_scope(file: &PackedFile, byte: u32, resolved: ResolvedId) -> ResolvedId {
+    let ResolvedId::Candidates(ids) = resolved else {
+        return resolved;
+    };
+    let ids: Vec<u32> = ids
+        .into_iter()
+        .filter(|id| visible_here(file, *id, byte))
+        .collect();
+    if ids.len() == 1 {
+        ResolvedId::Unique(ids[0])
+    } else {
+        ResolvedId::Candidates(ids)
+    }
+}
+
+fn visible_here(file: &PackedFile, id: u32, byte: u32) -> bool {
+    let Some(symbol) = file.symbols.get(id as usize) else {
+        return false;
+    };
+    if symbol.span_start <= byte && byte < symbol.scope_end {
+        return true;
+    }
+    let Some(parent) = file.symbols.get(symbol.parent as usize) else {
+        return true;
+    };
+    if parent.kind == KIND_MOD || is_type_kind(parent.kind) {
+        return parent.span_start <= byte && byte < parent.span_end;
+    }
+    false
+}
+
+fn resolve_method_call(file: &PackedFile, site: &PackedSite) -> ResolvedId {
+    let qualifier = site_string(file, site.qualifier);
+    if is_receiver_word(qualifier) || receiver_param_is(file, site.origin, qualifier) {
+        let Some(type_id) = enclosing_type(file, site.origin) else {
+            return ResolvedId::Candidates(Vec::new());
+        };
+        return methods_of(file, &[type_id], site.name);
+    }
+    let types = type_ids_named(file, qualifier);
+    if types.len() == 1 {
+        return methods_of(file, &types, site.name);
+    }
+    ResolvedId::Candidates(Vec::new())
+}
+
+fn resolve_scoped_call(file: &PackedFile, site: &PackedSite) -> ResolvedId {
+    let qualifier = site_string(file, site.qualifier);
+    if is_receiver_word(qualifier) {
+        let Some(type_id) = enclosing_type(file, site.origin) else {
+            return ResolvedId::Candidates(Vec::new());
+        };
+        return methods_of(file, &[type_id], site.name);
+    }
+    let types = type_ids_named(file, qualifier);
+    if !types.is_empty() {
+        return methods_of(file, &types, site.name);
+    }
+    resolve_bare_call(file, site)
+}
+
+fn value_hides(file: &PackedFile, name: u32, byte: u32) -> bool {
+    // Only a local whose scope covers this byte hides the call. A `let show`
+    // in another function is a different symbol, not a reason to drop every
+    // `show()` in the file.
+    name_hits(file, name).iter().any(|&(_, id)| {
+        let Some(symbol) = file.symbols.get(id as usize) else {
+            return false;
+        };
+        symbol.kind == KIND_VAR && symbol.span_start <= byte && byte < symbol.scope_end
+    })
+}
+
+fn drop_methods_outside(file: &PackedFile, byte: u32, resolved: ResolvedId) -> ResolvedId {
+    let keep = |id: u32| !method_outside_type(file, id, byte);
+    match resolved {
+        ResolvedId::Unique(id) if keep(id) => ResolvedId::Unique(id),
+        ResolvedId::Unique(_) => ResolvedId::Candidates(Vec::new()),
+        ResolvedId::Candidates(ids) => {
+            let ids: Vec<u32> = ids.into_iter().filter(|id| keep(*id)).collect();
+            if ids.len() == 1 {
+                ResolvedId::Unique(ids[0])
+            } else {
+                ResolvedId::Candidates(ids)
+            }
+        }
+    }
+}
+
+fn method_outside_type(file: &PackedFile, id: u32, byte: u32) -> bool {
+    let Some(symbol) = file.symbols.get(id as usize) else {
+        return false;
+    };
+    if symbol.role != ROLE_METHOD {
+        return false;
+    }
+    let Some(parent) = file.symbols.get(symbol.parent as usize) else {
+        return true;
+    };
+    if !is_type_kind(parent.kind) {
+        return false;
+    }
+    !(parent.span_start <= byte && byte < parent.span_end)
+}
+
+fn methods_of(file: &PackedFile, types: &[u32], name: u32) -> ResolvedId {
+    let mut hits = Vec::new();
+    for (index, symbol) in file.symbols.iter().enumerate() {
+        if symbol.kind != KIND_FN || symbol.name != name {
+            continue;
+        }
+        if types.contains(&symbol.parent) {
+            hits.push(u32::try_from(index).unwrap_or(NONE));
+        }
+    }
+    if hits.len() == 1 {
+        ResolvedId::Unique(hits[0])
+    } else {
+        ResolvedId::Candidates(hits)
+    }
+}
+
+fn type_ids_named(file: &PackedFile, name: &str) -> Vec<u32> {
+    if name.is_empty() {
+        return Vec::new();
+    }
+    file.symbols
+        .iter()
+        .enumerate()
+        .filter(|(_, symbol)| is_type_kind(symbol.kind) && site_string(file, symbol.name) == name)
+        .map(|(index, _)| u32::try_from(index).unwrap_or(NONE))
+        .collect()
+}
+
+fn enclosing_type(file: &PackedFile, mut id: u32) -> Option<u32> {
+    for _ in 0..64 {
+        if id == NONE {
+            return None;
+        }
+        let symbol = file.symbols.get(id as usize)?;
+        if is_type_kind(symbol.kind) {
+            return Some(id);
+        }
+        if symbol.parent == id {
+            return None;
+        }
+        id = symbol.parent;
+    }
+    None
+}
+
+fn enclosing_type_name(file: &PackedFile, id: u32) -> Option<String> {
+    let type_id = enclosing_type(file, id)?;
+    let symbol = file.symbols.get(type_id as usize)?;
+    let name = site_string(file, symbol.name);
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_owned())
+    }
+}
+
+fn receiver_param_is(file: &PackedFile, fn_id: u32, qualifier: &str) -> bool {
+    if qualifier.is_empty() {
+        return false;
+    }
+    let Some(method) = file.symbols.get(fn_id as usize) else {
+        return false;
+    };
+    if method.role != ROLE_METHOD {
+        return false;
+    }
+    let mut best: Option<(u32, &str)> = None;
+    for symbol in &file.symbols {
+        if symbol.parent != fn_id || symbol.kind != KIND_VAR || symbol.role != ROLE_PARAM {
+            continue;
+        }
+        if symbol.name_byte >= method.sig_end {
+            continue;
+        }
+        let name = site_string(file, symbol.name);
+        if best
+            .map(|(byte, _)| symbol.name_byte < byte)
+            .unwrap_or(true)
+        {
+            best = Some((symbol.name_byte, name));
+        }
+    }
+    best.is_some_and(|(_, name)| name == qualifier)
+}
+
+fn is_receiver_word(name: &str) -> bool {
+    matches!(name, "self" | "Self" | "this" | "cls" | "me")
+}
+
+fn is_type_kind(kind: u8) -> bool {
+    matches!(
+        kind,
+        KIND_CLASS
+            | KIND_STRUCT
+            | KIND_ENUM
+            | KIND_UNION
+            | KIND_TRAIT
+            | KIND_IMPL
+            | KIND_TYPE
+            | KIND_IFACE
+    )
+}
+
+fn site_string(file: &PackedFile, id: u32) -> &str {
+    file.strings
+        .get(id as usize)
+        .map(String::as_str)
+        .unwrap_or("")
 }
 
 fn fill_calls(file: &mut PackedFile) {

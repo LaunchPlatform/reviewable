@@ -6,11 +6,17 @@
 
 use crate::address::Focus;
 use crate::address::symbol_focus;
+use crate::model::CALL_METHOD;
+use crate::model::CALL_SCOPED;
 use crate::model::KIND_FN;
 use crate::model::KIND_VAR;
 use crate::model::NONE;
 use crate::model::PackedFile;
 use crate::model::REF_CALL;
+use crate::model::ResolvedId;
+use crate::model::call_owner;
+use crate::model::encode_name;
+use crate::model::resolve_call_site;
 
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
 pub struct TreeDef {
@@ -31,6 +37,12 @@ pub struct TreeCall {
     /// `path#sym/...` when the target is unique. Empty when it is not.
     pub target: String,
     pub candidates: Vec<String>,
+    /// [`crate::model::CALL_BARE`] family. A dynamic call stays unresolved.
+    pub form: u8,
+    /// Receiver or path text. Empty when the call has none.
+    pub qualifier: String,
+    /// Enclosing type for `self` / `this` / the receiver parameter. Empty otherwise.
+    pub owner: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
@@ -116,7 +128,7 @@ pub fn build(inputs: &[TreeInput<'_>]) -> TreeModel {
     let mut calls = Vec::new();
     for (path_index, input) in inputs.iter().enumerate() {
         let path_index = u32::try_from(path_index).unwrap_or(u32::MAX);
-        for site in &input.file.sites {
+        for (site_index, site) in input.file.sites.iter().enumerate() {
             if site.ref_kind != REF_CALL {
                 continue;
             }
@@ -124,6 +136,12 @@ pub fn build(inputs: &[TreeInput<'_>]) -> TreeModel {
                 .file
                 .strings
                 .get(site.name as usize)
+                .cloned()
+                .unwrap_or_default();
+            let qualifier = input
+                .file
+                .strings
+                .get(site.qualifier as usize)
                 .cloned()
                 .unwrap_or_default();
             let origin = if site.origin == NONE {
@@ -134,9 +152,14 @@ pub fn build(inputs: &[TreeInput<'_>]) -> TreeModel {
                     _ => String::new(),
                 }
             };
-            let (target, candidates) = if site.target != NONE {
-                let locator = locator(input.path, input.file, site.target);
-                (locator, Vec::new())
+            let owner = call_owner(input.file, site);
+            let resolved = resolve_call_site(input.file, site_index);
+            let (target, candidates) = if let Some(id) = resolved.clone().unique() {
+                (locator(input.path, input.file, id), Vec::new())
+            } else if matches!(&resolved, ResolvedId::Candidates(ids) if !ids.is_empty()) {
+                // Overloads and other same-file ties stay unresolved. A later
+                // file must not win by display name.
+                (String::new(), Vec::new())
             } else {
                 cross_file(
                     &names,
@@ -144,8 +167,12 @@ pub fn build(inputs: &[TreeInput<'_>]) -> TreeModel {
                     &name_defs,
                     &defs,
                     &paths,
-                    &name,
-                    KIND_FN,
+                    CallShape {
+                        name: &name,
+                        form: site.form,
+                        qualifier: &qualifier,
+                        owner: &owner,
+                    },
                 )
             };
             calls.push(TreeCall {
@@ -156,6 +183,9 @@ pub fn build(inputs: &[TreeInput<'_>]) -> TreeModel {
                 origin,
                 target,
                 candidates,
+                form: site.form,
+                qualifier,
+                owner,
             });
         }
     }
@@ -189,25 +219,93 @@ pub fn lookup<'a>(model: &'a TreeModel, name: &str, kind: u8) -> Vec<&'a TreeDef
         .collect()
 }
 
+struct CallShape<'a> {
+    name: &'a str,
+    form: u8,
+    qualifier: &'a str,
+    owner: &'a str,
+}
+
 fn cross_file(
     names: &[String],
     name_range: &[u32],
     name_defs: &[u32],
     defs: &[TreeDef],
     paths: &[String],
-    name: &str,
-    kind: u8,
+    call: CallShape<'_>,
 ) -> (String, Vec<String>) {
-    let Some(index) = names.iter().position(|item| item == name) else {
+    if call.form == crate::model::CALL_DYNAMIC {
         return (String::new(), Vec::new());
+    }
+    let hits = name_defs_of(names, name_range, name_defs, defs, call.name);
+    if call.form == CALL_METHOD {
+        if call.owner.is_empty() {
+            return (String::new(), Vec::new());
+        }
+        return unique_locators(paths, &methods_on(hits, call.owner));
+    }
+    if call.form == CALL_SCOPED {
+        if is_receiver_word(call.qualifier) {
+            if call.owner.is_empty() {
+                return (String::new(), Vec::new());
+            }
+            return unique_locators(paths, &methods_on(hits, call.owner));
+        }
+        if type_exists_anywhere(defs, call.qualifier) {
+            return unique_locators(paths, &methods_on(hits, call.qualifier));
+        }
+    }
+    let bare: Vec<&TreeDef> = hits.into_iter().filter(|def| bare_visible(def)).collect();
+    unique_locators(paths, &bare)
+}
+
+fn name_defs_of<'a>(
+    names: &[String],
+    name_range: &[u32],
+    name_defs: &[u32],
+    defs: &'a [TreeDef],
+    name: &str,
+) -> Vec<&'a TreeDef> {
+    let Some(index) = names.iter().position(|item| item == name) else {
+        return Vec::new();
     };
     let start = name_range[index * 2] as usize;
     let end = name_range[index * 2 + 1] as usize;
-    let hits: Vec<&TreeDef> = name_defs[start..end]
+    name_defs[start..end]
         .iter()
         .filter_map(|id| defs.get(*id as usize))
-        .filter(|def| def.kind == kind)
-        .collect();
+        .filter(|def| def.kind == KIND_FN)
+        .collect()
+}
+
+fn methods_on<'a>(hits: Vec<&'a TreeDef>, owner: &str) -> Vec<&'a TreeDef> {
+    let encoded = encode_name(owner);
+    hits.into_iter()
+        .filter(|def| on_type(&def.symbol, &encoded))
+        .collect()
+}
+
+fn type_exists_anywhere(defs: &[TreeDef], name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    defs.iter().any(|def| {
+        def.name == name
+            && matches!(
+                def.kind,
+                crate::model::KIND_CLASS
+                    | crate::model::KIND_STRUCT
+                    | crate::model::KIND_ENUM
+                    | crate::model::KIND_UNION
+                    | crate::model::KIND_TRAIT
+                    | crate::model::KIND_IMPL
+                    | crate::model::KIND_TYPE
+                    | crate::model::KIND_IFACE
+            )
+    })
+}
+
+fn unique_locators(paths: &[String], hits: &[&TreeDef]) -> (String, Vec<String>) {
     let locators: Vec<String> = hits
         .iter()
         .map(|def| format!("{}{}", paths[def.path_index as usize], def.symbol))
@@ -215,8 +313,50 @@ fn cross_file(
     if locators.len() == 1 {
         (locators[0].clone(), Vec::new())
     } else {
-        (String::new(), locators)
+        (String::new(), Vec::new())
     }
+}
+
+fn bare_visible(def: &TreeDef) -> bool {
+    // A function inside a nested module is not a bare `show()` in another file.
+    // The call inside that module resolves there. A root function has no parent.
+    parent_kind_and_name(&def.symbol).is_none()
+}
+
+fn on_type(symbol: &str, owner_encoded: &str) -> bool {
+    matches!(
+        parent_kind_and_name(symbol),
+        Some((kind, name)) if is_type_address_kind(kind) && name == owner_encoded
+    )
+}
+
+fn parent_kind_and_name(symbol: &str) -> Option<(&str, &str)> {
+    let rest = symbol.strip_prefix("#sym/")?;
+    let mut previous = None;
+    let mut last = None;
+    for part in rest.split('/') {
+        previous = last;
+        last = Some(part);
+    }
+    let parent = previous?;
+    let (kind, rest) = parent.split_once(':')?;
+    let (name, _) = rest.split_once("@b")?;
+    if kind.is_empty() || name.is_empty() {
+        None
+    } else {
+        Some((kind, name))
+    }
+}
+
+fn is_type_address_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "class" | "struct" | "enum" | "union" | "trait" | "impl" | "type" | "iface"
+    )
+}
+
+fn is_receiver_word(name: &str) -> bool {
+    matches!(name, "self" | "Self" | "this" | "cls" | "me")
 }
 
 fn locator(path: &str, file: &PackedFile, id: u32) -> String {

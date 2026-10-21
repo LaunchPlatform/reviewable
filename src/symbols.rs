@@ -8,8 +8,10 @@
 //! `property_identifier` in JavaScript and TypeScript). That name resolves
 //! only to an indexed field. It does not use a `let`, parameter, or const
 //! local, and it does not jump when no field is indexed. A call `obj.name()`
-//! still resolves to a function and still skips that local. A value use of
-//! the name still resolves to the local.
+//! does not use that local. It resolves only when one function address wins.
+//! A method call on an unknown receiver stays unresolved, so it does not jump
+//! to a different function that shares the name. A value use of the name still
+//! resolves to the local.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -82,7 +84,14 @@ pub struct CallSite {
 #[derive(Clone, Debug)]
 pub struct CallPath {
     pub target: String,
+    /// Reviewable address of the one symbol this path describes. Empty when
+    /// the name does not select one function.
+    pub address: String,
     pub chains: Vec<Vec<CallSite>>,
+    /// Direct callees of [`Self::address`] only. The caller diagram does not
+    /// draw these boxes. Callers of this path, including tests, read the list.
+    #[allow(dead_code)]
+    pub callees: Vec<CallSite>,
     pub truncated: bool,
     pub definitions: usize,
 }
@@ -232,64 +241,97 @@ impl SymbolIndex {
             .min_by_key(|symbol| symbol.end_line.saturating_sub(symbol.start_line))
     }
 
-    /// Callers of each function named `name`, plus one more hop.
+    /// Callers and callees of the one function named `name`.
     ///
-    /// A caller is a function that contains a call resolved to that function,
-    /// including `self.name(` and `Type::name(`. The stored body text is only
-    /// a prefix, so the walk uses the call edges instead of that prefix. Two
-    /// functions that share a display name keep separate callers. A call that
-    /// does not resolve to this function is not attached to it.
+    /// Two functions that share the display name do not share this path. The
+    /// chains stay empty until the caller picks one address with
+    /// [`Self::call_path_for`].
     pub fn textual_call_path(&self, name: &str) -> CallPath {
-        let definitions = self.by_name.get(name).map(Vec::len).unwrap_or(0);
-        let targets: Vec<usize> = self
+        let functions = self.functions_named(name);
+        if let [only] = functions.as_slice() {
+            return self.call_path_for(&self.symbols[*only].address);
+        }
+        CallPath {
+            target: name.to_owned(),
+            address: String::new(),
+            chains: Vec::new(),
+            callees: Vec::new(),
+            truncated: false,
+            definitions: functions.len(),
+        }
+    }
+
+    /// Callers of the symbol at `address`, plus one more hop, and its direct
+    /// callees. Edges are the calls that resolved to that address.
+    pub fn call_path_for(&self, address: &str) -> CallPath {
+        let Some(target_index) = self
             .symbols
+            .iter()
+            .position(|symbol| symbol.address == address && symbol.kind == "function")
+        else {
+            return CallPath {
+                target: String::new(),
+                address: address.to_owned(),
+                chains: Vec::new(),
+                callees: Vec::new(),
+                truncated: false,
+                definitions: 0,
+            };
+        };
+        let name = self.symbols[target_index].name.clone();
+        let definitions = self.functions_named(&name).len();
+        let mut chains = Vec::new();
+        let mut truncated = false;
+        'callers: for (direct_count, caller_index) in
+            self.caller_indexes(target_index).into_iter().enumerate()
+        {
+            if direct_count >= MAX_DIRECT {
+                truncated = true;
+                break;
+            }
+            if chains.len() >= MAX_CHAINS {
+                truncated = true;
+                break;
+            }
+            let grand_indexes = self.caller_indexes(caller_index);
+            let target = &self.symbols[target_index];
+            let caller = &self.symbols[caller_index];
+            let grands: Vec<&Symbol> = grand_indexes
+                .iter()
+                .filter_map(|index| self.symbols.get(*index))
+                .filter(|grand| !same_symbol(grand, caller))
+                .take(MAX_GRAND)
+                .collect();
+            if grands.is_empty() {
+                chains.push(chain(caller, &[], Some(target)));
+                continue;
+            }
+            for grand in grands {
+                if chains.len() >= MAX_CHAINS {
+                    truncated = true;
+                    break 'callers;
+                }
+                chains.push(chain(caller, &[grand], Some(target)));
+            }
+        }
+        let callees = self.callee_sites(target_index);
+        CallPath {
+            target: name,
+            address: address.to_owned(),
+            chains,
+            callees,
+            truncated,
+            definitions,
+        }
+    }
+
+    fn functions_named(&self, name: &str) -> Vec<usize> {
+        self.symbols
             .iter()
             .enumerate()
             .filter(|(_, symbol)| symbol.name == name && symbol.kind == "function")
             .map(|(index, _)| index)
-            .collect();
-        let mut chains = Vec::new();
-        let mut truncated = false;
-        let mut direct_count = 0usize;
-        'targets: for target_index in targets {
-            for caller_index in self.caller_indexes(target_index) {
-                if direct_count >= MAX_DIRECT {
-                    truncated = true;
-                    break 'targets;
-                }
-                direct_count += 1;
-                if chains.len() >= MAX_CHAINS {
-                    truncated = true;
-                    break 'targets;
-                }
-                let grand_indexes = self.caller_indexes(caller_index);
-                let target = &self.symbols[target_index];
-                let caller = &self.symbols[caller_index];
-                let grands: Vec<&Symbol> = grand_indexes
-                    .iter()
-                    .filter_map(|index| self.symbols.get(*index))
-                    .filter(|grand| !same_symbol(grand, caller))
-                    .take(MAX_GRAND)
-                    .collect();
-                if grands.is_empty() {
-                    chains.push(chain(caller, &[], Some(target)));
-                    continue;
-                }
-                for grand in grands {
-                    if chains.len() >= MAX_CHAINS {
-                        truncated = true;
-                        break 'targets;
-                    }
-                    chains.push(chain(caller, &[grand], Some(target)));
-                }
-            }
-        }
-        CallPath {
-            target: name.to_owned(),
-            chains,
-            truncated,
-            definitions,
-        }
+            .collect()
     }
 
     /// Functions that call the symbol at `target_index`.
@@ -360,6 +402,73 @@ impl SymbolIndex {
         found
     }
 
+    fn callee_sites(&self, origin_index: usize) -> Vec<CallSite> {
+        let mut found = self.same_file_callee_indexes(origin_index);
+        for callee in self.cross_file_callee_indexes(origin_index) {
+            if !found.contains(&callee) {
+                found.push(callee);
+            }
+        }
+        found
+            .into_iter()
+            .filter_map(|index| self.symbols.get(index))
+            .map(site_of)
+            .collect()
+    }
+
+    fn same_file_callee_indexes(&self, origin_index: usize) -> Vec<usize> {
+        let Some((file_index, packed_id)) = self.origin.get(origin_index).copied() else {
+            return Vec::new();
+        };
+        let Some(file) = self.files.get(file_index as usize) else {
+            return Vec::new();
+        };
+        let Some(range) = callee_range(&file.model, packed_id) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for packed in file.model.callee_ids[range].iter().copied() {
+            let Some(index) = self.symbol_position(file_index, packed) else {
+                continue;
+            };
+            if self
+                .symbols
+                .get(index)
+                .is_some_and(|symbol| symbol.kind == "function")
+            {
+                found.push(index);
+            }
+        }
+        found
+    }
+
+    fn cross_file_callee_indexes(&self, origin_index: usize) -> Vec<usize> {
+        let Some(origin) = self.symbols.get(origin_index) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        for call in &self.tree.calls {
+            if call.target.is_empty() || !origin_is(&call.origin, origin) {
+                continue;
+            }
+            let Some(path) = self.tree.paths.get(call.path_index as usize) else {
+                continue;
+            };
+            if path != &origin.path {
+                continue;
+            }
+            let Some(index) = self.symbols.iter().position(|symbol| {
+                symbol.kind == "function" && call_targets_symbol(&call.target, symbol)
+            }) else {
+                continue;
+            };
+            if index != origin_index && !found.contains(&index) {
+                found.push(index);
+            }
+        }
+        found
+    }
+
     fn symbol_position(&self, file_index: u32, packed_id: u32) -> Option<usize> {
         self.origin
             .iter()
@@ -377,6 +486,9 @@ impl SymbolIndex {
         if role == NameRole::Field {
             return self.resolve_fields(name, from_file);
         }
+        if role == NameRole::Method {
+            return self.resolve_method_call(name, from_file, line, column);
+        }
         if let Some(file_index) = self.file_at.get(from_file).copied() {
             let packed = &self.files[file_index].model;
             if let Some(name_id) = string_id(packed, name) {
@@ -387,12 +499,75 @@ impl SymbolIndex {
                 }
             }
         }
-        if role == NameRole::Method
-            && let Some(resolved) = self.resolve_fields(name, from_file)
-        {
-            return Some(resolved);
-        }
         self.resolve_tree(name, role)
+    }
+
+    /// The function a method or call expression resolved to.
+    ///
+    /// An unknown receiver and a dynamic callee stay unresolved. They do not
+    /// fall through to another function with the same display name.
+    fn resolve_method_call<'a>(
+        &'a self,
+        name: &str,
+        from_file: &str,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) -> Option<Resolved<'a>> {
+        let file_index = self.file_at.get(from_file).copied()?;
+        let packed = &self.files.get(file_index)?.model;
+        let site_index = if column.is_some() {
+            let byte = byte_for(packed, line, column);
+            packed.sites.iter().position(|site| {
+                site.ref_kind == reviewable_model::model::REF_CALL
+                    && site.start <= byte
+                    && byte < site.end
+            })?
+        } else {
+            // A click records the line, not the column. One call of this name
+            // on that line is the site. Two calls stay unresolved.
+            let line_no = line?;
+            let start = line_start(packed, line_no);
+            let end = line_limit(packed, line_no);
+            let name_id = string_id(packed, name)?;
+            let mut hits = packed.sites.iter().enumerate().filter(|(_, site)| {
+                site.ref_kind == reviewable_model::model::REF_CALL
+                    && site.name == name_id
+                    && site.start >= start
+                    && site.start < end
+            });
+            let site_index = hits.next()?.0;
+            if hits.next().is_some() {
+                return None;
+            }
+            site_index
+        };
+        let resolved = reviewable_model::model::resolve_call_site(packed, site_index);
+        if matches!(&resolved, reviewable_model::ResolvedId::Candidates(ids) if ids.is_empty()) {
+            return self.cross_file_call(from_file, packed.sites[site_index].start);
+        }
+        self.finish_same_file(name, NameRole::Method, file_index, resolved)
+    }
+
+    fn cross_file_call<'a>(&'a self, from_file: &str, start: u32) -> Option<Resolved<'a>> {
+        for call in &self.tree.calls {
+            if call.start != start || call.target.is_empty() {
+                continue;
+            }
+            let path = self.tree.paths.get(call.path_index as usize)?;
+            if path != from_file {
+                continue;
+            }
+            let symbol = self
+                .symbols
+                .iter()
+                .find(|symbol| call_targets_symbol(&call.target, symbol))?;
+            return Some(Resolved {
+                best: symbol,
+                alternatives: Vec::new(),
+                unique: true,
+            });
+        }
+        None
     }
 
     fn finish_same_file<'a>(
@@ -1136,10 +1311,18 @@ fn site_of(symbol: &Symbol) -> CallSite {
 }
 
 fn caller_range(file: &PackedFile, packed_id: u32) -> Option<std::ops::Range<usize>> {
+    packed_range(&file.caller_range, &file.caller_ids, packed_id)
+}
+
+fn callee_range(file: &PackedFile, packed_id: u32) -> Option<std::ops::Range<usize>> {
+    packed_range(&file.callee_range, &file.callee_ids, packed_id)
+}
+
+fn packed_range(ranges: &[u32], ids: &[u32], packed_id: u32) -> Option<std::ops::Range<usize>> {
     let slot = usize::try_from(packed_id).ok()?.checked_mul(2)?;
-    let start = usize::try_from(*file.caller_range.get(slot)?).ok()?;
-    let end = usize::try_from(*file.caller_range.get(slot + 1)?).ok()?;
-    if start <= end && end <= file.caller_ids.len() {
+    let start = usize::try_from(*ranges.get(slot)?).ok()?;
+    let end = usize::try_from(*ranges.get(slot + 1)?).ok()?;
+    if start <= end && end <= ids.len() {
         Some(start..end)
     } else {
         None
@@ -1231,11 +1414,14 @@ mod tests {
         fs::write(
             temp.0.join("ui.rs"),
             "\
-fn caller() {
-    self.show_cursor(1);
-    Type::show_cursor(2);
+struct Type;
+impl Type {
+    fn show_cursor() {}
+    fn caller() {
+        self.show_cursor(1);
+        Type::show_cursor(2);
+    }
 }
-fn show_cursor() {}
 ",
         )
         .unwrap();
@@ -1270,10 +1456,17 @@ fn show_cursor() {}
         fs::write(
             temp.0.join("ui.rs"),
             "\
-fn logic() {
-    self.poll_highlight(ctx);
+struct Painter;
+impl Painter {
+    fn poll_highlight(&mut self) {}
+    fn logic(&mut self) {
+        self.poll_highlight(ctx);
+    }
 }
-fn poll_highlight() {}
+struct Type;
+impl Type {
+    fn show_diff() {}
+}
 fn typed() {
     Type::show_diff(ui);
 }
@@ -1286,22 +1479,56 @@ fn lonely() {}
         )
         .unwrap();
         let index = index_repo(&temp.0);
-        let path = index.textual_call_path("poll_highlight");
-        assert!(path.chains.iter().any(|chain| {
-            chain.first().is_some_and(|site| site.name == "logic")
-                && chain
-                    .last()
-                    .is_some_and(|site| site.name == "poll_highlight")
-        }));
-        let show = index.textual_call_path("show_diff");
-        assert!(show.chains.iter().any(|chain| {
-            chain.iter().any(|site| site.name == "typed")
-                && chain.last().is_some_and(|site| site.name == "show_diff")
-        }));
+        let poll = symbol(&index, "poll_highlight", "ui.rs");
+        let logic = symbol(&index, "logic", "ui.rs");
+        let path = index.call_path_for(&poll.address);
+        assert!(
+            path.chains
+                .iter()
+                .any(|chain| { chain_has(chain, logic) && chain_ends(chain, poll) })
+        );
+        let method = index
+            .symbols
+            .iter()
+            .find(|item| {
+                item.name == "show_diff"
+                    && item.path == "ui.rs"
+                    && item.address.contains("/impl:Type@")
+            })
+            .expect("Type::show_diff");
+        let free = index
+            .symbols
+            .iter()
+            .find(|item| {
+                item.name == "show_diff"
+                    && item.path == "ui.rs"
+                    && item.kind == "function"
+                    && !item.address.contains("/impl:")
+            })
+            .expect("free show_diff");
+        assert_ne!(method.address, free.address);
+        let typed = symbol(&index, "typed", "ui.rs");
+        let field = symbol(&index, "field", "ui.rs");
+        let show = index.call_path_for(&method.address);
         assert!(
             show.chains
                 .iter()
-                .any(|chain| chain.iter().any(|site| site.name == "field"))
+                .any(|chain| chain_has(chain, typed) && chain_ends(chain, method)),
+            "Type::show_diff resolves to the method, got {show:?}"
+        );
+        assert!(
+            show.chains
+                .iter()
+                .all(|chain| !chain_has(chain, field) && !chain_ends(chain, free)),
+            "foo.show_diff is an unknown receiver and is not the free function, got {show:?}"
+        );
+        let free_path = index.call_path_for(&free.address);
+        assert!(
+            free_path
+                .chains
+                .iter()
+                .all(|chain| !chain_has(chain, field) && !chain_has(chain, typed)),
+            "the free function does not take the method's callers, got {free_path:?}"
         );
         assert!(index.textual_call_path("lonely").chains.is_empty());
     }
@@ -1415,30 +1642,40 @@ fn noise() {
         let paint = symbol(&index, "paint", "src/engine.rs");
         let noise = symbol(&index, "noise", "src/other.rs");
         assert_ne!(engine.address, other.address);
-        let path = index.textual_call_path("apply");
+        let engine_path = index.call_path_for(&engine.address);
+        let other_path = index.call_path_for(&other.address);
+        assert_ne!(engine_path.address, other_path.address);
         assert!(
-            path.chains
+            engine_path
+                .chains
                 .iter()
-                .any(|chain| { chain_has(chain, paint) && chain_ends(chain, engine) }),
-            "paint's method call is a caller of the engine function, got {path:?}"
+                .any(|chain| chain_has(chain, paint) && chain_ends(chain, engine)),
+            "paint's method call is a caller of the engine function, got {engine_path:?}"
         );
         assert!(
-            path.chains
+            other_path
+                .chains
                 .iter()
                 .any(|chain| chain_has(chain, noise) && chain_ends(chain, other)),
-            "noise stays a caller of the other function, got {path:?}"
+            "noise stays a caller of the other function, got {other_path:?}"
         );
         assert!(
-            path.chains
+            engine_path
+                .chains
                 .iter()
-                .all(|chain| !(chain_has(chain, paint) && chain_ends(chain, other))),
-            "paint is not a caller of the other apply, got {path:?}"
+                .all(|chain| !chain_has(chain, noise)),
+            "noise is not a caller of the engine apply, got {engine_path:?}"
         );
         assert!(
-            path.chains
+            other_path
+                .chains
                 .iter()
-                .all(|chain| !(chain_has(chain, noise) && chain_ends(chain, engine))),
-            "noise is not a caller of the engine apply, got {path:?}"
+                .all(|chain| !chain_has(chain, paint)),
+            "paint is not a caller of the other apply, got {other_path:?}"
+        );
+        assert!(
+            index.textual_call_path("apply").chains.is_empty(),
+            "a name request must not mix the two functions into one graph"
         );
     }
 
@@ -1802,15 +2039,28 @@ trait Task {
             Some(message.start_line),
             NameRole::Value
         ));
-        let path = index.textual_call_path("ease_to_line");
+        let path = index.call_path_for(&ease.address);
         assert!(path.definitions >= 2);
+        assert_eq!(path.address, ease.address);
         assert!(path.chains.iter().any(|chain| {
             chain.iter().any(|site| {
                 site.name == "scroll_code"
                     && site.path == "z_call.rs"
                     && site.line == scroll.start_line
-            })
+                    && site.address == scroll.address
+            }) && chain
+                .last()
+                .is_some_and(|site| site.address == ease.address)
         }));
+        let other = find("ease_to_line", "m_other.rs");
+        let other_path = index.call_path_for(&other.address);
+        assert!(
+            other_path
+                .chains
+                .iter()
+                .all(|chain| chain.iter().all(|site| site.address != scroll.address)),
+            "the other file's ease_to_line does not take scroll_code, got {other_path:?}"
+        );
         let from = format!("{}:{}:scroll_code", scroll.path, scroll.start_line);
         let to = format!("{}:{}:ease_to_line", ease.path, ease.start_line);
         let sites = super::sites_for_edge(&index, &from, &to);
@@ -1963,16 +2213,17 @@ enum Mark {
         assert_eq!(end_field.best.enclosing.as_deref(), Some("RawSpan"));
 
         let call_line = line_of(source, "left.start()");
-        let call = index
-            .resolve_at_byte(
-                "start",
-                path,
-                call_line,
-                field_col(line_text(source, call_line), "start"),
-            )
-            .unwrap();
-        assert_eq!(call.best.kind, "function");
-        assert_eq!(call.best.start_line, line_of(source, "fn start()"));
+        assert!(
+            index
+                .resolve_at_byte(
+                    "start",
+                    path,
+                    call_line,
+                    field_col(line_text(source, call_line), "start"),
+                )
+                .is_none(),
+            "left.start() is an unknown receiver and does not bind to fn start"
+        );
 
         let width_line = line_of(source, "let _ = left.width");
         assert!(
@@ -1986,15 +2237,17 @@ enum Mark {
                 .is_none()
         );
         let width_call = line_of(source, "left.width()");
-        let width_fn = index
-            .resolve_at_byte(
-                "width",
-                path,
-                width_call,
-                field_col(line_text(source, width_call), "width"),
-            )
-            .unwrap();
-        assert_eq!(width_fn.best.kind, "function");
+        assert!(
+            index
+                .resolve_at_byte(
+                    "width",
+                    path,
+                    width_call,
+                    field_col(line_text(source, width_call), "width"),
+                )
+                .is_none(),
+            "left.width() does not bind to fn width"
+        );
         let width_use = line_of(source, "let width = 1");
         let width_local = index
             .resolve_at_byte(
@@ -2127,15 +2380,17 @@ function call(left: RawSpan): number {
         assert_eq!(py_use.best.kind, "binding");
         assert_eq!(py_use.best.start_line, line_of(python, "start = 1"));
         let py_call = line_of(python, "return left.start()");
-        let py_method = index
-            .resolve_at_byte(
-                "start",
-                "app.py",
-                py_call,
-                field_col(line_text(python, py_call), "start"),
-            )
-            .unwrap();
-        assert_eq!(py_method.best.kind, "function");
+        assert!(
+            index
+                .resolve_at_byte(
+                    "start",
+                    "app.py",
+                    py_call,
+                    field_col(line_text(python, py_call), "start"),
+                )
+                .is_none(),
+            "left.start() does not bind to def start"
+        );
         let py_end = line_of(python, "return self.end");
         let py_attr = index
             .resolve_at_byte(
@@ -2169,15 +2424,17 @@ function call(left: RawSpan): number {
             .unwrap();
         assert_eq!(js_use.best.kind, "binding");
         let js_call = line_of(javascript, "return left.start()");
-        let js_method = index
-            .resolve_at_byte(
-                "start",
-                "web.js",
-                js_call,
-                field_col(line_text(javascript, js_call), "start"),
-            )
-            .unwrap();
-        assert_eq!(js_method.best.kind, "function");
+        assert!(
+            index
+                .resolve_at_byte(
+                    "start",
+                    "web.js",
+                    js_call,
+                    field_col(line_text(javascript, js_call), "start"),
+                )
+                .is_none(),
+            "left.start() does not bind to function start"
+        );
         let js_short = line_of(javascript, "const item = { start }");
         let js_value = index
             .resolve_at_byte(
@@ -2213,15 +2470,17 @@ function call(left: RawSpan): number {
             .unwrap();
         assert_eq!(ts_use.best.kind, "binding");
         let ts_call = line_of(typescript, "return left.start()");
-        let ts_method = index
-            .resolve_at_byte(
-                "start",
-                "web.ts",
-                ts_call,
-                field_col(line_text(typescript, ts_call), "start"),
-            )
-            .unwrap();
-        assert_eq!(ts_method.best.kind, "function");
+        assert!(
+            index
+                .resolve_at_byte(
+                    "start",
+                    "web.ts",
+                    ts_call,
+                    field_col(line_text(typescript, ts_call), "start"),
+                )
+                .is_none(),
+            "left.start() does not bind to function start"
+        );
     }
 
     #[test]
@@ -2404,16 +2663,23 @@ mod b {
         fs::write(repo.join("src/c.rs"), "fn parse() { let name = 2; }\n").unwrap();
         let cache = reviewable_model::Cache::open(&cache_root);
         let index = super::index_repo_cached(&repo, Some(&cache));
-        let blobs = rkyv_count(&cache_root.join("code/v1/blobs"));
-        let trees = rkyv_count(&cache_root.join("code/v1/trees"));
+        let version = reviewable_model::cache::FORMAT_VERSION;
+        let blobs = rkyv_count(&cache_root.join(format!("code/{version}/blobs")));
+        let trees = rkyv_count(&cache_root.join(format!("code/{version}/trees")));
         assert_eq!(
             blobs, 2,
             "two distinct blobs share a grammar and one archive each"
         );
         assert_eq!(trees, 1, "the worktree join is one tree archive");
         let again = super::index_repo_cached(&repo, Some(&cache));
-        assert_eq!(rkyv_count(&cache_root.join("code/v1/blobs")), blobs);
-        assert_eq!(rkyv_count(&cache_root.join("code/v1/trees")), trees);
+        assert_eq!(
+            rkyv_count(&cache_root.join(format!("code/{version}/blobs"))),
+            blobs
+        );
+        assert_eq!(
+            rkyv_count(&cache_root.join(format!("code/{version}/trees"))),
+            trees
+        );
         assert_eq!(again.symbols.len(), index.symbols.len());
         let address = |path: &str| {
             index
@@ -2430,12 +2696,12 @@ mod b {
         fs::write(&edited, "fn parse() { let name = 3; }\n").unwrap();
         let _ = super::index_repo_cached(&repo, Some(&cache));
         assert_eq!(
-            rkyv_count(&cache_root.join("code/v1/blobs")),
+            rkyv_count(&cache_root.join(format!("code/{version}/blobs"))),
             3,
             "an edit is a new blob id and the old archive stays"
         );
         assert_eq!(
-            rkyv_count(&cache_root.join("code/v1/trees")),
+            rkyv_count(&cache_root.join(format!("code/{version}/trees"))),
             2,
             "the previous tree archive stays until eviction"
         );

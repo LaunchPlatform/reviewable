@@ -90,7 +90,7 @@ impl Language for Script {
 
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
-            "function_declaration" | "generator_function_declaration" => {
+            "function_declaration" | "generator_function_declaration" | "function_signature" => {
                 named_container(KIND_FN, ROLE_ITEM, node)
             }
             "method_definition" | "method_signature" => named_container(KIND_FN, ROLE_METHOD, node),
