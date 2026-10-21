@@ -4,7 +4,7 @@ use super::HOVER_PAD;
 use super::row::token_rect;
 use crate::ui::Hover;
 
-pub(in crate::ui) fn pointer_over_toolbar(hover: &Option<Hover>, pos: Option<egui::Pos2>) -> bool {
+pub(super) fn pointer_over_toolbar(hover: &Option<Hover>, pos: Option<egui::Pos2>) -> bool {
     let Some(pos) = pos else {
         return false;
     };
@@ -15,7 +15,7 @@ pub(in crate::ui) fn pointer_over_toolbar(hover: &Option<Hover>, pos: Option<egu
 }
 
 /// Symbol rect, toolbar rect, and the gap between them, plus a few pixels.
-pub(in crate::ui) fn hover_region(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rect {
+pub(super) fn hover_region(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rect {
     symbol
         .union(toolbar)
         .union(bridge_rect(symbol, toolbar))
@@ -121,7 +121,7 @@ pub(in crate::ui) fn finish_hover(
     open.then_some(hover)
 }
 
-pub(in crate::ui) fn bridge_rect(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rect {
+pub(super) fn bridge_rect(symbol: egui::Rect, toolbar: egui::Rect) -> egui::Rect {
     let left = symbol.left().min(toolbar.left());
     let right = symbol.right().max(toolbar.right());
     let (top, bottom) = if toolbar.bottom() <= symbol.top() {
@@ -167,10 +167,7 @@ pub(in crate::ui) fn relocated_token(
 }
 
 /// Top-left of the hover toolbar, just above or below the symbol.
-pub(in crate::ui) fn toolbar_anchor(
-    token: egui::Rect,
-    screen: egui::Rect,
-) -> (egui::Pos2, egui::Align2) {
+pub(super) fn toolbar_anchor(token: egui::Rect, screen: egui::Rect) -> (egui::Pos2, egui::Align2) {
     if token.top() > screen.top() + 52.0 {
         (
             token.left_top() + egui::vec2(0.0, -2.0),

@@ -4,7 +4,7 @@ use crate::diff::DiffLine;
 use crate::ui::Cmd;
 
 /// Previous, the current index, and Next. Not one button per hunk.
-pub(in crate::ui) struct HunkToolbar {
+pub(super) struct HunkToolbar {
     pub previous: bool,
     pub counter: String,
     pub next: bool,
@@ -12,17 +12,14 @@ pub(in crate::ui) struct HunkToolbar {
 
 impl HunkToolbar {
     /// The only widgets the bar draws, in order.
-    pub(in crate::ui) fn widgets(&self) -> [&str; 3] {
+    pub(super) fn widgets(&self) -> [&str; 3] {
         ["Previous hunk", self.counter.as_str(), "Next hunk"]
     }
 }
 
 /// `None` when the file has no hunks, so the bar does not show a fake `1 / 1`.
 /// The counter is the 1-based index of `current`, or `0 / N` when none is selected.
-pub(in crate::ui) fn hunk_toolbar(
-    marks: &[crate::diff::HunkMark],
-    current: u32,
-) -> Option<HunkToolbar> {
+pub(super) fn hunk_toolbar(marks: &[crate::diff::HunkMark], current: u32) -> Option<HunkToolbar> {
     let count = marks.len();
     if count == 0 {
         return None;
@@ -36,7 +33,7 @@ pub(in crate::ui) fn hunk_toolbar(
     })
 }
 
-pub(in crate::ui) fn hunk_bar(
+pub(super) fn hunk_bar(
     ui: &mut egui::Ui,
     lines: &[DiffLine],
     current: u32,

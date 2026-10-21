@@ -3,7 +3,7 @@
 use crate::highlight::TokenKind;
 use crate::highlight::TokenSpan;
 
-pub(in crate::ui) fn scan_idents(text: &str, tokens: &[TokenSpan]) -> Vec<(String, usize, usize)> {
+pub(super) fn scan_idents(text: &str, tokens: &[TokenSpan]) -> Vec<(String, usize, usize)> {
     let mut found = scan_ident_slice(text, 0);
     if tokens.is_empty() {
         return found;
@@ -14,7 +14,7 @@ pub(in crate::ui) fn scan_idents(text: &str, tokens: &[TokenSpan]) -> Vec<(Strin
     found
 }
 
-pub(in crate::ui) fn in_string_or_comment(
+pub(super) fn in_string_or_comment(
     text: &str,
     tokens: &[TokenSpan],
     start: usize,
@@ -29,7 +29,7 @@ pub(in crate::ui) fn in_string_or_comment(
     })
 }
 
-pub(in crate::ui) fn char_to_byte(text: &str, char_index: usize) -> usize {
+pub(super) fn char_to_byte(text: &str, char_index: usize) -> usize {
     text.chars().take(char_index).map(char::len_utf8).sum()
 }
 
@@ -46,7 +46,7 @@ pub(super) fn ident_at_byte(text: &str, byte: u32) -> Option<(String, usize, usi
     ident_range(text, char_index)
 }
 
-pub(in crate::ui) fn scan_ident_slice(text: &str, char_base: usize) -> Vec<(String, usize, usize)> {
+pub(super) fn scan_ident_slice(text: &str, char_base: usize) -> Vec<(String, usize, usize)> {
     let chars: Vec<char> = text.chars().collect();
     let mut found = Vec::new();
     let mut index = 0;
@@ -68,7 +68,7 @@ pub(in crate::ui) fn scan_ident_slice(text: &str, char_base: usize) -> Vec<(Stri
     found
 }
 
-pub(in crate::ui) fn ident_at_cursor(
+pub(super) fn ident_at_cursor(
     text: &str,
     galley: &egui::Galley,
     local: egui::Vec2,
@@ -88,7 +88,7 @@ pub(in crate::ui) fn ident_at_cursor(
 
 /// Maximal run of Unicode letters, numbers, and `_` that contains `char_idx`.
 /// Punctuation, including `.` and `(`, ends the run. This is not a syntax node.
-pub(in crate::ui) fn word_span(text: &str, char_idx: usize) -> Option<(usize, usize)> {
+pub(super) fn word_span(text: &str, char_idx: usize) -> Option<(usize, usize)> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return None;
@@ -108,15 +108,15 @@ pub(in crate::ui) fn word_span(text: &str, char_idx: usize) -> Option<(usize, us
     Some((start, end))
 }
 
-pub(in crate::ui) fn is_word_char(ch: char) -> bool {
+pub(super) fn is_word_char(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
 }
 
-pub(in crate::ui) fn ident_at(text: &str, char_idx: usize) -> Option<String> {
+pub(super) fn ident_at(text: &str, char_idx: usize) -> Option<String> {
     ident_range(text, char_idx).map(|(name, _, _)| name)
 }
 
-pub(in crate::ui) fn ident_range(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
+pub(super) fn ident_range(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return None;
@@ -144,11 +144,11 @@ pub(in crate::ui) fn ident_range(text: &str, char_idx: usize) -> Option<(String,
     }
 }
 
-pub(in crate::ui) fn is_ident_char(ch: char) -> bool {
+pub(super) fn is_ident_char(ch: char) -> bool {
     ch == '_' || ch.is_ascii_alphanumeric()
 }
 
-pub(in crate::ui) fn is_keyword(name: &str) -> bool {
+pub(super) fn is_keyword(name: &str) -> bool {
     matches!(
         name,
         "as" | "async"
@@ -230,7 +230,7 @@ pub(in crate::ui) fn is_keyword(name: &str) -> bool {
     )
 }
 
-pub(in crate::ui) fn name_span(text: &str, name: &str) -> Option<(usize, usize)> {
+pub(super) fn name_span(text: &str, name: &str) -> Option<(usize, usize)> {
     if name.is_empty() {
         return None;
     }

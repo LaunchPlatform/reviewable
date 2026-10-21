@@ -11,13 +11,13 @@ use crate::ui::RowGeom;
 use crate::ui::Session;
 use crate::ui::TextLoc;
 
-pub(in crate::ui) struct SelCols {
+pub(super) struct SelCols {
     from: usize,
     to: usize,
     caret: bool,
 }
 
-pub(in crate::ui) struct SelPaint<'a> {
+pub(super) struct SelPaint<'a> {
     pub(super) galley: &'a egui::Galley,
     pub(super) origin: egui::Pos2,
     pub(super) row_rect: egui::Rect,
@@ -28,7 +28,7 @@ pub(in crate::ui) struct SelPaint<'a> {
     pub(super) focused: bool,
 }
 
-pub(in crate::ui) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc) {
+pub(super) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, TextLoc) {
     if (anchor.row, anchor.col) <= (head.row, head.col) {
         (anchor, head)
     } else {
@@ -36,7 +36,7 @@ pub(in crate::ui) fn ordered_locs(anchor: TextLoc, head: TextLoc) -> (TextLoc, T
     }
 }
 
-pub(in crate::ui) fn slice_chars(text: &str, start: usize, end: usize) -> String {
+pub(super) fn slice_chars(text: &str, start: usize, end: usize) -> String {
     if end <= start {
         return String::new();
     }
@@ -70,7 +70,7 @@ pub(in crate::ui) fn range_text(lines: &[&str], anchor: TextLoc, head: TextLoc) 
     out
 }
 
-pub(in crate::ui) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<String> {
+pub(super) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<String> {
     match center {
         Center::None => Vec::new(),
         Center::File { lines, .. } => lines.clone(),
@@ -108,7 +108,7 @@ pub(in crate::ui) fn selected_text(
     range_text(&lines, selection.anchor, selection.head)
 }
 
-pub(in crate::ui) fn apply_press(selection: &mut Option<CodeSelection>, hit: LocHit, shift: bool) {
+pub(super) fn apply_press(selection: &mut Option<CodeSelection>, hit: LocHit, shift: bool) {
     if shift
         && let Some(current) = selection.as_mut()
         && current.side == hit.side
@@ -125,18 +125,18 @@ pub(in crate::ui) fn apply_press(selection: &mut Option<CodeSelection>, hit: Loc
     });
 }
 
-pub(in crate::ui) fn char_at(galley: &egui::Galley, origin: egui::Pos2, pos: egui::Pos2) -> usize {
+pub(super) fn char_at(galley: &egui::Galley, origin: egui::Pos2, pos: egui::Pos2) -> usize {
     galley.cursor_from_pos(pos - origin).index.0
 }
 
-pub(in crate::ui) fn gutter_line_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<(u8, u32)> {
+pub(super) fn gutter_line_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<(u8, u32)> {
     let geom = geoms
         .iter()
         .find(|geom| geom.rect.contains(pos) && pos.x < geom.origin.x && geom.line_no.is_some())?;
     Some((geom.side, geom.line_no?))
 }
 
-pub(in crate::ui) fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit> {
+pub(super) fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit> {
     let geom = geoms
         .iter()
         .find(|geom| geom.rect.contains(pos) && pos.x >= geom.origin.x)?;
@@ -149,7 +149,7 @@ pub(in crate::ui) fn loc_at(geoms: &[RowGeom], pos: egui::Pos2) -> Option<LocHit
     })
 }
 
-pub(in crate::ui) fn loc_on_side(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -> Option<TextLoc> {
+pub(super) fn loc_on_side(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -> Option<TextLoc> {
     let geom = nearest_geom(geoms, pos, side)?;
     Some(TextLoc {
         row: geom.row,
@@ -157,11 +157,7 @@ pub(in crate::ui) fn loc_on_side(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -
     })
 }
 
-pub(in crate::ui) fn nearest_geom(
-    geoms: &[RowGeom],
-    pos: egui::Pos2,
-    side: u8,
-) -> Option<&RowGeom> {
+pub(super) fn nearest_geom(geoms: &[RowGeom], pos: egui::Pos2, side: u8) -> Option<&RowGeom> {
     let mut best: Option<&RowGeom> = None;
     let mut best_dy = f32::INFINITY;
     for geom in geoms.iter().filter(|geom| geom.side == side) {
@@ -181,7 +177,7 @@ pub(in crate::ui) fn nearest_geom(
     best
 }
 
-pub(in crate::ui) fn vertical_distance(rect: egui::Rect, y: f32) -> f32 {
+pub(super) fn vertical_distance(rect: egui::Rect, y: f32) -> f32 {
     if y < rect.top() {
         rect.top() - y
     } else if y > rect.bottom() {
@@ -191,11 +187,7 @@ pub(in crate::ui) fn vertical_distance(rect: egui::Rect, y: f32) -> f32 {
     }
 }
 
-pub(in crate::ui) fn selection_cols(
-    text: &str,
-    row: usize,
-    selection: CodeSelection,
-) -> Option<SelCols> {
+pub(super) fn selection_cols(text: &str, row: usize, selection: CodeSelection) -> Option<SelCols> {
     let (start, end) = ordered_locs(selection.anchor, selection.head);
     if row < start.row || row > end.row {
         return None;
@@ -217,7 +209,7 @@ pub(in crate::ui) fn selection_cols(
     Some(SelCols { from, to, caret })
 }
 
-pub(in crate::ui) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>) {
+pub(super) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>) {
     let Some(selection) = paint.selection else {
         return;
     };
@@ -267,7 +259,7 @@ pub(in crate::ui) fn paint_text_selection(painter: &egui::Painter, paint: &SelPa
     );
 }
 
-pub(in crate::ui) fn word_selection(
+pub(super) fn word_selection(
     text: &str,
     col: usize,
     row: usize,
@@ -282,7 +274,7 @@ pub(in crate::ui) fn word_selection(
     })
 }
 
-pub(in crate::ui) fn jump_caret(
+pub(super) fn jump_caret(
     parsed: &ParsedDiff,
     mode: DiffMode,
     row: usize,
@@ -327,7 +319,7 @@ pub(in crate::ui) fn span_selection(
     }
 }
 
-pub(in crate::ui) fn caret_on(text: &str, name: &str, row: usize, side: u8) -> CodeSelection {
+pub(super) fn caret_on(text: &str, name: &str, row: usize, side: u8) -> CodeSelection {
     let (start, end) = name_span(text, name).unwrap_or((0, 0));
     CodeSelection {
         anchor: TextLoc { row, col: start },

@@ -1,0 +1,194 @@
+//! Column widths, the drag handles between columns, and the jump pulse.
+
+use crate::ui::JumpMotion;
+
+pub(super) const LEFT_MIN: f32 = 180.0;
+pub(super) const LEFT_MAX: f32 = 520.0;
+pub(super) const CENTER_MIN: f32 = 360.0;
+pub(super) const EXPLAIN_MIN: f32 = 240.0;
+pub(super) const EXPLAIN_COLLAPSED: f32 = 36.0;
+
+pub(super) struct ColumnWidths {
+    left: f32,
+    center: f32,
+    right: f32,
+}
+
+pub(super) struct ColumnRects {
+    pub(super) left: egui::Rect,
+    pub(super) center: egui::Rect,
+    pub(super) right: egui::Rect,
+}
+
+/// Partition the area under the top bar into three columns that share edges and do not overlap.
+pub(super) fn column_widths(
+    total: f32,
+    left_pref: f32,
+    explain_pref: f32,
+    expanded: bool,
+    explain_open: bool,
+) -> ColumnWidths {
+    let total = total.max(0.0);
+    if explain_open && expanded {
+        return ColumnWidths {
+            left: 0.0,
+            center: 0.0,
+            right: total,
+        };
+    }
+    let mut left = left_pref.clamp(LEFT_MIN, LEFT_MAX);
+    let mut right = if explain_open {
+        explain_pref.max(EXPLAIN_MIN)
+    } else {
+        EXPLAIN_COLLAPSED.min(total)
+    };
+    let mut center = (total - left - right).max(0.0);
+    if explain_open && center < CENTER_MIN {
+        let need = CENTER_MIN - center;
+        let from_right = need.min((right - EXPLAIN_MIN).max(0.0));
+        right -= from_right;
+        center += from_right;
+        let from_left = (CENTER_MIN - center).min((left - LEFT_MIN).max(0.0));
+        left -= from_left;
+        center += from_left;
+    }
+    fit_columns(total, false, &mut left, &mut center, &mut right);
+    ColumnWidths {
+        left,
+        center,
+        right,
+    }
+}
+
+pub(super) fn clamp_width(value: f32, min: f32, max: f32) -> f32 {
+    if max < min {
+        value.min(min).max(0.0)
+    } else {
+        value.clamp(min, max)
+    }
+}
+
+pub(super) fn fit_columns(
+    total: f32,
+    extra_to_explain: bool,
+    left: &mut f32,
+    center: &mut f32,
+    right: &mut f32,
+) {
+    *left = left.max(0.0);
+    *center = center.max(0.0);
+    *right = right.max(0.0);
+    let sum = *left + *center + *right;
+    if sum > total {
+        let mut overflow = sum - total;
+        let take = overflow.min(*center);
+        *center -= take;
+        overflow -= take;
+        let take = overflow.min(*right);
+        *right -= take;
+        overflow -= take;
+        *left = (*left - overflow).max(0.0);
+    }
+    let sum = *left + *center + *right;
+    if sum < total {
+        if extra_to_explain {
+            *right += total - sum;
+        } else {
+            *center += total - sum;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn areas_overlap(left: egui::Rect, right: egui::Rect) -> bool {
+    left.left() < right.right()
+        && right.left() < left.right()
+        && left.top() < right.bottom()
+        && right.top() < left.bottom()
+}
+
+pub(super) fn column_rects(area: egui::Rect, widths: ColumnWidths) -> ColumnRects {
+    let left_right = (area.left() + widths.left).min(area.right());
+    let from_center = (left_right + widths.center).min(area.right());
+    let from_right = (area.right() - widths.right).max(left_right);
+    let center_right = from_center.min(from_right).max(left_right);
+    let left = egui::Rect::from_min_max(area.left_top(), egui::pos2(left_right, area.bottom()));
+    let center = egui::Rect::from_min_max(
+        egui::pos2(left_right, area.top()),
+        egui::pos2(center_right, area.bottom()),
+    );
+    let right = egui::Rect::from_min_max(egui::pos2(center_right, area.top()), area.right_bottom());
+    ColumnRects {
+        left,
+        center,
+        right,
+    }
+}
+
+pub(super) fn column_ui(
+    parent: &mut egui::Ui,
+    rect: egui::Rect,
+    id: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    let mut child = parent.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(rect.intersect(child.clip_rect()));
+    body(&mut child);
+}
+
+pub(super) fn handle_rect(x: f32, area: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(x - 3.0, area.top()),
+        egui::pos2(x + 3.0, area.bottom()),
+    )
+}
+
+pub(super) fn column_drag(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> Option<f32> {
+    let response = ui.interact(rect, egui::Id::unique(id), egui::Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if response.dragged() {
+        response.interact_pointer_pos().map(|pos| pos.x)
+    } else {
+        None
+    }
+}
+
+pub(super) fn jump_pulse(jump: Option<&JumpMotion>, now: f64) -> f32 {
+    let Some(jump) = jump else {
+        return 0.0;
+    };
+    let duration = f64::from(jump.duration).max(0.001);
+    let t = ((now - jump.started) / duration).clamp(0.0, 1.0) as f32;
+    (t * std::f32::consts::PI).sin()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fullscreen_covers_the_file_column() {
+        let total = 1680.0;
+        let full = super::column_widths(total, 280.0, 360.0, true, true);
+        assert!(full.left < 1.0);
+        assert!(full.center < 1.0);
+        assert!((full.right - total).abs() < 1.0);
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(total, 800.0));
+        let rects = super::column_rects(area, full);
+        assert!(rects.right.left() <= area.left() + 0.5);
+        assert!(rects.right.right() >= area.right() - 0.5);
+        assert!(!super::areas_overlap(rects.left, rects.right));
+        let normal = super::column_widths(total, 280.0, 900.0, false, true);
+        assert!(normal.right > 420.0);
+        assert!(normal.center >= super::CENTER_MIN - 0.5);
+        assert!(normal.left > 1.0);
+    }
+}

@@ -98,7 +98,7 @@ fn inset_block(rect: egui::Rect) -> egui::Rect {
 }
 
 /// Left edge and width of one pane inside a split row of `full` pixels.
-pub(in crate::ui) fn block_column(full: f32, ratio: f32, side: u8) -> (f32, f32) {
+pub(super) fn block_column(full: f32, ratio: f32, side: u8) -> (f32, f32) {
     let inner = (full - SPLIT_GAP).max(1.0);
     let left = split_left_width(inner, ratio);
     if side == 0 {
@@ -236,7 +236,7 @@ fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32) {
 /// The document scroller finds the placed code strip instead. Hunk tests still
 /// check this row map.
 #[cfg(test)]
-pub(in crate::ui) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
+pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
     if rows == 0 {
         return None;
     }
@@ -248,7 +248,7 @@ pub(in crate::ui) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
 /// `text_x` is where the source glyphs start. The band does not stop there.
 /// It runs from the left edge of the pane to the right edge, and it is exactly
 /// one row tall so the next selected line meets it with no gap.
-pub(in crate::ui) fn note_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
+pub(super) fn note_line_band(row: egui::Rect, text_x: f32) -> egui::Rect {
     let right = row.right().max(text_x);
     egui::Rect::from_min_max(row.left_top(), egui::pos2(right, row.bottom()))
 }

@@ -41,7 +41,7 @@ use crate::ui::MenuPick;
 use crate::ui::RowGeom;
 use crate::ui::TextLoc;
 
-pub(in crate::ui) fn paint_row(
+pub(super) fn paint_row(
     ui: &mut egui::Ui,
     file: &str,
     row: usize,
@@ -369,7 +369,7 @@ pub(in crate::ui) fn paint_row(
     hit
 }
 
-pub(in crate::ui) fn code_job(
+pub(super) fn code_job(
     text: &str,
     tokens: &[TokenSpan],
     fallback: egui::Color32,
@@ -408,7 +408,7 @@ pub(in crate::ui) fn code_job(
     job
 }
 
-pub(in crate::ui) fn token_color(kind: TokenKind) -> egui::Color32 {
+pub(super) fn token_color(kind: TokenKind) -> egui::Color32 {
     match kind {
         TokenKind::Keyword => egui::Color32::from_rgb(198, 160, 246),
         TokenKind::Function => egui::Color32::from_rgb(130, 190, 255),
@@ -422,7 +422,7 @@ pub(in crate::ui) fn token_color(kind: TokenKind) -> egui::Color32 {
     }
 }
 
-pub(in crate::ui) fn paint_find_hits(
+pub(super) fn paint_find_hits(
     painter: &egui::Painter,
     galley: &egui::Galley,
     origin: egui::Pos2,
@@ -465,7 +465,7 @@ pub(in crate::ui) fn paint_find_hits(
     }
 }
 
-pub(in crate::ui) fn paint_occurrences(
+pub(super) fn paint_occurrences(
     painter: &egui::Painter,
     galley: &egui::Galley,
     origin: egui::Pos2,
@@ -488,7 +488,7 @@ pub(in crate::ui) fn paint_occurrences(
     }
 }
 
-pub(in crate::ui) fn paint_underline(
+pub(super) fn paint_underline(
     ui: &egui::Ui,
     galley: &egui::Galley,
     origin: egui::Pos2,
@@ -509,7 +509,7 @@ pub(in crate::ui) fn paint_underline(
 
 /// The hovered name, when that name on this line can be jumped to.
 /// Keywords, unknown words, and every other name on the line are absent.
-pub(in crate::ui) fn hovered_underline_names(
+pub(super) fn hovered_underline_names(
     text: &str,
     tokens: &[TokenSpan],
     index: &SymbolIndex,
@@ -544,7 +544,7 @@ pub(in crate::ui) fn hovered_underline_names(
 }
 
 /// Names on this line that Ctrl/Cmd can jump to. Keywords and unknown words are absent.
-pub(in crate::ui) fn linkable_idents(
+pub(super) fn linkable_idents(
     text: &str,
     tokens: &[TokenSpan],
     index: &SymbolIndex,
@@ -567,7 +567,7 @@ pub(in crate::ui) fn linkable_idents(
     found
 }
 
-pub(in crate::ui) fn token_rect(
+pub(super) fn token_rect(
     galley: &egui::Galley,
     origin: egui::Pos2,
     start: usize,
@@ -581,7 +581,7 @@ pub(in crate::ui) fn token_rect(
     )
 }
 
-pub(in crate::ui) fn line_colors(
+pub(super) fn line_colors(
     kind: Option<LineKind>,
     highlight: bool,
     pulse: f32,
@@ -610,7 +610,7 @@ pub(in crate::ui) fn line_colors(
     }
 }
 
-pub(in crate::ui) fn gutter_label(kind: Option<LineKind>, no: Option<u32>) -> String {
+pub(super) fn gutter_label(kind: Option<LineKind>, no: Option<u32>) -> String {
     match (kind, no) {
         (Some(LineKind::Added), Some(number)) => format!("+{number:>4}"),
         (Some(LineKind::Removed), Some(number)) => format!("-{number:>4}"),

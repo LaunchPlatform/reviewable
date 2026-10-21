@@ -1,0 +1,540 @@
+//! The eframe app: construction, the per-frame layout, and the top and status bars.
+
+use super::Center;
+use super::Cmd;
+use super::CodeState;
+use super::DiffMode;
+use super::JUMP_SECS;
+use super::JumpMotion;
+use super::MenuPick;
+use super::SideTab;
+use icons::install_icon_fonts;
+use layout::CENTER_MIN;
+use layout::EXPLAIN_MIN;
+use layout::LEFT_MAX;
+use layout::LEFT_MIN;
+use layout::clamp_width;
+use layout::column_drag;
+use layout::column_rects;
+use layout::column_ui;
+use layout::column_widths;
+use layout::handle_rect;
+use layout::jump_pulse;
+
+mod commands;
+mod find_bar;
+mod icons;
+mod jobs;
+mod layout;
+mod picker;
+mod session;
+
+pub(super) use icons::icon_button;
+pub(super) use icons::phosphor_icon;
+
+impl super::ReviewApp {
+    pub fn new(path: Option<String>) -> Self {
+        let path_input = path.unwrap_or_default();
+        let mut app = Self {
+            path_input,
+            session: None,
+            error: None,
+            side_tab: SideTab::Changes,
+            diff_mode: DiffMode::Unified,
+            explain_open: true,
+            explain_expanded: false,
+            path_edit_id: None,
+            jump: None,
+            picker: None,
+            hover: None,
+            code: CodeState::default(),
+            index_wait: None,
+            highlight_wait: None,
+            generation: 0,
+            highlight_generation: 0,
+            styled: false,
+            sidebar_width: 280.0,
+            explain_width: 360.0,
+            split_ratio: 0.5,
+            split_path: String::new(),
+            split_divider: None,
+            split_track: None,
+            divider_drag: false,
+            left_handle_x: f32::NAN,
+            explain_handle_x: None,
+            jump_span: None,
+            edge_cursor: None,
+            before_edge: None,
+            tabs: crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
+            selections: vec![None],
+            restoring: false,
+            hunk_at: 0,
+            notes: Vec::new(),
+            draft: None,
+            notes_open: false,
+            draft_scroll: false,
+            draft_focus: false,
+            gutter: None,
+            open_deletion: None,
+            deletion_popup: None,
+            occurrence: None,
+            note_edit_id: None,
+            find: super::find::FindState::default(),
+            find_frame: None,
+        };
+        if !app.path_input.is_empty() {
+            app.open_input();
+        }
+        app
+    }
+
+    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Reviewable").strong());
+            let edit = egui::TextEdit::singleline(&mut self.path_input)
+                .desired_width(280.0)
+                .hint_text("Path to a Git working tree");
+            let response = ui.add(edit);
+            self.path_edit_id = Some(response.id);
+            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                cmds.push(Cmd::OpenPath);
+            }
+            if ui.button("Open").clicked() {
+                cmds.push(Cmd::OpenPath);
+            }
+            if ui.button("Browse").clicked() {
+                cmds.push(Cmd::Browse);
+            }
+            if self.session.is_some() && ui.button("Refresh").clicked() {
+                cmds.push(Cmd::Refresh);
+            }
+            if let Some(session) = &self.session {
+                let mut review = session.review_branch.clone();
+                let mut base = session.base_branch.clone();
+                ui.label("Review");
+                egui::ComboBox::from_id_salt("review-branch")
+                    .selected_text(review.as_str())
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for branch in &session.branches {
+                            ui.selectable_value(&mut review, branch.clone(), branch);
+                        }
+                    });
+                ui.label("Base")
+                    .on_hover_text(format!("Repository default is {}", session.default_branch));
+                egui::ComboBox::from_id_salt("base-branch")
+                    .selected_text(base.as_str())
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for branch in &session.branches {
+                            ui.selectable_value(&mut base, branch.clone(), branch);
+                        }
+                    });
+                if review != session.review_branch {
+                    cmds.push(Cmd::Review(review));
+                }
+                if base != session.base_branch {
+                    cmds.push(Cmd::Base(base));
+                }
+            }
+        });
+    }
+
+    pub(super) fn status_bar(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if let Some(error) = &self.error {
+                ui.label(egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)));
+            } else if let Some(session) = &self.session {
+                ui.label(&session.compare_note);
+                if session.tree_truncated {
+                    ui.label("File tree truncated.");
+                }
+            } else {
+                ui.label("No repository open.");
+            }
+        });
+    }
+
+    /// Move the hover to the symbol's current row, or drop it when that row
+    /// has scrolled out of the pane. The stored screen rect is not reused.
+    fn place_hover(&mut self, path: Option<&str>) {
+        let Some((line, anchor, same_file)) = self.hover.as_ref().map(|hover| {
+            (
+                hover.line,
+                super::text_view::HoverAnchor {
+                    line: hover.line.unwrap_or(0),
+                    side: hover.side,
+                    start: hover.start,
+                    end: hover.end,
+                },
+                path.is_some_and(|path| path == hover.file),
+            )
+        }) else {
+            return;
+        };
+        let next = if same_file && line.is_some() {
+            self.code.viewport.and_then(|viewport| {
+                super::text_view::relocated_token(anchor, &self.code.geoms, viewport)
+            })
+        } else {
+            None
+        };
+        if let Some(token) = next {
+            if let Some(hover) = &mut self.hover {
+                hover.token = token;
+            }
+        } else {
+            self.hover = None;
+        }
+    }
+}
+
+impl eframe::App for super::ReviewApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_index(ctx);
+        self.poll_highlight(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.styled {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            install_icon_fonts(ui.ctx());
+            self.styled = true;
+        }
+        self.sync_find_view();
+        self.take_find_shortcut(ui.ctx());
+        let mode_now = self.diff_mode;
+        let jump_request = self.session.as_mut().and_then(|session| {
+            let name = std::mem::take(&mut session.scroll_name);
+            if let Some(row) = session.scroll_row.take() {
+                session.scroll_line = None;
+                return Some((row, name));
+            }
+            let line = session.scroll_line.take()?;
+            let row = match &session.center {
+                Center::Diff { parsed, .. } => {
+                    super::text_view::diff_row_for_line(parsed, line, mode_now).unwrap_or(1)
+                }
+                _ => line,
+            };
+            Some((row, name))
+        });
+        let jump_key = self
+            .session
+            .as_ref()
+            .map(|session| super::text_view::view_key(session, self.diff_mode));
+        self.begin_frame_selection(ui.ctx());
+        if let Some((line, name)) = jump_request.clone() {
+            let now = ui.ctx().input(|input| input.time);
+            self.jump = Some(JumpMotion {
+                view_key: jump_key.unwrap_or_default(),
+                line,
+                name,
+                started: now,
+                duration: JUMP_SECS,
+                place_caret: true,
+                span: self.jump_span.take(),
+            });
+        }
+        self.settle_jump(ui.ctx());
+        let scroll_line = jump_request.map(|(line, _)| line);
+        let now = ui.ctx().input(|input| input.time);
+        let pulse = jump_pulse(self.jump.as_ref(), now);
+        let mut cmds = Vec::new();
+        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let area = ui.available_rect_before_wrap();
+        let widths = column_widths(
+            area.width(),
+            self.sidebar_width,
+            self.explain_width,
+            self.explain_expanded,
+            self.explain_open,
+        );
+        let rects = column_rects(area, widths);
+        self.left_handle_x = rects.left.right();
+        self.explain_handle_x = if self.explain_open && !self.explain_expanded {
+            Some(rects.right.left())
+        } else {
+            None
+        };
+        column_ui(ui, rects.left, "col-files", |ui| {
+            self.sidebar(ui, &mut cmds);
+        });
+        let mut mode = self.diff_mode;
+        let mut hit = None;
+        let mut divider = None;
+        let mut track = None;
+        let ratio = self.split_ratio;
+        let occurrence = self.occurrence.clone();
+        let open_path = self
+            .session
+            .as_ref()
+            .and_then(super::sidebar::selected_path)
+            .map(str::to_owned);
+        let gutter_span = self
+            .gutter
+            .as_ref()
+            .map(|drag| {
+                let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
+                (drag.side, start, end)
+            })
+            .or_else(|| {
+                self.draft.as_ref().and_then(|draft| {
+                    if draft.file_level || open_path.as_deref() != Some(draft.path.as_str()) {
+                        None
+                    } else {
+                        Some((draft.side, draft.start_line, draft.end_line))
+                    }
+                })
+            });
+        let tab_id = self.tabs.active().id;
+        let hunk_at = self.hunk_at;
+        let note_count = self.notes.len();
+        let mut editor_symbol = None;
+        let find_events = self.collect_find_events(ui);
+        self.apply_find_events(&find_events);
+        let (find_hits, find_active, find_scroll) = self.find_scroll();
+        let scroll_line = scroll_line.or(find_scroll);
+        column_ui(ui, rects.center, "col-center", |ui| {
+            self.tab_bar(ui, &mut cmds);
+            hit = super::text_view::paint_center(
+                ui,
+                super::text_view::CenterPaint {
+                    session: self.session.as_ref(),
+                    mode: &mut mode,
+                    scroll_line,
+                    pulse,
+                    code: &mut self.code,
+                    split_ratio: ratio,
+                    divider: &mut divider,
+                    track: &mut track,
+                    cmds: &mut cmds,
+                    tab_id,
+                    occurrence: occurrence.as_deref(),
+                    gutter_span,
+                    hunk_at,
+                    note_count,
+                    find_hits: &find_hits,
+                    find_active,
+                    find_frame: &mut self.find_frame,
+                    open_deletion: &mut self.open_deletion,
+                    deletion_popup: &mut self.deletion_popup,
+                    notes: super::notes::NoteUi {
+                        notes: &mut self.notes,
+                        draft: &mut self.draft,
+                        edit_id: &mut self.note_edit_id,
+                        draft_scroll: &mut self.draft_scroll,
+                        draft_focus: &mut self.draft_focus,
+                        open_list: &mut self.notes_open,
+                    },
+                },
+            );
+            editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
+        });
+        let mut node_hover = None;
+        column_ui(ui, rects.right, "col-explain", |ui| {
+            if self.explain_open {
+                node_hover = self.explain(ui, &mut cmds, editor_symbol.as_deref());
+            } else if ui.button("›").on_hover_text("Show explain").clicked() {
+                self.explain_open = true;
+            }
+        });
+        self.occurrence = node_hover
+            .as_deref()
+            .map(crate::shell::symbol_name_from_node)
+            .map(str::to_owned);
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        if !self.explain_expanded {
+            ui.painter()
+                .vline(rects.left.right(), area.y_range(), stroke);
+            ui.painter()
+                .vline(rects.right.left(), area.y_range(), stroke);
+        }
+        if !self.explain_expanded
+            && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
+        {
+            self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+        }
+        if self.explain_open
+            && !self.explain_expanded
+            && let Some(x) =
+                column_drag(ui, "handle-explain", handle_rect(rects.right.left(), area))
+        {
+            let max_explain = (area.width() - LEFT_MIN - CENTER_MIN).max(EXPLAIN_MIN);
+            self.explain_width = clamp_width(area.right() - x, EXPLAIN_MIN, max_explain);
+        }
+        ui.advance_cursor_after_rect(area);
+        if let Some(icon) = self.find.hover_cursor() {
+            ui.ctx().set_cursor_icon(icon);
+        }
+        if self.code.pressed_inside
+            && let Some(selection) = self.code.selection
+        {
+            self.find.focus_side(selection.side);
+        }
+        self.diff_mode = mode;
+        if mode == DiffMode::Split {
+            self.split_divider = divider;
+            self.split_track = track;
+        } else {
+            self.split_divider = None;
+            self.split_track = None;
+        }
+        self.finish_frame_selection(ui.ctx());
+        self.place_hover(open_path.as_deref());
+        let dragging = self
+            .code
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging);
+        let pointer = ui
+            .ctx()
+            .input(|input| input.pointer.interact_pos().or(input.pointer.hover_pos()));
+        if let Some(hit) = &hit {
+            if hit.jump || hit.new_tab {
+                let from_diff = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                cmds.push(Cmd::Goto {
+                    name: hit.name.clone(),
+                    file: hit.file.clone(),
+                    line: hit.line,
+                    column: hit.column,
+                    from_diff,
+                    new_tab: hit.new_tab,
+                    role: hit.role,
+                    explain: hit.explain,
+                });
+            } else {
+                cmds.push(Cmd::Focus {
+                    name: hit.name.clone(),
+                    file: hit.file.clone(),
+                    line: hit.line,
+                    column: hit.column,
+                    role: hit.role,
+                    explain: hit.explain,
+                });
+            }
+        }
+        let hover_hit = hit.as_ref().map(|hit| {
+            let toolbar_ok = self.session.as_ref().is_some_and(|session| {
+                session.index_ready
+                    && session
+                        .index
+                        .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
+            });
+            super::text_view::HoverHit {
+                name: hit.name.clone(),
+                file: hit.file.clone(),
+                line: hit.line,
+                start: hit.start,
+                end: hit.end,
+                side: hit.side,
+                token: hit.token,
+                toolbar_ok,
+                explain: hit.explain,
+            }
+        });
+        // A scroll with no pointer move still follows the symbol. A different
+        // name inside the gap does not replace it. Leaving the region closes
+        // the toolbar only once the pane has settled.
+        let scrolled = self.code.scrolled;
+        self.hover = super::text_view::settle_hover(
+            self.hover.take(),
+            pointer,
+            hover_hit,
+            dragging,
+            scrolled,
+        );
+        let toolbar = if dragging {
+            None
+        } else {
+            self.toolbar(ui.ctx(), &mut cmds)
+        };
+        self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scrolled);
+        self.picker_window(ui.ctx(), &mut cmds);
+        self.notes_window(ui.ctx());
+        if let Some(pick) = self.code.menu_pick.take() {
+            match pick {
+                MenuPick::CallPath {
+                    name,
+                    file,
+                    line,
+                    explain,
+                } => {
+                    cmds.push(Cmd::CallPath {
+                        name,
+                        file,
+                        line,
+                        explain,
+                    });
+                }
+                MenuPick::Open {
+                    name,
+                    file,
+                    line,
+                    column,
+                    new_tab,
+                    role,
+                    explain,
+                } => {
+                    let from_diff = self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                    cmds.push(Cmd::Goto {
+                        name,
+                        file,
+                        line,
+                        column,
+                        from_diff,
+                        new_tab,
+                        role,
+                        explain,
+                    });
+                }
+            }
+        }
+        let typing = ui.ctx().memory(|mem| {
+            self.path_edit_id.is_some_and(|id| mem.has_focus(id))
+                || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
+        });
+        let (mouse_back, mouse_forward, alt_left, alt_right) = ui.ctx().input(|input| {
+            (
+                input.pointer.button_pressed(egui::PointerButton::Extra1),
+                input.pointer.button_pressed(egui::PointerButton::Extra2),
+                input.modifiers.alt && input.key_pressed(egui::Key::ArrowLeft),
+                input.modifiers.alt && input.key_pressed(egui::Key::ArrowRight),
+            )
+        });
+        if mouse_back || (alt_left && !typing) {
+            cmds.push(Cmd::Back);
+        }
+        if mouse_forward || (alt_right && !typing) {
+            cmds.push(Cmd::Forward);
+        }
+        if let Some(hover) = &self.hover
+            && super::text_view::toolbar_underline_name(Some(&hover.name), true).is_some()
+        {
+            let segment = super::text_view::anchored_underline(hover.token);
+            ui.painter().line_segment(
+                segment,
+                egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
+            );
+        }
+        self.copy_selection(ui.ctx());
+        if dragging
+            || self.jump.is_some()
+            || self.highlight_wait.is_some()
+            || self.index_wait.is_some()
+        {
+            ui.ctx().request_repaint();
+        }
+        for cmd in cmds {
+            self.apply(cmd);
+        }
+        self.sync_tab();
+    }
+}

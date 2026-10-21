@@ -1,7 +1,7 @@
 //! Which widget owns the pointer this frame, and what a press in the code means.
 
 #[derive(Clone, Copy)]
-pub(in crate::ui) struct PointerFrame {
+pub(super) struct PointerFrame {
     pub(super) pos: Option<egui::Pos2>,
     /// Where the primary press began. Cleared on release, so a same-frame click
     /// falls back to `pos`.
@@ -23,7 +23,7 @@ pub(in crate::ui) struct PointerFrame {
 /// button claims the pointer through `Sense` (`egui_is_using_pointer` /
 /// `dragged_id`), and the raw position still lies on the row underneath.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum PointerIntent {
+pub(super) enum PointerIntent {
     None,
     SelectText,
     /// A drag that already started in the code viewport.
@@ -33,7 +33,7 @@ pub(in crate::ui) enum PointerIntent {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::ui) struct PointerClaim {
+pub(super) struct PointerClaim {
     pub pressed: bool,
     pub down: bool,
     pub released: bool,
@@ -54,11 +54,11 @@ pub(in crate::ui) struct PointerClaim {
 }
 
 /// The code surface may start a press. A drag already in progress is separate.
-pub(in crate::ui) fn pointer_reaches_code(claim: &PointerClaim) -> bool {
+pub(super) fn pointer_reaches_code(claim: &PointerClaim) -> bool {
     !claim.suppress && !claim.other_owns_pointer && claim.code_owns_pointer && claim.press_in_code
 }
 
-pub(in crate::ui) fn pointer_intent(claim: PointerClaim) -> PointerIntent {
+pub(super) fn pointer_intent(claim: PointerClaim) -> PointerIntent {
     // Crossing a scrollbar or a nav button must not steal a drag that started
     // on the code, and must not cancel the note that drag will open.
     if claim.selecting && (claim.down || claim.released) {
@@ -84,7 +84,7 @@ pub(in crate::ui) fn pointer_intent(claim: PointerClaim) -> PointerIntent {
     PointerIntent::None
 }
 
-pub(in crate::ui) fn press_started_in_code(
+pub(super) fn press_started_in_code(
     origin: Option<egui::Pos2>,
     pos: Option<egui::Pos2>,
     use_pos_if_origin_gone: bool,
@@ -119,7 +119,7 @@ pub(in crate::ui) fn jump_modifiers(mods: egui::Modifiers) -> bool {
     mods.ctrl || mods.command || mods.mac_cmd
 }
 
-pub(in crate::ui) fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
+pub(super) fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
     let pointer_in_use = ctx.egui_is_using_pointer();
     ctx.input(|input| {
         let pos = input.pointer.interact_pos().or(input.pointer.hover_pos());
@@ -152,7 +152,7 @@ pub(in crate::ui) fn pointer_wants_jump(modified: bool, double: bool) -> bool {
 }
 
 /// Line numbers that open a note use a pointing hand. The code itself stays a text cursor.
-pub(in crate::ui) fn hover_code_cursor(
+pub(super) fn hover_code_cursor(
     ui: &egui::Ui,
     pos: egui::Pos2,
     span_rect: egui::Rect,
