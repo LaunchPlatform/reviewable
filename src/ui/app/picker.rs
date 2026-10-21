@@ -95,3 +95,46 @@ impl crate::ui::ReviewApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::test_support::TempDir;
+
+    use super::browse_start;
+    use super::child_dirs;
+
+    #[test]
+    fn child_dirs_lists_only_directories_by_name() {
+        let temp = TempDir::with_files(
+            "picker",
+            &[("zeta/keep", ""), ("alpha/keep", ""), ("file.txt", "")],
+        );
+        let names: Vec<String> = child_dirs(&temp)
+            .unwrap()
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["alpha", "zeta"]);
+        assert!(child_dirs(&temp.join("missing")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn child_dirs_skips_a_symlinked_directory() {
+        let temp = TempDir::with_files("picker", &[("real/keep", "")]);
+        std::os::unix::fs::symlink(temp.join("real"), temp.join("link")).unwrap();
+        let dirs = child_dirs(&temp).unwrap();
+        assert_eq!(dirs, [temp.join("real")]);
+    }
+
+    #[test]
+    fn browse_starts_at_the_typed_folder_or_its_parent() {
+        let temp = TempDir::with_files("picker", &[("repo/file.txt", "")]);
+        let repo = temp.join("repo");
+        assert_eq!(browse_start(&format!("  {}  ", repo.display())), repo);
+        assert_eq!(browse_start(&repo.join("file.txt").to_string_lossy()), repo);
+        assert_eq!(browse_start(&repo.join("not-yet").to_string_lossy()), repo);
+        let nowhere = temp.join("a/b/c");
+        assert_eq!(browse_start(&nowhere.to_string_lossy()), super::home_dir());
+    }
+}

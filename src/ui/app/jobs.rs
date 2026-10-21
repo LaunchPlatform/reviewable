@@ -205,3 +205,80 @@ impl crate::ui::ReviewApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::test_support::TempDir;
+    use crate::test_support::git;
+    use crate::ui::HighlightJob;
+
+    use super::run_highlight;
+
+    const BASE: &str = "fn shared() {}\n";
+    const MAIN_TIP: &str = "fn shared() {}\nfn main_only() {}\nfn more() {}\n";
+    const FEATURE: &str = "fn shared() {}\nfn feature() {}\n";
+
+    fn job(root: &Path, three_dot: bool, file_text: Option<String>) -> HighlightJob {
+        HighlightJob {
+            generation: 7,
+            root: root.to_path_buf(),
+            path: "lib.rs".to_owned(),
+            base: "main".to_owned(),
+            review: "feature".to_owned(),
+            three_dot,
+            file_text,
+        }
+    }
+
+    /// `main` moved on after `feature` branched, so the merge base and the tip of `main` differ.
+    fn diverged() -> TempDir {
+        let temp = TempDir::with_files("jobs", &[("lib.rs", BASE)]);
+        git(&temp, &["init", "-q", "-b", "main"]);
+        git(&temp, &["config", "user.email", "test@example.com"]);
+        git(&temp, &["config", "user.name", "Test"]);
+        git(&temp, &["add", "."]);
+        git(&temp, &["commit", "-qm", "base"]);
+        git(&temp, &["switch", "-qc", "feature"]);
+        temp.write("lib.rs", FEATURE);
+        git(&temp, &["commit", "-qam", "feature"]);
+        git(&temp, &["switch", "-q", "main"]);
+        temp.write("lib.rs", MAIN_TIP);
+        git(&temp, &["commit", "-qam", "main"]);
+        temp
+    }
+
+    #[test]
+    fn a_three_dot_diff_colors_the_old_side_from_the_merge_base() {
+        let temp = diverged();
+        let highlight = |text| crate::highlight::highlight_source("lib.rs", text);
+        let done = run_highlight(job(&temp, true, None));
+        assert_eq!(done.generation, 7);
+        assert_eq!(done.file_hash, None);
+        assert_eq!(done.new_side, highlight(FEATURE));
+        assert_eq!(done.old_side, highlight(BASE));
+        let two_dot = run_highlight(job(&temp, false, None));
+        assert_eq!(two_dot.old_side, highlight(MAIN_TIP));
+    }
+
+    #[test]
+    fn a_plain_file_is_colored_from_the_loaded_text_alone() {
+        let temp = diverged();
+        let text = "fn unsaved() {}\n".to_owned();
+        let done = run_highlight(job(&temp, true, Some(text.clone())));
+        assert_eq!(done.old_side, None);
+        assert_eq!(done.file_hash, Some(super::content_hash(&text)));
+        assert_eq!(
+            done.new_side,
+            crate::highlight::highlight_source("lib.rs", &text)
+        );
+    }
+
+    #[test]
+    fn joined_lines_have_no_trailing_newline() {
+        let lines = ["a".to_owned(), String::new(), "c".to_owned()];
+        assert_eq!(super::join_lines(&lines), "a\n\nc");
+        assert_eq!(super::join_lines(&[]), "");
+    }
+}
