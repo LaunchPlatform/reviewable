@@ -1,0 +1,317 @@
+//! Local Git state. gitoxide (`gix`) is tried first. The system `git` binary
+//! runs only for the call gitoxide could not finish.
+
+mod cli;
+mod cli_output;
+mod oxide;
+#[cfg(test)]
+mod tests;
+mod unified;
+
+use std::path::Path;
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+use crate::worktree::TreeNode;
+use crate::worktree::safe_rel;
+use crate::worktree::working_tree;
+
+pub use unified::identical_unified;
+
+/// Unchanged lines kept around a change. Large enough that the review shows
+/// the whole file, with additions and deletions highlighted in place.
+pub const FULL_FILE_CONTEXT: u32 = 2_000_000_000;
+
+#[derive(Debug, Error)]
+pub enum GitError {
+    #[error("could not run git ({0}). Install Git and make sure it is on PATH.")]
+    Spawn(String),
+    #[error("git {args} failed ({code}): {stderr}")]
+    Failed {
+        args: String,
+        code: String,
+        stderr: String,
+    },
+    #[error("{0}")]
+    Message(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedFile {
+    pub status: String,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub stat: FileStat,
+}
+
+/// Added and removed lines for one changed file.
+///
+/// A rename or a binary file keeps a short marker. Those are not line counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStat {
+    Lines { added: u32, removed: u32 },
+    Binary,
+    Renamed,
+    Copied,
+    Unknown,
+}
+
+/// What the changed-file list draws for a [`FileStat`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileListMark {
+    Counts { added: String, removed: String },
+    Marker(&'static str),
+}
+
+impl FileStat {
+    /// `+N` and `−N` (U+2212) for a text diff. Markers stay words.
+    pub fn list_mark(self) -> Option<FileListMark> {
+        match self {
+            Self::Lines { added, removed } => Some(FileListMark::Counts {
+                added: format!("+{added}"),
+                removed: format!("\u{2212}{removed}"),
+            }),
+            Self::Binary => Some(FileListMark::Marker("binary")),
+            Self::Renamed => Some(FileListMark::Marker("renamed")),
+            Self::Copied => Some(FileListMark::Marker("copied")),
+            Self::Unknown => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Repo {
+    pub root: PathBuf,
+    pub branches: Vec<String>,
+    pub default_branch: String,
+    pub review_branch: String,
+    pub tree: TreeNode,
+    pub tree_truncated: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Compare {
+    pub files: Vec<ChangedFile>,
+    pub three_dot: bool,
+    pub note: String,
+}
+
+/// Text produced for one Git call, plus whether the system binary had to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitText {
+    pub text: String,
+    pub used_binary: bool,
+}
+
+/// Try gitoxide, then the system `git` binary if that call returns an error.
+fn prefer_gix<T>(
+    gix_call: impl FnOnce() -> Result<T, GitError>,
+    git_call: impl FnOnce() -> Result<T, GitError>,
+) -> Result<GitTextSlot<T>, GitError> {
+    match gix_call() {
+        Ok(value) => Ok(GitTextSlot {
+            value,
+            used_binary: false,
+        }),
+        Err(_) => git_call().map(|value| GitTextSlot {
+            value,
+            used_binary: true,
+        }),
+    }
+}
+
+struct GitTextSlot<T> {
+    value: T,
+    used_binary: bool,
+}
+
+pub fn open_repo(path: &Path) -> Result<Repo, GitError> {
+    let start = if path.is_file() {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    if !start.exists() {
+        return Err(GitError::Message(format!(
+            "Path does not exist: {}",
+            start.display()
+        )));
+    }
+    let root = prefer_gix(|| oxide::toplevel(start), || cli::toplevel(start))?.value;
+    let branches = prefer_gix(|| oxide::branches(&root), || cli::branches(&root))?.value;
+    if branches.is_empty() {
+        return Err(GitError::Message(
+            "This repository has no local branches yet.".to_owned(),
+        ));
+    }
+    let default_branch = prefer_gix(
+        || oxide::default_branch(&root, &branches),
+        || Ok(cli::default_branch(&root, &branches)),
+    )?
+    .value;
+    let review_branch = match prefer_gix(
+        || oxide::current_branch(&root),
+        || Ok(cli::current_branch(&root)),
+    )?
+    .value
+    {
+        Some(name) if branches.iter().any(|branch| branch == &name) => name,
+        _ => default_branch.clone(),
+    };
+    let (tree, tree_truncated) = working_tree(&root);
+    Ok(Repo {
+        root,
+        branches,
+        default_branch,
+        review_branch,
+        tree,
+        tree_truncated,
+    })
+}
+
+pub fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, GitError> {
+    check_rev_name(base)?;
+    check_rev_name(review)?;
+    if base == review {
+        return Ok(Compare {
+            files: Vec::new(),
+            three_dot: true,
+            note: format!("Review branch and base are both {base}, so there is no branch diff."),
+        });
+    }
+    let listed = prefer_gix(
+        || oxide::name_status(root, base, review),
+        || cli::name_status(root, base, review),
+    )?;
+    let three_dot = listed.value.0;
+    let files = listed.value.1;
+    let note = if three_dot {
+        format!("Changes on {review} since the merge base with {base}.")
+    } else {
+        format!(
+            "No merge base between {base} and {review}. Showing the tip-to-tip diff. Pick another base if this cut is wrong."
+        )
+    };
+    Ok(Compare {
+        files,
+        three_dot,
+        note,
+    })
+}
+
+pub fn file_diff(
+    root: &Path,
+    base: &str,
+    review: &str,
+    path: &str,
+    three_dot: bool,
+) -> Result<GitText, GitError> {
+    file_diff_with_context(root, base, review, path, three_dot, FULL_FILE_CONTEXT)
+}
+
+/// Unified diff of one file. `context` is how many unchanged lines stay around
+/// each change. [`FULL_FILE_CONTEXT`] keeps the whole file.
+pub fn file_diff_with_context(
+    root: &Path,
+    base: &str,
+    review: &str,
+    path: &str,
+    three_dot: bool,
+    context: u32,
+) -> Result<GitText, GitError> {
+    check_rev_name(base)?;
+    check_rev_name(review)?;
+    if !safe_rel(path) {
+        return Err(GitError::Message(
+            "Refusing to diff a path outside the repository.".to_owned(),
+        ));
+    }
+    let loaded = prefer_gix(
+        || oxide::file_diff(root, base, review, path, three_dot, context),
+        || cli::file_diff(root, base, review, path, three_dot, context),
+    )?;
+    Ok(GitText {
+        text: loaded.value,
+        used_binary: loaded.used_binary,
+    })
+}
+
+/// Blob text for highlighting. `None` when the path is missing, binary, or
+/// larger than the index cap, so the view stays plain text.
+pub fn show_blob(root: &Path, rev: &str, path: &str) -> Option<String> {
+    if check_rev_name(rev).is_err() || !safe_rel(path) {
+        return None;
+    }
+    prefer_gix(
+        || oxide::blob_text(root, rev, path),
+        || cli::blob_text(root, rev, path),
+    )
+    .ok()?
+    .value
+}
+
+pub fn merge_base_commit(root: &Path, base: &str, review: &str) -> Option<String> {
+    if check_rev_name(base).is_err() || check_rev_name(review).is_err() {
+        return None;
+    }
+    prefer_gix(
+        || oxide::merge_base(root, base, review),
+        || cli::merge_base(root, base, review),
+    )
+    .ok()?
+    .value
+}
+
+/// Full lowercase commit id for `rev`, or `None` when it does not resolve.
+pub fn commit_id(root: &Path, rev: &str) -> Option<String> {
+    check_rev_name(rev).ok()?;
+    oxide::commit_id(root, rev)
+}
+
+/// Object hash of the repository at `root`, or `None` when gitoxide cannot open it.
+///
+/// `extensions.objectFormat = sha256` selects SHA-256. The hash is part of the
+/// cache key, so the two formats never share an archive.
+pub fn object_hash(root: &Path) -> Option<reviewable_model::ObjectHash> {
+    oxide::object_hash(root)
+}
+
+fn check_rev_name(name: &str) -> Result<(), GitError> {
+    if name.is_empty()
+        || name.starts_with('-')
+        || name.contains("..")
+        || name.contains([' ', '\t', '\n'])
+    {
+        return Err(GitError::Message(format!(
+            "Branch name {name:?} cannot be used as a diff revision."
+        )));
+    }
+    Ok(())
+}
+
+/// Text of a blob small enough to index, without carriage returns.
+///
+/// A binary blob, a blob over the cap, or invalid UTF-8 is `None`.
+fn indexable_text(bytes: Vec<u8>) -> Option<String> {
+    if bytes.len() as u64 > reviewable_model::MAX_FILE_BYTES || bytes.contains(&0) {
+        return None;
+    }
+    let mut text = String::from_utf8(bytes).ok()?;
+    if text.contains('\r') {
+        text.retain(|ch| ch != '\r');
+    }
+    Some(text)
+}
+
+fn fallback_default(branches: &[String]) -> String {
+    for candidate in ["master", "main", "trunk"] {
+        if branches.iter().any(|branch| branch == candidate) {
+            return candidate.to_owned();
+        }
+    }
+    branches
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "main".to_owned())
+}

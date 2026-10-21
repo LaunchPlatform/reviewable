@@ -1,0 +1,337 @@
+//! gitoxide (`gix`) reads. Each call opens the repository and returns a
+//! [`GitError`] that lets the caller fall back to the `git` binary.
+
+use std::path::Path;
+use std::path::PathBuf;
+
+use gix::bstr::ByteSlice;
+use reviewable_model::ObjectHash;
+
+use super::ChangedFile;
+use super::FileStat;
+use super::GitError;
+use super::fallback_default;
+use super::indexable_text;
+use super::unified::diff_sides;
+
+fn gix_err(err: impl std::fmt::Display) -> GitError {
+    GitError::Message(err.to_string())
+}
+
+fn bstr(text: &str) -> &gix::bstr::BStr {
+    text.as_bytes().as_bstr()
+}
+
+fn open(start: &Path) -> Result<gix::Repository, GitError> {
+    // discover opens the work tree. It does not honor GIT_DIR, matching the
+    // binary path which strips that variable.
+    gix::discover(start).map_err(gix_err)
+}
+
+pub(super) fn toplevel(start: &Path) -> Result<PathBuf, GitError> {
+    let repo = open(start).map_err(|err| {
+        GitError::Message(format!(
+            "{} is not a Git repository. {err}",
+            start.display()
+        ))
+    })?;
+    let Some(workdir) = repo.workdir() else {
+        return Err(GitError::Message(format!(
+            "{} is not a Git repository.",
+            start.display()
+        )));
+    };
+    let root = workdir.to_path_buf();
+    Ok(root.canonicalize().unwrap_or(root))
+}
+
+pub(super) fn branches(root: &Path) -> Result<Vec<String>, GitError> {
+    let repo = open(root)?;
+    let references = repo.references().map_err(gix_err)?;
+    let iter = references.local_branches().map_err(gix_err)?;
+    let mut branches = Vec::new();
+    for reference in iter {
+        let reference = reference.map_err(gix_err)?;
+        let short = reference.name().shorten().to_string();
+        if !short.is_empty() {
+            branches.push(short);
+        }
+    }
+    branches.sort();
+    Ok(branches)
+}
+
+pub(super) fn default_branch(root: &Path, branches: &[String]) -> Result<String, GitError> {
+    let repo = open(root)?;
+    if let Ok(reference) = repo.find_reference("refs/remotes/origin/HEAD")
+        && let gix::refs::TargetRef::Symbolic(name) = reference.target()
+    {
+        let short = name.shorten().to_string();
+        let leaf = short.rsplit('/').next().unwrap_or(short.as_str());
+        if branches.iter().any(|branch| branch == leaf) {
+            return Ok(leaf.to_owned());
+        }
+    }
+    Ok(fallback_default(branches))
+}
+
+pub(super) fn current_branch(root: &Path) -> Result<Option<String>, GitError> {
+    let repo = open(root)?;
+    let name = repo.head_name().map_err(gix_err)?;
+    Ok(name
+        .map(|full| full.shorten().to_string())
+        .filter(|name| !name.is_empty()))
+}
+
+pub(super) fn merge_base(
+    root: &Path,
+    base: &str,
+    review: &str,
+) -> Result<Option<String>, GitError> {
+    let repo = open(root)?;
+    let one = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+    let two = repo
+        .rev_parse_single(bstr(review))
+        .map_err(gix_err)?
+        .detach();
+    match repo.merge_base(one, two) {
+        Ok(Some(id)) => Ok(Some(id.to_string())),
+        Ok(None) => Ok(None),
+        Err(err) => Err(gix_err(err)),
+    }
+}
+
+pub(super) fn name_status(
+    root: &Path,
+    base: &str,
+    review: &str,
+) -> Result<(bool, Vec<ChangedFile>), GitError> {
+    let repo = open(root)?;
+    let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+    let review_id = repo
+        .rev_parse_single(bstr(review))
+        .map_err(gix_err)?
+        .detach();
+    let (three_dot, old_id) = match repo.merge_base(base_id, review_id) {
+        Ok(Some(id)) => (true, id.detach()),
+        Ok(None) => (false, base_id),
+        Err(err) => return Err(gix_err(err)),
+    };
+    let old_tree = repo
+        .find_commit(old_id)
+        .map_err(gix_err)?
+        .tree()
+        .map_err(gix_err)?;
+    let new_tree = repo
+        .find_commit(review_id)
+        .map_err(gix_err)?
+        .tree()
+        .map_err(gix_err)?;
+    let changes = repo
+        .diff_tree_to_tree(
+            Some(&old_tree),
+            Some(&new_tree),
+            Some(gix::diff::Options::default().with_rewrites(Some(gix::diff::Rewrites::default()))),
+        )
+        .map_err(gix_err)?;
+    let mut files = Vec::new();
+    for change in changes {
+        if let Some(file) = changed_file(&repo, change)? {
+            files.push(file);
+        }
+    }
+    Ok((three_dot, files))
+}
+
+fn changed_file(
+    repo: &gix::Repository,
+    change: gix::object::tree::diff::ChangeDetached,
+) -> Result<Option<ChangedFile>, GitError> {
+    use gix::object::tree::diff::ChangeDetached;
+    match change {
+        ChangeDetached::Addition {
+            location,
+            entry_mode,
+            id,
+            ..
+        } => {
+            if entry_mode.is_tree() {
+                return Ok(None);
+            }
+            let stat = match try_blob(repo, id)? {
+                Some(bytes) => lines_or_binary(b"", &bytes),
+                None => FileStat::Unknown,
+            };
+            Ok(Some(ChangedFile {
+                status: "A".to_owned(),
+                path: location.to_string(),
+                old_path: None,
+                stat,
+            }))
+        }
+        ChangeDetached::Deletion {
+            location,
+            entry_mode,
+            id,
+            ..
+        } => {
+            if entry_mode.is_tree() {
+                return Ok(None);
+            }
+            let stat = match try_blob(repo, id)? {
+                Some(bytes) => lines_or_binary(&bytes, b""),
+                None => FileStat::Unknown,
+            };
+            Ok(Some(ChangedFile {
+                status: "D".to_owned(),
+                path: location.to_string(),
+                old_path: None,
+                stat,
+            }))
+        }
+        ChangeDetached::Modification {
+            location,
+            entry_mode,
+            previous_id,
+            id,
+            ..
+        } => {
+            if entry_mode.is_tree() {
+                return Ok(None);
+            }
+            let stat = match (try_blob(repo, previous_id)?, try_blob(repo, id)?) {
+                (Some(old), Some(new)) => lines_or_binary(&old, &new),
+                _ => FileStat::Unknown,
+            };
+            Ok(Some(ChangedFile {
+                status: "M".to_owned(),
+                path: location.to_string(),
+                old_path: None,
+                stat,
+            }))
+        }
+        ChangeDetached::Rewrite {
+            source_location,
+            location,
+            entry_mode,
+            copy,
+            ..
+        } => {
+            if entry_mode.is_tree() {
+                return Ok(None);
+            }
+            Ok(Some(ChangedFile {
+                status: if copy { "C".to_owned() } else { "R".to_owned() },
+                path: location.to_string(),
+                old_path: Some(source_location.to_string()),
+                stat: if copy {
+                    FileStat::Copied
+                } else {
+                    FileStat::Renamed
+                },
+            }))
+        }
+    }
+}
+
+fn try_blob(repo: &gix::Repository, id: gix::ObjectId) -> Result<Option<Vec<u8>>, GitError> {
+    let object = repo.find_object(id).map_err(gix_err)?;
+    Ok(match object.try_into_blob() {
+        Ok(blob) => Some(blob.data.clone()),
+        Err(_) => None,
+    })
+}
+
+pub(super) fn lines_or_binary(old: &[u8], new: &[u8]) -> FileStat {
+    if old.contains(&0) || new.contains(&0) {
+        return FileStat::Binary;
+    }
+    let (added, removed) = count_line_delta(old, new);
+    FileStat::Lines { added, removed }
+}
+
+fn count_line_delta(old: &[u8], new: &[u8]) -> (u32, u32) {
+    let old = String::from_utf8_lossy(old);
+    let new = String::from_utf8_lossy(new);
+    if old == new {
+        return (0, 0);
+    }
+    let input = gix::diff::blob::InternedInput::new(old.as_ref(), new.as_ref());
+    let diff = gix::diff::blob::Diff::compute(gix::diff::blob::Algorithm::Histogram, &input);
+    (diff.count_additions(), diff.count_removals())
+}
+
+pub(super) fn file_diff(
+    root: &Path,
+    base: &str,
+    review: &str,
+    path: &str,
+    three_dot: bool,
+    context: u32,
+) -> Result<String, GitError> {
+    let repo = open(root)?;
+    let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+    let review_id = repo
+        .rev_parse_single(bstr(review))
+        .map_err(gix_err)?
+        .detach();
+    let old_rev = if three_dot {
+        match repo.merge_base(base_id, review_id) {
+            Ok(Some(id)) => id.to_string(),
+            Ok(None) => base.to_owned(),
+            Err(err) => return Err(gix_err(err)),
+        }
+    } else {
+        base.to_owned()
+    };
+    let old_bytes = blob_bytes(&repo, &old_rev, path)?;
+    let new_bytes = blob_bytes(&repo, review, path)?;
+    // A missing path is `Ok(None)`. Both sides missing is a failed read, not
+    // an empty file. `prefer_gix` then runs the git binary.
+    if old_bytes.is_none() && new_bytes.is_none() {
+        return Err(GitError::Message(
+            "gitoxide could not read either side of this file".to_owned(),
+        ));
+    }
+    diff_sides(old_bytes.as_deref(), new_bytes.as_deref(), context)
+}
+
+fn blob_bytes(repo: &gix::Repository, rev: &str, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+    let spec = format!("{rev}:{path}");
+    let id = match repo.rev_parse_single(bstr(&spec)) {
+        Ok(id) => id,
+        Err(_) => return Ok(None),
+    };
+    let object = repo.find_object(id).map_err(gix_err)?;
+    match object.try_into_blob() {
+        Ok(blob) => Ok(Some(blob.data.clone())),
+        Err(_) => Ok(None),
+    }
+}
+
+pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+    let repo = open(root)?;
+    repo.rev_parse_single(bstr(rev)).map_err(gix_err)?;
+    let bytes = blob_bytes(&repo, rev, path)?;
+    Ok(bytes.and_then(indexable_text))
+}
+
+pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {
+    let repo = open(root).ok()?;
+    let id = repo.rev_parse_single(bstr(rev)).ok()?.detach();
+    let commit = repo.find_object(id).ok()?.peel_to_commit().ok()?;
+    Some(commit.id.to_hex().to_string())
+}
+
+pub(super) fn object_hash(root: &Path) -> Option<ObjectHash> {
+    let repo = open(root).ok()?;
+    let sha256 = repo
+        .config_snapshot()
+        .string("extensions.objectFormat")
+        .is_some_and(|format| format.eq_ignore_ascii_case(b"sha256"));
+    Some(if sha256 {
+        ObjectHash::Sha256
+    } else {
+        ObjectHash::Sha1
+    })
+}
