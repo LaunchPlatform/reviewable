@@ -13,9 +13,10 @@ pub(super) fn parse_name_status_z(bytes: &[u8]) -> Vec<ChangedFile> {
     let mut files = Vec::new();
     let mut index = 0;
     while index < parts.len() {
-        let status = String::from_utf8_lossy(parts[index]).into_owned();
+        let code = parts[index].first().map_or('?', |byte| char::from(*byte));
+        // `R100` and `C075` carry a similarity score. gitoxide reports the letter alone.
+        let status = code.to_string();
         index += 1;
-        let code = status.chars().next().unwrap_or('?');
         if code == 'R' || code == 'C' {
             if index + 1 >= parts.len() {
                 break;
@@ -187,6 +188,7 @@ mod tests {
         assert_eq!(files[0].path, "src/lib.rs");
         assert_eq!(files[1].old_path.as_deref(), Some("old.rs"));
         assert_eq!(files[1].path, "new.rs");
+        assert_eq!(files[1].status, "R");
     }
 
     #[test]

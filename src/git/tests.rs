@@ -382,3 +382,160 @@ fn object_hash_reads_sha256_and_linked_worktrees() {
     let not_a_repo = TempDir::new("no-repo");
     assert_eq!(super::object_hash(&not_a_repo), None);
 }
+
+fn diff_body(text: &str) -> Vec<(crate::diff::LineKind, Option<u32>, Option<u32>, String)> {
+    crate::diff::parse_unified(text)
+        .lines
+        .into_iter()
+        .map(|line| (line.kind, line.old_no, line.new_no, line.text))
+        .collect()
+}
+
+/// A diverged history with an add, edit, delete, and rename on the review side.
+fn diverged_repo() -> TempDir {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::create_dir_all(temp.join("src")).unwrap();
+    fs::write(temp.join("src/lib.rs"), "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
+    fs::write(temp.join("gone.txt"), "bye\n").unwrap();
+    fs::write(
+        temp.join("old_name.rs"),
+        "fn moved() {\n    let one = 1;\n    let two = 2;\n}\n",
+    )
+    .unwrap();
+    git(&temp, &["add", "."]);
+    git(&temp, &["commit", "-m", "base"]);
+    git(&temp, &["switch", "-c", "feature"]);
+    fs::write(
+        temp.join("src/lib.rs"),
+        "fn a() {}\nfn b2() {}\nfn c() {}\nfn d() {}\n",
+    )
+    .unwrap();
+    fs::write(temp.join("new.txt"), "hello\n").unwrap();
+    git(&temp, &["rm", "-q", "gone.txt"]);
+    git(&temp, &["mv", "old_name.rs", "new_name.rs"]);
+    git(&temp, &["add", "."]);
+    git(&temp, &["commit", "-m", "feature"]);
+    git(&temp, &["switch", "main"]);
+    fs::write(temp.join("main_only.txt"), "main\n").unwrap();
+    git(&temp, &["add", "."]);
+    git(&temp, &["commit", "-m", "main moves on"]);
+    git(&temp, &["switch", "feature"]);
+    temp
+}
+
+#[test]
+fn gitoxide_and_the_binary_agree_on_a_diverged_history() {
+    let temp = diverged_repo();
+    let root = super::cli::toplevel(&temp).unwrap();
+    assert_eq!(super::oxide::toplevel(&temp).unwrap(), root);
+
+    let branches = super::cli::branches(&root).unwrap();
+    assert_eq!(branches, vec!["feature".to_owned(), "main".to_owned()]);
+    assert_eq!(super::oxide::branches(&root).unwrap(), branches);
+    assert_eq!(
+        super::oxide::default_branch(&root, &branches).unwrap(),
+        super::cli::default_branch(&root, &branches)
+    );
+    assert_eq!(
+        super::oxide::current_branch(&root).unwrap(),
+        super::cli::current_branch(&root)
+    );
+
+    let base = super::cli::merge_base(&root, "main", "feature").unwrap();
+    assert!(base.is_some());
+    assert_eq!(
+        super::oxide::merge_base(&root, "main", "feature").unwrap(),
+        base
+    );
+
+    let (cli_three_dot, mut cli_files) = super::cli::name_status(&root, "main", "feature").unwrap();
+    let (gix_three_dot, mut gix_files) =
+        super::oxide::name_status(&root, "main", "feature").unwrap();
+    cli_files.sort_by(|a, b| a.path.cmp(&b.path));
+    gix_files.sort_by(|a, b| a.path.cmp(&b.path));
+    assert!(cli_three_dot && gix_three_dot);
+    assert_eq!(gix_files, cli_files);
+    let paths: Vec<&str> = cli_files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["gone.txt", "new.txt", "new_name.rs", "src/lib.rs"]);
+    assert!(
+        !paths.contains(&"main_only.txt"),
+        "three-dot compares against the merge base"
+    );
+
+    for path in ["src/lib.rs", "new.txt", "gone.txt"] {
+        let cli = super::cli::file_diff(&root, "main", "feature", path, true, 3).unwrap();
+        let gix = super::oxide::file_diff(&root, "main", "feature", path, true, 3).unwrap();
+        assert_eq!(diff_body(&gix), diff_body(&cli), "{path}");
+    }
+
+    for (rev, path) in [
+        ("feature", "src/lib.rs"),
+        ("main", "gone.txt"),
+        ("main", "new.txt"),
+    ] {
+        assert_eq!(
+            super::oxide::blob_text(&root, rev, path).unwrap(),
+            super::cli::blob_text(&root, rev, path).unwrap(),
+            "{rev}:{path}"
+        );
+    }
+    assert_eq!(
+        super::oxide::object_hash(&root).unwrap(),
+        super::cli::object_hash(&root).unwrap()
+    );
+}
+
+#[test]
+fn both_backends_use_a_two_dot_diff_without_a_merge_base() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "."]);
+    git(&temp, &["commit", "-m", "main"]);
+    git(&temp, &["switch", "--orphan", "other"]);
+    fs::write(temp.join("b.txt"), "two\n").unwrap();
+    git(&temp, &["add", "."]);
+    git(&temp, &["commit", "-m", "other"]);
+    let root = super::cli::toplevel(&temp).unwrap();
+
+    assert_eq!(
+        super::cli::merge_base(&root, "main", "other").unwrap(),
+        None
+    );
+    assert_eq!(
+        super::oxide::merge_base(&root, "main", "other").unwrap(),
+        None
+    );
+    let (cli_three_dot, mut cli_files) = super::cli::name_status(&root, "main", "other").unwrap();
+    let (gix_three_dot, mut gix_files) = super::oxide::name_status(&root, "main", "other").unwrap();
+    cli_files.sort_by(|a, b| a.path.cmp(&b.path));
+    gix_files.sort_by(|a, b| a.path.cmp(&b.path));
+    assert!(!cli_three_dot && !gix_three_dot);
+    assert_eq!(gix_files, cli_files);
+    let statuses: Vec<(&str, &str)> = cli_files
+        .iter()
+        .map(|file| (file.status.as_str(), file.path.as_str()))
+        .collect();
+    assert_eq!(statuses, [("D", "a.txt"), ("A", "b.txt")]);
+}
+
+#[test]
+fn the_binary_reports_a_missing_blob_and_rejects_a_missing_rev() {
+    let temp = diverged_repo();
+    let root = super::cli::toplevel(&temp).unwrap();
+    assert_eq!(
+        super::cli::blob_text(&root, "feature", "no/such/file").unwrap(),
+        None
+    );
+    assert_eq!(
+        super::oxide::blob_text(&root, "feature", "no/such/file").unwrap(),
+        None
+    );
+    assert!(
+        super::cli::merge_base(&root, "main", "no-such-branch")
+            .unwrap()
+            .is_none()
+    );
+    assert!(super::cli::toplevel(&temp.join("..").join("not-a-repo-dir")).is_err());
+}
