@@ -17,7 +17,6 @@ use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
 use crate::git::TreeNode;
 use crate::highlight::Highlighted;
-use crate::symbols::CallPath;
 use crate::symbols::NameRole;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
@@ -57,7 +56,10 @@ pub struct ReviewApp {
     explain_handle_x: Option<f32>,
     /// Character columns of a call expression the next jump should select.
     jump_span: Option<(usize, usize)>,
+    /// Edge cycle for the current-commit graph.
     edge_cursor: Option<EdgeCursor>,
+    /// Edge cycle for the graph from before the commit.
+    before_edge: Option<EdgeCursor>,
     tabs: crate::shell::TabStrip,
     /// Selection for each tab, in the same order as `tabs`.
     selections: Vec<Option<CodeSelection>>,
@@ -134,8 +136,7 @@ struct Session {
     index: SymbolIndex,
     index_ready: bool,
     center: Center,
-    cursor: Option<CursorInfo>,
-    call_path: Option<CallPath>,
+    explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
     highlight_line: Option<u32>,
     scroll_line: Option<u32>,
@@ -183,6 +184,8 @@ struct Hover {
     token: egui::Rect,
     /// Toolbar rect from the previous frame. A press inside it is a button click.
     bar: Option<egui::Rect>,
+    /// Diff side this toolbar belongs to. Absent on a plain file.
+    explain: Option<explain::ExplainPane>,
 }
 
 struct IdentHit {
@@ -199,6 +202,8 @@ struct IdentHit {
     jump: bool,
     new_tab: bool,
     role: NameRole,
+    /// Diff side this pointer belongs to. Absent on a plain file.
+    explain: Option<explain::ExplainPane>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +256,7 @@ struct MenuIdent {
     line: Option<u32>,
     column: Option<u32>,
     role: NameRole,
+    explain: Option<explain::ExplainPane>,
 }
 
 enum MenuPick {
@@ -258,6 +264,7 @@ enum MenuPick {
         name: String,
         file: String,
         line: Option<u32>,
+        explain: Option<explain::ExplainPane>,
     },
     Open {
         name: String,
@@ -266,6 +273,7 @@ enum MenuPick {
         column: Option<u32>,
         new_tab: bool,
         role: NameRole,
+        explain: Option<explain::ExplainPane>,
     },
 }
 
@@ -335,6 +343,8 @@ enum Cmd {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
+        /// Diff side. Absent on a plain file, which updates the current pane.
+        explain: Option<explain::ExplainPane>,
     },
     Goto {
         name: String,
@@ -344,17 +354,23 @@ enum Cmd {
         from_diff: bool,
         new_tab: bool,
         role: NameRole,
+        explain: Option<explain::ExplainPane>,
     },
     CallPath {
         name: String,
         file: String,
         line: Option<u32>,
+        /// Diff side. Absent on a plain file, which fills the current pane.
+        explain: Option<explain::ExplainPane>,
     },
     OpenSymbol {
         path: String,
         line: u32,
         name: String,
         address: String,
+        /// Pane the link was drawn in. Expanded mode closes and this pane
+        /// receives the target.
+        pane: explain::ExplainPane,
     },
     PickerUp,
     PickerEnter(PathBuf),
@@ -362,6 +378,7 @@ enum Cmd {
     CycleEdge {
         from: String,
         to: String,
+        pane: explain::ExplainPane,
     },
     Change {
         path: String,

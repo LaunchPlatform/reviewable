@@ -336,6 +336,7 @@ impl super::ReviewApp {
             explain_handle_x: None,
             jump_span: None,
             edge_cursor: None,
+            before_edge: None,
             tabs: crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
             selections: vec![None],
             restoring: false,
@@ -727,8 +728,7 @@ impl super::ReviewApp {
             index: SymbolIndex::default(),
             index_ready: false,
             center: Center::None,
-            cursor: None,
-            call_path: None,
+            explain: super::explain::ExplainPanes::default(),
             highlights: None,
             highlight_line: None,
             scroll_line: None,
@@ -1050,10 +1050,11 @@ impl super::ReviewApp {
                 line,
                 column,
                 role,
+                explain,
             } => {
                 let info = self.cursor_from(&name, &file, line, column, role);
                 if let Some(session) = &mut self.session {
-                    session.cursor = Some(info);
+                    super::explain::place_explain_focus(&mut session.explain, explain, info);
                 }
             }
             Cmd::Goto {
@@ -1064,6 +1065,7 @@ impl super::ReviewApp {
                 from_diff,
                 new_tab,
                 role,
+                explain,
             } => {
                 self.jump_span = None;
                 let info = self.cursor_from(&name, &file, line, column, role);
@@ -1072,7 +1074,7 @@ impl super::ReviewApp {
                     .as_ref()
                     .map(|symbol| (symbol.path.clone(), symbol.start_line, symbol.name.clone()));
                 if let Some(session) = &mut self.session {
-                    session.cursor = Some(info);
+                    super::explain::place_explain_focus(&mut session.explain, explain, info);
                 }
                 if let Some((path, line, landed)) = found {
                     let dest = self.jumped_view(&path, line, &landed, from_diff);
@@ -1083,14 +1085,21 @@ impl super::ReviewApp {
                     }
                 }
             }
-            Cmd::CallPath { name, file, line } => self.store_call_path(&name, &file, line),
+            Cmd::CallPath {
+                name,
+                file,
+                line,
+                explain,
+            } => self.store_call_path(&name, &file, line, explain),
             Cmd::OpenSymbol {
                 path,
                 line,
                 name,
                 address,
+                pane,
             } => {
                 self.jump_span = None;
+                let info = self.cursor_pinned(&name, &path, line);
                 let from_diff = self
                     .session
                     .as_ref()
@@ -1100,12 +1109,20 @@ impl super::ReviewApp {
                     dest.address = address;
                 }
                 self.remember_visit(dest);
-                let info = self.cursor_pinned(&name, &path, line);
+                let mut expanded = self.explain_expanded;
                 if let Some(session) = &mut self.session {
-                    session.cursor = Some(info);
+                    super::explain::activate_explain_link(
+                        &mut expanded,
+                        &mut session.explain,
+                        pane,
+                        info,
+                    );
+                } else {
+                    expanded = false;
                 }
+                self.explain_expanded = expanded;
             }
-            Cmd::CycleEdge { from, to } => self.cycle_edge(&from, &to),
+            Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
             Cmd::PickerUp => {
                 if let Some(path) = &mut self.picker {
                     path.pop();
@@ -1519,6 +1536,7 @@ impl eframe::App for super::ReviewApp {
                     from_diff,
                     new_tab: hit.new_tab,
                     role: hit.role,
+                    explain: hit.explain,
                 });
             } else {
                 cmds.push(Cmd::Focus {
@@ -1527,6 +1545,7 @@ impl eframe::App for super::ReviewApp {
                     line: hit.line,
                     column: hit.column,
                     role: hit.role,
+                    explain: hit.explain,
                 });
             }
         }
@@ -1546,6 +1565,7 @@ impl eframe::App for super::ReviewApp {
                 side: hit.side,
                 token: hit.token,
                 toolbar_ok,
+                explain: hit.explain,
             }
         });
         // A scroll with no pointer move still follows the symbol. A different
@@ -1569,8 +1589,18 @@ impl eframe::App for super::ReviewApp {
         self.notes_window(ui.ctx());
         if let Some(pick) = self.code.menu_pick.take() {
             match pick {
-                MenuPick::CallPath { name, file, line } => {
-                    cmds.push(Cmd::CallPath { name, file, line });
+                MenuPick::CallPath {
+                    name,
+                    file,
+                    line,
+                    explain,
+                } => {
+                    cmds.push(Cmd::CallPath {
+                        name,
+                        file,
+                        line,
+                        explain,
+                    });
                 }
                 MenuPick::Open {
                     name,
@@ -1579,6 +1609,7 @@ impl eframe::App for super::ReviewApp {
                     column,
                     new_tab,
                     role,
+                    explain,
                 } => {
                     let from_diff = self
                         .session
@@ -1592,6 +1623,7 @@ impl eframe::App for super::ReviewApp {
                         from_diff,
                         new_tab,
                         role,
+                        explain,
                     });
                 }
             }
