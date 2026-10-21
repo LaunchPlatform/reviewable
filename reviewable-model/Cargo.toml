@@ -9,8 +9,8 @@ description = "Source addresses, the file model, and the blob cache for Reviewab
 [dependencies]
 directories = "6"
 rkyv = { version = "0.8", features = ["bytecheck"] }
-sha1 = "0.10"
-sha2 = "0.10"
+sha1 = "0.11"
+sha2 = "0.11"
 tree-sitter = "0.27"
 tree-sitter-c = "0.24"
 tree-sitter-go = "0.25"
