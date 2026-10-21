@@ -21,11 +21,11 @@ pub(super) fn show_call_path(
     let drawn = crate::graph::diagram(path, index);
     ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
     ui.label(
-        "Textual path from Tree-sitter. A function is listed when its body contains the call, including self.name( and Type::name(. Not a typechecked call graph and not an LLM.",
+        "Textual path from Tree-sitter. An edge is a call that resolves to this symbol's address. A different function with the same name is not included. Not a typechecked call graph and not an LLM.",
     );
     if path.definitions > 1 {
         ui.label(format!(
-            "{} definitions share the name {}. Each path ends at the definition the call resolves to.",
+            "{} definitions share the name {}. This graph is only the callers and callees of this one.",
             path.definitions, path.target
         ));
     }
@@ -468,6 +468,15 @@ pub(super) fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f
     ((px - qx) * (px - qx) + (py - qy) * (py - qy)).sqrt()
 }
 
+fn path_for_symbol(index: &crate::symbols::SymbolIndex, name: &str, address: &str) -> CallPath {
+    let by_name = index.textual_call_path(name);
+    if by_name.address == address {
+        by_name
+    } else {
+        index.call_path_for(address)
+    }
+}
+
 impl super::ReviewApp {
     pub(super) fn cycle_edge(&mut self, from: &str, to: &str) {
         let sites = self
@@ -501,12 +510,30 @@ impl super::ReviewApp {
                 file.to_owned()
             };
             let at = line.or(session.highlight_line);
-            let visit = session
-                .index
-                .resolve_at(name, &from_file, at)
-                .filter(|resolved| resolved.unique)
-                .map(|resolved| resolved.best.clone());
-            Ok((session.index.textual_call_path(name), visit))
+            if let Some(line) = at
+                && let Some(pinned) = session.index.pin(name, &from_file, line)
+                && pinned.best.kind == "function"
+            {
+                let symbol = pinned.best.clone();
+                return Ok((
+                    path_for_symbol(&session.index, &symbol.name, &symbol.address),
+                    Some(symbol),
+                ));
+            }
+            let resolved = session.index.resolve_at(name, &from_file, at);
+            match resolved {
+                Some(resolved) if resolved.unique && resolved.best.kind == "function" => {
+                    let symbol = resolved.best.clone();
+                    Ok((
+                        path_for_symbol(&session.index, &symbol.name, &symbol.address),
+                        Some(symbol),
+                    ))
+                }
+                Some(resolved) if !resolved.unique => {
+                    Err("Several symbols share that name.".to_owned())
+                }
+                _ => Err("No function resolved for that name.".to_owned()),
+            }
         });
         match outcome {
             Some(Ok((path, visit))) => {
@@ -859,11 +886,13 @@ mod tests {
         index.symbols.push(function("outer", 20, outer));
         let path = crate::symbols::CallPath {
             target: "walk".to_owned(),
+            address: address.to_owned(),
             chains: vec![vec![
                 call("walk", 4, address),
                 call("outer", 20, outer),
                 call("walk", 4, address),
             ]],
+            callees: Vec::new(),
             truncated: false,
             definitions: 1,
         };

@@ -78,7 +78,7 @@ fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
     let mut nodes: Vec<CallNode> = Vec::new();
     let mut edges: Vec<(usize, usize)> = Vec::new();
     let mut paths = Vec::new();
-    let target_node = node_for_name(index, &path.target);
+    let target_node = node_for_target(path, index);
     for chain in &path.chains {
         let mut row = Vec::new();
         let last = chain.len().saturating_sub(1);
@@ -153,8 +153,8 @@ fn upsert_node(nodes: &mut Vec<CallNode>, node: CallNode) -> usize {
 
 /// The sink appended when a chain does not already end on the target.
 ///
-/// A shared name does not resolve to one symbol, so the stand-in has no path.
-/// Copy the concrete visit already on this chain instead of leaving a dead box.
+/// A repeated label is not an address. Copy a visit only when it is the same
+/// symbol, never a different function that shares the display name.
 fn sink_for_chain(nodes: &[CallNode], row: &[usize], mut fallback: CallNode) -> CallNode {
     fallback.occurrence = 1;
     fallback.target = true;
@@ -163,7 +163,9 @@ fn sink_for_chain(nodes: &[CallNode], row: &[usize], mut fallback: CallNode) -> 
     }
     let Some(found) = row.iter().rev().find_map(|slot| {
         let node = &nodes[*slot];
-        (node.name == fallback.name && !node.path.is_empty()).then(|| node.clone())
+        let same_address =
+            !fallback.id.is_empty() && !fallback.id.starts_with("name:") && node.id == fallback.id;
+        same_address.then(|| node.clone())
     }) else {
         return fallback;
     };
@@ -172,6 +174,26 @@ fn sink_for_chain(nodes: &[CallNode], row: &[usize], mut fallback: CallNode) -> 
         target: true,
         ..found
     }
+}
+
+fn node_for_target(path: &CallPath, index: &SymbolIndex) -> CallNode {
+    if !path.address.is_empty()
+        && let Some(symbol) = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.address == path.address)
+    {
+        return CallNode {
+            id: node_address(symbol),
+            name: symbol.name.clone(),
+            kind: symbol.kind.clone(),
+            path: symbol.path.clone(),
+            line: symbol.start_line,
+            target: true,
+            occurrence: 1,
+        };
+    }
+    node_for_name(index, &path.target)
 }
 
 fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
@@ -222,6 +244,14 @@ fn site_id(site: &CallSite) -> String {
 }
 
 fn kind_of(index: &SymbolIndex, site: &CallSite) -> String {
+    if !site.address.is_empty()
+        && let Some(symbol) = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.address == site.address)
+    {
+        return symbol.kind.clone();
+    }
     index
         .symbols
         .iter()
@@ -563,7 +593,9 @@ mod tests {
         index.symbols.push(symbol("greet", 9));
         let path = CallPath {
             target: "greet".to_owned(),
+            address: String::new(),
             chains: vec![vec![site("main", 1), site("caller", 5), site("greet", 9)]],
+            callees: Vec::new(),
             truncated: false,
             definitions: 1,
         };
@@ -590,10 +622,12 @@ mod tests {
         index.symbols.push(symbol("target", 20));
         let path = CallPath {
             target: "target".to_owned(),
+            address: String::new(),
             chains: vec![
                 vec![site("left", 1), site("target", 20)],
                 vec![site("right", 8), site("target", 20)],
             ],
+            callees: Vec::new(),
             truncated: false,
             definitions: 1,
         };
@@ -613,10 +647,12 @@ mod tests {
         index.symbols.push(symbol("target", 20));
         let path = CallPath {
             target: "target".to_owned(),
+            address: String::new(),
             chains: vec![
                 vec![site("left", 1), site("target", 20)],
                 vec![site("right", 8), site("target", 20)],
             ],
+            callees: Vec::new(),
             truncated: false,
             definitions: 1,
         };
@@ -679,7 +715,9 @@ mod tests {
         index.symbols.push(symbol("poll_highlight", 281));
         let path = CallPath {
             target: "poll_highlight".to_owned(),
+            address: String::new(),
             chains: Vec::new(),
+            callees: Vec::new(),
             truncated: false,
             definitions: 1,
         };

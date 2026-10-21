@@ -20,6 +20,8 @@ use crate::language::Scope;
 use crate::language::SymbolName;
 use crate::language::collapse;
 use crate::language::first_type_ident;
+use crate::model::CALL_METHOD;
+use crate::model::CALL_SCOPED;
 use crate::model::KIND_CLASS;
 use crate::model::KIND_CONST;
 use crate::model::KIND_ENUM;
@@ -542,56 +544,182 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let name = intern(ctx, text);
-    let ref_kind = classify_ref(ctx.lang, node);
+    let (ref_kind, form, qualifier) = classify_ref(ctx.lang, node, ctx.src);
+    let qualifier = qualifier.map(|text| intern(ctx, &text)).unwrap_or(NONE);
     ctx.sites.push(PackedSite {
         origin: ctx.container,
         name,
         ref_kind,
-        pad: [0; 3],
+        form,
+        pad: [0; 2],
         start,
         end: end_byte(node),
         target: NONE,
+        qualifier,
     });
 }
 
-fn classify_ref(lang: &dyn Language, node: Node<'_>) -> u8 {
-    if is_call_leaf(lang, node) {
-        return REF_CALL;
+fn classify_ref(lang: &dyn Language, node: Node<'_>, src: &str) -> (u8, u8, Option<String>) {
+    if let Some(call) = direct_call(lang, node, src) {
+        return (REF_CALL, call.form, call.qualifier);
     }
     if lang.is_type_ident(node.kind()) {
-        return REF_TYPE;
+        return (REF_TYPE, 0, None);
     }
     if has_import_ancestor(lang, node) {
-        return REF_IMPORT;
+        return (REF_IMPORT, 0, None);
     }
     if is_write_target(lang, node) {
-        return REF_WRITE;
+        return (REF_WRITE, 0, None);
     }
-    REF_READ
+    (REF_READ, 0, None)
 }
 
-fn is_call_leaf(lang: &dyn Language, node: Node<'_>) -> bool {
+struct DirectCall {
+    form: u8,
+    qualifier: Option<String>,
+}
+
+/// A direct call of this identifier. A computed or subscript callee is not one:
+/// the name inside it is a value, and it must not bind to a function.
+fn direct_call(lang: &dyn Language, node: Node<'_>, src: &str) -> Option<DirectCall> {
+    if inside_dynamic(node) {
+        return None;
+    }
+    let mut cursor = node;
+    let mut form = crate::model::CALL_BARE;
+    let mut qualifier = None;
+    for _ in 0..8 {
+        let parent = cursor.parent()?;
+        if lang.is_call_node(parent.kind()) {
+            if !call_names_this(lang, parent, node) {
+                return None;
+            }
+            if parent.kind() == "method_invocation"
+                && let Some(object) = parent.child_by_field_name("object")
+            {
+                if dynamic_expr(object) {
+                    return None;
+                }
+                return Some(DirectCall {
+                    form: CALL_METHOD,
+                    qualifier: simple_name(object, src),
+                });
+            }
+            return Some(DirectCall { form, qualifier });
+        }
+        if let Some(path_form) = path_form(parent.kind()) {
+            if dynamic_expr(parent) {
+                return None;
+            }
+            form = path_form;
+            if qualifier.is_none() {
+                qualifier = qualifier_text(parent, src);
+            }
+            cursor = parent;
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+fn path_form(kind: &str) -> Option<u8> {
+    match kind {
+        "field_expression"
+        | "attribute"
+        | "member_expression"
+        | "selector_expression"
+        | "navigation_expression"
+        | "field_access" => Some(CALL_METHOD),
+        "scoped_identifier" | "qualified_identifier" | "scoped_type_identifier" => {
+            Some(CALL_SCOPED)
+        }
+        _ => None,
+    }
+}
+
+fn qualifier_text(parent: Node<'_>, src: &str) -> Option<String> {
+    if matches!(
+        parent.kind(),
+        "scoped_identifier" | "qualified_identifier" | "scoped_type_identifier"
+    ) {
+        let path = parent
+            .child_by_field_name("path")
+            .or_else(|| parent.child_by_field_name("scope"))?;
+        return node_text(path, src).map(collapse);
+    }
+    let receiver = parent
+        .child_by_field_name("object")
+        .or_else(|| parent.child_by_field_name("value"))
+        .or_else(|| parent.child_by_field_name("operand"))
+        .or_else(|| parent.child_by_field_name("argument"))?;
+    simple_name(receiver, src)
+}
+
+fn simple_name(node: Node<'_>, src: &str) -> Option<String> {
+    let text = node_text(node, src)?;
+    if matches!(
+        node.kind(),
+        "identifier"
+            | "type_identifier"
+            | "field_identifier"
+            | "property_identifier"
+            | "this"
+            | "super"
+            | "self"
+    ) {
+        Some(text.to_owned())
+    } else {
+        None
+    }
+}
+
+fn inside_dynamic(node: Node<'_>) -> bool {
     let mut cursor = node;
     for _ in 0..8 {
         let Some(parent) = cursor.parent() else {
             return false;
         };
-        if lang.is_call_node(parent.kind()) {
-            let callee = parent
-                .child_by_field_name("function")
-                .or_else(|| parent.child_by_field_name("name"));
-            if let Some(callee) = callee {
-                return callee.start_byte() <= node.start_byte()
-                    && node.end_byte() <= callee.end_byte()
-                    && trailing_ident_end(lang, callee) == end_byte(node);
-            }
+        if dynamic_expr(parent) {
+            return true;
         }
-        if !lang.is_path_node(parent.kind()) {
+        if matches!(
+            parent.kind(),
+            "call_expression" | "call" | "method_invocation" | "macro_invocation"
+        ) {
             return false;
         }
         cursor = parent;
     }
     false
+}
+
+fn dynamic_expr(node: Node<'_>) -> bool {
+    match node.kind() {
+        "subscript"
+        | "index_expression"
+        | "subscript_expression"
+        | "array_access"
+        | "slice_expression" => true,
+        "member_expression" => (0..node.child_count()).any(|index| {
+            node.child(index)
+                .is_some_and(|child| !child.is_named() && child.kind() == "[")
+        }),
+        _ => false,
+    }
+}
+
+fn call_names_this(lang: &dyn Language, parent: Node<'_>, node: Node<'_>) -> bool {
+    let callee = parent
+        .child_by_field_name("function")
+        .or_else(|| parent.child_by_field_name("name"));
+    let Some(callee) = callee else {
+        return false;
+    };
+    callee.start_byte() <= node.start_byte()
+        && node.end_byte() <= callee.end_byte()
+        && trailing_ident_end(lang, callee) == end_byte(node)
 }
 
 fn trailing_ident_end(lang: &dyn Language, node: Node<'_>) -> u32 {
