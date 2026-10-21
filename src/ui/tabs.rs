@@ -78,14 +78,14 @@ impl super::ReviewApp {
         if view.path != path {
             view.split_ratio = 0.5;
         }
-        view.path = path.to_owned();
+        path.clone_into(&mut view.path);
         view.kind = if from_diff {
             crate::shell::ViewKind::Diff
         } else {
             crate::shell::ViewKind::File
         };
         view.line = line;
-        view.name = name.to_owned();
+        name.clone_into(&mut view.name);
         view.hunk_at = 0;
         view.address = self.view_address(path, line, name);
         view
@@ -152,7 +152,7 @@ impl super::ReviewApp {
             DiffMode::Unified
         };
         self.split_ratio = view.split_ratio;
-        self.split_path = view.path.clone();
+        self.split_path.clone_from(&view.path);
         self.hunk_at = view.hunk_at;
         self.jump_span = None;
         if self.session.is_some() {
@@ -220,8 +220,8 @@ impl super::ReviewApp {
             return;
         }
         if let Some(session) = &mut self.session {
-            session.base_branch = base.to_owned();
-            session.review_branch = review.to_owned();
+            base.clone_into(&mut session.base_branch);
+            review.clone_into(&mut session.review_branch);
         }
         let (root, base, review) = {
             let Some(session) = &self.session else {
@@ -291,7 +291,7 @@ impl super::ReviewApp {
         let Some(view) = self.tabs.select(index) else {
             return;
         };
-        let selection = self.selections.get(index).cloned().flatten();
+        let selection = self.selections.get(index).copied().flatten();
         self.restore(&view, selection, false);
     }
 
@@ -308,7 +308,7 @@ impl super::ReviewApp {
         let selection = self
             .selections
             .get(self.tabs.active_index())
-            .cloned()
+            .copied()
             .flatten();
         self.restore(&view, selection, false);
     }
@@ -557,9 +557,9 @@ fn split_stroke(ui: &egui::Ui, hot: bool) -> egui::Stroke {
         let fill = ui.visuals().widgets.inactive.weak_bg_fill;
         let quiet = ui.visuals().widgets.noninteractive.fg_stroke.color;
         egui::Color32::from_rgb(
-            ((u16::from(fill.r()) + u16::from(quiet.r())) / 2) as u8,
-            ((u16::from(fill.g()) + u16::from(quiet.g())) / 2) as u8,
-            ((u16::from(fill.b()) + u16::from(quiet.b())) / 2) as u8,
+            u16::midpoint(u16::from(fill.r()), u16::from(quiet.r())) as u8,
+            u16::midpoint(u16::from(fill.g()), u16::from(quiet.g())) as u8,
+            u16::midpoint(u16::from(fill.b()), u16::from(quiet.b())) as u8,
         )
     };
     egui::Stroke::new(1.0, color)

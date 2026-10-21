@@ -29,7 +29,7 @@ pub struct TreeNode {
     pub name: String,
     pub rel: String,
     pub is_dir: bool,
-    pub children: Vec<TreeNode>,
+    pub children: Vec<Self>,
 }
 
 #[derive(Clone, Debug)]

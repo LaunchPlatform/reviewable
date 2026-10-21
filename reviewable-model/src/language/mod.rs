@@ -208,7 +208,7 @@ pub trait Language: Send + Sync {
 pub(crate) use syntax::collapse;
 pub(crate) use syntax::first_type_ident;
 
-pub(crate) fn named_container<'a>(kind: u8, role: u8, node: Node<'a>) -> Option<Definition<'a>> {
+pub(crate) fn named_container(kind: u8, role: u8, node: Node<'_>) -> Option<Definition<'_>> {
     let name = node.child_by_field_name("name")?;
     Some(Definition::Container(Container {
         kind,

@@ -4,6 +4,8 @@
 //! shortens it. Paths are percent-encoded as in RFC 3986, and `/` between
 //! components stays `/`.
 
+use std::fmt::Write;
+
 use crate::model::NONE;
 use crate::model::PackedFile;
 use crate::model::encode_name;
@@ -275,7 +277,7 @@ fn format_focus(focus: &Focus) -> String {
                 out.push_str(segment.kind.as_str());
                 out.push(':');
                 out.push_str(&encode_name(&segment.name));
-                out.push_str(&format!("@b{}", segment.byte));
+                let _ = write!(out, "@b{}", segment.byte);
             }
             out
         }
@@ -376,7 +378,7 @@ fn encode_component(text: &str) -> String {
         if plain {
             out.push(byte as char);
         } else {
-            out.push_str(&format!("%{byte:02X}"));
+            let _ = write!(out, "%{byte:02X}");
         }
     }
     out

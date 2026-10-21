@@ -150,7 +150,7 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         explain: None,
     });
     let kept = super::hover::finish_hover(
-        super::hover::settle_hover(open.clone(), Some(outside), None, false, true),
+        super::hover::settle_hover(open, Some(outside), None, false, true),
         Some(outside),
         Some(toolbar),
         true,
@@ -395,7 +395,7 @@ fn divider_ratio_changes_when_dragged() {
     let start = 0.5;
     let next = super::dragged_split_ratio(100.0, 400.0, 400.0);
     assert!((next - 0.75).abs() < 0.001);
-    assert!(next != start);
+    assert_ne!(next, start);
     assert!((super::dragged_split_ratio(100.0, 400.0, 0.0) - 0.15).abs() < 0.001);
     assert!((super::dragged_split_ratio(100.0, 400.0, 10_000.0) - 0.85).abs() < 0.001);
 }

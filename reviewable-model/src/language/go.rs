@@ -73,7 +73,7 @@ impl Language for Go {
     }
 }
 
-fn method<'a>(node: Node<'a>) -> Option<Definition<'a>> {
+fn method(node: Node<'_>) -> Option<Definition<'_>> {
     let name = SymbolName::Node(node.child_by_field_name("name")?);
     Some(Definition::Container(Container {
         kind: KIND_FN,

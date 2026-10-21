@@ -62,7 +62,7 @@ impl Language for Java {
     }
 }
 
-fn names<'a>(node: Node<'a>, kind: u8, role: u8) -> Option<Definition<'a>> {
+fn names(node: Node<'_>, kind: u8, role: u8) -> Option<Definition<'_>> {
     let mut found = Vec::new();
     collect(node, &mut found);
     if found.is_empty() {

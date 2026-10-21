@@ -44,7 +44,7 @@ pub struct FindModel<'a> {
 }
 
 /// Events from the bar, plus the shell actions that change [`FindState`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FindOut {
     Query(String),
     Case(bool),
@@ -259,7 +259,7 @@ pub(super) fn hits_on_side(
     case_sensitive: bool,
     side: u8,
 ) -> Vec<TextHit> {
-    let side = if side == 1 { 1 } else { 0 };
+    let side = u8::from(side == 1);
     find_in_center(center, mode, query, case_sensitive)
         .into_iter()
         .filter(|hit| mode != DiffMode::Split || hit.side == side)

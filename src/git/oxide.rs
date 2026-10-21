@@ -298,9 +298,8 @@ pub(super) fn file_diff(
 
 fn blob_bytes(repo: &gix::Repository, rev: &str, path: &str) -> Result<Option<Vec<u8>>, GitError> {
     let spec = format!("{rev}:{path}");
-    let id = match repo.rev_parse_single(bstr(&spec)) {
-        Ok(id) => id,
-        Err(_) => return Ok(None),
+    let Ok(id) = repo.rev_parse_single(bstr(&spec)) else {
+        return Ok(None);
     };
     let object = repo.find_object(id).map_err(gix_err)?;
     match object.try_into_blob() {

@@ -3,6 +3,7 @@
 //! Pure functions over two blobs. The output matches what `git diff --unified=N`
 //! prints for one file, without the `diff --git` header.
 
+use std::fmt::Write;
 use std::ops::Range;
 
 use super::GitError;
@@ -44,7 +45,7 @@ pub(super) fn diff_sides(
     let diff = gix::diff::blob::Diff::compute(gix::diff::blob::Algorithm::Histogram, &input);
     let changes: Vec<(Range<u32>, Range<u32>)> = diff
         .hunks()
-        .map(|hunk| (hunk.before.clone(), hunk.after.clone()))
+        .map(|hunk| (hunk.before.clone(), hunk.after))
         .collect();
     let before = side_lines(&input, true);
     let after = side_lines(&input, false);
@@ -117,8 +118,8 @@ fn emit_unified(
     for (old, new) in changes {
         let old_lo = old.start.saturating_sub(context);
         let new_lo = new.start.saturating_sub(context);
-        let old_hi = old.end.saturating_add(context).min(before.len() as u32);
-        let new_hi = new.end.saturating_add(context).min(after.len() as u32);
+        let old_hi = old.end.saturating_add(context).min(line_count(before));
+        let new_hi = new.end.saturating_add(context).min(line_count(after));
         if let Some(last) = hunks.last_mut()
             && old_lo <= last.1
             && new_lo <= last.3
@@ -164,12 +165,17 @@ fn emit_unified(
         new_count += tail;
         let old_start = if old_count == 0 { 0 } else { old_lo + 1 };
         let new_start = if new_count == 0 { 0 } else { new_lo + 1 };
-        out.push_str(&format!(
-            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
-        ));
+        let _ = writeln!(
+            out,
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+        );
         out.push_str(&body);
     }
     out
+}
+
+fn line_count(lines: &[&str]) -> u32 {
+    u32::try_from(lines.len()).unwrap_or(u32::MAX)
 }
 
 fn push_diff_line(out: &mut String, prefix: char, lines: &[&str], index: u32) {

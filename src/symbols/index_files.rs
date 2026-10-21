@@ -79,10 +79,10 @@ pub fn index_worktree(root: &Path, cache: Option<&Cache>) -> WorktreeIndex {
     }
     let tree = load_tree(cache, &files);
     WorktreeIndex {
-        files_skipped,
-        truncated,
         files,
         tree,
+        files_skipped,
+        truncated,
     }
 }
 

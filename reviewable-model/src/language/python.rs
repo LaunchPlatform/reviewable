@@ -111,11 +111,7 @@ fn assignment<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
     names_binding(names, ROLE_LOCAL, false)
 }
 
-fn names_binding<'a>(
-    names: Vec<Node<'a>>,
-    role: u8,
-    scope_is_node: bool,
-) -> Option<Definition<'a>> {
+fn names_binding(names: Vec<Node<'_>>, role: u8, scope_is_node: bool) -> Option<Definition<'_>> {
     if names.is_empty() {
         None
     } else {

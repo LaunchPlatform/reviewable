@@ -5,6 +5,7 @@
 //! resolve a name through the symbol table.
 
 use std::collections::HashMap;
+use std::fmt::Write;
 
 pub const NONE: u32 = u32::MAX;
 
@@ -142,7 +143,7 @@ pub struct PackedSite {
     pub qualifier: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
 pub struct PackedFile {
     pub strings: Vec<String>,
     pub symbols: Vec<PackedSym>,
@@ -475,7 +476,7 @@ pub(crate) fn encode_name(name: &str) -> String {
         if plain {
             out.push(byte as char);
         } else {
-            out.push_str(&format!("%{byte:02X}"));
+            let _ = write!(out, "%{byte:02X}");
         }
     }
     if out.is_empty() {

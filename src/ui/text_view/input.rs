@@ -81,7 +81,8 @@ impl crate::ui::ReviewApp {
         let input = pointer_frame(ctx);
         // The bars sit on top of a code row. That press is the toolbar or find control, not a drag.
         let over_find = input.pos.is_some_and(|pos| self.find.covers_pointer(pos));
-        self.code.suppress_press = pointer_over_toolbar(&self.hover, input.pos) || over_find;
+        self.code.suppress_press =
+            pointer_over_toolbar(self.hover.as_ref(), input.pos) || over_find;
         if let Some(pos) = input.pos {
             let near_left =
                 self.left_handle_x.is_finite() && (pos.x - self.left_handle_x).abs() <= 4.0;
@@ -192,7 +193,7 @@ impl crate::ui::ReviewApp {
                     apply_press(&mut self.code.selection, hit, input.shift);
                     self.code.focused = true;
                     self.code.pressed_inside = true;
-                    ctx.memory_mut(|mem| mem.stop_text_input());
+                    ctx.memory_mut(egui::Memory::stop_text_input);
                 }
             }
             PointerIntent::DragText => {
@@ -246,7 +247,7 @@ impl crate::ui::ReviewApp {
             self.code.focused = false;
         }
         if self.code.pressed_inside {
-            ctx.memory_mut(|mem| mem.stop_text_input());
+            ctx.memory_mut(egui::Memory::stop_text_input);
         }
     }
 

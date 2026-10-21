@@ -4,6 +4,8 @@
 //! could not resolve is a candidate list here, or one target when the tree
 //! has a single definition.
 
+use std::fmt::Write;
+
 use crate::address::Focus;
 use crate::address::symbol_focus;
 use crate::model::CALL_METHOD;
@@ -19,7 +21,7 @@ use crate::model::call_owner;
 use crate::model::encode_name;
 use crate::model::resolve_call_site;
 
-#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
 pub struct TreeDef {
     pub path_index: u32,
     pub kind: u8,
@@ -28,7 +30,7 @@ pub struct TreeDef {
     pub symbol: String,
 }
 
-#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
 pub struct TreeCall {
     pub path_index: u32,
     pub name: String,
@@ -48,7 +50,9 @@ pub struct TreeCall {
     pub value: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize,
+)]
 pub struct TreeModel {
     pub paths: Vec<String>,
     pub blob_ids: Vec<String>,
@@ -387,7 +391,7 @@ fn format_symbol(segments: &[crate::address::Segment]) -> String {
         out.push_str(&segment.kind);
         out.push(':');
         out.push_str(&crate::model::encode_name(&segment.name));
-        out.push_str(&format!("@b{}", segment.byte));
+        let _ = write!(out, "@b{}", segment.byte);
     }
     out
 }

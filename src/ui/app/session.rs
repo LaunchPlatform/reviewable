@@ -268,7 +268,7 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn note_split_file(&mut self, path: &str) {
         if self.split_path != path {
-            self.split_path = path.to_owned();
+            path.clone_into(&mut self.split_path);
             if !self.restoring {
                 self.split_ratio = 0.5;
                 self.divider_drag = false;

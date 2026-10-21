@@ -4,6 +4,8 @@
 //! and the structure before the commit is the lower pane. Expand lays those
 //! same inspections out left to right.
 
+use std::fmt::Write;
+
 use super::Center;
 use super::Cmd;
 use super::CursorInfo;
@@ -406,7 +408,6 @@ fn defined_ident(text: &str) -> Option<String> {
                         return Some(name.to_owned());
                     }
                 }
-                continue;
             }
         } else {
             index += 1;
@@ -870,7 +871,7 @@ fn paint_index_status(ui: &mut egui::Ui, session: &super::Session) {
             status.push_str(" Scan stopped early so a large tree stays responsive.");
         }
         if session.index.files_skipped > 0 {
-            status.push_str(&format!(" Skipped {} files.", session.index.files_skipped));
+            let _ = write!(status, " Skipped {} files.", session.index.files_skipped);
         }
         ui.label(status);
     } else {

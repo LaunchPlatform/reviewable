@@ -90,7 +90,7 @@ impl Language for Rust {
 /// `any(foo)`, `map(foo)`, `filter(foo)`, and a callback argument are a bare
 /// name. `any(module::func)` is that path. The callee of `foo()` is not this
 /// shape.
-fn rust_function_value<'a>(node: Node<'a>) -> Option<Vec<Node<'a>>> {
+fn rust_function_value(node: Node<'_>) -> Option<Vec<Node<'_>>> {
     if node.kind() != "identifier" {
         return None;
     }
@@ -101,7 +101,7 @@ fn rust_function_value<'a>(node: Node<'a>) -> Option<Vec<Node<'a>>> {
     Some(qualifiers)
 }
 
-fn value_expression<'a>(node: Node<'a>) -> Option<(Node<'a>, Vec<Node<'a>>)> {
+fn value_expression(node: Node<'_>) -> Option<(Node<'_>, Vec<Node<'_>>)> {
     let mut expr = node;
     let mut qualifiers = Vec::new();
     if let Some(parent) = node.parent()
@@ -123,7 +123,7 @@ fn value_expression<'a>(node: Node<'a>) -> Option<(Node<'a>, Vec<Node<'a>>)> {
     Some((expr, qualifiers))
 }
 
-fn path_qualifiers<'a>(scoped: Node<'a>) -> Option<Vec<Node<'a>>> {
+fn path_qualifiers(scoped: Node<'_>) -> Option<Vec<Node<'_>>> {
     let mut out = Vec::new();
     let path = scoped.child_by_field_name("path")?;
     push_qualifier(path, &mut out)?;
@@ -195,7 +195,7 @@ fn impl_item<'a>(node: Node<'a>, src: &str) -> Definition<'a> {
     })
 }
 
-fn binding<'a>(node: Node<'a>) -> Option<Definition<'a>> {
+fn binding(node: Node<'_>) -> Option<Definition<'_>> {
     let mut names = Vec::new();
     syntax::pattern_names(node, &mut names);
     if names.is_empty() {

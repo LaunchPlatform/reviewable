@@ -5,6 +5,7 @@
 //! name.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use tree_sitter::Node;
 use tree_sitter::Parser;
@@ -79,7 +80,7 @@ struct Ctx<'a> {
     sites: Vec<PackedSite>,
     field_spans: Vec<(u32, u32)>,
     method_spans: Vec<(u32, u32)>,
-    def_bytes: HashSetBytes,
+    def_bytes: HashSet<u32>,
     container: u32,
     scope_end: u32,
     stack: Vec<u8>,
@@ -95,26 +96,6 @@ struct ValueUse {
     qualifiers: Vec<u32>,
 }
 
-struct HashSetBytes {
-    inner: HashMap<u32, ()>,
-}
-
-impl HashSetBytes {
-    fn new() -> Self {
-        Self {
-            inner: HashMap::new(),
-        }
-    }
-
-    fn insert(&mut self, byte: u32) {
-        self.inner.insert(byte, ());
-    }
-
-    fn contains(&self, byte: u32) -> bool {
-        self.inner.contains_key(&byte)
-    }
-}
-
 pub fn extract_with(parser: &mut Parser, lang: &dyn Language, src: &str) -> Option<Extracted> {
     let tree = parser.parse(src, None)?;
     let mut ctx = Ctx {
@@ -126,7 +107,7 @@ pub fn extract_with(parser: &mut Parser, lang: &dyn Language, src: &str) -> Opti
         sites: Vec::new(),
         field_spans: Vec::new(),
         method_spans: Vec::new(),
-        def_bytes: HashSetBytes::new(),
+        def_bytes: HashSet::new(),
         container: NONE,
         scope_end: u32::try_from(src.len()).unwrap_or(u32::MAX),
         stack: Vec::new(),
@@ -308,9 +289,7 @@ fn apply_container(node: Node<'_>, ctx: &mut Ctx<'_>, spec: Container<'_>) -> bo
         return false;
     }
     let role = fn_role(ctx, spec.kind, spec.role);
-    let Some((name_id, name_node, name_end)) = placed_name(ctx, node, spec.name) else {
-        return false;
-    };
+    let (name_id, name_node, name_end) = placed_name(ctx, node, spec.name);
     let name_byte = name_node
         .map(start_byte)
         .unwrap_or_else(|| start_byte(node));
@@ -334,22 +313,22 @@ fn placed_name<'a>(
     ctx: &mut Ctx<'_>,
     node: Node<'a>,
     spec_name: SymbolName<'a>,
-) -> Option<(u32, Option<Node<'a>>, u32)> {
+) -> (u32, Option<Node<'a>>, u32) {
     match spec_name {
         SymbolName::Unnamed => {
             let id = intern(ctx, "_");
-            Some((id, None, start_byte(node)))
+            (id, None, start_byte(node))
         }
         SymbolName::Label { text, at } => {
             let id = intern(ctx, &text);
-            Some((id, Some(at), end_byte(at)))
+            (id, Some(at), end_byte(at))
         }
         SymbolName::Node(name_at) => {
             let lang = ctx.lang;
             if !lang.is_ident(name_at.kind()) && first_type_ident(name_at).is_none() {
                 let text = collapse(node_text(name_at, ctx.src).unwrap_or("_"));
                 let id = intern(ctx, &text);
-                Some((id, Some(name_at), end_byte(name_at)))
+                (id, Some(name_at), end_byte(name_at))
             } else {
                 let leaf = if lang.is_ident(name_at.kind()) {
                     name_at
@@ -358,7 +337,7 @@ fn placed_name<'a>(
                 };
                 let text = node_text(leaf, ctx.src).unwrap_or("_").to_owned();
                 let id = intern(ctx, &text);
-                Some((id, Some(leaf), end_byte(leaf)))
+                (id, Some(leaf), end_byte(leaf))
             }
         }
     }
@@ -568,7 +547,7 @@ fn walk_children_except(node: Node<'_>, ctx: &mut Ctx<'_>, skip_start: u32) {
 
 fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
     let start = start_byte(node);
-    if ctx.def_bytes.contains(start) {
+    if ctx.def_bytes.contains(&start) {
         return;
     }
     let Some(text) = node_text(node, ctx.src) else {

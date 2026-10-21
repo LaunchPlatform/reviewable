@@ -4,12 +4,11 @@ use super::HOVER_PAD;
 use super::row::token_rect;
 use crate::ui::Hover;
 
-pub(super) fn pointer_over_toolbar(hover: &Option<Hover>, pos: Option<egui::Pos2>) -> bool {
+pub(super) fn pointer_over_toolbar(hover: Option<&Hover>, pos: Option<egui::Pos2>) -> bool {
     let Some(pos) = pos else {
         return false;
     };
     hover
-        .as_ref()
         .and_then(|hover| hover.bar)
         .is_some_and(|rect| rect.expand(4.0).contains(pos))
 }

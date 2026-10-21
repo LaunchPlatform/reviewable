@@ -147,11 +147,7 @@ impl SymbolIndex {
             let Some(index) = self.symbol_position(file_index, packed) else {
                 continue;
             };
-            if self
-                .symbols
-                .get(index)
-                .is_some_and(|symbol| symbol.is_function())
-            {
+            if self.symbols.get(index).is_some_and(Symbol::is_function) {
                 found.push(index);
             }
         }
@@ -250,11 +246,7 @@ impl SymbolIndex {
             let Some(index) = self.symbol_position(file_index, packed) else {
                 continue;
             };
-            if self
-                .symbols
-                .get(index)
-                .is_some_and(|symbol| symbol.is_function())
-            {
+            if self.symbols.get(index).is_some_and(Symbol::is_function) {
                 found.push(index);
             }
         }

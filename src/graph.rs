@@ -556,7 +556,7 @@ fn edge_points(from: &PlacedNode, to: &PlacedNode) -> Vec<(f32, f32)> {
     if (x1 - x2).abs() < 1.0 {
         vec![(x1, y1), (x2, y2)]
     } else {
-        let mid = (y1 + y2) / 2.0;
+        let mid = f32::midpoint(y1, y2);
         vec![(x1, y1), (x1, mid), (x2, mid), (x2, y2)]
     }
 }

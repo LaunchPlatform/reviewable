@@ -764,7 +764,7 @@ mod tests {
             path: caller.path.clone(),
             line: caller.start_line,
             name: caller.name.clone(),
-            address: caller.address.clone(),
+            address: caller.address,
             pane: super::super::explain::ExplainPane::Current,
         });
         assert_eq!(app.tabs.active().view.name, "caller");
@@ -890,7 +890,7 @@ mod tests {
             path: other.path.clone(),
             line: other.start_line,
             name: other.name.clone(),
-            address: other.address.clone(),
+            address: other.address,
             pane: super::super::explain::ExplainPane::Current,
         });
         assert_eq!(app.tabs.active().view.name, "other");

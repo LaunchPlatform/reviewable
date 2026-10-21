@@ -46,7 +46,7 @@ struct RawSpan {
 
 pub fn can_highlight(path: &str) -> bool {
     reviewable_model::for_path(Path::new(path))
-        .and_then(|lang| lang.highlight_query())
+        .and_then(reviewable_model::Language::highlight_query)
         .is_some()
 }
 
