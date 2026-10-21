@@ -824,8 +824,8 @@ fn gix_merge_base(root: &Path, base: &str, review: &str) -> Result<Option<String
         .map_err(gix_err)?
         .detach();
     match repo.merge_base(one, two) {
-        Ok(id) => Ok(Some(id.to_string())),
-        Err(gix::repository::merge_base::Error::NotFound { .. }) => Ok(None),
+        Ok(Some(id)) => Ok(Some(id.to_string())),
+        Ok(None) => Ok(None),
         Err(err) => Err(gix_err(err)),
     }
 }
@@ -857,8 +857,8 @@ fn gix_name_status(
         .map_err(gix_err)?
         .detach();
     let (three_dot, old_id) = match repo.merge_base(base_id, review_id) {
-        Ok(id) => (true, id.detach()),
-        Err(gix::repository::merge_base::Error::NotFound { .. }) => (false, base_id),
+        Ok(Some(id)) => (true, id.detach()),
+        Ok(None) => (false, base_id),
         Err(err) => return Err(gix_err(err)),
     };
     let old_tree = repo
@@ -1000,21 +1000,9 @@ fn count_line_delta(old: &[u8], new: &[u8]) -> (u32, u32) {
     if old == new {
         return (0, 0);
     }
-    let input = gix::diff::blob::intern::InternedInput::new(old.as_ref(), new.as_ref());
-    let changes = gix::diff::blob::diff(
-        gix::diff::blob::Algorithm::Histogram,
-        &input,
-        ChangeList {
-            changes: Vec::new(),
-        },
-    );
-    let mut added = 0u32;
-    let mut removed = 0u32;
-    for (old_range, new_range) in changes {
-        removed = removed.saturating_add(old_range.end.saturating_sub(old_range.start));
-        added = added.saturating_add(new_range.end.saturating_sub(new_range.start));
-    }
-    (added, removed)
+    let input = gix::diff::blob::InternedInput::new(old.as_ref(), new.as_ref());
+    let diff = gix::diff::blob::Diff::compute(gix::diff::blob::Algorithm::Histogram, &input);
+    (diff.count_additions(), diff.count_removals())
 }
 
 fn git_name_status(
@@ -1064,8 +1052,8 @@ fn gix_file_diff(
         .detach();
     let old_rev = if three_dot {
         match repo.merge_base(base_id, review_id) {
-            Ok(id) => id.to_string(),
-            Err(gix::repository::merge_base::Error::NotFound { .. }) => base.to_owned(),
+            Ok(Some(id)) => id.to_string(),
+            Ok(None) => base.to_owned(),
             Err(err) => return Err(gix_err(err)),
         }
     } else {
@@ -1187,14 +1175,12 @@ fn diff_sides(old: Option<&[u8]>, new: Option<&[u8]>, context: u32) -> Result<St
     if old == new {
         return Ok(identical_unified(&new));
     }
-    let input = gix::diff::blob::intern::InternedInput::new(old.as_ref(), new.as_ref());
-    let changes = gix::diff::blob::diff(
-        gix::diff::blob::Algorithm::Histogram,
-        &input,
-        ChangeList {
-            changes: Vec::new(),
-        },
-    );
+    let input = gix::diff::blob::InternedInput::new(old.as_ref(), new.as_ref());
+    let diff = gix::diff::blob::Diff::compute(gix::diff::blob::Algorithm::Histogram, &input);
+    let changes: Vec<(Range<u32>, Range<u32>)> = diff
+        .hunks()
+        .map(|hunk| (hunk.before.clone(), hunk.after.clone()))
+        .collect();
     let before = side_lines(&input, true);
     let after = side_lines(&input, false);
     let text = cap_diff(emit_unified(&before, &after, &changes, context));
@@ -1214,28 +1200,21 @@ fn unified_has_text_line(text: &str) -> bool {
         .any(|line| matches!(line.chars().next(), Some('+' | '-' | ' ')))
 }
 
-struct ChangeList {
-    changes: Vec<(Range<u32>, Range<u32>)>,
-}
-
-impl gix::diff::blob::Sink for ChangeList {
-    type Out = Vec<(Range<u32>, Range<u32>)>;
-
-    fn process_change(&mut self, before: Range<u32>, after: Range<u32>) {
-        self.changes.push((before, after));
-    }
-
-    fn finish(self) -> Self::Out {
-        self.changes
-    }
-}
-
 fn side_lines<'a>(
-    input: &'a gix::diff::blob::intern::InternedInput<&str>,
+    input: &'a gix::diff::blob::InternedInput<&'a str>,
     before: bool,
 ) -> Vec<&'a str> {
     let tokens = if before { &input.before } else { &input.after };
-    tokens.iter().map(|token| input.interner[*token]).collect()
+    tokens
+        .iter()
+        .map(|token| line_without_terminator(input.interner[*token]))
+        .collect()
+}
+
+/// Line tokens include the terminator. The unified diff adds its own newline.
+fn line_without_terminator(token: &str) -> &str {
+    let token = token.strip_suffix('\n').unwrap_or(token);
+    token.strip_suffix('\r').unwrap_or(token)
 }
 
 /// A change belongs in this hunk. An empty side is an insertion or deletion
