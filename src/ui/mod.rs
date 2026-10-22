@@ -47,6 +47,8 @@ pub struct ReviewApp {
     styled: bool,
     sidebar_width: f32,
     explain_width: f32,
+    /// Share of the stacked Explain height given to the current commit.
+    explain_stack_ratio: f32,
     split_ratio: f32,
     split_path: String,
     split_divider: Option<egui::Rect>,

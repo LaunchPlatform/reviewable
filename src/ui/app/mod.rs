@@ -16,7 +16,6 @@ use layout::LEFT_MIN;
 use layout::clamp_width;
 use layout::column_drag;
 use layout::column_rects;
-use layout::column_ui;
 use layout::column_widths;
 use layout::handle_rect;
 use layout::jump_pulse;
@@ -31,6 +30,8 @@ mod session;
 
 pub(super) use icons::icon_button;
 pub(super) use icons::phosphor_icon;
+pub(super) use layout::column_ui;
+pub(super) use layout::drag_handle;
 
 impl super::ReviewApp {
     pub fn new(path: Option<String>) -> Self {
@@ -55,6 +56,7 @@ impl super::ReviewApp {
             styled: false,
             sidebar_width: 280.0,
             explain_width: 360.0,
+            explain_stack_ratio: 0.5,
             split_ratio: 0.5,
             split_path: String::new(),
             split_divider: None,

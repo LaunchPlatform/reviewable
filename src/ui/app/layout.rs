@@ -126,7 +126,7 @@ pub(super) fn column_rects(area: egui::Rect, widths: ColumnWidths) -> ColumnRect
     }
 }
 
-pub(super) fn column_ui(
+pub(in crate::ui) fn column_ui(
     parent: &mut egui::Ui,
     rect: egui::Rect,
     id: &str,
@@ -152,16 +152,26 @@ pub(super) fn handle_rect(x: f32, area: egui::Rect) -> egui::Rect {
     )
 }
 
-pub(super) fn column_drag(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> Option<f32> {
+/// A drag handle over `rect`. Shows `cursor` on hover and returns the pointer while dragged.
+pub(in crate::ui) fn drag_handle(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: egui::Rect,
+    cursor: egui::CursorIcon,
+) -> Option<egui::Pos2> {
     let response = ui.interact(rect, egui::Id::unique(id), egui::Sense::drag());
     if response.hovered() || response.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        ui.ctx().set_cursor_icon(cursor);
     }
     if response.dragged() {
-        response.interact_pointer_pos().map(|pos| pos.x)
+        response.interact_pointer_pos()
     } else {
         None
     }
+}
+
+pub(super) fn column_drag(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> Option<f32> {
+    drag_handle(ui, id, rect, egui::CursorIcon::ResizeHorizontal).map(|pos| pos.x)
 }
 
 pub(super) fn jump_pulse(jump: Option<&JumpMotion>, now: f64) -> f32 {

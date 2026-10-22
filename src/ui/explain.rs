@@ -173,6 +173,60 @@ pub(super) fn pane_salt(pane: ExplainPane) -> &'static str {
     }
 }
 
+/// Least height of a stacked pane: the title and a few lines of structure.
+const STACK_PANE_MIN: f32 = 96.0;
+/// Height of the draggable divider between the stacked panes.
+const STACK_GAP: f32 = 12.0;
+const STACK_DIVIDER_ID: &str = "explain-stack-divider";
+
+/// Upper pane height for `ratio` of `total`, the height both panes share.
+///
+/// Each pane keeps [`STACK_PANE_MIN`]. A panel too short for two minimums is
+/// split evenly, so neither pane collapses to zero while the other keeps a
+/// stored share.
+fn stacked_upper_height(total: f32, ratio: f32) -> f32 {
+    let total = total.max(0.0);
+    if total < 2.0 * STACK_PANE_MIN {
+        return total * 0.5;
+    }
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    (total * ratio).clamp(STACK_PANE_MIN, total - STACK_PANE_MIN)
+}
+
+/// Upper pane, divider, and lower pane. They share edges and fill `area`.
+fn stacked_rects(area: egui::Rect, ratio: f32) -> [egui::Rect; 3] {
+    let height = area.height().max(0.0);
+    let gap = height.min(STACK_GAP);
+    let split = area.top() + stacked_upper_height(height - gap, ratio);
+    let upper = egui::Rect::from_min_max(area.left_top(), egui::pos2(area.right(), split));
+    let divider = egui::Rect::from_min_max(
+        egui::pos2(area.left(), split),
+        egui::pos2(area.right(), split + gap),
+    );
+    let lower = egui::Rect::from_min_max(
+        egui::pos2(area.left(), split + gap),
+        egui::pos2(area.right(), area.bottom().max(split + gap)),
+    );
+    [upper, divider, lower]
+}
+
+/// Share for the upper pane after the divider is dragged to `pointer_y`.
+///
+/// The result is what the panes show, so it already holds both minimums. A
+/// panel too short to honor them keeps `current`.
+fn dragged_stack_ratio(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
+    let total = area.height() - STACK_GAP;
+    if total < 2.0 * STACK_PANE_MIN {
+        return current;
+    }
+    let wanted = (pointer_y - STACK_GAP * 0.5 - area.top()) / total;
+    stacked_upper_height(total, wanted) / total
+}
+
 /// Height of the graph strip inside a pane, leaving room for the structure text.
 fn graph_strip_height(available: f32) -> f32 {
     let reserve = 120.0;
@@ -672,6 +726,7 @@ fn paint_paired(
     ui: &mut egui::Ui,
     layout: ExplainLayout,
     paint: &ExplainPaint<'_>,
+    stack_ratio: &mut f32,
     cmds: &mut Vec<Cmd>,
 ) -> Option<String> {
     let regions = match layout {
@@ -704,30 +759,33 @@ fn paint_paired(
         });
         return node_hover;
     }
-    let height = ui.available_height().max(1.0);
-    let half = ((height - gap) * 0.5).max(1.0);
-    for (index_n, region) in regions.iter().enumerate() {
-        if index_n == 1 {
-            ui.separator();
-        }
-        let Some(pane) = pane_in_region(layout, *region) else {
+    let area = ui.available_rect_before_wrap();
+    let [upper, divider, lower] = stacked_rects(area, *stack_ratio);
+    for (region, rect, salt) in [
+        (regions[0], upper, "explain-upper"),
+        (regions[1], lower, "explain-lower"),
+    ] {
+        let Some(pane) = pane_in_region(layout, region) else {
             continue;
         };
-        let pane_height = if index_n == 0 {
-            half
-        } else {
-            ui.available_height().max(1.0)
-        };
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), pane_height),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                if let Some(id) = paint_pane(ui, pane, paint, cmds) {
-                    node_hover = Some(id);
-                }
-            },
-        );
+        super::app::column_ui(ui, rect, salt, |ui| {
+            if let Some(id) = paint_pane(ui, pane, paint, cmds) {
+                node_hover = Some(id);
+            }
+        });
     }
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter()
+        .hline(divider.x_range(), divider.center().y, stroke);
+    if let Some(pos) = super::app::drag_handle(
+        ui,
+        STACK_DIVIDER_ID,
+        divider,
+        egui::CursorIcon::ResizeVertical,
+    ) {
+        *stack_ratio = dragged_stack_ratio(area, pos.y, *stack_ratio);
+    }
+    ui.advance_cursor_after_rect(area);
     node_hover
 }
 
@@ -809,6 +867,7 @@ impl super::ReviewApp {
                     lines,
                     editor_symbol,
                 },
+                &mut self.explain_stack_ratio,
                 cmds,
             );
         }
@@ -1248,6 +1307,168 @@ mod tests {
         assert_eq!(
             caller_name(call_path_in(&panes, right).unwrap()),
             "from_added"
+        );
+    }
+
+    #[test]
+    fn stacked_panes_keep_their_minimums_fill_the_panel_and_never_collapse() {
+        let fits = 2.0 * super::STACK_PANE_MIN + super::STACK_GAP;
+        for height in [0.0, 40.0, 150.0, fits - 1.0, fits, 400.0, 900.0, 2400.0] {
+            for ratio in [-1.0, 0.0, 0.1, 0.5, 0.9, 1.0, 5.0, f32::NAN] {
+                let area =
+                    egui::Rect::from_min_size(egui::pos2(10.0, 30.0), egui::vec2(320.0, height));
+                let [upper, divider, lower] = super::stacked_rects(area, ratio);
+                let case = format!("height {height} ratio {ratio}");
+                assert!(upper.height() >= 0.0 && lower.height() >= 0.0, "{case}");
+                assert!((upper.top() - area.top()).abs() < 0.01, "{case}");
+                assert!((upper.bottom() - divider.top()).abs() < 0.01, "{case}");
+                assert!((divider.bottom() - lower.top()).abs() < 0.01, "{case}");
+                assert!((lower.bottom() - area.bottom()).abs() < 0.01, "{case}");
+                if height >= fits {
+                    assert!(upper.height() >= super::STACK_PANE_MIN - 0.01, "{case}");
+                    assert!(lower.height() >= super::STACK_PANE_MIN - 0.01, "{case}");
+                } else {
+                    assert!(
+                        (upper.height() - lower.height()).abs() < 0.01,
+                        "{case}: a short panel splits evenly"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stored_share_survives_a_resize_and_a_drag_clamps_at_each_minimum() {
+        let area = |height: f32| {
+            egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(300.0, height))
+        };
+        let tall = area(800.0);
+        let total = tall.height() - super::STACK_GAP;
+        let pointer = tall.top() + total * 0.7 + super::STACK_GAP * 0.5;
+        let ratio = super::dragged_stack_ratio(tall, pointer, 0.5);
+        assert!((ratio - 0.7).abs() < 0.001, "got {ratio}");
+        for height in [500.0, 800.0, 1600.0] {
+            let [upper, _, lower] = super::stacked_rects(area(height), ratio);
+            let share = upper.height() / (upper.height() + lower.height());
+            assert!(
+                (share - 0.7).abs() < 0.001,
+                "height {height}: share {share}"
+            );
+        }
+
+        let bottom = super::dragged_stack_ratio(tall, tall.bottom() + 400.0, 0.5);
+        let [_, _, lower] = super::stacked_rects(tall, bottom);
+        assert!((lower.height() - super::STACK_PANE_MIN).abs() < 0.01);
+        let top = super::dragged_stack_ratio(tall, tall.top() - 400.0, 0.5);
+        let [upper, _, _] = super::stacked_rects(tall, top);
+        assert!((upper.height() - super::STACK_PANE_MIN).abs() < 0.01);
+        // Once the window grows, the dragged-down share gives the lower pane more than its minimum.
+        let [_, _, grown] = super::stacked_rects(area(1600.0), bottom);
+        assert!(grown.height() > super::STACK_PANE_MIN + 50.0);
+
+        let short = area(150.0);
+        assert!(
+            (super::dragged_stack_ratio(short, short.bottom(), 0.4) - 0.4).abs() < f32::EPSILON
+        );
+    }
+
+    /// One real frame of the stacked panes. Returns the area they filled and the cursor.
+    fn run_stack_frame(
+        ctx: &egui::Context,
+        ratio: &mut f32,
+        time: f64,
+        pos: Option<egui::Pos2>,
+        press: Option<bool>,
+    ) -> (egui::Rect, egui::CursorIcon) {
+        let mut events = Vec::new();
+        if let Some(pos) = pos {
+            events.push(egui::Event::PointerMoved(pos));
+            if let Some(pressed) = press {
+                events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 700.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let panes = super::ExplainPanes::default();
+        let index = crate::symbols::SymbolIndex::default();
+        let mut area = egui::Rect::NOTHING;
+        let output = ctx.run_ui(input, |ui| {
+            area = ui.available_rect_before_wrap();
+            let paint = super::ExplainPaint {
+                panes: &panes,
+                index: &index,
+                file: "",
+                lines: &[],
+                editor_symbol: None,
+            };
+            let mut cmds = Vec::new();
+            let _ = super::paint_paired(ui, ExplainLayout::Stacked, &paint, ratio, &mut cmds);
+        });
+        let cursor = output.platform_output.cursor_icon;
+        output.drop_without_applying_deltas();
+        (area, cursor)
+    }
+
+    #[test]
+    fn dragging_the_stack_divider_grows_the_current_pane() {
+        let ctx = egui::Context::default();
+        let mut ratio = 0.5;
+        let (area, _) = run_stack_frame(&ctx, &mut ratio, 0.1, None, None);
+        let [before, divider, _] = super::stacked_rects(area, ratio);
+        let grab = divider.center();
+        let (_, cursor) = run_stack_frame(&ctx, &mut ratio, 0.2, Some(grab), None);
+        assert_eq!(cursor, egui::CursorIcon::ResizeVertical);
+        run_stack_frame(&ctx, &mut ratio, 0.3, Some(grab), Some(true));
+        let mut at = grab;
+        for (step, time) in [0.4, 0.5, 0.6].into_iter().enumerate() {
+            at = egui::pos2(grab.x, grab.y + 60.0 * (step as f32 + 1.0));
+            run_stack_frame(&ctx, &mut ratio, time, Some(at), None);
+        }
+        run_stack_frame(&ctx, &mut ratio, 0.7, Some(at), Some(false));
+        let [after, divider_after, lower] = super::stacked_rects(area, ratio);
+        assert!(
+            (after.height() - before.height() - 180.0).abs() < 1.0,
+            "upper pane went from {} to {}",
+            before.height(),
+            after.height()
+        );
+        assert!((divider_after.center().y - at.y).abs() < 1.0);
+        assert!(lower.height() >= super::STACK_PANE_MIN - 0.01);
+
+        let away = egui::pos2(grab.x, area.top() + 20.0);
+        let (_, cursor) = run_stack_frame(&ctx, &mut ratio, 0.8, Some(away), None);
+        assert_ne!(cursor, egui::CursorIcon::ResizeVertical);
+        let kept = ratio;
+        run_stack_frame(&ctx, &mut ratio, 0.9, Some(away), Some(true));
+        run_stack_frame(
+            &ctx,
+            &mut ratio,
+            1.0,
+            Some(egui::pos2(away.x, away.y + 200.0)),
+            None,
+        );
+        run_stack_frame(
+            &ctx,
+            &mut ratio,
+            1.1,
+            Some(egui::pos2(away.x, away.y + 200.0)),
+            Some(false),
+        );
+        assert!(
+            (ratio - kept).abs() < f32::EPSILON,
+            "a drag inside the current pane moved the divider"
         );
     }
 }
