@@ -4,7 +4,7 @@
 
 ## Summary
 
-The three largest modules (`ui/text_view.rs`, `symbols.rs`, `git.rs`) and four more are now directories of small files with one job each. The `git` → `symbols` → `index_files` → `git` module cycle is gone. The gate is green: fmt, clippy with `-D warnings`, 162 tests (144 on `master`), `cargo deny check`, and rustdoc with `-D warnings`. Fifteen more Clippy lints are enforced in the workspace. Three bugs were found and fixed. Each has a test that fails without the fix.
+The three largest modules (`ui/text_view.rs`, `symbols.rs`, `git.rs`) and four more are now directories of small files with one job each. The `git` → `symbols` → `index_files` → `git` module cycle is gone. The gate is green: fmt, clippy with `-D warnings`, 163 tests (144 on `master`), `cargo deny check`, and rustdoc with `-D warnings`. Fifteen more Clippy lints are enforced in the workspace. Three bugs were found and fixed, and one regression the split itself caused was found after the merge and fixed (see [Regression: Ctrl+click on a `self` call into another file](#regression-ctrlclick-on-a-self-call-into-another-file)). Each has a test that fails without the fix.
 
 - A SHA-256 repository was indexed with SHA-1 blob ids, because this gitoxide build cannot open it and there was no fallback for the object format.
 - With a wide stored Explain width, shrinking the window squeezed the center diff to zero width.
@@ -42,7 +42,7 @@ Problems found on review:
 
 | Tool | Before | After |
 | --- | --- | --- |
-| `cargo build` / `cargo test` | green, 139 tests | green, 157 tests; 162 after the merge |
+| `cargo build` / `cargo test` | green, 139 tests | green, 157 tests; 163 after the merge and the regression fix |
 | `cargo fmt --check` | clean | clean |
 | `cargo clippy --all-targets --all-features -D warnings` | clean | clean, with 15 more lints enforced |
 | Clippy pedantic + nursery survey | 396 findings | 337 findings; 347 after the merge |
@@ -216,6 +216,7 @@ All other commits only move code.
 - The binary backend reports a rename or copy status as one letter (`R`, `C`), like gitoxide, instead of `R100`. The sidebar already drew only the first letter, so nothing on screen changes. (`c1fc55a`)
 - The center column keeps its minimum width when a stored Explain width is wider than the window allows. Before, the center could collapse to zero after the window shrank. (`66fbdd9`)
 - `WorktreeError` is a typed error for the working-tree reads. Its messages are the same strings as before.
+- A `self.method()` call resolves to a method on another impl block of the same type in any file, however each impl writes the type's path. The tree cache format moved to `v4`, so trees cached with the old targets are rebuilt.
 
 ## Review rounds
 
@@ -241,7 +242,7 @@ Round 3, after writing this report:
 
 ## Tests and coverage
 
-162 tests pass after the merge: 147 in `reviewable`, 15 in `reviewable-model`. `master` at `dc7d1e6` has 144. Before the merge the branch had 157 against 139 on `master` at `64a31e2`. Every test on `master` is on this branch, under the same name or, for the two `git.rs` tests that moved to `worktree.rs` and `git/cli_output.rs`, split by module. New tests:
+163 tests pass after the merge and the regression fix: 148 in `reviewable`, 15 in `reviewable-model`. `master` at `dc7d1e6` has 144. Before the merge the branch had 157 against 139 on `master` at `64a31e2`. Every test on `master` is on this branch, under the same name or, for the two `git.rs` tests that moved to `worktree.rs` and `git/cli_output.rs`, split by module. New tests:
 
 - `gitoxide_and_the_binary_agree_on_a_diverged_history`. It runs `toplevel`, `branches`, `default_branch`, `current_branch`, `merge_base`, `name_status`, `file_diff`, `blob_text`, and `object_hash` on both backends against one repository with an add, edit, delete, and rename, and requires the same result.
 - `both_backends_use_a_two_dot_diff_without_a_merge_base` and `the_binary_reports_a_missing_blob_and_rejects_a_missing_rev`.
@@ -304,6 +305,18 @@ Git merged `reviewable-model/src/model.rs`, `reviewable-model/src/tree.rs` (the 
 Master's tests came across unchanged except for module paths. That includes the frame-driven gesture and wheel tests, which run `begin_frame_selection`, `paint_center`, and `finish_frame_selection` on a real `egui::Context`. Master deleted three claim-level pointer tests and replaced them with those frame tests, and the merge drops them as well. The pedantic survey rose from 337 to 347. All ten new findings are in the ported code, and none of them is an enforced lint.
 
 Smoke test after the merge, on the same setup as below: the window listed 69 changed files and indexed 72 files and 8,991 symbols. A drag on a code row selected the word under it and opened the hover toolbar. A wheel with the pointer over the toolbar scrolled the code from line 1 to line 23. The close button exited the app with no panic.
+
+## Regression: Ctrl+click on a `self` call into another file
+
+After the merge, Ctrl+click on `self.navigate(dest, new_tab)` in `ui/app/commands.rs` did not jump, although Explain listed call paths into `navigate`. On `master` the same click in `ui/app.rs` jumps to `ui/tabs.rs`.
+
+Cause: a method call on `self` that the file cannot resolve falls back to the cross-file tree. The tree matched the caller's impl type to the callee's impl type as written text. On `master` every impl was spelled `impl super::ReviewApp`, so the text matched by coincidence. The split files under `ui/app/` and `ui/text_view/input.rs` have to write `impl crate::ui::ReviewApp`, because `super` is a different module there, and `ui/tabs.rs` still writes `super::ReviewApp`. The two strings differ, so the call had no target. Explain showed some call paths only because `ui/call_path.rs` also writes `super::ReviewApp`. The callers `apply` in `commands.rs` and `ui` in `ui/app/mod.rs` were missing from it for the same reason, and appear after the fix.
+
+Scope: 35 of the 161 `self.method(` calls in `src/` lost their jump. Examples are `navigate`, `jumped_view`, `remember_visit`, and the tab commands in `commands.rs`, and `poll_index`, `sync_find_view`, and `apply` in `ui/app/mod.rs`. `set_review`, `open_input`, and `set_base` still worked, because `commands.rs` and `session.rs` both write `crate::ui::ReviewApp`. On `master` all of these calls resolved.
+
+Fix (in `reviewable-model`): impl types match by `type_key`, the bare type name. The trait of `Trait for Type`, a reference, a lifetime, generic arguments, and the module path are dropped before the compare. Both the cross-file tree lookup and the same-file impl scope use it. If two different types share the name and both define the method, the call stays unresolved rather than jumping to a guess. After the fix all 161 calls resolve. `self_call_resolves_to_a_method_in_another_file_that_names_the_type_by_another_path` covers this case, a trait impl on `&'a mut` of the type, an unknown receiver, and the tie, and it fails without the fix. The cache's `FORMAT_VERSION` is now `v4`. The tree cache is keyed by file contents only, so without the bump an unchanged repository would keep the old targets.
+
+Smoke test: Ctrl+click on `navigate` in `ui/app/commands.rs` opened `ui/tabs.rs` at line 121 on `pub(super) fn navigate`.
 
 ## Remaining issues
 

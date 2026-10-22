@@ -909,6 +909,58 @@ pub(crate) fn implemented_type(label: &str) -> &str {
         .unwrap_or(label)
 }
 
+/// The bare type name a `self` call matches across impl blocks.
+///
+/// `Trait for Type` is `Type`. A reference, a lifetime, generic arguments, and
+/// the module path are dropped, so `impl super::App` in one module and
+/// `impl crate::ui::App<T>` in another are the same type. Two different types
+/// with one name share the key. The caller then sees two methods and leaves
+/// the call unresolved.
+pub(crate) fn type_key(label: &str) -> &str {
+    let mut ty = implemented_type(label).trim();
+    loop {
+        let before = ty;
+        ty = ty.trim_start_matches(['&', '*']).trim_start();
+        if ty.starts_with('\'') {
+            ty = ty
+                .split_once(char::is_whitespace)
+                .map_or("", |(_, rest)| rest);
+        }
+        for prefix in ["mut ", "const ", "dyn "] {
+            ty = ty.strip_prefix(prefix).unwrap_or(ty).trim_start();
+        }
+        if ty == before {
+            break;
+        }
+    }
+    let ty = ty.split('<').next().unwrap_or(ty);
+    ty.rsplit("::").next().unwrap_or(ty).trim()
+}
+
+/// The text `encode_name` encoded.
+pub(crate) fn decode_name(encoded: &str) -> String {
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes
+            .get(index + 1..index + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[index], hex) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                index += 3;
+            }
+            (byte, _) => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Impl blocks of the same type as `type_id`, or just that symbol.
 ///
 /// Rust methods live on the impl, not on the struct. `self.method(` inside
@@ -920,7 +972,7 @@ fn type_scope(file: &PackedFile, type_id: u32) -> Vec<u32> {
     if symbol.kind != KIND_IMPL {
         return vec![type_id];
     }
-    let ty = implemented_type(site_string(file, symbol.name)).to_owned();
+    let ty = type_key(site_string(file, symbol.name)).to_owned();
     if ty.is_empty() {
         return vec![type_id];
     }
@@ -929,7 +981,7 @@ fn type_scope(file: &PackedFile, type_id: u32) -> Vec<u32> {
         if other.kind != KIND_IMPL {
             continue;
         }
-        if implemented_type(site_string(file, other.name)) == ty {
+        if type_key(site_string(file, other.name)) == ty {
             ids.push(u32::try_from(index).unwrap_or(NONE));
         }
     }

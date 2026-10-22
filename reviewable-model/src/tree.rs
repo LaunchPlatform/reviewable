@@ -18,8 +18,10 @@ use crate::model::REF_CALL;
 use crate::model::REF_VALUE;
 use crate::model::ResolvedId;
 use crate::model::call_owner;
+use crate::model::decode_name;
 use crate::model::encode_name;
 use crate::model::resolve_call_site;
+use crate::model::type_key;
 
 #[derive(Clone, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
 pub struct TreeDef {
@@ -297,9 +299,12 @@ fn name_defs_of<'a>(
 }
 
 fn methods_on<'a>(hits: Vec<&'a TreeDef>, owner: &str) -> Vec<&'a TreeDef> {
-    let encoded = encode_name(owner);
+    let owner = type_key(owner);
+    if owner.is_empty() {
+        return Vec::new();
+    }
     hits.into_iter()
-        .filter(|def| on_type(&def.symbol, &encoded))
+        .filter(|def| on_type(&def.symbol, owner))
         .collect()
 }
 
@@ -341,27 +346,13 @@ fn bare_visible(def: &TreeDef) -> bool {
     parent_kind_and_name(&def.symbol).is_none()
 }
 
-fn on_type(symbol: &str, owner_encoded: &str) -> bool {
+/// A method of the type keyed `owner`. Impl labels match by [`type_key`], so
+/// the impls of one type in different files agree however each names it.
+fn on_type(symbol: &str, owner: &str) -> bool {
     let Some((kind, name)) = parent_kind_and_name(symbol) else {
         return false;
     };
-    if !is_type_address_kind(kind) {
-        return false;
-    }
-    let name = if kind == "impl" {
-        implemented_type_encoded(name)
-    } else {
-        name
-    };
-    name == owner_encoded
-}
-
-/// `Trait%20for%20Type` is the encoded form of `Trait for Type`.
-fn implemented_type_encoded(encoded: &str) -> &str {
-    encoded
-        .rsplit_once("%20for%20")
-        .map(|(_, ty)| ty)
-        .unwrap_or(encoded)
+    is_type_address_kind(kind) && type_key(&decode_name(name)) == owner
 }
 
 fn parent_kind_and_name(symbol: &str) -> Option<(&str, &str)> {
@@ -406,7 +397,7 @@ fn format_symbol(segments: &[crate::address::Segment]) -> String {
         out.push('/');
         out.push_str(&segment.kind);
         out.push(':');
-        out.push_str(&crate::model::encode_name(&segment.name));
+        out.push_str(&encode_name(&segment.name));
         let _ = write!(out, "@b{}", segment.byte);
     }
     out

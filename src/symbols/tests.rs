@@ -219,6 +219,99 @@ fn foreign() {
 }
 
 #[test]
+fn self_call_resolves_to_a_method_in_another_file_that_names_the_type_by_another_path() {
+    let commands = "\
+impl crate::ui::ReviewApp {
+    pub(in crate::ui) fn apply(&mut self) {
+        self.navigate(true);
+        other.navigate(true);
+        self.close_tab(0);
+    }
+}
+";
+    let frame = "\
+impl<'a> eframe::App for &'a mut crate::ui::ReviewApp {
+    fn ui(&mut self) {
+        self.navigate(false);
+    }
+}
+";
+    let temp = TempDir::with_files(
+        "sym-paths",
+        &[
+            (
+                "src/ui/mod.rs",
+                "pub struct ReviewApp;\nmod app;\nmod tabs;\n",
+            ),
+            (
+                "src/ui/tabs.rs",
+                "\
+impl super::ReviewApp {
+    pub(super) fn navigate(&mut self, new_tab: bool) {}
+    pub(super) fn close_tab(&mut self, index: usize) {}
+}
+",
+            ),
+            ("src/ui/app/commands.rs", commands),
+            ("src/ui/app/frame.rs", frame),
+            (
+                "src/legacy.rs",
+                "\
+pub struct ReviewApp;
+impl ReviewApp {
+    fn close_tab(&mut self, index: usize) {}
+}
+",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let navigate = symbol(&index, "navigate", "src/ui/tabs.rs");
+    let at = |path: &str, source: &str, line: &str, name: &str| {
+        index.resolve_at_byte(name, path, line_of(source, line), field_col(line, name))
+    };
+
+    let hit = at(
+        "src/ui/app/commands.rs",
+        commands,
+        "        self.navigate(true);",
+        "navigate",
+    )
+    .expect("self.navigate( resolves into tabs.rs");
+    assert!(hit.unique);
+    assert_eq!(hit.best.address, navigate.address);
+    assert_eq!(hit.best.start_line, navigate.start_line);
+
+    let hit = at(
+        "src/ui/app/frame.rs",
+        frame,
+        "        self.navigate(false);",
+        "navigate",
+    )
+    .expect("a trait impl on a reference to the type resolves too");
+    assert!(hit.unique);
+    assert_eq!(hit.best.address, navigate.address);
+
+    let unknown = at(
+        "src/ui/app/commands.rs",
+        commands,
+        "        other.navigate(true);",
+        "navigate",
+    );
+    assert!(unknown.is_none_or(|hit| !hit.unique));
+
+    // Two types named ReviewApp both define close_tab. Which one is meant is
+    // not known from the name, so the call does not jump.
+    let tied = at(
+        "src/ui/app/commands.rs",
+        commands,
+        "        self.close_tab(0);",
+        "close_tab",
+    );
+    assert!(tied.is_none_or(|hit| !hit.unique));
+}
+
+#[test]
 fn method_call_past_the_stored_body_in_another_module_is_a_caller() {
     let temp = temp_dir();
     fs::create_dir_all(temp.join("src/ui")).unwrap();

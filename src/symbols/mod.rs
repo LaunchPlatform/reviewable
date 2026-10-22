@@ -12,7 +12,8 @@
 //! A method call on an unknown receiver stays unresolved, so it does not jump
 //! to a different function that shares the name. A `self` call in an impl
 //! resolves to a method of that same type, including one declared in another
-//! impl block. A value use of the name still resolves to the local.
+//! impl block or another file, however that impl writes the type's path. A
+//! value use of the name still resolves to the local.
 
 mod call_graph;
 mod call_sites;
