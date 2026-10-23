@@ -1,63 +1,78 @@
 # UI components and the storybook
 
-A component is a widget that paints from a borrowed model and reports what the user did. It does not read `ReviewApp`, `Session`, or `Cmd`. The review window and the storybook host the same code. The find bar (`reviewable::ui::find`) is the first component built this way. This page describes the pattern and how to add a story.
+A component is a widget that paints from borrowed props and reports what the user did. It does not read `ReviewApp`, `Session`, or `Cmd`. The review window and the storybook host the same code. This page lists the components, describes the pattern, and explains how to add a story.
 
 ## Layout
 
 ```text
-src/ui/kit.rs              install_fonts, phosphor_icon, icon_button (pub)
-src/ui/find/mod.rs         public surface of reviewable::ui::find
-src/ui/find/search.rs      search over (row, side, text) cells; no egui
-src/ui/find/state.rs       FindState, FindAction, the reducer
-src/ui/find/bar.rs         FindModel, show, FindEvent, FindReport, FindChrome
-src/ui/text_view/cells.rs  painted_cells, line_at, PaneFrame (crate-private)
-src/ui/app/find_bar.rs     glue: the only find code that reads Session
-src/ui/stories/            Story registry, run_story, Browser (feature "storybook")
+src/ui/kit.rs              install_fonts, phosphor_icon, icon_button, column_ui, drag_handle
+src/ui/sidebar.rs          changed files, file tree, branch pickers
+src/ui/tab_bar.rs          Back and Forward split buttons, tabs
+src/ui/hunk_bar.rs         Previous hunk, counter, Next hunk
+src/ui/find/               find bar: search engine, FindState reducer, bar widget
+src/ui/hover_toolbar.rs    the floating bar over a hovered name
+src/ui/explain.rs          Explain panel, ExplainUiState, the change classifiers
+src/ui/call_path.rs        call-path diagram and path rows, CallPathView
+src/ui/notes.rs            notes window, inline note blocks
+src/ui/folder_picker.rs    the "Open folder" window
+src/ui/app/events.rs       every component event to Cmd, in one place
+src/ui/fixtures.rs         shared fixture data (cfg test or feature "storybook")
+src/ui/stories/            one file of stories per component, Story registry, Browser
 src/bin/storybook.rs       opens a window on stories::Browser
 ```
 
-Before this change, `ui/find.rs` was one 1,219-line file. It walked `Center` and `DiffMode` itself, stored the pane rects, and had its own copy of the glyph lookup. The storybook binary carried 377 lines of stories, a second font install that left out the file-type icon font, and a line filter that counted lines instead of matches.
+The code view (`src/ui/text_view/`) stays app code. It reads the session directly and is not a component.
 
 ## The pattern
 
-Each frame has five steps:
+1. The host builds props that borrow its own state: `SidebarProps { tab, repo: Some(SidebarRepo { changes: &session.changes, .. }) }`. Anything expensive is computed before paint. The folder picker gets a listing read when the folder changed, and the call-path diagram gets a `CallPathView` laid out when the path was stored.
+2. `show(ui, &props)` paints and returns the component's own event type: `SidebarEvent`, `TabBarEvent`, `HunkBarEvent`, and so on. A component with more than one output returns a report, such as `ExplainReport { events, node_hover }` or `HoverToolbarReport { rect, event }`.
+3. The host applies the events. In the review window, `app::events` maps them to `Cmd` in one function per component. A component that owns window state has a small reducer: `ExplainUiState::on_event` handles Hide, Expand, Restore, and the divider share, and `FindState::on_report` handles the find bar.
+4. A click that depends on Ctrl or Cmd reports the modifier (`command: bool`). The host decides what it means, for example a new tab.
 
-1. The host asks the state for a model: `state.model(&matches, anchor)`. It is `None` while the bar is closed. The host fills in settings that only it knows, such as `clear_scrollbar`.
-2. `show(ui, &model)` paints and returns a `FindReport`. The report holds the user's `FindEvent`s (`Query`, `Case`, `Step { backward }`, `Close`), `took_focus`, and the `FindChrome` it painted (rect, cursor, field id).
-3. `state.on_report(&report, match_count)` applies the report. `Step` has no count. The reducer takes the count the model had, so the widget never decides how matches wrap.
-4. Host inputs that do not come from the bar are `FindAction`s (`Open`, `Focus`, `View`), applied with `state.on_action`.
-5. The engine (`search`) takes cells, not a document. The host decides which cells exist. For the review window that is `text_view::painted_cells`, the cells the code view paints, in paint order.
+The find bar owns its keyboard scope. Enter and Escape go to the bar while its field has focus, or while the pointer is over the bar and no other widget had focus when the frame began. The host does not pass in the ids of other fields.
 
-The widget owns its own keyboard scope. Enter and Escape go to the bar while its field has focus, or while the pointer is over the bar and no other widget had focus when the frame began. The host does not pass in the ids of other fields.
+Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `id_salt`), never from a global `Id`. Two hosts, two stories, or the two Explain panes do not share widget memory. Wrap the call in `ui.push_id(...)` when one window shows a component more than once; Explain does this for each pane's diagram.
 
-Widget memory (the text field, the area) is salted from the `Ui` the host passes, so two hosts, or two stories, do not share it. Wrap the call in `ui.push_id(...)` when one window shows the component more than once.
+## Components and stories
 
-## Public API of `reviewable::ui::find`
+| Component | Props in | Events out | Stories |
+| --- | --- | --- | --- |
+| Sidebar (`sidebar::show`) | `SidebarProps`, `SidebarRepo` | `SidebarEvent::{Tab, Change, File}` | No repository; Counts, rename, and binary; No changed files; Deep file tree |
+| Branch pickers (`sidebar::show_branches`) | `BranchProps` | `BranchEvent::{Review, Base}` | Branch pickers |
+| Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
+| Hunk bar (`hunk_bar::show`) | `HunkBarProps::new(&marks, current)` | `HunkBarEvent::{Previous, Next}` | None selected; Middle hunk; Single hunk; No hunks |
+| Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
+| Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous }` | `HoverToolbarReport { rect, event: CallPath }` | Above the name; Below the name at the top edge |
+| Explain (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
+| Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Recursive visit; No callers; Scan stopped early |
+| Notes window (`notes::notes_window`) | `&[Note]` | `NotesEvent::{MarkSubmitted, Close}` | Notes window; Empty notes window |
+| Inline note block (`notes::paint_inline_block`) | `NoteUi` (mutable) | edits `NoteUi` in place | Inline saved notes; Inline draft |
+| Folder picker (`folder_picker::show`) | `FolderPickerProps { current, listing }` | `FolderPickerEvent::{Up, Enter, Choose, Close}` | Home folder; Empty folder; Unreadable folder; Long listing |
 
-The path is the same. The types changed:
+The storybook lists the groups in that order, top to bottom of the review window.
 
-| Before | After |
-| --- | --- |
-| `FindOut` (one enum for everything) | `FindEvent`, `FindAction`, `FindReport`, `FindChrome` |
-| `apply(&mut state, &out)` | `state.on_event`, `state.on_action`, `state.on_report` |
-| `show(ui, &model) -> Vec<FindOut>` | `show(ui, &model) -> FindReport` |
-| `FindModel { open, anchor: Option<Rect>, keys_blocked, .. }` | `FindModel { anchor: Rect, .. }`, built by `FindState::model` |
-| none | `search`, `find_in_line`, `TextHit`, `FindPlace::side` |
+## Fixtures
+
+`src/ui/fixtures.rs` builds the data stories and tests share: a diff with N hunks (`regions_diff`), changed files of every stat kind (`changes`), a working tree from paths (`tree`, `deep_paths`), tab views (`view`), symbols, cursor lookups, call paths and their laid-out views, a symbol index, notes, and a file session for app tests. It is compiled for tests and for the `storybook` feature only.
 
 ## Adding a story
 
 Stories are compiled only with the `storybook` feature.
 
-1. Write a type that holds the story's state and implements `StoryState`:
+1. Write a type that holds the story's state and implements `StoryState`. Build the data with `ui::fixtures` and apply the component's events the way the app would:
 
    ```rust
-   struct MyFixture { state: MyWidgetState }
+   struct Fixture { marks: Vec<HunkMark>, current: u32 }
 
-   impl StoryState for MyFixture {
+   impl StoryState for Fixture {
        fn ui(&mut self, ui: &mut egui::Ui) {
-           // Optional story controls (buttons that send host actions), then the widget.
-           let report = my_widget::show(ui, &self.state.model());
-           self.state.on_report(&report);
+           let Some(props) = HunkBarProps::new(&self.marks, self.current) else { return };
+           if let Some(event) = hunk_bar::show(ui, &props)
+               && let Some(mark) = event.target(&self.marks, self.current)
+           {
+               self.current = mark.line;
+           }
        }
    }
    ```
@@ -65,14 +80,12 @@ Stories are compiled only with the `storybook` feature.
 2. Register it in that component's `stories()` list in `src/ui/stories/<component>.rs`:
 
    ```rust
-   Story { group: "My widget", name: "Empty", make: || Box::new(MyFixture::new()) }
+   Story { group: "Hunk bar", name: "Middle hunk", make: || Box::new(Fixture::new(5, Some(2))) }
    ```
 
-   A new component also adds its `stories()` to `ui::stories::all()`. Keep a group's stories next to each other. The browser starts a new heading when the group changes.
+   A new component also adds its `stories()` to `ui::stories::all()`. Keep a group's stories next to each other. The browser starts a new heading when the group changes, and the test fails if a group is split.
 
-3. Use the same engine the app uses, such as `find::search`, so the story shows what the app would show.
-
-4. Run it:
+3. Run it:
 
    ```bash
    cargo run --features storybook --bin storybook
@@ -83,4 +96,6 @@ Stories are compiled only with the `storybook` feature.
 
 ## Not done yet
 
-The other panes (tabs, sidebar, Explain, call path, notes, text view) still read `ReviewApp` directly and have no stories. Each would follow the same steps: a model built by its state, a report back, actions from the host, and an engine with no egui in it.
+- The inline note block still edits `NoteUi` through mutable references instead of returning events.
+- `ExplainRepo` borrows the whole `SymbolIndex` for its status line.
+- The code view, including the unified deletion frame, is app code with no stories.

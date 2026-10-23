@@ -31,14 +31,14 @@ pub struct Story {
 pub fn all() -> Vec<Story> {
     [
         sidebar::stories(),
-        find::stories(),
+        tab_bar::stories(),
         hunk_bar::stories(),
+        find::stories(),
         hover_toolbar::stories(),
         explain::stories(),
         call_path::stories(),
         notes::stories(),
         folder_picker::stories(),
-        tab_bar::stories(),
     ]
     .concat()
 }
@@ -135,7 +135,16 @@ mod tests {
     fn every_story_paints_a_few_frames() {
         let stories = super::all();
         assert!(!stories.is_empty());
+        let mut seen: Vec<&str> = Vec::new();
         for story in &stories {
+            if seen.last() != Some(&story.group) {
+                assert!(
+                    !seen.contains(&story.group),
+                    "{} stories are split in the list",
+                    story.group
+                );
+                seen.push(story.group);
+            }
             super::run_story(story, 4);
         }
     }
