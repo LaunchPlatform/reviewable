@@ -121,10 +121,8 @@ impl crate::ui::ReviewApp {
                 .collect();
             let place = self.find.bar_place();
             let anchor = self.find_frame.map(|frame| frame.pane(place.side()));
-            let blocked = self.find_keys_blocked(ui.ctx());
             let model = anchor.and_then(|anchor| self.find.model(&matches, anchor));
             let report = model.map(|mut model| {
-                model.keys_blocked = blocked;
                 model.clear_scrollbar =
                     self.diff_mode != DiffMode::Split || model.place == FindPlace::Right;
                 ui.push_id(model.place, |ui| crate::ui::find::show(ui, &model))
@@ -143,16 +141,6 @@ impl crate::ui::ReviewApp {
         let active = self.find.paint_active(count);
         let scroll_row = self.find.take_scroll_row(&hits);
         (hits, active, scroll_row)
-    }
-
-    fn find_keys_blocked(&self, ctx: &egui::Context) -> bool {
-        if ctx.any_popup_open() {
-            return true;
-        }
-        ctx.memory(|mem| {
-            self.path_edit_id.is_some_and(|id| mem.has_focus(id))
-                || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
-        })
     }
 
     pub(in crate::ui) fn find_has_focus(&self, ctx: &egui::Context) -> bool {

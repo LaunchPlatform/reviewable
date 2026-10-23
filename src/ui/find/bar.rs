@@ -53,7 +53,6 @@ pub struct FindModel<'a> {
     pub anchor: egui::Rect,
     pub case_sensitive: bool,
     pub request_focus: bool,
-    pub keys_blocked: bool,
     /// Unified view and the right pane sit beside the code scrollbar.
     pub clear_scrollbar: bool,
 }
@@ -76,6 +75,34 @@ fn match_label(active: usize, count: usize) -> String {
     }
     let shown = active.saturating_add(1).min(count);
     format!("{shown} of {count}")
+}
+
+/// Enter and Escape belong to the bar while its field has focus, or while the
+/// pointer is over the bar and no other widget has focus. An open popup keeps them.
+///
+/// Focus is judged as it stood when the frame began: egui drops focus on Escape
+/// before any widget runs, and a single-line field gives it up on Enter.
+/// `focus_before` is the focus the bar saw at the end of its previous frame.
+fn owns_keys(
+    ui: &egui::Ui,
+    bar: &egui::Response,
+    edit_id: egui::Id,
+    focus_before: Option<egui::Id>,
+) -> bool {
+    if ui.ctx().any_popup_open() {
+        return false;
+    }
+    let (focus_now, field_had_focus) =
+        ui.memory(|mem| (mem.focused(), mem.had_focus_last_frame(edit_id)));
+    let ours_or_none = |focus: Option<egui::Id>| focus.is_none_or(|id| id == edit_id);
+    if focus_now == Some(edit_id) || (field_had_focus && focus_now.is_none()) {
+        return true;
+    }
+    let pointer_over = ui
+        .ctx()
+        .pointer_hover_pos()
+        .is_some_and(|pos| bar.rect.contains(pos));
+    pointer_over && ours_or_none(focus_now) && ours_or_none(focus_before)
 }
 
 fn take_enter(ui: &mut egui::Ui) -> Option<bool> {
@@ -138,6 +165,8 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> FindReport {
     let mut stepped = None;
     let mut cursor = None;
     let mut refocus = false;
+    let focus_memo = bar_id.with("focus-before");
+    let focus_before: Option<egui::Id> = ui.data(|data| data.get_temp(focus_memo)).flatten();
     let shown = egui::Area::new(bar_id)
         .order(egui::Order::Foreground)
         .fixed_pos(origin)
@@ -208,16 +237,6 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> FindReport {
                         stepped = Some(false);
                         refocus = true;
                     }
-                    if !model.keys_blocked {
-                        if stepped.is_none() {
-                            stepped = take_enter(ui);
-                        }
-                        if ui.input_mut(|input| {
-                            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-                        }) {
-                            close = true;
-                        }
-                    }
                     if !model.query.is_empty() {
                         let count = ui.label(
                             egui::RichText::new(match_label(model.active, model.matches.len()))
@@ -245,6 +264,17 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> FindReport {
                 });
             });
         });
+    let owns = owns_keys(ui, &shown.response, edit_id, focus_before);
+    let focus_after = ui.memory(egui::Memory::focused);
+    ui.data_mut(|data| data.insert_temp(focus_memo, focus_after));
+    if owns {
+        if stepped.is_none() {
+            stepped = take_enter(ui);
+        }
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            close = true;
+        }
+    }
     let mut report = FindReport::default();
     if query_edited {
         report.events.push(FindEvent::Query(query));
@@ -334,5 +364,181 @@ mod tests {
     fn show_open(ui: &mut egui::Ui, state: &FindState, anchor: egui::Rect) -> FindReport {
         let model = state.model(&[], anchor).expect("open bar");
         ui.push_id(model.place, |ui| super::show(ui, &model)).inner
+    }
+
+    const SCREEN: egui::Rect = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(800.0, 400.0));
+    const MATCHES: [super::FindMatch<'static>; 2] = [
+        super::FindMatch { label: "alpha one" },
+        super::FindMatch { label: "alpha two" },
+    ];
+
+    struct Frame {
+        report: FindReport,
+        enter_left: bool,
+        escape_left: bool,
+    }
+
+    /// One frame: an optional "other" text field first, then the bar.
+    fn frame(
+        ctx: &egui::Context,
+        find: &FindState,
+        time: f64,
+        events: Vec<egui::Event>,
+        other_focused: bool,
+    ) -> Frame {
+        let input = egui::RawInput {
+            screen_rect: Some(SCREEN),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = None;
+        let output = ctx.run_ui(input, |ui| {
+            if other_focused {
+                let other = ui.make_persistent_id("other-field");
+                ui.memory_mut(|mem| mem.request_focus(other));
+                let mut text = String::new();
+                ui.add(egui::TextEdit::singleline(&mut text).id(other));
+            }
+            let model = find.model(&MATCHES, SCREEN).expect("open bar");
+            let report = ui.push_id(model.place, |ui| super::show(ui, &model)).inner;
+            let (enter_left, escape_left) = ui.input(|input| {
+                let left = |key| {
+                    input.events.iter().any(|event| {
+                        matches!(event, egui::Event::Key { key: pressed, .. } if *pressed == key)
+                    })
+                };
+                (left(egui::Key::Enter), left(egui::Key::Escape))
+            });
+            out = Some(Frame {
+                report,
+                enter_left,
+                escape_left,
+            });
+        });
+        output.drop_without_applying_deltas();
+        out.expect("frame ran")
+    }
+
+    fn key(key: egui::Key, shift: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                shift,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn opened(focus: bool) -> FindState {
+        let mut find = FindState::default();
+        find.on_action(&FindAction::Open {
+            place: FindPlace::Single,
+            selection: None,
+        });
+        find.on_event(&super::FindEvent::Query("alpha".to_owned()), 0);
+        if !focus {
+            find.on_report(
+                &FindReport {
+                    took_focus: true,
+                    ..Default::default()
+                },
+                0,
+            );
+        }
+        find
+    }
+
+    fn step(backward: bool) -> super::FindEvent {
+        super::FindEvent::Step { backward }
+    }
+
+    #[test]
+    fn enter_in_the_focused_field_steps_and_is_consumed() {
+        let ctx = egui::Context::default();
+        let mut find = opened(true);
+        let first = frame(&ctx, &find, 0.0, Vec::new(), false);
+        assert!(first.report.took_focus);
+        find.on_report(&first.report, MATCHES.len());
+
+        let enter = frame(&ctx, &find, 0.1, vec![key(egui::Key::Enter, false)], false);
+        assert_eq!(enter.report.events, vec![step(false)]);
+        assert!(!enter.enter_left);
+        let back = frame(&ctx, &find, 0.2, vec![key(egui::Key::Enter, true)], false);
+        assert_eq!(back.report.events, vec![step(true)]);
+    }
+
+    #[test]
+    fn enter_and_escape_elsewhere_are_left_for_other_widgets() {
+        let ctx = egui::Context::default();
+        let find = opened(false);
+        let bar = frame(&ctx, &find, 0.0, Vec::new(), false)
+            .report
+            .chrome
+            .expect("bar painted")
+            .rect;
+        let away = egui::pos2(20.0, SCREEN.bottom() - 20.0);
+        assert!(!bar.contains(away));
+
+        let keys = || {
+            vec![
+                egui::Event::PointerMoved(away),
+                key(egui::Key::Enter, false),
+                key(egui::Key::Escape, false),
+            ]
+        };
+        let unfocused = frame(&ctx, &find, 0.1, keys(), false);
+        assert!(unfocused.report.events.is_empty());
+        assert!(unfocused.enter_left);
+        assert!(unfocused.escape_left);
+
+        let over_bar = || {
+            vec![
+                egui::Event::PointerMoved(bar.center()),
+                key(egui::Key::Enter, false),
+            ]
+        };
+        frame(&ctx, &find, 0.2, Vec::new(), true);
+        let typing = frame(&ctx, &find, 0.3, over_bar(), true);
+        assert!(typing.report.events.is_empty());
+        assert!(typing.enter_left);
+    }
+
+    #[test]
+    fn enter_over_the_bar_steps_when_nothing_else_has_focus() {
+        let ctx = egui::Context::default();
+        let find = opened(false);
+        let bar = frame(&ctx, &find, 0.0, Vec::new(), false)
+            .report
+            .chrome
+            .expect("bar painted")
+            .rect;
+        let hovered = frame(
+            &ctx,
+            &find,
+            0.1,
+            vec![
+                egui::Event::PointerMoved(bar.center()),
+                key(egui::Key::Enter, false),
+            ],
+            false,
+        );
+        assert_eq!(hovered.report.events, vec![step(false)]);
+        assert!(!hovered.enter_left);
+    }
+
+    #[test]
+    fn escape_in_the_focused_field_closes_the_bar() {
+        let ctx = egui::Context::default();
+        let mut find = opened(true);
+        let first = frame(&ctx, &find, 0.0, Vec::new(), false);
+        find.on_report(&first.report, MATCHES.len());
+        let escape = frame(&ctx, &find, 0.1, vec![key(egui::Key::Escape, false)], false);
+        assert_eq!(escape.report.events, vec![super::FindEvent::Close]);
+        assert!(escape.report.chrome.is_none());
+        assert!(!escape.escape_left);
     }
 }

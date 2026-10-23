@@ -85,7 +85,6 @@ impl FindState {
             anchor,
             case_sensitive: self.case_on(place),
             request_focus: self.request_focus,
-            keys_blocked: false,
             clear_scrollbar: false,
         })
     }
