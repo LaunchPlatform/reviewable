@@ -30,6 +30,7 @@ mod session;
 pub(super) use layout::column_ui;
 pub(super) use layout::drag_handle;
 pub(super) use picker::FolderBrowse;
+pub(super) use session::selected_path;
 
 impl super::ReviewApp {
     pub fn new(path: Option<String>) -> Self {
@@ -109,33 +110,7 @@ impl super::ReviewApp {
                 cmds.push(Cmd::Refresh);
             }
             if let Some(session) = &self.session {
-                let mut review = session.review_branch.clone();
-                let mut base = session.base_branch.clone();
-                ui.label("Review");
-                egui::ComboBox::from_id_salt("review-branch")
-                    .selected_text(review.as_str())
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for branch in &session.branches {
-                            ui.selectable_value(&mut review, branch.clone(), branch);
-                        }
-                    });
-                ui.label("Base")
-                    .on_hover_text(format!("Repository default is {}", session.default_branch));
-                egui::ComboBox::from_id_salt("base-branch")
-                    .selected_text(base.as_str())
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for branch in &session.branches {
-                            ui.selectable_value(&mut base, branch.clone(), branch);
-                        }
-                    });
-                if review != session.review_branch {
-                    cmds.push(Cmd::Review(review));
-                }
-                if base != session.base_branch {
-                    cmds.push(Cmd::Base(base));
-                }
+                events::branches(ui, session, cmds);
             }
         });
     }
@@ -259,7 +234,7 @@ impl eframe::App for super::ReviewApp {
             None
         };
         column_ui(ui, rects.left, "col-files", |ui| {
-            self.sidebar(ui, &mut cmds);
+            events::sidebar(ui, self.side_tab, self.session.as_ref(), &mut cmds);
         });
         let mut mode = self.diff_mode;
         let mut hit = None;
@@ -270,7 +245,7 @@ impl eframe::App for super::ReviewApp {
         let open_path = self
             .session
             .as_ref()
-            .and_then(super::sidebar::selected_path)
+            .and_then(session::selected_path)
             .map(str::to_owned);
         let gutter_span = self
             .gutter
@@ -530,6 +505,9 @@ impl eframe::App for super::ReviewApp {
             || self.highlight_wait.is_some()
             || self.index_wait.is_some()
         {
+            ui.ctx().request_repaint();
+        }
+        if !cmds.is_empty() {
             ui.ctx().request_repaint();
         }
         for cmd in cmds {

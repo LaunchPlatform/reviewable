@@ -1,23 +1,160 @@
-//! Changed files and the working-tree file list.
+//! The left column: changed files, the working-tree file list, and the branch pickers.
 
-use super::Center;
-use super::Cmd;
-use super::Session;
-use super::SideTab;
 use super::file_icons::file_icon;
 use super::file_icons::icon_label;
 use crate::git::ChangedFile;
 use crate::git::FileListMark;
 use crate::git::FileStat;
-use crate::shell::file_click_opens_new_tab;
 use crate::worktree::TreeNode;
 
-pub(super) fn show_tree(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum SideTab {
+    Changes,
+    Files,
+}
+
+pub(in crate::ui) struct SidebarProps<'a> {
+    pub tab: SideTab,
+    /// Absent until a repository is open.
+    pub repo: Option<SidebarRepo<'a>>,
+}
+
+pub(in crate::ui) struct SidebarRepo<'a> {
+    pub review: &'a str,
+    pub base: &'a str,
+    pub changes: &'a [ChangedFile],
+    pub tree: &'a TreeNode,
+    /// Path open in the center pane, highlighted in both lists.
+    pub selected: Option<&'a str>,
+}
+
+/// `command` is Ctrl or Cmd held on the click. The host decides what it means.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum SidebarEvent {
+    Tab(SideTab),
+    Change { path: String, command: bool },
+    File { path: String, command: bool },
+}
+
+pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Option<SidebarEvent> {
+    let mut tab = props.tab;
+    let changes_label = props
+        .repo
+        .as_ref()
+        .map(|repo| format!("Changes ({})", repo.changes.len()))
+        .unwrap_or_else(|| "Changes".to_owned());
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut tab, SideTab::Changes, changes_label);
+        ui.selectable_value(&mut tab, SideTab::Files, "Files");
+    });
+    let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
+    egui::ScrollArea::both()
+        .id_salt("sidebar")
+        .auto_shrink([false, false])
+        .show(ui, |ui| match tab {
+            SideTab::Changes => show_changes(ui, props.repo.as_ref(), &mut event),
+            SideTab::Files => show_files(ui, props.repo.as_ref(), &mut event),
+        });
+    event
+}
+
+fn show_changes(
+    ui: &mut egui::Ui,
+    repo: Option<&SidebarRepo<'_>>,
+    event: &mut Option<SidebarEvent>,
+) {
+    let Some(repo) = repo else {
+        ui.label("Open a repository to list changed files.");
+        return;
+    };
+    ui.label(
+        egui::RichText::new(format!("{} vs {}", repo.review, repo.base))
+            .small()
+            .weak(),
+    );
+    if repo.changes.is_empty() {
+        ui.label("No changed files.");
+        return;
+    }
+    for file in repo.changes {
+        let on = repo.selected == Some(file.path.as_str());
+        let label = change_label(file);
+        let job = change_job(ui, &label, file.stat);
+        if ui
+            .selectable_label(on, job)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            *event = Some(SidebarEvent::Change {
+                path: file.path.clone(),
+                command: super::text_view::ctrl_or_cmd(ui),
+            });
+        }
+    }
+}
+
+fn show_files(ui: &mut egui::Ui, repo: Option<&SidebarRepo<'_>>, event: &mut Option<SidebarEvent>) {
+    let Some(repo) = repo else {
+        ui.label("Open a repository to browse files.");
+        return;
+    };
+    ui.label(egui::RichText::new("Working tree").small().weak());
+    show_tree(ui, repo.tree, 0, repo.selected, event);
+}
+
+pub(in crate::ui) struct BranchProps<'a> {
+    pub branches: &'a [String],
+    pub review: &'a str,
+    pub base: &'a str,
+    /// The repository's default branch, named in the Base tooltip.
+    pub default: &'a str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum BranchEvent {
+    Review(String),
+    Base(String),
+}
+
+/// The Review and Base pickers. Both can change on one frame.
+pub(in crate::ui) fn show_branches(ui: &mut egui::Ui, props: &BranchProps<'_>) -> Vec<BranchEvent> {
+    let mut review = props.review.to_owned();
+    let mut base = props.base.to_owned();
+    ui.label("Review");
+    egui::ComboBox::from_id_salt("review-branch")
+        .selected_text(review.as_str())
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            for branch in props.branches {
+                ui.selectable_value(&mut review, branch.clone(), branch);
+            }
+        });
+    ui.label("Base")
+        .on_hover_text(format!("Repository default is {}", props.default));
+    egui::ComboBox::from_id_salt("base-branch")
+        .selected_text(base.as_str())
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            for branch in props.branches {
+                ui.selectable_value(&mut base, branch.clone(), branch);
+            }
+        });
+    let mut events = Vec::new();
+    if review != props.review {
+        events.push(BranchEvent::Review(review));
+    }
+    if base != props.base {
+        events.push(BranchEvent::Base(base));
+    }
+    events
+}
+
+fn show_tree(
     ui: &mut egui::Ui,
     node: &TreeNode,
     depth: usize,
     selected: Option<&str>,
-    cmds: &mut Vec<Cmd>,
+    event: &mut Option<SidebarEvent>,
 ) {
     for child in &node.children {
         let icon = file_icon(&child.name, child.is_dir);
@@ -26,16 +163,16 @@ pub(super) fn show_tree(
             egui::CollapsingHeader::new(label)
                 .id_salt(&child.rel)
                 .default_open(depth == 0)
-                .show(ui, |ui| show_tree(ui, child, depth + 1, selected, cmds));
+                .show(ui, |ui| show_tree(ui, child, depth + 1, selected, event));
         } else {
             let on = selected == Some(child.rel.as_str());
             if show_file_row(ui, &child.rel, label, on)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
-                cmds.push(Cmd::File {
+                *event = Some(SidebarEvent::File {
                     path: child.rel.clone(),
-                    new_tab: file_click_opens_new_tab(super::text_view::ctrl_or_cmd(ui)),
+                    command: super::text_view::ctrl_or_cmd(ui),
                 });
             }
         }
@@ -83,14 +220,7 @@ fn show_file_row(
     response
 }
 
-pub(super) fn selected_path(session: &Session) -> Option<&str> {
-    match &session.center {
-        Center::Diff { path, .. } | Center::File { path, .. } => Some(path.as_str()),
-        Center::None => None,
-    }
-}
-
-pub(super) fn change_label(file: &ChangedFile) -> String {
+pub(in crate::ui) fn change_label(file: &ChangedFile) -> String {
     let mark = file.status.chars().next().unwrap_or('?');
     match &file.old_path {
         Some(old) => format!("{mark}  {old} -> {}", file.path),
@@ -98,7 +228,11 @@ pub(super) fn change_label(file: &ChangedFile) -> String {
     }
 }
 
-pub(super) fn change_job(ui: &egui::Ui, label: &str, stat: FileStat) -> egui::text::LayoutJob {
+pub(in crate::ui) fn change_job(
+    ui: &egui::Ui,
+    label: &str,
+    stat: FileStat,
+) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let font_id = egui::FontId::new(
         egui::TextStyle::Body.resolve(ui.style()).size,
@@ -127,7 +261,7 @@ pub(super) fn change_job(ui: &egui::Ui, label: &str, stat: FileStat) -> egui::te
     job
 }
 
-pub(super) fn added_count_color(ui: &egui::Ui) -> egui::Color32 {
+pub(in crate::ui) fn added_count_color(ui: &egui::Ui) -> egui::Color32 {
     if ui.visuals().dark_mode {
         egui::Color32::from_rgb(126, 231, 135)
     } else {
@@ -135,77 +269,10 @@ pub(super) fn added_count_color(ui: &egui::Ui) -> egui::Color32 {
     }
 }
 
-pub(super) fn removed_count_color(ui: &egui::Ui) -> egui::Color32 {
+pub(in crate::ui) fn removed_count_color(ui: &egui::Ui) -> egui::Color32 {
     if ui.visuals().dark_mode {
         egui::Color32::from_rgb(255, 123, 114)
     } else {
         egui::Color32::from_rgb(207, 34, 46)
-    }
-}
-
-impl super::ReviewApp {
-    pub(super) fn sidebar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        let changes_label = self
-            .session
-            .as_ref()
-            .map(|session| format!("Changes ({})", session.changes.len()))
-            .unwrap_or_else(|| "Changes".to_owned());
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.side_tab, SideTab::Changes, changes_label);
-            ui.selectable_value(&mut self.side_tab, SideTab::Files, "Files");
-        });
-        let tab = self.side_tab;
-        egui::ScrollArea::both()
-            .id_salt("sidebar")
-            .auto_shrink([false, false])
-            .show(ui, |ui| match tab {
-                SideTab::Changes => self.show_changes(ui, cmds),
-                SideTab::Files => self.show_files(ui, cmds),
-            });
-    }
-
-    pub(super) fn show_changes(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        let Some(session) = &self.session else {
-            ui.label("Open a repository to list changed files.");
-            return;
-        };
-        ui.label(
-            egui::RichText::new(format!(
-                "{} vs {}",
-                session.review_branch, session.base_branch
-            ))
-            .small()
-            .weak(),
-        );
-        if session.changes.is_empty() {
-            ui.label("No changed files.");
-            return;
-        }
-        let selected = selected_path(session);
-        for file in &session.changes {
-            let on = selected == Some(file.path.as_str());
-            let label = change_label(file);
-            let job = change_job(ui, &label, file.stat);
-            if ui
-                .selectable_label(on, job)
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                cmds.push(Cmd::Change {
-                    path: file.path.clone(),
-                    new_tab: file_click_opens_new_tab(super::text_view::ctrl_or_cmd(ui)),
-                });
-            }
-        }
-    }
-
-    pub(super) fn show_files(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        let Some(session) = &self.session else {
-            ui.label("Open a repository to browse files.");
-            return;
-        };
-        ui.label(egui::RichText::new("Working tree").small().weak());
-        let selected = selected_path(session);
-        show_tree(ui, &session.tree, 0, selected, cmds);
     }
 }

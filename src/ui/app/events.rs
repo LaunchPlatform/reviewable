@@ -4,14 +4,22 @@
 use crate::diff::DiffLine;
 use crate::diff::HunkMark;
 use crate::diff::UnifiedModel;
+use crate::shell::file_click_opens_new_tab;
 use crate::ui::Cmd;
 use crate::ui::Hover;
+use crate::ui::Session;
 use crate::ui::app::FolderBrowse;
 use crate::ui::folder_picker::FolderPickerEvent;
 use crate::ui::folder_picker::FolderPickerProps;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
+use crate::ui::sidebar::BranchEvent;
+use crate::ui::sidebar::BranchProps;
+use crate::ui::sidebar::SideTab;
+use crate::ui::sidebar::SidebarEvent;
+use crate::ui::sidebar::SidebarProps;
+use crate::ui::sidebar::SidebarRepo;
 use crate::ui::tab_bar::TabBarEvent;
 use crate::ui::tab_bar::TabBarLabels;
 
@@ -102,6 +110,55 @@ pub(in crate::ui) fn tab_bar(
         TabBarEvent::Select(index) => Cmd::SelectTab(index),
         TabBarEvent::Close(index) => Cmd::CloseTab(index),
     });
+}
+
+/// Draws the changed-file list or the file tree for the open repository.
+pub(in crate::ui) fn sidebar(
+    ui: &mut egui::Ui,
+    tab: SideTab,
+    session: Option<&Session>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let props = SidebarProps {
+        tab,
+        repo: session.map(|session| SidebarRepo {
+            review: &session.review_branch,
+            base: &session.base_branch,
+            changes: &session.changes,
+            tree: &session.tree,
+            selected: super::selected_path(session),
+        }),
+    };
+    let Some(event) = crate::ui::sidebar::show(ui, &props) else {
+        return;
+    };
+    cmds.push(match event {
+        SidebarEvent::Tab(tab) => Cmd::SideTab(tab),
+        SidebarEvent::Change { path, command } => Cmd::Change {
+            path,
+            new_tab: file_click_opens_new_tab(command),
+        },
+        SidebarEvent::File { path, command } => Cmd::File {
+            path,
+            new_tab: file_click_opens_new_tab(command),
+        },
+    });
+}
+
+/// Draws the Review and Base pickers in the top bar.
+pub(in crate::ui) fn branches(ui: &mut egui::Ui, session: &Session, cmds: &mut Vec<Cmd>) {
+    let props = BranchProps {
+        branches: &session.branches,
+        review: &session.review_branch,
+        base: &session.base_branch,
+        default: &session.default_branch,
+    };
+    for event in crate::ui::sidebar::show_branches(ui, &props) {
+        cmds.push(match event {
+            BranchEvent::Review(branch) => Cmd::Review(branch),
+            BranchEvent::Base(branch) => Cmd::Base(branch),
+        });
+    }
 }
 
 /// Scroll target for one hunk. `row` is a 1-based viewport row. The source

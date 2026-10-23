@@ -11,6 +11,14 @@ use crate::ui::CursorInfo;
 use crate::ui::IndexWait;
 use crate::ui::Session;
 
+/// Path open in the center pane, if any.
+pub(in crate::ui) fn selected_path(session: &Session) -> Option<&str> {
+    match &session.center {
+        Center::Diff { path, .. } | Center::File { path, .. } => Some(path.as_str()),
+        Center::None => None,
+    }
+}
+
 pub(super) fn empty_cursor(name: &str, file: &str, pending_index: bool) -> CursorInfo {
     CursorInfo {
         query: name.to_owned(),

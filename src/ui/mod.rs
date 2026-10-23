@@ -29,6 +29,7 @@ use crate::symbols::NameRole;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
 use crate::worktree::TreeNode;
+use sidebar::SideTab;
 use std::path::PathBuf;
 use std::sync::mpsc;
 
@@ -331,12 +332,6 @@ struct EdgeCursor {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SideTab {
-    Changes,
-    Files,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum DiffMode {
     Unified,
     Split,
@@ -406,6 +401,7 @@ enum Cmd {
     SelectLater(usize),
     SelectTab(usize),
     CloseTab(usize),
+    SideTab(SideTab),
     /// Scroll to a hunk's viewport row. `line` selects the hunk button.
     /// `row` is the 1-based row in the open diff view. `nav` pulses that row.
     RevealHunk {

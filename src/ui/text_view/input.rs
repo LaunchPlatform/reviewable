@@ -33,7 +33,7 @@ impl crate::ui::ReviewApp {
         let Some(path) = self
             .session
             .as_ref()
-            .and_then(crate::ui::sidebar::selected_path)
+            .and_then(crate::ui::app::selected_path)
             .map(str::to_owned)
         else {
             return;

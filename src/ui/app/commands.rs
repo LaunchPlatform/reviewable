@@ -119,6 +119,7 @@ impl crate::ui::ReviewApp {
                 }
             }
             Cmd::PickerClose => self.picker = None,
+            Cmd::SideTab(tab) => self.side_tab = tab,
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
             Cmd::SelectEarlier(index) => self.select_earlier_visit(index),
@@ -140,7 +141,7 @@ impl crate::ui::ReviewApp {
                 if let Some(path) = self
                     .session
                     .as_ref()
-                    .and_then(crate::ui::sidebar::selected_path)
+                    .and_then(super::session::selected_path)
                     .map(str::to_owned)
                 {
                     let mut draft = crate::shell::NoteDraft::on_file(&path);

@@ -8,6 +8,7 @@ mod find;
 mod folder_picker;
 mod hover_toolbar;
 mod hunk_bar;
+mod sidebar;
 mod tab_bar;
 
 /// What a story keeps between frames. `ui` draws the component and any story controls.
@@ -26,6 +27,7 @@ pub struct Story {
 /// Every story, in the order the browser lists them. Groups stay contiguous.
 pub fn all() -> Vec<Story> {
     [
+        sidebar::stories(),
         find::stories(),
         hunk_bar::stories(),
         hover_toolbar::stories(),

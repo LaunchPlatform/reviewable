@@ -1,0 +1,150 @@
+//! Sidebar stories: the changed-file list, the file tree, and the branch pickers.
+
+use super::Story;
+use super::StoryState;
+use crate::git::ChangedFile;
+use crate::ui::fixtures;
+use crate::ui::sidebar::BranchEvent;
+use crate::ui::sidebar::BranchProps;
+use crate::ui::sidebar::SideTab;
+use crate::ui::sidebar::SidebarEvent;
+use crate::ui::sidebar::SidebarProps;
+use crate::ui::sidebar::SidebarRepo;
+use crate::worktree::TreeNode;
+
+const GROUP: &str = "Sidebar";
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            group: GROUP,
+            name: "No repository",
+            make: || Box::new(Fixture::closed()),
+        },
+        Story {
+            group: GROUP,
+            name: "Counts, rename, and binary",
+            make: || Box::new(Fixture::open(SideTab::Changes, fixtures::changes())),
+        },
+        Story {
+            group: GROUP,
+            name: "No changed files",
+            make: || Box::new(Fixture::open(SideTab::Changes, Vec::new())),
+        },
+        Story {
+            group: GROUP,
+            name: "Deep file tree",
+            make: || Box::new(Fixture::open(SideTab::Files, fixtures::changes())),
+        },
+        Story {
+            group: GROUP,
+            name: "Branch pickers",
+            make: || Box::new(Branches::new()),
+        },
+    ]
+}
+
+struct Fixture {
+    tab: SideTab,
+    repo: Option<(Vec<ChangedFile>, TreeNode)>,
+    selected: Option<String>,
+    last: String,
+}
+
+impl Fixture {
+    fn closed() -> Self {
+        Self {
+            tab: SideTab::Changes,
+            repo: None,
+            selected: None,
+            last: "none".to_owned(),
+        }
+    }
+
+    fn open(tab: SideTab, changes: Vec<ChangedFile>) -> Self {
+        let mut paths: Vec<String> = changes.iter().map(|file| file.path.clone()).collect();
+        paths.extend(fixtures::deep_paths(8));
+        paths.push("README.md".to_owned());
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        Self {
+            tab,
+            selected: changes.first().map(|file| file.path.clone()),
+            repo: Some((changes, fixtures::tree(&refs))),
+            last: "none".to_owned(),
+        }
+    }
+}
+
+impl StoryState for Fixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!("Last event: {}", self.last));
+        ui.separator();
+        let props = SidebarProps {
+            tab: self.tab,
+            repo: self.repo.as_ref().map(|(changes, tree)| SidebarRepo {
+                review: "feature/sidebar",
+                base: "main",
+                changes,
+                tree,
+                selected: self.selected.as_deref(),
+            }),
+        };
+        let event = ui
+            .allocate_ui(egui::vec2(320.0, ui.available_height()), |ui| {
+                crate::ui::sidebar::show(ui, &props)
+            })
+            .inner;
+        let Some(event) = event else {
+            return;
+        };
+        self.last = format!("{event:?}");
+        match event {
+            SidebarEvent::Tab(tab) => self.tab = tab,
+            SidebarEvent::Change { path, .. } | SidebarEvent::File { path, .. } => {
+                self.selected = Some(path);
+            }
+        }
+    }
+}
+
+struct Branches {
+    branches: Vec<String>,
+    review: String,
+    base: String,
+    last: String,
+}
+
+impl Branches {
+    fn new() -> Self {
+        Self {
+            branches: ["main", "release/1.2", "feature/sidebar", "fix/rename-marks"]
+                .map(str::to_owned)
+                .to_vec(),
+            review: "feature/sidebar".to_owned(),
+            base: "main".to_owned(),
+            last: "none".to_owned(),
+        }
+    }
+}
+
+impl StoryState for Branches {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!("Last event: {}", self.last));
+        let props = BranchProps {
+            branches: &self.branches,
+            review: &self.review,
+            base: &self.base,
+            default: "main",
+        };
+        let events = ui
+            .horizontal(|ui| crate::ui::sidebar::show_branches(ui, &props))
+            .inner;
+        for event in events {
+            self.last = format!("{event:?}");
+            match event {
+                BranchEvent::Review(branch) => self.review = branch,
+                BranchEvent::Base(branch) => self.base = branch,
+            }
+        }
+    }
+}
