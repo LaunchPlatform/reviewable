@@ -7,6 +7,7 @@ use crate::ui::find::FindEvent;
 use crate::ui::find::FindMatch;
 use crate::ui::find::FindPlace;
 use crate::ui::find::FindState;
+use crate::ui::find::search;
 use crate::ui::find::show;
 
 const GROUP: &str = "Find bar";
@@ -31,6 +32,17 @@ pub(super) fn stories() -> Vec<Story> {
                     .state
                     .on_event(&FindEvent::Step { backward: false }, 3);
                 Box::new(story)
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Two matches on a line",
+            make: || {
+                Box::new(Fixture::open(
+                    FindPlace::Single,
+                    "start",
+                    &["let start = left.start", "return start;"],
+                ))
             },
         },
         Story {
@@ -164,31 +176,22 @@ fn host(ui: &mut egui::Ui, state: &mut FindState, lines: &[String]) {
     state.on_report(&report, matches.len());
 }
 
+/// Matches from the same search the app runs, over the fixture lines as one pane.
 fn fixture_matches<'a>(
     lines: &'a [String],
     query: &str,
     case_sensitive: bool,
 ) -> Vec<FindMatch<'a>> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    lines
+    let cells = lines
         .iter()
-        .filter(|line| line_has(line, query, case_sensitive))
-        .map(|line| FindMatch {
-            label: line.as_str(),
+        .enumerate()
+        .map(|(row, line)| (row, 0, line.as_str()));
+    search(cells, query, case_sensitive)
+        .into_iter()
+        .map(|hit| FindMatch {
+            label: lines[hit.row].as_str(),
         })
         .collect()
-}
-
-fn line_has(line: &str, query: &str, case_sensitive: bool) -> bool {
-    if case_sensitive {
-        line.contains(query)
-    } else {
-        let line = line.to_ascii_lowercase();
-        let query = query.to_ascii_lowercase();
-        line.contains(&query)
-    }
 }
 
 fn code_frame(ui: &mut egui::Ui, preview: &str) -> egui::Rect {
