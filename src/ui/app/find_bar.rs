@@ -2,9 +2,8 @@
 
 use crate::ui::Center;
 use crate::ui::DiffMode;
+use crate::ui::find::FindAction;
 use crate::ui::find::FindMatch;
-use crate::ui::find::FindModel;
-use crate::ui::find::FindOut;
 use crate::ui::find::FindPlace;
 use crate::ui::find::TextHit;
 use crate::ui::text_view::line_at;
@@ -68,7 +67,7 @@ impl crate::ui::ReviewApp {
             (snap.key, snap.split, changed)
         };
         if changed {
-            crate::ui::find::apply(&mut self.find, &FindOut::View { key, split });
+            self.find.on_action(&FindAction::View { key, split });
         }
     }
 
@@ -90,7 +89,7 @@ impl crate::ui::ReviewApp {
             FindPlace::Single
         };
         let selection = self.find_selection_query();
-        crate::ui::find::apply(&mut self.find, &FindOut::Open { place, selection });
+        self.find.on_action(&FindAction::Open { place, selection });
         self.code.focused = false;
     }
 
@@ -110,51 +109,30 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn collect_find_events(&mut self, ui: &mut egui::Ui) -> Vec<FindOut> {
-        let Some(place) = self.find.showing() else {
-            self.find.clear_bar_chrome();
-            return Vec::new();
+    /// Paints the open bar over its pane and applies what it reports.
+    pub(super) fn show_find_bar(&mut self, ui: &mut egui::Ui) {
+        let (report, count) = {
+            let snap = self.find_model();
+            let matches: Vec<FindMatch<'_>> = snap
+                .labels
+                .iter()
+                .copied()
+                .map(|label| FindMatch { label })
+                .collect();
+            let place = self.find.bar_place();
+            let anchor = self.find_frame.map(|frame| frame.pane(place.side()));
+            let blocked = self.find_keys_blocked(ui.ctx());
+            let model = anchor.and_then(|anchor| self.find.model(&matches, anchor));
+            let report = model.map(|mut model| {
+                model.keys_blocked = blocked;
+                model.clear_scrollbar =
+                    self.diff_mode != DiffMode::Split || model.place == FindPlace::Right;
+                ui.push_id(model.place, |ui| crate::ui::find::show(ui, &model))
+                    .inner
+            });
+            (report.unwrap_or_default(), matches.len())
         };
-        let snap = self.find_model();
-        let matches: Vec<FindMatch<'_>> = snap
-            .labels
-            .iter()
-            .copied()
-            .map(|label| FindMatch { label })
-            .collect();
-        let blocked = self.find_keys_blocked(ui.ctx());
-        let anchor = self.find_frame.map(|frame| frame.pane(place.side()));
-        let model = FindModel {
-            open: true,
-            query: self.find.query_on(place),
-            place,
-            active: self.find.cursor_on(place),
-            matches: &matches,
-            anchor,
-            case_sensitive: self.find.case_on(place),
-            request_focus: self.find.wants_focus(),
-            keys_blocked: blocked,
-            clear_scrollbar: self.diff_mode != DiffMode::Split || place == FindPlace::Right,
-        };
-        ui.push_id(place, |ui| crate::ui::find::show(ui, &model))
-            .inner
-    }
-
-    pub(super) fn apply_find_events(&mut self, events: &[FindOut]) {
-        let closing = events.iter().any(|event| matches!(event, FindOut::Close));
-        let mut saw_region = false;
-        for event in events {
-            if closing && matches!(event, FindOut::Region { .. }) {
-                continue;
-            }
-            if matches!(event, FindOut::Region { .. }) {
-                saw_region = true;
-            }
-            crate::ui::find::apply(&mut self.find, event);
-        }
-        if closing || !saw_region {
-            self.find.clear_bar_chrome();
-        }
+        self.find.on_report(&report, count);
     }
 
     /// Next and previous update the cursor through `apply`. Scroll uses the row the text view already takes.
@@ -205,10 +183,10 @@ mod tests {
     use super::hits_on_side;
     use crate::ui::Center;
     use crate::ui::DiffMode;
-    use crate::ui::find::FindOut;
+    use crate::ui::find::FindAction;
+    use crate::ui::find::FindEvent;
     use crate::ui::find::FindPlace;
     use crate::ui::find::FindState;
-    use crate::ui::find::apply;
     use crate::ui::text_view::line_at;
 
     fn file(lines: &[&str]) -> Center {
@@ -269,32 +247,26 @@ mod tests {
         assert_eq!(hits_on_side(&center, mode, "right", true, 1).len(), 1);
 
         let mut find = FindState::default();
-        apply(
-            &mut find,
-            &FindOut::Open {
-                place: FindPlace::Left,
-                selection: None,
-            },
-        );
-        apply(&mut find, &FindOut::Query("alpha".to_owned()));
-        apply(&mut find, &FindOut::Next { count: left.len() });
+        find.on_action(&FindAction::Open {
+            place: FindPlace::Left,
+            selection: None,
+        });
+        find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
+        find.on_event(&FindEvent::Step { backward: false }, left.len());
         assert_eq!(find.cursor_on(FindPlace::Left), 1);
-        apply(
-            &mut find,
-            &FindOut::Open {
-                place: FindPlace::Right,
-                selection: None,
-            },
-        );
-        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        find.on_action(&FindAction::Open {
+            place: FindPlace::Right,
+            selection: None,
+        });
+        find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
         assert_eq!(find.showing(), Some(FindPlace::Right));
         assert_eq!(find.query_on(FindPlace::Left), "alpha");
         assert_eq!(find.cursor_on(FindPlace::Left), 1);
         for expected in [1, 2, 0] {
-            apply(&mut find, &FindOut::Next { count: right.len() });
+            find.on_event(&FindEvent::Step { backward: false }, right.len());
             assert_eq!(find.cursor_on(FindPlace::Right), expected);
         }
-        apply(&mut find, &FindOut::Previous { count: right.len() });
+        find.on_event(&FindEvent::Step { backward: true }, right.len());
         assert_eq!(find.cursor_on(FindPlace::Right), 2);
         assert_eq!(find.cursor_on(FindPlace::Left), 1);
         assert_eq!(find.focused(), FindPlace::Right);

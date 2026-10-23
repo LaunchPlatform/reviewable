@@ -1,6 +1,10 @@
 //! Find state and the reducer that updates it. No painting and no egui input.
 
-use super::FindOut;
+use super::FindChrome;
+use super::FindEvent;
+use super::FindMatch;
+use super::FindModel;
+use super::FindReport;
 use super::TextHit;
 
 /// Which code frame the bar belongs to. Single is the unified diff or a file.
@@ -33,6 +37,21 @@ struct FindPane {
     active: usize,
 }
 
+/// What the host did: the find shortcut, a code focus change, or a new view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FindAction {
+    /// Find shortcut. Opening one side clears the bar on the other.
+    /// `selection` replaces the query when the code view has a range selected.
+    Open {
+        place: FindPlace,
+        selection: Option<String>,
+    },
+    /// Code focus moved. The open bar stays where it is.
+    Focus { place: FindPlace },
+    /// The open file or diff mode changed. `key` names the view.
+    View { key: String, split: bool },
+}
+
 /// Open flag, per-side query, match cursor, and which side is showing the bar.
 #[derive(Default)]
 pub struct FindState {
@@ -49,6 +68,136 @@ pub struct FindState {
 }
 
 impl FindState {
+    /// The model for the open bar, or `None` while it is closed.
+    /// `matches` are the hits on the showing side and `anchor` is that pane.
+    /// `clear_scrollbar` starts false; the host sets it for a pane beside the scrollbar.
+    pub fn model<'a>(
+        &'a self,
+        matches: &'a [FindMatch<'a>],
+        anchor: egui::Rect,
+    ) -> Option<FindModel<'a>> {
+        let place = self.showing?;
+        Some(FindModel {
+            query: self.query_on(place),
+            place,
+            active: self.cursor_on(place),
+            matches,
+            anchor,
+            case_sensitive: self.case_on(place),
+            request_focus: self.request_focus,
+            keys_blocked: false,
+            clear_scrollbar: false,
+        })
+    }
+
+    /// Applies one frame of the bar. `match_count` is the number of matches the model had.
+    /// With no chrome, because the bar closed or was not shown, the bar rect is cleared.
+    pub fn on_report(&mut self, report: &FindReport, match_count: usize) {
+        for event in &report.events {
+            self.on_event(event, match_count);
+        }
+        if report.took_focus {
+            self.request_focus = false;
+        }
+        match report.chrome {
+            Some(chrome) if self.is_open() => self.set_chrome(chrome),
+            _ => self.clear_bar_chrome(),
+        }
+    }
+
+    /// Applies one bar event. Search policy stays here, not in [`super::show`].
+    pub fn on_event(&mut self, event: &FindEvent, match_count: usize) {
+        match event {
+            FindEvent::Query(query) => {
+                let Some(place) = self.showing else {
+                    return;
+                };
+                let pane = &mut self.panes[place.index()];
+                pane.query.clone_from(query);
+                pane.active = 0;
+                self.pending_scroll = true;
+            }
+            FindEvent::Case(on) => {
+                let Some(place) = self.showing else {
+                    return;
+                };
+                let pane = &mut self.panes[place.index()];
+                pane.case_sensitive = *on;
+                pane.active = 0;
+                self.pending_scroll = true;
+            }
+            FindEvent::Step { backward } => step_cursor(self, match_count, *backward),
+            FindEvent::Close => self.close(),
+        }
+    }
+
+    /// Applies one host action.
+    pub fn on_action(&mut self, action: &FindAction) {
+        match action {
+            FindAction::Open { place, selection } => {
+                let index = place.index();
+                let was_open = self.showing.is_some_and(|shown| shown.index() == index);
+                if let Some(text) = selection {
+                    let pane = &mut self.panes[index];
+                    if pane.query != *text {
+                        pane.query.clone_from(text);
+                        pane.active = 0;
+                    }
+                }
+                self.showing = Some(*place);
+                self.request_focus = true;
+                self.focused = *place;
+                // Reopening, or seeding the query from a selection, does not reveal a hit.
+                // Next, previous, and edits still scroll.
+                if !was_open || selection.is_some() {
+                    self.pending_scroll = false;
+                }
+            }
+            FindAction::Focus { place } => {
+                self.focused = *place;
+            }
+            FindAction::View { key, split } => {
+                if self.view_key == *key {
+                    return;
+                }
+                self.view_key.clone_from(key);
+                self.split = *split;
+                for pane in &mut self.panes {
+                    pane.active = 0;
+                }
+                if !split {
+                    if self.showing == Some(FindPlace::Right) {
+                        self.close();
+                    } else if self.showing == Some(FindPlace::Left) {
+                        self.showing = Some(FindPlace::Single);
+                    }
+                    if matches!(self.focused, FindPlace::Left | FindPlace::Right) {
+                        self.focused = FindPlace::Single;
+                    }
+                }
+                if let Some(place) = self.showing
+                    && !self.panes[place.index()].query.is_empty()
+                {
+                    self.pending_scroll = true;
+                }
+            }
+        }
+    }
+
+    fn close(&mut self) {
+        self.showing = None;
+        self.request_focus = false;
+        self.pending_scroll = false;
+        self.edit_id = None;
+        self.clear_bar_chrome();
+    }
+
+    fn set_chrome(&mut self, chrome: FindChrome) {
+        self.bar_rect = Some(chrome.rect);
+        self.hover_cursor = chrome.cursor;
+        self.edit_id = Some(chrome.edit_id);
+    }
+
     pub fn is_open(&self) -> bool {
         self.showing.is_some()
     }
@@ -82,7 +231,7 @@ impl FindState {
         self.showing.unwrap_or(self.focused)
     }
 
-    /// Whether `key` is the view the state last saw through [`FindOut::View`].
+    /// Whether `key` is the view the state last saw through [`FindAction::View`].
     pub(in crate::ui) fn same_view(&self, key: &str) -> bool {
         self.view_key == key
     }
@@ -101,7 +250,7 @@ impl FindState {
         } else {
             FindPlace::Single
         };
-        apply(self, &FindOut::Focus { place });
+        self.on_action(&FindAction::Focus { place });
     }
 
     /// Whether `pos` is over the bar painted last frame.
@@ -159,104 +308,6 @@ impl FindState {
     }
 }
 
-/// Updates find state from one event. Search policy stays here, not in [`super::show`].
-pub fn apply(state: &mut FindState, event: &FindOut) {
-    match event {
-        FindOut::Query(query) => {
-            let Some(place) = state.showing else {
-                return;
-            };
-            let pane = &mut state.panes[place.index()];
-            pane.query.clone_from(query);
-            pane.active = 0;
-            state.pending_scroll = true;
-        }
-        FindOut::Case(on) => {
-            let Some(place) = state.showing else {
-                return;
-            };
-            let pane = &mut state.panes[place.index()];
-            pane.case_sensitive = *on;
-            pane.active = 0;
-            state.pending_scroll = true;
-        }
-        FindOut::Next { count } => step_cursor(state, *count, false),
-        FindOut::Previous { count } => step_cursor(state, *count, true),
-        FindOut::Close => {
-            state.showing = None;
-            state.request_focus = false;
-            state.pending_scroll = false;
-            state.edit_id = None;
-            state.bar_rect = None;
-            state.hover_cursor = None;
-        }
-        FindOut::Open { place, selection } => {
-            let index = place.index();
-            let was_open = state.showing.is_some_and(|shown| shown.index() == index);
-            if let Some(text) = selection {
-                let pane = &mut state.panes[index];
-                if pane.query != *text {
-                    pane.query.clone_from(text);
-                    pane.active = 0;
-                }
-            }
-            state.showing = Some(*place);
-            state.request_focus = true;
-            state.focused = *place;
-            // Reopening, or seeding the query from a selection, does not reveal a hit.
-            // Next, previous, and edits still scroll.
-            if !was_open || selection.is_some() {
-                state.pending_scroll = false;
-            }
-        }
-        FindOut::Focus { place } => {
-            state.focused = *place;
-        }
-        FindOut::View { key, split } => {
-            if state.view_key == *key {
-                return;
-            }
-            state.view_key.clone_from(key);
-            state.split = *split;
-            for pane in &mut state.panes {
-                pane.active = 0;
-            }
-            if !split {
-                if state.showing == Some(FindPlace::Right) {
-                    state.showing = None;
-                    state.request_focus = false;
-                    state.pending_scroll = false;
-                    state.edit_id = None;
-                    state.bar_rect = None;
-                    state.hover_cursor = None;
-                } else if state.showing == Some(FindPlace::Left) {
-                    state.showing = Some(FindPlace::Single);
-                }
-                if matches!(state.focused, FindPlace::Left | FindPlace::Right) {
-                    state.focused = FindPlace::Single;
-                }
-            }
-            if let Some(place) = state.showing
-                && !state.panes[place.index()].query.is_empty()
-            {
-                state.pending_scroll = true;
-            }
-        }
-        FindOut::Focused => {
-            state.request_focus = false;
-        }
-        FindOut::Region {
-            rect,
-            cursor,
-            edit_id,
-        } => {
-            state.bar_rect = Some(*rect);
-            state.hover_cursor = *cursor;
-            state.edit_id = Some(*edit_id);
-        }
-    }
-}
-
 fn step_cursor(state: &mut FindState, count: usize, backward: bool) {
     if count == 0 {
         return;
@@ -297,11 +348,11 @@ fn scroll_index(row: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::FindOut;
+    use super::FindAction;
+    use super::FindEvent;
     use super::FindPlace;
     use super::FindState;
     use super::TextHit;
-    use super::apply;
 
     #[test]
     fn next_wraps_and_previous_wraps_back() {
@@ -316,16 +367,13 @@ mod tests {
     #[test]
     fn close_clears_open_and_keeps_the_query() {
         let mut find = FindState::default();
-        apply(
-            &mut find,
-            &FindOut::Open {
-                place: FindPlace::Single,
-                selection: None,
-            },
-        );
-        apply(&mut find, &FindOut::Query("kept".to_owned()));
+        find.on_action(&FindAction::Open {
+            place: FindPlace::Single,
+            selection: None,
+        });
+        find.on_event(&FindEvent::Query("kept".to_owned()), 0);
         assert!(find.is_open());
-        apply(&mut find, &FindOut::Close);
+        find.on_event(&FindEvent::Close, 0);
         assert!(!find.is_open());
         assert_eq!(find.query_on(FindPlace::Single), "kept");
         assert!(find.showing().is_none());
@@ -334,43 +382,31 @@ mod tests {
     #[test]
     fn opening_find_on_one_split_side_clears_the_other() {
         let mut find = FindState::default();
-        apply(
-            &mut find,
-            &FindOut::Open {
-                place: FindPlace::Left,
-                selection: None,
-            },
-        );
-        apply(&mut find, &FindOut::Query("left-only".to_owned()));
-        apply(&mut find, &FindOut::Next { count: 3 });
-        apply(&mut find, &FindOut::Next { count: 3 });
-        apply(
-            &mut find,
-            &FindOut::Open {
-                place: FindPlace::Right,
-                selection: None,
-            },
-        );
+        find.on_action(&FindAction::Open {
+            place: FindPlace::Left,
+            selection: None,
+        });
+        find.on_event(&FindEvent::Query("left-only".to_owned()), 0);
+        find.on_event(&FindEvent::Step { backward: false }, 3);
+        find.on_event(&FindEvent::Step { backward: false }, 3);
+        find.on_action(&FindAction::Open {
+            place: FindPlace::Right,
+            selection: None,
+        });
         assert_eq!(find.showing(), Some(FindPlace::Right));
         assert_eq!(find.focused(), FindPlace::Right);
         assert_eq!(find.query_on(FindPlace::Left), "left-only");
         assert_eq!(find.query_on(FindPlace::Right), "");
         assert_eq!(find.cursor_on(FindPlace::Left), 2);
-        apply(&mut find, &FindOut::Query("right-only".to_owned()));
-        apply(
-            &mut find,
-            &FindOut::Focus {
-                place: FindPlace::Left,
-            },
-        );
+        find.on_event(&FindEvent::Query("right-only".to_owned()), 0);
+        find.on_action(&FindAction::Focus {
+            place: FindPlace::Left,
+        });
         assert_eq!(find.showing(), Some(FindPlace::Right));
         assert_eq!(find.query_on(find.focused()), "left-only");
-        apply(
-            &mut find,
-            &FindOut::Focus {
-                place: FindPlace::Right,
-            },
-        );
+        find.on_action(&FindAction::Focus {
+            place: FindPlace::Right,
+        });
         assert_eq!(find.query_on(find.focused()), "right-only");
     }
 
@@ -378,11 +414,17 @@ mod tests {
     fn opening_find_twice_keeps_asking_for_focus() {
         let mut find = FindState::default();
         open(&mut find, None);
-        apply(&mut find, &FindOut::Query("kept".to_owned()));
+        find.on_event(&FindEvent::Query("kept".to_owned()), 0);
         assert!(find.wants_focus());
         open(&mut find, None);
         assert!(find.wants_focus());
-        apply(&mut find, &FindOut::Focused);
+        find.on_report(
+            &super::FindReport {
+                took_focus: true,
+                ..Default::default()
+            },
+            0,
+        );
         assert!(!find.wants_focus());
     }
 
@@ -399,26 +441,23 @@ mod tests {
     }
 
     fn open(find: &mut FindState, selection: Option<String>) {
-        apply(
-            find,
-            &FindOut::Open {
-                place: FindPlace::Single,
-                selection,
-            },
-        );
+        find.on_action(&FindAction::Open {
+            place: FindPlace::Single,
+            selection,
+        });
     }
 
     #[test]
     fn close_then_open_keeps_the_match_and_does_not_reveal() {
         let mut find = FindState::default();
         open(&mut find, None);
-        apply(&mut find, &FindOut::Query("alpha".to_owned()));
-        apply(&mut find, &FindOut::Next { count: 3 });
+        find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
+        find.on_event(&FindEvent::Step { backward: false }, 3);
         let hits = hits();
         assert_eq!(find.take_scroll_row(&hits), Some(super::scroll_index(8)));
         let cursor = find.cursor_on(FindPlace::Single);
         assert_eq!(cursor, 1);
-        apply(&mut find, &FindOut::Close);
+        find.on_event(&FindEvent::Close, 0);
         open(&mut find, None);
         assert!(find.is_open());
         assert_eq!(find.cursor_on(FindPlace::Single), cursor);
@@ -431,11 +470,11 @@ mod tests {
     fn open_with_selection_replaces_the_query_without_reveal() {
         let mut find = FindState::default();
         open(&mut find, None);
-        apply(&mut find, &FindOut::Query("alpha".to_owned()));
-        apply(&mut find, &FindOut::Next { count: 3 });
+        find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
+        find.on_event(&FindEvent::Step { backward: false }, 3);
         let hits = hits();
         assert!(find.take_scroll_row(&hits).is_some());
-        apply(&mut find, &FindOut::Close);
+        find.on_event(&FindEvent::Close, 0);
         open(&mut find, Some("picked".to_owned()));
         assert_eq!(find.query_on(FindPlace::Single), "picked");
         assert_eq!(find.cursor_on(FindPlace::Single), 0);
@@ -447,9 +486,9 @@ mod tests {
     fn open_without_selection_keeps_the_query() {
         let mut find = FindState::default();
         open(&mut find, None);
-        apply(&mut find, &FindOut::Query("kept".to_owned()));
+        find.on_event(&FindEvent::Query("kept".to_owned()), 0);
         assert!(find.take_scroll_row(&hits()).is_some());
-        apply(&mut find, &FindOut::Close);
+        find.on_event(&FindEvent::Close, 0);
         open(&mut find, None);
         assert_eq!(find.query_on(FindPlace::Single), "kept");
         assert!(find.take_scroll_row(&hits()).is_none());
@@ -459,14 +498,54 @@ mod tests {
     fn next_still_advances_while_the_bar_is_open() {
         let mut find = FindState::default();
         open(&mut find, None);
-        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
         let hits = hits();
         assert!(find.take_scroll_row(&hits).is_some());
         open(&mut find, None);
         assert_eq!(find.cursor_on(FindPlace::Single), 0);
         assert!(find.take_scroll_row(&hits).is_none());
-        apply(&mut find, &FindOut::Next { count: 3 });
+        find.on_event(&FindEvent::Step { backward: false }, 3);
         assert_eq!(find.cursor_on(FindPlace::Single), 1);
         assert_eq!(find.take_scroll_row(&hits), Some(super::scroll_index(8)));
+    }
+
+    #[test]
+    fn a_report_keeps_the_bar_rect_only_while_the_bar_stays_open() {
+        let mut find = FindState::default();
+        open(&mut find, None);
+        let chrome = super::FindChrome {
+            rect: egui::Rect::from_min_size(egui::pos2(100.0, 10.0), egui::vec2(200.0, 30.0)),
+            cursor: Some(egui::CursorIcon::Text),
+            edit_id: egui::Id::unique("query"),
+        };
+        let inside = egui::pos2(150.0, 20.0);
+        find.on_report(
+            &super::FindReport {
+                events: Vec::new(),
+                took_focus: true,
+                chrome: Some(chrome),
+            },
+            0,
+        );
+        assert!(find.covers_pointer(inside));
+        assert_eq!(find.hover_cursor(), Some(egui::CursorIcon::Text));
+        assert_eq!(find.edit_id(), Some(chrome.edit_id));
+        assert!(!find.wants_focus());
+
+        find.on_report(&super::FindReport::default(), 0);
+        assert!(!find.covers_pointer(inside));
+        assert_eq!(find.edit_id(), Some(chrome.edit_id));
+
+        find.on_report(
+            &super::FindReport {
+                events: vec![FindEvent::Close],
+                took_focus: false,
+                chrome: Some(chrome),
+            },
+            0,
+        );
+        assert!(!find.is_open());
+        assert!(!find.covers_pointer(inside));
+        assert!(find.edit_id().is_none());
     }
 }

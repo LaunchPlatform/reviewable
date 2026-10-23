@@ -290,8 +290,7 @@ impl eframe::App for super::ReviewApp {
         let hunk_at = self.hunk_at;
         let note_count = self.notes.len();
         let mut editor_symbol = None;
-        let find_events = self.collect_find_events(ui);
-        self.apply_find_events(&find_events);
+        self.show_find_bar(ui);
         let (find_hits, find_active, find_scroll) = self.find_scroll();
         let scroll_line = scroll_line.or(find_scroll);
         column_ui(ui, rects.center, "col-center", |ui| {

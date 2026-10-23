@@ -2,12 +2,11 @@
 
 use super::Story;
 use super::StoryState;
+use crate::ui::find::FindAction;
+use crate::ui::find::FindEvent;
 use crate::ui::find::FindMatch;
-use crate::ui::find::FindModel;
-use crate::ui::find::FindOut;
 use crate::ui::find::FindPlace;
 use crate::ui::find::FindState;
-use crate::ui::find::apply;
 use crate::ui::find::show;
 
 const GROUP: &str = "Find bar";
@@ -28,7 +27,9 @@ pub(super) fn stories() -> Vec<Story> {
                     "match",
                     &["match a", "match b", "match c"],
                 );
-                apply(&mut story.state, &FindOut::Next { count: 3 });
+                story
+                    .state
+                    .on_event(&FindEvent::Step { backward: false }, 3);
                 Box::new(story)
             },
         },
@@ -71,15 +72,12 @@ struct Fixture {
 impl Fixture {
     fn open(place: FindPlace, query: &str, lines: &[&str]) -> Self {
         let mut state = FindState::default();
-        apply(
-            &mut state,
-            &FindOut::Open {
-                place,
-                selection: None,
-            },
-        );
+        state.on_action(&FindAction::Open {
+            place,
+            selection: None,
+        });
         if !query.is_empty() {
-            apply(&mut state, &FindOut::Query(query.to_owned()));
+            state.on_event(&FindEvent::Query(query.to_owned()), 0);
         }
         Self {
             state,
@@ -92,13 +90,10 @@ impl Fixture {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         if self.reopen && ui.button("Open find").clicked() {
-            apply(
-                &mut self.state,
-                &FindOut::Open {
-                    place: FindPlace::Single,
-                    selection: None,
-                },
-            );
+            self.state.on_action(&FindAction::Open {
+                place: FindPlace::Single,
+                selection: None,
+            });
         }
         host(ui, &mut self.state, &self.lines);
         status(ui, &self.state);
@@ -114,22 +109,16 @@ struct SplitFixture {
 impl SplitFixture {
     fn new() -> Self {
         let mut state = FindState::default();
-        apply(
-            &mut state,
-            &FindOut::View {
-                key: "split-story".to_owned(),
-                split: true,
-            },
-        );
+        state.on_action(&FindAction::View {
+            key: "split-story".to_owned(),
+            split: true,
+        });
         for (place, query) in [(FindPlace::Left, "left"), (FindPlace::Right, "right")] {
-            apply(
-                &mut state,
-                &FindOut::Open {
-                    place,
-                    selection: None,
-                },
-            );
-            apply(&mut state, &FindOut::Query(query.to_owned()));
+            state.on_action(&FindAction::Open {
+                place,
+                selection: None,
+            });
+            state.on_event(&FindEvent::Query(query.to_owned()), 0);
         }
         Self {
             state,
@@ -144,13 +133,10 @@ impl StoryState for SplitFixture {
         ui.horizontal(|ui| {
             for (label, place) in [("Left", FindPlace::Left), ("Right", FindPlace::Right)] {
                 if ui.button(label).clicked() {
-                    apply(
-                        &mut self.state,
-                        &FindOut::Open {
-                            place,
-                            selection: None,
-                        },
-                    );
+                    self.state.on_action(&FindAction::Open {
+                        place,
+                        selection: None,
+                    });
                 }
             }
         });
@@ -169,22 +155,13 @@ fn host(ui: &mut egui::Ui, state: &mut FindState, lines: &[String]) {
     let rect = code_frame(ui, lines.first().map(String::as_str).unwrap_or(""));
     let place = state.showing().unwrap_or(state.focused());
     let matches = fixture_matches(lines, state.query_on(place), state.case_on(place));
-    let model = FindModel {
-        open: state.is_open(),
-        query: state.query_on(place),
-        place,
-        active: state.cursor_on(place),
-        matches: &matches,
-        anchor: Some(rect),
-        case_sensitive: state.case_on(place),
-        request_focus: state.wants_focus(),
-        keys_blocked: false,
-        clear_scrollbar: place != FindPlace::Left,
+    let Some(mut model) = state.model(&matches, rect) else {
+        state.on_report(&Default::default(), 0);
+        return;
     };
-    let events = ui.push_id(place, |ui| show(ui, &model)).inner;
-    for event in &events {
-        apply(state, event);
-    }
+    model.clear_scrollbar = place != FindPlace::Left;
+    let report = ui.push_id(place, |ui| show(ui, &model)).inner;
+    state.on_report(&report, matches.len());
 }
 
 fn fixture_matches<'a>(

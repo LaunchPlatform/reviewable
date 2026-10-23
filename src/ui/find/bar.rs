@@ -1,6 +1,5 @@
 //! The floating find bar widget. It paints from a [`FindModel`] and reports events.
 
-use super::FindOut;
 use super::FindPlace;
 use crate::ui::kit::phosphor_icon;
 
@@ -10,16 +9,48 @@ pub struct FindMatch<'a> {
     pub label: &'a str,
 }
 
+/// What the user did in the bar this frame. [`super::FindState::on_event`] applies it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FindEvent {
+    Query(String),
+    Case(bool),
+    /// Next match, or the previous one when `backward`. The state wraps.
+    Step {
+        backward: bool,
+    },
+    Close,
+}
+
+/// Where the bar painted, so the host can route the pointer and the keyboard around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindChrome {
+    pub rect: egui::Rect,
+    /// Cursor the bar wants while the pointer is over it.
+    pub cursor: Option<egui::CursorIcon>,
+    /// The query field.
+    pub edit_id: egui::Id,
+}
+
+/// Everything [`show`] reports for one frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FindReport {
+    pub events: Vec<FindEvent>,
+    /// The query field took the focus the model asked for.
+    pub took_focus: bool,
+    /// `None` when the bar closed this frame.
+    pub chrome: Option<FindChrome>,
+}
+
 /// Borrowed snapshot for one frame. The bar does not own the file.
+/// [`super::FindState::model`] builds one for an open bar.
 #[derive(Clone, Copy, Debug)]
 pub struct FindModel<'a> {
-    pub open: bool,
     pub query: &'a str,
     pub place: FindPlace,
     pub active: usize,
     pub matches: &'a [FindMatch<'a>],
-    /// Upper-right pane the bar floats in. The shell fills this from pane rects.
-    pub anchor: Option<egui::Rect>,
+    /// Pane the bar floats in, at its upper right. The host fills this from pane rects.
+    pub anchor: egui::Rect,
     pub case_sensitive: bool,
     pub request_focus: bool,
     pub keys_blocked: bool,
@@ -93,13 +124,8 @@ fn step_button(
 }
 
 /// Paints the floating bar. Widget state stays in egui memory, salted from `ui`.
-pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> Vec<FindOut> {
-    if !model.open {
-        return Vec::new();
-    }
-    let Some(anchor) = model.anchor else {
-        return Vec::new();
-    };
+pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> FindReport {
+    let anchor = model.anchor;
     let bar_id = ui.make_persistent_id("find-bar");
     let mut edit_id = ui.make_persistent_id("find-query");
     let width = query_field_width(anchor.width());
@@ -219,62 +245,51 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> Vec<FindOut> {
                 });
             });
         });
-    let mut out = Vec::new();
+    let mut report = FindReport::default();
     if query_edited {
-        out.push(FindOut::Query(query));
+        report.events.push(FindEvent::Query(query));
     }
     if case_toggled {
-        out.push(FindOut::Case(!model.case_sensitive));
+        report.events.push(FindEvent::Case(!model.case_sensitive));
     }
     let edited = query_edited || case_toggled;
     if !edited
         && !model.matches.is_empty()
         && let Some(backward) = stepped
     {
-        let count = model.matches.len();
-        out.push(if backward {
-            FindOut::Previous { count }
-        } else {
-            FindOut::Next { count }
-        });
+        report.events.push(FindEvent::Step { backward });
     }
     if close {
-        out.push(FindOut::Close);
-        return out;
+        report.events.push(FindEvent::Close);
+        return report;
     }
-    if model.request_focus {
-        out.push(FindOut::Focused);
-    }
+    report.took_focus = model.request_focus;
     if cursor.is_none() && shown.response.hovered() {
         cursor = Some(egui::CursorIcon::Default);
     }
-    out.push(FindOut::Region {
+    report.chrome = Some(FindChrome {
         rect: shown.response.rect,
         cursor,
         edit_id,
     });
-    out
+    report
 }
 
 #[cfg(test)]
 mod tests {
-    use super::FindModel;
-    use crate::ui::find::FindOut;
+    use super::FindReport;
+    use crate::ui::find::FindAction;
     use crate::ui::find::FindPlace;
     use crate::ui::find::FindState;
-    use crate::ui::find::apply;
 
     #[test]
     fn opening_find_focuses_once() {
         let mut find = FindState::default();
-        apply(
-            &mut find,
-            &FindOut::Open {
-                place: FindPlace::Single,
-                selection: None,
-            },
-        );
-        apply(&mut find, &FindOut::Query("kept".to_owned()));
+        find.on_action(&FindAction::Open {
+            place: FindPlace::Single,
+            selection: None,
+        });
+        find.on_event(&super::FindEvent::Query("kept".to_owned()), 0);
         assert!(find.wants_focus());
 
         let ctx = egui::Context::default();
@@ -285,12 +300,9 @@ mod tests {
         };
         let mut focused_id = None;
         let output = ctx.run_ui(input, |ui| {
-            let events = show_open(ui, &find, anchor);
-            assert!(events.iter().any(|event| matches!(event, FindOut::Focused)));
-            focused_id = events.iter().find_map(|event| match event {
-                FindOut::Region { edit_id, .. } => Some(*edit_id),
-                _ => None,
-            });
+            let report = show_open(ui, &find, anchor);
+            assert!(report.took_focus);
+            focused_id = report.chrome.map(|chrome| chrome.edit_id);
             let edit_id = focused_id.expect("query field");
             assert!(ui.ctx().memory(|mem| mem.has_focus(edit_id)));
             let text = egui::TextEdit::load_state(ui.ctx(), edit_id).expect("query state");
@@ -298,9 +310,7 @@ mod tests {
             let ends = [range.primary.index.0, range.secondary.index.0];
             assert!(ends.contains(&0));
             assert!(ends.contains(&find.query_on(FindPlace::Single).chars().count()));
-            for event in &events {
-                apply(&mut find, event);
-            }
+            find.on_report(&report, 0);
         });
         output.drop_without_applying_deltas();
         assert!(!find.wants_focus());
@@ -311,32 +321,18 @@ mod tests {
             ..Default::default()
         };
         let output = ctx.run_ui(input, |ui| {
-            let events = show_open(ui, &find, anchor);
-            assert!(!events.iter().any(|event| matches!(event, FindOut::Focused)));
+            let report = show_open(ui, &find, anchor);
+            assert!(!report.took_focus);
             let edit_id = focused_id.expect("query field");
             assert!(ui.ctx().memory(|mem| mem.has_focus(edit_id)));
-            for event in &events {
-                apply(&mut find, event);
-            }
+            find.on_report(&report, 0);
         });
         output.drop_without_applying_deltas();
         assert!(!find.wants_focus());
     }
 
-    fn show_open(ui: &mut egui::Ui, state: &FindState, anchor: egui::Rect) -> Vec<FindOut> {
-        let place = state.showing().unwrap_or(FindPlace::Single);
-        let model = FindModel {
-            open: state.is_open(),
-            query: state.query_on(place),
-            place,
-            active: state.cursor_on(place),
-            matches: &[],
-            anchor: Some(anchor),
-            case_sensitive: false,
-            request_focus: state.wants_focus(),
-            keys_blocked: false,
-            clear_scrollbar: true,
-        };
-        ui.push_id(place, |ui| super::show(ui, &model)).inner
+    fn show_open(ui: &mut egui::Ui, state: &FindState, anchor: egui::Rect) -> FindReport {
+        let model = state.model(&[], anchor).expect("open bar");
+        ui.push_id(model.place, |ui| super::show(ui, &model)).inner
     }
 }
