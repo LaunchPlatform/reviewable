@@ -296,7 +296,7 @@ impl eframe::App for super::ReviewApp {
         let (find_hits, find_active, find_scroll) = self.find_scroll();
         let scroll_line = scroll_line.or(find_scroll);
         column_ui(ui, rects.center, "col-center", |ui| {
-            self.tab_bar(ui, &mut cmds);
+            events::tab_bar(ui, &self.tabs, &mut cmds);
             hit = super::text_view::paint_center(
                 ui,
                 super::text_view::CenterPaint {

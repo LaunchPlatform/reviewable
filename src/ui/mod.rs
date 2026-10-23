@@ -17,6 +17,7 @@ mod notes;
 mod sidebar;
 #[cfg(feature = "storybook")]
 pub mod stories;
+mod tab_bar;
 mod tabs;
 mod text_view;
 mod viewer;

@@ -1,0 +1,104 @@
+//! Tab bar stories. Events drive a real `TabStrip`, the same history the app keeps.
+
+use super::Story;
+use super::StoryState;
+use crate::shell::TabStrip;
+use crate::shell::ViewKind;
+use crate::ui::fixtures::view;
+use crate::ui::tab_bar::TabBarEvent;
+use crate::ui::tab_bar::TabBarLabels;
+
+const GROUP: &str = "Tab bar";
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            group: GROUP,
+            name: "One tab, no history",
+            make: || {
+                Box::new(Fixture::new(TabStrip::new(
+                    crate::shell::ViewSnapshot::blank(),
+                )))
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Several tabs",
+            make: || {
+                let mut strip = TabStrip::new(view("src/main.rs", ViewKind::Diff, 0, ""));
+                strip.open_new(view("src/ui/tabs.rs", ViewKind::File, 0, ""));
+                strip.open_new(view("README.md", ViewKind::File, 0, ""));
+                let _ = strip.select(1);
+                Box::new(Fixture::new(strip))
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Back and forward menus",
+            make: || {
+                let mut strip = TabStrip::new(view("src/main.rs", ViewKind::Diff, 0, ""));
+                for (path, line, name) in [
+                    ("src/ui/app/mod.rs", 120, "update"),
+                    ("src/ui/tabs.rs", 121, "navigate"),
+                    ("src/shell/history.rs", 221, "record_jump"),
+                    ("src/shell/history.rs", 231, "go_back"),
+                ] {
+                    strip.record_jump(view(path, ViewKind::File, line, name));
+                }
+                let _ = strip.go_back();
+                Box::new(Fixture::new(strip))
+            },
+        },
+    ]
+}
+
+struct Fixture {
+    strip: TabStrip,
+    last: String,
+}
+
+impl Fixture {
+    fn new(strip: TabStrip) -> Self {
+        Self {
+            strip,
+            last: "none".to_owned(),
+        }
+    }
+
+    fn apply(&mut self, event: TabBarEvent) {
+        match event {
+            TabBarEvent::Back => drop(self.strip.go_back()),
+            TabBarEvent::Forward => drop(self.strip.go_forward()),
+            TabBarEvent::Earlier(index) => drop(self.strip.select_earlier(index)),
+            TabBarEvent::Later(index) => drop(self.strip.select_later(index)),
+            TabBarEvent::Select(index) => drop(self.strip.select(index)),
+            TabBarEvent::Close(index) => drop(self.strip.close(index)),
+        }
+    }
+}
+
+impl StoryState for Fixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let labels = TabBarLabels::of(&self.strip);
+        let event = crate::ui::tab_bar::show(ui, &labels.props(&self.strip));
+        if let Some(event) = event {
+            self.last = format!("{event:?}");
+            self.apply(event);
+        }
+        ui.add_space(12.0);
+        ui.label(format!("Last event: {}", self.last));
+        ui.label(format!(
+            "Showing: {}",
+            crate::shell::history_label(&self.strip.active().view)
+        ));
+        if ui.button("Open a new tab").clicked() {
+            let count = self.strip.tabs().len() + 1;
+            self.strip.open_new(view(
+                &format!("src/extra_{count}.rs"),
+                ViewKind::File,
+                0,
+                "",
+            ));
+        }
+    }
+}

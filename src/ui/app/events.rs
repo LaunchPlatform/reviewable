@@ -12,6 +12,8 @@ use crate::ui::folder_picker::FolderPickerProps;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
+use crate::ui::tab_bar::TabBarEvent;
+use crate::ui::tab_bar::TabBarLabels;
 
 /// Draws the hunk bar for `lines` and queues the reveal it asks for.
 pub(in crate::ui) fn hunk_bar(
@@ -78,6 +80,27 @@ pub(in crate::ui) fn folder_picker(
         FolderPickerEvent::Enter(dir) => Cmd::PickerEnter(dir),
         FolderPickerEvent::Choose => Cmd::PickerChoose,
         FolderPickerEvent::Close => Cmd::PickerClose,
+    });
+}
+
+/// Draws the history buttons and tabs. The strip itself decides where each step goes.
+pub(in crate::ui) fn tab_bar(
+    ui: &mut egui::Ui,
+    tabs: &crate::shell::TabStrip,
+    cmds: &mut Vec<Cmd>,
+) {
+    let labels = TabBarLabels::of(tabs);
+    let props = labels.props(tabs);
+    let Some(event) = crate::ui::tab_bar::show(ui, &props) else {
+        return;
+    };
+    cmds.push(match event {
+        TabBarEvent::Back => Cmd::Back,
+        TabBarEvent::Forward => Cmd::Forward,
+        TabBarEvent::Earlier(index) => Cmd::SelectEarlier(index),
+        TabBarEvent::Later(index) => Cmd::SelectLater(index),
+        TabBarEvent::Select(index) => Cmd::SelectTab(index),
+        TabBarEvent::Close(index) => Cmd::CloseTab(index),
     });
 }
 

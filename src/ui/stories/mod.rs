@@ -8,6 +8,7 @@ mod find;
 mod folder_picker;
 mod hover_toolbar;
 mod hunk_bar;
+mod tab_bar;
 
 /// What a story keeps between frames. `ui` draws the component and any story controls.
 pub trait StoryState {
@@ -29,6 +30,7 @@ pub fn all() -> Vec<Story> {
         hunk_bar::stories(),
         hover_toolbar::stories(),
         folder_picker::stories(),
+        tab_bar::stories(),
     ]
     .concat()
 }

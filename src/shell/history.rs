@@ -135,10 +135,6 @@ impl TabStrip {
         }
     }
 
-    pub fn len(&self) -> usize {
-        self.tabs.len()
-    }
-
     pub fn active_index(&self) -> usize {
         self.active
     }
