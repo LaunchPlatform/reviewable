@@ -29,6 +29,7 @@ use pointer::pointer_frame;
 use row::paint_row;
 use wheel::CodeWheel;
 
+mod cells;
 mod deletions;
 mod document;
 mod hover;
@@ -42,6 +43,9 @@ mod selection;
 mod tests;
 mod wheel;
 
+pub(super) use cells::PaneFrame;
+pub(super) use cells::line_at;
+pub(super) use cells::painted_cells;
 pub(super) use hover::HoverAnchor;
 pub(super) use hover::HoverHit;
 pub(super) use hover::anchored_underline;
@@ -83,7 +87,7 @@ pub(super) struct PaintEnv<'a> {
     track: &'a mut Option<egui::Rect>,
     find_hits: &'a [super::find::TextHit],
     find_active: Option<usize>,
-    find_frame: &'a mut Option<super::find::FindFrame>,
+    find_frame: &'a mut Option<PaneFrame>,
     /// Extra gutter width reserved for deletion marks. Zero in split and file view.
     gutter_extra: f32,
     open_deletion: &'a mut Option<usize>,
@@ -112,7 +116,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) note_count: usize,
     pub(super) find_hits: &'a [super::find::TextHit],
     pub(super) find_active: Option<usize>,
-    pub(super) find_frame: &'a mut Option<super::find::FindFrame>,
+    pub(super) find_frame: &'a mut Option<PaneFrame>,
     pub(super) open_deletion: &'a mut Option<usize>,
     pub(super) deletion_popup: &'a mut Option<egui::Rect>,
     pub(super) notes: super::notes::NoteUi<'a>,
@@ -416,7 +420,7 @@ pub(super) fn show_diff(
         if split {
             let inner = (viewport.width() - SPLIT_GAP).max(1.0);
             let left_w = split_left_width(inner, env.split_ratio);
-            *env.find_frame = Some(super::find::FindFrame::split(viewport, left_w));
+            *env.find_frame = Some(PaneFrame::split(viewport, left_w));
             let x = viewport.left() + left_w + SPLIT_GAP * 0.5;
             *env.track = Some(viewport);
             *env.divider = Some(egui::Rect::from_min_max(
@@ -429,7 +433,7 @@ pub(super) fn show_diff(
                 egui::Stroke::new(1.0, egui::Color32::from_gray(96)),
             );
         } else {
-            *env.find_frame = Some(super::find::FindFrame::unified(viewport));
+            *env.find_frame = Some(PaneFrame::unified(viewport));
             *env.track = None;
             *env.divider = None;
         }
@@ -513,7 +517,7 @@ pub(super) fn show_file(
     );
     remember_scroll(env.code, viewport, offset);
     if let Some(viewport) = viewport {
-        *env.find_frame = Some(super::find::FindFrame::unified(viewport));
+        *env.find_frame = Some(PaneFrame::unified(viewport));
     }
     hit
 }

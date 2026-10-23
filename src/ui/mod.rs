@@ -87,7 +87,7 @@ pub struct ReviewApp {
     note_edit_id: Option<egui::Id>,
     find: find::FindState,
     /// Code viewport from the last paint, so the find bar can float on it.
-    find_frame: Option<find::FindFrame>,
+    find_frame: Option<text_view::PaneFrame>,
 }
 
 struct IndexWait {

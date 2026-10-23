@@ -1,15 +1,19 @@
 //! Glue between the find bar model and the open diff or file.
 
+use crate::ui::Center;
 use crate::ui::DiffMode;
 use crate::ui::find::FindMatch;
 use crate::ui::find::FindModel;
 use crate::ui::find::FindOut;
 use crate::ui::find::FindPlace;
+use crate::ui::find::TextHit;
+use crate::ui::text_view::line_at;
+use crate::ui::text_view::painted_cells;
 
 struct FindSnap<'a> {
     key: String,
     split: bool,
-    hits: Vec<crate::ui::find::TextHit>,
+    hits: Vec<TextHit>,
     labels: Vec<&'a str>,
 }
 
@@ -37,18 +41,17 @@ impl crate::ui::ReviewApp {
         let place = self.find.bar_place();
         let query = self.find.query_on(place);
         let case_sensitive = self.find.case_on(place);
-        let side = crate::ui::find::place_side(place);
-        let hits = crate::ui::find::hits_on_side(
+        let hits = hits_on_side(
             &session.center,
             self.diff_mode,
             query,
             case_sensitive,
-            side,
+            place.side(),
         );
         let mode = self.diff_mode;
         let labels = hits
             .iter()
-            .map(|hit| crate::ui::find::line_at(&session.center, mode, hit.row, hit.side))
+            .map(|hit| line_at(&session.center, mode, hit.row, hit.side))
             .collect();
         FindSnap {
             key,
@@ -120,9 +123,7 @@ impl crate::ui::ReviewApp {
             .map(|label| FindMatch { label })
             .collect();
         let blocked = self.find_keys_blocked(ui.ctx());
-        let anchor = self
-            .find_frame
-            .map(|frame| crate::ui::find::find_anchor(frame, crate::ui::find::place_side(place)));
+        let anchor = self.find_frame.map(|frame| frame.pane(place.side()));
         let model = FindModel {
             open: true,
             query: self.find.query_on(place),
@@ -157,9 +158,7 @@ impl crate::ui::ReviewApp {
     }
 
     /// Next and previous update the cursor through `apply`. Scroll uses the row the text view already takes.
-    pub(super) fn find_scroll(
-        &mut self,
-    ) -> (Vec<crate::ui::find::TextHit>, Option<usize>, Option<u32>) {
+    pub(super) fn find_scroll(&mut self) -> (Vec<TextHit>, Option<usize>, Option<u32>) {
         let hits = self.find_model().hits;
         let count = hits.len();
         self.find.clamp_cursor(count);
@@ -184,5 +183,182 @@ impl crate::ui::ReviewApp {
                 .find
                 .edit_id()
                 .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)))
+    }
+}
+
+/// Matches on the side the bar is open on. Split view drops the other pane.
+fn hits_on_side(
+    center: &Center,
+    mode: DiffMode,
+    query: &str,
+    case_sensitive: bool,
+    side: u8,
+) -> Vec<TextHit> {
+    let side = u8::from(side == 1);
+    let cells =
+        painted_cells(center, mode).filter(|cell| mode != DiffMode::Split || cell.1 == side);
+    crate::ui::find::search(cells, query, case_sensitive)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hits_on_side;
+    use crate::ui::Center;
+    use crate::ui::DiffMode;
+    use crate::ui::find::FindOut;
+    use crate::ui::find::FindPlace;
+    use crate::ui::find::FindState;
+    use crate::ui::find::apply;
+    use crate::ui::text_view::line_at;
+
+    fn file(lines: &[&str]) -> Center {
+        Center::File {
+            path: "src/a.rs".to_owned(),
+            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            truncated: false,
+        }
+    }
+
+    fn diff(text: &str) -> Center {
+        Center::Diff {
+            path: "src/a.rs".to_owned(),
+            parsed: crate::diff::parse_unified(text),
+            fallback: false,
+        }
+    }
+
+    fn char_slice(text: &str, start: usize, end: usize) -> String {
+        text.chars()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .collect()
+    }
+
+    #[test]
+    fn find_start_in_a_file_reports_both_hits_on_row_zero() {
+        let center = file(&["let start = left.start"]);
+        let found = hits_on_side(&center, DiffMode::Unified, "start", true, 0);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].row, 0);
+        assert_eq!(found[0].side, 0);
+        assert_eq!(found[0].start, 4);
+        assert_eq!(found[1].start, 17);
+    }
+
+    #[test]
+    fn forward_and_back_wrap_on_that_sides_matches() {
+        let center = diff(
+            "\
+@@ -1,4 +1,4 @@
+ alpha one
+-alpha left
++alpha right
+ alpha two
+",
+        );
+        let mode = DiffMode::Split;
+        let left = hits_on_side(&center, mode, "alpha", true, 0);
+        let right = hits_on_side(&center, mode, "alpha", true, 1);
+        assert_eq!(left.len(), 3);
+        assert_eq!(right.len(), 3);
+        assert!(left.iter().all(|hit| hit.side == 0));
+        assert!(right.iter().all(|hit| hit.side == 1));
+        assert!(hits_on_side(&center, mode, "left", true, 1).is_empty());
+        assert_eq!(hits_on_side(&center, mode, "left", true, 0).len(), 1);
+        assert!(hits_on_side(&center, mode, "right", true, 0).is_empty());
+        assert_eq!(hits_on_side(&center, mode, "right", true, 1).len(), 1);
+
+        let mut find = FindState::default();
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Left,
+                selection: None,
+            },
+        );
+        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        apply(&mut find, &FindOut::Next { count: left.len() });
+        assert_eq!(find.cursor_on(FindPlace::Left), 1);
+        apply(
+            &mut find,
+            &FindOut::Open {
+                place: FindPlace::Right,
+                selection: None,
+            },
+        );
+        apply(&mut find, &FindOut::Query("alpha".to_owned()));
+        assert_eq!(find.showing(), Some(FindPlace::Right));
+        assert_eq!(find.query_on(FindPlace::Left), "alpha");
+        assert_eq!(find.cursor_on(FindPlace::Left), 1);
+        for expected in [1, 2, 0] {
+            apply(&mut find, &FindOut::Next { count: right.len() });
+            assert_eq!(find.cursor_on(FindPlace::Right), expected);
+        }
+        apply(&mut find, &FindOut::Previous { count: right.len() });
+        assert_eq!(find.cursor_on(FindPlace::Right), 2);
+        assert_eq!(find.cursor_on(FindPlace::Left), 1);
+        assert_eq!(find.focused(), FindPlace::Right);
+        assert_eq!(find.query_on(find.focused()), "alpha");
+    }
+
+    #[test]
+    fn match_span_is_the_query_slice() {
+        let center = file(&["let start = left.start", "return start;", "let café start"]);
+        let mode = DiffMode::Unified;
+        let hits = hits_on_side(&center, mode, "start", true, 0);
+        assert!(hits.len() > 2);
+        let second = &hits[1];
+        let line = line_at(&center, mode, second.row, second.side);
+        assert_eq!(char_slice(line, second.start, second.end), "start");
+        assert!(second.start > 0);
+        assert_eq!(second.row, 0);
+        let later = hits.iter().find(|hit| hit.row == 1).expect("second line");
+        assert_eq!(
+            char_slice(
+                line_at(&center, mode, later.row, later.side),
+                later.start,
+                later.end
+            ),
+            "start"
+        );
+        let marked = hits.iter().find(|hit| hit.row == 2).expect("café line");
+        let cafe = "let café start";
+        assert_eq!(char_slice(cafe, marked.start, marked.end), "start");
+        assert_ne!(marked.start, cafe.find("start").expect("byte index"));
+    }
+
+    #[test]
+    fn unified_match_uses_the_painted_row_after_deletions() {
+        let center = diff(
+            "\
+@@ -1,4 +1,3 @@
+ keep
+-removed alpha
+ pre alpha mid
+ tail alpha end
+",
+        );
+        let mode = DiffMode::Unified;
+        let hits = hits_on_side(&center, mode, "alpha", true, 0);
+        assert_eq!(hits.len(), 2);
+        let second = &hits[1];
+        let line = line_at(&center, mode, second.row, second.side);
+        assert_eq!(line, "tail alpha end");
+        assert_eq!(char_slice(line, second.start, second.end), "alpha");
+        assert!(second.start > 0);
+        assert_ne!(second.row, 1);
+        let first = &hits[0];
+        assert_eq!(
+            line_at(&center, mode, first.row, first.side),
+            "pre alpha mid"
+        );
+        assert_eq!(
+            char_slice(
+                line_at(&center, mode, first.row, first.side),
+                first.start,
+                first.end
+            ),
+            "alpha"
+        );
     }
 }
