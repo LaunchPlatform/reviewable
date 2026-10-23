@@ -1,5 +1,6 @@
 //! Applying queued UI commands.
 
+use super::picker::FolderBrowse;
 use super::picker::browse_start;
 use crate::ui::Center;
 use crate::ui::Cmd;
@@ -9,7 +10,7 @@ impl crate::ui::ReviewApp {
         match cmd {
             Cmd::OpenPath => self.open_input(),
             Cmd::Browse => {
-                self.picker = Some(browse_start(&self.path_input));
+                self.picker = Some(FolderBrowse::at(browse_start(&self.path_input)));
             }
             Cmd::Refresh => {
                 if self.session.is_some() {
@@ -106,17 +107,18 @@ impl crate::ui::ReviewApp {
             }
             Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
             Cmd::PickerUp => {
-                if let Some(path) = &mut self.picker {
-                    path.pop();
+                if let Some(parent) = self.picker.as_ref().and_then(|browse| browse.dir.parent()) {
+                    self.picker = Some(FolderBrowse::at(parent.to_path_buf()));
                 }
             }
-            Cmd::PickerEnter(path) => self.picker = Some(path),
+            Cmd::PickerEnter(path) => self.picker = Some(FolderBrowse::at(path)),
             Cmd::PickerChoose => {
-                if let Some(path) = self.picker.clone() {
-                    self.path_input = path.display().to_string();
+                if let Some(browse) = &self.picker {
+                    self.path_input = browse.dir.display().to_string();
                     self.open_input();
                 }
             }
+            Cmd::PickerClose => self.picker = None,
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
             Cmd::SelectEarlier(index) => self.select_earlier_visit(index),

@@ -6,6 +6,9 @@ use crate::diff::HunkMark;
 use crate::diff::UnifiedModel;
 use crate::ui::Cmd;
 use crate::ui::Hover;
+use crate::ui::app::FolderBrowse;
+use crate::ui::folder_picker::FolderPickerEvent;
+use crate::ui::folder_picker::FolderPickerProps;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
@@ -52,6 +55,30 @@ pub(in crate::ui) fn hover_toolbar(
         });
     }
     Some(report.rect)
+}
+
+/// Draws the open folder picker. Its listing was read when the folder changed.
+pub(in crate::ui) fn folder_picker(
+    ui: &egui::Ui,
+    browse: Option<&FolderBrowse>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let Some(browse) = browse else {
+        return;
+    };
+    let props = FolderPickerProps {
+        current: &browse.dir,
+        listing: &browse.listing,
+    };
+    let Some(event) = crate::ui::folder_picker::show(ui, &props) else {
+        return;
+    };
+    cmds.push(match event {
+        FolderPickerEvent::Up => Cmd::PickerUp,
+        FolderPickerEvent::Enter(dir) => Cmd::PickerEnter(dir),
+        FolderPickerEvent::Choose => Cmd::PickerChoose,
+        FolderPickerEvent::Close => Cmd::PickerClose,
+    });
 }
 
 /// Scroll target for one hunk. `row` is a 1-based viewport row. The source

@@ -9,6 +9,7 @@ mod file_icons;
 pub mod find;
 #[cfg(any(test, feature = "storybook"))]
 mod fixtures;
+mod folder_picker;
 mod hover_toolbar;
 mod hunk_bar;
 pub mod kit;
@@ -44,7 +45,7 @@ pub struct ReviewApp {
     explain_expanded: bool,
     path_edit_id: Option<egui::Id>,
     jump: Option<JumpMotion>,
-    picker: Option<PathBuf>,
+    picker: Option<app::FolderBrowse>,
     hover: Option<Hover>,
     code: CodeState,
     index_wait: Option<IndexWait>,
@@ -384,6 +385,7 @@ enum Cmd {
     PickerUp,
     PickerEnter(PathBuf),
     PickerChoose,
+    PickerClose,
     CycleEdge {
         from: String,
         to: String,

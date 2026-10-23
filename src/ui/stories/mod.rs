@@ -5,6 +5,7 @@
 //! [`StoryState`] next to the component's other stories and listing it in [`all`].
 
 mod find;
+mod folder_picker;
 mod hover_toolbar;
 mod hunk_bar;
 
@@ -27,6 +28,7 @@ pub fn all() -> Vec<Story> {
         find::stories(),
         hunk_bar::stories(),
         hover_toolbar::stories(),
+        folder_picker::stories(),
     ]
     .concat()
 }

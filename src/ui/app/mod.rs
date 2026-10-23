@@ -29,6 +29,7 @@ mod session;
 
 pub(super) use layout::column_ui;
 pub(super) use layout::drag_handle;
+pub(super) use picker::FolderBrowse;
 
 impl super::ReviewApp {
     pub fn new(path: Option<String>) -> Self {
@@ -453,7 +454,7 @@ impl eframe::App for super::ReviewApp {
             events::hover_toolbar(ui, self.hover.as_ref(), &mut cmds)
         };
         self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scrolled);
-        self.picker_window(ui.ctx(), &mut cmds);
+        events::folder_picker(ui, self.picker.as_ref(), &mut cmds);
         self.notes_window(ui.ctx());
         if let Some(pick) = self.code.menu_pick.take() {
             match pick {
