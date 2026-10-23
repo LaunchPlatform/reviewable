@@ -9,58 +9,57 @@ use super::viewer::note_text_rows;
 use crate::shell::Note;
 use crate::shell::NoteDraft;
 
-impl super::ReviewApp {
-    pub(super) fn notes_window(&mut self, ctx: &egui::Context) {
-        if !self.notes_open {
-            return;
-        }
-        let mut open = true;
-        let mut submitted = Vec::new();
-        egui::Window::new("Notes on this machine")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(420.0)
-            .show(ctx, |ui| {
-                ui.label("Nothing in this list is uploaded.");
-                if self.notes.is_empty() {
-                    ui.label("No notes yet.");
-                    return;
-                }
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        for (index, note) in self.notes.iter().enumerate() {
-                            ui.separator();
-                            ui.label(place_label(note));
-                            if !note.address.is_empty() {
-                                ui.monospace(&note.address);
-                            }
-                            if note.question {
-                                ui.label("Question");
-                            }
-                            if !note.body.is_empty() {
-                                ui.label(&note.body);
-                            }
-                            ui.push_id(index, |ui| {
-                                if note.submitted {
-                                    ui.label("Submitted on this machine");
-                                } else if ui.button("Mark submitted on this machine").clicked() {
-                                    submitted.push(index);
-                                }
-                            });
-                        }
-                    });
-            });
-        for index in submitted {
-            if let Some(note) = self.notes.get_mut(index) {
-                crate::shell::mark_submitted_on_this_machine(note);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum NotesEvent {
+    MarkSubmitted(usize),
+    Close,
+}
+
+/// The "Notes on this machine" window over `notes`. The host keeps it open.
+pub(in crate::ui) fn notes_window(ui: &egui::Ui, notes: &[Note]) -> Vec<NotesEvent> {
+    let mut open = true;
+    let mut events = Vec::new();
+    egui::Window::new("Notes on this machine")
+        .id(ui.make_persistent_id("notes-window"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(420.0)
+        .show(ui.ctx(), |ui| {
+            ui.label("Nothing in this list is uploaded.");
+            if notes.is_empty() {
+                ui.label("No notes yet.");
+                return;
             }
-        }
-        if !open {
-            self.notes_open = false;
-        }
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    for (index, note) in notes.iter().enumerate() {
+                        ui.separator();
+                        ui.label(place_label(note));
+                        if !note.address.is_empty() {
+                            ui.monospace(&note.address);
+                        }
+                        if note.question {
+                            ui.label("Question");
+                        }
+                        if !note.body.is_empty() {
+                            ui.label(&note.body);
+                        }
+                        ui.push_id(index, |ui| {
+                            if note.submitted {
+                                ui.label("Submitted on this machine");
+                            } else if ui.button("Mark submitted on this machine").clicked() {
+                                events.push(NotesEvent::MarkSubmitted(index));
+                            }
+                        });
+                    }
+                });
+        });
+    if !open {
+        events.push(NotesEvent::Close);
     }
+    events
 }
 
 pub(super) struct NoteUi<'a> {
@@ -266,18 +265,7 @@ mod tests {
     use crate::ui::viewer::review_block_height;
 
     fn saved(body: &str) -> Note {
-        Note {
-            path: "src/ui/notes.rs".into(),
-            start_line: 29,
-            end_line: 31,
-            body: body.into(),
-            question: false,
-            file_level: false,
-            submitted: false,
-            address: "reviewable://worktree/src/ui/notes.rs#L29-31".into(),
-            side: 0,
-            base_lines: false,
-        }
+        crate::ui::fixtures::note("src/ui/notes.rs", 29, 31, body)
     }
 
     fn measure_once(slot: f32, draw: impl FnOnce(&mut egui::Ui, egui::Rect) -> f32) -> f32 {

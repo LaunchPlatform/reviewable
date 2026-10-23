@@ -250,3 +250,19 @@ pub(in crate::ui) fn file_session(
         land_name: String::new(),
     }
 }
+
+/// A saved note on lines `start..=end` of `path`, not yet submitted.
+pub(in crate::ui) fn note(path: &str, start: u32, end: u32, body: &str) -> crate::shell::Note {
+    crate::shell::Note {
+        path: path.to_owned(),
+        start_line: start,
+        end_line: end,
+        body: body.to_owned(),
+        question: false,
+        file_level: false,
+        submitted: false,
+        address: format!("reviewable://worktree/{path}#L{start}-{end}"),
+        side: 0,
+        base_lines: false,
+    }
+}

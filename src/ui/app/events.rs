@@ -19,6 +19,7 @@ use crate::ui::folder_picker::FolderPickerProps;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
+use crate::ui::notes::NotesEvent;
 use crate::ui::sidebar::BranchEvent;
 use crate::ui::sidebar::BranchProps;
 use crate::ui::sidebar::SideTab;
@@ -216,6 +217,20 @@ pub(in crate::ui) fn explain(
         }
     }
     report.node_hover
+}
+
+/// Draws the open notes list.
+pub(in crate::ui) fn notes_window(
+    ui: &egui::Ui,
+    notes: &[crate::shell::Note],
+    cmds: &mut Vec<Cmd>,
+) {
+    for event in crate::ui::notes::notes_window(ui, notes) {
+        cmds.push(match event {
+            NotesEvent::MarkSubmitted(index) => Cmd::MarkSubmitted(index),
+            NotesEvent::Close => Cmd::CloseNotes,
+        });
+    }
 }
 
 /// Scroll target for one hunk. `row` is a 1-based viewport row. The source

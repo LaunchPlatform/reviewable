@@ -154,6 +154,12 @@ impl crate::ui::ReviewApp {
                 }
             }
             Cmd::ToggleNotes => self.notes_open = !self.notes_open,
+            Cmd::CloseNotes => self.notes_open = false,
+            Cmd::MarkSubmitted(index) => {
+                if let Some(note) = self.notes.get_mut(index) {
+                    crate::shell::mark_submitted_on_this_machine(note);
+                }
+            }
         }
     }
 }

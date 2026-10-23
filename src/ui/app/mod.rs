@@ -433,7 +433,9 @@ impl eframe::App for super::ReviewApp {
         };
         self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scrolled);
         events::folder_picker(ui, self.picker.as_ref(), &mut cmds);
-        self.notes_window(ui.ctx());
+        if self.notes_open {
+            events::notes_window(ui, &self.notes, &mut cmds);
+        }
         if let Some(pick) = self.code.menu_pick.take() {
             match pick {
                 MenuPick::CallPath {

@@ -407,6 +407,8 @@ enum Cmd {
     },
     FileNote,
     ToggleNotes,
+    CloseNotes,
+    MarkSubmitted(usize),
 }
 
 enum JumpLoad {
