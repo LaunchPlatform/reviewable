@@ -1,8 +1,8 @@
 //! Call-path diagram and the list of paths under it.
 
 use super::Center;
-use super::Cmd;
 use super::EdgeCursor;
+use super::explain::ExplainEvent;
 use crate::graph::Diagram;
 use crate::graph::PathTone;
 use crate::graph::PlacedNode;
@@ -16,7 +16,7 @@ pub(super) fn show_call_path(
     ui: &mut egui::Ui,
     path: &CallPath,
     index: &SymbolIndex,
-    cmds: &mut Vec<Cmd>,
+    events: &mut Vec<ExplainEvent>,
     editor_symbol: Option<&str>,
     pane: super::explain::ExplainPane,
 ) -> Option<String> {
@@ -65,9 +65,16 @@ pub(super) fn show_call_path(
     );
     // Interact with the rows before painting the graph so hover is this frame's path.
     // `new_child` does not move the parent cursor, which already sits below the band.
-    let hovered = paint_path_list(ui, path_rect, &fitted, cmds, pane);
-    let node_hover =
-        paint_diagram_band(ui, graph_rect, &fitted, hovered, cmds, editor_symbol, pane);
+    let hovered = paint_path_list(ui, path_rect, &fitted, events, pane);
+    let node_hover = paint_diagram_band(
+        ui,
+        graph_rect,
+        &fitted,
+        hovered,
+        events,
+        editor_symbol,
+        pane,
+    );
     if path.truncated {
         ui.label("Caller scan stopped early.");
     }
@@ -100,7 +107,7 @@ pub(super) fn paint_path_list(
     ui: &mut egui::Ui,
     path_rect: egui::Rect,
     diagram: &Diagram,
-    cmds: &mut Vec<Cmd>,
+    events: &mut Vec<ExplainEvent>,
     pane: super::explain::ExplainPane,
 ) -> Option<usize> {
     if diagram.paths.is_empty() || path_rect.height() < 12.0 {
@@ -140,7 +147,7 @@ pub(super) fn paint_path_list(
                                 .on_hover_text("Cycle through call sites")
                                 .clicked()
                             {
-                                cmds.push(Cmd::CycleEdge {
+                                events.push(ExplainEvent::CycleEdge {
                                     from: from.id.clone(),
                                     to: node.id.clone(),
                                     pane,
@@ -152,7 +159,7 @@ pub(super) fn paint_path_list(
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked();
                         if clicked && !node.path.is_empty() && node.line > 0 {
-                            cmds.push(Cmd::OpenSymbol {
+                            events.push(ExplainEvent::OpenSymbol {
                                 path: node.path.clone(),
                                 line: node.line,
                                 name: node.name.clone(),
@@ -181,7 +188,7 @@ pub(super) fn paint_diagram_band(
     band: egui::Rect,
     fitted: &Diagram,
     hover: Option<usize>,
-    cmds: &mut Vec<Cmd>,
+    events: &mut Vec<ExplainEvent>,
     editor_symbol: Option<&str>,
     pane: super::explain::ExplainPane,
 ) -> Option<String> {
@@ -236,7 +243,7 @@ pub(super) fn paint_diagram_band(
             for (index, node) in fitted.nodes.iter().enumerate() {
                 let tone = crate::graph::path_tone(&node.id, highlighted.as_deref(), paths);
                 if let Some(id) =
-                    paint_node(ui, origin, index, node, tone, cmds, editor_symbol, pane)
+                    paint_node(ui, origin, index, node, tone, events, editor_symbol, pane)
                 {
                     node_hover = Some(id);
                 }
@@ -278,7 +285,7 @@ pub(super) fn paint_diagram_band(
                             .map(|(x, y)| (origin.x + x, origin.y + y))
                             .collect();
                         if point_near_polyline(&screen, pos.x, pos.y, 7.0) {
-                            cmds.push(Cmd::CycleEdge {
+                            events.push(ExplainEvent::CycleEdge {
                                 from: edge.from.clone(),
                                 to: edge.to.clone(),
                                 pane,
@@ -331,7 +338,7 @@ pub(super) fn paint_node(
     index: usize,
     node: &PlacedNode,
     tone: PathTone,
-    cmds: &mut Vec<Cmd>,
+    events: &mut Vec<ExplainEvent>,
     editor_symbol: Option<&str>,
     pane: super::explain::ExplainPane,
 ) -> Option<String> {
@@ -411,7 +418,7 @@ pub(super) fn paint_node(
         kind_color,
     );
     if response.clicked() && !node.path.is_empty() && node.line > 0 {
-        cmds.push(Cmd::OpenSymbol {
+        events.push(ExplainEvent::OpenSymbol {
             path: node.path.clone(),
             line: node.line,
             name: node.name.clone(),
@@ -590,7 +597,7 @@ impl super::ReviewApp {
                 if let Some(session) = &mut self.session {
                     super::explain::place_call_path(&mut session.explain, pane, path);
                 }
-                self.explain_open = true;
+                self.explain_ui.open = true;
                 self.error = None;
             }
             Some(Err(message)) => self.error = Some(message),
@@ -999,9 +1006,9 @@ mod tests {
         }
     }
 
-    fn open_action(cmds: &[super::Cmd]) -> Option<(String, u32, String, String)> {
-        cmds.iter().find_map(|cmd| match cmd {
-            super::Cmd::OpenSymbol {
+    fn open_action(events: &[super::ExplainEvent]) -> Option<(String, u32, String, String)> {
+        events.iter().find_map(|event| match event {
+            super::ExplainEvent::OpenSymbol {
                 path,
                 line,
                 name,
@@ -1016,16 +1023,16 @@ mod tests {
         ctx: &egui::Context,
         nodes: &[crate::graph::PlacedNode],
         pos: egui::Pos2,
-    ) -> Vec<super::Cmd> {
+    ) -> Vec<super::ExplainEvent> {
         let screen = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(900.0, 700.0),
         ));
-        let show = |events: Vec<egui::Event>, cmds: &mut Vec<super::Cmd>| {
+        let show = |input: Vec<egui::Event>, cmds: &mut Vec<super::ExplainEvent>| {
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: screen,
-                    events,
+                    events: input,
                     ..Default::default()
                 },
                 |ui| {

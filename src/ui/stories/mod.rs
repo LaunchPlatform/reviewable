@@ -4,6 +4,7 @@
 //! `storybook` binary lists and the test below paints. Add a story by writing a
 //! [`StoryState`] next to the component's other stories and listing it in [`all`].
 
+mod explain;
 mod find;
 mod folder_picker;
 mod hover_toolbar;
@@ -31,6 +32,7 @@ pub fn all() -> Vec<Story> {
         find::stories(),
         hunk_bar::stories(),
         hover_toolbar::stories(),
+        explain::stories(),
         folder_picker::stories(),
         tab_bar::stories(),
     ]

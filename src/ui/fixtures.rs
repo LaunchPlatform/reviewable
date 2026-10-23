@@ -8,6 +8,11 @@ use crate::git::ChangedFile;
 use crate::git::FileStat;
 use crate::shell::ViewKind;
 use crate::shell::ViewSnapshot;
+use crate::symbols::CallPath;
+use crate::symbols::CallSite;
+use crate::symbols::Symbol;
+use crate::symbols::SymbolIndex;
+use crate::ui::CursorInfo;
 use crate::worktree::TreeNode;
 
 /// One hunk with `regions` added lines, each after a kept line. Every added
@@ -122,4 +127,82 @@ pub(in crate::ui) fn deep_paths(depth: usize) -> Vec<String> {
         paths.push(format!("{dir}/mod_{level}.rs"));
     }
     paths
+}
+
+/// A function symbol in `path` spanning `start..=end`, with a commit address.
+pub(in crate::ui) fn symbol(name: &str, path: &str, start: u32, end: u32) -> Symbol {
+    Symbol {
+        name: name.to_owned(),
+        kind: "function".to_owned(),
+        path: path.to_owned(),
+        start_line: start,
+        end_line: end,
+        signature_end_line: start,
+        signature: format!("fn {name}()"),
+        enclosing: None,
+        body: String::new(),
+        body_start: 0,
+        address: format!("reviewable://commit/abc/{path}#sym/fn:{name}@b{start}"),
+    }
+}
+
+/// A lookup for `query` from `src/lib.rs` that found no definition.
+pub(in crate::ui) fn cursor_named(query: &str) -> CursorInfo {
+    CursorInfo {
+        query: query.to_owned(),
+        best: None,
+        alternatives: Vec::new(),
+        enclosing: None,
+        from_file: "src/lib.rs".to_owned(),
+        pending_index: false,
+    }
+}
+
+/// A lookup that resolved to `symbol`.
+pub(in crate::ui) fn cursor_symbol(symbol: Symbol) -> CursorInfo {
+    CursorInfo {
+        query: symbol.name.clone(),
+        from_file: symbol.path.clone(),
+        best: Some(symbol),
+        alternatives: Vec::new(),
+        enclosing: None,
+        pending_index: false,
+    }
+}
+
+/// Callers of `target` in `src/symbols.rs`. Each chain lists caller names,
+/// outermost last; the diagram adds the target box at the end of each one.
+pub(in crate::ui) fn call_path(target: &str, chains: &[&[&str]]) -> CallPath {
+    let site = |name: &str, line: u32| CallSite {
+        name: name.to_owned(),
+        path: "src/symbols.rs".to_owned(),
+        line,
+        address: format!("reviewable://commit/abc/src/symbols.rs#sym/fn:{name}@b{line}"),
+    };
+    CallPath {
+        target: target.to_owned(),
+        address: format!("reviewable://commit/abc/src/symbols.rs#sym/fn:{target}@b1"),
+        chains: chains
+            .iter()
+            .enumerate()
+            .map(|(row, names)| {
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(step, name)| site(name, 10 + 20 * row as u32 + 4 * step as u32))
+                    .collect()
+            })
+            .collect(),
+        callees: Vec::new(),
+        truncated: false,
+        definitions: 1,
+    }
+}
+
+/// An index that holds exactly `symbols`, as if the scan read `files` files.
+pub(in crate::ui) fn index(symbols: Vec<Symbol>, files: usize) -> SymbolIndex {
+    let mut index = SymbolIndex::default();
+    index.symbols = symbols;
+    index.files_indexed = files;
+    index
 }

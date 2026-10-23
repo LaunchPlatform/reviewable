@@ -92,7 +92,7 @@ impl crate::ui::ReviewApp {
                     dest.address = address;
                 }
                 self.remember_visit(dest);
-                let mut expanded = self.explain_expanded;
+                let mut expanded = self.explain_ui.expanded;
                 if let Some(session) = &mut self.session {
                     crate::ui::explain::activate_explain_link(
                         &mut expanded,
@@ -103,7 +103,7 @@ impl crate::ui::ReviewApp {
                 } else {
                     expanded = false;
                 }
-                self.explain_expanded = expanded;
+                self.explain_ui.expanded = expanded;
             }
             Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
             Cmd::PickerUp => {

@@ -8,6 +8,7 @@ use super::JUMP_SECS;
 use super::JumpMotion;
 use super::MenuPick;
 use super::SideTab;
+use crate::ui::kit::column_ui;
 use layout::CENTER_MIN;
 use layout::EXPLAIN_MIN;
 use layout::LEFT_MAX;
@@ -27,8 +28,6 @@ mod layout;
 mod picker;
 mod session;
 
-pub(super) use layout::column_ui;
-pub(super) use layout::drag_handle;
 pub(super) use picker::FolderBrowse;
 pub(super) use session::selected_path;
 
@@ -41,8 +40,7 @@ impl super::ReviewApp {
             error: None,
             side_tab: SideTab::Changes,
             diff_mode: DiffMode::Unified,
-            explain_open: true,
-            explain_expanded: false,
+            explain_ui: super::explain::ExplainUiState::default(),
             path_edit_id: None,
             jump: None,
             picker: None,
@@ -55,7 +53,6 @@ impl super::ReviewApp {
             styled: false,
             sidebar_width: 280.0,
             explain_width: 360.0,
-            explain_stack_ratio: 0.5,
             split_ratio: 0.5,
             split_path: String::new(),
             split_divider: None,
@@ -223,12 +220,12 @@ impl eframe::App for super::ReviewApp {
             area.width(),
             self.sidebar_width,
             self.explain_width,
-            self.explain_expanded,
-            self.explain_open,
+            self.explain_ui.expanded,
+            self.explain_ui.open,
         );
         let rects = column_rects(area, widths);
         self.left_handle_x = rects.left.right();
-        self.explain_handle_x = if self.explain_open && !self.explain_expanded {
+        self.explain_handle_x = if self.explain_ui.open && !self.explain_ui.expanded {
             Some(rects.right.left())
         } else {
             None
@@ -309,10 +306,16 @@ impl eframe::App for super::ReviewApp {
         });
         let mut node_hover = None;
         column_ui(ui, rects.right, "col-explain", |ui| {
-            if self.explain_open {
-                node_hover = self.explain(ui, &mut cmds, editor_symbol.as_deref());
+            if self.explain_ui.open {
+                node_hover = events::explain(
+                    ui,
+                    &mut self.explain_ui,
+                    self.session.as_ref(),
+                    editor_symbol.as_deref(),
+                    &mut cmds,
+                );
             } else if ui.button("›").on_hover_text("Show explain").clicked() {
-                self.explain_open = true;
+                self.explain_ui.open = true;
             }
         });
         self.occurrence = node_hover
@@ -320,19 +323,19 @@ impl eframe::App for super::ReviewApp {
             .map(crate::shell::symbol_name_from_node)
             .map(str::to_owned);
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
-        if !self.explain_expanded {
+        if !self.explain_ui.expanded {
             ui.painter()
                 .vline(rects.left.right(), area.y_range(), stroke);
             ui.painter()
                 .vline(rects.right.left(), area.y_range(), stroke);
         }
-        if !self.explain_expanded
+        if !self.explain_ui.expanded
             && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
         {
             self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
         }
-        if self.explain_open
-            && !self.explain_expanded
+        if self.explain_ui.open
+            && !self.explain_ui.expanded
             && let Some(x) =
                 column_drag(ui, "handle-explain", handle_rect(rects.right.left(), area))
         {

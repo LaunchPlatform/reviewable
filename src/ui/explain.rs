@@ -6,8 +6,6 @@
 
 use std::fmt::Write;
 
-use super::Center;
-use super::Cmd;
 use super::CursorInfo;
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
@@ -85,6 +83,87 @@ pub(super) struct ExplainTarget {
     pub(super) name: String,
     pub(super) path: String,
     pub(super) line: u32,
+}
+
+/// Window state for the panel, kept by the host across frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::ui) struct ExplainUiState {
+    pub open: bool,
+    /// Kept for the life of the window. Collapse returns to the side column.
+    pub expanded: bool,
+    /// Share of the stacked height given to the current commit.
+    pub stack_ratio: f32,
+}
+
+impl Default for ExplainUiState {
+    fn default() -> Self {
+        Self {
+            open: true,
+            expanded: false,
+            stack_ratio: 0.5,
+        }
+    }
+}
+
+impl ExplainUiState {
+    /// Applies the panel's own events. Returns `false` for an event the host handles.
+    pub(in crate::ui) fn on_event(&mut self, event: &ExplainEvent) -> bool {
+        match event {
+            ExplainEvent::Hide => {
+                self.open = false;
+                self.expanded = false;
+            }
+            ExplainEvent::Expand => self.expanded = true,
+            ExplainEvent::Restore => self.expanded = false,
+            ExplainEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
+            ExplainEvent::OpenSymbol { .. } | ExplainEvent::CycleEdge { .. } => return false,
+        }
+        true
+    }
+}
+
+pub(in crate::ui) struct ExplainProps<'a> {
+    /// Absent until a repository is open.
+    pub repo: Option<ExplainRepo<'a>>,
+    /// Name under the pointer in the code view. Its graph box is outlined.
+    pub editor_symbol: Option<&'a str>,
+}
+
+pub(in crate::ui) struct ExplainRepo<'a> {
+    pub panes: &'a ExplainPanes,
+    pub index: &'a SymbolIndex,
+    /// The index finished building. Until then the status line says so.
+    pub index_ready: bool,
+    /// Path and lines of the open diff. `None` when a file or nothing is open.
+    pub diff: Option<(&'a str, &'a [DiffLine])>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::ui) enum ExplainEvent {
+    Hide,
+    Expand,
+    Restore,
+    /// The stacked divider moved. The share already holds both pane minimums.
+    StackRatio(f32),
+    OpenSymbol {
+        path: String,
+        line: u32,
+        name: String,
+        address: String,
+        pane: ExplainPane,
+    },
+    CycleEdge {
+        from: String,
+        to: String,
+        pane: ExplainPane,
+    },
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct ExplainReport {
+    pub events: Vec<ExplainEvent>,
+    /// Graph node under the pointer, so the code view can mark its occurrences.
+    pub node_hover: Option<String>,
 }
 
 struct SpanStats {
@@ -562,7 +641,7 @@ pub(super) fn show_cursor(
     pane: ExplainPane,
     file: &str,
     lines: &[DiffLine],
-    cmds: &mut Vec<Cmd>,
+    events: &mut Vec<ExplainEvent>,
 ) {
     let tone = symbol_tone(classify_cursor(cursor, file, lines));
     let name_color = symbol_tone_color(ui, tone);
@@ -595,7 +674,7 @@ pub(super) fn show_cursor(
             ui.monospace(&best.address);
         }
         if ui.button("Open definition").clicked() {
-            cmds.push(Cmd::OpenSymbol {
+            events.push(ExplainEvent::OpenSymbol {
                 path: best.path.clone(),
                 line: best.start_line,
                 name: best.name.clone(),
@@ -620,7 +699,7 @@ pub(super) fn show_cursor(
                 enclosing.name, enclosing.path, enclosing.start_line
             ));
             if ui.button("Open enclosing function").clicked() {
-                cmds.push(Cmd::OpenSymbol {
+                events.push(ExplainEvent::OpenSymbol {
                     path: enclosing.path.clone(),
                     line: enclosing.start_line,
                     name: enclosing.name.clone(),
@@ -640,7 +719,7 @@ pub(super) fn show_cursor(
                 alt.kind, alt.name, alt.path, alt.start_line
             );
             if ui.button(label).clicked() {
-                cmds.push(Cmd::OpenSymbol {
+                events.push(ExplainEvent::OpenSymbol {
                     path: alt.path.clone(),
                     line: alt.start_line,
                     name: alt.name.clone(),
@@ -686,7 +765,7 @@ fn paint_pane(
     ui: &mut egui::Ui,
     pane: ExplainPane,
     paint: &ExplainPaint<'_>,
-    cmds: &mut Vec<Cmd>,
+    events: &mut Vec<ExplainEvent>,
 ) -> Option<String> {
     ui.label(egui::RichText::new(pane_title(pane)).strong());
     let mut node_hover = None;
@@ -700,7 +779,7 @@ fn paint_pane(
                     ui,
                     path,
                     paint.index,
-                    cmds,
+                    events,
                     paint.editor_symbol,
                     pane,
                 );
@@ -713,7 +792,7 @@ fn paint_pane(
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             match cursor_in(paint.panes, pane) {
-                Some(cursor) => show_cursor(ui, cursor, pane, paint.file, paint.lines, cmds),
+                Some(cursor) => show_cursor(ui, cursor, pane, paint.file, paint.lines, events),
                 None => {
                     ui.label(empty_pane(pane));
                 }
@@ -726,8 +805,8 @@ fn paint_paired(
     ui: &mut egui::Ui,
     layout: ExplainLayout,
     paint: &ExplainPaint<'_>,
-    stack_ratio: &mut f32,
-    cmds: &mut Vec<Cmd>,
+    stack_ratio: f32,
+    events: &mut Vec<ExplainEvent>,
 ) -> Option<String> {
     let regions = match layout {
         ExplainLayout::Vertical => [ExplainRegion::Left, ExplainRegion::Right],
@@ -750,7 +829,7 @@ fn paint_paired(
                     egui::vec2(width, height),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
-                        if let Some(id) = paint_pane(ui, pane, paint, cmds) {
+                        if let Some(id) = paint_pane(ui, pane, paint, events) {
                             node_hover = Some(id);
                         }
                     },
@@ -760,7 +839,7 @@ fn paint_paired(
         return node_hover;
     }
     let area = ui.available_rect_before_wrap();
-    let [upper, divider, lower] = stacked_rects(area, *stack_ratio);
+    let [upper, divider, lower] = stacked_rects(area, stack_ratio);
     for (region, rect, salt) in [
         (regions[0], upper, "explain-upper"),
         (regions[1], lower, "explain-lower"),
@@ -768,8 +847,8 @@ fn paint_paired(
         let Some(pane) = pane_in_region(layout, region) else {
             continue;
         };
-        super::app::column_ui(ui, rect, salt, |ui| {
-            if let Some(id) = paint_pane(ui, pane, paint, cmds) {
+        super::kit::column_ui(ui, rect, salt, |ui| {
+            if let Some(id) = paint_pane(ui, pane, paint, events) {
                 node_hover = Some(id);
             }
         });
@@ -777,206 +856,168 @@ fn paint_paired(
     let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
     ui.painter()
         .hline(divider.x_range(), divider.center().y, stroke);
-    if let Some(pos) = super::app::drag_handle(
+    if let Some(pos) = super::kit::drag_handle(
         ui,
         STACK_DIVIDER_ID,
         divider,
         egui::CursorIcon::ResizeVertical,
     ) {
-        *stack_ratio = dragged_stack_ratio(area, pos.y, *stack_ratio);
+        events.push(ExplainEvent::StackRatio(dragged_stack_ratio(
+            area,
+            pos.y,
+            stack_ratio,
+        )));
     }
     ui.advance_cursor_after_rect(area);
     node_hover
 }
 
-impl super::ReviewApp {
-    pub(super) fn explain(
-        &mut self,
-        ui: &mut egui::Ui,
-        cmds: &mut Vec<Cmd>,
-        editor_symbol: Option<&str>,
-    ) -> Option<String> {
-        let framed = egui::Frame::new()
-            .inner_margin(egui::Margin::same(EXPLAIN_PAD))
-            .show(ui, |ui| self.explain_frame(ui, cmds, editor_symbol));
-        framed.inner
-    }
+/// The panel: header buttons, the index status, and one or two inspections.
+pub(in crate::ui) fn show(
+    ui: &mut egui::Ui,
+    state: &ExplainUiState,
+    props: &ExplainProps<'_>,
+) -> ExplainReport {
+    let mut report = ExplainReport::default();
+    egui::Frame::new()
+        .inner_margin(egui::Margin::same(EXPLAIN_PAD))
+        .show(ui, |ui| {
+            report.node_hover = show_frame(ui, state, props, &mut report.events);
+        });
+    report
+}
 
-    fn explain_frame(
-        &mut self,
-        ui: &mut egui::Ui,
-        cmds: &mut Vec<Cmd>,
-        editor_symbol: Option<&str>,
-    ) -> Option<String> {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Explain").strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if super::kit::icon_button(ui, "x", "Hide")
+fn show_header(ui: &mut egui::Ui, expanded: bool, events: &mut Vec<ExplainEvent>) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Explain").strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if super::kit::icon_button(ui, "x", "Hide")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                events.push(ExplainEvent::Hide);
+            }
+            if expanded {
+                if super::kit::icon_button(ui, "corners-in", "Restore the three columns")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
-                    self.explain_open = false;
-                    self.explain_expanded = false;
+                    events.push(ExplainEvent::Restore);
                 }
-                if self.explain_expanded {
-                    if super::kit::icon_button(ui, "corners-in", "Restore the three columns")
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        self.explain_expanded = false;
-                    }
-                } else if super::kit::icon_button(
-                    ui,
-                    "corners-out",
-                    "Show before and after side by side",
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-                {
-                    self.explain_expanded = true;
-                }
-            });
-        });
-        ui.label("Local structure from Tree-sitter. Not an LLM.");
-        let mut node_hover = None;
-        let Some(session) = &self.session else {
-            ui.label("Open a repository to see structure.");
-            return None;
-        };
-        let has_path =
-            session.explain.current_path.is_some() || session.explain.before_path.is_some();
-        let reviewing_diff = matches!(session.center, Center::Diff { .. });
-        let (file, lines) = match &session.center {
-            Center::Diff { path, parsed, .. } => (path.as_str(), parsed.lines.as_slice()),
-            _ => ("", &[][..]),
-        };
-        if self.explain_expanded || reviewing_diff {
-            if !has_path {
-                paint_index_status(ui, session);
-                ui.separator();
-            }
-            let layout = explain_layout(self.explain_expanded);
-            return paint_paired(
+            } else if super::kit::icon_button(
                 ui,
-                layout,
-                &ExplainPaint {
-                    panes: &session.explain,
-                    index: &session.index,
-                    file,
-                    lines,
-                    editor_symbol,
-                },
-                &mut self.explain_stack_ratio,
-                cmds,
-            );
-        }
-        let show_current_path = session.explain.current_path.is_some();
-        egui::ScrollArea::vertical()
-            .id_salt("explain-scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if !has_path {
-                    paint_index_status(ui, session);
-                    ui.separator();
-                }
-                if let Some(path) = &session.explain.current_path {
-                    node_hover = super::call_path::show_call_path(
-                        ui,
-                        path,
-                        &session.index,
-                        cmds,
-                        editor_symbol,
-                        ExplainPane::Current,
-                    );
-                    match &session.explain.current {
-                        Some(cursor) => show_cursor_line(ui, cursor),
-                        None => {
-                            ui.label(egui::RichText::new("Under cursor").small().weak());
-                        }
-                    }
-                }
-                for title in explain_section_titles(show_current_path) {
-                    ui.label(egui::RichText::new(*title).strong());
-                    if *title == "Under cursor" {
-                        match &session.explain.current {
-                            None => {
-                                ui.label(
-                                    "Hover an identifier. Hold Ctrl or Cmd to underline the symbol under the pointer, then click to jump.",
-                                );
-                            }
-                            Some(cursor) if cursor.pending_index => {
-                                ui.label("Indexing the working tree…");
-                            }
-                            Some(cursor) => {
-                                show_cursor(ui, cursor, ExplainPane::Current, file, lines, cmds);
-                            }
-                        }
-                    }
-                }
-            });
-        node_hover
-    }
+                "corners-out",
+                "Show before and after side by side",
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            {
+                events.push(ExplainEvent::Expand);
+            }
+        });
+    });
 }
 
-fn paint_index_status(ui: &mut egui::Ui, session: &super::Session) {
-    if session.index_ready {
+fn show_frame(
+    ui: &mut egui::Ui,
+    state: &ExplainUiState,
+    props: &ExplainProps<'_>,
+    events: &mut Vec<ExplainEvent>,
+) -> Option<String> {
+    ui.set_width(ui.available_width());
+    show_header(ui, state.expanded, events);
+    ui.label("Local structure from Tree-sitter. Not an LLM.");
+    let mut node_hover = None;
+    let Some(repo) = &props.repo else {
+        ui.label("Open a repository to see structure.");
+        return None;
+    };
+    let panes = repo.panes;
+    let has_path = panes.current_path.is_some() || panes.before_path.is_some();
+    let (file, lines) = repo.diff.unwrap_or(("", &[]));
+    if state.expanded || repo.diff.is_some() {
+        if !has_path {
+            paint_index_status(ui, repo);
+            ui.separator();
+        }
+        let layout = explain_layout(state.expanded);
+        return paint_paired(
+            ui,
+            layout,
+            &ExplainPaint {
+                panes,
+                index: repo.index,
+                file,
+                lines,
+                editor_symbol: props.editor_symbol,
+            },
+            state.stack_ratio,
+            events,
+        );
+    }
+    let show_current_path = panes.current_path.is_some();
+    egui::ScrollArea::vertical()
+        .id_salt("explain-scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if !has_path {
+                paint_index_status(ui, repo);
+                ui.separator();
+            }
+            if let Some(path) = &panes.current_path {
+                node_hover = super::call_path::show_call_path(
+                    ui,
+                    path,
+                    repo.index,
+                    events,
+                    props.editor_symbol,
+                    ExplainPane::Current,
+                );
+                match &panes.current {
+                    Some(cursor) => show_cursor_line(ui, cursor),
+                    None => {
+                        ui.label(egui::RichText::new("Under cursor").small().weak());
+                    }
+                }
+            }
+            for title in explain_section_titles(show_current_path) {
+                ui.label(egui::RichText::new(*title).strong());
+                if *title == "Under cursor" {
+                    match &panes.current {
+                        None => {
+                            ui.label(
+                                "Hover an identifier. Hold Ctrl or Cmd to underline the symbol under the pointer, then click to jump.",
+                            );
+                        }
+                        Some(cursor) if cursor.pending_index => {
+                            ui.label("Indexing the working tree…");
+                        }
+                        Some(cursor) => {
+                            show_cursor(ui, cursor, ExplainPane::Current, file, lines, events);
+                        }
+                    }
+                }
+            }
+        });
+    node_hover
+}
+
+fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) {
+    if repo.index_ready {
         let mut status = format!(
             "Indexed {} files, {} symbols.",
-            session.index.files_indexed,
-            session.index.symbols.len()
+            repo.index.files_indexed,
+            repo.index.symbols.len()
         );
-        if session.index.truncated {
+        if repo.index.truncated {
             status.push_str(" Scan stopped early so a large tree stays responsive.");
         }
-        if session.index.files_skipped > 0 {
-            let _ = write!(status, " Skipped {} files.", session.index.files_skipped);
+        if repo.index.files_skipped > 0 {
+            let _ = write!(status, " Skipped {} files.", repo.index.files_skipped);
         }
         ui.label(status);
     } else {
         ui.label("Indexing the working tree…");
-    }
-}
-
-#[cfg(test)]
-fn sample_symbol(name: &str, path: &str, start: u32, end: u32) -> crate::symbols::Symbol {
-    use crate::symbols::Symbol;
-    Symbol {
-        name: name.to_owned(),
-        kind: "function".to_owned(),
-        path: path.to_owned(),
-        start_line: start,
-        end_line: end,
-        signature_end_line: start,
-        signature: format!("fn {name}()"),
-        enclosing: None,
-        body: String::new(),
-        body_start: 0,
-        address: format!("reviewable://commit/abc/{path}#sym/fn:{name}@b1"),
-    }
-}
-
-#[cfg(test)]
-fn cursor_named(query: &str) -> CursorInfo {
-    CursorInfo {
-        query: query.to_owned(),
-        best: None,
-        alternatives: Vec::new(),
-        enclosing: None,
-        from_file: "src/lib.rs".to_owned(),
-        pending_index: false,
-    }
-}
-
-#[cfg(test)]
-fn cursor_symbol(symbol: crate::symbols::Symbol) -> CursorInfo {
-    CursorInfo {
-        query: symbol.name.clone(),
-        from_file: symbol.path.clone(),
-        best: Some(symbol),
-        alternatives: Vec::new(),
-        enclosing: None,
-        pending_index: false,
     }
 }
 
@@ -991,18 +1032,18 @@ mod tests {
     use super::call_path_in;
     use super::classify_cursor;
     use super::classify_symbol;
-    use super::cursor_named;
-    use super::cursor_symbol;
     use super::explain_layout;
     use super::explain_pane_for_span;
     use super::pane_in_region;
     use super::place_call_path;
     use super::place_explain_click;
-    use super::sample_symbol;
     use super::symbol_tone;
     use super::tone_rgb;
     use crate::diff::LineKind;
     use crate::diff::parse_unified;
+    use crate::ui::fixtures::cursor_named;
+    use crate::ui::fixtures::cursor_symbol;
+    use crate::ui::fixtures::symbol;
 
     #[test]
     fn explain_has_no_symbols_in_this_file_section() {
@@ -1145,7 +1186,7 @@ mod tests {
             symbol_tone(classify_cursor(&gone, "src/lib.rs", &removed.lines)),
             SymbolTone::Red
         );
-        let stay = cursor_symbol(sample_symbol("stay", "src/lib.rs", 1, 3));
+        let stay = cursor_symbol(symbol("stay", "src/lib.rs", 1, 3));
         assert_eq!(
             classify_cursor(&stay, "src/lib.rs", &removed.lines),
             SymbolChange::Unchanged
@@ -1170,7 +1211,7 @@ mod tests {
             before: Some(cursor_named("before_fn")),
             ..Default::default()
         };
-        let parse = sample_symbol("parse", "src/lib.rs", 40, 48);
+        let parse = symbol("parse", "src/lib.rs", 40, 48);
         let selected = activate_explain_link(
             &mut expanded,
             &mut panes,
@@ -1194,7 +1235,7 @@ mod tests {
         assert_eq!(panes.before.as_ref().unwrap().query, "before_fn");
 
         expanded = true;
-        let old = sample_symbol("old_parse", "src/lib.rs", 10, 18);
+        let old = symbol("old_parse", "src/lib.rs", 10, 18);
         let selected = activate_explain_link(
             &mut expanded,
             &mut panes,
@@ -1219,19 +1260,7 @@ mod tests {
     }
 
     fn path_for(target: &str, caller: &str) -> crate::symbols::CallPath {
-        crate::symbols::CallPath {
-            target: target.to_owned(),
-            address: format!("reviewable://commit/abc/src/symbols.rs#sym/fn:{target}@b0"),
-            chains: vec![vec![crate::symbols::CallSite {
-                name: caller.to_owned(),
-                path: "src/symbols.rs".to_owned(),
-                line: 12,
-                address: format!("reviewable://commit/abc/src/symbols.rs#sym/fn:{caller}@b1"),
-            }]],
-            callees: Vec::new(),
-            truncated: false,
-            definitions: 1,
-        }
+        crate::ui::fixtures::call_path(target, &[&[caller]])
     }
 
     fn caller_name(path: &crate::symbols::CallPath) -> &str {
@@ -1413,8 +1442,13 @@ mod tests {
                 lines: &[],
                 editor_symbol: None,
             };
-            let mut cmds = Vec::new();
-            let _ = super::paint_paired(ui, ExplainLayout::Stacked, &paint, ratio, &mut cmds);
+            let mut events = Vec::new();
+            let _ = super::paint_paired(ui, ExplainLayout::Stacked, &paint, *ratio, &mut events);
+            for event in &events {
+                if let super::ExplainEvent::StackRatio(next) = event {
+                    *ratio = *next;
+                }
+            }
         });
         let cursor = output.platform_output.cursor_icon;
         output.drop_without_applying_deltas();

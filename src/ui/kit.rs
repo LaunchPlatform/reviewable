@@ -54,3 +54,41 @@ pub fn icon_button(ui: &mut egui::Ui, name: &str, tip: &str) -> egui::Response {
         None => ui.button(name).on_hover_text(tip),
     }
 }
+
+/// A child Ui that fills `rect`, top down, clipped to it.
+pub(in crate::ui) fn column_ui(
+    parent: &mut egui::Ui,
+    rect: egui::Rect,
+    id: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    let mut child = parent.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(rect.intersect(child.clip_rect()));
+    body(&mut child);
+}
+
+/// A drag handle over `rect`. Shows `cursor` on hover and returns the pointer while dragged.
+pub(in crate::ui) fn drag_handle(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: egui::Rect,
+    cursor: egui::CursorIcon,
+) -> Option<egui::Pos2> {
+    let response = ui.interact(rect, ui.make_persistent_id(id), egui::Sense::drag());
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(cursor);
+    }
+    if response.dragged() {
+        response.interact_pointer_pos()
+    } else {
+        None
+    }
+}

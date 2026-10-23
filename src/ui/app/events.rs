@@ -5,10 +5,15 @@ use crate::diff::DiffLine;
 use crate::diff::HunkMark;
 use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
+use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::Hover;
 use crate::ui::Session;
 use crate::ui::app::FolderBrowse;
+use crate::ui::explain::ExplainEvent;
+use crate::ui::explain::ExplainProps;
+use crate::ui::explain::ExplainRepo;
+use crate::ui::explain::ExplainUiState;
 use crate::ui::folder_picker::FolderPickerEvent;
 use crate::ui::folder_picker::FolderPickerProps;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
@@ -159,6 +164,58 @@ pub(in crate::ui) fn branches(ui: &mut egui::Ui, session: &Session, cmds: &mut V
             BranchEvent::Base(branch) => Cmd::Base(branch),
         });
     }
+}
+
+/// Draws the Explain panel. Its own events apply to `state` at once, so the rest
+/// of the frame lays out with them. Returns the graph node under the pointer.
+pub(in crate::ui) fn explain(
+    ui: &mut egui::Ui,
+    state: &mut ExplainUiState,
+    session: Option<&Session>,
+    editor_symbol: Option<&str>,
+    cmds: &mut Vec<Cmd>,
+) -> Option<String> {
+    let props = ExplainProps {
+        repo: session.map(|session| ExplainRepo {
+            panes: &session.explain,
+            index: &session.index,
+            index_ready: session.index_ready,
+            diff: match &session.center {
+                Center::Diff { path, parsed, .. } => Some((path.as_str(), parsed.lines.as_slice())),
+                _ => None,
+            },
+        }),
+        editor_symbol,
+    };
+    let report = crate::ui::explain::show(ui, state, &props);
+    for event in report.events {
+        if state.on_event(&event) {
+            continue;
+        }
+        match event {
+            ExplainEvent::OpenSymbol {
+                path,
+                line,
+                name,
+                address,
+                pane,
+            } => cmds.push(Cmd::OpenSymbol {
+                path,
+                line,
+                name,
+                address,
+                pane,
+            }),
+            ExplainEvent::CycleEdge { from, to, pane } => {
+                cmds.push(Cmd::CycleEdge { from, to, pane });
+            }
+            ExplainEvent::Hide
+            | ExplainEvent::Expand
+            | ExplainEvent::Restore
+            | ExplainEvent::StackRatio(_) => {}
+        }
+    }
+    report.node_hover
 }
 
 /// Scroll target for one hunk. `row` is a 1-based viewport row. The source

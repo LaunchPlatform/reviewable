@@ -42,9 +42,7 @@ pub struct ReviewApp {
     error: Option<String>,
     side_tab: SideTab,
     diff_mode: DiffMode,
-    explain_open: bool,
-    /// Kept for the life of the window. Collapse returns to the side column.
-    explain_expanded: bool,
+    explain_ui: explain::ExplainUiState,
     path_edit_id: Option<egui::Id>,
     jump: Option<JumpMotion>,
     picker: Option<app::FolderBrowse>,
@@ -57,8 +55,6 @@ pub struct ReviewApp {
     styled: bool,
     sidebar_width: f32,
     explain_width: f32,
-    /// Share of the stacked Explain height given to the current commit.
-    explain_stack_ratio: f32,
     split_ratio: f32,
     split_path: String,
     split_divider: Option<egui::Rect>,
