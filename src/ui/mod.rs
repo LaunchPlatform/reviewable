@@ -7,6 +7,7 @@ mod call_path;
 mod explain;
 mod file_icons;
 pub mod find;
+pub mod kit;
 mod notes;
 mod sidebar;
 mod tabs;

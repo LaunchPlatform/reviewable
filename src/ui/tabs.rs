@@ -656,7 +656,7 @@ fn paint_mark(
     color: egui::Color32,
 ) {
     let painter = ui.painter();
-    match super::app::phosphor_icon(icon) {
+    match super::kit::phosphor_icon(icon) {
         Some((glyph, mut font)) => {
             font.size = size;
             painter.text(

@@ -812,7 +812,7 @@ impl super::ReviewApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Explain").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if super::app::icon_button(ui, "x", "Hide")
+                if super::kit::icon_button(ui, "x", "Hide")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
@@ -820,13 +820,13 @@ impl super::ReviewApp {
                     self.explain_expanded = false;
                 }
                 if self.explain_expanded {
-                    if super::app::icon_button(ui, "corners-in", "Restore the three columns")
+                    if super::kit::icon_button(ui, "corners-in", "Restore the three columns")
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
                         self.explain_expanded = false;
                     }
-                } else if super::app::icon_button(
+                } else if super::kit::icon_button(
                     ui,
                     "corners-out",
                     "Show before and after side by side",

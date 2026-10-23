@@ -8,7 +8,6 @@ use super::JUMP_SECS;
 use super::JumpMotion;
 use super::MenuPick;
 use super::SideTab;
-use icons::install_icon_fonts;
 use layout::CENTER_MIN;
 use layout::EXPLAIN_MIN;
 use layout::LEFT_MAX;
@@ -22,14 +21,11 @@ use layout::jump_pulse;
 
 mod commands;
 mod find_bar;
-mod icons;
 mod jobs;
 mod layout;
 mod picker;
 mod session;
 
-pub(super) use icons::icon_button;
-pub(super) use icons::phosphor_icon;
 pub(super) use layout::column_ui;
 pub(super) use layout::drag_handle;
 
@@ -200,7 +196,7 @@ impl eframe::App for super::ReviewApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if !self.styled {
             ui.ctx().set_visuals(egui::Visuals::dark());
-            install_icon_fonts(ui.ctx());
+            super::kit::install_fonts(ui.ctx());
             self.styled = true;
         }
         self.sync_find_view();

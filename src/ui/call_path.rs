@@ -459,7 +459,7 @@ pub(super) fn tone_color(color: egui::Color32, tone: PathTone) -> egui::Color32 
 
 /// Every row uses the Phosphor path icon. `row` does not change the glyph.
 pub(super) fn path_icon(_row: usize) -> Option<(char, egui::FontId)> {
-    super::app::phosphor_icon(PATH_ICON_NAME)
+    super::kit::phosphor_icon(PATH_ICON_NAME)
 }
 
 pub(super) fn advance_edge<'a>(

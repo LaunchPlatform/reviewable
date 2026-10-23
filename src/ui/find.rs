@@ -6,10 +6,6 @@
 use super::Center;
 use super::DiffMode;
 use crate::diff::LineKind;
-use iconflow::Pack;
-use iconflow::Size;
-use iconflow::Style;
-use iconflow::try_icon;
 
 /// Which code frame the bar belongs to. Single is the unified diff or a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -373,15 +369,6 @@ fn take_enter(ui: &mut egui::Ui) -> Option<bool> {
     shift
 }
 
-fn phosphor_glyph(name: &str) -> Option<(char, egui::FontId)> {
-    let icon = try_icon(Pack::Phosphor, name, Style::Regular, Size::Regular).ok()?;
-    let glyph = char::from_u32(icon.codepoint)?;
-    Some((
-        glyph,
-        egui::FontId::new(16.0, egui::FontFamily::Name(icon.family.into())),
-    ))
-}
-
 fn step_button(
     ui: &mut egui::Ui,
     icon: &str,
@@ -389,7 +376,7 @@ fn step_button(
     tip: &str,
     enabled: bool,
 ) -> egui::Response {
-    let response = if let Some((glyph, font)) = phosphor_glyph(icon) {
+    let response = if let Some((glyph, font)) = super::kit::phosphor_icon(icon) {
         ui.add_enabled(
             enabled,
             egui::Button::new(egui::RichText::new(glyph.to_string()).font(font)).small(),
@@ -535,7 +522,7 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> Vec<FindOut> {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if let Some((glyph, font)) = phosphor_glyph("magnifying-glass") {
+                    if let Some((glyph, font)) = super::kit::phosphor_icon("magnifying-glass") {
                         ui.label(egui::RichText::new(glyph.to_string()).font(font));
                     } else {
                         ui.label("Find");

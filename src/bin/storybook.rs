@@ -23,7 +23,7 @@ fn main() -> eframe::Result {
         native_options,
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            install_icon_fonts(&cc.egui_ctx);
+            reviewable::ui::kit::install_fonts(&cc.egui_ctx);
             Ok(Box::new(Storybook::new()))
         }),
     )
@@ -352,26 +352,4 @@ fn status(ui: &mut egui::Ui, state: &FindState) {
         state.is_open(),
         state.cursor_on(place),
     ));
-}
-
-fn install_icon_fonts(ctx: &egui::Context) {
-    let mut definitions = egui::FontDefinitions::default();
-    let fallback_fonts: Vec<String> = definitions.font_data.keys().cloned().collect();
-    for font in iconflow::fonts() {
-        definitions.font_data.insert(
-            font.family.to_string(),
-            std::sync::Arc::new(egui::FontData::from_static(font.bytes)),
-        );
-        let family = definitions
-            .families
-            .entry(egui::FontFamily::Name(font.family.into()))
-            .or_default();
-        family.insert(0, font.family.to_string());
-        for fallback in &fallback_fonts {
-            if fallback != font.family {
-                family.push(fallback.clone());
-            }
-        }
-    }
-    ctx.set_fonts(definitions);
 }
