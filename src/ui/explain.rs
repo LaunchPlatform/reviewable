@@ -7,9 +7,11 @@
 use std::fmt::Write;
 
 use super::CursorInfo;
+use super::call_path::CallPathEvent;
+use super::call_path::CallPathProps;
+use super::call_path::CallPathView;
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
-use crate::symbols::CallPath;
 use crate::symbols::SymbolIndex;
 
 /// Padding inside the explain frame, in points. Body text stays off the edge.
@@ -71,9 +73,9 @@ pub(super) struct ExplainPanes {
     /// Structure before the commit.
     pub(super) before: Option<CursorInfo>,
     /// Call path for the current commit. Independent of `before_path`.
-    pub(super) current_path: Option<CallPath>,
+    pub(super) current_path: Option<CallPathView>,
     /// Call path for the structure before the commit.
-    pub(super) before_path: Option<CallPath>,
+    pub(super) before_path: Option<CallPathView>,
 }
 
 /// The symbol a link selected, after expanded mode has been left.
@@ -230,21 +232,21 @@ pub(super) fn place_explain_focus(
 }
 
 /// Write one side's call path. The other side's graph stays.
-pub(super) fn place_call_path(panes: &mut ExplainPanes, pane: ExplainPane, path: CallPath) {
+pub(super) fn place_call_path(panes: &mut ExplainPanes, pane: ExplainPane, path: CallPathView) {
     match pane {
         ExplainPane::Current => panes.current_path = Some(path),
         ExplainPane::Before => panes.before_path = Some(path),
     }
 }
 
-pub(super) fn call_path_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&CallPath> {
+pub(super) fn call_path_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&CallPathView> {
     match pane {
         ExplainPane::Current => panes.current_path.as_ref(),
         ExplainPane::Before => panes.before_path.as_ref(),
     }
 }
 
-/// Stable egui salt so two graphs of the same function can both be clicked.
+/// Salt for a pane's widgets, so two graphs of the same function can both be clicked.
 pub(super) fn pane_salt(pane: ExplainPane) -> &'static str {
     match pane {
         ExplainPane::Current => "current",
@@ -614,6 +616,50 @@ fn is_def_keyword(word: &str) -> bool {
     )
 }
 
+impl ExplainEvent {
+    fn from_call_path(pane: ExplainPane, event: CallPathEvent) -> Self {
+        match event {
+            CallPathEvent::Open {
+                path,
+                line,
+                name,
+                address,
+            } => Self::OpenSymbol {
+                path,
+                line,
+                name,
+                address,
+                pane,
+            },
+            CallPathEvent::CycleEdge { from, to } => Self::CycleEdge { from, to, pane },
+        }
+    }
+}
+
+/// One pane's diagram. Returns the box under the pointer.
+fn show_call_path(
+    ui: &mut egui::Ui,
+    view: &CallPathView,
+    pane: ExplainPane,
+    editor_symbol: Option<&str>,
+    events: &mut Vec<ExplainEvent>,
+) -> Option<String> {
+    let props = CallPathProps {
+        view,
+        editor_symbol,
+    };
+    let report = ui
+        .push_id(pane_salt(pane), |ui| super::call_path::show(ui, &props))
+        .inner;
+    events.extend(
+        report
+            .events
+            .into_iter()
+            .map(|event| ExplainEvent::from_call_path(pane, event)),
+    );
+    report.node_hover
+}
+
 fn pane_title(pane: ExplainPane) -> &'static str {
     match pane {
         ExplainPane::Current => "Current commit",
@@ -755,7 +801,6 @@ pub(super) fn explain_section_titles(has_call_path: bool) -> &'static [&'static 
 
 struct ExplainPaint<'a> {
     panes: &'a ExplainPanes,
-    index: &'a SymbolIndex,
     file: &'a str,
     lines: &'a [DiffLine],
     editor_symbol: Option<&'a str>,
@@ -775,14 +820,7 @@ fn paint_pane(
             egui::vec2(ui.available_width(), strip),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                node_hover = super::call_path::show_call_path(
-                    ui,
-                    path,
-                    paint.index,
-                    events,
-                    paint.editor_symbol,
-                    pane,
-                );
+                node_hover = show_call_path(ui, path, pane, paint.editor_symbol, events);
             },
         );
     }
@@ -946,7 +984,6 @@ fn show_frame(
             layout,
             &ExplainPaint {
                 panes,
-                index: repo.index,
                 file,
                 lines,
                 editor_symbol: props.editor_symbol,
@@ -965,14 +1002,8 @@ fn show_frame(
                 ui.separator();
             }
             if let Some(path) = &panes.current_path {
-                node_hover = super::call_path::show_call_path(
-                    ui,
-                    path,
-                    repo.index,
-                    events,
-                    props.editor_symbol,
-                    ExplainPane::Current,
-                );
+                node_hover =
+                    show_call_path(ui, path, ExplainPane::Current, props.editor_symbol, events);
                 match &panes.current {
                     Some(cursor) => show_cursor_line(ui, cursor),
                     None => {
@@ -1259,12 +1290,12 @@ mod tests {
         );
     }
 
-    fn path_for(target: &str, caller: &str) -> crate::symbols::CallPath {
-        crate::ui::fixtures::call_path(target, &[&[caller]])
+    fn path_for(target: &str, caller: &str) -> super::CallPathView {
+        crate::ui::fixtures::call_path_view(target, &[&[caller]])
     }
 
-    fn caller_name(path: &crate::symbols::CallPath) -> &str {
-        path.chains[0][0].name.as_str()
+    fn caller_name(view: &super::CallPathView) -> &str {
+        view.path.chains[0][0].name.as_str()
     }
 
     #[test]
@@ -1280,8 +1311,8 @@ mod tests {
         let lower = pane_in_region(stacked, ExplainRegion::Lower).unwrap();
         let upper_path = call_path_in(&panes, upper).unwrap();
         let lower_path = call_path_in(&panes, lower).unwrap();
-        assert_eq!(upper_path.target, "resolve_role");
-        assert_eq!(lower_path.target, "resolve_role");
+        assert_eq!(upper_path.path.target, "resolve_role");
+        assert_eq!(lower_path.path.target, "resolve_role");
         assert_eq!(caller_name(upper_path), "from_right");
         assert_eq!(caller_name(lower_path), "from_left");
         assert_ne!(caller_name(upper_path), caller_name(lower_path));
@@ -1431,13 +1462,11 @@ mod tests {
             ..Default::default()
         };
         let panes = super::ExplainPanes::default();
-        let index = crate::symbols::SymbolIndex::default();
         let mut area = egui::Rect::NOTHING;
         let output = ctx.run_ui(input, |ui| {
             area = ui.available_rect_before_wrap();
             let paint = super::ExplainPaint {
                 panes: &panes,
-                index: &index,
                 file: "",
                 lines: &[],
                 editor_symbol: None,

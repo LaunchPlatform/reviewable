@@ -2,7 +2,6 @@
 
 use super::Center;
 use super::EdgeCursor;
-use super::explain::ExplainEvent;
 use crate::graph::Diagram;
 use crate::graph::PathTone;
 use crate::graph::PlacedNode;
@@ -12,15 +11,52 @@ use crate::symbols::SymbolIndex;
 
 pub(super) const PATH_ICON_NAME: &str = "path";
 
-pub(super) fn show_call_path(
-    ui: &mut egui::Ui,
-    path: &CallPath,
-    index: &SymbolIndex,
-    events: &mut Vec<ExplainEvent>,
-    editor_symbol: Option<&str>,
-    pane: super::explain::ExplainPane,
-) -> Option<String> {
-    let drawn = crate::graph::diagram(path, index);
+/// A call path and its diagram, laid out once when the path is stored.
+#[derive(Clone, Debug)]
+pub(in crate::ui) struct CallPathView {
+    pub path: CallPath,
+    pub diagram: Diagram,
+}
+
+impl CallPathView {
+    pub(in crate::ui) fn new(path: CallPath, index: &SymbolIndex) -> Self {
+        let diagram = crate::graph::diagram(&path, index);
+        Self { path, diagram }
+    }
+}
+
+pub(in crate::ui) struct CallPathProps<'a> {
+    pub view: &'a CallPathView,
+    /// Name under the pointer in the code view. Its box is outlined.
+    pub editor_symbol: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum CallPathEvent {
+    Open {
+        path: String,
+        line: u32,
+        name: String,
+        address: String,
+    },
+    /// Step to the next call site on the edge `from` -> `to`.
+    CycleEdge { from: String, to: String },
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct CallPathReport {
+    pub events: Vec<CallPathEvent>,
+    /// Address of the box under the pointer.
+    pub node_hover: Option<String>,
+}
+
+/// The heading, notes, diagram, and path rows. Widget ids are salted from `ui`,
+/// so a host that shows two diagrams wraps each in its own `push_id`.
+pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallPathReport {
+    let path = &props.view.path;
+    let drawn = &props.view.diagram;
+    let mut report = CallPathReport::default();
+    let events = &mut report.events;
     ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
     ui.label(
         "Textual path from Tree-sitter. An edge is a call or a function passed by value that resolves to this symbol's address. A different function with the same name is not included. Not a typechecked call graph and not an LLM.",
@@ -35,7 +71,7 @@ pub(super) fn show_call_path(
         ui.label("No callers found in the scanned files.");
     }
     let path_count = drawn.paths.len();
-    let fitted = crate::graph::fit_to_width(&drawn, (ui.available_width() - 12.0).max(1.0));
+    let fitted = crate::graph::fit_to_width(drawn, (ui.available_width() - 12.0).max(1.0));
     let raw_height = ui.available_height();
     let available = if raw_height.is_finite() {
         raw_height.max(1.0)
@@ -65,20 +101,19 @@ pub(super) fn show_call_path(
     );
     // Interact with the rows before painting the graph so hover is this frame's path.
     // `new_child` does not move the parent cursor, which already sits below the band.
-    let hovered = paint_path_list(ui, path_rect, &fitted, events, pane);
-    let node_hover = paint_diagram_band(
+    let hovered = paint_path_list(ui, path_rect, &fitted, events);
+    report.node_hover = paint_diagram_band(
         ui,
         graph_rect,
         &fitted,
         hovered,
         events,
-        editor_symbol,
-        pane,
+        props.editor_symbol,
     );
     if path.truncated {
         ui.label("Caller scan stopped early.");
     }
-    node_hover
+    report
 }
 
 pub(super) fn path_list_height(paths: usize) -> f32 {
@@ -107,14 +142,12 @@ pub(super) fn paint_path_list(
     ui: &mut egui::Ui,
     path_rect: egui::Rect,
     diagram: &Diagram,
-    events: &mut Vec<ExplainEvent>,
-    pane: super::explain::ExplainPane,
+    events: &mut Vec<CallPathEvent>,
 ) -> Option<usize> {
     if diagram.paths.is_empty() || path_rect.height() < 12.0 {
         return None;
     }
-    let salt = super::explain::pane_salt(pane);
-    let mut child = paint_in_rect(ui, (salt, "call-paths"), path_rect)?;
+    let mut child = paint_in_rect(ui, "call-paths", path_rect)?;
     child.painter().rect_filled(
         path_rect,
         0.0,
@@ -129,7 +162,7 @@ pub(super) fn paint_path_list(
     // Both axes stay inside the reserved rect. A wide row scrolls; it does not
     // grow the parent and cover the symbol index.
     egui::ScrollArea::both()
-        .id_salt((salt, "call-path-rows"))
+        .id_salt("call-path-rows")
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
             ui.label(egui::RichText::new("Paths").small().weak());
@@ -147,10 +180,9 @@ pub(super) fn paint_path_list(
                                 .on_hover_text("Cycle through call sites")
                                 .clicked()
                             {
-                                events.push(ExplainEvent::CycleEdge {
+                                events.push(CallPathEvent::CycleEdge {
                                     from: from.id.clone(),
                                     to: node.id.clone(),
-                                    pane,
                                 });
                             }
                         }
@@ -159,12 +191,11 @@ pub(super) fn paint_path_list(
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked();
                         if clicked && !node.path.is_empty() && node.line > 0 {
-                            events.push(ExplainEvent::OpenSymbol {
+                            events.push(CallPathEvent::Open {
                                 path: node.path.clone(),
                                 line: node.line,
                                 name: node.name.clone(),
                                 address: node.id.clone(),
-                                pane,
                             });
                         }
                     }
@@ -188,15 +219,13 @@ pub(super) fn paint_diagram_band(
     band: egui::Rect,
     fitted: &Diagram,
     hover: Option<usize>,
-    events: &mut Vec<ExplainEvent>,
+    events: &mut Vec<CallPathEvent>,
     editor_symbol: Option<&str>,
-    pane: super::explain::ExplainPane,
 ) -> Option<String> {
-    let salt = super::explain::pane_salt(pane);
-    let mut child = paint_in_rect(ui, (salt, "call-diagram"), band)?;
+    let mut child = paint_in_rect(ui, "call-diagram", band)?;
     let mut node_hover = None;
     egui::ScrollArea::both()
-        .id_salt((salt, "call-diagram-scroll"))
+        .id_salt("call-diagram-scroll")
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
             let width = fitted.width.max(ui.available_width());
@@ -242,9 +271,7 @@ pub(super) fn paint_diagram_band(
             }
             for (index, node) in fitted.nodes.iter().enumerate() {
                 let tone = crate::graph::path_tone(&node.id, highlighted.as_deref(), paths);
-                if let Some(id) =
-                    paint_node(ui, origin, index, node, tone, events, editor_symbol, pane)
-                {
+                if let Some(id) = paint_node(ui, origin, index, node, tone, events, editor_symbol) {
                     node_hover = Some(id);
                 }
             }
@@ -285,10 +312,9 @@ pub(super) fn paint_diagram_band(
                             .map(|(x, y)| (origin.x + x, origin.y + y))
                             .collect();
                         if point_near_polyline(&screen, pos.x, pos.y, 7.0) {
-                            events.push(ExplainEvent::CycleEdge {
+                            events.push(CallPathEvent::CycleEdge {
                                 from: edge.from.clone(),
                                 to: edge.to.clone(),
-                                pane,
                             });
                             break;
                         }
@@ -316,31 +342,22 @@ pub(super) fn edge_stroke(tone: PathTone, kind: CallEdgeKind) -> egui::Stroke {
     egui::Stroke::new(width, color)
 }
 
-/// Widget id for one drawn box.
+/// Widget id for one drawn box, salted from the Ui the diagram is drawn in.
 ///
-/// The pane keeps the same function clickable in both explain panes. The index
-/// keeps a later visit of that function clickable in one pane.
-pub(super) fn call_node_widget_id(
-    pane: super::explain::ExplainPane,
-    index: usize,
-    address: &str,
-) -> egui::Id {
-    egui::Id::unique((super::explain::pane_salt(pane), "call-node", index, address))
+/// The parent keeps the same function clickable in both explain panes. The
+/// index keeps a later visit of that function clickable in one diagram.
+pub(super) fn call_node_widget_id(ui: &egui::Ui, index: usize, address: &str) -> egui::Id {
+    ui.make_persistent_id(("call-node", index, address))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one node paint needs its geometry, tone, and hover state"
-)]
 pub(super) fn paint_node(
     ui: &mut egui::Ui,
     origin: egui::Pos2,
     index: usize,
     node: &PlacedNode,
     tone: PathTone,
-    events: &mut Vec<ExplainEvent>,
+    events: &mut Vec<CallPathEvent>,
     editor_symbol: Option<&str>,
-    pane: super::explain::ExplainPane,
 ) -> Option<String> {
     let rect = egui::Rect::from_min_size(
         origin + egui::vec2(node.x, node.y),
@@ -349,7 +366,7 @@ pub(super) fn paint_node(
     let response = ui
         .interact(
             rect,
-            call_node_widget_id(pane, index, node.id.as_str()),
+            call_node_widget_id(ui, index, node.id.as_str()),
             egui::Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -418,12 +435,11 @@ pub(super) fn paint_node(
         kind_color,
     );
     if response.clicked() && !node.path.is_empty() && node.line > 0 {
-        events.push(ExplainEvent::OpenSymbol {
+        events.push(CallPathEvent::Open {
             path: node.path.clone(),
             line: node.line,
             name: node.name.clone(),
             address: node.id.clone(),
-            pane,
         });
     }
     response.hovered().then(|| node.id.clone())
@@ -595,7 +611,8 @@ impl super::ReviewApp {
                 }
                 let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
                 if let Some(session) = &mut self.session {
-                    super::explain::place_call_path(&mut session.explain, pane, path);
+                    let view = CallPathView::new(path, &session.index);
+                    super::explain::place_call_path(&mut session.explain, pane, view);
                 }
                 self.explain_ui.open = true;
                 self.error = None;
@@ -672,12 +689,29 @@ mod tests {
     #[test]
     fn same_function_on_two_panes_gets_two_widget_ids() {
         let node = "reviewable://commit/abc/src/symbols.rs#sym/fn:resolve_role@b1";
-        let current =
-            super::call_node_widget_id(super::super::explain::ExplainPane::Current, 0, node);
-        let before =
-            super::call_node_widget_id(super::super::explain::ExplainPane::Before, 0, node);
-        assert_ne!(current, before);
+        let ids = node_ids(&[
+            (super::super::explain::ExplainPane::Current, 0, node),
+            (super::super::explain::ExplainPane::Before, 0, node),
+        ]);
+        assert_ne!(ids[0], ids[1]);
     }
+    /// Box ids the way Explain scopes them: one `push_id` per pane.
+    fn node_ids(boxes: &[(super::super::explain::ExplainPane, usize, &str)]) -> Vec<egui::Id> {
+        let ctx = egui::Context::default();
+        let mut ids = Vec::new();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (pane, index, address) in boxes {
+                let salt = super::super::explain::pane_salt(*pane);
+                ids.push(
+                    ui.push_id(salt, |ui| super::call_node_widget_id(ui, *index, address))
+                        .inner,
+                );
+            }
+        })
+        .drop_without_applying_deltas();
+        ids
+    }
+
     #[test]
     fn two_path_rows_use_the_same_icon() {
         let first = super::path_icon(0).expect("path icon");
@@ -714,39 +748,9 @@ mod tests {
             .expect("caller function")
             .clone();
         let mut app = super::super::ReviewApp::new(None);
-        app.session = Some(super::super::Session {
-            root,
-            branches: Vec::new(),
-            default_branch: String::new(),
-            review_branch: String::new(),
-            base_branch: String::new(),
-            review_oid: String::new(),
-            base_oid: String::new(),
-            three_dot: false,
-            compare_note: String::new(),
-            changes: Vec::new(),
-            tree: crate::worktree::TreeNode {
-                name: String::new(),
-                rel: String::new(),
-                is_dir: true,
-                children: Vec::new(),
-            },
-            tree_truncated: false,
-            index,
-            index_ready: true,
-            center: super::super::Center::File {
-                path: target.path.clone(),
-                lines: source.lines().map(str::to_owned).collect(),
-                truncated: false,
-            },
-            explain: super::super::explain::ExplainPanes::default(),
-            highlights: None,
-            highlight_line: Some(target.start_line),
-            scroll_line: None,
-            scroll_row: None,
-            scroll_name: String::new(),
-            land_name: String::new(),
-        });
+        let mut session = crate::ui::fixtures::file_session(root, index, &target.path, source);
+        session.highlight_line = Some(target.start_line);
+        app.session = Some(session);
 
         app.apply(super::super::Cmd::CallPath {
             name: "target".to_owned(),
@@ -839,39 +843,10 @@ mod tests {
             .expect("call site") as u32
             + 1;
         let mut app = super::super::ReviewApp::new(None);
-        app.session = Some(super::super::Session {
-            root,
-            branches: Vec::new(),
-            default_branch: String::new(),
-            review_branch: String::new(),
-            base_branch: String::new(),
-            review_oid: String::new(),
-            base_oid: String::new(),
-            three_dot: false,
-            compare_note: String::new(),
-            changes: Vec::new(),
-            tree: crate::worktree::TreeNode {
-                name: String::new(),
-                rel: String::new(),
-                is_dir: true,
-                children: Vec::new(),
-            },
-            tree_truncated: false,
-            index,
-            index_ready: true,
-            center: super::super::Center::File {
-                path: caller.path.clone(),
-                lines: source.lines().map(str::to_owned).collect(),
-                truncated: false,
-            },
-            explain: super::super::explain::ExplainPanes::default(),
-            highlights: None,
-            highlight_line: Some(caller.start_line),
-            scroll_line: None,
-            scroll_row: None,
-            scroll_name: String::new(),
-            land_name: caller.name.clone(),
-        });
+        let mut session = crate::ui::fixtures::file_session(root, index, &caller.path, source);
+        session.highlight_line = Some(caller.start_line);
+        session.land_name = caller.name.clone();
+        app.session = Some(session);
 
         let open_target = || super::super::Cmd::Goto {
             name: target.name.clone(),
@@ -950,18 +925,12 @@ mod tests {
         assert_eq!(second.id, address);
         assert_eq!(first.path, second.path);
         assert!(first.line > 0 && second.line > 0);
-        assert_ne!(
-            super::call_node_widget_id(
-                super::super::explain::ExplainPane::Current,
-                visits[0],
-                &first.id,
-            ),
-            super::call_node_widget_id(
-                super::super::explain::ExplainPane::Current,
-                visits[1],
-                &second.id,
-            )
-        );
+        let current = super::super::explain::ExplainPane::Current;
+        let ids = node_ids(&[
+            (current, visits[0], &first.id),
+            (current, visits[1], &second.id),
+        ]);
+        assert_ne!(ids[0], ids[1]);
         let ctx = egui::Context::default();
         ctx.set_fonts(egui::FontDefinitions::empty());
         let opened = |index: usize| {
@@ -1006,14 +975,13 @@ mod tests {
         }
     }
 
-    fn open_action(events: &[super::ExplainEvent]) -> Option<(String, u32, String, String)> {
+    fn open_action(events: &[super::CallPathEvent]) -> Option<(String, u32, String, String)> {
         events.iter().find_map(|event| match event {
-            super::ExplainEvent::OpenSymbol {
+            super::CallPathEvent::Open {
                 path,
                 line,
                 name,
                 address,
-                pane: _,
             } => Some((path.clone(), *line, name.clone(), address.clone())),
             _ => None,
         })
@@ -1023,12 +991,12 @@ mod tests {
         ctx: &egui::Context,
         nodes: &[crate::graph::PlacedNode],
         pos: egui::Pos2,
-    ) -> Vec<super::ExplainEvent> {
+    ) -> Vec<super::CallPathEvent> {
         let screen = Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(900.0, 700.0),
         ));
-        let show = |input: Vec<egui::Event>, cmds: &mut Vec<super::ExplainEvent>| {
+        let show = |input: Vec<egui::Event>, cmds: &mut Vec<super::CallPathEvent>| {
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: screen,
@@ -1045,7 +1013,6 @@ mod tests {
                             crate::graph::PathTone::Normal,
                             cmds,
                             None,
-                            super::super::explain::ExplainPane::Current,
                         );
                     }
                 },

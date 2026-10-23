@@ -69,7 +69,7 @@ pub(super) fn stories() -> Vec<Story> {
                 crate::ui::explain::place_call_path(
                     &mut panes,
                     ExplainPane::Current,
-                    fixtures::call_path(
+                    fixtures::call_path_view(
                         "parse",
                         &[&["main", "run"], &["check", "run"], &["parse_all"]],
                     ),
@@ -88,8 +88,8 @@ pub(super) fn stories() -> Vec<Story> {
                     })
                     .collect();
                 cursor.enclosing = Some(fixtures::symbol("compile", "src/driver.rs", 30, 60));
-                let mut path = fixtures::call_path("parse", &[&["compile"]]);
-                path.definitions = 13;
+                let mut path = fixtures::call_path_view("parse", &[&["compile"]]);
+                path.path.definitions = 13;
                 let mut panes = ExplainPanes {
                     current: Some(cursor),
                     ..Default::default()

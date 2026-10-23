@@ -13,6 +13,7 @@ use crate::symbols::CallSite;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
 use crate::ui::CursorInfo;
+use crate::ui::call_path::CallPathView;
 use crate::worktree::TreeNode;
 
 /// One hunk with `regions` added lines, each after a kept line. Every added
@@ -199,10 +200,53 @@ pub(in crate::ui) fn call_path(target: &str, chains: &[&[&str]]) -> CallPath {
     }
 }
 
+/// [`call_path`] laid out against an empty index, the way the app stores it.
+pub(in crate::ui) fn call_path_view(target: &str, chains: &[&[&str]]) -> CallPathView {
+    CallPathView::new(call_path(target, chains), &SymbolIndex::default())
+}
+
 /// An index that holds exactly `symbols`, as if the scan read `files` files.
 pub(in crate::ui) fn index(symbols: Vec<Symbol>, files: usize) -> SymbolIndex {
     let mut index = SymbolIndex::default();
     index.symbols = symbols;
     index.files_indexed = files;
     index
+}
+
+#[cfg(test)]
+/// A session with `path` open as a plain file of `source`, on an indexed tree.
+pub(in crate::ui) fn file_session(
+    root: std::path::PathBuf,
+    index: SymbolIndex,
+    path: &str,
+    source: &str,
+) -> crate::ui::Session {
+    crate::ui::Session {
+        root,
+        branches: Vec::new(),
+        default_branch: String::new(),
+        review_branch: String::new(),
+        base_branch: String::new(),
+        review_oid: String::new(),
+        base_oid: String::new(),
+        three_dot: false,
+        compare_note: String::new(),
+        changes: Vec::new(),
+        tree: tree(&[]),
+        tree_truncated: false,
+        index,
+        index_ready: true,
+        center: crate::ui::Center::File {
+            path: path.to_owned(),
+            lines: source.lines().map(str::to_owned).collect(),
+            truncated: false,
+        },
+        explain: crate::ui::explain::ExplainPanes::default(),
+        highlights: None,
+        highlight_line: None,
+        scroll_line: None,
+        scroll_row: None,
+        scroll_name: String::new(),
+        land_name: String::new(),
+    }
 }
