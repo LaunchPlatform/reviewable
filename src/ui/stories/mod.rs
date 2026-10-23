@@ -105,21 +105,23 @@ impl eframe::App for Browser {
             .resizable(false)
             .show(ui, |ui| {
                 ui.heading("Components");
-                let mut group = "";
-                for (index, story) in self.stories.iter().enumerate() {
-                    if story.group != group {
-                        group = story.group;
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(group).strong());
-                        ui.add_space(4.0);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let mut group = "";
+                    for (index, story) in self.stories.iter().enumerate() {
+                        if story.group != group {
+                            group = story.group;
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new(group).strong());
+                            ui.add_space(4.0);
+                        }
+                        if ui
+                            .selectable_label(self.selected == index, story.name)
+                            .clicked()
+                        {
+                            picked = Some(index);
+                        }
                     }
-                    if ui
-                        .selectable_label(self.selected == index, story.name)
-                        .clicked()
-                    {
-                        picked = Some(index);
-                    }
-                }
+                });
             });
         if let Some(index) = picked {
             self.select(index);
