@@ -40,6 +40,14 @@ zero_sized_map_values = "warn"
 [lints]
 workspace = true
 
+[features]
+# Component stories in the library (`ui::stories`) and the `storybook` binary.
+storybook = []
+
+[[bin]]
+name = "storybook"
+required-features = ["storybook"]
+
 [dependencies]
 eframe = "0.37"
 egui = "0.37"

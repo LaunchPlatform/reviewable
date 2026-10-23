@@ -55,4 +55,17 @@ The toolbar stays anchored to a function, method, type, struct, enum, class, or 
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
+cargo test --workspace --locked
 ```
+
+`--all-features` turns on `storybook`, which builds the component stories and the test that paints every story. The second `cargo test` checks the default build without them.
+
+## Storybook
+
+The storybook draws each component alone, with no repository and no review window:
+
+```bash
+cargo run --features storybook --bin storybook
+```
+
+The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-components.md) explains how to add one.

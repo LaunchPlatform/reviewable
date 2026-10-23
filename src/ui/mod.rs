@@ -10,6 +10,8 @@ pub mod find;
 pub mod kit;
 mod notes;
 mod sidebar;
+#[cfg(feature = "storybook")]
+pub mod stories;
 mod tabs;
 mod text_view;
 mod viewer;

@@ -17,7 +17,8 @@ Before handing work back:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
+cargo test --workspace --locked
 cargo deny check
 ```
 
-Run the app with `cargo run -- /path/to/repo`.
+Run the app with `cargo run -- /path/to/repo`. Run the component stories with `cargo run --features storybook --bin storybook`. A new public widget gets a story in `src/ui/stories/` (see [docs/ui-components.md](docs/ui-components.md)); the `storybook` feature's test paints every story for a few frames.
