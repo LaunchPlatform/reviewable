@@ -20,6 +20,7 @@ use layout::handle_rect;
 use layout::jump_pulse;
 
 mod commands;
+pub(super) mod events;
 mod find_bar;
 mod jobs;
 mod layout;

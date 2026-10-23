@@ -508,7 +508,7 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         let address = reviewable_model::address::parse(&mark.address).unwrap();
         assert_eq!(address.line(), Some(mark.line));
         assert!(mark.address.starts_with("reviewable://commit/"));
-        let cmd = super::hunks::hunk_reveal(mark, false, Some(&unified));
+        let cmd = crate::ui::app::events::hunk_reveal(mark, false, Some(&unified));
         let crate::ui::Cmd::RevealHunk { line, row, nav } = cmd else {
             panic!("hunk buttons reveal a viewport row");
         };
@@ -527,7 +527,7 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         Some(beta.unified_row)
     );
 
-    let split = super::hunks::hunk_reveal(&marks[1], true, None);
+    let split = crate::ui::app::events::hunk_reveal(&marks[1], true, None);
     let crate::ui::Cmd::RevealHunk { row, nav, .. } = split else {
         panic!("split reveal");
     };
@@ -565,7 +565,7 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
         let Some(mark) = crate::diff::next_hunk(&marks, current) else {
             break;
         };
-        let cmd = super::hunks::hunk_reveal(mark, false, Some(&unified));
+        let cmd = crate::ui::app::events::hunk_reveal(mark, false, Some(&unified));
         let crate::ui::Cmd::RevealHunk { line, row, .. } = cmd else {
             panic!("next hunk reveals a row");
         };
@@ -587,7 +587,7 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
         unified.rows[landed[2].1].text,
         "pub const MAX_BODY_CHECKS: usize = 100;"
     );
-    let split = super::hunks::hunk_reveal(&marks[1], true, None);
+    let split = crate::ui::app::events::hunk_reveal(&marks[1], true, None);
     let crate::ui::Cmd::RevealHunk { row, .. } = split else {
         panic!("split reveal");
     };
@@ -600,16 +600,11 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
 
 #[test]
 fn hunk_toolbar_is_previous_counter_and_next() {
-    assert!(super::hunks::hunk_toolbar(&[], 0).is_none());
-    let mut diff = String::from("@@ -1,24 +1,36 @@\n");
-    for region in 1..=12 {
-        diff.push_str(" kept\n");
-        diff.push_str(&format!("+region {region}\n"));
-    }
-    let parsed = crate::diff::parse_unified(&diff);
+    assert!(crate::ui::hunk_bar::HunkBarProps::new(&[], 0).is_none());
+    let parsed = crate::ui::fixtures::regions_diff(12);
     let marks = crate::diff::hunk_marks(&parsed.lines);
     assert_eq!(marks.len(), 12);
-    let fourth = super::hunks::hunk_toolbar(&marks, marks[3].line).unwrap();
+    let fourth = crate::ui::hunk_bar::HunkBarProps::new(&marks, marks[3].line).unwrap();
     assert_eq!(fourth.widgets(), ["Previous hunk", "4 / 12", "Next hunk"]);
     assert_ne!(fourth.widgets().len(), marks.len());
     assert!(fourth.previous);
@@ -618,13 +613,13 @@ fn hunk_toolbar_is_previous_counter_and_next() {
     assert_eq!(later.line, marks[4].line);
     assert_ne!(later.unified_row, marks[0].unified_row);
     assert_eq!(
-        super::hunks::hunk_toolbar(&marks, later.line)
+        crate::ui::hunk_bar::HunkBarProps::new(&marks, later.line)
             .unwrap()
             .counter,
         "5 / 12"
     );
     assert_eq!(
-        super::hunks::hunk_toolbar(&marks, marks[11].line)
+        crate::ui::hunk_bar::HunkBarProps::new(&marks, marks[11].line)
             .unwrap()
             .counter,
         "12 / 12"
@@ -632,7 +627,7 @@ fn hunk_toolbar_is_previous_counter_and_next() {
     let wrapped = crate::diff::next_hunk(&marks, marks[11].line).unwrap();
     assert_eq!(wrapped.line, marks[0].line);
     assert_eq!(
-        super::hunks::hunk_toolbar(&marks, wrapped.line)
+        crate::ui::hunk_bar::HunkBarProps::new(&marks, wrapped.line)
             .unwrap()
             .counter,
         "1 / 12"
@@ -656,7 +651,7 @@ fn next_and_previous_cycle_three_hunks() {
     assert_eq!(from_last.line, marks[0].line);
     assert_ne!(from_last.unified_row, marks[2].unified_row);
     assert_eq!(
-        super::hunks::hunk_toolbar(&marks, from_last.line)
+        crate::ui::hunk_bar::HunkBarProps::new(&marks, from_last.line)
             .unwrap()
             .counter,
         "1 / 3"
@@ -665,13 +660,13 @@ fn next_and_previous_cycle_three_hunks() {
     assert_eq!(from_first.line, marks[2].line);
     assert_ne!(from_first.split_row, marks[0].split_row);
     assert_eq!(
-        super::hunks::hunk_toolbar(&marks, from_first.line)
+        crate::ui::hunk_bar::HunkBarProps::new(&marks, from_first.line)
             .unwrap()
             .counter,
         "3 / 3"
     );
     assert_eq!(
-        super::hunks::hunk_toolbar(&marks, marks[1].line)
+        crate::ui::hunk_bar::HunkBarProps::new(&marks, marks[1].line)
             .unwrap()
             .counter,
         "2 / 3"
@@ -689,12 +684,12 @@ fn next_and_previous_cycle_three_hunks() {
         Some(one[0].line)
     );
     assert_eq!(
-        super::hunks::hunk_toolbar(&one, one[0].line)
+        crate::ui::hunk_bar::HunkBarProps::new(&one, one[0].line)
             .unwrap()
             .counter,
         "1 / 1"
     );
-    assert!(super::hunks::hunk_toolbar(&[], 0).is_none());
+    assert!(crate::ui::hunk_bar::HunkBarProps::new(&[], 0).is_none());
 }
 
 fn code_claim() -> super::pointer::PointerClaim {

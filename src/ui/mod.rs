@@ -7,6 +7,9 @@ mod call_path;
 mod explain;
 mod file_icons;
 pub mod find;
+#[cfg(any(test, feature = "storybook"))]
+mod fixtures;
+mod hunk_bar;
 pub mod kit;
 mod notes;
 mod sidebar;

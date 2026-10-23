@@ -23,7 +23,6 @@ use document::paint_block_strip;
 use document::paint_loose_notes;
 use document::remember_scroll;
 use document::scroll_document;
-use hunks::hunk_bar;
 use pointer::PointerFrame;
 use pointer::pointer_frame;
 use row::paint_row;
@@ -33,7 +32,6 @@ mod cells;
 mod deletions;
 mod document;
 mod hover;
-mod hunks;
 mod idents;
 mod input;
 mod pointer;
@@ -259,7 +257,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             if split {
                 ui.label("Base on the left. Change on the right.");
             }
-            hunk_bar(ui, &parsed.lines, hunk_at, split, cmds);
+            crate::ui::app::events::hunk_bar(ui, &parsed.lines, hunk_at, split, cmds);
             let mut env = PaintEnv {
                 code,
                 pointer: pointer_frame(ui.ctx()),

@@ -5,6 +5,7 @@
 //! [`StoryState`] next to the component's other stories and listing it in [`all`].
 
 mod find;
+mod hunk_bar;
 
 /// What a story keeps between frames. `ui` draws the component and any story controls.
 pub trait StoryState {
@@ -21,7 +22,7 @@ pub struct Story {
 
 /// Every story, in the order the browser lists them. Groups stay contiguous.
 pub fn all() -> Vec<Story> {
-    find::stories()
+    [find::stories(), hunk_bar::stories()].concat()
 }
 
 /// Draws one story the way the browser does: the title, then the component.

@@ -1,0 +1,50 @@
+//! Component events to `Cmd`. Components report what the user did; this is the
+//! only place that turns those reports into review-window commands.
+
+use crate::diff::DiffLine;
+use crate::diff::HunkMark;
+use crate::diff::UnifiedModel;
+use crate::ui::Cmd;
+use crate::ui::hunk_bar::HunkBarProps;
+
+/// Draws the hunk bar for `lines` and queues the reveal it asks for.
+pub(in crate::ui) fn hunk_bar(
+    ui: &mut egui::Ui,
+    lines: &[DiffLine],
+    current: u32,
+    split: bool,
+    cmds: &mut Vec<Cmd>,
+) {
+    let marks = crate::diff::hunk_marks(lines);
+    let Some(props) = HunkBarProps::new(&marks, current) else {
+        return;
+    };
+    let Some(event) = crate::ui::hunk_bar::show(ui, &props) else {
+        return;
+    };
+    if let Some(mark) = event.target(&marks, current) {
+        let unified = (!split).then(|| crate::diff::unified_model(lines));
+        cmds.push(hunk_reveal(mark, split, unified.as_ref()));
+    }
+}
+
+/// Scroll target for one hunk. `row` is a 1-based viewport row. The source
+/// line is only the button identity and, in split, the pulsed gutter number.
+pub(in crate::ui) fn hunk_reveal(
+    mark: &HunkMark,
+    split: bool,
+    unified: Option<&UnifiedModel<'_>>,
+) -> Cmd {
+    let nav = if split {
+        Some(mark.line)
+    } else {
+        unified
+            .and_then(|model| model.rows.get(mark.unified_row))
+            .and_then(|row| row.new_no)
+    };
+    Cmd::RevealHunk {
+        line: mark.line,
+        row: crate::diff::hunk_scroll_row(mark, split),
+        nav,
+    }
+}
