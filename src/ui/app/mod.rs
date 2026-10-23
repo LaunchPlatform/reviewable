@@ -450,7 +450,7 @@ impl eframe::App for super::ReviewApp {
         let toolbar = if dragging {
             None
         } else {
-            self.toolbar(ui.ctx(), &mut cmds)
+            events::hover_toolbar(ui, self.hover.as_ref(), &mut cmds)
         };
         self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scrolled);
         self.picker_window(ui.ctx(), &mut cmds);

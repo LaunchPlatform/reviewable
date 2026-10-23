@@ -341,8 +341,8 @@ fn a_scroll_moves_the_hover_with_the_text_or_hides_it() {
     let under_after = super::hover::anchored_underline(drawn);
     assert!((under_after[0].x - under_before[0].x - delta.x).abs() < 0.5);
     assert!((under_after[0].y - under_before[0].y - delta.y).abs() < 0.5);
-    let (bar_before, _) = super::hover::toolbar_anchor(cached, screen);
-    let (bar_after, _) = super::hover::toolbar_anchor(drawn, screen);
+    let (bar_before, _) = crate::ui::hover_toolbar::toolbar_anchor(cached, screen);
+    let (bar_after, _) = crate::ui::hover_toolbar::toolbar_anchor(drawn, screen);
     assert!((bar_after.x - bar_before.x - delta.x).abs() < 0.5);
     assert!((bar_after.y - bar_before.y - delta.y).abs() < 0.5);
     let above = hover_geom(egui::pos2(90.0, 8.0), 134, 0, galley.clone());
@@ -379,11 +379,13 @@ fn wheel_over_the_toolbar_keeps_the_bar_under_the_pointer() {
     let token = egui::Rect::from_min_max(egui::pos2(100.0, 200.0), egui::pos2(180.0, 218.0));
     let moved = token.translate(egui::vec2(0.0, -80.0));
     let bar = egui::Rect::from_min_max(egui::pos2(100.0, 160.0), egui::pos2(280.0, 188.0));
-    let (pos, pivot) = super::hover::toolbar_pose(moved, screen, Some(bar), Some(bar.center()));
+    let (pos, pivot) =
+        crate::ui::hover_toolbar::toolbar_pose(moved, screen, Some(bar), Some(bar.center()));
     assert_eq!(pos, bar.left_top());
     assert_eq!(pivot, egui::Align2::LEFT_TOP);
-    let (follow, _) = super::hover::toolbar_pose(moved, screen, Some(bar), Some(moved.center()));
-    let (anchored, _) = super::hover::toolbar_anchor(moved, screen);
+    let (follow, _) =
+        crate::ui::hover_toolbar::toolbar_pose(moved, screen, Some(bar), Some(moved.center()));
+    let (anchored, _) = crate::ui::hover_toolbar::toolbar_anchor(moved, screen);
     assert_eq!(follow, anchored);
 }
 
@@ -1167,9 +1169,17 @@ fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
         egui::vec2(180.0, 28.0),
     );
     assert!(viewport.contains(requested.center()));
+    let token = egui::Rect::from_min_size(
+        egui::pos2(requested.left(), requested.bottom() + 8.0),
+        egui::vec2(48.0, super::ROW_H),
+    );
     let painted = if toolbar {
+        let props = crate::ui::hover_toolbar::HoverToolbarProps {
+            token,
+            previous: None,
+        };
         let painted =
-            run_wheel_frame(&mut app, &ctx, 0.30, None, None, Some(requested)).expect("toolbar");
+            run_wheel_frame(&mut app, &ctx, 0.30, None, None, Some(props)).expect("toolbar");
         app.hover = Some(crate::ui::Hover {
             name: "line".to_owned(),
             file: "src/demo.rs".to_owned(),
@@ -1177,10 +1187,7 @@ fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
             start: 0,
             end: 4,
             side: 0,
-            token: egui::Rect::from_min_size(
-                egui::pos2(requested.left(), requested.bottom() + 8.0),
-                egui::vec2(48.0, super::ROW_H),
-            ),
+            token,
             bar: Some(painted),
             explain: None,
         });
@@ -1205,7 +1212,10 @@ fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
         0.40,
         Some(pointer),
         Some(egui::vec2(0.0, -4.0)),
-        toolbar.then_some(requested),
+        painted.map(|bar| crate::ui::hover_toolbar::HoverToolbarProps {
+            token,
+            previous: Some(bar),
+        }),
     );
     let after = app.code.scroll_offset.expect("scroll offset");
     after.y - before.y
@@ -1217,7 +1227,7 @@ fn run_wheel_frame(
     time: f64,
     pointer: Option<egui::Pos2>,
     wheel: Option<egui::Vec2>,
-    toolbar: Option<egui::Rect>,
+    toolbar: Option<crate::ui::hover_toolbar::HoverToolbarProps>,
 ) -> Option<egui::Rect> {
     let mut events = Vec::new();
     if let Some(pos) = pointer {
@@ -1246,20 +1256,8 @@ fn run_wheel_frame(
         ui.ctx().set_visuals(egui::Visuals::dark());
         app.begin_frame_selection(ui.ctx());
         paint_open_file(app, ui);
-        if let Some(rect) = toolbar {
-            let shown = egui::Area::new(egui::Id::unique("test-hover-toolbar"))
-                .order(egui::Order::Foreground)
-                .fixed_pos(rect.left_top())
-                .pivot(egui::Align2::LEFT_TOP)
-                .interactable(true)
-                .movable(false)
-                .show(ui.ctx(), |ui| {
-                    ui.set_min_size(rect.size());
-                    let _ = ui.button("Call path to here");
-                    let _ = ui.add_enabled(false, egui::Button::new("Explain"));
-                    let _ = ui.add_enabled(false, egui::Button::new("References"));
-                });
-            painted = Some(shown.response.rect);
+        if let Some(props) = toolbar {
+            painted = Some(crate::ui::hover_toolbar::show(ui, &props).rect);
         }
         app.finish_frame_selection(ui.ctx());
     });

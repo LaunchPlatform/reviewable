@@ -5,6 +5,9 @@ use crate::diff::DiffLine;
 use crate::diff::HunkMark;
 use crate::diff::UnifiedModel;
 use crate::ui::Cmd;
+use crate::ui::Hover;
+use crate::ui::hover_toolbar::HoverToolbarEvent;
+use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
 
 /// Draws the hunk bar for `lines` and queues the reveal it asks for.
@@ -26,6 +29,29 @@ pub(in crate::ui) fn hunk_bar(
         let unified = (!split).then(|| crate::diff::unified_model(lines));
         cmds.push(hunk_reveal(mark, split, unified.as_ref()));
     }
+}
+
+/// Draws the toolbar for an open hover and returns its rect for the next frame.
+pub(in crate::ui) fn hover_toolbar(
+    ui: &egui::Ui,
+    hover: Option<&Hover>,
+    cmds: &mut Vec<Cmd>,
+) -> Option<egui::Rect> {
+    let hover = hover?;
+    let props = HoverToolbarProps {
+        token: hover.token,
+        previous: hover.bar,
+    };
+    let report = crate::ui::hover_toolbar::show(ui, &props);
+    if report.event == Some(HoverToolbarEvent::CallPath) {
+        cmds.push(Cmd::CallPath {
+            name: hover.name.clone(),
+            file: hover.file.clone(),
+            line: hover.line,
+            explain: hover.explain,
+        });
+    }
+    Some(report.rect)
 }
 
 /// Scroll target for one hunk. `row` is a 1-based viewport row. The source

@@ -1,9 +1,8 @@
-//! Per-frame input on the code view: selection, jumps, copy, and the toolbar.
+//! Per-frame input on the code view: selection, jumps, and copy.
 
 use super::deletions::deletion_target;
 use super::dragged_split_ratio;
 use super::hover::pointer_over_toolbar;
-use super::hover::toolbar_pose;
 use super::pointer::PointerClaim;
 use super::pointer::PointerIntent;
 use super::pointer::code_row_owns_pointer;
@@ -24,7 +23,6 @@ use super::view_key;
 use crate::diff::DeletionClick;
 use crate::diff::deletion_click;
 use crate::ui::Center;
-use crate::ui::Cmd;
 use crate::ui::GutterDrag;
 
 impl crate::ui::ReviewApp {
@@ -331,44 +329,5 @@ impl crate::ui::ReviewApp {
             return;
         }
         ctx.copy_text(text);
-    }
-
-    pub(in crate::ui) fn toolbar(
-        &mut self,
-        ctx: &egui::Context,
-        cmds: &mut Vec<Cmd>,
-    ) -> Option<egui::Rect> {
-        let hover = self.hover.clone()?;
-        let pointer = ctx.input(|input| input.pointer.hover_pos());
-        let (pos, pivot) = toolbar_pose(hover.token, ctx.viewport_rect(), hover.bar, pointer);
-        let shown = egui::Area::new(egui::Id::unique("ident-toolbar"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .pivot(pivot)
-            .movable(false)
-            .interactable(true)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .button("Call path to here")
-                            .on_hover_text("Textual name match, not typechecked")
-                            .clicked()
-                        {
-                            cmds.push(Cmd::CallPath {
-                                name: hover.name,
-                                file: hover.file.clone(),
-                                line: hover.line,
-                                explain: hover.explain,
-                            });
-                        }
-                        ui.add_enabled(false, egui::Button::new("Explain"))
-                            .on_disabled_hover_text("Not in this prototype");
-                        ui.add_enabled(false, egui::Button::new("References"))
-                            .on_disabled_hover_text("Not in this prototype");
-                    });
-                });
-            });
-        Some(shown.response.rect)
     }
 }
