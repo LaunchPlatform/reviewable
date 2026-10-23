@@ -12,6 +12,8 @@ The three largest modules (`ui/text_view.rs`, `symbols.rs`, `git.rs`) and four m
 
 The CLI (`reviewable [path]`), the `storybook` binary, and the public `reviewable::ui::find` path are unchanged.
 
+A later branch, `refactor/ui-components-find-bar`, split the find bar into a search engine, a reducer, and a widget, moved the stories into the library behind a `storybook` feature, and changed the `reviewable::ui::find` types. See [ui-components.md](ui-components.md).
+
 ## Initial assessment
 
 The workspace is two crates. `reviewable-model` (Tree-sitter extraction, symbol addresses, rkyv cache) is well factored and tested. The `reviewable` app crate held most of its logic in a few very large files:

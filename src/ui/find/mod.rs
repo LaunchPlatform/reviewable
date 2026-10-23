@@ -1,6 +1,6 @@
 //! Find in the diff or file already loaded. This does not call git.
 //!
-//! [`search`] finds literal matches in text cells. [`show`] paints the floating
+//! [`search()`] finds literal matches in text cells. [`show`] paints the floating
 //! bar from a [`FindModel`] and returns a [`FindReport`]: the user's
 //! [`FindEvent`]s plus where the bar painted. [`FindState`] applies that report
 //! and the host's [`FindAction`]s. The bar stays at the upper right of one code
