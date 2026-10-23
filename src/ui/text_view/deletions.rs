@@ -107,14 +107,16 @@ pub(super) fn paint_deletion_marks(
     }
 }
 
+/// The floating frame of deleted lines. Its id is salted from `ui`, the diff that owns the mark.
 pub(super) fn show_deletion_frame(
-    ctx: &egui::Context,
+    ui: &egui::Ui,
     anchor: egui::Rect,
     mark: &DeletionMark<'_>,
     tab_id: u64,
     mark_index: usize,
     file: &str,
 ) -> (egui::Rect, Option<IdentHit>) {
+    let ctx = ui.ctx();
     let screen = ctx.viewport_rect();
     let room_below = screen.bottom() - anchor.bottom();
     let (pos, pivot) = if room_below > 80.0 {
@@ -129,75 +131,73 @@ pub(super) fn show_deletion_frame(
         )
     };
     let mut picked = None;
-    let shown = egui::Area::new(egui::Id::unique((
-        "unified-deletion-frame",
-        tab_id,
-        mark_index,
-    )))
-    .order(egui::Order::Foreground)
-    .fixed_pos(pos)
-    .pivot(pivot)
-    .movable(false)
-    .interactable(true)
-    .constrain(true)
-    .show(ctx, |ui| {
-        let mut frame = egui::Frame::popup(ui.style());
-        frame.fill = egui::Color32::from_rgb(48, 20, 24);
-        frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(168, 84, 90));
-        frame.show(ui, |ui| {
-            ui.set_min_width(160.0);
-            ui.set_max_width(680.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::both()
-                .max_height(240.0)
-                .auto_shrink([true, true])
-                .show(ui, |ui| {
+    let shown =
+        egui::Area::new(ui.make_persistent_id(("unified-deletion-frame", tab_id, mark_index)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .pivot(pivot)
+            .movable(false)
+            .interactable(true)
+            .constrain(true)
+            .show(ctx, |ui| {
+                let mut frame = egui::Frame::popup(ui.style());
+                frame.fill = egui::Color32::from_rgb(48, 20, 24);
+                frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(168, 84, 90));
+                frame.show(ui, |ui| {
+                    ui.set_min_width(160.0);
+                    ui.set_max_width(680.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for line in &mark.lines {
-                        let body = match line.old_no {
-                            Some(number) => format!("\u{2212}{number:>4}  {}", line.text),
-                            None => format!("\u{2212}      {}", line.text),
-                        };
-                        let response = ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(body)
-                                    .monospace()
-                                    .size(CODE_SIZE)
-                                    .color(egui::Color32::from_rgb(255, 214, 214)),
-                            )
-                            .sense(egui::Sense::click())
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                        );
-                        if response.clicked()
-                            && let Some(name) = crate::ui::explain::deleted_line_query(line.text)
-                        {
-                            let byte = line.text.find(&name);
-                            let start = byte
-                                .map(|byte| line.text[..byte].chars().count())
-                                .unwrap_or(0);
-                            picked = Some(IdentHit {
-                                name: name.clone(),
-                                file: file.to_owned(),
-                                line: line.old_no,
-                                column: byte.and_then(|byte| u32::try_from(byte).ok()),
-                                start,
-                                end: start + name.chars().count(),
-                                side: 0,
-                                token: response.rect,
-                                role: NameRole::Value,
-                                jump: false,
-                                new_tab: false,
-                                explain: crate::ui::explain::explain_pane_for_span(
-                                    false,
-                                    0,
-                                    Some(LineKind::Removed),
-                                ),
-                            });
-                        }
-                    }
+                    egui::ScrollArea::both()
+                        .max_height(240.0)
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for line in &mark.lines {
+                                let body = match line.old_no {
+                                    Some(number) => format!("\u{2212}{number:>4}  {}", line.text),
+                                    None => format!("\u{2212}      {}", line.text),
+                                };
+                                let response = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(body)
+                                            .monospace()
+                                            .size(CODE_SIZE)
+                                            .color(egui::Color32::from_rgb(255, 214, 214)),
+                                    )
+                                    .sense(egui::Sense::click())
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                                if response.clicked()
+                                    && let Some(name) =
+                                        crate::ui::explain::deleted_line_query(line.text)
+                                {
+                                    let byte = line.text.find(&name);
+                                    let start = byte
+                                        .map(|byte| line.text[..byte].chars().count())
+                                        .unwrap_or(0);
+                                    picked = Some(IdentHit {
+                                        name: name.clone(),
+                                        file: file.to_owned(),
+                                        line: line.old_no,
+                                        column: byte.and_then(|byte| u32::try_from(byte).ok()),
+                                        start,
+                                        end: start + name.chars().count(),
+                                        side: 0,
+                                        token: response.rect,
+                                        role: NameRole::Value,
+                                        jump: false,
+                                        new_tab: false,
+                                        explain: crate::ui::explain::explain_pane_for_span(
+                                            false,
+                                            0,
+                                            Some(LineKind::Removed),
+                                        ),
+                                    });
+                                }
+                            }
+                        });
                 });
-        });
-    });
+            });
     (shown.response.rect, picked)
 }
 

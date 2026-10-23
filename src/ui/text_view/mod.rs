@@ -452,8 +452,7 @@ pub(super) fn show_diff(
             && let Some(anchor) = anchor
             && let Some(mark) = model.marks.get(index)
         {
-            let (rect, deleted) =
-                show_deletion_frame(ui.ctx(), anchor, mark, env.tab_id, index, path);
+            let (rect, deleted) = show_deletion_frame(ui, anchor, mark, env.tab_id, index, path);
             *env.deletion_popup = Some(rect);
             if deleted.is_some() {
                 return deleted;
