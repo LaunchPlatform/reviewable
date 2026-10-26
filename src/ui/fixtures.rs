@@ -205,6 +205,30 @@ pub(in crate::ui) fn call_path_view(target: &str, chains: &[&[&str]]) -> CallPat
     CallPathView::new(call_path(target, chains), &SymbolIndex::default())
 }
 
+/// Three paths into `target`. `main` and `other` both pass through `helper`,
+/// so that edge belongs to two paths. `side` reaches `target` on its own edge.
+pub(in crate::ui) fn shared_edge_view() -> CallPathView {
+    let site = |name: &str, line: u32| CallSite {
+        name: name.to_owned(),
+        path: "src/lib.rs".to_owned(),
+        line,
+        address: format!("reviewable://commit/abc/src/lib.rs#sym/fn:{name}@b1"),
+    };
+    let path = CallPath {
+        target: "target".to_owned(),
+        address: site("target", 40).address,
+        chains: vec![
+            vec![site("main", 1), site("helper", 10), site("target", 40)],
+            vec![site("other", 20), site("helper", 10), site("target", 40)],
+            vec![site("side", 30), site("target", 40)],
+        ],
+        callees: Vec::new(),
+        truncated: false,
+        definitions: 1,
+    };
+    CallPathView::new(path, &SymbolIndex::default())
+}
+
 /// An index that holds exactly `symbols`, as if the scan read `files` files.
 pub(in crate::ui) fn index(symbols: Vec<Symbol>, files: usize) -> SymbolIndex {
     let mut index = SymbolIndex::default();

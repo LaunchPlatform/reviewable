@@ -37,6 +37,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Shared edge",
+            make: || Box::new(Fixture::new(fixtures::shared_edge_view())),
+        },
+        Story {
+            group: GROUP,
             name: "Recursive visit",
             make: || {
                 Box::new(Fixture::new(fixtures::call_path_view(

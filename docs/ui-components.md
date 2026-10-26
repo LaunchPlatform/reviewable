@@ -45,7 +45,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous }` | `HoverToolbarReport { rect, event: CallPath }` | Above the name; Below the name at the top edge |
 | Explain (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
-| Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Recursive visit; No callers; Scan stopped early |
+| Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | Notes window (`notes::notes_window`) | `&[Note]` | `NotesEvent::{MarkSubmitted, Close}` | Notes window; Empty notes window |
 | Inline note block (`notes::paint_inline_block`) | `NoteUi` (mutable) | edits `NoteUi` in place | Inline saved notes; Inline draft |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { current, listing }` | `FolderPickerEvent::{Up, Enter, Choose, Close}` | Home folder; Empty folder; Unreadable folder; Long listing |

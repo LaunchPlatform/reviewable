@@ -485,67 +485,55 @@ pub fn fit_to_width(diagram: &Diagram, available: f32) -> Diagram {
     }
 }
 
-pub fn path_id(chain: &[CallNode]) -> String {
-    chain
+/// Path indexes whose consecutive steps are the directed edge `from` -> `to`.
+pub fn paths_through_edge(paths: &[Vec<CallNode>], from: &str, to: &str) -> Vec<usize> {
+    paths
         .iter()
-        .map(|node| node.id.as_str())
-        .collect::<Vec<_>>()
-        .join(" > ")
+        .enumerate()
+        .filter(|(_, chain)| {
+            chain
+                .windows(2)
+                .any(|pair| pair[0].id == from && pair[1].id == to)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
-/// The path id that hover should brighten. `None` means every path stays at the normal tone.
-pub fn highlighted_path_id(paths: &[Vec<CallNode>], hovered: Option<usize>) -> Option<String> {
-    let index = hovered?;
-    paths.get(index).map(|chain| path_id(chain))
+/// Tone for a node when `highlighted` paths are selected.
+///
+/// An empty list leaves every node at the normal tone. A node on any selected
+/// path is bright. A node on none of them is dim.
+pub fn path_tone(node_id: &str, highlighted: &[usize], paths: &[Vec<CallNode>]) -> PathTone {
+    membership_tone(highlighted, paths, |chain| {
+        chain.iter().any(|node| node.id == node_id)
+    })
 }
 
-pub fn path_tone(node_id: &str, highlighted: Option<&str>, paths: &[Vec<CallNode>]) -> PathTone {
-    let Some(chain) = highlighted_chain(highlighted, paths) else {
-        return if highlighted.is_some() {
-            PathTone::Dim
-        } else {
-            PathTone::Normal
-        };
-    };
-    if chain.iter().any(|node| node.id == node_id) {
-        PathTone::Bright
-    } else {
-        PathTone::Dim
-    }
+/// Tone for an edge when `highlighted` paths are selected. Same rules as [`path_tone`].
+pub fn edge_tone(from: &str, to: &str, highlighted: &[usize], paths: &[Vec<CallNode>]) -> PathTone {
+    membership_tone(highlighted, paths, |chain| {
+        chain
+            .windows(2)
+            .any(|pair| pair[0].id == from && pair[1].id == to)
+    })
 }
 
-pub fn edge_tone(
-    from: &str,
-    to: &str,
-    highlighted: Option<&str>,
+fn membership_tone(
+    highlighted: &[usize],
     paths: &[Vec<CallNode>],
+    on_chain: impl Fn(&[CallNode]) -> bool,
 ) -> PathTone {
-    let Some(chain) = highlighted_chain(highlighted, paths) else {
-        return if highlighted.is_some() {
-            PathTone::Dim
-        } else {
-            PathTone::Normal
-        };
-    };
-    let on_path = chain
-        .windows(2)
-        .any(|pair| pair[0].id == from && pair[1].id == to);
+    if highlighted.is_empty() {
+        return PathTone::Normal;
+    }
+    let on_path = highlighted
+        .iter()
+        .any(|index| paths.get(*index).is_some_and(|chain| on_chain(chain)));
     if on_path {
         PathTone::Bright
     } else {
         PathTone::Dim
     }
-}
-
-fn highlighted_chain<'a>(
-    highlighted: Option<&str>,
-    paths: &'a [Vec<CallNode>],
-) -> Option<&'a [CallNode]> {
-    let highlighted = highlighted?;
-    paths
-        .iter()
-        .find(|chain| path_id(chain) == highlighted)
-        .map(Vec::as_slice)
 }
 
 fn edge_points(from: &PlacedNode, to: &PlacedNode) -> Vec<(f32, f32)> {
@@ -649,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn hovered_path_id_is_the_one_highlighted() {
+    fn one_hovered_path_brightens_only_its_nodes() {
         let mut index = SymbolIndex::default();
         index.symbols.push(symbol("left", 1));
         index.symbols.push(symbol("right", 8));
@@ -667,53 +655,106 @@ mod tests {
         };
         let drawn = diagram(&path, &index);
         let node = |name: &str| drawn.nodes.iter().find(|node| node.name == name).unwrap();
-        let highlighted = super::highlighted_path_id(&drawn.paths, Some(0)).unwrap();
-        assert_eq!(highlighted, super::path_id(&drawn.paths[0]));
-        assert_ne!(highlighted, super::path_id(&drawn.paths[1]));
         assert!(drawn.paths[0].iter().any(|step| step.name == "left"));
         assert!(drawn.paths[1].iter().any(|step| step.name == "right"));
-        let tone = highlighted.as_str();
         assert_eq!(
-            super::path_tone(&node("left").id, Some(tone), &drawn.paths),
+            super::path_tone(&node("left").id, &[0], &drawn.paths),
             super::PathTone::Bright
         );
         assert_eq!(
-            super::path_tone(&node("right").id, Some(tone), &drawn.paths),
+            super::path_tone(&node("right").id, &[0], &drawn.paths),
             super::PathTone::Dim
         );
         assert_eq!(
-            super::path_tone(&node("target").id, Some(tone), &drawn.paths),
+            super::path_tone(&node("target").id, &[0], &drawn.paths),
             super::PathTone::Bright
         );
         assert_eq!(
-            super::path_tone(&node("left").id, None, &drawn.paths),
+            super::path_tone(&node("left").id, &[], &drawn.paths),
             super::PathTone::Normal
         );
         assert_eq!(
-            super::edge_tone(
-                &node("left").id,
-                &node("target").id,
-                Some(tone),
-                &drawn.paths
-            ),
+            super::edge_tone(&node("left").id, &node("target").id, &[0], &drawn.paths),
             super::PathTone::Bright
         );
         assert_eq!(
-            super::edge_tone(
-                &node("right").id,
-                &node("target").id,
-                Some(tone),
-                &drawn.paths
-            ),
+            super::edge_tone(&node("right").id, &node("target").id, &[0], &drawn.paths),
             super::PathTone::Dim
         );
-        let other = super::highlighted_path_id(&drawn.paths, Some(1)).unwrap();
         assert_eq!(
-            super::path_tone(&node("right").id, Some(&other), &drawn.paths),
+            super::path_tone(&node("right").id, &[1], &drawn.paths),
             super::PathTone::Bright
         );
         assert_eq!(
-            super::path_tone(&node("left").id, Some(&other), &drawn.paths),
+            super::path_tone(&node("left").id, &[1], &drawn.paths),
+            super::PathTone::Dim
+        );
+    }
+
+    #[test]
+    fn an_edge_shared_by_two_paths_brightens_both() {
+        let mut index = SymbolIndex::default();
+        let add = |index: &mut SymbolIndex, name: &str, line: u32| {
+            let mut symbol = symbol(name, line);
+            symbol.address = format!("id:{name}");
+            index.symbols.push(symbol);
+        };
+        add(&mut index, "main", 1);
+        add(&mut index, "other", 8);
+        add(&mut index, "helper", 14);
+        add(&mut index, "target", 20);
+        let step_at = |name: &str, line: u32| {
+            let mut step = site(name, line);
+            step.address = format!("id:{name}");
+            step
+        };
+        let path = CallPath {
+            target: "target".to_owned(),
+            address: "id:target".to_owned(),
+            chains: vec![
+                vec![
+                    step_at("main", 1),
+                    step_at("helper", 14),
+                    step_at("target", 20),
+                ],
+                vec![
+                    step_at("other", 8),
+                    step_at("helper", 14),
+                    step_at("target", 20),
+                ],
+            ],
+            callees: Vec::new(),
+            truncated: false,
+            definitions: 1,
+        };
+        let drawn = diagram(&path, &index);
+        let node = |name: &str| drawn.nodes.iter().find(|node| node.name == name).unwrap();
+        let through =
+            super::paths_through_edge(&drawn.paths, &node("helper").id, &node("target").id);
+        assert_eq!(through, vec![0, 1]);
+        assert_eq!(
+            super::paths_through_edge(&drawn.paths, &node("main").id, &node("helper").id),
+            vec![0]
+        );
+        assert_eq!(
+            super::path_tone(&node("main").id, &through, &drawn.paths),
+            super::PathTone::Bright
+        );
+        assert_eq!(
+            super::path_tone(&node("other").id, &through, &drawn.paths),
+            super::PathTone::Bright
+        );
+        assert_eq!(
+            super::edge_tone(
+                &node("helper").id,
+                &node("target").id,
+                &through,
+                &drawn.paths
+            ),
+            super::PathTone::Bright
+        );
+        assert_eq!(
+            super::edge_tone(&node("main").id, &node("helper").id, &[1], &drawn.paths),
             super::PathTone::Dim
         );
     }
