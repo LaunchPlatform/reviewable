@@ -2,7 +2,8 @@
 //!
 //! Hovering a path row brightens that path. Hovering an edge brightens every
 //! path that uses it, and that edge is drawn on top of the others. Clicking
-//! the edge cycles those paths. The arrow in a path row still cycles call sites.
+//! the edge cycles those paths and jumps to the next call site. The arrow in
+//! a path row continues that same call-site cycle.
 
 use super::Center;
 use super::EdgeCursor;
@@ -46,7 +47,8 @@ pub(in crate::ui) enum CallPathEvent {
     /// Step to the next call site on the edge `from` -> `to`.
     ///
     /// The arrow in a path row sends this. A click on the diagram edge cycles
-    /// the paths that use that edge instead, and that choice stays in the widget.
+    /// the paths that use that edge and sends this too, so the editor jumps to
+    /// the next call site. Both controls share one call-site cursor.
     CycleEdge { from: String, to: String },
 }
 
@@ -299,6 +301,10 @@ fn paint_diagram_band(
                 let through = crate::graph::paths_through_edge(&fitted.paths, &edge.from, &edge.to);
                 if let Some(next) = advance_pin(pin.as_ref(), &edge.from, &edge.to, &through) {
                     *pin = Some(next);
+                    events.push(CallPathEvent::CycleEdge {
+                        from: edge.from.clone(),
+                        to: edge.to.clone(),
+                    });
                 }
             }
             let focus = path_focus(
@@ -1065,7 +1071,7 @@ mod tests {
         );
         let pos = egui::pos2(x, y);
         let mut pin = None;
-        let mut saw_cycle = false;
+        let mut cycles = Vec::new();
         let mut saw_thick_edge = false;
         let mut frame = |input: Vec<egui::Event>, pin: &mut Option<super::EdgePin>| {
             let mut events = Vec::new();
@@ -1080,9 +1086,10 @@ mod tests {
                     super::paint_diagram_band(ui, band, &drawn, None, &mut events, None, pin);
                 },
             );
-            saw_cycle |= events
-                .iter()
-                .any(|event| matches!(event, super::CallPathEvent::CycleEdge { .. }));
+            cycles.extend(events.iter().filter_map(|event| match event {
+                super::CallPathEvent::CycleEdge { from, to } => Some((from.clone(), to.clone())),
+                _ => None,
+            }));
             saw_thick_edge |= output
                 .shapes
                 .iter()
@@ -1117,7 +1124,11 @@ mod tests {
         assert_eq!(pinned.to, shared.to);
         assert_eq!(pinned.path_index, through[0]);
         assert!(pinned.reveal);
-        assert!(!saw_cycle, "the diagram edge cycles paths, not call sites");
+        assert_eq!(
+            cycles,
+            vec![(shared.from.clone(), shared.to.clone())],
+            "cycling the edge also jumps to that edge's call site"
+        );
         assert!(
             saw_thick_edge,
             "the edge under the pointer is drawn highlighted"
