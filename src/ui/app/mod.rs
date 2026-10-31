@@ -117,6 +117,7 @@ impl super::ReviewApp {
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let analysis_note = self.analysis_note.clone();
+        let analysis_running = self.analysis_wait.is_some();
         ui.horizontal(|ui| {
             if let Some(error) = &self.error {
                 ui.label(egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)));
@@ -139,7 +140,7 @@ impl super::ReviewApp {
                     }
                     crate::analysis::TrustChoice::Trusted => {
                         if !analysis_note.is_empty() {
-                            ui.label(&analysis_note);
+                            resolving_status(ui, &analysis_note, analysis_running);
                         }
                         if ui.button("Names only").clicked() {
                             cmds.push(Cmd::SyntaxOnly);
@@ -240,6 +241,45 @@ fn shown_hover_line<'a>(
         }
         _ => None,
     }
+}
+
+/// Status text, and a mark while name resolution is still running.
+///
+/// The mark does not ask for frames. `poll_analysis` already requests one
+/// every 120ms until the thread finishes.
+fn resolving_status(ui: &mut egui::Ui, note: &str, running: bool) {
+    if running {
+        paint_resolving_spinner(ui);
+    }
+    ui.label(note);
+}
+
+fn paint_resolving_spinner(ui: &mut egui::Ui) {
+    const SIZE: f32 = 12.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let time = ui.input(|input| input.time);
+    let radius = (SIZE * 0.5) - 1.5;
+    let points = resolving_spinner_points(rect.center(), radius, time);
+    ui.painter().add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.5, ui.visuals().weak_text_color()),
+    ));
+}
+
+fn resolving_spinner_points(center: egui::Pos2, radius: f32, time: f64) -> Vec<egui::Pos2> {
+    const POINTS: usize = 10;
+    let start = time * std::f64::consts::TAU;
+    let sweep = 240f64.to_radians();
+    (0..POINTS)
+        .map(|index| {
+            let angle = start + sweep * (index as f64 / POINTS as f64);
+            let (sin, cos) = angle.sin_cos();
+            center + radius * egui::vec2(cos as f32, sin as f32)
+        })
+        .collect()
 }
 
 impl eframe::App for super::ReviewApp {
@@ -629,5 +669,74 @@ impl eframe::App for super::ReviewApp {
             self.apply(cmd);
         }
         self.sync_tab();
+    }
+}
+
+#[cfg(test)]
+mod resolving_mark_tests {
+    use std::time::Duration;
+
+    fn paint(running: bool, note: &str, time: f64) -> (Vec<egui::Pos2>, Duration) {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 48.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            super::resolving_status(ui, note, running);
+        });
+        let mut points = Vec::new();
+        for clipped in &output.shapes {
+            spinner_points(&clipped.shape, &mut points);
+        }
+        let delay = output
+            .viewport_output
+            .values()
+            .map(|viewport| viewport.repaint_delay)
+            .min()
+            .unwrap_or(Duration::MAX);
+        output.drop_without_applying_deltas();
+        (points, delay)
+    }
+
+    fn spinner_points(shape: &egui::Shape, out: &mut Vec<egui::Pos2>) {
+        match shape {
+            egui::Shape::Path(path) if path.points.len() == 10 => {
+                out.extend(path.points.iter().copied());
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    spinner_points(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_spinner_is_shown_only_while_analysis_is_running() {
+        let (running, running_delay) = paint(true, "Resolving names…", 0.2);
+        let (idle, idle_delay) = paint(false, "Resolving names…", 0.2);
+        let (failed, _) = paint(false, "Name resolution stopped.", 0.2);
+        assert_eq!(running.len(), 10, "a running analysis draws the mark");
+        assert!(idle.is_empty(), "idle status text has no mark");
+        assert!(failed.is_empty(), "a failure has no mark");
+        assert_eq!(
+            running_delay, idle_delay,
+            "the mark must not schedule its own frames"
+        );
+    }
+
+    #[test]
+    fn a_later_frame_advances_the_spinner() {
+        let (earlier, _) = paint(true, "Resolving names…", 0.0);
+        let (later, _) = paint(true, "Resolving names…", 0.25);
+        assert_eq!(earlier.len(), 10);
+        assert_eq!(later.len(), 10);
+        assert_ne!(earlier, later);
     }
 }

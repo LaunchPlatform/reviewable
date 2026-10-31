@@ -90,6 +90,7 @@ impl crate::ui::ReviewApp {
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.analysis_wait = None;
+        self.analysis_note.clear();
     }
 
     pub(super) fn maybe_start_analysis(&mut self) {
@@ -137,6 +138,7 @@ impl crate::ui::ReviewApp {
             (generation, Ok(outcome)) => {
                 self.analysis_wait = None;
                 if generation != self.generation {
+                    self.analysis_note.clear();
                     return;
                 }
                 match outcome {
@@ -156,6 +158,7 @@ impl crate::ui::ReviewApp {
             }
             (_, Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                 self.analysis_wait = None;
+                "Name resolution stopped.".clone_into(&mut self.analysis_note);
             }
         }
     }

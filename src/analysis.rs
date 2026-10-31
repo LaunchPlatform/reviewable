@@ -426,7 +426,13 @@ fn drive_conn(
             "processId": std::process::id(),
             "rootUri": root_uri,
             "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
-            "capabilities": {},
+            "capabilities": {
+                "experimental": {
+                    // Without this opt-in the server never sends experimental/serverStatus,
+                    // so the wait below sits until the deadline after loading has finished.
+                    "serverStatusNotification": true
+                }
+            },
             "initializationOptions": {
                 "checkOnSave": false,
                 "diagnostics": { "enable": false },
@@ -470,12 +476,16 @@ fn drive_conn(
             }),
         )?;
     }
+    // `quiescent` flips when project load finishes. The deadline covers a
+    // server that never sends experimental/serverStatus.
     let deadline = Instant::now() + Duration::from_secs(45);
     while !conn.quiescent && Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {
             return Err("Indexing cancelled.".to_owned());
         }
-        conn.drain(Duration::from_millis(200));
+        if !conn.drain(Duration::from_millis(200)) {
+            return Err(exited_message(&stderr_text(&conn.stderr)));
+        }
     }
     let mut links = Vec::new();
     for query in queries {
@@ -565,27 +575,28 @@ impl Conn {
         Err("rust-analyzer timed out.".to_owned())
     }
 
-    fn drain(&mut self, budget: Duration) {
+    /// `false` means stdout closed. The caller must not keep polling until the deadline.
+    fn drain(&mut self, budget: Duration) -> bool {
         let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
             match self.rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(message) => self.note(&message),
-                Err(mpsc::RecvTimeoutError::Timeout) => return,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => return true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
             }
         }
+        true
     }
 
     fn note(&mut self, message: &Value) {
         if message.get("method").and_then(Value::as_str) != Some("experimental/serverStatus") {
             return;
         }
-        if message
+        if let Some(quiescent) = message
             .pointer("/params/quiescent")
             .and_then(Value::as_bool)
-            .unwrap_or(false)
         {
-            self.quiescent = true;
+            self.quiescent = quiescent;
         }
     }
 }
