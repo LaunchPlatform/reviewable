@@ -1,3 +1,4 @@
+mod analysis;
 mod diff;
 mod git;
 mod graph;

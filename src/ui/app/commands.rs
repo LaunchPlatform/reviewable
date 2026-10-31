@@ -160,6 +160,8 @@ impl crate::ui::ReviewApp {
                     crate::shell::mark_submitted_on_this_machine(note);
                 }
             }
+            Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
+            Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
         }
     }
 }

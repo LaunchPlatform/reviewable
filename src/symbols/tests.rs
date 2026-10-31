@@ -1964,3 +1964,175 @@ class Box {
         index.role_at("Box.java", line, column)
     ));
 }
+
+#[test]
+fn pub_in_crate_path_opens_the_module_file() {
+    let lib = "\
+pub mod ui;
+pub(in crate::ui) fn secret() {}
+fn ui() {}
+";
+    let temp = TempDir::with_files(
+        "mod-path",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", lib),
+            ("src/ui.rs", "pub fn widget() {}\n"),
+        ],
+    );
+    let index = index_repo(&temp);
+    let path_line = "pub(in crate::ui) fn secret() {}";
+    let line = line_of(lib, path_line);
+    let hit = index
+        .resolve_at_byte("ui", "src/lib.rs", line, value_col(path_line, "ui"))
+        .expect("ui in pub(in crate::ui)");
+    assert!(hit.unique);
+    assert_eq!(hit.best.kind, "module");
+    assert_eq!(hit.best.path, "src/ui.rs");
+    assert_eq!(hit.best.start_line, 1);
+
+    let crate_col = u32::try_from(path_line.find("crate::").unwrap()).unwrap();
+    let crate_hit = index
+        .resolve_at_byte("crate", "src/lib.rs", line, crate_col)
+        .expect("crate in the visibility path");
+    assert!(crate_hit.unique);
+    assert_eq!(crate_hit.best.path, "src/lib.rs");
+    assert_eq!(crate_hit.best.start_line, 1);
+
+    let fn_line = "fn ui() {}";
+    let fn_hit = index
+        .resolve_at_byte(
+            "ui",
+            "src/lib.rs",
+            line_of(lib, fn_line),
+            value_col(fn_line, "ui"),
+        )
+        .expect("the function named ui");
+    assert!(fn_hit.unique);
+    assert_eq!(fn_hit.best.kind, "function");
+    assert_eq!(fn_hit.best.path, "src/lib.rs");
+}
+
+#[test]
+fn path_attribute_opens_the_named_file() {
+    let lib = "\
+#[path = \"renamed_file.rs\"]
+mod via_path;
+pub(in crate::via_path) fn secret() {}
+";
+    let temp = TempDir::with_files(
+        "mod-path-attr",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", lib),
+            ("src/renamed_file.rs", "pub fn inside() {}\n"),
+        ],
+    );
+    let index = index_repo(&temp);
+    let path_line = "pub(in crate::via_path) fn secret() {}";
+    let hit = index
+        .resolve_at_byte(
+            "via_path",
+            "src/lib.rs",
+            line_of(lib, path_line),
+            value_col(path_line, "via_path"),
+        )
+        .expect("via_path");
+    assert_eq!(hit.best.path, "src/renamed_file.rs");
+    assert_eq!(hit.best.start_line, 1);
+}
+
+#[test]
+fn pub_in_super_opens_the_parent_module() {
+    let outer = "pub(in super) fn inside() {}\n";
+    let temp = TempDir::with_files(
+        "mod-super",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "mod outer;\n"),
+            ("src/outer.rs", outer),
+        ],
+    );
+    let index = index_repo(&temp);
+    let col = u32::try_from(outer.find("super").unwrap()).unwrap();
+    let hit = index
+        .resolve_at_byte("super", "src/outer.rs", 1, col)
+        .expect("super");
+    assert_eq!(hit.best.path, "src/lib.rs");
+    assert_eq!(hit.best.start_line, 1);
+}
+
+#[test]
+fn visibility_path_does_not_follow_a_use_alias() {
+    let lib = "\
+pub mod ui;
+use ui as renamed;
+pub(in crate::renamed) fn secret() {}
+";
+    let temp = TempDir::with_files(
+        "mod-alias",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", lib),
+            ("src/ui.rs", "pub fn widget() {}\n"),
+        ],
+    );
+    let index = index_repo(&temp);
+    let path_line = "pub(in crate::renamed) fn secret() {}";
+    let hit = index.resolve_at_byte(
+        "renamed",
+        "src/lib.rs",
+        line_of(lib, path_line),
+        value_col(path_line, "renamed"),
+    );
+    assert!(hit.as_ref().is_none_or(|hit| hit.best.path != "src/ui.rs"));
+}
+
+#[test]
+fn semantic_hit_overrides_the_module_walk() {
+    let lib = "use crate::ui::widget;\n";
+    let temp = TempDir::with_files(
+        "mod-semantic",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", lib),
+            ("src/ui.rs", "pub fn widget() {}\n"),
+        ],
+    );
+    let mut index = index_repo(&temp);
+    let start = u32::try_from(lib.find("widget").unwrap()).unwrap();
+    index.set_semantic(vec![super::SemanticLink {
+        file: "src/lib.rs".to_owned(),
+        start,
+        end: start + 6,
+        target_file: "src/ui.rs".to_owned(),
+        target_line: 1,
+        target_name: "widget".to_owned(),
+    }]);
+    let hit = index
+        .resolve_at_byte("widget", "src/lib.rs", 1, start)
+        .expect("widget");
+    assert_eq!(hit.best.path, "src/ui.rs");
+    assert_eq!(hit.best.name, "widget");
+    assert!(
+        index
+            .semantic_queries()
+            .iter()
+            .any(|query| query.name == "widget")
+    );
+}

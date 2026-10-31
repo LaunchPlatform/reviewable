@@ -15,6 +15,7 @@ use super::Resolved;
 use super::Symbol;
 use super::SymbolIndex;
 use super::call_targets_symbol;
+use super::modules::is_path_keyword;
 use super::packed::byte_for;
 use super::packed::byte_on_line;
 use super::packed::line_limit;
@@ -151,6 +152,18 @@ impl SymbolIndex {
         column: Option<u32>,
         role: NameRole,
     ) -> Option<Resolved<'a>> {
+        if let Some(best) = self.linked_symbol(from_file, line, column) {
+            return Some(Resolved {
+                best,
+                alternatives: Vec::new(),
+                unique: true,
+            });
+        }
+        // `crate`, `self`, and `super` are keywords. A click on one is a module
+        // path or it is nothing. It must not fall through to a symbol of that name.
+        if is_path_keyword(name) {
+            return None;
+        }
         if role == NameRole::Field {
             return self.resolve_fields(name, from_file);
         }

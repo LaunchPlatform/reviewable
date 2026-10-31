@@ -68,6 +68,92 @@ pub(super) fn scan_ident_slice(text: &str, char_base: usize) -> Vec<(String, usi
     found
 }
 
+/// `crate`, `self`, or `super` when the cursor sits on that word.
+///
+/// These stay out of [`ident_at_cursor`] because they are keywords in every
+/// language this scanner serves. A Rust module path opts back in at the click.
+pub(super) fn path_keyword_at_cursor(
+    text: &str,
+    galley: &egui::Galley,
+    local: egui::Vec2,
+) -> Option<(String, usize, usize)> {
+    let cursor = galley.cursor_from_pos(local);
+    let mut index = cursor.index.0;
+    let count = text.chars().count();
+    if index >= count {
+        index = count.saturating_sub(1);
+    }
+    if path_keyword_range(text, index).is_none() && index > 0 {
+        index -= 1;
+    }
+    path_keyword_range(text, index)
+}
+
+pub(super) fn path_keyword_at_byte(text: &str, byte: u32) -> Option<(String, usize, usize)> {
+    let byte = usize::try_from(byte).unwrap_or(usize::MAX);
+    if byte > text.len() || !text.is_char_boundary(byte) {
+        return None;
+    }
+    let char_index = text[..byte].chars().count();
+    path_keyword_range(text, char_index)
+}
+
+pub(super) fn path_keywords(text: &str) -> Vec<(String, usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        if !is_ident_char(chars[index]) || chars[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < chars.len() && is_ident_char(chars[index]) {
+            index += 1;
+        }
+        let name: String = chars[start..index].iter().collect();
+        if is_path_keyword(&name) {
+            found.push((name, start, index));
+        }
+    }
+    found
+}
+
+fn path_keyword_range(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
+    let (name, start, end) = word_ident(text, char_idx)?;
+    is_path_keyword(&name).then_some((name, start, end))
+}
+
+fn is_path_keyword(name: &str) -> bool {
+    matches!(name, "crate" | "self" | "super")
+}
+
+/// The identifier run containing `char_idx`, including keywords.
+fn word_ident(text: &str, char_idx: usize) -> Option<(String, usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return None;
+    }
+    let char_idx = char_idx.min(chars.len() - 1);
+    if !is_ident_char(chars[char_idx]) || chars[char_idx].is_ascii_digit() {
+        return None;
+    }
+    let mut start = char_idx;
+    while start > 0 && is_ident_char(chars[start - 1]) {
+        start -= 1;
+    }
+    if chars[start].is_ascii_digit() {
+        return None;
+    }
+    let mut end = char_idx + 1;
+    while end < chars.len() && is_ident_char(chars[end]) {
+        end += 1;
+    }
+    let name: String = chars[start..end].iter().collect();
+    Some((name, start, end))
+}
+
 pub(super) fn ident_at_cursor(
     text: &str,
     galley: &egui::Galley,

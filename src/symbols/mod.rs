@@ -20,6 +20,7 @@ mod call_sites;
 #[cfg(test)]
 mod identity_tests;
 mod index_files;
+mod modules;
 mod packed;
 mod resolve;
 #[cfg(test)]
@@ -42,6 +43,9 @@ use reviewable_model::symbol_address;
 
 use index_files::IndexedSource;
 use index_files::index_worktree;
+
+pub use modules::AnalysisQuery;
+pub use modules::SemanticLink;
 
 pub use call_sites::LocatedCall;
 pub use call_sites::node_symbol_name;
@@ -143,6 +147,7 @@ pub struct SymbolIndex {
     /// Inverse of `origin`, so a packed id finds its symbol without a scan.
     position: HashMap<(u32, u32), usize>,
     tree: TreeModel,
+    modules: modules::ModuleIndex,
     pub files_indexed: usize,
     pub files_skipped: usize,
     pub truncated: bool,
@@ -193,7 +198,7 @@ impl SymbolIndex {
             .unwrap_or(u32::MAX)
     }
 
-    fn project(&mut self, scanned: index_files::WorktreeIndex) {
+    fn project(&mut self, root: &Path, scanned: index_files::WorktreeIndex) {
         if scanned.truncated {
             self.truncated = true;
         }
@@ -224,6 +229,7 @@ impl SymbolIndex {
         }
         self.files_indexed = self.files.len();
         self.rebuild();
+        self.attach_modules(root);
     }
 
     fn rebuild(&mut self) {
@@ -244,7 +250,7 @@ pub fn index_repo(root: &Path) -> SymbolIndex {
 
 pub fn index_repo_cached(root: &Path, cache: Option<&reviewable_model::Cache>) -> SymbolIndex {
     let mut index = SymbolIndex::default();
-    index.project(index_worktree(root, cache));
+    index.project(root, index_worktree(root, cache));
     index
 }
 

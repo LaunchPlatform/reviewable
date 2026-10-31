@@ -20,6 +20,7 @@ pub mod stories;
 mod tab_bar;
 mod tabs;
 mod text_view;
+mod trust;
 mod viewer;
 
 use crate::diff::ParsedDiff;
@@ -91,11 +92,19 @@ pub struct ReviewApp {
     find: find::FindState,
     /// Code viewport from the last paint, so the find bar can float on it.
     find_frame: Option<text_view::PaneFrame>,
+    analysis_wait: Option<AnalysisWait>,
+    analysis_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    analysis_note: String,
 }
 
 struct IndexWait {
     generation: u64,
     rx: mpsc::Receiver<(u64, SymbolIndex)>,
+}
+
+struct AnalysisWait {
+    generation: u64,
+    rx: mpsc::Receiver<crate::analysis::AnalysisOutcome>,
 }
 
 struct HighlightWait {
@@ -143,6 +152,7 @@ struct Session {
     tree_truncated: bool,
     index: SymbolIndex,
     index_ready: bool,
+    trust: crate::analysis::TrustChoice,
     center: Center,
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
@@ -409,6 +419,8 @@ enum Cmd {
     ToggleNotes,
     CloseNotes,
     MarkSubmitted(usize),
+    TrustProject,
+    SyntaxOnly,
 }
 
 enum JumpLoad {

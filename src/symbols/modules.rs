@@ -1,0 +1,1002 @@
+//! Rust module paths from the source tree.
+//!
+//! `pub(in crate::ui)` is a path, and the parse already has the segments. This
+//! walk is the part a name lookup cannot do: `crate`, `self`, and `super`
+//! plus `mod` items and `#[path]`. It does not expand macros, honor `#[cfg]`,
+//! or follow a `use` alias. Those stay with rust-analyzer, and only after the
+//! project is trusted.
+//!
+//! Each file is parsed once. Tree-sitter drops the previous tree when the same
+//! parser runs again, so declarations are copied out before any other file is
+//! read.
+
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use tree_sitter::Node;
+use tree_sitter::Parser;
+
+use super::Symbol;
+use super::packed::byte_on_line;
+
+const QUERY_CAP: usize = 2_000;
+
+#[derive(Clone, Debug)]
+pub struct AnalysisQuery {
+    pub file: String,
+    pub start: u32,
+    pub end: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct SemanticLink {
+    pub file: String,
+    pub start: u32,
+    pub end: u32,
+    pub target_file: String,
+    pub target_line: u32,
+    pub target_name: String,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct ModuleIndex {
+    module_symbols: Vec<Symbol>,
+    module_spans: Vec<SpanHit>,
+    semantic_symbols: Vec<Symbol>,
+    semantic_spans: Vec<SpanHit>,
+    queries: Vec<AnalysisQuery>,
+}
+
+#[derive(Debug)]
+struct SpanHit {
+    file: String,
+    start: u32,
+    end: u32,
+    symbol: usize,
+}
+
+impl super::SymbolIndex {
+    pub(super) fn attach_modules(&mut self, root: &Path) {
+        let files: Vec<(String, String)> = self
+            .files
+            .iter()
+            .filter(|file| file.grammar == "rust")
+            .map(|file| (file.path.clone(), file.source.clone()))
+            .collect();
+        let built = build_modules(root, &files);
+        self.modules.module_symbols = built.symbols;
+        self.modules.module_spans = built.spans;
+        self.modules.queries = built.queries;
+        self.modules.semantic_symbols.clear();
+        self.modules.semantic_spans.clear();
+    }
+
+    pub fn semantic_queries(&self) -> &[AnalysisQuery] {
+        &self.modules.queries
+    }
+
+    pub fn rust_sources(&self) -> Vec<(String, String)> {
+        self.files
+            .iter()
+            .filter(|file| file.grammar == "rust")
+            .map(|file| (file.path.clone(), file.source.clone()))
+            .collect()
+    }
+
+    pub fn set_semantic(&mut self, links: Vec<SemanticLink>) {
+        self.modules.semantic_symbols.clear();
+        self.modules.semantic_spans.clear();
+        for link in links {
+            let symbol = self.modules.semantic_symbols.len();
+            self.modules.semantic_symbols.push(module_symbol(
+                &link.target_name,
+                &link.target_file,
+                link.target_line,
+            ));
+            self.modules.semantic_spans.push(SpanHit {
+                file: link.file,
+                start: link.start,
+                end: link.end,
+                symbol,
+            });
+        }
+    }
+
+    pub fn clear_semantic(&mut self) {
+        self.modules.semantic_symbols.clear();
+        self.modules.semantic_spans.clear();
+    }
+
+    /// A module path or a rust-analyzer hit covering this column, tightest first.
+    ///
+    /// Semantic hits win, so a trusted index can replace a module walk without
+    /// removing it. `column` is the byte offset of the name on `line`.
+    pub(super) fn linked_symbol(
+        &self,
+        file: &str,
+        line: Option<u32>,
+        column: Option<u32>,
+    ) -> Option<&Symbol> {
+        let column = column?;
+        let line = line?;
+        let packed = self.packed(file)?;
+        let byte = byte_on_line(packed, line, column);
+        self.symbol_covering(
+            &self.modules.semantic_spans,
+            &self.modules.semantic_symbols,
+            file,
+            byte,
+        )
+        .or_else(|| {
+            self.symbol_covering(
+                &self.modules.module_spans,
+                &self.modules.module_symbols,
+                file,
+                byte,
+            )
+        })
+    }
+
+    fn symbol_covering<'a>(
+        &'a self,
+        spans: &[SpanHit],
+        symbols: &'a [Symbol],
+        file: &str,
+        byte: u32,
+    ) -> Option<&'a Symbol> {
+        let mut best: Option<(u32, usize)> = None;
+        for span in spans {
+            if span.file != file || byte < span.start || byte >= span.end {
+                continue;
+            }
+            let width = span.end.saturating_sub(span.start);
+            if best.is_none_or(|(seen, _)| width < seen) {
+                best = Some((width, span.symbol));
+            }
+        }
+        symbols.get(best?.1)
+    }
+}
+
+pub(super) fn is_path_keyword(name: &str) -> bool {
+    matches!(name, "crate" | "self" | "super")
+}
+
+struct Built {
+    symbols: Vec<Symbol>,
+    spans: Vec<SpanHit>,
+    queries: Vec<AnalysisQuery>,
+}
+
+struct Mod {
+    parent: Option<usize>,
+    children: BTreeMap<String, usize>,
+    inline: bool,
+    target_file: String,
+    target_line: u32,
+    target_name: String,
+    body_file: String,
+    body_start: u32,
+    body_end: u32,
+    child_dir: String,
+}
+
+struct Decl {
+    name: String,
+    name_start: u32,
+    name_line: u32,
+    path_attr: Option<String>,
+    inline: bool,
+    body_start: u32,
+    body_end: u32,
+    children: Vec<Self>,
+}
+
+struct RawPath {
+    file: String,
+    at: u32,
+    segments: Vec<Seg>,
+}
+
+struct Seg {
+    kind: SegKind,
+    start: u32,
+    end: u32,
+    name: String,
+}
+
+enum SegKind {
+    Crate,
+    SelfKw,
+    Super,
+    Name,
+}
+
+struct FileInfo {
+    source_len: u32,
+    mods: Vec<Decl>,
+    paths: Vec<RawPath>,
+    uses: Vec<AnalysisQuery>,
+    methods: Vec<AnalysisQuery>,
+}
+
+fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
+    let mut present = BTreeSet::new();
+    let mut infos = HashMap::new();
+    let mut parser = Parser::new();
+    if parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .is_err()
+    {
+        return empty_built();
+    }
+    for (path, source) in files {
+        present.insert(path.clone());
+        let Some(tree) = parser.parse(source, None) else {
+            continue;
+        };
+        let mut paths = Vec::new();
+        let mut uses = Vec::new();
+        let mut methods = Vec::new();
+        harvest(
+            tree.root_node(),
+            source,
+            path,
+            &mut paths,
+            &mut uses,
+            &mut methods,
+        );
+        infos.insert(
+            path.clone(),
+            FileInfo {
+                source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
+                mods: extract_mods(tree.root_node(), source),
+                paths,
+                uses,
+                methods,
+            },
+        );
+    }
+
+    let mut mods = Vec::new();
+    let mut claimed = HashSet::new();
+    for root_file in crate_roots(root, &present) {
+        if !claimed.insert(root_file.clone()) {
+            continue;
+        }
+        let Some(info) = infos.get(&root_file) else {
+            continue;
+        };
+        let id = mods.len();
+        mods.push(Mod {
+            parent: None,
+            children: BTreeMap::new(),
+            inline: false,
+            target_file: root_file.clone(),
+            target_line: 1,
+            target_name: "crate".to_owned(),
+            body_file: root_file.clone(),
+            body_start: 0,
+            body_end: info.source_len,
+            child_dir: child_dir(&root_file, true),
+        });
+        attach_decls(&mut mods, id, &info.mods, &infos, &present, &mut claimed);
+    }
+
+    let mut symbols = Vec::new();
+    let mut spans = Vec::new();
+    let mut queries = Vec::new();
+    let mut seen = HashSet::new();
+    for info in infos.values() {
+        for raw in &info.paths {
+            resolve_path(
+                raw,
+                &mods,
+                &mut symbols,
+                &mut spans,
+                &mut queries,
+                &mut seen,
+            );
+        }
+        for ident in &info.uses {
+            push_query(&mut queries, &mut seen, ident.clone());
+        }
+    }
+    for info in infos.values() {
+        for ident in &info.methods {
+            if queries.len() >= QUERY_CAP {
+                break;
+            }
+            push_query(&mut queries, &mut seen, ident.clone());
+        }
+    }
+    Built {
+        symbols,
+        spans,
+        queries,
+    }
+}
+
+fn empty_built() -> Built {
+    Built {
+        symbols: Vec::new(),
+        spans: Vec::new(),
+        queries: Vec::new(),
+    }
+}
+
+fn attach_decls(
+    mods: &mut Vec<Mod>,
+    parent: usize,
+    decls: &[Decl],
+    infos: &HashMap<String, FileInfo>,
+    present: &BTreeSet<String>,
+    claimed: &mut HashSet<String>,
+) {
+    for decl in decls {
+        if decl.name.is_empty() || mods[parent].children.contains_key(&decl.name) {
+            continue;
+        }
+        if decl.inline {
+            let id = mods.len();
+            mods.push(Mod {
+                parent: Some(parent),
+                children: BTreeMap::new(),
+                inline: true,
+                target_file: mods[parent].body_file.clone(),
+                target_line: decl.name_line,
+                target_name: decl.name.clone(),
+                body_file: mods[parent].body_file.clone(),
+                body_start: decl.body_start,
+                body_end: decl.body_end,
+                child_dir: join_rel(&mods[parent].child_dir, &decl.name),
+            });
+            mods[parent].children.insert(decl.name.clone(), id);
+            attach_decls(mods, id, &decl.children, infos, present, claimed);
+            continue;
+        }
+        let found = loaded_file(mods, parent, decl, present);
+        let Some(found) = found else {
+            let id = mods.len();
+            mods.push(Mod {
+                parent: Some(parent),
+                children: BTreeMap::new(),
+                inline: false,
+                target_file: mods[parent].body_file.clone(),
+                target_line: decl.name_line,
+                target_name: decl.name.clone(),
+                body_file: mods[parent].body_file.clone(),
+                body_start: decl.name_start,
+                body_end: decl.name_start,
+                child_dir: join_rel(&mods[parent].child_dir, &decl.name),
+            });
+            mods[parent].children.insert(decl.name.clone(), id);
+            continue;
+        };
+        if !claimed.insert(found.clone()) {
+            continue;
+        }
+        let Some(info) = infos.get(&found) else {
+            continue;
+        };
+        let id = mods.len();
+        mods.push(Mod {
+            parent: Some(parent),
+            children: BTreeMap::new(),
+            inline: false,
+            target_file: found.clone(),
+            target_line: 1,
+            target_name: decl.name.clone(),
+            body_file: found.clone(),
+            body_start: 0,
+            body_end: info.source_len,
+            child_dir: child_dir(&found, false),
+        });
+        mods[parent].children.insert(decl.name.clone(), id);
+        attach_decls(mods, id, &info.mods, infos, present, claimed);
+    }
+}
+
+/// `#[path]` is relative to the file that contains the attribute, except inside
+/// an inline module, where it is relative to that module's directory.
+fn loaded_file(
+    mods: &[Mod],
+    parent: usize,
+    decl: &Decl,
+    present: &BTreeSet<String>,
+) -> Option<String> {
+    let module = &mods[parent];
+    if let Some(rel) = &decl.path_attr {
+        let base = if module.inline {
+            module.child_dir.clone()
+        } else {
+            parent_dir(&module.body_file)
+        };
+        let file = normalize_rel(&join_rel(&base, rel));
+        return present.contains(&file).then_some(file);
+    }
+    let rs = join_rel(&module.child_dir, &format!("{}.rs", decl.name));
+    if present.contains(&rs) {
+        return Some(rs);
+    }
+    let mod_rs = join_rel(&join_rel(&module.child_dir, &decl.name), "mod.rs");
+    present.contains(&mod_rs).then_some(mod_rs)
+}
+
+fn extract_mods(node: Node<'_>, src: &str) -> Vec<Decl> {
+    let mut out = Vec::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() == "mod_item" {
+            out.push(decl_from(child, src));
+        }
+    }
+    out
+}
+
+fn decl_from(item: Node<'_>, src: &str) -> Decl {
+    let name_node = item.child_by_field_name("name");
+    let name = name_node
+        .map(|node| node_text(src, node).to_owned())
+        .unwrap_or_default();
+    let name_start = name_node.map(|node| node.start_byte() as u32).unwrap_or(0);
+    let name_line = line_of(src, name_start);
+    let body = item.child_by_field_name("body");
+    let inline = body.is_some();
+    let children = body.map(|node| extract_mods(node, src)).unwrap_or_default();
+    Decl {
+        name,
+        name_start,
+        name_line,
+        path_attr: path_attribute(item, src),
+        inline,
+        body_start: body.map(|node| node.start_byte() as u32).unwrap_or(0),
+        body_end: body.map(|node| node.end_byte() as u32).unwrap_or(0),
+        children,
+    }
+}
+
+fn harvest(
+    node: Node<'_>,
+    src: &str,
+    file: &str,
+    raw_paths: &mut Vec<RawPath>,
+    use_idents: &mut Vec<AnalysisQuery>,
+    methods: &mut Vec<AnalysisQuery>,
+) {
+    if node.kind() == "visibility_modifier"
+        && let Some(raw) = visibility_path(node, src, file)
+    {
+        raw_paths.push(raw);
+    }
+    if matches!(node.kind(), "scoped_identifier" | "scoped_type_identifier")
+        && !inside_visibility(node)
+        && !matches!(
+            node.parent().map(|parent| parent.kind()),
+            Some("scoped_identifier" | "scoped_type_identifier")
+        )
+        && let Some(raw) = scoped_path(node, src, file)
+    {
+        raw_paths.push(raw);
+    }
+    if node.kind() == "use_declaration" {
+        collect_use_idents(node, src, file, use_idents);
+    }
+    if node.kind() == "field_identifier"
+        && let Some(parent) = node.parent()
+        && parent.kind() == "field_expression"
+        && parent.child_by_field_name("field") == Some(node)
+        && let Some(call) = parent.parent()
+        && call.kind() == "call_expression"
+        && call.child_by_field_name("function") == Some(parent)
+    {
+        let name = node_text(src, node);
+        if !name.is_empty() {
+            methods.push(AnalysisQuery {
+                file: file.to_owned(),
+                start: node.start_byte() as u32,
+                end: node.end_byte() as u32,
+                name: name.to_owned(),
+            });
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        harvest(child, src, file, raw_paths, use_idents, methods);
+    }
+}
+
+fn inside_visibility(node: Node<'_>) -> bool {
+    let mut parent = node.parent();
+    while let Some(current) = parent {
+        if current.kind() == "visibility_modifier" {
+            return true;
+        }
+        parent = current.parent();
+    }
+    false
+}
+
+fn visibility_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if let Some(segments) = segments_of(child, src)
+            && segments
+                .first()
+                .is_some_and(|seg| !matches!(seg.kind, SegKind::Name))
+        {
+            return Some(RawPath {
+                file: file.to_owned(),
+                at: child.start_byte() as u32,
+                segments,
+            });
+        }
+    }
+    None
+}
+
+fn scoped_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
+    let segments = segments_of(node, src)?;
+    if segments
+        .first()
+        .is_some_and(|seg| matches!(seg.kind, SegKind::Name))
+    {
+        return None;
+    }
+    Some(RawPath {
+        file: file.to_owned(),
+        at: node.start_byte() as u32,
+        segments,
+    })
+}
+
+fn segments_of(node: Node<'_>, src: &str) -> Option<Vec<Seg>> {
+    match node.kind() {
+        "crate" => Some(vec![keyword_seg(SegKind::Crate, node)]),
+        "self" => Some(vec![keyword_seg(SegKind::SelfKw, node)]),
+        "super" => Some(vec![keyword_seg(SegKind::Super, node)]),
+        "identifier" | "type_identifier" => {
+            let name = node_text(src, node).to_owned();
+            if name.is_empty() {
+                None
+            } else {
+                Some(vec![Seg {
+                    kind: SegKind::Name,
+                    start: node.start_byte() as u32,
+                    end: node.end_byte() as u32,
+                    name,
+                }])
+            }
+        }
+        "scoped_identifier" | "scoped_type_identifier" => {
+            let mut out = Vec::new();
+            if let Some(path) = node.child_by_field_name("path") {
+                out.extend(segments_of(path, src)?);
+            }
+            let name = node.child_by_field_name("name")?;
+            out.extend(segments_of(name, src)?);
+            if out.is_empty() { None } else { Some(out) }
+        }
+        _ => None,
+    }
+}
+
+fn keyword_seg(kind: SegKind, node: Node<'_>) -> Seg {
+    let name = match kind {
+        SegKind::Crate => "crate",
+        SegKind::SelfKw => "self",
+        SegKind::Super => "super",
+        SegKind::Name => "",
+    };
+    Seg {
+        kind,
+        start: node.start_byte() as u32,
+        end: node.end_byte() as u32,
+        name: name.to_owned(),
+    }
+}
+
+fn collect_use_idents(node: Node<'_>, src: &str, file: &str, out: &mut Vec<AnalysisQuery>) {
+    if node.kind() == "identifier" || node.kind() == "type_identifier" {
+        let name = node_text(src, node);
+        if !name.is_empty() {
+            out.push(AnalysisQuery {
+                file: file.to_owned(),
+                start: node.start_byte() as u32,
+                end: node.end_byte() as u32,
+                name: name.to_owned(),
+            });
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        collect_use_idents(child, src, file, out);
+    }
+}
+
+fn resolve_path(
+    raw: &RawPath,
+    mods: &[Mod],
+    symbols: &mut Vec<Symbol>,
+    spans: &mut Vec<SpanHit>,
+    queries: &mut Vec<AnalysisQuery>,
+    seen: &mut HashSet<(String, u32)>,
+) {
+    let Some(mut cursor) = module_at(mods, &raw.file, raw.at) else {
+        queue_unresolved(raw, 0, queries, seen);
+        return;
+    };
+    for (index, seg) in raw.segments.iter().enumerate() {
+        let next = match seg.kind {
+            SegKind::Crate => Some(crate_of(mods, cursor)),
+            SegKind::SelfKw => Some(cursor),
+            SegKind::Super => mods[cursor].parent,
+            SegKind::Name => mods[cursor].children.get(&seg.name).copied(),
+        };
+        let Some(next) = next else {
+            queue_unresolved(raw, index, queries, seen);
+            break;
+        };
+        cursor = next;
+        let symbol = symbol_for(symbols, &mods[cursor]);
+        spans.push(SpanHit {
+            file: raw.file.clone(),
+            start: seg.start,
+            end: seg.end,
+            symbol,
+        });
+    }
+}
+
+fn queue_unresolved(
+    raw: &RawPath,
+    from: usize,
+    queries: &mut Vec<AnalysisQuery>,
+    seen: &mut HashSet<(String, u32)>,
+) {
+    let Some(seg) = raw.segments.get(from) else {
+        return;
+    };
+    if matches!(seg.kind, SegKind::Name) {
+        push_query(
+            queries,
+            seen,
+            AnalysisQuery {
+                file: raw.file.clone(),
+                start: seg.start,
+                end: seg.end,
+                name: seg.name.clone(),
+            },
+        );
+    }
+}
+
+fn module_at(mods: &[Mod], file: &str, byte: u32) -> Option<usize> {
+    let mut best: Option<(u32, usize)> = None;
+    for (index, module) in mods.iter().enumerate() {
+        if module.body_file != file || byte < module.body_start || byte >= module.body_end {
+            continue;
+        }
+        let width = module.body_end.saturating_sub(module.body_start);
+        if best.is_none_or(|(seen, _)| width < seen) {
+            best = Some((width, index));
+        }
+    }
+    best.map(|(_, index)| index)
+}
+
+fn crate_of(mods: &[Mod], mut index: usize) -> usize {
+    while let Some(parent) = mods[index].parent {
+        index = parent;
+    }
+    index
+}
+
+fn symbol_for(symbols: &mut Vec<Symbol>, module: &Mod) -> usize {
+    if let Some(index) = symbols.iter().position(|symbol| {
+        symbol.path == module.target_file
+            && symbol.start_line == module.target_line
+            && symbol.name == module.target_name
+    }) {
+        return index;
+    }
+    let index = symbols.len();
+    symbols.push(module_symbol(
+        &module.target_name,
+        &module.target_file,
+        module.target_line,
+    ));
+    index
+}
+
+fn push_query(
+    queries: &mut Vec<AnalysisQuery>,
+    seen: &mut HashSet<(String, u32)>,
+    query: AnalysisQuery,
+) {
+    if queries.len() >= QUERY_CAP {
+        return;
+    }
+    if !seen.insert((query.file.clone(), query.start)) {
+        return;
+    }
+    queries.push(query);
+}
+
+fn module_symbol(name: &str, path: &str, line: u32) -> Symbol {
+    Symbol {
+        name: name.to_owned(),
+        kind: "module".to_owned(),
+        path: path.to_owned(),
+        start_line: line,
+        end_line: line,
+        signature_end_line: line,
+        signature: String::new(),
+        enclosing: None,
+        body: String::new(),
+        body_start: 0,
+        address: String::new(),
+    }
+}
+
+fn path_attribute(item: Node<'_>, src: &str) -> Option<String> {
+    let mut prev = item.prev_named_sibling();
+    while let Some(node) = prev {
+        match node.kind() {
+            "attribute_item" => {
+                if let Some(path) = attribute_path_value(node, src) {
+                    return Some(path);
+                }
+                prev = node.prev_named_sibling();
+            }
+            "line_comment" | "block_comment" => prev = node.prev_named_sibling(),
+            _ => break,
+        }
+    }
+    None
+}
+
+fn attribute_path_value(item: Node<'_>, src: &str) -> Option<String> {
+    let mut cursor = item.walk();
+    let attr = item
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "attribute")?;
+    let mut names = attr.walk();
+    let head = attr.named_children(&mut names).next()?;
+    if node_text(src, head) != "path" {
+        return None;
+    }
+    let value = attr.child_by_field_name("value")?;
+    let text = node_text(src, value).trim();
+    let inner = text
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(text);
+    if inner.is_empty() || inner.contains('\n') {
+        None
+    } else {
+        Some(inner.to_owned())
+    }
+}
+
+fn child_dir(file: &str, crate_root: bool) -> String {
+    let parent = parent_dir(file);
+    if crate_root || file.ends_with("/mod.rs") || file == "mod.rs" {
+        return parent;
+    }
+    let stem = file.rsplit('/').next().unwrap_or(file);
+    let stem = stem.trim_end_matches(".rs");
+    join_rel(&parent, stem)
+}
+
+fn crate_roots(root: &Path, present: &BTreeSet<String>) -> Vec<String> {
+    let mut roots = Vec::new();
+    let mut seen = HashSet::new();
+    for package in packages(root) {
+        let manifest =
+            fs::read_to_string(root.join(&package).join("Cargo.toml")).unwrap_or_default();
+        for rel in roots_of_package(&package, &manifest, present) {
+            if seen.insert(rel.clone()) {
+                roots.push(rel);
+            }
+        }
+    }
+    if roots.is_empty() {
+        for candidate in ["src/lib.rs", "src/main.rs"] {
+            if present.contains(candidate) && seen.insert(candidate.to_owned()) {
+                roots.push(candidate.to_owned());
+            }
+        }
+    }
+    roots.sort();
+    roots
+}
+
+fn packages(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if meta.is_dir() {
+                if !crate::worktree::skip_dir(&name) {
+                    stack.push(path);
+                }
+            } else if name == "Cargo.toml" {
+                let rel = path
+                    .parent()
+                    .and_then(|parent| parent.strip_prefix(root).ok())
+                    .map(|parent| parent.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                found.push(rel);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn roots_of_package(package: &str, manifest: &str, present: &BTreeSet<String>) -> Vec<String> {
+    let mut saw_lib = false;
+    let mut saw_bin = false;
+    let mut lib_path: Option<String> = None;
+    let mut bin_paths = Vec::new();
+    let mut section = Section::Other;
+    let mut bin_path: Option<String> = None;
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if section == Section::Bin {
+                bin_paths.push(bin_path.take());
+            }
+            section = if trimmed == "[lib]" {
+                Section::Lib
+            } else if trimmed.starts_with("[[bin]]") {
+                Section::Bin
+            } else {
+                Section::Other
+            };
+            if section == Section::Lib {
+                saw_lib = true;
+            }
+            if section == Section::Bin {
+                saw_bin = true;
+                bin_path = None;
+            }
+            continue;
+        }
+        let Some(value) = quoted_path(trimmed) else {
+            continue;
+        };
+        match section {
+            Section::Lib => lib_path = Some(value),
+            Section::Bin => bin_path = Some(value),
+            Section::Other => {}
+        }
+    }
+    if section == Section::Bin {
+        bin_paths.push(bin_path);
+    }
+    let mut roots = Vec::new();
+    if saw_lib {
+        let rel = lib_path.unwrap_or_else(|| "src/lib.rs".to_owned());
+        let full = join_rel(package, &rel);
+        if present.contains(&full) {
+            roots.push(full);
+        }
+    } else {
+        let full = join_rel(package, "src/lib.rs");
+        if present.contains(&full) {
+            roots.push(full);
+        }
+    }
+    if saw_bin {
+        for path in bin_paths.into_iter().flatten() {
+            let full = join_rel(package, &path);
+            if present.contains(&full) {
+                roots.push(full);
+            }
+        }
+    } else {
+        let main = join_rel(package, "src/main.rs");
+        if present.contains(&main) {
+            roots.push(main);
+        }
+        let bin_dir = join_rel(package, "src/bin");
+        let prefix = format!("{bin_dir}/");
+        for file in present {
+            if let Some(name) = file.strip_prefix(&prefix)
+                && !name.contains('/')
+                && name.ends_with(".rs")
+            {
+                roots.push(file.clone());
+            }
+        }
+    }
+    roots
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Other,
+    Lib,
+    Bin,
+}
+
+fn quoted_path(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("path")?.trim_start();
+    let rest = rest.strip_prefix('=')?.trim();
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = rest[1..].split(quote).next()?;
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_owned())
+    }
+}
+
+fn node_text<'a>(src: &'a str, node: Node<'_>) -> &'a str {
+    let start = node.start_byte();
+    let end = node.end_byte();
+    if end <= src.len() && src.is_char_boundary(start) && src.is_char_boundary(end) {
+        &src[start..end]
+    } else {
+        ""
+    }
+}
+
+fn line_of(src: &str, byte: u32) -> u32 {
+    let byte = usize::try_from(byte).unwrap_or(0).min(src.len());
+    u32::try_from(src[..byte].bytes().filter(|item| *item == b'\n').count()).unwrap_or(0) + 1
+}
+
+fn parent_dir(file: &str) -> String {
+    match file.rfind('/') {
+        Some(index) => file[..index].to_owned(),
+        None => String::new(),
+    }
+}
+
+fn join_rel(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_owned()
+    } else if name.is_empty() {
+        dir.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn normalize_rel(path: &str) -> String {
+    let mut out = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out.join("/")
+}

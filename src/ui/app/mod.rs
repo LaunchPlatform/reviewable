@@ -79,6 +79,9 @@ impl super::ReviewApp {
             note_edit_id: None,
             find: super::find::FindState::default(),
             find_frame: None,
+            analysis_wait: None,
+            analysis_cancel: None,
+            analysis_note: String::new(),
         };
         if !app.path_input.is_empty() {
             app.open_input();
@@ -112,14 +115,39 @@ impl super::ReviewApp {
         });
     }
 
-    pub(super) fn status_bar(&self, ui: &mut egui::Ui) {
+    pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let analysis_note = self.analysis_note.clone();
         ui.horizontal(|ui| {
             if let Some(error) = &self.error {
                 ui.label(egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)));
             } else if let Some(session) = &self.session {
+                let trust = session.trust;
+                let truncated = session.tree_truncated;
                 ui.label(&session.compare_note);
-                if session.tree_truncated {
+                if truncated {
                     ui.label("File tree truncated.");
+                }
+                match trust {
+                    crate::analysis::TrustChoice::Ask => {
+                        ui.label("Syntax only until you choose.");
+                    }
+                    crate::analysis::TrustChoice::Syntax => {
+                        ui.label("Syntax only");
+                        if ui.button("Trust project").clicked() {
+                            cmds.push(Cmd::TrustProject);
+                        }
+                    }
+                    crate::analysis::TrustChoice::Trusted => {
+                        let note = if analysis_note.is_empty() {
+                            "Full index"
+                        } else {
+                            analysis_note.as_str()
+                        };
+                        ui.label(note);
+                        if ui.button("Syntax only").clicked() {
+                            cmds.push(Cmd::SyntaxOnly);
+                        }
+                    }
                 }
             } else {
                 ui.label("No repository open.");
@@ -164,6 +192,7 @@ impl super::ReviewApp {
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_index(ctx);
+        self.poll_analysis(ctx);
         self.poll_highlight(ctx);
     }
 
@@ -214,7 +243,18 @@ impl eframe::App for super::ReviewApp {
         let pulse = jump_pulse(self.jump.as_ref(), now);
         let mut cmds = Vec::new();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        let ask = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
+        if ask {
+            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui) {
+                super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
+                super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
+                super::trust::TrustBannerEvent::None => {}
+            });
+        }
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &mut cmds));
         let area = ui.available_rect_before_wrap();
         let widths = column_widths(
             area.width(),

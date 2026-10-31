@@ -65,6 +65,101 @@ pub(super) fn run_highlight(job: HighlightJob) -> HighlightDone {
 }
 
 impl crate::ui::ReviewApp {
+    pub(super) fn choose_trust(&mut self, choice: crate::analysis::TrustChoice) {
+        let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
+            return;
+        };
+        crate::analysis::store_trust(&root, choice);
+        if let Some(session) = &mut self.session {
+            session.trust = choice;
+        }
+        match choice {
+            crate::analysis::TrustChoice::Trusted => self.maybe_start_analysis(),
+            crate::analysis::TrustChoice::Syntax | crate::analysis::TrustChoice::Ask => {
+                self.cancel_analysis();
+                if let Some(session) = &mut self.session {
+                    session.index.clear_semantic();
+                }
+                self.analysis_note.clear();
+            }
+        }
+    }
+
+    pub(super) fn cancel_analysis(&mut self) {
+        if let Some(flag) = self.analysis_cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.analysis_wait = None;
+    }
+
+    pub(super) fn maybe_start_analysis(&mut self) {
+        let ready = self.session.as_ref().is_some_and(|session| {
+            session.trust == crate::analysis::TrustChoice::Trusted && session.index_ready
+        });
+        if !ready || self.analysis_wait.is_some() {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let queries = session.index.semantic_queries().to_vec();
+        let files = session.index.rust_sources();
+        let root = session.root.clone();
+        let generation = self.generation;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.analysis_cancel = Some(std::sync::Arc::clone(&cancel));
+        "Running rust-analyzer...".clone_into(&mut self.analysis_note);
+        let (tx, rx) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("reviewable-rust-analyzer".to_owned())
+            .spawn(move || {
+                let outcome =
+                    crate::analysis::index_with_rust_analyzer(&root, &files, &queries, &cancel);
+                let _ = tx.send(outcome);
+            }) {
+            Ok(_) => {
+                self.analysis_wait = Some(crate::ui::AnalysisWait { generation, rx });
+            }
+            Err(err) => {
+                self.analysis_note = format!("Could not start rust-analyzer: {err}");
+            }
+        }
+    }
+
+    pub(super) fn poll_analysis(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(wait) = &self.analysis_wait else {
+                return;
+            };
+            (wait.generation, wait.rx.try_recv())
+        };
+        match received {
+            (generation, Ok(outcome)) => {
+                self.analysis_wait = None;
+                if generation != self.generation {
+                    return;
+                }
+                match outcome {
+                    crate::analysis::AnalysisOutcome::Ready(links) => {
+                        if let Some(session) = &mut self.session {
+                            session.index.set_semantic(links);
+                        }
+                        "Full index".clone_into(&mut self.analysis_note);
+                    }
+                    crate::analysis::AnalysisOutcome::Failed(message) => {
+                        self.analysis_note = message;
+                    }
+                }
+            }
+            (_, Err(std::sync::mpsc::TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(120));
+            }
+            (_, Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.analysis_wait = None;
+            }
+        }
+    }
+
     pub(super) fn poll_index(&mut self, ctx: &egui::Context) {
         let received = {
             let Some(wait) = &self.index_wait else {
@@ -75,11 +170,12 @@ impl crate::ui::ReviewApp {
         match received {
             (generation, Ok((ticket, index))) => {
                 self.index_wait = None;
-                if ticket == generation
-                    && let Some(session) = &mut self.session
-                {
-                    session.index = index;
-                    session.index_ready = true;
+                if ticket == generation && self.session.is_some() {
+                    if let Some(session) = &mut self.session {
+                        session.index = index;
+                        session.index_ready = true;
+                    }
+                    self.maybe_start_analysis();
                 }
             }
             (_, Err(mpsc::TryRecvError::Empty)) => {

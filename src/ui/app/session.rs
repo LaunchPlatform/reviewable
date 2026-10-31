@@ -56,6 +56,7 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn install_repo(&mut self, repo: crate::git::Repo) {
+        self.cancel_analysis();
         let root = repo.root.clone();
         let review = repo.review_branch.clone();
         let base = repo.default_branch.clone();
@@ -106,6 +107,7 @@ impl crate::ui::ReviewApp {
             tree_truncated: repo.tree_truncated,
             index: SymbolIndex::default(),
             index_ready: false,
+            trust: crate::analysis::load_trust(&root),
             center: Center::None,
             explain: crate::ui::explain::ExplainPanes::default(),
             highlights: None,

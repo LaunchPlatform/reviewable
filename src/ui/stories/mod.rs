@@ -13,6 +13,7 @@ mod hunk_bar;
 mod notes;
 mod sidebar;
 mod tab_bar;
+mod trust;
 
 /// What a story keeps between frames. `ui` draws the component and any story controls.
 pub trait StoryState {
@@ -39,6 +40,7 @@ pub fn all() -> Vec<Story> {
         call_path::stories(),
         notes::stories(),
         folder_picker::stories(),
+        trust::stories(),
     ]
     .concat()
 }

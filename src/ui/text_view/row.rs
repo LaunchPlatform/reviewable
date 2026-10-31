@@ -11,6 +11,9 @@ use super::idents::column_byte;
 use super::idents::ident_at_byte;
 use super::idents::ident_at_cursor;
 use super::idents::in_string_or_comment;
+use super::idents::path_keyword_at_byte;
+use super::idents::path_keyword_at_cursor;
+use super::idents::path_keywords;
 use super::idents::scan_idents;
 use super::pointer::PointerClaim;
 use super::pointer::PointerIntent;
@@ -237,7 +240,14 @@ pub(super) fn paint_row(
             && let Some(pos) = pointer
             && span_rect.contains(pos)
             && pos.x >= text_pos.x
-            && let Some((name, start, end)) = ident_at_cursor(span.text, &galley, pos - text_pos)
+            && let Some((name, start, end)) = jump_token(
+                span.text,
+                &galley,
+                pos - text_pos,
+                env.index,
+                file,
+                span.nav_line,
+            )
             && hovered_underline_names(
                 span.text,
                 span.tokens,
@@ -256,7 +266,14 @@ pub(super) fn paint_row(
         if let Some(pos) = pointer
             && span_rect.contains(pos)
             && pos.x >= text_pos.x
-            && let Some((name, start, end)) = ident_at_cursor(span.text, &galley, pos - text_pos)
+            && let Some((name, start, end)) = jump_token(
+                span.text,
+                &galley,
+                pos - text_pos,
+                env.index,
+                file,
+                span.nav_line,
+            )
         {
             let token = token_rect(&galley, text_pos, start, end);
             let byte = column_byte(span.text, start);
@@ -509,6 +526,27 @@ pub(super) fn paint_underline(
     );
 }
 
+/// An identifier, or `crate` / `self` / `super` when that keyword is a module path.
+fn jump_token(
+    text: &str,
+    galley: &egui::Galley,
+    local: egui::Vec2,
+    index: Option<&SymbolIndex>,
+    file: &str,
+    line: Option<u32>,
+) -> Option<(String, usize, usize)> {
+    if let Some(ident) = ident_at_cursor(text, galley, local) {
+        return Some(ident);
+    }
+    let (name, start, end) = path_keyword_at_cursor(text, galley, local)?;
+    let line = line?;
+    let byte = column_byte(text, start);
+    index?
+        .resolve_at_byte(&name, file, line, byte)
+        .filter(|resolved| resolved.unique)
+        .map(|_| (name, start, end))
+}
+
 /// The hovered name, when that name on this line can be jumped to.
 /// Keywords, unknown words, and every other name on the line are absent.
 pub(super) fn hovered_underline_names(
@@ -524,7 +562,9 @@ pub(super) fn hovered_underline_names(
         return Vec::new();
     };
     if let Some(byte) = at_byte {
-        let Some((name, start, end)) = ident_at_byte(text, byte) else {
+        let Some((name, start, end)) =
+            ident_at_byte(text, byte).or_else(|| path_keyword_at_byte(text, byte))
+        else {
             return Vec::new();
         };
         if name != hovered || in_string_or_comment(text, tokens, start, end) {
@@ -554,7 +594,13 @@ pub(super) fn linkable_idents(
     line: u32,
 ) -> Vec<(String, usize, usize)> {
     let mut found = Vec::new();
-    for (name, start, end) in scan_idents(text, tokens) {
+    let mut names = scan_idents(text, tokens);
+    for (name, start, end) in path_keywords(text) {
+        if !in_string_or_comment(text, tokens, start, end) {
+            names.push((name, start, end));
+        }
+    }
+    for (name, start, end) in names {
         if index
             .resolve_at_byte(&name, file, line, column_byte(text, start))
             .is_none_or(|resolved| !resolved.unique)

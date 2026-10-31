@@ -817,6 +817,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         tree_truncated: false,
         index: crate::symbols::SymbolIndex::default(),
         index_ready: false,
+        trust: crate::analysis::TrustChoice::Syntax,
         center: crate::ui::Center::File {
             path: "src/demo.rs".to_owned(),
             lines,

@@ -260,6 +260,7 @@ pub(in crate::ui) fn file_session(
         tree_truncated: false,
         index,
         index_ready: true,
+        trust: crate::analysis::TrustChoice::Syntax,
         center: crate::ui::Center::File {
             path: path.to_owned(),
             lines: source.lines().map(str::to_owned).collect(),
