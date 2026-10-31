@@ -37,6 +37,7 @@ use crate::shell::SymbolActivation;
 use crate::shell::symbol_activation;
 use crate::symbols::NameRole;
 use crate::symbols::SymbolIndex;
+use crate::symbols::SymbolMark;
 use crate::ui::IdentHit;
 use crate::ui::LocHit;
 use crate::ui::MenuIdent;
@@ -208,6 +209,13 @@ pub(super) fn paint_row(
         );
         if let Some(name) = env.occurrence {
             paint_occurrences(&painter, &galley, text_pos, span.text, name);
+        }
+        let quiet = quiet_occurrence_color(ui.visuals().hyperlink_color);
+        for (start, end) in mark_ranges(env.symbol_marks, span, spans) {
+            if in_string_or_comment(span.text, span.tokens, start, end) {
+                continue;
+            }
+            paint_token_wash(&painter, &galley, text_pos, start, end, quiet);
         }
         if !env.find_hits.is_empty() {
             paint_find_hits(
@@ -522,18 +530,77 @@ pub(super) fn paint_occurrences(
     name: &str,
 ) {
     for range in crate::shell::highlight_ranges_for_node(name, &[text]) {
-        let (start, end) = (range.start, range.end);
-        let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
-        let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
-        let rect = egui::Rect::from_min_max(
-            origin + start_pos.min.to_vec2(),
-            origin + egui::vec2(end_pos.min.x.max(start_pos.min.x + 4.0), start_pos.max.y),
-        );
-        painter.rect_filled(
-            rect,
-            2.0,
+        paint_token_wash(
+            painter,
+            galley,
+            origin,
+            range.start,
+            range.end,
             egui::Color32::from_rgba_unmultiplied(255, 196, 64, 110),
         );
+    }
+}
+
+/// Soft wash behind other occurrences. The hovered name keeps its own underline.
+pub(super) fn quiet_occurrence_color(hyperlink: egui::Color32) -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(hyperlink.r(), hyperlink.g(), hyperlink.b(), 48)
+}
+
+fn paint_token_wash(
+    painter: &egui::Painter,
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    start: usize,
+    end: usize,
+    color: egui::Color32,
+) {
+    let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
+    let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
+    let top = origin.y + start_pos.min.y + 2.0;
+    let bottom = origin.y + start_pos.max.y - 2.0;
+    let bottom = bottom.max(top + 1.0);
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(origin.x + start_pos.min.x, top),
+        egui::pos2(origin.x + end_pos.min.x.max(start_pos.min.x + 4.0), bottom),
+    );
+    painter.rect_filled(rect, 1.0, color);
+}
+
+/// Char ranges on this span. The other side of a split row is included when
+/// it shows the same text.
+fn mark_ranges(marks: &[SymbolMark], span: &Span<'_>, spans: &[Span<'_>]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    collect_marks(&mut found, marks, span.no.or(span.nav_line), span.text);
+    if !found.is_empty() {
+        return found;
+    }
+    for other in spans {
+        if other.text != span.text {
+            continue;
+        }
+        let other_line = other.no.or(other.nav_line);
+        if other_line == span.no.or(span.nav_line) {
+            continue;
+        }
+        collect_marks(&mut found, marks, other_line, span.text);
+    }
+    found
+}
+
+fn collect_marks(
+    found: &mut Vec<(usize, usize)>,
+    marks: &[SymbolMark],
+    line: Option<u32>,
+    text: &str,
+) {
+    let Some(line) = line else {
+        return;
+    };
+    let count = text.chars().count();
+    for mark in marks {
+        if mark.line == line && mark.start < mark.end && mark.end <= count {
+            found.push((mark.start, mark.end));
+        }
     }
 }
 

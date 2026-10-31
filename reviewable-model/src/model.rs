@@ -503,11 +503,15 @@ pub fn from_archived_bytes(bytes: &[u8]) -> Option<PackedFile> {
 }
 
 pub fn kept_call_like(site: &PackedSite) -> bool {
-    matches!(site.ref_kind, REF_CALL | REF_TYPE | REF_IMPORT | REF_VALUE)
+    matches!(
+        site.ref_kind,
+        REF_CALL | REF_TYPE | REF_IMPORT | REF_VALUE | REF_READ | REF_WRITE
+    )
 }
 
-/// Drop bare closures and read/write references, resolve same-file targets,
-/// and fill caller and callee slices. This is the archived file model.
+/// Drop bare closures, resolve same-file targets, and fill caller and callee
+/// slices. A read or write stays, with a target when one symbol wins. This is
+/// the archived file model.
 pub fn publish(file: PackedFile) -> PackedFile {
     let drop_closure = |symbol: &PackedSym| {
         symbol.kind == KIND_FN
@@ -595,6 +599,8 @@ fn link_targets(file: &mut PackedFile) {
         }
         let target = if kind == REF_CALL {
             resolve_call_site(file, index).unique()
+        } else if kind == REF_READ || kind == REF_WRITE {
+            link_name_use(file, index)
         } else {
             let name = file.sites[index].name;
             let byte = file.sites[index].start;
@@ -609,11 +615,47 @@ fn link_targets(file: &mut PackedFile) {
 }
 
 /// A bare value resolves like any other name: a local binding wins, and the
-/// edge exists only when that binding is a function. An unresolved bare name
-/// stays a value use so a unique function in another file can still be the
-/// target. Several same-file functions stay unresolved. A qualified path
-/// already chose its target. It does not fall back to another function with
-/// the same display name. A kept site stays [`REF_VALUE`], not [`REF_CALL`].
+/// edge exists only when that binding is a function. A unique local that is
+/// not a function stays a read, so the use is known and it is not a call.
+/// An unresolved bare name stays a value use so a unique function in another
+/// file can still be the target. Several same-file functions stay unresolved.
+/// A qualified path already chose its target. It does not fall back to another
+/// function with the same display name. A kept function value stays
+/// [`REF_VALUE`], not [`REF_CALL`].
+/// A read or write of a name. A dotted field binds only when this file has one
+/// field of that name. Several fields stay unresolved. A value use does not
+/// bind to a field.
+fn link_name_use(file: &PackedFile, index: usize) -> Option<u32> {
+    let site = file.sites.get(index).copied()?;
+    if span_covers(&file.field_spans, site.start) {
+        return sole_kind(file, site.name, KIND_FIELD);
+    }
+    resolve_kept(file, site.name, site.start, |symbol| {
+        symbol.kind != KIND_FIELD
+    })
+    .unique()
+}
+
+fn span_covers(spans: &[(u32, u32)], byte: u32) -> bool {
+    spans
+        .iter()
+        .any(|(start, end)| *start <= byte && byte < *end)
+}
+
+fn sole_kind(file: &PackedFile, name: u32, kind: u8) -> Option<u32> {
+    let mut found = None;
+    for (index, symbol) in file.symbols.iter().enumerate() {
+        if symbol.name != name || symbol.kind != kind {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = u32::try_from(index).ok();
+    }
+    found
+}
+
 fn link_function_value(file: &mut PackedFile, index: usize) -> bool {
     let site = file.sites[index];
     if site.form == CALL_SCOPED {
@@ -632,7 +674,11 @@ fn link_function_value(file: &mut PackedFile, index: usize) -> bool {
             file.sites[index].target = id;
             true
         }
-        ResolvedId::Unique(_) => false,
+        ResolvedId::Unique(id) => {
+            file.sites[index].target = id;
+            file.sites[index].ref_kind = REF_READ;
+            true
+        }
         ResolvedId::Candidates(ids) if ids.is_empty() => {
             file.sites[index].target = NONE;
             true

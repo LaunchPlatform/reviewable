@@ -184,6 +184,62 @@ impl super::ReviewApp {
             self.hover = None;
         }
     }
+
+    /// Occurrences of the settled hover, in the open file.
+    ///
+    /// The line on screen has to be that indexed line.
+    fn symbol_occurrence_marks(&self) -> Vec<crate::symbols::SymbolMark> {
+        let Some(hover) = &self.hover else {
+            return Vec::new();
+        };
+        let Some(line) = hover.line else {
+            return Vec::new();
+        };
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        if !session.index_ready {
+            return Vec::new();
+        }
+        let Some(shown) = shown_hover_line(session, hover, self.diff_mode) else {
+            return Vec::new();
+        };
+        let Some(indexed) = session.index.line_text(&hover.file, line) else {
+            return Vec::new();
+        };
+        if shown != indexed {
+            return Vec::new();
+        }
+        let byte = super::text_view::column_byte(indexed, hover.start);
+        session
+            .index
+            .occurrence_marks(&hover.file, line, byte, &hover.name)
+    }
+}
+
+fn shown_hover_line<'a>(
+    session: &'a super::Session,
+    hover: &super::Hover,
+    mode: super::DiffMode,
+) -> Option<&'a str> {
+    let line = hover.line?;
+    match &session.center {
+        super::Center::File { path, lines, .. } if path == &hover.file => lines
+            .get(usize::try_from(line.saturating_sub(1)).ok()?)
+            .map(String::as_str),
+        super::Center::Diff { path, parsed, .. } if path == &hover.file => {
+            let want_old = mode == super::DiffMode::Split && hover.side == 0;
+            parsed.lines.iter().find_map(|row| {
+                let hit = if want_old {
+                    row.old_no == Some(line)
+                } else {
+                    row.new_no == Some(line)
+                };
+                hit.then_some(row.text.as_str())
+            })
+        }
+        _ => None,
+    }
 }
 
 impl eframe::App for super::ReviewApp {
@@ -276,6 +332,7 @@ impl eframe::App for super::ReviewApp {
         let mut track = None;
         let ratio = self.split_ratio;
         let occurrence = self.occurrence.clone();
+        let symbol_marks = self.symbol_occurrence_marks();
         let open_path = self
             .session
             .as_ref()
@@ -320,6 +377,7 @@ impl eframe::App for super::ReviewApp {
                     cmds: &mut cmds,
                     tab_id,
                     occurrence: occurrence.as_deref(),
+                    symbol_marks: &symbol_marks,
                     gutter_span,
                     hunk_at,
                     note_count,

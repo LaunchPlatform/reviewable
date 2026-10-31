@@ -33,7 +33,7 @@ pub(super) fn char_to_byte(text: &str, char_index: usize) -> usize {
     text.chars().take(char_index).map(char::len_utf8).sum()
 }
 
-pub(super) fn column_byte(text: &str, char_index: usize) -> u32 {
+pub(in crate::ui) fn column_byte(text: &str, char_index: usize) -> u32 {
     u32::try_from(char_to_byte(text, char_index)).unwrap_or(u32::MAX)
 }
 

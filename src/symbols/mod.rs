@@ -21,6 +21,7 @@ mod call_sites;
 mod identity_tests;
 mod index_files;
 mod modules;
+mod occurrences;
 mod packed;
 mod resolve;
 #[cfg(test)]
@@ -50,6 +51,7 @@ pub use modules::SemanticLink;
 pub use call_sites::LocatedCall;
 pub use call_sites::node_symbol_name;
 pub use call_sites::sites_for_edge;
+pub use occurrences::SymbolMark;
 
 use packed::line_of_byte;
 

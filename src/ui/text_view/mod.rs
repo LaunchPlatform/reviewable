@@ -51,6 +51,7 @@ pub(super) use hover::finish_hover;
 pub(super) use hover::relocated_token;
 pub(super) use hover::settle_hover;
 pub(super) use hover::toolbar_underline_name;
+pub(in crate::ui) use idents::column_byte;
 pub(super) use pointer::ctrl_or_cmd;
 #[cfg(test)]
 pub(super) use pointer::jump_modifiers;
@@ -76,6 +77,8 @@ pub(super) struct PaintEnv<'a> {
     index: Option<&'a SymbolIndex>,
     tab_id: u64,
     occurrence: Option<&'a str>,
+    /// Resolved names of the hovered symbol, in the open file.
+    symbol_marks: &'a [crate::symbols::SymbolMark],
     gutter_span: Option<(u8, u32, u32)>,
     /// 0..1 brightness added to the jump target while the scroll eases in.
     pulse: f32,
@@ -109,6 +112,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) cmds: &'a mut Vec<Cmd>,
     pub(super) tab_id: u64,
     pub(super) occurrence: Option<&'a str>,
+    pub(super) symbol_marks: &'a [crate::symbols::SymbolMark],
     pub(super) gutter_span: Option<(u8, u32, u32)>,
     pub(super) hunk_at: u32,
     pub(super) note_count: usize,
@@ -143,6 +147,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         cmds,
         tab_id,
         occurrence,
+        symbol_marks,
         gutter_span,
         hunk_at,
         note_count,
@@ -232,6 +237,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                     track,
                     tab_id,
                     occurrence,
+                    symbol_marks,
                     gutter_span,
                     find_hits,
                     find_active,
@@ -266,6 +272,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 track,
                 tab_id,
                 occurrence,
+                symbol_marks,
                 gutter_span,
                 find_hits,
                 find_active,
@@ -302,6 +309,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
                 track: &mut ignored_track,
                 tab_id,
                 occurrence,
+                symbol_marks,
                 gutter_span,
                 find_hits,
                 find_active,

@@ -185,7 +185,7 @@ fn assert_name_does_not_merge(index: &SymbolIndex, name: &str) {
     );
 }
 
-/// Reference sites the indexer recorded before reads are dropped.
+/// Reference sites the extractor recorded, including reads.
 fn uses(lang: &str, src: &str, name: &str) -> Vec<(String, u8)> {
     let language = reviewable_model::by_id(lang).expect(lang);
     let mut parser = tree_sitter::Parser::new();

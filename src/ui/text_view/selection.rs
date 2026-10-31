@@ -252,11 +252,12 @@ pub(super) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>
         egui::pos2(x0, paint.row_rect.top()),
         egui::pos2(x1, paint.row_rect.bottom()),
     );
-    painter.rect_filled(
-        rect,
-        0.0,
-        egui::Color32::from_rgba_unmultiplied(80, 150, 230, 140),
-    );
+    painter.rect_filled(rect, 0.0, selection_fill());
+}
+
+/// Fill of a dragged selection.
+pub(super) fn selection_fill() -> egui::Color32 {
+    egui::Color32::from_rgba_unmultiplied(80, 150, 230, 140)
 }
 
 pub(super) fn word_selection(

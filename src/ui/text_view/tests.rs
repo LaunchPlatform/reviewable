@@ -863,6 +863,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             cmds: &mut cmds,
             tab_id,
             occurrence: occurrence.as_deref(),
+            symbol_marks: &[],
             gutter_span,
             hunk_at,
             note_count,
@@ -1264,4 +1265,249 @@ fn run_wheel_frame(
     });
     output.drop_without_applying_deltas();
     painted
+}
+
+#[test]
+fn hovering_a_binding_marks_that_binding_and_not_another_spelling() {
+    let source = "\
+fn keyword() -> bool {
+    true
+}
+
+fn first(keyword: &str) -> bool {
+    let flag = keyword.len() > 0;
+    let _ = \"keyword\";
+    // keyword in a comment
+    flag
+}
+
+fn second(keyword: &str) -> bool {
+    keyword.is_empty()
+}
+
+fn third() -> bool {
+    keyword()
+}
+";
+    let dir = crate::test_support::TempDir::with_files("occ", &[("src/marks.rs", source)]);
+    let index = crate::symbols::index_repo(&dir);
+    let param = "fn first(keyword: &str) -> bool {";
+    let param_line = line_number(source, param);
+    let param_col = u32::try_from(param.find("keyword").unwrap()).unwrap();
+    let marks = index.occurrence_marks("src/marks.rs", param_line, param_col, "keyword");
+    let got = marked_text(source, &marks);
+    let use_line = line_number(source, "    let flag = keyword.len() > 0;");
+    assert!(
+        got.contains(&(param_line, "keyword".to_owned())),
+        "the parameter is this binding, got {got:?}"
+    );
+    assert!(
+        got.contains(&(use_line, "keyword".to_owned())),
+        "the use in first is this binding, got {got:?}"
+    );
+    assert_eq!(got.len(), 2, "only that binding, got {got:?}");
+    let absent = [
+        line_number(source, "fn keyword() -> bool {"),
+        line_number(source, "    let _ = \"keyword\";"),
+        line_number(source, "    // keyword in a comment"),
+        line_number(source, "fn second(keyword: &str) -> bool {"),
+        line_number(source, "    keyword.is_empty()"),
+        line_number(source, "    keyword()"),
+    ];
+    assert!(
+        got.iter().all(|(line, _)| !absent.contains(line)),
+        "a string, a comment, the function, and the other binding stay out, got {got:?}"
+    );
+
+    let fn_line = line_number(source, "fn keyword() -> bool {");
+    let fn_col = u32::try_from("fn keyword()".find("keyword").unwrap()).unwrap();
+    let fn_marks = index.occurrence_marks("src/marks.rs", fn_line, fn_col, "keyword");
+    let fn_got = marked_text(source, &fn_marks);
+    let call_line = line_number(source, "    keyword()");
+    assert!(
+        fn_got.contains(&(fn_line, "keyword".to_owned())),
+        "the function definition, got {fn_got:?}"
+    );
+    assert!(
+        fn_got.contains(&(call_line, "keyword".to_owned())),
+        "the call that resolves to it, got {fn_got:?}"
+    );
+    assert_eq!(
+        fn_got.len(),
+        2,
+        "the parameter that reuses the name is a different symbol, got {fn_got:?}"
+    );
+
+    let quiet_on_param = wash_fills(param, param_line, &marks, None);
+    assert_eq!(quiet_on_param.len(), 1, "the parameter name is washed");
+    let quiet = quiet_on_param[0].0;
+    assert_ne!(quiet, super::selection::selection_fill());
+    assert!(quiet.a() < super::selection::selection_fill().a());
+    assert!(quiet.a() <= 64);
+    assert!(quiet_on_param[0].1 < super::ROW_H - 1.0);
+    let comment = "    // keyword in a comment";
+    assert!(
+        wash_fills(comment, line_number(source, comment), &marks, None).is_empty(),
+        "a comment is not painted from the binding"
+    );
+    let other = "    keyword.is_empty()";
+    assert!(
+        wash_fills(other, line_number(source, other), &marks, None).is_empty(),
+        "the other function's parameter is not painted"
+    );
+    let string_line = "    let _ = \"keyword\";";
+    assert!(
+        wash_fills(string_line, line_number(source, string_line), &marks, None).is_empty(),
+        "a string is not painted"
+    );
+    let split = wash_fills(param, 1, &marks, Some((param, param_line)));
+    assert_eq!(
+        split.len(),
+        2,
+        "both sides of a split row with the same text, got {split:?}"
+    );
+    assert!(split.iter().all(|(color, _)| *color == quiet));
+}
+
+fn line_number(source: &str, line: &str) -> u32 {
+    let at = source
+        .find(line)
+        .unwrap_or_else(|| panic!("missing {line}"));
+    u32::try_from(source[..at].bytes().filter(|byte| *byte == b'\n').count()).unwrap() + 1
+}
+
+fn marked_text(source: &str, marks: &[crate::symbols::SymbolMark]) -> Vec<(u32, String)> {
+    marks
+        .iter()
+        .map(|mark| {
+            let line = source.lines().nth(mark.line as usize - 1).unwrap_or("");
+            let slice: String = line
+                .chars()
+                .skip(mark.start)
+                .take(mark.end.saturating_sub(mark.start))
+                .collect();
+            (mark.line, slice)
+        })
+        .collect()
+}
+
+/// `(fill, height)` of token washes `paint_row` drew for this line.
+/// `twin` is the other side of a split row: `(text, line)`.
+fn wash_fills(
+    text: &str,
+    line: u32,
+    marks: &[crate::symbols::SymbolMark],
+    twin: Option<(&str, u32)>,
+) -> Vec<(egui::Color32, f32)> {
+    let ctx = egui::Context::default();
+    let mut fills = Vec::new();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            let spans = if let Some((other, other_line)) = twin {
+                vec![
+                    super::Span {
+                        kind: Some(crate::diff::LineKind::Context),
+                        no: Some(line),
+                        text,
+                        nav_line: Some(line),
+                        tokens: &[],
+                    },
+                    super::Span {
+                        kind: Some(crate::diff::LineKind::Context),
+                        no: Some(other_line),
+                        text: other,
+                        nav_line: Some(other_line),
+                        tokens: &[],
+                    },
+                ]
+            } else {
+                vec![super::Span {
+                    kind: None,
+                    no: Some(line),
+                    text,
+                    nav_line: Some(line),
+                    tokens: &[],
+                }]
+            };
+            paint_marked_row(ui, &spans, marks);
+        },
+    );
+    for clipped in &output.shapes {
+        push_fills(&clipped.shape, &mut fills);
+    }
+    output.drop_without_applying_deltas();
+    fills
+}
+
+fn paint_marked_row(
+    ui: &mut egui::Ui,
+    spans: &[super::Span<'_>],
+    marks: &[crate::symbols::SymbolMark],
+) {
+    let mut code = crate::ui::CodeState::default();
+    let mut notes = Vec::new();
+    let mut draft = None;
+    let mut edit_id = None;
+    let mut draft_scroll = false;
+    let mut draft_focus = false;
+    let mut open_list = false;
+    let mut divider = None;
+    let mut track = None;
+    let mut find_frame = None;
+    let mut open_deletion = None;
+    let mut deletion_popup = None;
+    let mut env = super::PaintEnv {
+        code: &mut code,
+        pointer: super::pointer::pointer_frame(ui.ctx()),
+        line: None,
+        index: None,
+        tab_id: 1,
+        occurrence: None,
+        symbol_marks: marks,
+        gutter_span: None,
+        pulse: 0.0,
+        scroll_line: None,
+        split_ratio: 0.5,
+        divider: &mut divider,
+        track: &mut track,
+        find_hits: &[],
+        find_active: None,
+        find_frame: &mut find_frame,
+        gutter_extra: 0.0,
+        open_deletion: &mut open_deletion,
+        deletion_popup: &mut deletion_popup,
+        notes: crate::ui::notes::NoteUi {
+            notes: &mut notes,
+            draft: &mut draft,
+            edit_id: &mut edit_id,
+            draft_scroll: &mut draft_scroll,
+            draft_focus: &mut draft_focus,
+            open_list: &mut open_list,
+        },
+        hover_bar: None,
+        prior_viewport: None,
+    };
+    super::row::paint_row(ui, "src/marks.rs", 0, spans, &mut env);
+}
+
+fn push_fills(shape: &egui::Shape, out: &mut Vec<(egui::Color32, f32)>) {
+    match shape {
+        egui::Shape::Rect(rect) if rect.fill.a() > 0 => {
+            out.push((rect.fill, rect.rect.height()));
+        }
+        egui::Shape::Vec(list) => {
+            for shape in list {
+                push_fills(shape, out);
+            }
+        }
+        _ => {}
+    }
 }
