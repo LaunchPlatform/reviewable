@@ -34,11 +34,7 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &HoverToolbarProps) -> HoverTool
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .button("Call path to here")
-                        .on_hover_text("Textual name match, not typechecked")
-                        .clicked()
-                    {
+                    if ui.button("Call path to here").clicked() {
                         event = Some(HoverToolbarEvent::CallPath);
                     }
                     ui.add_enabled(false, egui::Button::new("Explain"))

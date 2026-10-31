@@ -1009,7 +1009,6 @@ fn show_frame(
 ) -> Option<String> {
     ui.set_width(ui.available_width());
     show_header(ui, state.expanded, events);
-    ui.label("Local structure from Tree-sitter. Not an LLM.");
     let mut node_hover = None;
     let Some(repo) = &props.repo else {
         ui.label("Open a repository to see structure.");
