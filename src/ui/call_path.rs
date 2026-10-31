@@ -1,4 +1,9 @@
 //! Call-path diagram and the list of paths under it.
+//!
+//! Hovering a path row brightens that path. Hovering an edge brightens every
+//! path that uses it, draws that edge on top, and lights the → for that hop
+//! in the path list. Clicking the edge cycles those paths and jumps to the
+//! next call site. The arrow in a path row continues that same call-site cycle.
 
 use super::Center;
 use super::EdgeCursor;
@@ -40,6 +45,10 @@ pub(in crate::ui) enum CallPathEvent {
         address: String,
     },
     /// Step to the next call site on the edge `from` -> `to`.
+    ///
+    /// The arrow in a path row sends this. A click on the diagram edge cycles
+    /// the paths that use that edge and sends this too, so the editor jumps to
+    /// the next call site. Both controls share one call-site cursor.
     CycleEdge { from: String, to: String },
 }
 
@@ -101,15 +110,33 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     );
     // Interact with the rows before painting the graph so hover is this frame's path.
     // `new_child` does not move the parent cursor, which already sits below the band.
-    let hovered = paint_path_list(ui, path_rect, &fitted, events);
-    report.node_hover = paint_diagram_band(
+    // Row outlines are stroked after the graph, because an edge click in this frame
+    // changes which path is current.
+    let pin_id = ui.make_persistent_id("call-path-edge-pin");
+    let mut pin = load_edge_pin(ui, pin_id);
+    if !pin_matches(pin.as_ref(), &fitted.paths) {
+        pin = None;
+    }
+    let listed = paint_path_list(ui, path_rect, &fitted, events, &mut pin);
+    let painted = paint_diagram_band(
         ui,
         graph_rect,
         &fitted,
-        hovered,
+        listed.hovered,
         events,
         props.editor_symbol,
+        &mut pin,
     );
+    report.node_hover = painted.node_hover;
+    stroke_path_rows(ui, path_rect, &listed.rects, &painted.focus);
+    stroke_edge_arrows(
+        ui,
+        path_rect,
+        &fitted,
+        &listed.arrows,
+        painted.focus.edge.as_ref(),
+    );
+    store_edge_pin(ui, pin_id, pin.as_ref());
     if path.truncated {
         ui.label("Caller scan stopped early.");
     }
@@ -138,16 +165,40 @@ pub(super) fn paint_in_rect(
     Some(child)
 }
 
-pub(super) fn paint_path_list(
+struct PathList {
+    hovered: Option<usize>,
+    rects: Vec<egui::Rect>,
+    /// One entry per →. `step` is the node the arrow points at.
+    arrows: Vec<PathArrow>,
+}
+
+struct PathArrow {
+    path_index: usize,
+    step: usize,
+    rect: egui::Rect,
+}
+
+fn paint_path_list(
     ui: &mut egui::Ui,
     path_rect: egui::Rect,
     diagram: &Diagram,
     events: &mut Vec<CallPathEvent>,
-) -> Option<usize> {
+    pin: &mut Option<EdgePin>,
+) -> PathList {
     if diagram.paths.is_empty() || path_rect.height() < 12.0 {
-        return None;
+        return PathList {
+            hovered: None,
+            rects: Vec::new(),
+            arrows: Vec::new(),
+        };
     }
-    let mut child = paint_in_rect(ui, "call-paths", path_rect)?;
+    let Some(mut child) = paint_in_rect(ui, "call-paths", path_rect) else {
+        return PathList {
+            hovered: None,
+            rects: Vec::new(),
+            arrows: Vec::new(),
+        };
+    };
     child.painter().rect_filled(
         path_rect,
         0.0,
@@ -159,6 +210,8 @@ pub(super) fn paint_path_list(
         egui::Stroke::new(1.0, child.visuals().widgets.noninteractive.bg_stroke.color),
     );
     let mut hovered = None;
+    let mut rects = Vec::with_capacity(diagram.paths.len());
+    let mut arrows = Vec::new();
     // Both axes stay inside the reserved rect. A wide row scrolls; it does not
     // grow the parent and cover the symbol index.
     egui::ScrollArea::both()
@@ -174,12 +227,16 @@ pub(super) fn paint_path_list(
                     for (step, node) in chain.iter().enumerate() {
                         if step > 0 {
                             let from = &chain[step - 1];
-                            if ui
+                            let arrow = ui
                                 .small_button("→")
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Cycle through call sites")
-                                .clicked()
-                            {
+                                .on_hover_text("Cycle through call sites");
+                            arrows.push(PathArrow {
+                                path_index: index,
+                                step,
+                                rect: arrow.rect,
+                            });
+                            if arrow.clicked() {
                                 events.push(CallPathEvent::CycleEdge {
                                     from: from.id.clone(),
                                     to: node.id.clone(),
@@ -200,31 +257,50 @@ pub(super) fn paint_path_list(
                         }
                     }
                 });
+                if pin
+                    .as_ref()
+                    .is_some_and(|pin| pin.reveal && pin.path_index == index)
+                {
+                    ui.scroll_to_rect(row.response.rect, Some(egui::Align::Center));
+                    if let Some(pin) = pin.as_mut() {
+                        pin.reveal = false;
+                    }
+                }
                 if row.response.contains_pointer() {
                     hovered = Some(index);
-                    ui.painter().rect_stroke(
-                        row.response.rect.expand(1.0),
-                        4.0,
-                        egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
-                        egui::StrokeKind::Outside,
-                    );
                 }
+                rects.push(row.response.rect);
             }
         });
-    hovered
+    PathList {
+        hovered,
+        rects,
+        arrows,
+    }
 }
 
-pub(super) fn paint_diagram_band(
+struct DiagramFrame {
+    node_hover: Option<String>,
+    focus: PathFocus,
+}
+
+fn paint_diagram_band(
     ui: &mut egui::Ui,
     band: egui::Rect,
     fitted: &Diagram,
-    hover: Option<usize>,
+    row_hover: Option<usize>,
     events: &mut Vec<CallPathEvent>,
     editor_symbol: Option<&str>,
-) -> Option<String> {
-    let mut child = paint_in_rect(ui, "call-diagram", band)?;
+    pin: &mut Option<EdgePin>,
+) -> DiagramFrame {
+    let Some(mut child) = paint_in_rect(ui, "call-diagram", band) else {
+        return DiagramFrame {
+            node_hover: None,
+            focus: path_focus(&fitted.paths, row_hover, None, pin.as_ref()),
+        };
+    };
     let mut node_hover = None;
-    egui::ScrollArea::both()
+    let focus = egui::ScrollArea::both()
         .id_salt("call-diagram-scroll")
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
@@ -237,92 +313,340 @@ pub(super) fn paint_diagram_band(
                 rect.left() + (width - fitted.width).max(0.0) / 2.0,
                 rect.top(),
             );
-            let paths = &fitted.paths;
-            let highlighted = crate::graph::highlighted_path_id(paths, hover);
-            for edge in &fitted.edges {
-                let tone =
-                    crate::graph::edge_tone(&edge.from, &edge.to, highlighted.as_deref(), paths);
-                let stroke = edge_stroke(tone, edge.kind);
-                let screen: Vec<egui::Pos2> = edge
-                    .points
-                    .iter()
-                    .map(|(x, y)| origin + egui::vec2(*x, *y))
-                    .collect();
-                let painter = ui.painter();
-                if edge.kind == CallEdgeKind::Value {
-                    for shape in egui::Shape::dashed_line(&screen, stroke, 8.0, 5.0) {
-                        painter.add(shape);
-                    }
-                } else {
-                    for pair in screen.windows(2) {
-                        painter.line_segment([pair[0], pair[1]], stroke);
-                    }
-                }
-                if let [.., prev, tip] = screen.as_slice() {
-                    let delta = *tip - *prev;
-                    if delta.length() > 1.0 {
-                        painter.arrow(
-                            *tip - delta.normalized() * 9.0,
-                            delta.normalized() * 9.0,
-                            stroke,
-                        );
-                    }
+            let clip = ui.clip_rect();
+            let edge_hover = ui
+                .input(|input| input.pointer.hover_pos())
+                .filter(|pos| edge_pointer(*pos, clip, rect, fitted, origin))
+                .and_then(|pos| edge_at(&fitted.edges, origin, pos))
+                .map(|edge| (edge.from.clone(), edge.to.clone()));
+            if ui.input(|input| input.pointer.primary_clicked())
+                && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
+                && edge_pointer(pos, clip, rect, fitted, origin)
+                && let Some(edge) = edge_at(&fitted.edges, origin, pos)
+            {
+                let through = crate::graph::paths_through_edge(&fitted.paths, &edge.from, &edge.to);
+                if let Some(next) = advance_pin(pin.as_ref(), &edge.from, &edge.to, &through) {
+                    *pin = Some(next);
+                    events.push(CallPathEvent::CycleEdge {
+                        from: edge.from.clone(),
+                        to: edge.to.clone(),
+                    });
                 }
             }
+            let focus = path_focus(
+                &fitted.paths,
+                row_hover,
+                edge_hover
+                    .as_ref()
+                    .map(|(from, to)| (from.as_str(), to.as_str())),
+                pin.as_ref(),
+            );
+            let mut hovered_edge = None;
+            for edge in &fitted.edges {
+                let hovered = focus
+                    .edge
+                    .as_ref()
+                    .is_some_and(|(from, to)| edge.from == *from && edge.to == *to);
+                if hovered {
+                    hovered_edge = Some(edge);
+                    continue;
+                }
+                let tone =
+                    crate::graph::edge_tone(&edge.from, &edge.to, &focus.bright, &fitted.paths);
+                paint_routed_edge(ui.painter(), origin, edge, edge_stroke(tone, edge.kind));
+            }
+            if let Some(edge) = hovered_edge {
+                paint_routed_edge(ui.painter(), origin, edge, hovered_edge_stroke(edge.kind));
+            }
             for (index, node) in fitted.nodes.iter().enumerate() {
-                let tone = crate::graph::path_tone(&node.id, highlighted.as_deref(), paths);
+                let tone = crate::graph::path_tone(&node.id, &focus.bright, &fitted.paths);
                 if let Some(id) = paint_node(ui, origin, index, node, tone, events, editor_symbol) {
                     node_hover = Some(id);
                 }
             }
-            if let Some(pos) = ui.input(|input| input.pointer.hover_pos())
-                && ui.clip_rect().contains(pos)
-                && rect.contains(pos)
+            if edge_hover.is_some()
+                || ui
+                    .input(|input| input.pointer.hover_pos())
+                    .is_some_and(|pos| {
+                        clip.contains(pos)
+                            && rect.contains(pos)
+                            && node_contains(fitted, origin, pos)
+                    })
             {
-                let on_node = fitted
-                    .nodes
-                    .iter()
-                    .any(|node| node_screen_rect(origin, node).contains(pos));
-                let on_edge = !on_node
-                    && fitted.edges.iter().any(|edge| {
-                        let screen: Vec<(f32, f32)> = edge
-                            .points
-                            .iter()
-                            .map(|(x, y)| (origin.x + x, origin.y + y))
-                            .collect();
-                        point_near_polyline(&screen, pos.x, pos.y, 7.0)
-                    });
-                if on_node || on_edge {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if ui.input(|input| input.pointer.primary_clicked())
-                && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
-                && rect.contains(pos)
-            {
-                let on_node = fitted
-                    .nodes
-                    .iter()
-                    .any(|node| node_screen_rect(origin, node).contains(pos));
-                if !on_node {
-                    for edge in fitted.edges.iter().rev() {
-                        let screen: Vec<(f32, f32)> = edge
-                            .points
-                            .iter()
-                            .map(|(x, y)| (origin.x + x, origin.y + y))
-                            .collect();
-                        if point_near_polyline(&screen, pos.x, pos.y, 7.0) {
-                            events.push(CallPathEvent::CycleEdge {
-                                from: edge.from.clone(),
-                                to: edge.to.clone(),
-                            });
-                            break;
-                        }
-                    }
-                }
+            focus
+        })
+        .inner;
+    DiagramFrame { node_hover, focus }
+}
+
+fn paint_routed_edge(
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    edge: &crate::graph::DiagramEdge,
+    stroke: egui::Stroke,
+) {
+    let screen: Vec<egui::Pos2> = edge
+        .points
+        .iter()
+        .map(|(x, y)| origin + egui::vec2(*x, *y))
+        .collect();
+    if edge.kind == CallEdgeKind::Value {
+        for shape in egui::Shape::dashed_line(&screen, stroke, 8.0, 5.0) {
+            painter.add(shape);
+        }
+    } else {
+        for pair in screen.windows(2) {
+            painter.line_segment([pair[0], pair[1]], stroke);
+        }
+    }
+    if let [.., prev, tip] = screen.as_slice() {
+        let delta = *tip - *prev;
+        if delta.length() > 1.0 {
+            painter.arrow(
+                *tip - delta.normalized() * 9.0,
+                delta.normalized() * 9.0,
+                stroke,
+            );
+        }
+    }
+}
+
+/// The path an edge click is stepping through. Stored on the diagram's `Ui`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EdgePin {
+    from: String,
+    to: String,
+    path_index: usize,
+    /// Scroll that path's row into view once, on the frame after the click.
+    reveal: bool,
+}
+
+/// What this frame brightens. An empty `bright` list leaves the graph at the normal tone.
+struct PathFocus {
+    bright: Vec<usize>,
+    /// Path rows to outline.
+    rows: Vec<usize>,
+    /// The path in the click cycle, outlined more strongly when other rows are too.
+    active: Option<usize>,
+    /// The edge under the pointer. Drawn bright and on top of the other edges.
+    edge: Option<(String, String)>,
+}
+
+fn path_focus(
+    paths: &[Vec<crate::graph::CallNode>],
+    row_hover: Option<usize>,
+    edge_hover: Option<(&str, &str)>,
+    pin: Option<&EdgePin>,
+) -> PathFocus {
+    // A path row under the pointer wins. That is the existing "brighten this path".
+    if let Some(index) = row_hover.filter(|index| paths.get(*index).is_some()) {
+        return PathFocus {
+            bright: vec![index],
+            rows: vec![index],
+            active: Some(index),
+            edge: None,
+        };
+    }
+    if let Some((from, to)) = edge_hover {
+        let through = crate::graph::paths_through_edge(paths, from, to);
+        let pinned =
+            pin.filter(|pin| pin.from == from && pin.to == to && through.contains(&pin.path_index));
+        // After a click, the graph shows one path so the next click can move it.
+        // The rows still mark every path that uses the edge.
+        if let Some(pin) = pinned {
+            return PathFocus {
+                bright: vec![pin.path_index],
+                rows: through,
+                active: Some(pin.path_index),
+                edge: Some((from.to_owned(), to.to_owned())),
+            };
+        }
+        return PathFocus {
+            bright: through.clone(),
+            rows: through,
+            active: None,
+            edge: Some((from.to_owned(), to.to_owned())),
+        };
+    }
+    if let Some(pin) = pin.filter(|pin| pin_matches(Some(pin), paths)) {
+        return PathFocus {
+            bright: vec![pin.path_index],
+            rows: vec![pin.path_index],
+            active: Some(pin.path_index),
+            edge: None,
+        };
+    }
+    PathFocus {
+        bright: Vec::new(),
+        rows: Vec::new(),
+        active: None,
+        edge: None,
+    }
+}
+
+/// The next path that contains `from` -> `to`. The first click selects the first one.
+fn advance_pin(pin: Option<&EdgePin>, from: &str, to: &str, through: &[usize]) -> Option<EdgePin> {
+    let current = pin.and_then(|pin| (pin.from == from && pin.to == to).then_some(pin.path_index));
+    let path_index = next_path(through, current)?;
+    Some(EdgePin {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        path_index,
+        reveal: true,
+    })
+}
+
+fn next_path(through: &[usize], current: Option<usize>) -> Option<usize> {
+    if through.is_empty() {
+        return None;
+    }
+    let Some(current) = current else {
+        return Some(through[0]);
+    };
+    match through.iter().position(|index| *index == current) {
+        Some(pos) => Some(through[(pos + 1) % through.len()]),
+        None => Some(through[0]),
+    }
+}
+
+fn pin_matches(pin: Option<&EdgePin>, paths: &[Vec<crate::graph::CallNode>]) -> bool {
+    let Some(pin) = pin else {
+        return false;
+    };
+    crate::graph::paths_through_edge(paths, &pin.from, &pin.to).contains(&pin.path_index)
+}
+
+fn load_edge_pin(ui: &egui::Ui, id: egui::Id) -> Option<EdgePin> {
+    ui.data(|data| data.get_temp(id))
+}
+
+fn store_edge_pin(ui: &egui::Ui, id: egui::Id, pin: Option<&EdgePin>) {
+    ui.data_mut(|data| {
+        if let Some(pin) = pin {
+            data.insert_temp(id, pin.clone());
+        } else {
+            data.remove::<EdgePin>(id);
+        }
+    });
+}
+
+fn stroke_path_rows(ui: &egui::Ui, clip: egui::Rect, rects: &[egui::Rect], focus: &PathFocus) {
+    if focus.rows.is_empty() {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
+    let color = ui.visuals().hyperlink_color;
+    for (index, rect) in rects.iter().enumerate() {
+        if !focus.rows.contains(&index) {
+            continue;
+        }
+        let emphasize = focus.active == Some(index) && focus.rows.len() > 1;
+        let width = if emphasize { 2.2 } else { 1.0 };
+        painter.rect_stroke(
+            rect.expand(1.0),
+            4.0,
+            egui::Stroke::new(width, color),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+fn stroke_edge_arrows(
+    ui: &egui::Ui,
+    clip: egui::Rect,
+    diagram: &Diagram,
+    arrows: &[PathArrow],
+    edge: Option<&(String, String)>,
+) {
+    let Some((from, to)) = edge else {
+        return;
+    };
+    let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
+    let color = ui.visuals().hyperlink_color;
+    let fill = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 56);
+    for arrow in arrows {
+        let Some(chain) = diagram.paths.get(arrow.path_index) else {
+            continue;
+        };
+        if arrow.step == 0 {
+            continue;
+        }
+        let Some(target) = chain.get(arrow.step) else {
+            continue;
+        };
+        let Some(source) = chain.get(arrow.step - 1) else {
+            continue;
+        };
+        if source.id != *from || target.id != *to {
+            continue;
+        }
+        painter.rect_filled(arrow.rect, 4.0, fill);
+        painter.rect_stroke(
+            arrow.rect.expand(1.0),
+            4.0,
+            egui::Stroke::new(1.8, color),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+fn edge_pointer(
+    pos: egui::Pos2,
+    clip: egui::Rect,
+    content: egui::Rect,
+    diagram: &Diagram,
+    origin: egui::Pos2,
+) -> bool {
+    clip.contains(pos) && content.contains(pos) && !node_contains(diagram, origin, pos)
+}
+
+fn node_contains(diagram: &Diagram, origin: egui::Pos2, pos: egui::Pos2) -> bool {
+    diagram
+        .nodes
+        .iter()
+        .any(|node| node_screen_rect(origin, node).contains(pos))
+}
+
+fn edge_at(
+    edges: &[crate::graph::DiagramEdge],
+    origin: egui::Pos2,
+    pos: egui::Pos2,
+) -> Option<&crate::graph::DiagramEdge> {
+    // Later edges are visited first, so a tie keeps the one drawn on top.
+    // A shorter edge that occupies the same pixels wins: that is the stretch
+    // that exists only for that edge, such as the last hop into the target.
+    let mut best: Option<(&crate::graph::DiagramEdge, f32, f32)> = None;
+    for edge in edges.iter().rev() {
+        let screen: Vec<(f32, f32)> = edge
+            .points
+            .iter()
+            .map(|(x, y)| (origin.x + x, origin.y + y))
+            .collect();
+        let distance = distance_to_polyline(&screen, pos.x, pos.y);
+        if distance > 7.0 {
+            continue;
+        }
+        let length = polyline_length(&screen);
+        let replace = match best {
+            None => true,
+            Some((_, best_distance, best_length)) => {
+                distance < best_distance - 0.5
+                    || ((distance - best_distance).abs() <= 0.5 && length < best_length)
             }
-        });
-    node_hover
+        };
+        if replace {
+            best = Some((edge, distance, length));
+        }
+    }
+    best.map(|(edge, _, _)| edge)
+}
+
+fn hovered_edge_stroke(kind: CallEdgeKind) -> egui::Stroke {
+    let mut stroke = edge_stroke(PathTone::Bright, kind);
+    stroke.width = 3.4;
+    stroke
 }
 
 pub(super) fn edge_stroke(tone: PathTone, kind: CallEdgeKind) -> egui::Stroke {
@@ -513,10 +837,18 @@ pub(super) fn node_screen_rect(origin: egui::Pos2, node: &PlacedNode) -> egui::R
     )
 }
 
-pub(super) fn point_near_polyline(points: &[(f32, f32)], x: f32, y: f32, pad: f32) -> bool {
+fn distance_to_polyline(points: &[(f32, f32)], x: f32, y: f32) -> f32 {
     points
         .windows(2)
-        .any(|pair| dist_to_segment(x, y, pair[0].0, pair[0].1, pair[1].0, pair[1].1) <= pad)
+        .map(|pair| dist_to_segment(x, y, pair[0].0, pair[0].1, pair[1].0, pair[1].1))
+        .fold(f32::MAX, f32::min)
+}
+
+fn polyline_length(points: &[(f32, f32)]) -> f32 {
+    points
+        .windows(2)
+        .map(|pair| (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1))
+        .sum()
 }
 
 pub(super) fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
@@ -710,6 +1042,325 @@ mod tests {
         })
         .drop_without_applying_deltas();
         ids
+    }
+
+    #[test]
+    fn hovering_an_edge_marks_every_path_that_uses_it_and_a_click_cycles_them() {
+        let drawn = crate::ui::fixtures::shared_edge_view().diagram;
+        let shared = edge_named(&drawn, "helper", "target");
+        let alone = edge_named(&drawn, "side", "target");
+        let through = crate::graph::paths_through_edge(&drawn.paths, &shared.from, &shared.to);
+        assert_eq!(through.len(), 2, "helper reaches target on two paths");
+        assert!(
+            through
+                .iter()
+                .all(|index| path_has(&drawn, *index, "helper"))
+        );
+        let side_paths = crate::graph::paths_through_edge(&drawn.paths, &alone.from, &alone.to);
+        assert_eq!(side_paths.len(), 1);
+        assert!(path_has(&drawn, side_paths[0], "side"));
+        assert!(!through.contains(&side_paths[0]));
+
+        let hover = super::path_focus(
+            &drawn.paths,
+            None,
+            Some((shared.from.as_str(), shared.to.as_str())),
+            None,
+        );
+        assert_eq!(hover.bright, through);
+        assert_eq!(hover.rows, through);
+        assert_eq!(hover.active, None);
+        assert_eq!(
+            hover
+                .edge
+                .as_ref()
+                .map(|(from, to)| (from.as_str(), to.as_str())),
+            Some((shared.from.as_str(), shared.to.as_str()))
+        );
+
+        let mut pin = super::advance_pin(None, &shared.from, &shared.to, &through);
+        let first = pin.as_ref().expect("first path").path_index;
+        assert_eq!(first, through[0]);
+        let held = super::path_focus(
+            &drawn.paths,
+            None,
+            Some((shared.from.as_str(), shared.to.as_str())),
+            pin.as_ref(),
+        );
+        assert_eq!(held.bright, vec![first]);
+        assert_eq!(held.rows, through);
+        assert_eq!(held.active, Some(first));
+
+        pin = super::advance_pin(pin.as_ref(), &shared.from, &shared.to, &through);
+        let second = pin.as_ref().expect("second path").path_index;
+        assert_eq!(second, through[1]);
+        assert_ne!(first, second);
+        pin = super::advance_pin(pin.as_ref(), &shared.from, &shared.to, &through);
+        assert_eq!(pin.as_ref().expect("wrap").path_index, first);
+
+        let resting = super::path_focus(&drawn.paths, None, None, pin.as_ref());
+        assert_eq!(resting.bright, vec![first]);
+        assert_eq!(resting.rows, vec![first]);
+        assert!(resting.edge.is_none());
+
+        let row = super::path_focus(
+            &drawn.paths,
+            Some(side_paths[0]),
+            Some((shared.from.as_str(), shared.to.as_str())),
+            pin.as_ref(),
+        );
+        assert_eq!(row.bright, vec![side_paths[0]]);
+        assert!(row.edge.is_none());
+
+        let switched =
+            super::advance_pin(pin.as_ref(), &alone.from, &alone.to, &side_paths).expect("side");
+        assert_eq!(switched.path_index, side_paths[0]);
+        assert_eq!(switched.from, alone.from);
+        assert!(switched.reveal);
+    }
+
+    #[test]
+    fn hovering_an_edge_marks_the_arrows_for_that_hop() {
+        let drawn = crate::ui::fixtures::shared_edge_view().diagram;
+        let ctx = egui::Context::default();
+        super::super::kit::install_fonts(&ctx);
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(720.0, 280.0),
+        ));
+        let mut listed = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| {
+                let mut events = Vec::new();
+                let mut pin = None;
+                let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 240.0));
+                listed = Some(super::paint_path_list(
+                    ui,
+                    rect,
+                    &drawn,
+                    &mut events,
+                    &mut pin,
+                ));
+            },
+        );
+        let listed = listed.expect("path list");
+        output.drop_without_applying_deltas();
+        let shared = edge_named(&drawn, "helper", "target");
+        let marked = arrows_for(&drawn, &listed.arrows, &shared.from, &shared.to);
+        assert_eq!(marked.len(), 2, "both paths through helper → target");
+        assert!(
+            marked
+                .iter()
+                .all(|rect| rect.width() > 1.0 && rect.height() > 1.0)
+        );
+        let main = edge_named(&drawn, "main", "helper");
+        assert_eq!(
+            arrows_for(&drawn, &listed.arrows, &main.from, &main.to).len(),
+            1
+        );
+        let side = edge_named(&drawn, "side", "target");
+        assert_eq!(
+            arrows_for(&drawn, &listed.arrows, &side.from, &side.to).len(),
+            1
+        );
+        let stroked = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            |ui| {
+                super::stroke_edge_arrows(
+                    ui,
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 240.0)),
+                    &drawn,
+                    &listed.arrows,
+                    Some(&(shared.from.clone(), shared.to.clone())),
+                );
+            },
+        );
+        let rings = stroked
+            .shapes
+            .iter()
+            .filter(|clipped| rect_stroke_width(&clipped.shape) > 1.5)
+            .count();
+        stroked.drop_without_applying_deltas();
+        assert_eq!(rings, marked.len(), "each matching → gets a highlight ring");
+    }
+
+    fn arrows_for(
+        diagram: &crate::graph::Diagram,
+        arrows: &[super::PathArrow],
+        from: &str,
+        to: &str,
+    ) -> Vec<egui::Rect> {
+        arrows
+            .iter()
+            .filter(|arrow| {
+                let Some(chain) = diagram.paths.get(arrow.path_index) else {
+                    return false;
+                };
+                arrow.step > 0
+                    && chain
+                        .get(arrow.step - 1)
+                        .is_some_and(|node| node.id == from)
+                    && chain.get(arrow.step).is_some_and(|node| node.id == to)
+            })
+            .map(|arrow| arrow.rect)
+            .collect()
+    }
+
+    #[test]
+    fn clicking_the_drawn_edge_pins_that_paths_cycle() {
+        let drawn = crate::ui::fixtures::shared_edge_view().diagram;
+        let shared = edge_named(&drawn, "helper", "target");
+        let (x, y) = open_segment_midpoint(&shared.points);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(egui::FontDefinitions::empty());
+        let screen = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(drawn.width + 80.0, drawn.height + 80.0),
+        ));
+        let band = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(drawn.width, drawn.height.max(96.0)),
+        );
+        let pos = egui::pos2(x, y);
+        let mut pin = None;
+        let mut cycles = Vec::new();
+        let mut saw_thick_edge = false;
+        let mut frame = |input: Vec<egui::Event>, pin: &mut Option<super::EdgePin>| {
+            let mut events = Vec::new();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: screen,
+                    events: input,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.style_mut().spacing.item_spacing = egui::vec2(0.0, 0.0);
+                    super::paint_diagram_band(ui, band, &drawn, None, &mut events, None, pin);
+                },
+            );
+            cycles.extend(events.iter().filter_map(|event| match event {
+                super::CallPathEvent::CycleEdge { from, to } => Some((from.clone(), to.clone())),
+                _ => None,
+            }));
+            saw_thick_edge |= output
+                .shapes
+                .iter()
+                .any(|clipped| stroke_width(&clipped.shape) > 3.0);
+            output.drop_without_applying_deltas();
+        };
+        frame(vec![egui::Event::PointerMoved(pos)], &mut pin);
+        frame(
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            }],
+            &mut pin,
+        );
+        frame(
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ],
+            &mut pin,
+        );
+        let through = crate::graph::paths_through_edge(&drawn.paths, &shared.from, &shared.to);
+        let pinned = pin.expect("clicking the edge selects a path through it");
+        assert_eq!(pinned.from, shared.from);
+        assert_eq!(pinned.to, shared.to);
+        assert_eq!(pinned.path_index, through[0]);
+        assert!(pinned.reveal);
+        assert_eq!(
+            cycles,
+            vec![(shared.from.clone(), shared.to.clone())],
+            "cycling the edge also jumps to that edge's call site"
+        );
+        assert!(
+            saw_thick_edge,
+            "the edge under the pointer is drawn highlighted"
+        );
+    }
+
+    fn edge_named<'a>(
+        diagram: &'a crate::graph::Diagram,
+        from: &str,
+        to: &str,
+    ) -> &'a crate::graph::DiagramEdge {
+        diagram
+            .edges
+            .iter()
+            .find(|edge| {
+                node_name(diagram, &edge.from) == from && node_name(diagram, &edge.to) == to
+            })
+            .unwrap_or_else(|| panic!("missing edge {from} -> {to}"))
+    }
+
+    fn node_name<'a>(diagram: &'a crate::graph::Diagram, id: &str) -> &'a str {
+        diagram
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| node.name.as_str())
+            .unwrap_or("")
+    }
+
+    fn path_has(diagram: &crate::graph::Diagram, index: usize, name: &str) -> bool {
+        diagram.paths[index].iter().any(|node| node.name == name)
+    }
+
+    fn open_segment_midpoint(points: &[(f32, f32)]) -> (f32, f32) {
+        let index = points.len() / 2;
+        let (ax, ay) = points[index - 1];
+        let (bx, by) = points[index];
+        ((ax + bx) * 0.5, (ay + by) * 0.5)
+    }
+
+    #[test]
+    fn an_overlapping_run_hits_the_shorter_edge() {
+        let drawn = crate::ui::fixtures::shared_edge_view().diagram;
+        let shared = edge_named(&drawn, "helper", "target");
+        let side = edge_named(&drawn, "side", "target");
+        let (x, y) = open_segment_midpoint(&shared.points);
+        let hit = super::edge_at(&drawn.edges, egui::Pos2::ZERO, egui::pos2(x, y)).expect("hit");
+        assert_eq!(hit.from, shared.from);
+        assert_eq!(hit.to, shared.to);
+        let (sx, sy) = side
+            .points
+            .windows(2)
+            .find(|pair| (pair[1].0 - pair[0].0).abs() > (pair[1].1 - pair[0].1).abs())
+            .map(|pair| ((pair[0].0 + pair[1].0) * 0.5, (pair[0].1 + pair[1].1) * 0.5))
+            .expect("side edge has a horizontal run");
+        let hit = super::edge_at(&drawn.edges, egui::Pos2::ZERO, egui::pos2(sx, sy)).expect("hit");
+        assert_eq!(hit.from, side.from);
+        assert_eq!(hit.to, side.to);
+    }
+
+    fn stroke_width(shape: &egui::Shape) -> f32 {
+        match shape {
+            egui::Shape::LineSegment { stroke, .. } => stroke.width,
+            egui::Shape::Path(path) => path.stroke.width,
+            _ => 0.0,
+        }
+    }
+
+    fn rect_stroke_width(shape: &egui::Shape) -> f32 {
+        match shape {
+            egui::Shape::Rect(rect) => rect.stroke.width,
+            _ => 0.0,
+        }
     }
 
     #[test]
