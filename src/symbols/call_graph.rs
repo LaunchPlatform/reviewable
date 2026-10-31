@@ -77,24 +77,29 @@ impl SymbolIndex {
                 break;
             }
             let grand_indexes = self.caller_indexes(caller_index);
-            let target = &self.symbols[target_index];
-            let caller = &self.symbols[caller_index];
-            let grands: Vec<&Symbol> = grand_indexes
-                .iter()
-                .filter_map(|index| self.symbols.get(*index))
-                .filter(|grand| !same_symbol(grand, caller))
-                .take(MAX_GRAND)
-                .collect();
-            if grands.is_empty() {
-                chains.push(chain(caller, &[], Some(target)));
+            let kept_grands: Vec<usize> = {
+                let caller = &self.symbols[caller_index];
+                grand_indexes
+                    .iter()
+                    .copied()
+                    .filter(|&index| {
+                        self.symbols
+                            .get(index)
+                            .is_some_and(|grand| !same_symbol(grand, caller))
+                    })
+                    .take(MAX_GRAND)
+                    .collect()
+            };
+            if kept_grands.is_empty() {
+                chains.push(self.chain(caller_index, &[], Some(target_index)));
                 continue;
             }
-            for grand in grands {
+            for grand in kept_grands {
                 if chains.len() >= MAX_CHAINS {
                     truncated = true;
                     break 'callers;
                 }
-                chains.push(chain(caller, &[grand], Some(target)));
+                chains.push(self.chain(caller_index, &[grand], Some(target_index)));
             }
         }
         let callees = self.callee_sites(target_index);
@@ -226,8 +231,8 @@ impl SymbolIndex {
         }
         found
             .into_iter()
-            .filter_map(|index| self.symbols.get(index))
-            .map(site_of)
+            .filter(|index| self.symbols.get(*index).is_some())
+            .map(|index| self.site_of(index))
             .collect()
     }
 
@@ -281,24 +286,28 @@ impl SymbolIndex {
     }
 }
 
-fn chain(caller: &Symbol, grands: &[&Symbol], target: Option<&Symbol>) -> Vec<CallSite> {
-    let mut sites = Vec::new();
-    for grand in grands {
-        sites.push(site_of(grand));
+impl SymbolIndex {
+    fn chain(&self, caller: usize, grands: &[usize], target: Option<usize>) -> Vec<CallSite> {
+        let mut sites = Vec::new();
+        for &grand in grands {
+            sites.push(self.site_of(grand));
+        }
+        sites.push(self.site_of(caller));
+        if let Some(target) = target {
+            sites.push(self.site_of(target));
+        }
+        sites
     }
-    sites.push(site_of(caller));
-    if let Some(target) = target {
-        sites.push(site_of(target));
-    }
-    sites
-}
 
-fn site_of(symbol: &Symbol) -> CallSite {
-    CallSite {
-        name: symbol.name.clone(),
-        path: symbol.path.clone(),
-        line: symbol.start_line,
-        address: symbol.address.clone(),
+    fn site_of(&self, symbol_index: usize) -> CallSite {
+        let symbol = &self.symbols[symbol_index];
+        CallSite {
+            name: symbol.name.clone(),
+            path: symbol.path.clone(),
+            line: symbol.start_line,
+            address: symbol.address.clone(),
+            test: self.name_byte_is_test(symbol_index),
+        }
     }
 }
 

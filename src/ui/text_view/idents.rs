@@ -125,7 +125,7 @@ fn path_keyword_range(text: &str, char_idx: usize) -> Option<(String, usize, usi
     is_path_keyword(&name).then_some((name, start, end))
 }
 
-fn is_path_keyword(name: &str) -> bool {
+pub(super) fn is_path_keyword(name: &str) -> bool {
     matches!(name, "crate" | "self" | "super")
 }
 

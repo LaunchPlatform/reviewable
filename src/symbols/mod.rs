@@ -105,6 +105,8 @@ pub struct CallSite {
     pub path: String,
     pub line: u32,
     pub address: String,
+    /// This function is declared with `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
+    pub test: bool,
 }
 
 /// How one function reaches another.
@@ -134,6 +136,56 @@ pub struct CallPath {
     pub callees: Vec<CallSite>,
     pub truncated: bool,
     pub definitions: usize,
+}
+
+impl CallPath {
+    /// Callers that are tests are removed. A test above a production caller is
+    /// dropped from that chain. The production caller stays.
+    pub fn without_tests(&self) -> Self {
+        let mut chains: Vec<Vec<CallSite>> = Vec::new();
+        for chain in &self.chains {
+            let Some(next) = chain_without_tests(chain) else {
+                continue;
+            };
+            if chains.iter().any(|seen| same_chain(seen, &next)) {
+                continue;
+            }
+            chains.push(next);
+        }
+        Self {
+            chains,
+            ..self.clone()
+        }
+    }
+}
+
+fn chain_without_tests(chain: &[CallSite]) -> Option<Vec<CallSite>> {
+    let (target, callers) = chain.split_last()?;
+    let Some((direct, grands)) = callers.split_last() else {
+        return Some(chain.to_vec());
+    };
+    if direct.test {
+        return None;
+    }
+    let mut next = Vec::new();
+    for grand in grands {
+        if !grand.test {
+            next.push(grand.clone());
+        }
+    }
+    next.push(direct.clone());
+    next.push(target.clone());
+    Some(next)
+}
+
+fn same_chain(left: &[CallSite], right: &[CallSite]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left.name == right.name
+                && left.path == right.path
+                && left.line == right.line
+                && left.address == right.address
+        })
 }
 
 #[derive(Debug, Default)]

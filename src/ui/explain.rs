@@ -494,6 +494,51 @@ fn symbol_was_deleted(lines: &[DiffLine], name: &str) -> bool {
 }
 
 fn defines_name(line: &str, name: &str) -> bool {
+    preceded_by(line, name, is_def_keyword)
+}
+
+fn defines_fn(line: &str, name: &str) -> bool {
+    preceded_by(line, name, |word| matches!(word, "fn" | "function"))
+}
+
+/// A removed line can name a callable the review index no longer has.
+///
+/// The hovered line is enough when it is the definition. A call on another
+/// removed line still counts when the base text of this diff defines that
+/// function once. A name the review index can resolve does not need the old
+/// line number, which is not a byte in the review file.
+pub(super) fn removed_line_offers_toolbar(
+    index: &crate::symbols::SymbolIndex,
+    file: &str,
+    name: &str,
+    line_text: &str,
+    diff_lines: &[DiffLine],
+) -> bool {
+    if matches!(name, "crate" | "self" | "super") {
+        return false;
+    }
+    if defines_fn(line_text, name) {
+        return true;
+    }
+    if index.shows_toolbar_named(name, file) {
+        return true;
+    }
+    let mut defs = 0usize;
+    for line in diff_lines {
+        if !matches!(line.kind, LineKind::Removed | LineKind::Context) {
+            continue;
+        }
+        if defines_fn(&line.text, name) {
+            defs += 1;
+            if defs > 1 {
+                return false;
+            }
+        }
+    }
+    defs == 1
+}
+
+fn preceded_by(line: &str, name: &str, keyword: impl Fn(&str) -> bool) -> bool {
     if name.is_empty() {
         return false;
     }
@@ -507,7 +552,7 @@ fn defines_name(line: &str, name: &str) -> bool {
         let end = start + name.len();
         let prev_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
         let next_ok = end >= bytes.len() || !is_ident_byte(bytes[end]);
-        if prev_ok && next_ok && last_word(&line[..start]).is_some_and(is_def_keyword) {
+        if prev_ok && next_ok && last_word(&line[..start]).is_some_and(&keyword) {
             return true;
         }
         search = start + name.len().max(1);
@@ -1533,5 +1578,70 @@ mod tests {
             (ratio - kept).abs() < f32::EPSILON,
             "a drag inside the current pane moved the divider"
         );
+    }
+
+    #[test]
+    fn a_deleted_function_on_the_base_side_still_offers_the_toolbar() {
+        let temp = crate::test_support::TempDir::new("deleted-fn");
+        let source = "fn first_line() {}\nfn clip_line(line: &str) -> &str { line }\n";
+        std::fs::write(temp.join("lib.rs"), source).unwrap();
+        let index = crate::symbols::index_repo(&temp);
+        let parsed = parse_unified(
+            "\
+@@ -1,4 +1,2 @@
+ fn first_line() {}
+-fn last_line(text: &str) -> Option<&str> {
+-    last_line(text)
+-}
+ fn clip_line(line: &str) -> &str { line }
+",
+        );
+        let definition = "fn last_line(text: &str) -> Option<&str> {";
+        let call = "    last_line(text)";
+        assert!(
+            !index.shows_toolbar(
+                "last_line",
+                "lib.rs",
+                Some(2),
+                Some(3),
+                crate::symbols::NameRole::Value
+            ),
+            "the review index does not contain the deleted function"
+        );
+        assert!(super::removed_line_offers_toolbar(
+            &index,
+            "lib.rs",
+            "last_line",
+            definition,
+            &parsed.lines
+        ));
+        assert!(super::removed_line_offers_toolbar(
+            &index,
+            "lib.rs",
+            "last_line",
+            call,
+            &parsed.lines
+        ));
+        assert!(!super::removed_line_offers_toolbar(
+            &index,
+            "lib.rs",
+            "missing",
+            "    missing()",
+            &parsed.lines
+        ));
+        assert!(super::removed_line_offers_toolbar(
+            &index,
+            "lib.rs",
+            "first_line",
+            "    first_line()",
+            &[]
+        ));
+        assert!(!super::removed_line_offers_toolbar(
+            &index,
+            "lib.rs",
+            "crate",
+            "pub(crate) fn first_line() {}",
+            &parsed.lines
+        ));
     }
 }

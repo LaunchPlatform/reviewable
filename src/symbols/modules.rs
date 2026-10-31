@@ -50,6 +50,8 @@ pub(super) struct ModuleIndex {
     semantic_symbols: Vec<Symbol>,
     semantic_spans: Vec<SpanHit>,
     queries: Vec<AnalysisQuery>,
+    /// Function name bytes that carry `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
+    test_names: HashMap<String, HashSet<u32>>,
 }
 
 #[derive(Debug)]
@@ -72,8 +74,40 @@ impl super::SymbolIndex {
         self.modules.module_symbols = built.symbols;
         self.modules.module_spans = built.spans;
         self.modules.queries = built.queries;
+        self.modules.test_names = built.tests;
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
+    }
+
+    /// `symbol_index` is a `#[test]` function, including `tokio::test` and `async_std::test`.
+    pub(super) fn name_byte_is_test(&self, symbol_index: usize) -> bool {
+        let Some(&(file_index, packed_id)) = self.origin.get(symbol_index) else {
+            return false;
+        };
+        let Some(file) = self.files.get(file_index as usize) else {
+            return false;
+        };
+        let Some(packed) = file.model.symbols.get(packed_id as usize) else {
+            return false;
+        };
+        self.modules
+            .test_names
+            .get(&file.path)
+            .is_some_and(|bytes| bytes.contains(&packed.name_byte))
+    }
+
+    pub(crate) fn symbol_is_test(&self, symbol: &Symbol) -> bool {
+        let slot = self.symbols.iter().position(|item| {
+            if !symbol.address.is_empty() && item.address == symbol.address {
+                true
+            } else {
+                item.is_function()
+                    && item.name == symbol.name
+                    && item.path == symbol.path
+                    && item.start_line == symbol.start_line
+            }
+        });
+        slot.is_some_and(|index| self.name_byte_is_test(index))
     }
 
     pub fn semantic_queries(&self) -> &[AnalysisQuery] {
@@ -171,6 +205,7 @@ struct Built {
     symbols: Vec<Symbol>,
     spans: Vec<SpanHit>,
     queries: Vec<AnalysisQuery>,
+    tests: HashMap<String, HashSet<u32>>,
 }
 
 struct Mod {
@@ -223,6 +258,7 @@ struct FileInfo {
     paths: Vec<RawPath>,
     uses: Vec<AnalysisQuery>,
     methods: Vec<AnalysisQuery>,
+    tests: Vec<u32>,
 }
 
 fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
@@ -243,6 +279,7 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
         let mut paths = Vec::new();
         let mut uses = Vec::new();
         let mut methods = Vec::new();
+        let mut tests = Vec::new();
         harvest(
             tree.root_node(),
             source,
@@ -250,6 +287,7 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
             &mut paths,
             &mut uses,
             &mut methods,
+            &mut tests,
         );
         infos.insert(
             path.clone(),
@@ -259,6 +297,7 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
                 paths,
                 uses,
                 methods,
+                tests,
             },
         );
     }
@@ -315,10 +354,18 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
             push_query(&mut queries, &mut seen, ident.clone());
         }
     }
+    let mut tests = HashMap::new();
+    for (path, info) in &infos {
+        if info.tests.is_empty() {
+            continue;
+        }
+        tests.insert(path.clone(), info.tests.iter().copied().collect());
+    }
     Built {
         symbols,
         spans,
         queries,
+        tests,
     }
 }
 
@@ -327,6 +374,7 @@ fn empty_built() -> Built {
         symbols: Vec::new(),
         spans: Vec::new(),
         queries: Vec::new(),
+        tests: HashMap::new(),
     }
 }
 
@@ -468,7 +516,14 @@ fn harvest(
     raw_paths: &mut Vec<RawPath>,
     use_idents: &mut Vec<AnalysisQuery>,
     methods: &mut Vec<AnalysisQuery>,
+    tests: &mut Vec<u32>,
 ) {
+    if matches!(node.kind(), "function_item" | "function_signature_item")
+        && has_test_attribute(node, src)
+        && let Some(name) = node.child_by_field_name("name")
+    {
+        tests.push(name.start_byte() as u32);
+    }
     if node.kind() == "visibility_modifier"
         && let Some(raw) = visibility_path(node, src, file)
     {
@@ -507,8 +562,13 @@ fn harvest(
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        harvest(child, src, file, raw_paths, use_idents, methods);
+        harvest(child, src, file, raw_paths, use_idents, methods, tests);
     }
+}
+
+fn has_in_token(node: Node<'_>) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).any(|child| child.kind() == "in")
 }
 
 fn inside_visibility(node: Node<'_>) -> bool {
@@ -522,7 +582,12 @@ fn inside_visibility(node: Node<'_>) -> bool {
     false
 }
 
+/// `pub(crate)`, `pub(self)`, and `pub(super)` are visibility, not a path.
+/// `pub(in crate::ui)` is a path. The `in` token is what separates them.
 fn visibility_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
+    if !has_in_token(node) {
+        return None;
+    }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         if let Some(segments) = segments_of(child, src)
@@ -741,6 +806,54 @@ fn module_symbol(name: &str, path: &str, line: u32) -> Symbol {
         body: String::new(),
         body_start: 0,
         address: String::new(),
+    }
+}
+
+/// `#[test]` is a sibling before the function, the same way `#[path]` sits before `mod`.
+fn has_test_attribute(item: Node<'_>, src: &str) -> bool {
+    let mut prev = item.prev_named_sibling();
+    while let Some(node) = prev {
+        match node.kind() {
+            "attribute_item" => {
+                if attribute_is_test(node, src) {
+                    return true;
+                }
+                prev = node.prev_named_sibling();
+            }
+            "line_comment" | "block_comment" => prev = node.prev_named_sibling(),
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn attribute_is_test(item: Node<'_>, src: &str) -> bool {
+    let mut cursor = item.walk();
+    let Some(attr) = item
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "attribute")
+    else {
+        return false;
+    };
+    let mut names = attr.walk();
+    let Some(path) = attr.named_children(&mut names).next() else {
+        return false;
+    };
+    match path.kind() {
+        "identifier" => node_text(src, path) == "test",
+        "scoped_identifier" => {
+            let Some(name) = path.child_by_field_name("name") else {
+                return false;
+            };
+            if node_text(src, name) != "test" {
+                return false;
+            }
+            let Some(head) = path.child_by_field_name("path") else {
+                return false;
+            };
+            matches!(node_text(src, head), "tokio" | "async_std")
+        }
+        _ => false,
     }
 }
 

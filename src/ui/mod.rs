@@ -222,6 +222,8 @@ struct IdentHit {
     role: NameRole,
     /// Diff side this pointer belongs to. Absent on a plain file.
     explain: Option<explain::ExplainPane>,
+    /// Text of a removed diff line. The review index does not contain this revision.
+    removed_line: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

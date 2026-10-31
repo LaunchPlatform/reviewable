@@ -100,9 +100,34 @@ impl SymbolIndex {
         role: NameRole,
     ) -> bool {
         self.resolve_at_column(name, from_file, line, column, role)
-            .is_some_and(|resolved| {
-                resolved.unique && !resolved.best.is_binding() && !resolved.best.is_field()
-            })
+            .is_some_and(|resolved| toolbar_symbol(name, resolved.best) && resolved.unique)
+    }
+
+    /// A unique toolbar symbol, ignoring a column that belongs to another revision.
+    ///
+    /// A removed diff line is numbered in the base file. That number is not a
+    /// byte in the review file, so scope lookup at that column is the wrong file.
+    pub fn shows_toolbar_named(&self, name: &str, from_file: &str) -> bool {
+        if is_path_keyword(name) {
+            return false;
+        }
+        let Some(hits) = self.by_name.get(name) else {
+            return false;
+        };
+        let symbols: Vec<&Symbol> = hits
+            .iter()
+            .map(|index| &self.symbols[*index])
+            .filter(|symbol| toolbar_symbol(name, symbol))
+            .collect();
+        let same: Vec<&Symbol> = symbols
+            .iter()
+            .copied()
+            .filter(|symbol| symbol.path == from_file)
+            .collect();
+        if same.len() == 1 {
+            return true;
+        }
+        same.is_empty() && symbols.len() == 1
     }
 
     /// The definition that sits on this line, with the other matches listed.
@@ -376,6 +401,10 @@ impl SymbolIndex {
             .take(8)
             .collect()
     }
+}
+
+fn toolbar_symbol(name: &str, symbol: &Symbol) -> bool {
+    !symbol.is_binding() && !symbol.is_field() && !(is_path_keyword(name) && !symbol.is_function())
 }
 
 fn kept_kind(symbol: &PackedSym, role: NameRole) -> bool {

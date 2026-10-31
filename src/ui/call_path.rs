@@ -20,14 +20,35 @@ pub(super) const PATH_ICON_NAME: &str = "path";
 #[derive(Clone, Debug)]
 pub(in crate::ui) struct CallPathView {
     pub path: CallPath,
+    /// Every caller, including tests.
     pub diagram: Diagram,
+    /// Test callers removed. This is what the panel draws until Show tests is on.
+    pub production: Diagram,
 }
 
 impl CallPathView {
     pub(in crate::ui) fn new(path: CallPath, index: &SymbolIndex) -> Self {
+        let production = crate::graph::diagram(&path.without_tests(), index);
         let diagram = crate::graph::diagram(&path, index);
-        Self { path, diagram }
+        Self {
+            path,
+            diagram,
+            production,
+        }
     }
+}
+
+pub(super) fn included_diagram(view: &CallPathView, show_tests: bool) -> &Diagram {
+    if show_tests {
+        &view.diagram
+    } else {
+        &view.production
+    }
+}
+
+/// No stored choice means tests stay hidden.
+pub(super) fn remembered_show_tests(stored: Option<bool>) -> bool {
+    stored.unwrap_or(false)
 }
 
 pub(in crate::ui) struct CallPathProps<'a> {
@@ -63,17 +84,22 @@ pub(in crate::ui) struct CallPathReport {
 /// so a host that shows two diagrams wraps each in its own `push_id`.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallPathReport {
     let path = &props.view.path;
-    let drawn = &props.view.diagram;
     let mut report = CallPathReport::default();
     let events = &mut report.events;
     ui.label(egui::RichText::new(format!("How code reaches {}", path.target)).strong());
+    let tests_id = ui.make_persistent_id("call-path-show-tests");
+    let mut show_tests = remembered_show_tests(ui.data(|data| data.get_temp(tests_id)));
+    if ui.checkbox(&mut show_tests, "Show tests").changed() {
+        ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
+    }
+    let drawn = included_diagram(props.view, show_tests);
     if path.definitions > 1 {
         ui.label(format!(
             "{} definitions share the name {}. This graph is only the callers and callees of this one.",
             path.definitions, path.target
         ));
     }
-    if path.chains.is_empty() {
+    if drawn.paths.is_empty() {
         ui.label("No callers found in the scanned files.");
     }
     let path_count = drawn.paths.len();
@@ -244,6 +270,9 @@ fn paint_path_list(
                             .small_button(&node.name)
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked();
+                        if node.test {
+                            ui.label(egui::RichText::new("test").small().weak());
+                        }
                         if clicked && !node.path.is_empty() && node.line > 0 {
                             events.push(CallPathEvent::Open {
                                 path: node.path.clone(),
@@ -746,12 +775,17 @@ pub(super) fn paint_node(
         egui::FontId::proportional(13.0),
         name_color,
     );
+    let kind = if node.test {
+        "test"
+    } else {
+        node.kind.as_str()
+    };
     paint_fitted_label(
         ui,
         rect.center().x,
         rect.bottom() - 22.0,
         inner,
-        &node.kind,
+        kind,
         egui::FontId::proportional(11.0),
         kind_color,
     );
@@ -1620,6 +1654,7 @@ mod tests {
             path: "src/walk.rs".to_owned(),
             line,
             address: address.to_owned(),
+            test: false,
         }
     }
 
@@ -1689,5 +1724,90 @@ mod tests {
             &mut cmds,
         );
         cmds
+    }
+
+    #[test]
+    fn test_callers_are_marked_and_hidden_until_requested() {
+        let temp = crate::test_support::TempDir::new("test-callers");
+        std::fs::write(
+            temp.join("lib.rs"),
+            "\
+fn target() {}
+fn production() { target(); }
+#[cfg(test)]
+fn helper() { target(); }
+#[test]
+fn checks_target() { target(); }
+#[tokio::test]
+async fn checks_tokio() { target(); }
+#[async_std::test]
+async fn checks_async_std() { target(); }
+#[test]
+fn checks_via_production() { production(); }
+",
+        )
+        .unwrap();
+        let index = crate::symbols::index_repo(&temp);
+        let target = index
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "target" && symbol.is_function())
+            .expect("target");
+        let path = index.call_path_for(&target.address);
+        let direct = |name: &str| {
+            path.chains.iter().find_map(|chain| {
+                let caller = chain.iter().rev().nth(1)?;
+                (caller.name == name).then_some(caller)
+            })
+        };
+        let checks = direct("checks_target").expect("test caller");
+        assert!(checks.test, "a #[test] caller is not a normal caller");
+        assert!(direct("checks_tokio").is_some_and(|site| site.test));
+        assert!(direct("checks_async_std").is_some_and(|site| site.test));
+        let helper = direct("helper").expect("cfg(test) helper");
+        assert!(!helper.test);
+        let production = direct("production").expect("production caller");
+        assert!(!production.test);
+        let view = super::CallPathView::new(path, &index);
+        let shown = super::included_diagram(&view, super::remembered_show_tests(None));
+        assert!(
+            shown
+                .nodes
+                .iter()
+                .all(|node| node.name != "checks_target" && node.name != "checks_tokio"),
+            "the default filter kept a test caller"
+        );
+        assert!(
+            shown
+                .nodes
+                .iter()
+                .any(|node| node.name == "production" && !node.test)
+        );
+        assert!(
+            shown
+                .nodes
+                .iter()
+                .any(|node| node.name == "helper" && !node.test)
+        );
+        assert!(
+            view.diagram
+                .nodes
+                .iter()
+                .any(|node| node.name == "checks_target" && node.test)
+        );
+        assert!(
+            view.diagram
+                .paths
+                .iter()
+                .flatten()
+                .any(|node| node.name == "checks_target" && node.test)
+        );
+        let with_tests = super::included_diagram(&view, true);
+        assert!(
+            with_tests
+                .nodes
+                .iter()
+                .any(|node| node.name == "checks_target" && node.test)
+        );
     }
 }

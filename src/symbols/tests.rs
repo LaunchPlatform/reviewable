@@ -2001,6 +2001,16 @@ fn ui() {}
     assert!(crate_hit.unique);
     assert_eq!(crate_hit.best.path, "src/lib.rs");
     assert_eq!(crate_hit.best.start_line, 1);
+    assert!(
+        !index.shows_toolbar(
+            "crate",
+            "src/lib.rs",
+            Some(line),
+            Some(crate_col),
+            NameRole::Value
+        ),
+        "a module keyword is not a call"
+    );
 
     let fn_line = "fn ui() {}";
     let fn_hit = index
@@ -2014,6 +2024,57 @@ fn ui() {}
     assert!(fn_hit.unique);
     assert_eq!(fn_hit.best.kind, "function");
     assert_eq!(fn_hit.best.path, "src/lib.rs");
+}
+
+#[test]
+fn visibility_shorthand_is_not_a_module_path() {
+    let outer = "\
+pub(crate) fn hidden() {}
+pub(super) fn up() {}
+pub(self) fn local() {}
+pub(in super) fn via_in() {}
+";
+    let temp = TempDir::with_files(
+        "vis-shorthand",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "mod outer;\n"),
+            ("src/outer.rs", outer),
+        ],
+    );
+    let index = index_repo(&temp);
+    for (name, line_text) in [
+        ("crate", "pub(crate) fn hidden() {}"),
+        ("super", "pub(super) fn up() {}"),
+        ("self", "pub(self) fn local() {}"),
+    ] {
+        let line = line_of(outer, line_text);
+        let col = u32::try_from(line_text.find(name).unwrap()).unwrap();
+        assert!(
+            index
+                .resolve_at_byte(name, "src/outer.rs", line, col)
+                .is_none(),
+            "{name} in {line_text} is visibility, not a path"
+        );
+        assert!(!index.shows_toolbar(name, "src/outer.rs", Some(line), Some(col), NameRole::Value));
+    }
+    let via = "pub(in super) fn via_in() {}";
+    let line = line_of(outer, via);
+    let col = u32::try_from(via.find("super").unwrap()).unwrap();
+    let hit = index
+        .resolve_at_byte("super", "src/outer.rs", line, col)
+        .expect("pub(in super)");
+    assert_eq!(hit.best.path, "src/lib.rs");
+    assert!(!index.shows_toolbar(
+        "super",
+        "src/outer.rs",
+        Some(line),
+        Some(col),
+        NameRole::Value
+    ));
 }
 
 #[test]

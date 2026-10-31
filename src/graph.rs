@@ -16,6 +16,8 @@ pub struct CallNode {
     pub path: String,
     pub line: u32,
     pub target: bool,
+    /// This function is a `#[test]` (or `tokio::test` / `async_std::test`).
+    pub test: bool,
     /// 0 is an earlier visit. 1 is the chain's sink. A recursive target keeps both.
     occurrence: u8,
 }
@@ -28,6 +30,7 @@ pub struct PlacedNode {
     pub path: String,
     pub line: u32,
     pub target: bool,
+    pub test: bool,
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -139,6 +142,7 @@ fn upsert(
         path: site.path.clone(),
         line: site.line,
         target,
+        test: site.test,
         occurrence: u8::from(sink),
     };
     upsert_node(nodes, node)
@@ -151,6 +155,9 @@ fn upsert_node(nodes: &mut Vec<CallNode>, node: CallNode) -> usize {
     {
         if node.target {
             nodes[slot].target = true;
+        }
+        if node.test {
+            nodes[slot].test = true;
         }
         return slot;
     }
@@ -197,6 +204,7 @@ fn node_for_target(path: &CallPath, index: &SymbolIndex) -> CallNode {
             path: symbol.path.clone(),
             line: symbol.start_line,
             target: true,
+            test: index.symbol_is_test(symbol),
             occurrence: 1,
         };
     }
@@ -216,6 +224,7 @@ fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
             path: symbol.path.clone(),
             line: symbol.start_line,
             target: true,
+            test: index.symbol_is_test(symbol),
             occurrence: 1,
         }
     } else {
@@ -226,6 +235,7 @@ fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
             path: String::new(),
             line: 0,
             target: true,
+            test: false,
             occurrence: 1,
         }
     }
@@ -346,6 +356,7 @@ fn place(nodes: &[CallNode], edges: &[(usize, usize, CallEdgeKind)]) -> Placed {
                 path: node.path.clone(),
                 line: node.line,
                 target: node.target,
+                test: node.test,
                 x,
                 y,
                 w,
@@ -563,6 +574,7 @@ mod tests {
             path: "src/lib.rs".to_owned(),
             line,
             address: String::new(),
+            test: false,
         }
     }
 

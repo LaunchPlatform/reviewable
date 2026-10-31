@@ -192,6 +192,7 @@ pub(super) fn show_deletion_frame(
                                             0,
                                             Some(LineKind::Removed),
                                         ),
+                                        removed_line: Some(line.text.to_owned()),
                                     });
                                 }
                             }

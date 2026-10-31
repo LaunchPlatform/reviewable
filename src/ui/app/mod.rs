@@ -438,10 +438,25 @@ impl eframe::App for super::ReviewApp {
         }
         let hover_hit = hit.as_ref().map(|hit| {
             let toolbar_ok = self.session.as_ref().is_some_and(|session| {
-                session.index_ready
-                    && session
-                        .index
-                        .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
+                if !session.index_ready {
+                    return false;
+                }
+                if let Some(text) = &hit.removed_line {
+                    let lines = match &session.center {
+                        Center::Diff { parsed, .. } => parsed.lines.as_slice(),
+                        _ => &[],
+                    };
+                    return super::explain::removed_line_offers_toolbar(
+                        &session.index,
+                        &hit.file,
+                        &hit.name,
+                        text,
+                        lines,
+                    );
+                }
+                session
+                    .index
+                    .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
             });
             super::text_view::HoverHit {
                 name: hit.name.clone(),

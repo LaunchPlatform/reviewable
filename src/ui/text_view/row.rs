@@ -324,6 +324,7 @@ pub(super) fn paint_row(
                     && activation == SymbolActivation::LocalJump
                     && pointer_wants_jump(env.pointer.jump, env.pointer.double),
                 new_tab: response.clicked() && activation == SymbolActivation::NewTab,
+                removed_line: (span.kind == Some(LineKind::Removed)).then(|| span.text.to_owned()),
             });
         }
         x += width;
@@ -349,7 +350,9 @@ pub(super) fn paint_row(
                 ui.close();
             }
             if let Some(ident) = env.code.menu_ident.clone() {
-                if ui.button("Call path to here").clicked() {
+                if !super::idents::is_path_keyword(&ident.name)
+                    && ui.button("Call path to here").clicked()
+                {
                     env.code.menu_pick = Some(MenuPick::CallPath {
                         name: ident.name.clone(),
                         file: ident.file.clone(),

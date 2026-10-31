@@ -179,6 +179,7 @@ pub(in crate::ui) fn call_path(target: &str, chains: &[&[&str]]) -> CallPath {
         path: "src/symbols.rs".to_owned(),
         line,
         address: format!("reviewable://commit/abc/src/symbols.rs#sym/fn:{name}@b{line}"),
+        test: false,
     };
     CallPath {
         target: target.to_owned(),
@@ -213,6 +214,7 @@ pub(in crate::ui) fn shared_edge_view() -> CallPathView {
         path: "src/lib.rs".to_owned(),
         line,
         address: format!("reviewable://commit/abc/src/lib.rs#sym/fn:{name}@b1"),
+        test: false,
     };
     let path = CallPath {
         target: "target".to_owned(),
