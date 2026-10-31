@@ -102,7 +102,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
         ));
     }
     if drawn.paths.is_empty() {
-        ui.label("No callers found in the scanned files.");
+        ui.label("No callers found.");
     }
     let path_count = drawn.paths.len();
     let fitted = crate::graph::fit_to_width(drawn, (ui.available_width() - 12.0).max(1.0));
@@ -157,7 +157,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     stroke_edge_arrows(ui, path_rect, &fitted, &listed.arrows, &painted.focus.edges);
     store_edge_pin(ui, pin_id, pin.as_ref());
     if path.truncated {
-        ui.label("Caller scan stopped early.");
+        ui.label("Not every caller is shown.");
     }
     report
 }

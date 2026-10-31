@@ -46,7 +46,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn open_input(&mut self) {
         let text = self.path_input.trim();
         if text.is_empty() {
-            self.error = Some("Enter a path to a Git working tree.".to_owned());
+            self.error = Some("Enter a path to a repository.".to_owned());
             return;
         }
         match crate::git::open_repo(Path::new(text)) {

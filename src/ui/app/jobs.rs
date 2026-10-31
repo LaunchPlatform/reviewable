@@ -108,7 +108,7 @@ impl crate::ui::ReviewApp {
         let generation = self.generation;
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.analysis_cancel = Some(std::sync::Arc::clone(&cancel));
-        "Running rust-analyzer...".clone_into(&mut self.analysis_note);
+        "Resolving names…".clone_into(&mut self.analysis_note);
         let (tx, rx) = std::sync::mpsc::channel();
         match std::thread::Builder::new()
             .name("reviewable-rust-analyzer".to_owned())
@@ -121,7 +121,7 @@ impl crate::ui::ReviewApp {
                 self.analysis_wait = Some(crate::ui::AnalysisWait { generation, rx });
             }
             Err(err) => {
-                self.analysis_note = format!("Could not start rust-analyzer: {err}");
+                self.analysis_note = format!("Could not resolve names: {err}");
             }
         }
     }
@@ -144,7 +144,7 @@ impl crate::ui::ReviewApp {
                         if let Some(session) = &mut self.session {
                             session.index.set_semantic(links);
                         }
-                        "Full index".clone_into(&mut self.analysis_note);
+                        self.analysis_note.clear();
                     }
                     crate::analysis::AnalysisOutcome::Failed(message) => {
                         self.analysis_note = message;

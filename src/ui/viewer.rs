@@ -49,7 +49,6 @@ pub(super) struct LineAttachment {
     pub(super) key: u64,
     pub(super) editing: bool,
     pub(super) body_lines: usize,
-    pub(super) has_address: bool,
     pub(super) question: bool,
 }
 
@@ -199,13 +198,10 @@ pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
     const FRAME: f32 = 8.0;
     const INSET: f32 = 2.0;
     let mut items = 1u32;
-    if note.has_address {
-        items += 1;
-    }
     if note.editing {
-        // The draft always shows the question checkbox, the editor, and the
-        // "not uploaded" line. The editor is one row until the text is longer.
-        items += 2;
+        // The draft always shows the question checkbox. The editor is one row
+        // until the text is longer.
+        items += 1;
         items += u32::try_from(note.body_lines.max(1)).unwrap_or(1);
     } else {
         if note.question {
@@ -217,7 +213,9 @@ pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
     let rows = items as f32;
     // egui inserts the gap between widgets, not after the last one inside the frame.
     let gaps = items.saturating_sub(1) as f32 * GAP;
-    FRAME * 2.0 + INSET * 2.0 + rows * ROW + gaps
+    // A multiline editor is a few pixels taller than a text row.
+    let editor_pad = if note.editing { 6.0 } else { 0.0 };
+    FRAME * 2.0 + INSET * 2.0 + rows * ROW + gaps + editor_pad
 }
 
 pub(super) fn layout_document(
@@ -399,7 +397,6 @@ mod tests {
             key,
             editing: false,
             body_lines: 1,
-            has_address: false,
             question: false,
         }
     }
@@ -627,11 +624,8 @@ mod tests {
     #[test]
     fn two_notes_on_one_line_do_not_leave_a_hole_between_them() {
         let mapped = map_file(20);
-        let mut first = note(1, 0, 10, 0, false);
-        first.has_address = true;
-        first.body_lines = 1;
+        let first = note(1, 0, 10, 0, false);
         let mut second = note(2, 0, 10, 1, false);
-        second.has_address = true;
         second.body_lines = 0;
         let layout = layout_document(&mapped, &[first, second], 18.0, review_block_height);
         let earlier = layout.strip_for_key(1).expect("first note");

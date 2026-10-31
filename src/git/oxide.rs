@@ -289,9 +289,7 @@ pub(super) fn file_diff(
     // A missing path is `Ok(None)`. Both sides missing is a failed read, not
     // an empty file. `prefer_gix` then runs the git binary.
     if old_bytes.is_none() && new_bytes.is_none() {
-        return Err(GitError::Message(
-            "gitoxide could not read either side of this file".to_owned(),
-        ));
+        return Err(GitError::Message("Could not read this file.".to_owned()));
     }
     diff_sides(old_bytes.as_deref(), new_bytes.as_deref(), context)
 }

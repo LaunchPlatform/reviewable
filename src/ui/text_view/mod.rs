@@ -175,7 +175,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             ui.monospace(path);
             ui.label("diff");
             if *fallback {
-                ui.label("gitoxide could not read this diff, so the git binary loaded it.");
+                ui.label("Loaded with git.");
             }
             ui.selectable_value(mode, DiffMode::Unified, "Unified");
             ui.selectable_value(mode, DiffMode::Split, "Split");
@@ -187,9 +187,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             path, truncated, ..
         } => {
             ui.monospace(path);
-            ui.label("working tree, read only");
+            ui.label("Read only");
             if *truncated {
-                ui.label("first 1 MB");
+                ui.label("Showing the first 1 MB.");
             }
             if ui.button("Note on this file").clicked() {
                 cmds.push(Cmd::FileNote);
@@ -199,11 +199,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             ui.label("No file selected");
         }
     });
-    if ui
-        .button(format!("Notes ({note_count})"))
-        .on_hover_text("Notes stored on this machine")
-        .clicked()
-    {
+    if ui.button(format!("Notes ({note_count})")).clicked() {
         cmds.push(Cmd::ToggleNotes);
     }
     let drawn = view_key(session, *mode);
@@ -330,9 +326,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
 
 pub(super) fn empty_state(ui: &mut egui::Ui) {
     ui.add_space(24.0);
-    ui.label("Open a Git working tree.");
-    ui.label("Pass a path to cargo run, type one above, or use Browse.");
-    ui.monospace("cargo run -- path/to/repo");
+    ui.label("Open a repository.");
+    ui.label("Type a path above, or use Browse.");
 }
 
 pub(super) fn show_diff(

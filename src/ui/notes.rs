@@ -1,7 +1,6 @@
-//! Review notes kept on this machine.
+//! Review notes.
 //!
-//! A range note is a block between code lines. The list below is the same
-//! notes, gathered in one place. Nothing here is uploaded.
+//! A range note is a block between code lines. The list is those notes in one place.
 
 use super::viewer::DRAFT_KEY;
 use super::viewer::LineAttachment;
@@ -15,18 +14,17 @@ pub(in crate::ui) enum NotesEvent {
     Close,
 }
 
-/// The "Notes on this machine" window over `notes`. The host keeps it open.
+/// The notes window. The host keeps it open.
 pub(in crate::ui) fn notes_window(ui: &egui::Ui, notes: &[Note]) -> Vec<NotesEvent> {
     let mut open = true;
     let mut events = Vec::new();
-    egui::Window::new("Notes on this machine")
+    egui::Window::new("Notes")
         .id(ui.make_persistent_id("notes-window"))
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
         .default_width(420.0)
         .show(ui.ctx(), |ui| {
-            ui.label("Nothing in this list is uploaded.");
             if notes.is_empty() {
                 ui.label("No notes yet.");
                 return;
@@ -37,9 +35,6 @@ pub(in crate::ui) fn notes_window(ui: &egui::Ui, notes: &[Note]) -> Vec<NotesEve
                     for (index, note) in notes.iter().enumerate() {
                         ui.separator();
                         ui.label(place_label(note));
-                        if !note.address.is_empty() {
-                            ui.monospace(&note.address);
-                        }
                         if note.question {
                             ui.label("Question");
                         }
@@ -48,8 +43,8 @@ pub(in crate::ui) fn notes_window(ui: &egui::Ui, notes: &[Note]) -> Vec<NotesEve
                         }
                         ui.push_id(index, |ui| {
                             if note.submitted {
-                                ui.label("Submitted on this machine");
-                            } else if ui.button("Mark submitted on this machine").clicked() {
+                                ui.label("Done");
+                            } else if ui.button("Mark done").clicked() {
                                 events.push(NotesEvent::MarkSubmitted(index));
                             }
                         });
@@ -90,7 +85,6 @@ pub(super) fn inline_attachments(
             key: u64::try_from(index).unwrap_or(0),
             editing: false,
             body_lines: note_text_rows(&note.body),
-            has_address: !note.address.is_empty(),
             question: note.question,
         });
     }
@@ -104,7 +98,6 @@ pub(super) fn inline_attachments(
             key: DRAFT_KEY,
             editing: true,
             body_lines: note_text_rows(&draft.body),
-            has_address: !draft.address.is_empty(),
             question: draft.question,
         });
     }
@@ -147,34 +140,21 @@ fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
     let mut cancel = false;
     if let Some(draft) = state.draft.as_mut() {
         ui.label(draft_place(draft));
-        if !draft.address.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&draft.address)
-                        .monospace()
-                        .size(11.0)
-                        .color(egui::Color32::from_gray(170)),
-                )
-                .wrap_mode(egui::TextWrapMode::Wrap),
-            );
-        }
-        ui.checkbox(&mut draft.question, "Question")
-            .on_hover_text("Stored on this machine. Not sent to a language model.");
+        ui.checkbox(&mut draft.question, "Question");
         let rows = note_text_rows(&draft.body).max(1);
         let edit = ui.add(
             egui::TextEdit::multiline(&mut draft.body)
                 .desired_width(ui.available_width())
                 .desired_rows(rows)
-                .hint_text("Stays on this machine"),
+                .hint_text("Note"),
         );
         *state.edit_id = Some(edit.id);
         if *state.draft_focus {
             edit.request_focus();
             *state.draft_focus = false;
         }
-        ui.label("This note is not uploaded.");
         ui.horizontal(|ui| {
-            if ui.button("Save on this machine").clicked() {
+            if ui.button("Save").clicked() {
                 save = true;
             }
             if ui.button("Cancel").clicked() {
@@ -200,17 +180,6 @@ fn paint_saved(ui: &mut egui::Ui, key: u64, state: &mut NoteUi<'_>) {
     let mut mark = false;
     if let Some(note) = state.notes.get(index) {
         ui.label(place_label(note));
-        if !note.address.is_empty() {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(&note.address)
-                        .monospace()
-                        .size(11.0)
-                        .color(egui::Color32::from_gray(170)),
-                )
-                .wrap_mode(egui::TextWrapMode::Wrap),
-            );
-        }
         if note.question {
             ui.label("Question");
         }
@@ -218,8 +187,8 @@ fn paint_saved(ui: &mut egui::Ui, key: u64, state: &mut NoteUi<'_>) {
             ui.label(&note.body);
         }
         if note.submitted {
-            ui.label("Submitted on this machine");
-        } else if ui.button("Mark submitted on this machine").clicked() {
+            ui.label("Done");
+        } else if ui.button("Mark done").clicked() {
             mark = true;
         }
     }

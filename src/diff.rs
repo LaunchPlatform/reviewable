@@ -67,7 +67,7 @@ pub fn parse_unified(diff: &str) -> ParsedDiff {
     if binary {
         note = Some("Binary file. No text diff.".to_owned());
     } else if truncated {
-        note = Some("Diff truncated so the view stays responsive.".to_owned());
+        note = Some("This diff was shortened.".to_owned());
     }
 
     let mut lines = Vec::new();

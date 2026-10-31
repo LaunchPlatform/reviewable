@@ -225,7 +225,7 @@ fn explain_analyzer_failure(text: &str) -> String {
         return "rust-analyzer is not installed for this project's toolchain. In this project, run rustup component add rust-analyzer.".to_owned();
     }
     match first_line(text) {
-        Some(line) => format!("rust-analyzer failed to start. {line}"),
+        Some(line) => format!("Could not resolve names. {line}"),
         None => "rust-analyzer is not installed. Run rustup component add rust-analyzer, then choose Trust project again.".to_owned(),
     }
 }
@@ -235,8 +235,8 @@ fn exited_message(stderr: &str) -> String {
         return explain_analyzer_failure(stderr);
     }
     match failure_line(stderr) {
-        Some(line) => format!("rust-analyzer exited. {line}"),
-        None => "rust-analyzer exited before it answered. Navigation stays on syntax.".to_owned(),
+        Some(line) => format!("Name resolution stopped. {line}"),
+        None => "Name resolution stopped.".to_owned(),
     }
 }
 
@@ -916,7 +916,7 @@ stack backtrace:
         let Ok(output) = listed else {
             let message = super::resolve_rust_analyzer(&root).unwrap_err();
             assert!(
-                message.contains("not installed") || message.contains("failed to start"),
+                message.contains("not installed") || message.contains("Could not resolve names"),
                 "{message}"
             );
             assert!(!message.contains("exited"), "{message}");

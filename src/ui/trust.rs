@@ -1,4 +1,4 @@
-//! The first-open banner. Syntax only until the project is trusted.
+//! The first-open banner. Names from the files until the project is trusted.
 
 use super::kit::phosphor_icon;
 
@@ -11,7 +11,7 @@ pub(in crate::ui) enum TrustBannerEvent {
 pub(in crate::ui) const BANNER_TITLE: &str = "Trust this project?";
 
 pub(in crate::ui) fn banner_body() -> &'static str {
-    "Syntax only keeps navigation on the parser. That includes Rust module paths such as pub(in crate::ui). Trusting this project also runs rust-analyzer for imports, types, and macros. Build scripts and procedural macros stay off."
+    "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Build scripts and procedural macros stay off."
 }
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui) -> TrustBannerEvent {
@@ -32,7 +32,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui) -> TrustBannerEvent {
                 if ui.button("Trust project").clicked() {
                     event = TrustBannerEvent::Trust;
                 }
-                if ui.button("Syntax only").clicked() {
+                if ui.button("Names only").clicked() {
                     event = TrustBannerEvent::Syntax;
                 }
             });
@@ -43,10 +43,12 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui) -> TrustBannerEvent {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn banner_calls_the_limited_mode_syntax_only() {
+    fn banner_explains_what_trust_adds() {
         let body = super::banner_body();
-        assert!(body.contains("Syntax only"));
-        assert!(body.contains("rust-analyzer"));
+        assert!(body.contains("imports"));
+        assert!(body.contains("macros"));
+        assert!(!body.to_lowercase().contains("rust-analyzer"));
+        assert!(!body.to_lowercase().contains("parser"));
         assert!(!body.to_lowercase().contains("untrusted"));
     }
 }

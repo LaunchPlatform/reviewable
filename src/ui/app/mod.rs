@@ -94,7 +94,7 @@ impl super::ReviewApp {
             ui.label(egui::RichText::new("Reviewable").strong());
             let edit = egui::TextEdit::singleline(&mut self.path_input)
                 .desired_width(280.0)
-                .hint_text("Path to a Git working tree");
+                .hint_text("Path to a repository");
             let response = ui.add(edit);
             self.path_edit_id = Some(response.id);
             if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
@@ -125,26 +125,23 @@ impl super::ReviewApp {
                 let truncated = session.tree_truncated;
                 ui.label(&session.compare_note);
                 if truncated {
-                    ui.label("File tree truncated.");
+                    ui.label("Some folders are not listed.");
                 }
                 match trust {
                     crate::analysis::TrustChoice::Ask => {
-                        ui.label("Syntax only until you choose.");
+                        ui.label("Choose whether to trust this project.");
                     }
                     crate::analysis::TrustChoice::Syntax => {
-                        ui.label("Syntax only");
+                        ui.label("Names only");
                         if ui.button("Trust project").clicked() {
                             cmds.push(Cmd::TrustProject);
                         }
                     }
                     crate::analysis::TrustChoice::Trusted => {
-                        let note = if analysis_note.is_empty() {
-                            "Full index"
-                        } else {
-                            analysis_note.as_str()
-                        };
-                        ui.label(note);
-                        if ui.button("Syntax only").clicked() {
+                        if !analysis_note.is_empty() {
+                            ui.label(&analysis_note);
+                        }
+                        if ui.button("Names only").clicked() {
                             cmds.push(Cmd::SyntaxOnly);
                         }
                     }

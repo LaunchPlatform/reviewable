@@ -56,7 +56,7 @@ pub(super) fn diff_sides(
         Ok(text)
     } else {
         Err(GitError::Message(
-            "gitoxide returned an empty diff for a changed file".to_owned(),
+            "Could not build a diff for this file.".to_owned(),
         ))
     }
 }
