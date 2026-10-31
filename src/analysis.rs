@@ -14,8 +14,11 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
+use std::process::ChildStderr;
 use std::process::Command;
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -125,10 +128,9 @@ pub fn index_with_rust_analyzer(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
 ) -> AnalysisOutcome {
-    let Some(bin) = rust_analyzer_bin() else {
-        return AnalysisOutcome::Failed(
-            "rust-analyzer is not installed. Navigation stays on syntax.".to_owned(),
-        );
+    let bin = match resolve_rust_analyzer(root) {
+        Ok(bin) => bin,
+        Err(message) => return AnalysisOutcome::Failed(message),
     };
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     match drive(&bin, &root, files, queries, cancel) {
@@ -137,28 +139,146 @@ pub fn index_with_rust_analyzer(
     }
 }
 
-fn rust_analyzer_bin() -> Option<PathBuf> {
-    if command_ok("rust-analyzer") {
-        return Some(PathBuf::from("rust-analyzer"));
+/// The rust-analyzer binary for `root`'s toolchain.
+///
+/// `rust-analyzer` on `PATH` is usually a rustup proxy. Starting it with the
+/// project as its working directory makes rustup select `rust-toolchain.toml`.
+/// If that toolchain has no rust-analyzer component, the proxy prints an error
+/// and exits. `rustup which` returns the real binary for that toolchain, so
+/// the proxy is not what we spawn.
+fn resolve_rust_analyzer(root: &Path) -> Result<PathBuf, String> {
+    if let Some(path) = which_in(root) {
+        return Ok(path);
     }
-    if let Some(path) = std::env::var_os("HOME") {
-        let candidate = PathBuf::from(path).join(".cargo/bin/rust-analyzer");
-        if candidate.is_file() {
-            return Some(candidate);
+    for candidate in direct_candidates() {
+        if version_ok(&candidate, root) {
+            return Ok(candidate);
         }
     }
-    let candidate = PathBuf::from("/usr/local/cargo/bin/rust-analyzer");
-    candidate.is_file().then_some(candidate)
+    Err(explain_analyzer_failure(&project_version_text(root)))
 }
 
-fn command_ok(name: &str) -> bool {
-    Command::new(name)
+fn which_in(root: &Path) -> Option<PathBuf> {
+    let output = Command::new("rustup")
+        .args(["which", "rust-analyzer"])
+        .current_dir(root)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let path = PathBuf::from(text.trim());
+    path.is_file().then_some(path)
+}
+
+fn direct_candidates() -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from("rust-analyzer")];
+    if let Some(home) = std::env::var_os("HOME") {
+        paths.push(PathBuf::from(home).join(".cargo/bin/rust-analyzer"));
+    }
+    paths.push(PathBuf::from("/usr/local/cargo/bin/rust-analyzer"));
+    paths
+}
+
+fn version_ok(bin: &Path, root: &Path) -> bool {
+    Command::new(bin)
         .arg("--version")
+        .current_dir(root)
+        .env_remove("RUSTUP_TOOLCHAIN")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|status| status.success())
+}
+
+fn project_version_text(root: &Path) -> String {
+    let Ok(output) = Command::new("rust-analyzer")
+        .arg("--version")
+        .current_dir(root)
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+    else {
+        return String::new();
+    };
+    let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
+    text.push('\n');
+    text.push_str(&String::from_utf8_lossy(&output.stdout));
+    text
+}
+
+fn explain_analyzer_failure(text: &str) -> String {
+    if missing_component(text) {
+        if let Some(toolchain) = toolchain_from_rustup(text) {
+            return format!(
+                "rust-analyzer is not installed for toolchain {toolchain}. In this project, run rustup component add rust-analyzer."
+            );
+        }
+        return "rust-analyzer is not installed for this project's toolchain. In this project, run rustup component add rust-analyzer.".to_owned();
+    }
+    match first_line(text) {
+        Some(line) => format!("rust-analyzer failed to start. {line}"),
+        None => "rust-analyzer is not installed. Run rustup component add rust-analyzer, then choose Trust project again.".to_owned(),
+    }
+}
+
+fn exited_message(stderr: &str) -> String {
+    if missing_component(stderr) {
+        return explain_analyzer_failure(stderr);
+    }
+    match last_line(stderr) {
+        Some(line) => format!("rust-analyzer exited. {line}"),
+        None => "rust-analyzer exited before it answered. Navigation stays on syntax.".to_owned(),
+    }
+}
+
+fn missing_component(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("unknown binary") && lower.contains("rust-analyzer")
+}
+
+fn toolchain_from_rustup(text: &str) -> Option<&str> {
+    let lower = text.to_ascii_lowercase();
+    let key = "toolchain '";
+    let index = lower.find(key)?;
+    let rest = &text[index + key.len()..];
+    let end = rest.find('\'')?;
+    let name = &rest[..end];
+    (!name.is_empty()).then_some(name)
+}
+
+fn first_line(text: &str) -> Option<&str> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(clip_line)
+}
+
+fn last_line(text: &str) -> Option<&str> {
+    text.lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())
+        .map(clip_line)
+}
+
+fn clip_line(line: &str) -> &str {
+    if line.len() <= 240 {
+        line
+    } else {
+        let mut end = 240;
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        &line[..end]
+    }
 }
 
 fn drive(
@@ -168,11 +288,13 @@ fn drive(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
 ) -> Result<Vec<SemanticLink>, String> {
+    let stderr_log = Arc::new(Mutex::new(String::new()));
     let mut child = Command::new(bin)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .env("CARGO_NET_OFFLINE", "true")
+        .env_remove("RUSTUP_TOOLCHAIN")
         .current_dir(root)
         .spawn()
         .map_err(|err| format!("Could not start rust-analyzer: {err}"))?;
@@ -184,14 +306,21 @@ fn drive(
         .stdout
         .take()
         .ok_or_else(|| "rust-analyzer closed stdout".to_owned())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "rust-analyzer closed stderr".to_owned())?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || read_messages(stdout, tx));
+    let log = Arc::clone(&stderr_log);
+    std::thread::spawn(move || collect_stderr(stderr, log));
     let mut conn = Conn {
         child,
         stdin,
         rx,
         next: 1,
         quiescent: false,
+        stderr: stderr_log,
     };
     let result = drive_conn(&mut conn, root, files, queries, cancel);
     let _ = conn.child.kill();
@@ -205,6 +334,7 @@ struct Conn {
     rx: mpsc::Receiver<Value>,
     next: i64,
     quiescent: bool,
+    stderr: Arc<Mutex<String>>,
 }
 
 fn drive_conn(
@@ -350,7 +480,7 @@ impl Conn {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("rust-analyzer exited.".to_owned());
+                    return Err(exited_message(&stderr_text(&self.stderr)));
                 }
             }
         }
@@ -380,6 +510,34 @@ impl Conn {
             self.quiescent = true;
         }
     }
+}
+
+fn collect_stderr(stderr: ChildStderr, log: Arc<Mutex<String>>) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let mut guard = log
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.len() > 4000 {
+                    let drop_to = guard.len() - 2000;
+                    guard.drain(..drop_to);
+                }
+                guard.push_str(&line);
+            }
+        }
+    }
+}
+
+fn stderr_text(log: &Mutex<String>) -> String {
+    std::thread::sleep(Duration::from_millis(50));
+    log.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
 }
 
 fn read_messages(stdout: std::process::ChildStdout, tx: mpsc::Sender<Value>) {
@@ -548,6 +706,83 @@ mod tests {
         assert_eq!(load_trust_from(&dir, &other), TrustChoice::Ask);
         store_trust_at(&dir, &root, TrustChoice::Trusted);
         assert_eq!(load_trust_from(&dir, &root), TrustChoice::Trusted);
+    }
+
+    #[test]
+    fn missing_component_stderr_names_the_toolchain() {
+        let text = "error: Unknown binary 'rust-analyzer' in official toolchain '1.83.0-x86_64-unknown-linux-gnu'.";
+        let message = super::explain_analyzer_failure(text);
+        assert!(
+            message.contains("1.83.0-x86_64-unknown-linux-gnu"),
+            "{message}"
+        );
+        assert!(
+            message.contains("rustup component add rust-analyzer"),
+            "{message}"
+        );
+        assert!(!message.to_lowercase().contains("exited"), "{message}");
+    }
+
+    #[test]
+    fn project_without_the_component_is_not_a_bare_exit() {
+        let root = crate::test_support::TempDir::new("ra-toolchain");
+        let listed = std::process::Command::new("rustup")
+            .args(["toolchain", "list"])
+            .output();
+        let Ok(output) = listed else {
+            let message = super::resolve_rust_analyzer(&root).unwrap_err();
+            assert!(
+                message.contains("not installed") || message.contains("failed to start"),
+                "{message}"
+            );
+            assert!(!message.contains("exited"), "{message}");
+            return;
+        };
+        if !output.status.success() {
+            return;
+        }
+        let list = String::from_utf8_lossy(&output.stdout);
+        let mut missing = None;
+        for line in list.lines() {
+            let Some(name) = line.split_whitespace().next() else {
+                continue;
+            };
+            if name == "no" {
+                continue;
+            }
+            let present = std::process::Command::new("rustup")
+                .args(["which", "--toolchain", name, "rust-analyzer"])
+                .env_remove("RUSTUP_TOOLCHAIN")
+                .output()
+                .is_ok_and(|which| which.status.success());
+            if !present {
+                missing = Some(name.to_owned());
+                break;
+            }
+        }
+        let Some(missing) = missing else {
+            assert!(
+                super::resolve_rust_analyzer(&root).is_ok(),
+                "an installed component should resolve"
+            );
+            return;
+        };
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            format!("[toolchain]\nchannel = \"{missing}\"\n"),
+        )
+        .unwrap();
+        let message = super::resolve_rust_analyzer(&root)
+            .expect_err("a toolchain without the component must not look installed");
+        assert!(
+            message.contains(&missing) || message.contains("toolchain"),
+            "{message}"
+        );
+        assert!(
+            message.contains("rustup component add rust-analyzer"),
+            "{message}"
+        );
+        assert!(!message.contains("exited"), "{message}");
     }
 
     #[test]
