@@ -132,7 +132,7 @@ pub fn index_with_rust_analyzer(
         Ok(bin) => bin,
         Err(message) => return AnalysisOutcome::Failed(message),
     };
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = analyzer_root(root);
     match drive(&bin, &root, files, queries, cancel) {
         Ok(links) => AnalysisOutcome::Ready(links),
         Err(err) => AnalysisOutcome::Failed(err),
@@ -234,10 +234,50 @@ fn exited_message(stderr: &str) -> String {
     if missing_component(stderr) {
         return explain_analyzer_failure(stderr);
     }
-    match last_line(stderr) {
+    match failure_line(stderr) {
         Some(line) => format!("rust-analyzer exited. {line}"),
         None => "rust-analyzer exited before it answered. Navigation stays on syntax.".to_owned(),
     }
+}
+
+/// The panic text, not the last Windows frame (`RtlUserThreadStart`).
+fn failure_line(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if let Some(index) = lines
+        .iter()
+        .position(|line| line.to_ascii_lowercase().contains("panicked at"))
+    {
+        let mut summary = lines[index].to_owned();
+        if let Some(next) = lines.get(index + 1)
+            && !is_stack_frame(next)
+            && !next.to_ascii_lowercase().starts_with("stack backtrace")
+        {
+            summary.push(' ');
+            summary.push_str(next);
+        }
+        return Some(clip_owned(summary));
+    }
+    if let Some(line) = lines.iter().find(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("error:") && !is_stack_frame(line)
+    }) {
+        return Some(clip_owned((*line).to_owned()));
+    }
+    lines
+        .into_iter()
+        .find(|line| {
+            !is_stack_frame(line) && !line.to_ascii_lowercase().starts_with("stack backtrace")
+        })
+        .map(|line| clip_owned(line.to_owned()))
+}
+
+fn is_stack_frame(line: &str) -> bool {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && line[digits..].starts_with(": ")
 }
 
 fn missing_component(text: &str) -> bool {
@@ -262,13 +302,6 @@ fn first_line(text: &str) -> Option<&str> {
         .map(clip_line)
 }
 
-fn last_line(text: &str) -> Option<&str> {
-    text.lines()
-        .map(str::trim)
-        .rfind(|line| !line.is_empty())
-        .map(clip_line)
-}
-
 fn clip_line(line: &str) -> &str {
     if line.len() <= 240 {
         line
@@ -279,6 +312,44 @@ fn clip_line(line: &str) -> &str {
         }
         &line[..end]
     }
+}
+
+fn clip_owned(line: String) -> String {
+    if line.len() <= 240 {
+        return line;
+    }
+    let mut end = 240;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_owned()
+}
+
+/// Absolute path in the spelling rust-analyzer accepts.
+///
+/// `canonicalize` on Windows is `\\?\C:\...`. rust-analyzer unwraps that form
+/// and the process exits. The backtrace ends at `RtlUserThreadStart`.
+fn analyzer_root(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let canonical = absolute.canonicalize().unwrap_or(absolute);
+    strip_verbatim(&canonical)
+}
+
+fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path.to_path_buf()
 }
 
 fn drive(
@@ -344,12 +415,17 @@ fn drive_conn(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
 ) -> Result<Vec<SemanticLink>, String> {
-    let root_uri = file_uri(root);
+    let root_uri = file_uri(root)?;
+    let folder_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("project");
     conn.request(
         "initialize",
         json!({
             "processId": std::process::id(),
             "rootUri": root_uri,
+            "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
             "capabilities": {},
             "initializationOptions": {
                 "checkOnSave": false,
@@ -381,11 +457,12 @@ fn drive_conn(
             continue;
         };
         let path = root.join(&query.file);
+        let uri = file_uri(&path)?;
         conn.notify(
             "textDocument/didOpen",
             json!({
                 "textDocument": {
-                    "uri": file_uri(&path),
+                    "uri": uri,
                     "languageId": "rust",
                     "version": 1,
                     "text": text,
@@ -409,10 +486,11 @@ fn drive_conn(
             continue;
         };
         let (line, character) = lsp_position(text, query.start);
+        let uri = file_uri(&root.join(&query.file))?;
         let id = conn.request(
             "textDocument/definition",
             json!({
-                "textDocument": { "uri": file_uri(&root.join(&query.file)) },
+                "textDocument": { "uri": uri },
                 "position": { "line": line, "character": character }
             }),
         )?;
@@ -523,14 +601,27 @@ fn collect_stderr(stderr: ChildStderr, log: Arc<Mutex<String>>) {
                 let mut guard = log
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if guard.len() > 4000 {
-                    let drop_to = guard.len() - 2000;
-                    guard.drain(..drop_to);
-                }
-                guard.push_str(&line);
+                remember_stderr(&mut guard, &line);
             }
         }
     }
+}
+
+fn remember_stderr(buf: &mut String, line: &str) {
+    const CAP: usize = 4000;
+    if buf.len() >= CAP {
+        return;
+    }
+    let room = CAP - buf.len();
+    if line.len() <= room {
+        buf.push_str(line);
+        return;
+    }
+    let mut end = room;
+    while end > 0 && !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    buf.push_str(&line[..end]);
 }
 
 fn stderr_text(log: &Mutex<String>) -> String {
@@ -638,28 +729,73 @@ pub(crate) fn first_location(result: Option<&Value>, root: &Path) -> Option<(Str
 
 fn rel_under(root: &Path, uri: &str) -> Option<String> {
     let path = uri_path(uri)?;
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let path = if path.exists() {
-        path.canonicalize().unwrap_or(path)
-    } else {
-        path
-    };
-    let rel = path.strip_prefix(&root).ok()?;
+    relative_to(root, &path).or_else(|| {
+        let canon = root.canonicalize().ok()?;
+        relative_to(&canon, &path).or_else(|| {
+            let canon_path = path.canonicalize().ok()?;
+            relative_to(&canon, &canon_path)
+        })
+    })
+}
+
+fn relative_to(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(root).ok()?;
     Some(rel.to_string_lossy().replace('\\', "/"))
 }
 
 fn uri_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let decoded = percent_decode(rest);
-    Some(PathBuf::from(decoded))
+    let path = if let Some(windows) = windows_drive_path(&decoded) {
+        windows
+    } else {
+        decoded
+    };
+    Some(PathBuf::from(path))
 }
 
-fn file_uri(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    let mut out = String::from("file://");
-    for byte in text.bytes() {
+/// `/C:/repo/src` from a `file:///C:/repo/src` URI, after `file://` is removed.
+fn windows_drive_path(decoded: &str) -> Option<String> {
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        return Some(decoded[1..].to_owned());
+    }
+    None
+}
+
+fn file_uri(path: &Path) -> Result<String, String> {
+    let text = path.to_str().ok_or_else(|| {
+        format!(
+            "rust-analyzer cannot open {}. The path is not UTF-8.",
+            path.display()
+        )
+    })?;
+    Ok(file_uri_from_absolute(text))
+}
+
+/// `file:///` URI. Windows drive paths keep the colon and use forward slashes.
+/// `\\?\C:\repo` becomes `file:///C:/repo`, which is the form rust-analyzer accepts.
+fn file_uri_from_absolute(path: &str) -> String {
+    let mut slash = path.replace('\\', "/");
+    if let Some(rest) = slash.strip_prefix("//?/") {
+        slash = rest.to_owned();
+        if let Some(unc) = slash.strip_prefix("UNC/") {
+            slash = format!("//{unc}");
+        }
+    }
+    let bytes = slash.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        slash.insert(0, '/');
+    }
+    let prefix = if slash.starts_with("//") {
+        "file:"
+    } else {
+        "file://"
+    };
+    let mut out = String::from(prefix);
+    for byte in slash.bytes() {
         match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' => {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => {
                 out.push(byte as char);
             }
             _ => out.push_str(&format!("%{byte:02X}")),
@@ -721,6 +857,54 @@ mod tests {
             "{message}"
         );
         assert!(!message.to_lowercase().contains("exited"), "{message}");
+    }
+
+    #[test]
+    fn windows_crash_reports_the_panic_not_the_thread_start() {
+        let stderr = "\
+thread 'main' panicked at crates/paths/src/lib.rs:90:5:
+file URI is not a path: file://C%3A%5Crepo
+stack backtrace:
+   0: std::panicking::begin_panic
+  12: RtlUserThreadStart
+";
+        let message = super::exited_message(stderr);
+        assert!(message.contains("panicked at"), "{message}");
+        assert!(message.contains("file URI is not a path"), "{message}");
+        assert!(!message.contains("RtlUserThreadStart"), "{message}");
+    }
+
+    #[test]
+    fn windows_project_path_is_a_file_uri_rust_analyzer_can_open() {
+        assert_eq!(
+            super::file_uri_from_absolute(r"C:\repo\src"),
+            "file:///C:/repo/src"
+        );
+        assert_eq!(
+            super::file_uri_from_absolute(r"\\?\C:\repo"),
+            "file:///C:/repo"
+        );
+        assert_eq!(
+            super::file_uri_from_absolute("/tmp/my repo"),
+            "file:///tmp/my%20repo"
+        );
+        assert_eq!(
+            super::file_uri_from_absolute(r"\\server\share\repo"),
+            "file://server/share/repo"
+        );
+        let path = super::uri_path("file:///C:/repo/src/ui.rs").unwrap();
+        assert_eq!(path, std::path::PathBuf::from("C:/repo/src/ui.rs"));
+        let rel = super::rel_under(std::path::Path::new("C:/repo"), "file:///C:/repo/src/ui.rs");
+        assert_eq!(rel.as_deref(), Some("src/ui.rs"));
+    }
+
+    #[test]
+    fn stderr_keeps_the_panic_at_the_start() {
+        let mut buf = String::new();
+        super::remember_stderr(&mut buf, "thread 'main' panicked at src/lib.rs:1:1:\n");
+        super::remember_stderr(&mut buf, &format!("{}\n", "x".repeat(5000)));
+        assert!(buf.contains("panicked at"), "{buf}");
+        assert!(buf.len() <= 4000, "{}", buf.len());
     }
 
     #[test]
