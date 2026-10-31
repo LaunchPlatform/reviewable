@@ -99,6 +99,7 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
         side: 0,
         token: symbol,
         bar: Some(toolbar),
+        toolbar: true,
         explain: None,
     });
     let switched = step_hover(
@@ -147,6 +148,7 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         side: 1,
         token: moved,
         bar: Some(toolbar),
+        toolbar: true,
         explain: None,
     });
     let kept = super::hover::finish_hover(
@@ -1191,6 +1193,7 @@ fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
             side: 0,
             token,
             bar: Some(painted),
+            toolbar: true,
             explain: None,
         });
         Some(painted)

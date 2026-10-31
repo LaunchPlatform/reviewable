@@ -48,9 +48,11 @@ fn hover_contains(hover: &crate::ui::Hover, pos: egui::Pos2) -> bool {
 }
 
 /// Keep the open toolbar across the gap and across text underneath it.
-/// A pointer outside that union dismisses it, unless it is on a new callable
-/// symbol. A scroll frame keeps the current symbol when the pointer has not
-/// landed on a different one, so the toolbar can follow the row.
+/// A pointer outside that union dismisses the toolbar, unless it lands on a
+/// name. A name that is not a function still keeps the hover, without the
+/// toolbar, so the code view can mark that binding. A scroll frame keeps the
+/// current symbol when the pointer has not landed on a different one, so the
+/// toolbar can follow the row.
 pub(in crate::ui) fn settle_hover(
     mut current: Option<crate::ui::Hover>,
     pointer: Option<egui::Pos2>,
@@ -67,7 +69,6 @@ pub(in crate::ui) fn settle_hover(
     if inside {
         if let Some(hover) = current.as_mut()
             && let Some(hit) = hit.as_ref()
-            && hit.toolbar_ok
             && same_hover(hover, hit)
         {
             hover.token = hit.token;
@@ -75,10 +76,11 @@ pub(in crate::ui) fn settle_hover(
             hover.end = hit.end;
             hover.side = hit.side;
             hover.explain = hit.explain;
+            hover.toolbar = hit.toolbar_ok;
         }
         return current;
     }
-    if let Some(hit) = hit.filter(|hit| hit.toolbar_ok) {
+    if let Some(hit) = hit {
         return Some(crate::ui::Hover {
             name: hit.name,
             file: hit.file,
@@ -88,6 +90,7 @@ pub(in crate::ui) fn settle_hover(
             side: hit.side,
             token: hit.token,
             bar: None,
+            toolbar: hit.toolbar_ok,
             explain: hit.explain,
         });
     }

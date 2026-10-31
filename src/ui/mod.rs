@@ -202,6 +202,9 @@ struct Hover {
     token: egui::Rect,
     /// Toolbar rect from the previous frame. A press inside it is a button click.
     bar: Option<egui::Rect>,
+    /// Call-path toolbar. A parameter or other binding keeps the hover so its
+    /// other occurrences can be marked, and leaves this false.
+    toolbar: bool,
     /// Diff side this toolbar belongs to. Absent on a plain file.
     explain: Option<explain::ExplainPane>,
 }

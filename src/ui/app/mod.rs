@@ -186,6 +186,42 @@ impl super::ReviewApp {
         }
     }
 
+    /// The same hover record the frame stores after a pointer hit in the code view.
+    fn hover_hit_for(&self, hit: &super::IdentHit) -> super::text_view::HoverHit {
+        let toolbar_ok = self.session.as_ref().is_some_and(|session| {
+            if !session.index_ready {
+                return false;
+            }
+            if let Some(text) = &hit.removed_line {
+                let lines = match &session.center {
+                    Center::Diff { parsed, .. } => parsed.lines.as_slice(),
+                    _ => &[],
+                };
+                return super::explain::removed_line_offers_toolbar(
+                    &session.index,
+                    &hit.file,
+                    &hit.name,
+                    text,
+                    lines,
+                );
+            }
+            session
+                .index
+                .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
+        });
+        super::text_view::HoverHit {
+            name: hit.name.clone(),
+            file: hit.file.clone(),
+            line: hit.line,
+            start: hit.start,
+            end: hit.end,
+            side: hit.side,
+            token: hit.token,
+            toolbar_ok,
+            explain: hit.explain,
+        }
+    }
+
     /// Occurrences of the settled hover, in the open file.
     ///
     /// The line on screen has to be that indexed line.
@@ -531,43 +567,12 @@ impl eframe::App for super::ReviewApp {
                 });
             }
         }
-        let hover_hit = hit.as_ref().map(|hit| {
-            let toolbar_ok = self.session.as_ref().is_some_and(|session| {
-                if !session.index_ready {
-                    return false;
-                }
-                if let Some(text) = &hit.removed_line {
-                    let lines = match &session.center {
-                        Center::Diff { parsed, .. } => parsed.lines.as_slice(),
-                        _ => &[],
-                    };
-                    return super::explain::removed_line_offers_toolbar(
-                        &session.index,
-                        &hit.file,
-                        &hit.name,
-                        text,
-                        lines,
-                    );
-                }
-                session
-                    .index
-                    .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
-            });
-            super::text_view::HoverHit {
-                name: hit.name.clone(),
-                file: hit.file.clone(),
-                line: hit.line,
-                start: hit.start,
-                end: hit.end,
-                side: hit.side,
-                token: hit.token,
-                toolbar_ok,
-                explain: hit.explain,
-            }
-        });
+        let hover_hit = hit.as_ref().map(|hit| self.hover_hit_for(hit));
         // A scroll with no pointer move still follows the symbol. A different
         // name inside the gap does not replace it. Leaving the region closes
-        // the toolbar only once the pane has settled.
+        // the toolbar only once the pane has settled. A binding has no toolbar.
+        // The hover still stays while the pointer is on that name, so its other
+        // occurrences stay marked.
         let scrolled = self.code.scrolled;
         self.hover = super::text_view::settle_hover(
             self.hover.take(),
@@ -576,7 +581,7 @@ impl eframe::App for super::ReviewApp {
             dragging,
             scrolled,
         );
-        let toolbar = if dragging {
+        let toolbar = if dragging || self.hover.as_ref().is_some_and(|hover| !hover.toolbar) {
             None
         } else {
             events::hover_toolbar(ui, self.hover.as_ref(), &mut cmds)
@@ -646,7 +651,7 @@ impl eframe::App for super::ReviewApp {
             cmds.push(Cmd::Forward);
         }
         if let Some(hover) = &self.hover
-            && super::text_view::toolbar_underline_name(Some(&hover.name), true).is_some()
+            && super::text_view::toolbar_underline_name(Some(&hover.name), hover.toolbar).is_some()
         {
             let segment = super::text_view::anchored_underline(hover.token);
             ui.painter().line_segment(
@@ -738,5 +743,295 @@ mod resolving_mark_tests {
         assert_eq!(earlier.len(), 10);
         assert_eq!(later.len(), 10);
         assert_ne!(earlier, later);
+    }
+}
+
+#[cfg(test)]
+mod occurrence_hover_tests {
+    use super::paint_washes;
+
+    const PATH: &str = "src/resolve.rs";
+
+    #[test]
+    fn hovering_the_name_parameter_washes_both_body_uses_in_the_diff() {
+        let lines = [
+            "impl Index {",
+            "    pub fn shows_toolbar(",
+            "        &self,",
+            "        name: &str,",
+            "    ) -> bool {",
+            "        let _ = \"name\";",
+            "        // name in a comment",
+            "        self.resolve_at_column(name)",
+            "            .is_some_and(|resolved| toolbar_symbol(name, resolved.best))",
+            "    }",
+            "",
+            "    pub fn other(&self, name: &str) -> bool {",
+            "        name.is_empty()",
+            "    }",
+            "}",
+        ];
+        let source = format!("{}\n", lines.join("\n"));
+        let changed = lines
+            .iter()
+            .position(|line| line.contains("toolbar_symbol"))
+            .expect("changed body line");
+        let diff = unified_diff(
+            &lines,
+            changed,
+            "            .is_some_and(|resolved| resolved.unique)",
+        );
+        let dir = crate::test_support::TempDir::with_files("occ-name", &[(PATH, source.as_str())]);
+        let index = crate::symbols::index_repo(&dir);
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.diff_mode = crate::ui::DiffMode::Unified;
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            PATH,
+            &source,
+        ));
+        app.session.as_mut().expect("session").center = crate::ui::Center::Diff {
+            path: PATH.to_owned(),
+            parsed: crate::diff::parse_unified(&diff),
+            fallback: false,
+        };
+
+        let param_line = line_no(&source, "        name: &str,");
+        let call_line = line_no(&source, "        self.resolve_at_column(name)");
+        let closure_line = line_no(&source, "toolbar_symbol(name, resolved.best)");
+        let string_line = line_no(&source, "let _ = \"name\"");
+        let comment_line = line_no(&source, "// name in a comment");
+        let other_line = line_no(&source, "pub fn other");
+        let other_use = line_no(&source, "name.is_empty()");
+
+        let ctx = egui::Context::default();
+        let _ = paint_washes(&mut app, &ctx, 0.1, None, &[]);
+        let pointer = parameter_point(&app, param_line, "        name: &str,");
+        let (hit, _) = paint_washes(&mut app, &ctx, 0.2, Some(pointer), &[]);
+        let hit = hit.expect("the pointer is on the parameter in the diff");
+        assert_eq!(hit.name, "name");
+        assert_eq!(hit.line, Some(param_line));
+        let hover_hit = app.hover_hit_for(&hit);
+        assert!(
+            !hover_hit.toolbar_ok,
+            "a parameter does not open the call-path toolbar"
+        );
+        app.hover = super::super::text_view::settle_hover(
+            None,
+            Some(pointer),
+            Some(hover_hit),
+            false,
+            false,
+        );
+        app.hover =
+            super::super::text_view::finish_hover(app.hover.take(), Some(pointer), None, false);
+        assert!(
+            app.hover.as_ref().is_some_and(|hover| !hover.toolbar),
+            "the parameter hover must not grow a toolbar"
+        );
+
+        let marks = app.symbol_occurrence_marks();
+        let got = marked(&source, &marks);
+        assert!(
+            got.contains(&(param_line, "name".to_owned())),
+            "the parameter itself, got {got:?}"
+        );
+        assert!(
+            got.contains(&(call_line, "name".to_owned())),
+            "the call argument, got {got:?}"
+        );
+        assert!(
+            got.contains(&(closure_line, "name".to_owned())),
+            "the use inside the closure, got {got:?}"
+        );
+        assert_eq!(got.len(), 3, "only that binding, got {got:?}");
+        let absent = [string_line, comment_line, other_line, other_use];
+        assert!(
+            got.iter().all(|(line, _)| !absent.contains(line)),
+            "a string, a comment, and the other function stay out, got {got:?}"
+        );
+
+        let (_, washes) = paint_washes(&mut app, &ctx, 0.3, None, &marks);
+        let mut wash_color = None;
+        for line in [param_line, call_line, closure_line] {
+            let painted: Vec<_> = washes
+                .iter()
+                .filter(|(found, _, _)| *found == line)
+                .collect();
+            assert_eq!(painted.len(), 1, "line {line} is washed, got {washes:?}");
+            let (color, height) = (painted[0].1, painted[0].2);
+            assert!(
+                color.a() > 0 && color.a() <= 64,
+                "quiet wash, got {color:?}"
+            );
+            assert!(color.b() > color.r(), "hyperlink tint, got {color:?}");
+            assert!(height < crate::ui::text_view::ROW_H - 1.0);
+            assert_eq!(wash_color.get_or_insert(color), &color);
+        }
+        for line in [string_line, comment_line, other_line, other_use] {
+            assert!(
+                washes.iter().all(|(found, _, _)| *found != line),
+                "line {line} is not washed, got {washes:?}"
+            );
+        }
+    }
+
+    fn parameter_point(app: &crate::ui::ReviewApp, line: u32, text: &str) -> egui::Pos2 {
+        let geom = app
+            .code
+            .geoms
+            .iter()
+            .find(|geom| geom.line_no == Some(line))
+            .expect("the parameter row is on screen");
+        let start = text.find("name").expect("the parameter name");
+        let end = start + "name".len();
+        let start_pos = geom.galley.pos_from_cursor(egui::text::CCursor::new(start));
+        let end_pos = geom.galley.pos_from_cursor(egui::text::CCursor::new(end));
+        egui::pos2(
+            geom.origin.x + (start_pos.min.x + end_pos.min.x) * 0.5,
+            geom.origin.y + (start_pos.min.y + start_pos.max.y) * 0.5,
+        )
+    }
+
+    fn line_no(source: &str, line: &str) -> u32 {
+        let at = source.find(line).expect(line);
+        u32::try_from(source[..at].bytes().filter(|byte| *byte == b'\n').count()).unwrap() + 1
+    }
+
+    fn marked(source: &str, marks: &[crate::symbols::SymbolMark]) -> Vec<(u32, String)> {
+        marks
+            .iter()
+            .map(|mark| {
+                let line = source.lines().nth(mark.line as usize - 1).unwrap_or("");
+                let slice: String = line
+                    .chars()
+                    .skip(mark.start)
+                    .take(mark.end.saturating_sub(mark.start))
+                    .collect();
+                (mark.line, slice)
+            })
+            .collect()
+    }
+
+    fn unified_diff(lines: &[&str], changed: usize, old_line: &str) -> String {
+        let count = lines.len();
+        let mut diff = format!(
+            "diff --git a/{PATH} b/{PATH}\n--- a/{PATH}\n+++ b/{PATH}\n@@ -1,{count} +1,{count} @@\n"
+        );
+        for (index, line) in lines.iter().enumerate() {
+            if index == changed {
+                diff.push('-');
+                diff.push_str(old_line);
+                diff.push('\n');
+                diff.push('+');
+            } else {
+                diff.push(' ');
+            }
+            diff.push_str(line);
+            diff.push('\n');
+        }
+        diff
+    }
+}
+
+#[cfg(test)]
+fn paint_washes(
+    app: &mut super::ReviewApp,
+    ctx: &egui::Context,
+    time: f64,
+    pointer: Option<egui::Pos2>,
+    marks: &[crate::symbols::SymbolMark],
+) -> (Option<super::IdentHit>, Vec<(u32, egui::Color32, f32)>) {
+    let mut events = Vec::new();
+    if let Some(pos) = pointer {
+        events.push(egui::Event::PointerMoved(pos));
+    }
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 800.0),
+        )),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let mut hit = None;
+    let output = ctx.run_ui(input, |ui| {
+        ui.ctx().set_visuals(egui::Visuals::dark());
+        app.begin_frame_selection(ui.ctx());
+        let mut mode = app.diff_mode;
+        let mut divider = None;
+        let mut track = None;
+        let mut cmds = Vec::new();
+        let mut find_frame = None;
+        hit = super::text_view::paint_center(
+            ui,
+            super::text_view::CenterPaint {
+                session: app.session.as_ref(),
+                mode: &mut mode,
+                scroll_line: None,
+                pulse: 0.0,
+                code: &mut app.code,
+                split_ratio: app.split_ratio,
+                divider: &mut divider,
+                track: &mut track,
+                cmds: &mut cmds,
+                tab_id: app.tabs.active().id,
+                occurrence: None,
+                symbol_marks: marks,
+                gutter_span: None,
+                hunk_at: 0,
+                note_count: 0,
+                find_hits: &[],
+                find_active: None,
+                find_frame: &mut find_frame,
+                open_deletion: &mut app.open_deletion,
+                deletion_popup: &mut app.deletion_popup,
+                notes: super::notes::NoteUi {
+                    notes: &mut app.notes,
+                    draft: &mut app.draft,
+                    edit_id: &mut app.note_edit_id,
+                    draft_scroll: &mut app.draft_scroll,
+                    draft_focus: &mut app.draft_focus,
+                    open_list: &mut app.notes_open,
+                },
+                hover_bar: None,
+            },
+        );
+        app.diff_mode = mode;
+        app.finish_frame_selection(ui.ctx());
+    });
+    let mut washes = Vec::new();
+    for clipped in &output.shapes {
+        push_washes(&clipped.shape, &app.code.geoms, &mut washes);
+    }
+    output.drop_without_applying_deltas();
+    (hit, washes)
+}
+
+#[cfg(test)]
+fn push_washes(
+    shape: &egui::Shape,
+    geoms: &[super::RowGeom],
+    out: &mut Vec<(u32, egui::Color32, f32)>,
+) {
+    match shape {
+        egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.fill.a() <= 64 => {
+            let center = rect.rect.center();
+            if let Some(line) = geoms
+                .iter()
+                .find(|geom| geom.rect.contains(center))
+                .and_then(|geom| geom.line_no)
+            {
+                out.push((line, rect.fill, rect.rect.height()));
+            }
+        }
+        egui::Shape::Vec(list) => {
+            for shape in list {
+                push_washes(shape, geoms, out);
+            }
+        }
+        _ => {}
     }
 }
