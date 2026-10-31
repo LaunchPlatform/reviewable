@@ -93,10 +93,6 @@ impl Symbol {
     pub fn is_field(&self) -> bool {
         self.kind == FIELD
     }
-
-    pub fn is_binding(&self) -> bool {
-        self.kind == BINDING
-    }
 }
 
 #[derive(Clone, Debug)]

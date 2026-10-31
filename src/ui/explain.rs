@@ -4,8 +4,6 @@
 //! and the structure before the commit is the lower pane. Expand lays those
 //! same inspections out left to right.
 
-use std::fmt::Write;
-
 use super::CursorInfo;
 use super::call_path::CallPathEvent;
 use super::call_path::CallPathProps;
@@ -747,22 +745,12 @@ pub(super) fn show_cursor(
             heading = heading.color(color);
         }
         ui.label(heading);
-        ui.label(format!(
-            "{}:{}-{}",
-            best.path, best.start_line, best.end_line
-        ));
-        ui.label(format!(
-            "signature lines {}-{}",
-            best.start_line, best.signature_end_line
-        ));
+        ui.label(format!("{}:{}", best.path, best.start_line));
         if !best.signature.is_empty() {
             ui.monospace(&best.signature);
         }
         if let Some(enclosing) = &best.enclosing {
-            ui.label(format!("enclosing: {enclosing}"));
-        }
-        if !best.address.is_empty() {
-            ui.monospace(&best.address);
+            ui.label(format!("Inside {enclosing}"));
         }
         if ui.button("Open definition").clicked() {
             events.push(ExplainEvent::OpenSymbol {
@@ -774,10 +762,7 @@ pub(super) fn show_cursor(
             });
         }
     } else {
-        ui.label(format!(
-            "No definition named {} in the working tree index (looked up from {}).",
-            cursor.query, cursor.from_file
-        ));
+        ui.label(format!("No definition named {}.", cursor.query));
     }
     if let Some(enclosing) = &cursor.enclosing {
         let same = cursor
@@ -801,9 +786,7 @@ pub(super) fn show_cursor(
         }
     }
     if !cursor.alternatives.is_empty() {
-        ui.label(
-            "Other definitions with this name. A jump follows the address in scope, and it does not guess when several remain.",
-        );
+        ui.label("Other definitions with this name.");
         for alt in &cursor.alternatives {
             let label = format!(
                 "{} {} ({}:{})",
@@ -1018,8 +1001,7 @@ fn show_frame(
     let has_path = panes.current_path.is_some() || panes.before_path.is_some();
     let (file, lines) = repo.diff.unwrap_or(("", &[]));
     if state.expanded || repo.diff.is_some() {
-        if !has_path {
-            paint_index_status(ui, repo);
+        if !has_path && paint_index_status(ui, repo) {
             ui.separator();
         }
         let layout = explain_layout(state.expanded);
@@ -1041,8 +1023,7 @@ fn show_frame(
         .id_salt("explain-scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if !has_path {
-                paint_index_status(ui, repo);
+            if !has_path && paint_index_status(ui, repo) {
                 ui.separator();
             }
             if let Some(path) = &panes.current_path {
@@ -1065,7 +1046,7 @@ fn show_frame(
                             );
                         }
                         Some(cursor) if cursor.pending_index => {
-                            ui.label("Indexing the working tree…");
+                            ui.label("Indexing…");
                         }
                         Some(cursor) => {
                             show_cursor(ui, cursor, ExplainPane::Current, file, lines, events);
@@ -1077,23 +1058,16 @@ fn show_frame(
     node_hover
 }
 
-fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) {
-    if repo.index_ready {
-        let mut status = format!(
-            "Indexed {} files, {} symbols.",
-            repo.index.files_indexed,
-            repo.index.symbols.len()
-        );
-        if repo.index.truncated {
-            status.push_str(" Scan stopped early so a large tree stays responsive.");
-        }
-        if repo.index.files_skipped > 0 {
-            let _ = write!(status, " Skipped {} files.", repo.index.files_skipped);
-        }
-        ui.label(status);
-    } else {
-        ui.label("Indexing the working tree…");
+fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) -> bool {
+    if !repo.index_ready {
+        ui.label("Indexing…");
+        return true;
     }
+    if repo.index.truncated || repo.index.files_skipped > 0 {
+        ui.label("Some files were not indexed.");
+        return true;
+    }
+    false
 }
 
 #[cfg(test)]

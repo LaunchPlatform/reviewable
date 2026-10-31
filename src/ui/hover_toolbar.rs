@@ -1,4 +1,4 @@
-//! The floating toolbar over a hovered name: call path, and two disabled actions.
+//! The floating toolbar over a hovered function: call path.
 
 /// Where the name sits and where the bar painted last frame.
 #[derive(Clone, Copy, Debug)]
@@ -37,10 +37,6 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &HoverToolbarProps) -> HoverTool
                     if ui.button("Call path to here").clicked() {
                         event = Some(HoverToolbarEvent::CallPath);
                     }
-                    ui.add_enabled(false, egui::Button::new("Explain"))
-                        .on_disabled_hover_text("Not in this prototype");
-                    ui.add_enabled(false, egui::Button::new("References"))
-                        .on_disabled_hover_text("Not in this prototype");
                 });
             });
         });

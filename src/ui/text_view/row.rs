@@ -306,6 +306,8 @@ pub(super) fn paint_row(
                     column,
                     role,
                     explain,
+                    removed_line: (span.kind == Some(LineKind::Removed))
+                        .then(|| span.text.to_owned()),
                 });
                 saw_secondary_ident = true;
             }
@@ -350,7 +352,7 @@ pub(super) fn paint_row(
                 ui.close();
             }
             if let Some(ident) = env.code.menu_ident.clone() {
-                if !super::idents::is_path_keyword(&ident.name)
+                if menu_offers_call_path(env.index, &ident)
                     && ui.button("Call path to here").clicked()
                 {
                     env.code.menu_pick = Some(MenuPick::CallPath {
@@ -389,6 +391,31 @@ pub(super) fn paint_row(
         });
     }
     hit
+}
+
+/// Call path is who calls a function. The menu offers it on the same names the hover does.
+fn menu_offers_call_path(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool {
+    let Some(index) = index else {
+        return false;
+    };
+    if let Some(text) = &ident.removed_line {
+        // The menu has this line, not the rest of the diff. A definition on
+        // the line, or a function the index still knows, is enough.
+        return super::super::explain::removed_line_offers_toolbar(
+            index,
+            &ident.file,
+            &ident.name,
+            text,
+            &[],
+        );
+    }
+    index.shows_toolbar(
+        &ident.name,
+        &ident.file,
+        ident.line,
+        ident.column,
+        ident.role,
+    )
 }
 
 pub(super) fn code_job(

@@ -84,13 +84,14 @@ impl SymbolIndex {
         self.resolve_at_column(name, from_file, Some(line), Some(byte_col), role)
     }
 
-    /// Hover toolbar names: indexed definitions, not local bindings or fields.
+    /// Hover toolbar names: functions. A call path answers who calls this function.
     ///
-    /// `column` is the name byte on `line`, the same occurrence Ctrl/Cmd-click
-    /// resolves. A definition's scope covers that byte, so the definition stays
-    /// the hit when another file reuses the display name. Several remaining
-    /// in-scope candidates do not offer a jump. Without a column, the line's
-    /// last byte is the occurrence.
+    /// A type, constant, module, field, or local binding is not a call, so it
+    /// does not offer the toolbar. `column` is the name byte on `line`, the
+    /// same occurrence Ctrl/Cmd-click resolves. A definition's scope covers
+    /// that byte, so the definition stays the hit when another file reuses the
+    /// display name. Several remaining in-scope candidates do not offer a jump.
+    /// Without a column, the line's last byte is the occurrence.
     pub fn shows_toolbar(
         &self,
         name: &str,
@@ -404,7 +405,7 @@ impl SymbolIndex {
 }
 
 fn toolbar_symbol(name: &str, symbol: &Symbol) -> bool {
-    !symbol.is_binding() && !symbol.is_field() && !(is_path_keyword(name) && !symbol.is_function())
+    symbol.is_function() && !is_path_keyword(name)
 }
 
 fn kept_kind(symbol: &PackedSym, role: NameRole) -> bool {

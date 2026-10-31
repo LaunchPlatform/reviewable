@@ -277,6 +277,8 @@ struct MenuIdent {
     column: Option<u32>,
     role: NameRole,
     explain: Option<explain::ExplainPane>,
+    /// The removed diff line, when the name sits on one.
+    removed_line: Option<String>,
 }
 
 enum MenuPick {

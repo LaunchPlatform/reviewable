@@ -1,9 +1,11 @@
 //! Call-path diagram and the list of paths under it.
 //!
 //! Hovering a path row brightens that path. Hovering an edge brightens every
-//! path that uses it, draws that edge on top, and lights the → for that hop
-//! in the path list. Clicking the edge cycles those paths and jumps to the
-//! next call site. The arrow in a path row continues that same call-site cycle.
+//! path that uses it. Several edges often share the last stretch into a box.
+//! The pointer collects every edge on that stretch, draws them on top, and
+//! lights each → for that hop. Clicking cycles those paths, one edge after
+//! another, and jumps to the next call site. The arrow in a path row continues
+//! that same call-site cycle.
 
 use super::Center;
 use super::EdgeCursor;
@@ -152,13 +154,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     );
     report.node_hover = painted.node_hover;
     stroke_path_rows(ui, path_rect, &listed.rects, &painted.focus);
-    stroke_edge_arrows(
-        ui,
-        path_rect,
-        &fitted,
-        &listed.arrows,
-        painted.focus.edge.as_ref(),
-    );
+    stroke_edge_arrows(ui, path_rect, &fitted, &listed.arrows, &painted.focus.edges);
     store_edge_pin(ui, pin_id, pin.as_ref());
     if path.truncated {
         ui.label("Caller scan stopped early.");
@@ -322,7 +318,7 @@ fn paint_diagram_band(
     let Some(mut child) = paint_in_rect(ui, "call-diagram", band) else {
         return DiagramFrame {
             node_hover: None,
-            focus: path_focus(&fitted.paths, row_hover, None, pin.as_ref()),
+            focus: path_focus(&fitted.paths, row_hover, &[], pin.as_ref()),
         };
     };
     let mut node_hover = None;
@@ -343,45 +339,38 @@ fn paint_diagram_band(
             let edge_hover = ui
                 .input(|input| input.pointer.hover_pos())
                 .filter(|pos| edge_pointer(*pos, clip, rect, fitted, origin))
-                .and_then(|pos| edge_at(&fitted.edges, origin, pos))
-                .map(|edge| (edge.from.clone(), edge.to.clone()));
+                .map(|pos| edges_at(&fitted.edges, origin, pos))
+                .unwrap_or_default();
             if ui.input(|input| input.pointer.primary_clicked())
                 && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
                 && edge_pointer(pos, clip, rect, fitted, origin)
-                && let Some(edge) = edge_at(&fitted.edges, origin, pos)
             {
-                let through = crate::graph::paths_through_edge(&fitted.paths, &edge.from, &edge.to);
-                if let Some(next) = advance_pin(pin.as_ref(), &edge.from, &edge.to, &through) {
-                    *pin = Some(next);
+                let under = edges_at(&fitted.edges, origin, pos);
+                let steps = cycle_steps(&fitted.paths, &under);
+                if let Some(next) = advance_steps(pin.as_ref(), &steps) {
                     events.push(CallPathEvent::CycleEdge {
-                        from: edge.from.clone(),
-                        to: edge.to.clone(),
+                        from: next.from.clone(),
+                        to: next.to.clone(),
                     });
+                    *pin = Some(next);
                 }
             }
-            let focus = path_focus(
-                &fitted.paths,
-                row_hover,
-                edge_hover
-                    .as_ref()
-                    .map(|(from, to)| (from.as_str(), to.as_str())),
-                pin.as_ref(),
-            );
-            let mut hovered_edge = None;
+            let focus = path_focus(&fitted.paths, row_hover, &edge_hover, pin.as_ref());
+            let mut hovered_edges = Vec::new();
             for edge in &fitted.edges {
                 let hovered = focus
-                    .edge
-                    .as_ref()
-                    .is_some_and(|(from, to)| edge.from == *from && edge.to == *to);
+                    .edges
+                    .iter()
+                    .any(|(from, to)| edge.from == *from && edge.to == *to);
                 if hovered {
-                    hovered_edge = Some(edge);
+                    hovered_edges.push(edge);
                     continue;
                 }
                 let tone =
                     crate::graph::edge_tone(&edge.from, &edge.to, &focus.bright, &fitted.paths);
                 paint_routed_edge(ui.painter(), origin, edge, edge_stroke(tone, edge.kind));
             }
-            if let Some(edge) = hovered_edge {
+            for edge in hovered_edges {
                 paint_routed_edge(ui.painter(), origin, edge, hovered_edge_stroke(edge.kind));
             }
             for (index, node) in fitted.nodes.iter().enumerate() {
@@ -390,7 +379,7 @@ fn paint_diagram_band(
                     node_hover = Some(id);
                 }
             }
-            if edge_hover.is_some()
+            if !edge_hover.is_empty()
                 || ui
                     .input(|input| input.pointer.hover_pos())
                     .is_some_and(|pos| {
@@ -456,14 +445,21 @@ struct PathFocus {
     rows: Vec<usize>,
     /// The path in the click cycle, outlined more strongly when other rows are too.
     active: Option<usize>,
-    /// The edge under the pointer. Drawn bright and on top of the other edges.
-    edge: Option<(String, String)>,
+    /// Edges drawn on top. Every edge under the pointer, or the one a click has pinned.
+    edges: Vec<(String, String)>,
+}
+
+/// One step of an edge click: a path that uses one edge under the pointer.
+struct CycleStep {
+    from: String,
+    to: String,
+    path_index: usize,
 }
 
 fn path_focus(
     paths: &[Vec<crate::graph::CallNode>],
     row_hover: Option<usize>,
-    edge_hover: Option<(&str, &str)>,
+    under: &[&crate::graph::DiagramEdge],
     pin: Option<&EdgePin>,
 ) -> PathFocus {
     // A path row under the pointer wins. That is the existing "brighten this path".
@@ -472,28 +468,35 @@ fn path_focus(
             bright: vec![index],
             rows: vec![index],
             active: Some(index),
-            edge: None,
+            edges: Vec::new(),
         };
     }
-    if let Some((from, to)) = edge_hover {
-        let through = crate::graph::paths_through_edge(paths, from, to);
-        let pinned =
-            pin.filter(|pin| pin.from == from && pin.to == to && through.contains(&pin.path_index));
+    if !under.is_empty() {
+        let steps = cycle_steps(paths, under);
+        let through = step_paths(&steps);
+        let pinned = pin.filter(|pin| {
+            steps.iter().any(|step| {
+                step.from == pin.from && step.to == pin.to && step.path_index == pin.path_index
+            })
+        });
         // After a click, the graph shows one path so the next click can move it.
-        // The rows still mark every path that uses the edge.
+        // The rows still mark every path on every edge that shares this stretch.
         if let Some(pin) = pinned {
             return PathFocus {
                 bright: vec![pin.path_index],
                 rows: through,
                 active: Some(pin.path_index),
-                edge: Some((from.to_owned(), to.to_owned())),
+                edges: vec![(pin.from.clone(), pin.to.clone())],
             };
         }
         return PathFocus {
             bright: through.clone(),
             rows: through,
             active: None,
-            edge: Some((from.to_owned(), to.to_owned())),
+            edges: under
+                .iter()
+                .map(|edge| (edge.from.clone(), edge.to.clone()))
+                .collect(),
         };
     }
     if let Some(pin) = pin.filter(|pin| pin_matches(Some(pin), paths)) {
@@ -501,40 +504,79 @@ fn path_focus(
             bright: vec![pin.path_index],
             rows: vec![pin.path_index],
             active: Some(pin.path_index),
-            edge: None,
+            edges: Vec::new(),
         };
     }
     PathFocus {
         bright: Vec::new(),
         rows: Vec::new(),
         active: None,
-        edge: None,
+        edges: Vec::new(),
     }
+}
+
+/// Paths of every edge under the pointer, in diagram order, then path order.
+fn cycle_steps(
+    paths: &[Vec<crate::graph::CallNode>],
+    under: &[&crate::graph::DiagramEdge],
+) -> Vec<CycleStep> {
+    let mut steps = Vec::new();
+    for edge in under {
+        for path_index in crate::graph::paths_through_edge(paths, &edge.from, &edge.to) {
+            steps.push(CycleStep {
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                path_index,
+            });
+        }
+    }
+    steps
+}
+
+fn step_paths(steps: &[CycleStep]) -> Vec<usize> {
+    let mut paths = Vec::new();
+    for step in steps {
+        if !paths.contains(&step.path_index) {
+            paths.push(step.path_index);
+        }
+    }
+    paths
 }
 
 /// The next path that contains `from` -> `to`. The first click selects the first one.
+#[cfg(test)]
 fn advance_pin(pin: Option<&EdgePin>, from: &str, to: &str, through: &[usize]) -> Option<EdgePin> {
-    let current = pin.and_then(|pin| (pin.from == from && pin.to == to).then_some(pin.path_index));
-    let path_index = next_path(through, current)?;
-    Some(EdgePin {
-        from: from.to_owned(),
-        to: to.to_owned(),
-        path_index,
-        reveal: true,
-    })
+    let steps: Vec<CycleStep> = through
+        .iter()
+        .map(|path_index| CycleStep {
+            from: from.to_owned(),
+            to: to.to_owned(),
+            path_index: *path_index,
+        })
+        .collect();
+    advance_steps(pin, &steps)
 }
 
-fn next_path(through: &[usize], current: Option<usize>) -> Option<usize> {
-    if through.is_empty() {
+/// The next path on any edge under the pointer. A new stretch starts at its first path.
+fn advance_steps(pin: Option<&EdgePin>, steps: &[CycleStep]) -> Option<EdgePin> {
+    if steps.is_empty() {
         return None;
     }
-    let Some(current) = current else {
-        return Some(through[0]);
+    let current = pin.and_then(|pin| {
+        steps.iter().position(|step| {
+            step.from == pin.from && step.to == pin.to && step.path_index == pin.path_index
+        })
+    });
+    let next = match current {
+        Some(pos) => &steps[(pos + 1) % steps.len()],
+        None => &steps[0],
     };
-    match through.iter().position(|index| *index == current) {
-        Some(pos) => Some(through[(pos + 1) % through.len()]),
-        None => Some(through[0]),
-    }
+    Some(EdgePin {
+        from: next.from.clone(),
+        to: next.to.clone(),
+        path_index: next.path_index,
+        reveal: true,
+    })
 }
 
 fn pin_matches(pin: Option<&EdgePin>, paths: &[Vec<crate::graph::CallNode>]) -> bool {
@@ -584,11 +626,11 @@ fn stroke_edge_arrows(
     clip: egui::Rect,
     diagram: &Diagram,
     arrows: &[PathArrow],
-    edge: Option<&(String, String)>,
+    edges: &[(String, String)],
 ) {
-    let Some((from, to)) = edge else {
+    if edges.is_empty() {
         return;
-    };
+    }
     let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
     let color = ui.visuals().hyperlink_color;
     let fill = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 56);
@@ -605,7 +647,10 @@ fn stroke_edge_arrows(
         let Some(source) = chain.get(arrow.step - 1) else {
             continue;
         };
-        if source.id != *from || target.id != *to {
+        if !edges
+            .iter()
+            .any(|(from, to)| source.id == *from && target.id == *to)
+        {
             continue;
         }
         painter.rect_filled(arrow.rect, 4.0, fill);
@@ -635,38 +680,27 @@ fn node_contains(diagram: &Diagram, origin: egui::Pos2, pos: egui::Pos2) -> bool
         .any(|node| node_screen_rect(origin, node).contains(pos))
 }
 
-fn edge_at(
+/// Every edge whose line passes within the hit radius of `pos`, in diagram order.
+///
+/// Two edges into the same box share the last vertical stretch. That stretch
+/// belongs to each of them. Picking the shorter one would make a click cycle
+/// only that edge's paths.
+fn edges_at(
     edges: &[crate::graph::DiagramEdge],
     origin: egui::Pos2,
     pos: egui::Pos2,
-) -> Option<&crate::graph::DiagramEdge> {
-    // Later edges are visited first, so a tie keeps the one drawn on top.
-    // A shorter edge that occupies the same pixels wins: that is the stretch
-    // that exists only for that edge, such as the last hop into the target.
-    let mut best: Option<(&crate::graph::DiagramEdge, f32, f32)> = None;
-    for edge in edges.iter().rev() {
-        let screen: Vec<(f32, f32)> = edge
-            .points
-            .iter()
-            .map(|(x, y)| (origin.x + x, origin.y + y))
-            .collect();
-        let distance = distance_to_polyline(&screen, pos.x, pos.y);
-        if distance > 7.0 {
-            continue;
-        }
-        let length = polyline_length(&screen);
-        let replace = match best {
-            None => true,
-            Some((_, best_distance, best_length)) => {
-                distance < best_distance - 0.5
-                    || ((distance - best_distance).abs() <= 0.5 && length < best_length)
-            }
-        };
-        if replace {
-            best = Some((edge, distance, length));
-        }
-    }
-    best.map(|(edge, _, _)| edge)
+) -> Vec<&crate::graph::DiagramEdge> {
+    edges
+        .iter()
+        .filter(|edge| {
+            let screen: Vec<(f32, f32)> = edge
+                .points
+                .iter()
+                .map(|(x, y)| (origin.x + x, origin.y + y))
+                .collect();
+            distance_to_polyline(&screen, pos.x, pos.y) <= 7.0
+        })
+        .collect()
 }
 
 fn hovered_edge_stroke(kind: CallEdgeKind) -> egui::Stroke {
@@ -873,13 +907,6 @@ fn distance_to_polyline(points: &[(f32, f32)], x: f32, y: f32) -> f32 {
         .windows(2)
         .map(|pair| dist_to_segment(x, y, pair[0].0, pair[0].1, pair[1].0, pair[1].1))
         .fold(f32::MAX, f32::min)
-}
-
-fn polyline_length(points: &[(f32, f32)]) -> f32 {
-    points
-        .windows(2)
-        .map(|pair| (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1))
-        .sum()
 }
 
 pub(super) fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
@@ -1092,32 +1119,16 @@ mod tests {
         assert!(path_has(&drawn, side_paths[0], "side"));
         assert!(!through.contains(&side_paths[0]));
 
-        let hover = super::path_focus(
-            &drawn.paths,
-            None,
-            Some((shared.from.as_str(), shared.to.as_str())),
-            None,
-        );
+        let hover = super::path_focus(&drawn.paths, None, &[shared], None);
         assert_eq!(hover.bright, through);
         assert_eq!(hover.rows, through);
         assert_eq!(hover.active, None);
-        assert_eq!(
-            hover
-                .edge
-                .as_ref()
-                .map(|(from, to)| (from.as_str(), to.as_str())),
-            Some((shared.from.as_str(), shared.to.as_str()))
-        );
+        assert_eq!(hover.edges, vec![(shared.from.clone(), shared.to.clone())]);
 
         let mut pin = super::advance_pin(None, &shared.from, &shared.to, &through);
         let first = pin.as_ref().expect("first path").path_index;
         assert_eq!(first, through[0]);
-        let held = super::path_focus(
-            &drawn.paths,
-            None,
-            Some((shared.from.as_str(), shared.to.as_str())),
-            pin.as_ref(),
-        );
+        let held = super::path_focus(&drawn.paths, None, &[shared], pin.as_ref());
         assert_eq!(held.bright, vec![first]);
         assert_eq!(held.rows, through);
         assert_eq!(held.active, Some(first));
@@ -1129,19 +1140,14 @@ mod tests {
         pin = super::advance_pin(pin.as_ref(), &shared.from, &shared.to, &through);
         assert_eq!(pin.as_ref().expect("wrap").path_index, first);
 
-        let resting = super::path_focus(&drawn.paths, None, None, pin.as_ref());
+        let resting = super::path_focus(&drawn.paths, None, &[], pin.as_ref());
         assert_eq!(resting.bright, vec![first]);
         assert_eq!(resting.rows, vec![first]);
-        assert!(resting.edge.is_none());
+        assert!(resting.edges.is_empty());
 
-        let row = super::path_focus(
-            &drawn.paths,
-            Some(side_paths[0]),
-            Some((shared.from.as_str(), shared.to.as_str())),
-            pin.as_ref(),
-        );
+        let row = super::path_focus(&drawn.paths, Some(side_paths[0]), &[shared], pin.as_ref());
         assert_eq!(row.bright, vec![side_paths[0]]);
-        assert!(row.edge.is_none());
+        assert!(row.edges.is_empty());
 
         let switched =
             super::advance_pin(pin.as_ref(), &alone.from, &alone.to, &side_paths).expect("side");
@@ -1209,7 +1215,7 @@ mod tests {
                     egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(700.0, 240.0)),
                     &drawn,
                     &listed.arrows,
-                    Some(&(shared.from.clone(), shared.to.clone())),
+                    &[(shared.from.clone(), shared.to.clone())],
                 );
             },
         );
@@ -1360,23 +1366,74 @@ mod tests {
     }
 
     #[test]
-    fn an_overlapping_run_hits_the_shorter_edge() {
+    fn an_overlapping_run_hits_every_edge_on_that_stretch() {
         let drawn = crate::ui::fixtures::shared_edge_view().diagram;
         let shared = edge_named(&drawn, "helper", "target");
         let side = edge_named(&drawn, "side", "target");
-        let (x, y) = open_segment_midpoint(&shared.points);
-        let hit = super::edge_at(&drawn.edges, egui::Pos2::ZERO, egui::pos2(x, y)).expect("hit");
-        assert_eq!(hit.from, shared.from);
-        assert_eq!(hit.to, shared.to);
+        let (x, y) = shared_stem(&shared.points, &side.points);
+        let hit = super::edges_at(&drawn.edges, egui::Pos2::ZERO, egui::pos2(x, y));
+        let ids: Vec<(&str, &str)> = hit
+            .iter()
+            .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+            .collect();
+        assert!(
+            ids.contains(&(&shared.from, &shared.to)) && ids.contains(&(&side.from, &side.to)),
+            "the last stretch into the target belongs to both edges, got {ids:?}"
+        );
         let (sx, sy) = side
             .points
             .windows(2)
             .find(|pair| (pair[1].0 - pair[0].0).abs() > (pair[1].1 - pair[0].1).abs())
             .map(|pair| ((pair[0].0 + pair[1].0) * 0.5, (pair[0].1 + pair[1].1) * 0.5))
             .expect("side edge has a horizontal run");
-        let hit = super::edge_at(&drawn.edges, egui::Pos2::ZERO, egui::pos2(sx, sy)).expect("hit");
-        assert_eq!(hit.from, side.from);
-        assert_eq!(hit.to, side.to);
+        let hit = super::edges_at(&drawn.edges, egui::Pos2::ZERO, egui::pos2(sx, sy));
+        assert_eq!(hit.len(), 1, "a private run is only that edge");
+        assert_eq!(hit[0].from, side.from);
+        assert_eq!(hit[0].to, side.to);
+    }
+
+    /// A point on the vertical run both edges draw into the same box.
+    fn shared_stem(shorter: &[(f32, f32)], longer: &[(f32, f32)]) -> (f32, f32) {
+        let (x, top) = shorter[shorter.len() - 2];
+        let (_, bottom) = shorter[shorter.len() - 1];
+        let y = f32::midpoint(top, bottom);
+        let on_longer = longer.windows(2).any(|pair| {
+            super::dist_to_segment(x, y, pair[0].0, pair[0].1, pair[1].0, pair[1].1) <= 7.0
+        });
+        assert!(
+            on_longer,
+            "the shorter edge's last hop should lie on the longer edge"
+        );
+        (x, y)
+    }
+
+    #[test]
+    fn clicking_a_shared_stretch_cycles_every_overlapping_edge() {
+        let drawn = crate::ui::fixtures::shared_edge_view().diagram;
+        let shared = edge_named(&drawn, "helper", "target");
+        let side = edge_named(&drawn, "side", "target");
+        let (x, y) = shared_stem(&shared.points, &side.points);
+        let under = super::edges_at(&drawn.edges, egui::Pos2::ZERO, egui::pos2(x, y));
+        let steps = super::cycle_steps(&drawn.paths, &under);
+        assert!(steps.len() >= 3, "two helper paths and the side path");
+        let mut pin = None;
+        let mut seen = Vec::new();
+        for _ in 0..steps.len() {
+            pin = super::advance_steps(pin.as_ref(), &steps);
+            let step = pin.as_ref().expect("step");
+            seen.push((step.from.clone(), step.to.clone(), step.path_index));
+        }
+        assert!(
+            seen.iter()
+                .any(|(from, to, _)| from == &shared.from && to == &shared.to)
+        );
+        assert!(
+            seen.iter()
+                .any(|(from, to, _)| from == &side.from && to == &side.to)
+        );
+        let again = super::advance_steps(pin.as_ref(), &steps).expect("wrap");
+        assert_eq!(again.path_index, seen[0].2);
+        assert_eq!(again.from, seen[0].0);
     }
 
     fn stroke_width(shape: &egui::Shape) -> f32 {

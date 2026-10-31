@@ -861,7 +861,10 @@ function greet(name: string): number {
     let index = index_repo(&temp);
     assert!(!index.shows_toolbar("message", "src/near.rs", Some(4), None, NameRole::Value));
     assert!(index.shows_toolbar("greet", "src/near.rs", Some(8), None, NameRole::Value));
-    assert!(index.shows_toolbar("FLAG", "src/near.rs", Some(11), None, NameRole::Value));
+    assert!(
+        !index.shows_toolbar("FLAG", "src/near.rs", Some(11), None, NameRole::Value),
+        "a constant has no callers"
+    );
     let resolved = index.resolve_at("message", "src/near.rs", Some(4)).unwrap();
     assert_eq!(resolved.best.kind, "binding");
     assert_eq!(resolved.best.path, "src/near.rs");
@@ -916,7 +919,10 @@ function greet(name: string): number {
     );
     assert!(index.shows_toolbar("greet", "web.js", Some(2), None, NameRole::Value));
     assert!(!index.shows_toolbar("value", "web.js", Some(3), None, NameRole::Value));
-    assert!(index.shows_toolbar("FLAG", "web.js", Some(5), None, NameRole::Value));
+    assert!(
+        !index.shows_toolbar("FLAG", "web.js", Some(5), None, NameRole::Value),
+        "a constant has no callers"
+    );
     assert_eq!(
         index
             .resolve_at("name", "web.ts", Some(3))
@@ -1149,6 +1155,19 @@ trait Task {
         None,
         NameRole::Value
     ));
+    for name in ["Unit", "Task"] {
+        let symbol = find(name, "z_call.rs");
+        assert!(
+            !index.shows_toolbar(
+                name,
+                "z_call.rs",
+                Some(symbol.start_line),
+                None,
+                NameRole::Value
+            ),
+            "{name} is not a call"
+        );
+    }
     let path = index.call_path_for(&ease.address);
     assert!(path.definitions >= 2);
     assert_eq!(path.address, ease.address);
@@ -1993,6 +2012,16 @@ fn ui() {}
     assert_eq!(hit.best.kind, "module");
     assert_eq!(hit.best.path, "src/ui.rs");
     assert_eq!(hit.best.start_line, 1);
+    assert!(
+        !index.shows_toolbar(
+            "ui",
+            "src/lib.rs",
+            Some(line),
+            Some(value_col(path_line, "ui")),
+            NameRole::Value
+        ),
+        "a module path is not a call"
+    );
 
     let crate_col = u32::try_from(path_line.find("crate::").unwrap()).unwrap();
     let crate_hit = index
