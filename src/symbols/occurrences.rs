@@ -2,9 +2,13 @@
 //!
 //! A mark is a name the index already tied to that symbol: the definition's
 //! name span, a reference whose target is that symbol, or a cross-file call
-//! the tree resolved to it. An unresolved name is left alone. Identical
-//! spellings are not a search.
+//! the tree resolved to it. A doc comment is the exception. An identifier in
+//! the doc comment of a function is that function's parameter or binding when
+//! the function has exactly one of that name. An unresolved name is left
+//! alone. Identical spellings are not a search.
 
+use reviewable_model::KIND_FN;
+use reviewable_model::KIND_VAR;
 use reviewable_model::PackedFile;
 
 use super::NameRole;
@@ -109,6 +113,17 @@ impl SymbolIndex {
             Defined::Many => return None,
             Defined::None => {}
         }
+        // A string or a comment is not a name the index tied to a symbol. The
+        // byte can still fall inside a binding's scope, and a file-wide
+        // fallback would paint a different binding that only shares the spelling.
+        match source_at(&file.source, byte) {
+            SourceAt::String | SourceAt::PlainComment => return None,
+            SourceAt::OuterDoc { end } => {
+                return self.doc_binding(file_index, false, end, byte, name);
+            }
+            SourceAt::InnerDoc => return self.doc_binding(file_index, true, 0, byte, name),
+            SourceAt::Code => {}
+        }
         let resolved = self.resolve_at_byte(name, path, line, byte_col)?;
         if !resolved.unique {
             return None;
@@ -119,6 +134,39 @@ impl SymbolIndex {
         self.symbols
             .iter()
             .position(|item| item.address == resolved.best.address)
+    }
+
+    /// The one parameter or other binding of the function this doc comment documents.
+    ///
+    /// `inner` is `//!` / `/*!`, which belongs to the enclosing function. An
+    /// outer doc comment belongs to the next item. Zero matches, or two
+    /// bindings with the same name, stay unresolved.
+    fn doc_binding(
+        &self,
+        file_index: usize,
+        inner: bool,
+        comment_end: usize,
+        byte: u32,
+        name: &str,
+    ) -> Option<usize> {
+        let file = self.files.get(file_index)?;
+        let fn_id = if inner {
+            tightest_fn(&file.model, byte)?
+        } else {
+            documented_fn(&file.model, &file.source, comment_end)?
+        };
+        let name_id = string_id(&file.model, name)?;
+        let mut found = None;
+        for (index, symbol) in file.model.symbols.iter().enumerate() {
+            if symbol.parent != fn_id || symbol.kind != KIND_VAR || symbol.name != name_id {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = u32::try_from(index).ok();
+        }
+        self.symbol_position(u32::try_from(file_index).ok()?, found?)
     }
 
     fn cross_file_calls(&self, path: &str, symbol: &Symbol, ranges: &mut Vec<(u32, u32)>) {
@@ -220,4 +268,366 @@ fn mark_on_line(
         start: char_start,
         end: char_end,
     })
+}
+
+enum SourceAt {
+    Code,
+    String,
+    PlainComment,
+    /// `///` or `/**`, not `////` or `/***`. `end` is the byte after this comment.
+    OuterDoc {
+        end: usize,
+    },
+    /// `//!` or `/*!`.
+    InnerDoc,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CommentKind {
+    Plain,
+    Outer,
+    Inner,
+}
+
+fn source_at(source: &str, byte: u32) -> SourceAt {
+    let Some(at) = usize::try_from(byte).ok() else {
+        return SourceAt::Code;
+    };
+    if at >= source.len() {
+        return SourceAt::Code;
+    }
+    let bytes = source.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() && index <= at {
+        if let Some(end) = string_end(source, index) {
+            if index <= at && at < end {
+                return SourceAt::String;
+            }
+            index = advance(index, end);
+            continue;
+        }
+        if let Some((kind, end)) = comment_at(bytes, index) {
+            if index <= at && at < end {
+                return match kind {
+                    CommentKind::Plain => SourceAt::PlainComment,
+                    CommentKind::Outer => SourceAt::OuterDoc { end },
+                    CommentKind::Inner => SourceAt::InnerDoc,
+                };
+            }
+            index = advance(index, end);
+            continue;
+        }
+        if index == at {
+            return SourceAt::Code;
+        }
+        index += 1;
+    }
+    SourceAt::Code
+}
+
+fn advance(index: usize, end: usize) -> usize {
+    if end > index { end } else { index + 1 }
+}
+
+/// The function an outer doc comment documents.
+///
+/// The comment applies to the next item, skipping blank lines, attributes,
+/// and plain comments the way rustc attaches the comment. The item byte has
+/// to land on that function, so a doc comment inside a body does not attach
+/// to a later function.
+fn documented_fn(model: &PackedFile, source: &str, comment_end: usize) -> Option<u32> {
+    let item = next_item_byte(source, comment_end)?;
+    let item_at = u32::try_from(item).ok()?;
+    let mut best: Option<(u32, u32)> = None;
+    for (index, symbol) in model.symbols.iter().enumerate() {
+        if symbol.kind != KIND_FN || item_at < symbol.span_start || item_at >= symbol.span_end {
+            continue;
+        }
+        let start = usize::try_from(symbol.span_start).unwrap_or(0);
+        if next_item_byte(source, start) != Some(item) {
+            continue;
+        }
+        let len = symbol.span_end.saturating_sub(symbol.span_start);
+        let Ok(id) = u32::try_from(index) else {
+            continue;
+        };
+        if best.is_none_or(|(prev, _)| len < prev) {
+            best = Some((len, id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+fn tightest_fn(model: &PackedFile, byte: u32) -> Option<u32> {
+    let mut best: Option<(u32, u32)> = None;
+    for (index, symbol) in model.symbols.iter().enumerate() {
+        if symbol.kind != KIND_FN || symbol.span_start > byte || byte >= symbol.span_end {
+            continue;
+        }
+        let len = symbol.span_end.saturating_sub(symbol.span_start);
+        let Ok(id) = u32::try_from(index) else {
+            continue;
+        };
+        if best.is_none_or(|(prev, _)| len < prev) {
+            best = Some((len, id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+/// First byte of the item after `from`, skipping outer-doc trivia.
+fn next_item_byte(source: &str, mut index: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    loop {
+        while index < bytes.len() && is_ascii_ws(bytes[index]) {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return None;
+        }
+        if let Some((kind, end)) = comment_at(bytes, index) {
+            if kind == CommentKind::Inner {
+                return Some(index);
+            }
+            index = advance(index, end);
+            continue;
+        }
+        if let Some(end) = attribute_end(source, index) {
+            index = advance(index, end);
+            continue;
+        }
+        return Some(index);
+    }
+}
+
+fn attribute_end(source: &str, index: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if bytes.get(index) != Some(&b'#') {
+        return None;
+    }
+    let mut cursor = index + 1;
+    while cursor < bytes.len() && is_ascii_ws(bytes[cursor]) {
+        cursor += 1;
+    }
+    if bytes.get(cursor) == Some(&b'!') {
+        return None;
+    }
+    if bytes.get(cursor) != Some(&b'[') {
+        return None;
+    }
+    skip_brackets(source, cursor)
+}
+
+fn skip_brackets(source: &str, open: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut index = open + 1;
+    let mut depth = 1u32;
+    while index < bytes.len() {
+        if let Some(end) = string_end(source, index) {
+            index = advance(index, end);
+            continue;
+        }
+        if let Some((_, end)) = comment_at(bytes, index) {
+            index = advance(index, end);
+            continue;
+        }
+        match bytes[index] {
+            b'[' => {
+                depth = depth.saturating_add(1);
+                index += 1;
+            }
+            b']' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn is_ascii_ws(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0C)
+}
+
+fn comment_at(bytes: &[u8], index: usize) -> Option<(CommentKind, usize)> {
+    if bytes.get(index) != Some(&b'/') {
+        return None;
+    }
+    match bytes.get(index + 1) {
+        Some(&b'/') => {
+            let mut end = index + 2;
+            while end < bytes.len() && bytes[end] != b'\n' {
+                end += 1;
+            }
+            Some((line_doc_kind(bytes, index), end))
+        }
+        Some(&b'*') => Some((block_doc_kind(bytes, index), skip_block(bytes, index))),
+        _ => None,
+    }
+}
+
+fn line_doc_kind(bytes: &[u8], index: usize) -> CommentKind {
+    match (bytes.get(index + 2), bytes.get(index + 3)) {
+        (Some(b'/'), Some(b'/')) => CommentKind::Plain,
+        (Some(b'/'), _) => CommentKind::Outer,
+        (Some(b'!'), _) => CommentKind::Inner,
+        _ => CommentKind::Plain,
+    }
+}
+
+fn block_doc_kind(bytes: &[u8], index: usize) -> CommentKind {
+    match (bytes.get(index + 2), bytes.get(index + 3)) {
+        (Some(b'*'), Some(b'/' | b'*')) => CommentKind::Plain,
+        (Some(b'*'), _) => CommentKind::Outer,
+        (Some(b'!'), _) => CommentKind::Inner,
+        _ => CommentKind::Plain,
+    }
+}
+
+fn skip_block(bytes: &[u8], index: usize) -> usize {
+    let mut cursor = index + 2;
+    let mut depth = 1u32;
+    while cursor + 1 < bytes.len() {
+        if bytes[cursor] == b'/' && bytes[cursor + 1] == b'*' {
+            depth = depth.saturating_add(1);
+            cursor += 2;
+            continue;
+        }
+        if bytes[cursor] == b'*' && bytes[cursor + 1] == b'/' {
+            depth = depth.saturating_sub(1);
+            cursor += 2;
+            if depth == 0 {
+                return cursor;
+            }
+            continue;
+        }
+        cursor += 1;
+    }
+    bytes.len()
+}
+
+fn string_end(source: &str, index: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    if !prev_ident(source, index)
+        && let Some(end) = prefixed_string(bytes, index)
+    {
+        return Some(end);
+    }
+    match bytes.get(index) {
+        Some(b'"') => Some(cooked_string(bytes, index)),
+        Some(b'\'') => char_literal(bytes, index),
+        _ => None,
+    }
+}
+
+fn prev_ident(source: &str, index: usize) -> bool {
+    if index == 0 {
+        return false;
+    }
+    let mut prev = index - 1;
+    while prev > 0 && !source.is_char_boundary(prev) {
+        prev -= 1;
+    }
+    source[prev..index]
+        .chars()
+        .next()
+        .is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+}
+
+fn prefixed_string(bytes: &[u8], index: usize) -> Option<usize> {
+    match bytes.get(index).copied() {
+        Some(b'r') => raw_string(bytes, index),
+        Some(b'b') => byte_prefix(bytes, index),
+        Some(b'c') => c_string(bytes, index),
+        _ => None,
+    }
+}
+
+fn byte_prefix(bytes: &[u8], index: usize) -> Option<usize> {
+    match bytes.get(index + 1).copied() {
+        Some(b'\'') => char_literal(bytes, index + 1),
+        Some(b'"') => Some(cooked_string(bytes, index + 1)),
+        Some(b'r') => raw_string(bytes, index + 1),
+        _ => None,
+    }
+}
+
+fn c_string(bytes: &[u8], index: usize) -> Option<usize> {
+    match bytes.get(index + 1).copied() {
+        Some(b'"') => Some(cooked_string(bytes, index + 1)),
+        Some(b'r') => raw_string(bytes, index + 1),
+        _ => None,
+    }
+}
+
+fn raw_string(bytes: &[u8], index: usize) -> Option<usize> {
+    if bytes.get(index) != Some(&b'r') {
+        return None;
+    }
+    let mut cursor = index + 1;
+    let mut hashes = 0usize;
+    while bytes.get(cursor) == Some(&b'#') {
+        hashes += 1;
+        cursor += 1;
+    }
+    if bytes.get(cursor) != Some(&b'"') {
+        return None;
+    }
+    cursor += 1;
+    while cursor < bytes.len() {
+        if bytes[cursor] == b'"' && hash_run(bytes, cursor + 1, hashes) {
+            return Some(cursor + 1 + hashes);
+        }
+        cursor += 1;
+    }
+    Some(bytes.len())
+}
+
+fn hash_run(bytes: &[u8], index: usize, hashes: usize) -> bool {
+    (0..hashes).all(|offset| bytes.get(index + offset) == Some(&b'#'))
+}
+
+fn cooked_string(bytes: &[u8], index: usize) -> usize {
+    let mut cursor = index + 1;
+    while cursor < bytes.len() {
+        match bytes[cursor] {
+            b'\\' => {
+                cursor += 1;
+                if cursor < bytes.len() {
+                    cursor += 1;
+                }
+            }
+            b'"' => return cursor + 1,
+            b'\n' => return cursor,
+            _ => cursor += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn char_literal(bytes: &[u8], index: usize) -> Option<usize> {
+    let next = *bytes.get(index + 1)?;
+    if next == b'\\' {
+        let mut cursor = index + 2;
+        if bytes.get(cursor) == Some(&b'u') && bytes.get(cursor + 1) == Some(&b'{') {
+            cursor += 2;
+            while cursor < bytes.len() && bytes[cursor] != b'}' {
+                cursor += 1;
+            }
+            if cursor < bytes.len() {
+                cursor += 1;
+            }
+        } else if cursor < bytes.len() {
+            cursor += 1;
+        }
+        return (bytes.get(cursor) == Some(&b'\'')).then_some(cursor + 1);
+    }
+    if next != b'\'' && bytes.get(index + 2) == Some(&b'\'') {
+        return Some(index + 3);
+    }
+    None
 }

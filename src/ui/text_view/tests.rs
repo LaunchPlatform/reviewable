@@ -1369,6 +1369,241 @@ fn third() -> bool {
     assert!(split.iter().all(|(color, _)| *color == quiet));
 }
 
+#[test]
+fn doc_comment_mention_marks_that_parameter_and_not_another_split() {
+    let source = "\
+/// Pane a diff click should fill. `split` is the side-by-side code view.
+/// `side` 0 is the left pane. A context line updates the current commit only.
+pub(super) fn explain_pane_for_span(split: bool, side: u8) -> u8 {
+    if split {
+        return side;
+    }
+    let _ = \"split\";
+    let _ = r#\"split\"#;
+    // split in a comment
+    let kept = split;
+    kept
+}
+
+/// split evenly, so neither pane collapses.
+fn stacked_upper_height(total: f32, ratio: f32) -> f32 {
+    total * ratio
+}
+
+/// `split` is the divider position.
+fn stacked_rects(area: i32) -> i32 {
+    let split = area;
+    split
+}
+
+/// `split` is the pair.
+struct Pair;
+
+fn after_struct(split: bool) -> bool {
+    split
+}
+
+/// `flag` is set.
+#[allow(dead_code)]
+fn flagged(flag: bool) -> bool {
+    flag
+}
+
+fn inner_doc(split: bool) -> bool {
+    //! `split` selects the pane.
+    split
+}
+
+/// `split` is shadowed.
+fn shadowed(split: bool) -> i32 {
+    let split = 1;
+    split
+}
+";
+    let dir = crate::test_support::TempDir::with_files("occ-doc", &[("src/pane.rs", source)]);
+    let index = crate::symbols::index_repo(&dir);
+    let at = |line: &str, name: &str| -> Vec<crate::symbols::SymbolMark> {
+        let line_no = line_number(source, line);
+        let text = source.lines().nth(line_no as usize - 1).unwrap_or("");
+        let col = u32::try_from(text.find(name).unwrap_or(0)).unwrap();
+        index.occurrence_marks("src/pane.rs", line_no, col, name)
+    };
+    let doc = "/// Pane a diff click should fill. `split` is the side-by-side code view.";
+    let side_doc = "/// `side` 0 is the left pane. A context line updates the current commit only.";
+    let signature = "pub(super) fn explain_pane_for_span(split: bool, side: u8) -> u8 {";
+    let use_split = "    if split {";
+    let kept = "    let kept = split;";
+    let string_line = "    let _ = \"split\";";
+    let raw_line = "    let _ = r#\"split\"#;";
+    let comment = "    // split in a comment";
+    let evenly = "/// split evenly, so neither pane collapses.";
+    let other_doc = "/// `split` is the divider position.";
+    let other_let = "    let split = area;";
+    let other_use = "    split";
+    let struct_doc = "/// `split` is the pair.";
+    let flag_doc = "/// `flag` is set.";
+    let inner = "    //! `split` selects the pane.";
+    let shadow_doc = "/// `split` is shadowed.";
+
+    let from_doc = at(doc, "split");
+    let got = marked_text(source, &from_doc);
+    let param_line = line_number(source, signature);
+    let use_line = line_number(source, use_split);
+    let kept_line = line_number(source, kept);
+    assert!(
+        got.contains(&(param_line, "split".to_owned())),
+        "the doc comment names the parameter, got {got:?}"
+    );
+    assert!(
+        got.contains(&(use_line, "split".to_owned())),
+        "the use in the body is that parameter, got {got:?}"
+    );
+    assert!(
+        got.contains(&(kept_line, "split".to_owned())),
+        "a use after a string is still that parameter, got {got:?}"
+    );
+    assert_eq!(got.len(), 3, "only that binding, got {got:?}");
+    assert_eq!(
+        from_doc,
+        at(signature, "split"),
+        "hovering the parameter marks the same binding"
+    );
+    assert_eq!(
+        from_doc,
+        at(use_split, "split"),
+        "hovering the use marks the same binding"
+    );
+    assert_eq!(from_doc, at(kept, "split"));
+
+    let absent = [
+        line_number(source, string_line),
+        line_number(source, raw_line),
+        line_number(source, comment),
+        line_number(source, evenly),
+        line_number(source, other_let),
+        line_number(source, other_use),
+        line_number(source, struct_doc),
+        line_number(source, "fn after_struct(split: bool) -> bool {"),
+        line_number(source, shadow_doc),
+        line_number(source, inner),
+    ];
+    assert!(
+        got.iter().all(|(line, _)| !absent.contains(line)),
+        "a string, a plain comment, and another function's split stay out, got {got:?}"
+    );
+    assert!(at(string_line, "split").is_empty(), "a string is not a use");
+    assert!(
+        at(raw_line, "split").is_empty(),
+        "a raw string is not a use"
+    );
+    assert!(
+        at(comment, "split").is_empty(),
+        "a plain comment does not light up the binding"
+    );
+    assert!(
+        at(evenly, "split").is_empty(),
+        "a doc comment of another function does not light up this parameter"
+    );
+    assert!(
+        at(struct_doc, "split").is_empty(),
+        "a struct's doc comment does not attach to the next function"
+    );
+    assert!(
+        at(shadow_doc, "split").is_empty(),
+        "two bindings of the same name stay unresolved"
+    );
+
+    let side = marked_text(source, &at(side_doc, "side"));
+    assert!(
+        side.contains(&(param_line, "side".to_owned())),
+        "side in the same comment is the side parameter, got {side:?}"
+    );
+    assert!(
+        side.contains(&(
+            line_number(source, "        return side;"),
+            "side".to_owned()
+        )),
+        "the use of side, got {side:?}"
+    );
+    assert!(
+        side.iter().all(|(_, text)| text == "side"),
+        "side must not mark split, got {side:?}"
+    );
+    assert!(
+        side.iter()
+            .all(|(line, _)| *line != use_line && *line != kept_line),
+        "side must not mark split's uses, got {side:?}"
+    );
+
+    let other = marked_text(source, &at(other_let, "split"));
+    assert_eq!(
+        at(other_doc, "split"),
+        at(other_let, "split"),
+        "a doc comment names that function's local, not the other parameter"
+    );
+    assert!(
+        other.contains(&(line_number(source, other_let), "split".to_owned())),
+        "the other function's binding, got {other:?}"
+    );
+    assert!(
+        other.contains(&(line_number(source, other_use), "split".to_owned())),
+        "the other function's use, got {other:?}"
+    );
+    assert_eq!(
+        other.len(),
+        2,
+        "not the parameter of explain_pane_for_span, got {other:?}"
+    );
+    assert!(
+        other
+            .iter()
+            .all(|(line, _)| *line != param_line && *line != use_line),
+        "the other binding stays in its function, got {other:?}"
+    );
+
+    let flag = marked_text(source, &at(flag_doc, "flag"));
+    assert_eq!(
+        flag.len(),
+        2,
+        "an attribute between the doc comment and the function still attaches, got {flag:?}"
+    );
+    let inner_marks = marked_text(source, &at(inner, "split"));
+    assert_eq!(
+        inner_marks.len(),
+        2,
+        "an inner doc comment uses that function's binding, got {inner_marks:?}"
+    );
+    assert!(
+        inner_marks
+            .iter()
+            .all(|(line, _)| *line != param_line && *line != use_line),
+        "the inner doc comment does not use the other split, got {inner_marks:?}"
+    );
+
+    let quiet = wash_fills(use_split, use_line, &from_doc, None);
+    assert_eq!(quiet.len(), 1, "the use is washed");
+    assert!(quiet[0].0.a() > 0 && quiet[0].0.a() <= 64);
+    assert_ne!(quiet[0].0, super::selection::selection_fill());
+    assert!(
+        wash_fills(
+            string_line,
+            line_number(source, string_line),
+            &from_doc,
+            None
+        )
+        .is_empty(),
+        "the string is not painted"
+    );
+    assert!(
+        wash_fills(comment, line_number(source, comment), &from_doc, None).is_empty(),
+        "the plain comment is not painted"
+    );
+    assert!(
+        wash_fills(other_let, line_number(source, other_let), &from_doc, None).is_empty(),
+        "the other function is not painted"
+    );
+}
+
 fn line_number(source: &str, line: &str) -> u32 {
     let at = source
         .find(line)
