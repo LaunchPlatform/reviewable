@@ -331,29 +331,65 @@ struct PinWash {
 /// Colors for a kept mark. They stay off the blue used while the pointer is on a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PinColor {
+    Red,
+    Orange,
     Amber,
+    Lime,
     Green,
+    Teal,
     Violet,
+    Magenta,
     Rose,
 }
 
 impl PinColor {
-    const ALL: [Self; 4] = [Self::Amber, Self::Green, Self::Violet, Self::Rose];
+    const ALL: [Self; 9] = [
+        Self::Red,
+        Self::Orange,
+        Self::Amber,
+        Self::Lime,
+        Self::Green,
+        Self::Teal,
+        Self::Violet,
+        Self::Magenta,
+        Self::Rose,
+    ];
 
-    fn keep_label(self) -> &'static str {
+    fn name(self) -> &'static str {
         match self {
-            Self::Amber => "Keep amber",
-            Self::Green => "Keep green",
-            Self::Violet => "Keep violet",
-            Self::Rose => "Keep rose",
+            Self::Red => "Red",
+            Self::Orange => "Orange",
+            Self::Amber => "Amber",
+            Self::Lime => "Lime",
+            Self::Green => "Green",
+            Self::Teal => "Teal",
+            Self::Violet => "Violet",
+            Self::Magenta => "Magenta",
+            Self::Rose => "Rose",
+        }
+    }
+
+    /// Ink for the name drawn on this color.
+    fn ink(self) -> egui::Color32 {
+        let [r, g, b] = self.rgb();
+        let luma = u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b);
+        if luma > 1400 {
+            egui::Color32::from_rgb(24, 24, 28)
+        } else {
+            egui::Color32::WHITE
         }
     }
 
     fn rgb(self) -> [u8; 3] {
         match self {
+            Self::Red => [214, 72, 72],
+            Self::Orange => [232, 120, 48],
             Self::Amber => [214, 154, 42],
+            Self::Lime => [150, 186, 56],
             Self::Green => [56, 168, 104],
+            Self::Teal => [40, 170, 164],
             Self::Violet => [156, 112, 214],
+            Self::Magenta => [196, 80, 176],
             Self::Rose => [214, 96, 128],
         }
     }

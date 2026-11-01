@@ -428,24 +428,17 @@ pub(super) fn paint_row(
                     showed_colors = true;
                     ui.separator();
                     let current = pinned_color(env.pins, &ident.file, &address);
-                    for color in PinColor::ALL {
-                        let label = egui::RichText::new(color.keep_label()).color(color.solid());
-                        if ui
-                            .add(egui::Button::new(label).selected(current == Some(color)))
-                            .clicked()
-                        {
-                            env.code.menu_pick = Some(MenuPick::Pin {
+                    if let Some(choice) = paint_pin_row(ui, current) {
+                        env.code.menu_pick = Some(match choice {
+                            PinRowChoice::Color(color) => MenuPick::Pin {
                                 file: ident.file.clone(),
-                                address: address.clone(),
+                                address,
                                 color,
-                            });
-                            ui.close();
-                        }
-                    }
-                    if current.is_some() && ui.button("Clear this highlight").clicked() {
-                        env.code.menu_pick = Some(MenuPick::ClearPin {
-                            file: ident.file,
-                            address,
+                            },
+                            PinRowChoice::Clear => MenuPick::ClearPin {
+                                file: ident.file,
+                                address,
+                            },
                         });
                         ui.close();
                     }
@@ -477,6 +470,107 @@ fn pinned_color(pins: &[SymbolPin], file: &str, address: &str) -> Option<PinColo
     pins.iter()
         .find(|pin| pin.file == file && pin.address == address)
         .map(|pin| pin.color)
+}
+
+pub(super) enum PinRowChoice {
+    Color(PinColor),
+    Clear,
+}
+
+/// One row: "Keep highlight", the colors, and a clear icon at the right edge.
+pub(super) fn paint_pin_row(ui: &mut egui::Ui, current: Option<PinColor>) -> Option<PinRowChoice> {
+    ui.set_min_width(pin_row_width(ui));
+    let mut choice = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label("Keep highlight");
+        for color in PinColor::ALL {
+            if color_label(ui, color, current == Some(color)).clicked() {
+                choice = Some(PinRowChoice::Color(color));
+            }
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if current.is_some() && clear_icon(ui, true).clicked() {
+                choice = Some(PinRowChoice::Clear);
+            } else if current.is_none() {
+                let _ = clear_icon(ui, false);
+            }
+        });
+    });
+    choice
+}
+
+fn pin_row_width(ui: &egui::Ui) -> f32 {
+    let label_font = egui::TextStyle::Body.resolve(ui.style());
+    let label = ui.painter().layout_no_wrap(
+        "Keep highlight".to_owned(),
+        label_font,
+        egui::Color32::WHITE,
+    );
+    let chip_font = egui::FontId::proportional(12.0);
+    let gap = 4.0;
+    let mut width = label.size().x + gap;
+    for color in PinColor::ALL {
+        let text =
+            ui.painter()
+                .layout_no_wrap(color.name().to_owned(), chip_font.clone(), color.ink());
+        width += text.size().x + 12.0 + gap;
+    }
+    width + 18.0 + 8.0
+}
+
+fn color_label(ui: &mut egui::Ui, color: PinColor, selected: bool) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        color.name().to_owned(),
+        egui::FontId::proportional(12.0),
+        color.ink(),
+    );
+    let pad = egui::vec2(6.0, 3.0);
+    let (rect, response) = ui.allocate_exact_size(galley.size() + pad * 2.0, egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, 4.0, color.solid());
+        if selected {
+            painter.rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(2.0, egui::Color32::WHITE),
+                egui::StrokeKind::Outside,
+            );
+        }
+        painter.galley(rect.min + pad, galley, color.ink());
+    }
+    response
+}
+
+fn clear_icon(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+    let response = if enabled {
+        response
+            .on_hover_text("Clear this highlight")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if ui.is_rect_visible(rect) {
+        let color = if enabled {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let (glyph, mut font) = super::super::kit::phosphor_icon("x")
+            .unwrap_or(('×', egui::FontId::proportional(14.0)));
+        font.size = 14.0;
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            glyph.to_string(),
+            font,
+            color,
+        );
+    }
+    response
 }
 
 /// Call path is who calls a function. The menu offers it on the same names the hover does.

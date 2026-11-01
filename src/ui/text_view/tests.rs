@@ -1783,6 +1783,84 @@ fn paint_marked_row(
     super::row::paint_row(ui, "src/marks.rs", 0, spans, &mut env);
 }
 
+#[test]
+fn keep_highlight_colors_share_one_row_and_the_clear_icon_is_last() {
+    let ctx = egui::Context::default();
+    let mut centers = Vec::new();
+    let mut clear_x = None;
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            let _ = super::row::paint_pin_row(ui, Some(crate::ui::PinColor::Amber));
+        },
+    );
+    let clear = super::super::kit::phosphor_icon("x")
+        .map(|(glyph, _)| glyph.to_string())
+        .unwrap_or_else(|| "×".to_owned());
+    for clipped in &output.shapes {
+        collect_pin_row(&clipped.shape, &clear, &mut centers, &mut clear_x);
+    }
+    output.drop_without_applying_deltas();
+    assert_eq!(
+        centers.len(),
+        crate::ui::PinColor::ALL.len(),
+        "every color is on the row"
+    );
+    let min_y = centers.iter().map(|pos| pos.y).fold(f32::MAX, f32::min);
+    let max_y = centers.iter().map(|pos| pos.y).fold(f32::MIN, f32::max);
+    assert!(
+        max_y - min_y < 2.0,
+        "the colors sit on one horizontal row, got {centers:?}"
+    );
+    let mut xs: Vec<f32> = centers.iter().map(|pos| pos.x).collect();
+    xs.sort_by(|left, right| left.partial_cmp(right).unwrap());
+    for pair in xs.windows(2) {
+        assert!(
+            pair[1] > pair[0] + 8.0,
+            "each color is to the right of the previous, got {xs:?}"
+        );
+    }
+    let clear_x = clear_x.expect("the row ends with a clear icon");
+    assert!(
+        clear_x > xs[xs.len() - 1],
+        "the clear icon is to the right of every color, got {clear_x} vs {xs:?}"
+    );
+}
+
+fn collect_pin_row(
+    shape: &egui::Shape,
+    clear: &str,
+    centers: &mut Vec<egui::Pos2>,
+    clear_x: &mut Option<f32>,
+) {
+    match shape {
+        egui::Shape::Rect(rect)
+            if crate::ui::PinColor::ALL
+                .iter()
+                .any(|color| color.solid() == rect.fill) =>
+        {
+            centers.push(rect.rect.center());
+        }
+        egui::Shape::Text(text) if text.galley.text() == clear => {
+            let x = text.pos.x;
+            *clear_x = Some(clear_x.map_or(x, |prior| prior.max(x)));
+        }
+        egui::Shape::Vec(list) => {
+            for shape in list {
+                collect_pin_row(shape, clear, centers, clear_x);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn push_fills(shape: &egui::Shape, out: &mut Vec<(egui::Color32, f32)>) {
     match shape {
         egui::Shape::Rect(rect) if rect.fill.a() > 0 => {
