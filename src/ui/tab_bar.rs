@@ -1,4 +1,7 @@
-//! Back and Forward split buttons, then one label per tab. Navigation is app code.
+//! Back and Forward split buttons, then one tab per open file.
+//!
+//! The active tab uses the page color and has no bottom edge, so it reads as
+//! the page itself. Inactive tabs stay in the strip above that edge.
 
 /// What the strip shows. Labels are already formatted by the host.
 pub(in crate::ui) struct TabBarProps<'a> {
@@ -62,27 +65,312 @@ pub(in crate::ui) enum TabBarEvent {
     Close(usize),
 }
 
+const TAB_H: f32 = 28.0;
+const TAB_GAP: f32 = 4.0;
+const TAB_PAD_X: f32 = 10.0;
+const CLOSE_W: f32 = 16.0;
+const CLOSE_GAP: f32 = 4.0;
+const STRIP_PAD_X: f32 = 4.0;
+const TAB_RADIUS: u8 = 8;
+
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<TabBarEvent> {
     let mut event = None;
-    ui.horizontal_wrapped(|ui| {
-        history_controls(ui, props, &mut event);
-        let count = props.tabs.len();
-        for (index, label) in props.tabs.iter().enumerate() {
-            ui.push_id(index, |ui| {
-                if ui
-                    .selectable_label(index == props.active, label)
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    event = Some(TabBarEvent::Select(index));
-                }
-                if count > 1 && ui.small_button("×").on_hover_text("Close tab").clicked() {
-                    event = Some(TabBarEvent::Close(index));
-                }
-            });
+    let width = ui.available_width();
+    let (strip, _) = ui.allocate_exact_size(egui::vec2(width, TAB_H), egui::Sense::hover());
+    // The next row is the open file. Cancelling the gap lets the active tab sit on that page.
+    ui.add_space(-ui.spacing().item_spacing.y);
+    ui.painter().rect_filled(strip, 0.0, strip_fill(ui));
+
+    let history_h = ui.spacing().interact_size.y;
+    let history_top = strip.center().y - history_h * 0.5;
+    let history_rect = egui::Rect::from_min_max(
+        egui::pos2(strip.left() + STRIP_PAD_X, history_top),
+        egui::pos2(strip.right(), history_top + history_h),
+    );
+    let mut history_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("tab-history")
+            .max_rect(history_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    history_ui.set_clip_rect(history_rect.intersect(history_ui.clip_rect()));
+    history_controls(&mut history_ui, props, &mut event);
+
+    let font = tab_font(ui);
+    let text_widths: Vec<f32> = props
+        .tabs
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
+                .rect
+                .width()
+        })
+        .collect();
+    let slots = place_tabs(
+        strip,
+        history_ui.min_rect().right(),
+        &text_widths,
+        props.tabs.len() > 1,
+    );
+    let mut hits = Vec::with_capacity(slots.len());
+    for (index, slot) in slots.iter().enumerate() {
+        let tab = ui
+            .interact(
+                slot.rect,
+                ui.make_persistent_id(("tab", index)),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let close = slot.close.map(|rect| {
+            ui.interact(
+                rect,
+                ui.make_persistent_id(("tab-close", index)),
+                egui::Sense::click(),
+            )
+            .on_hover_text("Close tab")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+        });
+        hits.push(TabHit {
+            hovered: tab.hovered() || close.as_ref().is_some_and(egui::Response::hovered),
+            clicked: tab.clicked(),
+            close_hovered: close.as_ref().is_some_and(egui::Response::hovered),
+            close_clicked: close.as_ref().is_some_and(egui::Response::clicked),
+        });
+    }
+
+    let stroke = seam_stroke(ui);
+    ui.painter()
+        .hline(strip.x_range(), strip.bottom() - stroke.width * 0.5, stroke);
+    for (index, slot) in slots.iter().enumerate() {
+        if index != props.active && slot.rect.width() >= 1.0 {
+            paint_inactive_tab(ui, slot.rect, hits[index].hovered);
         }
-    });
+    }
+    if props.active < slots.len() && slots[props.active].rect.width() >= 1.0 {
+        paint_active_tab(ui, slots[props.active].rect);
+    }
+    for (index, (label, slot)) in props.tabs.iter().zip(&slots).enumerate() {
+        if slot.rect.width() < 1.0 {
+            continue;
+        }
+        let color = if index == props.active || hits[index].hovered {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        paint_tab_label(ui, slot, label, &font, color);
+        if let Some(close) = slot.close {
+            let color = if hits[index].close_hovered || index == props.active {
+                ui.visuals().text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            paint_mark(ui, close, "x", "×", 12.0, color);
+        }
+    }
+    for (index, hit) in hits.iter().enumerate() {
+        if hit.close_clicked {
+            event = Some(TabBarEvent::Close(index));
+        } else if hit.clicked {
+            event = Some(TabBarEvent::Select(index));
+        }
+    }
     event
+}
+
+struct TabHit {
+    hovered: bool,
+    clicked: bool,
+    close_hovered: bool,
+    close_clicked: bool,
+}
+
+struct TabSlot {
+    rect: egui::Rect,
+    close: Option<egui::Rect>,
+    label_width: f32,
+}
+
+fn tab_font(ui: &egui::Ui) -> egui::FontId {
+    ui.style()
+        .text_styles
+        .get(&egui::TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(13.0))
+}
+
+fn strip_fill(ui: &egui::Ui) -> egui::Color32 {
+    ui.visuals().extreme_bg_color
+}
+
+fn page_fill(ui: &egui::Ui) -> egui::Color32 {
+    ui.visuals().panel_fill
+}
+
+fn seam_stroke(ui: &egui::Ui) -> egui::Stroke {
+    ui.visuals().widgets.noninteractive.bg_stroke
+}
+
+fn chrome_fill(ui: &egui::Ui) -> egui::Color32 {
+    let strip = strip_fill(ui);
+    let page = page_fill(ui);
+    egui::Color32::from_rgb(
+        u8::midpoint(strip.r(), page.r()),
+        u8::midpoint(strip.g(), page.g()),
+        u8::midpoint(strip.b(), page.b()),
+    )
+}
+
+fn tab_radius(rect: egui::Rect) -> egui::CornerRadius {
+    let limit = (rect.width() * 0.5)
+        .min(f32::from(TAB_RADIUS))
+        .floor()
+        .max(0.0) as u8;
+    egui::CornerRadius {
+        nw: limit,
+        ne: limit,
+        sw: 0,
+        se: 0,
+    }
+}
+
+/// Tabs hang from the top of the strip and share its bottom edge.
+///
+/// Widths stay at the label size when the row has room. A narrow row shrinks them
+/// together so the last tab still ends inside the strip.
+fn place_tabs(
+    strip: egui::Rect,
+    after_x: f32,
+    text_widths: &[f32],
+    show_close: bool,
+) -> Vec<TabSlot> {
+    let count = text_widths.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let right_limit = strip.right() - STRIP_PAD_X;
+    let left = (after_x + TAB_GAP).min(right_limit);
+    let available = (right_limit - left).max(0.0);
+    let close_extra = if show_close { CLOSE_GAP + CLOSE_W } else { 0.0 };
+    let preferred: Vec<f32> = text_widths
+        .iter()
+        .map(|width| TAB_PAD_X + width + close_extra + TAB_PAD_X)
+        .collect();
+    let gaps = TAB_GAP * (count.saturating_sub(1) as f32);
+    let preferred_sum = preferred.iter().copied().sum::<f32>() + gaps;
+    let min_w = (TAB_PAD_X + close_extra + 24.0).max(48.0);
+    let widths = if preferred_sum <= available {
+        preferred
+    } else {
+        let min_sum = min_w * count as f32 + gaps;
+        if available >= min_sum {
+            let extra = available - min_sum;
+            let flex = preferred
+                .iter()
+                .map(|width| (width - min_w).max(0.0))
+                .sum::<f32>();
+            preferred
+                .iter()
+                .map(|width| {
+                    let room = (width - min_w).max(0.0);
+                    let grow = if flex > 0.0 { room / flex * extra } else { 0.0 };
+                    min_w + grow
+                })
+                .collect()
+        } else {
+            let each = ((available - gaps) / count as f32).max(0.0);
+            vec![each; count]
+        }
+    };
+    let mut x = left;
+    let mut slots = Vec::with_capacity(count);
+    for width in widths {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, strip.top()),
+            egui::vec2(width, strip.height()),
+        );
+        let close = show_close.then(|| {
+            egui::Rect::from_center_size(
+                egui::pos2(rect.right() - TAB_PAD_X - CLOSE_W * 0.5, rect.center().y),
+                egui::vec2(CLOSE_W, CLOSE_W),
+            )
+        });
+        let label_right = close
+            .map(|close| close.left() - CLOSE_GAP)
+            .unwrap_or(rect.right() - TAB_PAD_X);
+        let label_width = (label_right - (rect.left() + TAB_PAD_X)).max(0.0);
+        slots.push(TabSlot {
+            rect,
+            close,
+            label_width,
+        });
+        x += width + TAB_GAP;
+    }
+    slots
+}
+
+fn paint_inactive_tab(ui: &egui::Ui, rect: egui::Rect, hot: bool) {
+    let radius = tab_radius(rect);
+    ui.painter().rect_filled(rect, radius, chrome_fill(ui));
+    if hot {
+        let fill = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.right(), rect.bottom() - seam_stroke(ui).width),
+        );
+        ui.painter()
+            .rect_filled(fill, radius, ui.visuals().widgets.hovered.weak_bg_fill);
+    }
+    ui.painter()
+        .rect_stroke(rect, radius, seam_stroke(ui), egui::StrokeKind::Inside);
+}
+
+fn paint_active_tab(ui: &egui::Ui, rect: egui::Rect) {
+    let radius = tab_radius(rect);
+    let page = page_fill(ui);
+    ui.painter().rect_filled(rect, radius, page);
+    paint_open_rim(ui, rect);
+    let inset = seam_stroke(ui).width;
+    // The lip covers the strip's bottom rule and continues one pixel into the page.
+    let lip = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + inset, rect.bottom() - inset),
+        egui::pos2(rect.right() - inset, rect.bottom() + 1.0),
+    );
+    ui.painter().rect_filled(lip, 0.0, page);
+}
+
+fn paint_open_rim(ui: &egui::Ui, rect: egui::Rect) {
+    let stroke = seam_stroke(ui);
+    let clip = egui::Rect::from_min_max(
+        rect.min - egui::vec2(1.0, 1.0),
+        egui::pos2(rect.right() + 1.0, rect.bottom() - stroke.width),
+    );
+    ui.painter()
+        .with_clip_rect(clip.intersect(ui.clip_rect()))
+        .rect_stroke(rect, tab_radius(rect), stroke, egui::StrokeKind::Inside);
+}
+
+fn paint_tab_label(
+    ui: &egui::Ui,
+    slot: &TabSlot,
+    text: &str,
+    font: &egui::FontId,
+    color: egui::Color32,
+) {
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping {
+            max_width: slot.label_width.max(0.0),
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        },
+        ..Default::default()
+    };
+    job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
+    let galley = ui.painter().layout_job(job);
+    let y = slot.rect.center().y - galley.size().y * 0.5;
+    ui.painter()
+        .galley(egui::pos2(slot.rect.left() + TAB_PAD_X, y), galley, color);
 }
 
 /// Back and Forward, each painted as one split button. The gap is only between the two groups.
@@ -442,5 +730,117 @@ mod tests {
         }
         assert_eq!(row.forward.step.min.x - row.back.menu.max.x, row.gap);
         assert!(row.back.bounds().max.x < row.forward.bounds().min.x);
+    }
+
+    #[test]
+    fn tabs_share_the_strip_bottom_and_the_close_stays_inside() {
+        let strip =
+            egui::Rect::from_min_size(egui::pos2(0.0, 10.0), egui::vec2(800.0, super::TAB_H));
+        let slots = super::place_tabs(strip, 120.0, &[90.0, 70.0], true);
+        assert_eq!(slots.len(), 2);
+        assert!(slots[0].rect.right() < slots[1].rect.left());
+        for slot in &slots {
+            assert!((slot.rect.bottom() - strip.bottom()).abs() < 0.1);
+            let close = slot.close.expect("a row of tabs can close one");
+            assert!(close.left() >= slot.rect.left());
+            assert!(close.right() <= slot.rect.right() + 0.1);
+            assert!(close.top() >= slot.rect.top());
+            assert!(close.bottom() <= slot.rect.bottom() + 0.1);
+        }
+        let tight =
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(220.0, super::TAB_H));
+        let shrunk = super::place_tabs(tight, 80.0, &[200.0, 200.0], true);
+        assert!(shrunk.last().unwrap().rect.right() <= tight.right() + 0.1);
+        let one = super::place_tabs(strip, 0.0, &[40.0], false);
+        assert!(one[0].close.is_none());
+        assert!((one[0].rect.bottom() - strip.bottom()).abs() < 0.1);
+    }
+
+    #[test]
+    fn active_tab_bottom_opens_onto_the_page() {
+        let ctx = egui::Context::default();
+        let tabs = vec!["explain.rs diff".to_owned(), "notes.rs diff".to_owned()];
+        let props = super::TabBarProps {
+            tabs: &tabs,
+            active: 1,
+            can_back: false,
+            can_forward: false,
+            earlier: &[],
+            later: &[],
+        };
+        let mut cursor_gap = 0.0;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 200.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                ui.ctx().set_visuals(egui::Visuals::dark());
+                ui.spacing_mut().item_spacing.y = 8.0;
+                let top = ui.cursor().min.y;
+                let _ = super::show(ui, &props);
+                cursor_gap = ui.cursor().min.y - top;
+            },
+        );
+        let page = egui::Visuals::dark().panel_fill;
+        let strip_color = egui::Visuals::dark().extreme_bg_color;
+        let selection = egui::Visuals::dark().selection.bg_fill;
+        let mut strip_bottom = None;
+        let mut active: Option<egui::Rect> = None;
+        let mut active_radius = None;
+        let mut saw_selection = false;
+        for clipped in &output.shapes {
+            visit_tab_shapes(&clipped.shape, &mut |shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.fill == strip_color && rect.rect.width() > 400.0 =>
+                {
+                    let bottom = rect.rect.bottom();
+                    strip_bottom =
+                        Some(strip_bottom.map_or(bottom, |prior: f32| prior.max(bottom)));
+                }
+                egui::Shape::Rect(rect) if rect.fill == page && rect.rect.height() > 16.0 => {
+                    active = Some(rect.rect);
+                    active_radius = Some(rect.corner_radius);
+                }
+                egui::Shape::Rect(rect) if rect.fill == selection => saw_selection = true,
+                _ => {}
+            });
+        }
+        output.drop_without_applying_deltas();
+        let strip_bottom = strip_bottom.expect("the tab strip has a background");
+        let active = active.expect("the active tab is filled with the page color");
+        let radius = active_radius.expect("the active tab records its corners");
+        assert!(
+            (cursor_gap - super::TAB_H).abs() < 1.0,
+            "the page starts at the tab bottom, got {cursor_gap}"
+        );
+        assert!(
+            active.bottom() >= strip_bottom - 0.5,
+            "the active tab reaches the page, bottom {} vs strip {strip_bottom}",
+            active.bottom()
+        );
+        assert!(radius.nw > 0 && radius.ne > 0);
+        assert_eq!(radius.sw, 0, "the bottom left corner stays open");
+        assert_eq!(radius.se, 0, "the bottom right corner stays open");
+        assert!(
+            active.width() < 500.0,
+            "the active tab is a tab, not the whole strip, got {}",
+            active.width()
+        );
+        assert!(!saw_selection, "the active tab is not a selected button");
+    }
+
+    fn visit_tab_shapes(shape: &egui::epaint::Shape, visit: &mut impl FnMut(&egui::epaint::Shape)) {
+        match shape {
+            egui::Shape::Vec(list) => {
+                for shape in list {
+                    visit_tab_shapes(shape, visit);
+                }
+            }
+            other => visit(other),
+        }
     }
 }
