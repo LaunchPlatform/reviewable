@@ -477,35 +477,34 @@ pub(super) enum PinRowChoice {
     Clear,
 }
 
-/// "Keep highlight" on its own line. The next line is color boxes and a clear icon at the right.
+/// "Keep highlight" on its own line. The next line is only as wide as the boxes and the clear icon.
+///
+/// A normal horizontal layout asks for the whole menu width. That stretched this row to the
+/// code pane and parked the clear icon at the far edge.
 pub(super) fn paint_pin_row(ui: &mut egui::Ui, current: Option<PinColor>) -> Option<PinRowChoice> {
-    ui.set_min_width(pin_row_width());
     let mut choice = None;
-    ui.vertical(|ui| {
-        ui.label("Keep highlight");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+    ui.label("Keep highlight");
+    let gap = 4.0;
+    let count = PinColor::ALL.len() as f32;
+    let width = count * COLOR_BOX + count * gap + 18.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, COLOR_BOX.max(18.0)),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
             for color in PinColor::ALL {
                 if color_box(ui, color, current == Some(color)).clicked() {
                     choice = Some(PinRowChoice::Color(color));
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if current.is_some() && clear_icon(ui, true).clicked() {
-                    choice = Some(PinRowChoice::Clear);
-                } else if current.is_none() {
-                    let _ = clear_icon(ui, false);
-                }
-            });
-        });
-    });
+            if current.is_some() && clear_icon(ui, true).clicked() {
+                choice = Some(PinRowChoice::Clear);
+            } else if current.is_none() {
+                let _ = clear_icon(ui, false);
+            }
+        },
+    );
     choice
-}
-
-fn pin_row_width() -> f32 {
-    let count = PinColor::ALL.len() as f32;
-    let gap = 4.0;
-    count * COLOR_BOX + count * gap + 18.0 + 8.0
 }
 
 const COLOR_BOX: f32 = 16.0;

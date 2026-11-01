@@ -1789,6 +1789,7 @@ fn keep_highlight_colors_share_one_row_and_the_clear_icon_is_last() {
     let mut boxes = Vec::new();
     let mut clear_x = None;
     let mut heading_y = None;
+    let mut menu_width = 0.0;
     let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1799,7 +1800,23 @@ fn keep_highlight_colors_share_one_row_and_the_clear_icon_is_last() {
         },
         |ui| {
             ui.ctx().set_visuals(egui::Visuals::dark());
-            let _ = super::row::paint_pin_row(ui, Some(crate::ui::PinColor::Amber));
+            // A fresh menu measures itself inside the default 600px area. Justified buttons
+            // then keep whatever width that pass reports, so the color row must not claim it.
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .sizing_pass()
+                    .max_rect(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 400.0),
+                    ))
+                    .layout(egui::Layout::top_down_justified(egui::Align::Min)),
+                |ui| {
+                    let _ = ui.button("Call path to here");
+                    ui.separator();
+                    let _ = super::row::paint_pin_row(ui, Some(crate::ui::PinColor::Amber));
+                    menu_width = ui.min_rect().width();
+                },
+            );
         },
     );
     let clear = super::super::kit::phosphor_icon("x")
@@ -1852,9 +1869,23 @@ fn keep_highlight_colors_share_one_row_and_the_clear_icon_is_last() {
         );
     }
     let clear_x = clear_x.expect("the row ends with a clear icon");
+    let last_right = boxes.iter().map(egui::Rect::right).fold(0.0, f32::max);
     assert!(
         clear_x > xs[xs.len() - 1],
         "the clear icon is to the right of every color, got {clear_x} vs {xs:?}"
+    );
+    assert!(
+        clear_x - last_right < 28.0,
+        "the clear icon sits beside the boxes, got a gap of {}",
+        clear_x - last_right
+    );
+    assert!(
+        last_right < 400.0,
+        "the color row stays within the menu, got {last_right}"
+    );
+    assert!(
+        menu_width < 320.0,
+        "the menu hugs the color row instead of the default 600px area, got {menu_width}"
     );
 }
 
