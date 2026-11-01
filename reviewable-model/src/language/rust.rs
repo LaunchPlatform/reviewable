@@ -67,6 +67,7 @@ impl Language for Rust {
             "const_item" | "static_item" => named_container(KIND_CONST, ROLE_ITEM, node),
             "macro_definition" => named_container(KIND_MACRO, ROLE_ITEM, node),
             "closure_expression" => Some(unnamed_function(crate::model::ROLE_CLOSURE)),
+            "closure_parameters" => closure_parameters(node),
             "let_declaration" | "parameter" | "for_expression" => binding(node),
             _ => None,
         }
@@ -193,6 +194,31 @@ fn impl_item<'a>(node: Node<'a>, src: &str) -> Definition<'a> {
         allow_nobody: true,
         parent: Parent::Enclosing,
     })
+}
+
+/// `|ui|` is a pattern, not a `parameter` node. Without its own binding every
+/// `ui` inside the closure is recorded as a use of the name already in scope.
+fn closure_parameters(node: Node<'_>) -> Option<Definition<'_>> {
+    let mut names = Vec::new();
+    let count = node.named_child_count();
+    for index in 0..count {
+        let Some(child) = node.named_child(u32::try_from(index).unwrap_or(0)) else {
+            continue;
+        };
+        if child.kind() == "parameter" {
+            continue;
+        }
+        syntax::collect_idents(child, &mut names, 0);
+    }
+    if names.is_empty() {
+        return None;
+    }
+    Some(Definition::Binding(super::Binding::Names {
+        kind: KIND_VAR,
+        role: ROLE_PARAM,
+        names,
+        scope_is_node: false,
+    }))
 }
 
 fn binding(node: Node<'_>) -> Option<Definition<'_>> {

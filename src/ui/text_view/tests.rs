@@ -1273,6 +1273,114 @@ fn run_wheel_frame(
 }
 
 #[test]
+fn a_closure_parameter_is_not_the_function_parameter() {
+    let source = "\
+fn show(ui: &mut Ui) {
+    let fill = ui.visuals();
+    Frame::new().show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(title);
+        });
+    });
+}
+
+fn paint(view: &mut View, ui: &mut Ui) {
+    view.show(ui, |ui: &mut Ui| {
+        ui.label(title);
+    });
+}
+";
+    let dir = crate::test_support::TempDir::with_files("occ", &[("src/marks.rs", source)]);
+    let index = crate::symbols::index_repo(&dir);
+    let outer = spots(
+        source,
+        &index,
+        "fn show(ui:",
+        &["fn show(ui:", "let fill = ui.", "Frame::new().show(ui,"],
+    );
+    assert!(
+        !outer.contains(&spot(source, "|ui| {")),
+        "the closure parameter is a different binding, got {outer:?}"
+    );
+    assert!(
+        !outer.contains(&spot(source, "ui.horizontal_wrapped")),
+        "a use of the closure parameter stays out, got {outer:?}"
+    );
+    assert!(
+        !outer.contains(&spot(source, "ui.label(title);")),
+        "the inner closure stays out, got {outer:?}"
+    );
+    let wrapped = spots(
+        source,
+        &index,
+        "wrapped(|ui|",
+        &["wrapped(|ui|", "ui.label"],
+    );
+    assert!(
+        !wrapped.contains(&spot(source, "fn show(ui:")),
+        "the function parameter stays out, got {wrapped:?}"
+    );
+    assert!(
+        !wrapped.contains(&spot(source, "Frame::new().show(ui,")),
+        "the value passed into the closure stays out, got {wrapped:?}"
+    );
+    let typed = spots(
+        source,
+        &index,
+        "fn paint(view: &mut View, ui:",
+        &["fn paint(view: &mut View, ui:", "view.show(ui,"],
+    );
+    assert!(
+        !typed.contains(&spot(source, "|ui: &mut Ui|")),
+        "a typed closure parameter is its own binding, got {typed:?}"
+    );
+    assert!(
+        !typed.contains(&spot(source, "        ui.label(title);")),
+        "the typed closure body stays out, got {typed:?}"
+    );
+}
+
+fn spot(source: &str, needle: &str) -> (u32, usize) {
+    let byte = source
+        .find(needle)
+        .unwrap_or_else(|| panic!("missing {needle}"));
+    let ui_at = byte + needle.find("ui").expect("ui");
+    let line = u32::try_from(
+        source[..ui_at]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count(),
+    )
+    .unwrap()
+        + 1;
+    let line_start = source[..ui_at]
+        .rfind('\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let column = source[line_start..ui_at].chars().count();
+    (line, column)
+}
+
+fn spots(
+    source: &str,
+    index: &crate::symbols::SymbolIndex,
+    at: &str,
+    expected: &[&str],
+) -> Vec<(u32, usize)> {
+    let (line, column) = spot(source, at);
+    let marks = index.occurrence_marks("src/marks.rs", line, u32::try_from(column).unwrap(), "ui");
+    let got: Vec<(u32, usize)> = marks.iter().map(|mark| (mark.line, mark.start)).collect();
+    for needle in expected {
+        let place = spot(source, needle);
+        assert!(
+            got.contains(&place),
+            "{needle} should be this binding, got {got:?}"
+        );
+    }
+    got
+}
+
+#[test]
 fn hovering_a_binding_marks_that_binding_and_not_another_spelling() {
     let source = "\
 fn keyword() -> bool {
