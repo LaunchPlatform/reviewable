@@ -210,12 +210,14 @@ pub(super) fn paint_row(
         if let Some(name) = env.occurrence {
             paint_occurrences(&painter, &galley, text_pos, span.text, name);
         }
-        let quiet = quiet_occurrence_color(ui.visuals().hyperlink_color);
+        let link = ui.visuals().hyperlink_color;
+        let quiet = quiet_occurrence_color(link);
+        let frame = occurrence_frame(link);
         for (start, end) in mark_ranges(env.symbol_marks, span, spans) {
             if in_string_or_comment(span.text, span.tokens, start, end) {
                 continue;
             }
-            paint_token_wash(&painter, &galley, text_pos, start, end, quiet);
+            paint_token_wash(&painter, &galley, text_pos, start, end, quiet, Some(frame));
         }
         if !env.find_hits.is_empty() {
             paint_find_hits(
@@ -537,13 +539,25 @@ pub(super) fn paint_occurrences(
             range.start,
             range.end,
             egui::Color32::from_rgba_unmultiplied(255, 196, 64, 110),
+            None,
         );
     }
 }
 
-/// Soft wash behind other occurrences. The hovered name keeps its own underline.
+/// Wash behind other occurrences. Strong enough to see, still behind a selection.
 pub(super) fn quiet_occurrence_color(hyperlink: egui::Color32) -> egui::Color32 {
-    egui::Color32::from_rgba_unmultiplied(hyperlink.r(), hyperlink.g(), hyperlink.b(), 48)
+    let lift = |channel: u8| channel.saturating_add(36);
+    egui::Color32::from_rgba_unmultiplied(
+        lift(hyperlink.r()),
+        lift(hyperlink.g()),
+        lift(hyperlink.b()),
+        108,
+    )
+}
+
+/// Outline around one occurrence. The fill alone was too easy to miss.
+pub(super) fn occurrence_frame(hyperlink: egui::Color32) -> egui::Stroke {
+    egui::Stroke::new(1.25, hyperlink)
 }
 
 fn paint_token_wash(
@@ -553,17 +567,21 @@ fn paint_token_wash(
     start: usize,
     end: usize,
     color: egui::Color32,
+    frame: Option<egui::Stroke>,
 ) {
     let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
     let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
-    let top = origin.y + start_pos.min.y + 2.0;
-    let bottom = origin.y + start_pos.max.y - 2.0;
+    let top = origin.y + start_pos.min.y + 1.0;
+    let bottom = origin.y + start_pos.max.y - 1.0;
     let bottom = bottom.max(top + 1.0);
     let rect = egui::Rect::from_min_max(
         egui::pos2(origin.x + start_pos.min.x, top),
         egui::pos2(origin.x + end_pos.min.x.max(start_pos.min.x + 4.0), bottom),
     );
-    painter.rect_filled(rect, 1.0, color);
+    painter.rect_filled(rect, 2.0, color);
+    if let Some(frame) = frame {
+        painter.rect_stroke(rect, 2.0, frame, egui::StrokeKind::Outside);
+    }
 }
 
 /// Char ranges on this span. The other side of a split row is included when

@@ -1346,7 +1346,12 @@ fn third() -> bool {
     let quiet = quiet_on_param[0].0;
     assert_ne!(quiet, super::selection::selection_fill());
     assert!(quiet.a() < super::selection::selection_fill().a());
-    assert!(quiet.a() <= 64);
+    assert!(quiet.a() >= 90);
+    assert_eq!(
+        wash_frames(param, param_line, &marks),
+        1,
+        "each occurrence has a frame"
+    );
     assert!(quiet_on_param[0].1 < super::ROW_H - 1.0);
     let comment = "    // keyword in a comment";
     assert!(
@@ -1585,7 +1590,7 @@ fn shadowed(split: bool) -> i32 {
 
     let quiet = wash_fills(use_split, use_line, &from_doc, None);
     assert_eq!(quiet.len(), 1, "the use is washed");
-    assert!(quiet[0].0.a() > 0 && quiet[0].0.a() <= 64);
+    assert!(quiet[0].0.a() >= 90 && quiet[0].0.a() < super::selection::selection_fill().a());
     assert_ne!(quiet[0].0, super::selection::selection_fill());
     assert!(
         wash_fills(
@@ -1627,6 +1632,44 @@ fn marked_text(source: &str, marks: &[crate::symbols::SymbolMark]) -> Vec<(u32, 
             (mark.line, slice)
         })
         .collect()
+}
+
+fn wash_frames(text: &str, line: u32, marks: &[crate::symbols::SymbolMark]) -> usize {
+    let ctx = egui::Context::default();
+    let mut frames = 0;
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            let spans = [super::Span {
+                kind: None,
+                no: Some(line),
+                text,
+                nav_line: Some(line),
+                tokens: &[],
+            }];
+            paint_marked_row(ui, &spans, marks);
+        },
+    );
+    for clipped in &output.shapes {
+        frames += frame_strokes(&clipped.shape);
+    }
+    output.drop_without_applying_deltas();
+    frames
+}
+
+fn frame_strokes(shape: &egui::Shape) -> usize {
+    match shape {
+        egui::Shape::Rect(rect) if rect.stroke.width >= 1.0 => 1,
+        egui::Shape::Vec(list) => list.iter().map(frame_strokes).sum(),
+        _ => 0,
+    }
 }
 
 /// `(fill, height)` of token washes `paint_row` drew for this line.

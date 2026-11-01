@@ -862,8 +862,8 @@ mod occurrence_hover_tests {
             assert_eq!(painted.len(), 1, "line {line} is washed, got {washes:?}");
             let (color, height) = (painted[0].1, painted[0].2);
             assert!(
-                color.a() > 0 && color.a() <= 64,
-                "quiet wash, got {color:?}"
+                color.a() >= 90 && color.a() < 140,
+                "visible wash, still quieter than a selection, got {color:?}"
             );
             assert!(color.b() > color.r(), "hyperlink tint, got {color:?}");
             assert!(height < crate::ui::text_view::ROW_H - 1.0);
@@ -1017,7 +1017,7 @@ fn push_washes(
     out: &mut Vec<(u32, egui::Color32, f32)>,
 ) {
     match shape {
-        egui::Shape::Rect(rect) if rect.fill.a() > 0 && rect.fill.a() <= 64 => {
+        egui::Shape::Rect(rect) if rect.fill.a() >= 90 && rect.fill.a() < 140 => {
             let center = rect.rect.center();
             if let Some(line) = geoms
                 .iter()
