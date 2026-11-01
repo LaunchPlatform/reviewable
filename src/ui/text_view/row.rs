@@ -42,7 +42,9 @@ use crate::ui::IdentHit;
 use crate::ui::LocHit;
 use crate::ui::MenuIdent;
 use crate::ui::MenuPick;
+use crate::ui::PinColor;
 use crate::ui::RowGeom;
+use crate::ui::SymbolPin;
 use crate::ui::TextLoc;
 
 pub(super) fn paint_row(
@@ -213,8 +215,32 @@ pub(super) fn paint_row(
         let link = ui.visuals().hyperlink_color;
         let quiet = quiet_occurrence_color(link);
         let frame = occurrence_frame(link);
+        let mut covered = Vec::new();
+        for wash in env.pin_washes {
+            for (start, end) in pin_ranges(env.index, file, &wash.marks, span, spans) {
+                if in_string_or_comment(span.text, span.tokens, start, end) {
+                    continue;
+                }
+                covered.push((start, end));
+                paint_token_wash(
+                    &painter,
+                    &galley,
+                    text_pos,
+                    start,
+                    end,
+                    wash.color.fill(),
+                    Some(wash.color.frame()),
+                );
+            }
+        }
         for (start, end) in mark_ranges(env.symbol_marks, span, spans) {
             if in_string_or_comment(span.text, span.tokens, start, end) {
+                continue;
+            }
+            if covered
+                .iter()
+                .any(|range| ranges_overlap(*range, (start, end)))
+            {
                 continue;
             }
             paint_token_wash(&painter, &galley, text_pos, start, end, quiet, Some(frame));
@@ -361,6 +387,7 @@ pub(super) fn paint_row(
                 env.code.copy_menu = true;
                 ui.close();
             }
+            let mut showed_colors = false;
             if let Some(ident) = env.code.menu_ident.clone() {
                 if menu_offers_call_path(env.index, &ident)
                     && ui.button("Call path to here").clicked()
@@ -387,8 +414,8 @@ pub(super) fn paint_row(
                 }
                 if ui.button("Open in new tab").clicked() {
                     env.code.menu_pick = Some(MenuPick::Open {
-                        name: ident.name,
-                        file: ident.file,
+                        name: ident.name.clone(),
+                        file: ident.file.clone(),
                         line: ident.line,
                         column: ident.column,
                         new_tab: true,
@@ -397,10 +424,59 @@ pub(super) fn paint_row(
                     });
                     ui.close();
                 }
+                if let Some(address) = menu_pin_address(env.index, &ident) {
+                    showed_colors = true;
+                    ui.separator();
+                    let current = pinned_color(env.pins, &ident.file, &address);
+                    for color in PinColor::ALL {
+                        let label = egui::RichText::new(color.keep_label()).color(color.solid());
+                        if ui
+                            .add(egui::Button::new(label).selected(current == Some(color)))
+                            .clicked()
+                        {
+                            env.code.menu_pick = Some(MenuPick::Pin {
+                                file: ident.file.clone(),
+                                address: address.clone(),
+                                color,
+                            });
+                            ui.close();
+                        }
+                    }
+                    if current.is_some() && ui.button("Clear this highlight").clicked() {
+                        env.code.menu_pick = Some(MenuPick::ClearPin {
+                            file: ident.file,
+                            address,
+                        });
+                        ui.close();
+                    }
+                }
+            }
+            if !env.pins.is_empty() {
+                if !showed_colors {
+                    ui.separator();
+                }
+                if ui.button("Clear highlights").clicked() {
+                    env.code.menu_pick = Some(MenuPick::ClearPins);
+                    ui.close();
+                }
             }
         });
     }
     hit
+}
+
+/// The symbol under the pointer, when that name resolves to one address.
+fn menu_pin_address(index: Option<&SymbolIndex>, ident: &MenuIdent) -> Option<String> {
+    let index = index?;
+    let line = ident.line?;
+    let column = ident.column?;
+    index.symbol_address(&ident.file, line, column, &ident.name)
+}
+
+fn pinned_color(pins: &[SymbolPin], file: &str, address: &str) -> Option<PinColor> {
+    pins.iter()
+        .find(|pin| pin.file == file && pin.address == address)
+        .map(|pin| pin.color)
 }
 
 /// Call path is who calls a function. The menu offers it on the same names the hover does.
@@ -582,6 +658,48 @@ fn paint_token_wash(
     if let Some(frame) = frame {
         painter.rect_stroke(rect, 2.0, frame, egui::StrokeKind::Outside);
     }
+}
+
+fn ranges_overlap(left: (usize, usize), right: (usize, usize)) -> bool {
+    left.0 < right.1 && right.0 < left.1
+}
+
+/// Pinned ranges on this span. A line is marked only when it is that indexed line.
+fn pin_ranges(
+    index: Option<&SymbolIndex>,
+    file: &str,
+    marks: &[SymbolMark],
+    span: &Span<'_>,
+    spans: &[Span<'_>],
+) -> Vec<(usize, usize)> {
+    let Some(index) = index else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let line = span.no.or(span.nav_line);
+    if line.is_some_and(|line| indexed_line(index, file, line, span.text)) {
+        collect_marks(&mut found, marks, line, span.text);
+    }
+    if !found.is_empty() {
+        return found;
+    }
+    for other in spans {
+        if other.text != span.text {
+            continue;
+        }
+        let other_line = other.no.or(other.nav_line);
+        if other_line == line {
+            continue;
+        }
+        if other_line.is_some_and(|other_line| indexed_line(index, file, other_line, span.text)) {
+            collect_marks(&mut found, marks, other_line, span.text);
+        }
+    }
+    found
+}
+
+fn indexed_line(index: &SymbolIndex, file: &str, line: u32, text: &str) -> bool {
+    index.line_text(file, line) == Some(text)
 }
 
 /// Char ranges on this span. The other side of a split row is included when

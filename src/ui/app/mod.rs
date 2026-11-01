@@ -82,6 +82,7 @@ impl super::ReviewApp {
             analysis_wait: None,
             analysis_cancel: None,
             analysis_note: String::new(),
+            pins: Vec::new(),
         };
         if !app.path_input.is_empty() {
             app.open_input();
@@ -252,6 +253,110 @@ impl super::ReviewApp {
             .index
             .occurrence_marks(&hover.file, line, byte, &hover.name)
     }
+
+    /// Kept marks for the file that is open. Another file in the same repository keeps its pins.
+    fn pin_washes(&self) -> Vec<super::PinWash> {
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        if !session.index_ready {
+            return Vec::new();
+        }
+        let Some(path) = session::selected_path(session) else {
+            return Vec::new();
+        };
+        let mut washes = Vec::new();
+        for pin in &self.pins {
+            if pin.file != path {
+                continue;
+            }
+            let marks = session.index.marks_for_address(&pin.file, &pin.address);
+            if marks.is_empty() {
+                continue;
+            }
+            washes.push(super::PinWash {
+                color: pin.color,
+                marks,
+            });
+        }
+        washes
+    }
+
+    fn pin_symbol(&mut self, file: String, address: String, color: super::PinColor) {
+        if file.is_empty() || address.is_empty() {
+            return;
+        }
+        if let Some(pin) = self
+            .pins
+            .iter_mut()
+            .find(|pin| pin.file == file && pin.address == address)
+        {
+            pin.color = color;
+            return;
+        }
+        self.pins.push(super::SymbolPin {
+            file,
+            address,
+            color,
+        });
+    }
+
+    fn clear_symbol_pin(&mut self, file: &str, address: &str) {
+        self.pins
+            .retain(|pin| pin.file != file || pin.address != address);
+    }
+
+    fn apply_menu(&mut self, cmds: &mut Vec<Cmd>) {
+        let Some(pick) = self.code.menu_pick.take() else {
+            return;
+        };
+        match pick {
+            MenuPick::CallPath {
+                name,
+                file,
+                line,
+                explain,
+            } => {
+                cmds.push(Cmd::CallPath {
+                    name,
+                    file,
+                    line,
+                    explain,
+                });
+            }
+            MenuPick::Open {
+                name,
+                file,
+                line,
+                column,
+                new_tab,
+                role,
+                explain,
+            } => {
+                let from_diff = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                cmds.push(Cmd::Goto {
+                    name,
+                    file,
+                    line,
+                    column,
+                    from_diff,
+                    new_tab,
+                    role,
+                    explain,
+                });
+            }
+            MenuPick::Pin {
+                file,
+                address,
+                color,
+            } => self.pin_symbol(file, address, color),
+            MenuPick::ClearPin { file, address } => self.clear_symbol_pin(&file, &address),
+            MenuPick::ClearPins => self.pins.clear(),
+        }
+    }
 }
 
 fn shown_hover_line<'a>(
@@ -409,6 +514,8 @@ impl eframe::App for super::ReviewApp {
         let ratio = self.split_ratio;
         let occurrence = self.occurrence.clone();
         let symbol_marks = self.symbol_occurrence_marks();
+        let pin_washes = self.pin_washes();
+        let pins = self.pins.clone();
         let open_path = self
             .session
             .as_ref()
@@ -454,6 +561,8 @@ impl eframe::App for super::ReviewApp {
                     tab_id,
                     occurrence: occurrence.as_deref(),
                     symbol_marks: &symbol_marks,
+                    pin_washes: &pin_washes,
+                    pins: &pins,
                     gutter_span,
                     hunk_at,
                     note_count,
@@ -591,47 +700,7 @@ impl eframe::App for super::ReviewApp {
         if self.notes_open {
             events::notes_window(ui, &self.notes, &mut cmds);
         }
-        if let Some(pick) = self.code.menu_pick.take() {
-            match pick {
-                MenuPick::CallPath {
-                    name,
-                    file,
-                    line,
-                    explain,
-                } => {
-                    cmds.push(Cmd::CallPath {
-                        name,
-                        file,
-                        line,
-                        explain,
-                    });
-                }
-                MenuPick::Open {
-                    name,
-                    file,
-                    line,
-                    column,
-                    new_tab,
-                    role,
-                    explain,
-                } => {
-                    let from_diff = self
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
-                    cmds.push(Cmd::Goto {
-                        name,
-                        file,
-                        line,
-                        column,
-                        from_diff,
-                        new_tab,
-                        role,
-                        explain,
-                    });
-                }
-            }
-        }
+        self.apply_menu(&mut cmds);
         let typing = ui.ctx().memory(|mem| {
             self.path_edit_id.is_some_and(|id| mem.has_focus(id))
                 || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
@@ -877,6 +946,182 @@ mod occurrence_hover_tests {
         }
     }
 
+    #[test]
+    fn a_pinned_parameter_stays_marked_after_the_pointer_leaves() {
+        let (mut app, source, _dir) = open_name_diff();
+        let param_text = "        name: &str,";
+        let param_line = line_no(&source, param_text);
+        let call_line = line_no(&source, "        self.resolve_at_column(name)");
+        let closure_line = line_no(&source, "toolbar_symbol(name, resolved.best)");
+        let string_text = "        let _ = \"name\";";
+        let string_line = line_no(&source, string_text);
+        let comment_text = "        // name in a comment";
+        let comment_line = line_no(&source, comment_text);
+        let other_text = "    pub fn other(&self, name: &str) -> bool {";
+        let other_line = line_no(&source, other_text);
+        let other_use = line_no(&source, "name.is_empty()");
+
+        let param = address_at(&app, param_line, param_text).expect("the parameter resolves");
+        let other = address_at(&app, other_line, other_text).expect("the other parameter resolves");
+        assert_ne!(
+            param, other,
+            "two parameters that share a spelling stay distinct"
+        );
+        assert!(
+            address_at(&app, string_line, string_text).is_none(),
+            "a string is not a symbol that can be kept marked"
+        );
+        assert!(
+            address_at(&app, comment_line, comment_text).is_none(),
+            "a plain comment is not a symbol that can be kept marked"
+        );
+
+        app.hover = None;
+        pick_color(&mut app, &param, super::super::PinColor::Amber);
+        assert_eq!(app.pins.len(), 1);
+        pick_color(&mut app, &param, super::super::PinColor::Green);
+        assert_eq!(
+            app.pins.len(),
+            1,
+            "choosing another color replaces the first"
+        );
+        pick_color(&mut app, &other, super::super::PinColor::Violet);
+
+        let ctx = egui::Context::default();
+        let (_, kept) = paint_washes(&mut app, &ctx, 0.4, None, &[]);
+        assert_kept(&kept, param_line, super::super::PinColor::Green);
+        assert_kept(&kept, call_line, super::super::PinColor::Green);
+        assert_kept(&kept, closure_line, super::super::PinColor::Green);
+        assert_kept(&kept, other_line, super::super::PinColor::Violet);
+        assert_kept(&kept, other_use, super::super::PinColor::Violet);
+        assert_unmarked(&kept, string_line);
+        assert_unmarked(&kept, comment_line);
+
+        let byte =
+            super::super::text_view::column_byte(param_text, param_text.find("name").unwrap());
+        let hover_marks = app
+            .session
+            .as_ref()
+            .expect("session")
+            .index
+            .occurrence_marks(PATH, param_line, byte, "name");
+        let (_, hovered) = paint_washes(&mut app, &ctx, 0.5, None, &hover_marks);
+        assert_kept(&hovered, param_line, super::super::PinColor::Green);
+        assert_kept(&hovered, call_line, super::super::PinColor::Green);
+        assert_kept(&hovered, closure_line, super::super::PinColor::Green);
+
+        app.code.menu_pick = Some(super::super::MenuPick::ClearPin {
+            file: PATH.to_owned(),
+            address: param,
+        });
+        app.apply_menu(&mut Vec::new());
+        let (_, one_left) = paint_washes(&mut app, &ctx, 0.6, None, &[]);
+        assert_unmarked(&one_left, param_line);
+        assert_unmarked(&one_left, call_line);
+        assert_unmarked(&one_left, closure_line);
+        assert_kept(&one_left, other_line, super::super::PinColor::Violet);
+        assert_kept(&one_left, other_use, super::super::PinColor::Violet);
+
+        app.code.menu_pick = Some(super::super::MenuPick::ClearPins);
+        app.apply_menu(&mut Vec::new());
+        assert!(app.pins.is_empty());
+        let (_, none) = paint_washes(&mut app, &ctx, 0.7, None, &[]);
+        assert!(
+            none.is_empty(),
+            "clearing highlights removes every kept mark, got {none:?}"
+        );
+    }
+
+    fn open_name_diff() -> (crate::ui::ReviewApp, String, crate::test_support::TempDir) {
+        let lines = [
+            "impl Index {",
+            "    pub fn shows_toolbar(",
+            "        &self,",
+            "        name: &str,",
+            "    ) -> bool {",
+            "        let _ = \"name\";",
+            "        // name in a comment",
+            "        self.resolve_at_column(name)",
+            "            .is_some_and(|resolved| toolbar_symbol(name, resolved.best))",
+            "    }",
+            "",
+            "    pub fn other(&self, name: &str) -> bool {",
+            "        name.is_empty()",
+            "    }",
+            "}",
+        ];
+        let source = format!("{}\n", lines.join("\n"));
+        let changed = lines
+            .iter()
+            .position(|line| line.contains("toolbar_symbol"))
+            .expect("changed body line");
+        let diff = unified_diff(
+            &lines,
+            changed,
+            "            .is_some_and(|resolved| resolved.unique)",
+        );
+        let dir = crate::test_support::TempDir::with_files("occ-pin", &[(PATH, source.as_str())]);
+        let index = crate::symbols::index_repo(&dir);
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.diff_mode = crate::ui::DiffMode::Unified;
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            PATH,
+            &source,
+        ));
+        app.session.as_mut().expect("session").center = crate::ui::Center::Diff {
+            path: PATH.to_owned(),
+            parsed: crate::diff::parse_unified(&diff),
+            fallback: false,
+        };
+        (app, source, dir)
+    }
+
+    fn address_at(app: &crate::ui::ReviewApp, line: u32, text: &str) -> Option<String> {
+        let start = text.find("name").expect("name");
+        let byte = super::super::text_view::column_byte(text, start);
+        app.session
+            .as_ref()
+            .expect("session")
+            .index
+            .symbol_address(PATH, line, byte, "name")
+    }
+
+    fn pick_color(app: &mut crate::ui::ReviewApp, address: &str, color: super::super::PinColor) {
+        app.code.menu_pick = Some(super::super::MenuPick::Pin {
+            file: PATH.to_owned(),
+            address: address.to_owned(),
+            color,
+        });
+        app.apply_menu(&mut Vec::new());
+    }
+
+    fn assert_kept(washes: &[(u32, egui::Color32, f32)], line: u32, color: super::super::PinColor) {
+        let painted: Vec<_> = washes
+            .iter()
+            .filter(|(found, _, _)| *found == line)
+            .collect();
+        assert_eq!(
+            painted.len(),
+            1,
+            "line {line} keeps one mark, got {washes:?}"
+        );
+        assert_eq!(
+            painted[0].1,
+            color.fill(),
+            "line {line} uses the color that was kept"
+        );
+        assert!(painted[0].2 < crate::ui::text_view::ROW_H - 1.0);
+    }
+
+    fn assert_unmarked(washes: &[(u32, egui::Color32, f32)], line: u32) {
+        assert!(
+            washes.iter().all(|(found, _, _)| *found != line),
+            "line {line} is not marked, got {washes:?}"
+        );
+    }
+
     fn parameter_point(app: &crate::ui::ReviewApp, line: u32, text: &str) -> egui::Pos2 {
         let geom = app
             .code
@@ -956,6 +1201,8 @@ fn paint_washes(
         events,
         ..Default::default()
     };
+    let pin_washes = app.pin_washes();
+    let pins = app.pins.clone();
     let mut hit = None;
     let output = ctx.run_ui(input, |ui| {
         ui.ctx().set_visuals(egui::Visuals::dark());
@@ -980,6 +1227,8 @@ fn paint_washes(
                 tab_id: app.tabs.active().id,
                 occurrence: None,
                 symbol_marks: marks,
+                pin_washes: &pin_washes,
+                pins: &pins,
                 gutter_span: None,
                 hunk_at: 0,
                 note_count: 0,

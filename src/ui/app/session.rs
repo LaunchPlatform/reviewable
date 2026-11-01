@@ -91,6 +91,7 @@ impl crate::ui::ReviewApp {
         if !same_root {
             self.notes.clear();
             self.notes_open = false;
+            self.pins.clear();
         }
         self.session = Some(Session {
             root: root.clone(),

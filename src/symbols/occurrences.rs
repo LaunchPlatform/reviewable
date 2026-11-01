@@ -59,6 +59,40 @@ impl SymbolIndex {
         let Some(symbol_index) = self.hovered_symbol(path, line, byte_col, name) else {
             return Vec::new();
         };
+        self.marks_of(path, symbol_index, name)
+    }
+
+    /// Address of the one symbol at this name. Empty when it does not resolve.
+    pub fn symbol_address(
+        &self,
+        path: &str,
+        line: u32,
+        byte_col: u32,
+        name: &str,
+    ) -> Option<String> {
+        let symbol_index = self.hovered_symbol(path, line, byte_col, name)?;
+        let address = self.symbols.get(symbol_index)?.address.as_str();
+        if address.is_empty() {
+            None
+        } else {
+            Some(address.to_owned())
+        }
+    }
+
+    /// Every name of `address` in `path`. Empty when that symbol is not in the file.
+    pub fn marks_for_address(&self, path: &str, address: &str) -> Vec<SymbolMark> {
+        if address.is_empty() {
+            return Vec::new();
+        }
+        let Some(symbol_index) = self.symbols.iter().position(|item| item.address == address)
+        else {
+            return Vec::new();
+        };
+        let name = self.symbols[symbol_index].name.clone();
+        self.marks_of(path, symbol_index, &name)
+    }
+
+    fn marks_of(&self, path: &str, symbol_index: usize, name: &str) -> Vec<SymbolMark> {
         let symbol = &self.symbols[symbol_index];
         if symbol.address.is_empty() {
             return Vec::new();

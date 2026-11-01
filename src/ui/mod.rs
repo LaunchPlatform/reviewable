@@ -95,6 +95,8 @@ pub struct ReviewApp {
     analysis_wait: Option<AnalysisWait>,
     analysis_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     analysis_note: String,
+    /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
+    pins: Vec<SymbolPin>,
 }
 
 struct IndexWait {
@@ -300,6 +302,75 @@ enum MenuPick {
         role: NameRole,
         explain: Option<explain::ExplainPane>,
     },
+    /// Keep every use of this symbol marked after the pointer leaves.
+    Pin {
+        file: String,
+        address: String,
+        color: PinColor,
+    },
+    /// Drop the kept mark for one symbol.
+    ClearPin { file: String, address: String },
+    /// Drop every kept mark.
+    ClearPins,
+}
+
+/// A symbol the reviewer asked to keep marked. The address distinguishes it from another binding with the same spelling.
+#[derive(Clone)]
+struct SymbolPin {
+    file: String,
+    address: String,
+    color: PinColor,
+}
+
+/// Uses of one pinned symbol in the file that is open.
+struct PinWash {
+    color: PinColor,
+    marks: Vec<crate::symbols::SymbolMark>,
+}
+
+/// Colors for a kept mark. They stay off the blue used while the pointer is on a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinColor {
+    Amber,
+    Green,
+    Violet,
+    Rose,
+}
+
+impl PinColor {
+    const ALL: [Self; 4] = [Self::Amber, Self::Green, Self::Violet, Self::Rose];
+
+    fn keep_label(self) -> &'static str {
+        match self {
+            Self::Amber => "Keep amber",
+            Self::Green => "Keep green",
+            Self::Violet => "Keep violet",
+            Self::Rose => "Keep rose",
+        }
+    }
+
+    fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Amber => [214, 154, 42],
+            Self::Green => [56, 168, 104],
+            Self::Violet => [156, 112, 214],
+            Self::Rose => [214, 96, 128],
+        }
+    }
+
+    fn solid(self) -> egui::Color32 {
+        let [r, g, b] = self.rgb();
+        egui::Color32::from_rgb(r, g, b)
+    }
+
+    fn fill(self) -> egui::Color32 {
+        let [r, g, b] = self.rgb();
+        egui::Color32::from_rgba_unmultiplied(r, g, b, 120)
+    }
+
+    fn frame(self) -> egui::Stroke {
+        egui::Stroke::new(1.25, self.solid())
+    }
 }
 
 #[derive(Default)]
