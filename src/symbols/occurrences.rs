@@ -559,7 +559,9 @@ fn string_end(source: &str, index: usize) -> Option<usize> {
 }
 
 fn prev_ident(source: &str, index: usize) -> bool {
-    if index == 0 {
+    // The scan steps one byte at a time, so `index` can land inside a multibyte
+    // character such as '…'. Slicing to that byte panics.
+    if index == 0 || index > source.len() || !source.is_char_boundary(index) {
         return false;
     }
     let mut prev = index - 1;
@@ -644,6 +646,9 @@ fn cooked_string(bytes: &[u8], index: usize) -> usize {
 }
 
 fn char_literal(bytes: &[u8], index: usize) -> Option<usize> {
+    if bytes.get(index) != Some(&b'\'') {
+        return None;
+    }
     let next = *bytes.get(index + 1)?;
     if next == b'\\' {
         let mut cursor = index + 2;
@@ -660,8 +665,119 @@ fn char_literal(bytes: &[u8], index: usize) -> Option<usize> {
         }
         return (bytes.get(cursor) == Some(&b'\'')).then_some(cursor + 1);
     }
-    if next != b'\'' && bytes.get(index + 2) == Some(&b'\'') {
-        return Some(index + 3);
+    // One character, then the closing quote. '…' is three bytes, not one.
+    if next == b'\'' {
+        return None;
     }
-    None
+    let close = index.checked_add(1)?.checked_add(utf8_char_width(next))?;
+    (bytes.get(close) == Some(&b'\'')).then_some(close + 1)
+}
+
+fn utf8_char_width(first: u8) -> usize {
+    match first {
+        0x00..=0x7F => 1,
+        0xC0..=0xDF => 2,
+        0xE0..=0xEF => 3,
+        0xF0..=0xF7 => 4,
+        _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SourceAt;
+    use super::source_at;
+
+    fn every_byte(source: &str) {
+        for byte in 0..=source.len() {
+            let _ = source_at(source, u32::try_from(byte).unwrap_or(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn a_multibyte_character_is_not_split_while_scanning() {
+        let char_lit = "overflow_character: Some('…');\nlet name = 1;\n";
+        every_byte(char_lit);
+        let mid = char_lit.find('…').unwrap() + 1;
+        assert!(!char_lit.is_char_boundary(mid));
+        assert!(matches!(
+            source_at(char_lit, u32::try_from(mid).unwrap()),
+            SourceAt::String
+        ));
+        let name = char_lit.find("name").unwrap();
+        assert!(matches!(
+            source_at(char_lit, u32::try_from(name).unwrap()),
+            SourceAt::Code
+        ));
+
+        let bare = "fn show() {\n    let _ = 1 … 2;\n    let label = \"kept\";\n}\n";
+        every_byte(bare);
+        let mid = bare.find('…').unwrap() + 1;
+        assert!(matches!(
+            source_at(bare, u32::try_from(mid).unwrap()),
+            SourceAt::Code
+        ));
+        let kept = bare.find("kept").unwrap();
+        assert!(matches!(
+            source_at(bare, u32::try_from(kept).unwrap()),
+            SourceAt::String
+        ));
+
+        let ascii = "let name = 'a';\nlet other = 1;\n";
+        let inside = ascii.find("'a'").unwrap() + 1;
+        assert!(matches!(
+            source_at(ascii, u32::try_from(inside).unwrap()),
+            SourceAt::String
+        ));
+        let other = ascii.find("other").unwrap();
+        assert!(matches!(
+            source_at(ascii, u32::try_from(other).unwrap()),
+            SourceAt::Code
+        ));
+
+        let escaped = "let name = '\\u{2026}';\nlet other = 1;\n";
+        every_byte(escaped);
+        let digits = escaped.find("2026").unwrap();
+        assert!(matches!(
+            source_at(escaped, u32::try_from(digits).unwrap()),
+            SourceAt::String
+        ));
+        let other = escaped.find("other").unwrap();
+        assert!(matches!(
+            source_at(escaped, u32::try_from(other).unwrap()),
+            SourceAt::Code
+        ));
+
+        let raw = "let name = r\"…\";\n";
+        every_byte(raw);
+        let at_r = raw.find("r\"").unwrap();
+        assert!(matches!(
+            source_at(raw, u32::try_from(at_r).unwrap()),
+            SourceAt::String
+        ));
+
+        let prefixed = "let name = prefix\"kept\";\n";
+        every_byte(prefixed);
+        let at_r = prefixed.find("prefix").unwrap() + 1;
+        assert_eq!(&prefixed[at_r..at_r + 1], "r");
+        assert!(matches!(
+            source_at(prefixed, u32::try_from(at_r).unwrap()),
+            SourceAt::Code
+        ));
+        let kept = prefixed.find("kept").unwrap();
+        assert!(matches!(
+            source_at(prefixed, u32::try_from(kept).unwrap()),
+            SourceAt::String
+        ));
+
+        // The byte in the middle of Some('…') in this file is what crashed the app.
+        let call_path = include_str!("../ui/call_path.rs");
+        let at = call_path.find("Some('…')").unwrap();
+        let mid = at + "Some('".len() + 1;
+        assert!(!call_path.is_char_boundary(mid));
+        assert!(matches!(
+            source_at(call_path, u32::try_from(mid).unwrap()),
+            SourceAt::String
+        ));
+    }
 }
