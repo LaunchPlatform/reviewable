@@ -355,31 +355,6 @@ impl PinColor {
         Self::Rose,
     ];
 
-    fn name(self) -> &'static str {
-        match self {
-            Self::Red => "Red",
-            Self::Orange => "Orange",
-            Self::Amber => "Amber",
-            Self::Lime => "Lime",
-            Self::Green => "Green",
-            Self::Teal => "Teal",
-            Self::Violet => "Violet",
-            Self::Magenta => "Magenta",
-            Self::Rose => "Rose",
-        }
-    }
-
-    /// Ink for the name drawn on this color.
-    fn ink(self) -> egui::Color32 {
-        let [r, g, b] = self.rgb();
-        let luma = u32::from(r) * 3 + u32::from(g) * 6 + u32::from(b);
-        if luma > 1400 {
-            egui::Color32::from_rgb(24, 24, 28)
-        } else {
-            egui::Color32::WHITE
-        }
-    }
-
     fn rgb(self) -> [u8; 3] {
         match self {
             Self::Red => [214, 72, 72],

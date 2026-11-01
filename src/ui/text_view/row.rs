@@ -477,69 +477,54 @@ pub(super) enum PinRowChoice {
     Clear,
 }
 
-/// One row: "Keep highlight", the colors, and a clear icon at the right edge.
+/// "Keep highlight" on its own line. The next line is color boxes and a clear icon at the right.
 pub(super) fn paint_pin_row(ui: &mut egui::Ui, current: Option<PinColor>) -> Option<PinRowChoice> {
-    ui.set_min_width(pin_row_width(ui));
+    ui.set_min_width(pin_row_width());
     let mut choice = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    ui.vertical(|ui| {
         ui.label("Keep highlight");
-        for color in PinColor::ALL {
-            if color_label(ui, color, current == Some(color)).clicked() {
-                choice = Some(PinRowChoice::Color(color));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for color in PinColor::ALL {
+                if color_box(ui, color, current == Some(color)).clicked() {
+                    choice = Some(PinRowChoice::Color(color));
+                }
             }
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if current.is_some() && clear_icon(ui, true).clicked() {
-                choice = Some(PinRowChoice::Clear);
-            } else if current.is_none() {
-                let _ = clear_icon(ui, false);
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if current.is_some() && clear_icon(ui, true).clicked() {
+                    choice = Some(PinRowChoice::Clear);
+                } else if current.is_none() {
+                    let _ = clear_icon(ui, false);
+                }
+            });
         });
     });
     choice
 }
 
-fn pin_row_width(ui: &egui::Ui) -> f32 {
-    let label_font = egui::TextStyle::Body.resolve(ui.style());
-    let label = ui.painter().layout_no_wrap(
-        "Keep highlight".to_owned(),
-        label_font,
-        egui::Color32::WHITE,
-    );
-    let chip_font = egui::FontId::proportional(12.0);
+fn pin_row_width() -> f32 {
+    let count = PinColor::ALL.len() as f32;
     let gap = 4.0;
-    let mut width = label.size().x + gap;
-    for color in PinColor::ALL {
-        let text =
-            ui.painter()
-                .layout_no_wrap(color.name().to_owned(), chip_font.clone(), color.ink());
-        width += text.size().x + 12.0 + gap;
-    }
-    width + 18.0 + 8.0
+    count * COLOR_BOX + count * gap + 18.0 + 8.0
 }
 
-fn color_label(ui: &mut egui::Ui, color: PinColor, selected: bool) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(
-        color.name().to_owned(),
-        egui::FontId::proportional(12.0),
-        color.ink(),
-    );
-    let pad = egui::vec2(6.0, 3.0);
-    let (rect, response) = ui.allocate_exact_size(galley.size() + pad * 2.0, egui::Sense::click());
+const COLOR_BOX: f32 = 16.0;
+
+fn color_box(ui: &mut egui::Ui, color: PinColor, selected: bool) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(COLOR_BOX, COLOR_BOX), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        painter.rect_filled(rect, 4.0, color.solid());
+        painter.rect_filled(rect, 3.0, color.solid());
         if selected {
             painter.rect_stroke(
                 rect,
-                4.0,
+                3.0,
                 egui::Stroke::new(2.0, egui::Color32::WHITE),
                 egui::StrokeKind::Outside,
             );
         }
-        painter.galley(rect.min + pad, galley, color.ink());
     }
     response
 }

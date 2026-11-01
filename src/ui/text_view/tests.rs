@@ -1786,8 +1786,9 @@ fn paint_marked_row(
 #[test]
 fn keep_highlight_colors_share_one_row_and_the_clear_icon_is_last() {
     let ctx = egui::Context::default();
-    let mut centers = Vec::new();
+    let mut boxes = Vec::new();
     let mut clear_x = None;
+    let mut heading_y = None;
     let output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -1805,21 +1806,44 @@ fn keep_highlight_colors_share_one_row_and_the_clear_icon_is_last() {
         .map(|(glyph, _)| glyph.to_string())
         .unwrap_or_else(|| "×".to_owned());
     for clipped in &output.shapes {
-        collect_pin_row(&clipped.shape, &clear, &mut centers, &mut clear_x);
+        collect_pin_row(
+            &clipped.shape,
+            &clear,
+            &mut boxes,
+            &mut clear_x,
+            &mut heading_y,
+        );
     }
     output.drop_without_applying_deltas();
     assert_eq!(
-        centers.len(),
+        boxes.len(),
         crate::ui::PinColor::ALL.len(),
         "every color is on the row"
     );
-    let min_y = centers.iter().map(|pos| pos.y).fold(f32::MAX, f32::min);
-    let max_y = centers.iter().map(|pos| pos.y).fold(f32::MIN, f32::max);
+    for rect in &boxes {
+        assert!(
+            (rect.width() - rect.height()).abs() < 1.0 && rect.width() < 24.0,
+            "a color is a box, got {rect:?}"
+        );
+    }
+    let min_y = boxes
+        .iter()
+        .map(|rect| rect.center().y)
+        .fold(f32::MAX, f32::min);
+    let max_y = boxes
+        .iter()
+        .map(|rect| rect.center().y)
+        .fold(f32::MIN, f32::max);
     assert!(
         max_y - min_y < 2.0,
-        "the colors sit on one horizontal row, got {centers:?}"
+        "the colors sit on one horizontal row, got {boxes:?}"
     );
-    let mut xs: Vec<f32> = centers.iter().map(|pos| pos.x).collect();
+    let heading_y = heading_y.expect("Keep highlight is above the boxes");
+    assert!(
+        heading_y < min_y - 4.0,
+        "the heading is on the line above the boxes, got {heading_y} vs {min_y}"
+    );
+    let mut xs: Vec<f32> = boxes.iter().map(|rect| rect.center().x).collect();
     xs.sort_by(|left, right| left.partial_cmp(right).unwrap());
     for pair in xs.windows(2) {
         assert!(
@@ -1837,8 +1861,9 @@ fn keep_highlight_colors_share_one_row_and_the_clear_icon_is_last() {
 fn collect_pin_row(
     shape: &egui::Shape,
     clear: &str,
-    centers: &mut Vec<egui::Pos2>,
+    boxes: &mut Vec<egui::Rect>,
     clear_x: &mut Option<f32>,
+    heading_y: &mut Option<f32>,
 ) {
     match shape {
         egui::Shape::Rect(rect)
@@ -1846,7 +1871,11 @@ fn collect_pin_row(
                 .iter()
                 .any(|color| color.solid() == rect.fill) =>
         {
-            centers.push(rect.rect.center());
+            boxes.push(rect.rect);
+        }
+        egui::Shape::Text(text) if text.galley.text() == "Keep highlight" => {
+            let y = text.pos.y;
+            *heading_y = Some(heading_y.map_or(y, |prior| prior.min(y)));
         }
         egui::Shape::Text(text) if text.galley.text() == clear => {
             let x = text.pos.x;
@@ -1854,7 +1883,7 @@ fn collect_pin_row(
         }
         egui::Shape::Vec(list) => {
             for shape in list {
-                collect_pin_row(shape, clear, centers, clear_x);
+                collect_pin_row(shape, clear, boxes, clear_x, heading_y);
             }
         }
         _ => {}
