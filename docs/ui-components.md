@@ -38,7 +38,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 
 | Component | Props in | Events out | Stories |
 | --- | --- | --- | --- |
-| Sidebar (`sidebar::show`) | `SidebarProps`, `SidebarRepo` | `SidebarEvent::{Tab, Change, File}` | No repository; Counts, rename, and binary; No changed files; Deep file tree |
+| Sidebar (`sidebar::show`) | `SidebarProps`, `SidebarRepo` | `SidebarEvent::{Tab, Change, File}` | No repository; Counts, rename, and binary; Long paths, narrow sidebar; No changed files; Deep file tree |
 | Branch pickers (`sidebar::show_branches`) | `BranchProps` | `BranchEvent::{Review, Base}` | Branch pickers |
 | Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
 | Hunk bar (`hunk_bar::show`) | `HunkBarProps::new(&marks, current)` | `HunkBarEvent::{Previous, Next}` | None selected; Middle hunk; Single hunk; No hunks |

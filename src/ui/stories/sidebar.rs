@@ -24,17 +24,28 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Counts, rename, and binary",
-            make: || Box::new(Fixture::open(SideTab::Changes, fixtures::changes())),
+            make: || Box::new(Fixture::open(SideTab::Changes, fixtures::changes(), 320.0)),
+        },
+        Story {
+            group: GROUP,
+            name: "Long paths, narrow sidebar",
+            make: || {
+                Box::new(Fixture::open(
+                    SideTab::Changes,
+                    fixtures::long_changes(),
+                    260.0,
+                ))
+            },
         },
         Story {
             group: GROUP,
             name: "No changed files",
-            make: || Box::new(Fixture::open(SideTab::Changes, Vec::new())),
+            make: || Box::new(Fixture::open(SideTab::Changes, Vec::new(), 320.0)),
         },
         Story {
             group: GROUP,
             name: "Deep file tree",
-            make: || Box::new(Fixture::open(SideTab::Files, fixtures::changes())),
+            make: || Box::new(Fixture::open(SideTab::Files, fixtures::changes(), 320.0)),
         },
         Story {
             group: GROUP,
@@ -48,6 +59,7 @@ struct Fixture {
     tab: SideTab,
     repo: Option<(Vec<ChangedFile>, TreeNode)>,
     selected: Option<String>,
+    width: f32,
     last: String,
 }
 
@@ -57,11 +69,12 @@ impl Fixture {
             tab: SideTab::Changes,
             repo: None,
             selected: None,
+            width: 320.0,
             last: "none".to_owned(),
         }
     }
 
-    fn open(tab: SideTab, changes: Vec<ChangedFile>) -> Self {
+    fn open(tab: SideTab, changes: Vec<ChangedFile>, width: f32) -> Self {
         let mut paths: Vec<String> = changes.iter().map(|file| file.path.clone()).collect();
         paths.extend(fixtures::deep_paths(8));
         paths.push("README.md".to_owned());
@@ -70,6 +83,7 @@ impl Fixture {
             tab,
             selected: changes.first().map(|file| file.path.clone()),
             repo: Some((changes, fixtures::tree(&refs))),
+            width,
             last: "none".to_owned(),
         }
     }
@@ -77,7 +91,11 @@ impl Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("Last event: {}", self.last));
+        ui.horizontal(|ui| {
+            ui.label(format!("Last event: {}", self.last));
+            ui.separator();
+            ui.add(egui::Slider::new(&mut self.width, 180.0..=520.0).text("Width"));
+        });
         ui.separator();
         let props = SidebarProps {
             tab: self.tab,
@@ -90,7 +108,7 @@ impl StoryState for Fixture {
             }),
         };
         let event = ui
-            .allocate_ui(egui::vec2(320.0, ui.available_height()), |ui| {
+            .allocate_ui(egui::vec2(self.width, ui.available_height()), |ui| {
                 crate::ui::sidebar::show(ui, &props)
             })
             .inner;

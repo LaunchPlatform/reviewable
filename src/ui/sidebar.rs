@@ -5,7 +5,6 @@ use super::file_icons::file_icon;
 use super::file_icons::icon_label;
 use crate::git::ChangedFile;
 use crate::git::FileListMark;
-use crate::git::FileStat;
 use crate::worktree::TreeNode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,13 +47,20 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Option
         ui.selectable_value(&mut tab, SideTab::Files, "Files");
     });
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
-    egui::ScrollArea::both()
-        .id_salt("sidebar")
-        .auto_shrink([false, false])
-        .show(ui, |ui| match tab {
-            SideTab::Changes => show_changes(ui, props.repo.as_ref(), &mut event),
-            SideTab::Files => show_files(ui, props.repo.as_ref(), &mut event),
-        });
+    match tab {
+        SideTab::Changes => {
+            egui::ScrollArea::vertical()
+                .id_salt("sidebar-changes")
+                .auto_shrink([false, false])
+                .show(ui, |ui| show_changes(ui, props.repo.as_ref(), &mut event));
+        }
+        SideTab::Files => {
+            egui::ScrollArea::both()
+                .id_salt("sidebar-files")
+                .auto_shrink([false, false])
+                .show(ui, |ui| show_files(ui, props.repo.as_ref(), &mut event));
+        }
+    }
     event
 }
 
@@ -76,15 +82,24 @@ fn show_changes(
         ui.label("No changed files.");
         return;
     }
-    for file in repo.changes {
+    let row_width = ui.available_width().max(0.0);
+    let text_budget = (row_width - 2.0 * ui.spacing().button_padding.x).max(0.0);
+    let metrics = ChangeRowMetrics::new(ui);
+    for (index, file) in repo.changes.iter().enumerate() {
         let on = repo.selected == Some(file.path.as_str());
-        let label = change_label(file);
-        let job = change_job(ui, &label, file.stat);
-        if ui
-            .selectable_label(on, job)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
+        let (job, shortened) = change_job(ui, file, text_budget, on, &metrics);
+        let mut response = show_change_row(
+            ui,
+            ("change", index, file.path.as_str()),
+            job,
+            on,
+            row_width,
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if shortened {
+            response = response.on_hover_text(full_change_path(file));
+        }
+        if response.clicked() {
             *event = Some(SidebarEvent::Change {
                 path: file.path.clone(),
                 command: super::text_view::ctrl_or_cmd(ui),
@@ -236,45 +251,561 @@ fn show_file_row(
     response
 }
 
-pub(in crate::ui) fn change_label(file: &ChangedFile) -> String {
-    let mark = file.status.chars().next().unwrap_or('?');
-    match &file.old_path {
-        Some(old) => format!("{mark}  {old} -> {}", file.path),
-        None => format!("{mark}  {}", file.path),
+const SHORTHAND_ICON_NAME: &str = "dots-three";
+const RENAME_ARROW: &str = " -> ";
+
+struct ChangeRowMetrics {
+    text_font: egui::FontId,
+    icon_font: egui::FontId,
+    icon_glyph: String,
+    icon_width: f32,
+    row_height: f32,
+}
+
+impl ChangeRowMetrics {
+    fn new(ui: &egui::Ui) -> Self {
+        let size = egui::TextStyle::Body.resolve(ui.style()).size;
+        let text_font = egui::FontId::new(size, egui::FontFamily::Monospace);
+        let (icon_char, icon_font) = match super::kit::phosphor_icon(SHORTHAND_ICON_NAME) {
+            Some((glyph, mut font)) => {
+                font.size = size * 0.9;
+                (glyph, font)
+            }
+            None => ('\u{2026}', text_font.clone()),
+        };
+        let (row_height, icon_width) = ui.ctx().fonts_mut(|fonts| {
+            (
+                fonts.row_height(&text_font),
+                fonts.glyph_width(&icon_font, icon_char),
+            )
+        });
+        Self {
+            text_font,
+            icon_font,
+            icon_glyph: icon_char.to_string(),
+            icon_width,
+            row_height,
+        }
     }
 }
 
-pub(in crate::ui) fn change_job(
-    ui: &egui::Ui,
-    label: &str,
-    stat: FileStat,
-) -> egui::text::LayoutJob {
-    let mut job = egui::text::LayoutJob::default();
-    let font_id = egui::FontId::new(
-        egui::TextStyle::Body.resolve(ui.style()).size,
-        egui::FontFamily::Monospace,
+/// Single-line selectable row for a changed file. Never wraps; clips only if
+/// `max_width` is narrower than the row's irreducible minimum.
+fn show_change_row(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    text: egui::text::LayoutJob,
+    selected: bool,
+    max_width: f32,
+) -> egui::Response {
+    let button_padding = ui.spacing().button_padding;
+    let available = ui.available_rect_before_wrap();
+    let row_width = max_width.min(available.width()).max(0.0);
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
     );
-    let format = |color: egui::Color32| egui::TextFormat {
-        font_id: font_id.clone(),
+    let desired_size = egui::vec2(
+        (galley.size().x + 2.0 * button_padding.x)
+            .max(ui.spacing().interact_size.x)
+            .min(row_width),
+        (galley.size().y + 2.0 * button_padding.y).max(ui.spacing().interact_size.y),
+    );
+    let (_, rect) = ui.allocate_space(desired_size);
+    let response = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, selected);
+        if selected || response.hovered() || response.has_focus() {
+            ui.painter().rect(
+                rect.expand(visuals.expansion),
+                visuals.corner_radius,
+                visuals.bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let pos = egui::pos2(
+            rect.left() + button_padding.x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        let clip = rect.intersect(ui.clip_rect());
+        ui.painter_at(clip)
+            .galley(pos, galley, visuals.text_color());
+    }
+    response
+}
+
+fn full_change_path(file: &ChangedFile) -> String {
+    match &file.old_path {
+        Some(old) => format!("{old}{RENAME_ARROW}{}", file.path),
+        None => file.path.clone(),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PathPart {
+    Text(String),
+    Shorthand,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FittedPath {
+    parts: Vec<PathPart>,
+    shortened: bool,
+}
+
+struct Measure<F> {
+    text: F,
+    icon_width: f32,
+}
+
+fn push_text(parts: &mut Vec<PathPart>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(PathPart::Text(last)) = parts.last_mut() {
+        last.push_str(text);
+    } else {
+        parts.push(PathPart::Text(text.to_owned()));
+    }
+}
+
+fn append_parts(dst: &mut Vec<PathPart>, src: &[PathPart]) {
+    for part in src {
+        match part {
+            PathPart::Text(text) => push_text(dst, text),
+            PathPart::Shorthand => dst.push(PathPart::Shorthand),
+        }
+    }
+}
+
+fn parts_width<F: FnMut(&str) -> f32>(parts: &[PathPart], measure: &mut Measure<F>) -> f32 {
+    parts
+        .iter()
+        .map(|part| match part {
+            PathPart::Text(text) => (measure.text)(text),
+            PathPart::Shorthand => measure.icon_width,
+        })
+        .sum()
+}
+
+fn split_path(path: &str) -> (Vec<&str>, &str) {
+    match path.rsplit_once('/') {
+        Some((dir, file)) if !dir.is_empty() && !file.is_empty() => {
+            let parents = dir.split('/').filter(|seg| !seg.is_empty()).collect();
+            (parents, file)
+        }
+        _ => (Vec::new(), path),
+    }
+}
+
+fn shortenable_parents<F: FnMut(&str) -> f32>(
+    parents: &[&str],
+    measure: &mut Measure<F>,
+) -> Vec<bool> {
+    parents
+        .iter()
+        .map(|seg| {
+            let mut chars = seg.chars();
+            let Some(first) = chars.next() else {
+                return false;
+            };
+            if chars.next().is_none() {
+                return false;
+            }
+            let mut buf = [0u8; 4];
+            let first_w = (measure.text)(first.encode_utf8(&mut buf));
+            first_w + measure.icon_width < (measure.text)(seg)
+        })
+        .collect()
+}
+
+fn build_parent_parts(
+    parents: &[&str],
+    can_shorten: &[bool],
+    shorten_count: usize,
+    drop_count: usize,
+    filename: &str,
+) -> Vec<PathPart> {
+    let mut parts = Vec::new();
+    if drop_count > 0 {
+        parts.push(PathPart::Shorthand);
+        push_text(&mut parts, "/");
+    }
+    for (index, seg) in parents.iter().enumerate().skip(drop_count) {
+        if index < shorten_count && can_shorten[index] {
+            if let Some(first) = seg.chars().next() {
+                let mut buf = [0u8; 4];
+                push_text(&mut parts, first.encode_utf8(&mut buf));
+                parts.push(PathPart::Shorthand);
+            }
+        } else {
+            push_text(&mut parts, seg);
+        }
+        push_text(&mut parts, "/");
+    }
+    push_text(&mut parts, filename);
+    parts
+}
+
+/// Fit one repo-relative path into `budget`:
+/// 1. Full path if it fits.
+/// 2. Shorten parent folders outermost-first to `<char><icon>/`.
+/// 3. Collapse leading parent folders into `<icon>/...`.
+/// 4. Filename alone, or middle/prefix-shortened filename so stats stay visible.
+fn fit_path<F: FnMut(&str) -> f32>(
+    path: &str,
+    budget: f32,
+    measure: &mut Measure<F>,
+) -> FittedPath {
+    if (measure.text)(path) <= budget {
+        return FittedPath {
+            parts: vec![PathPart::Text(path.to_owned())],
+            shortened: false,
+        };
+    }
+
+    let (parents, filename) = split_path(path);
+    if !parents.is_empty() {
+        let can_shorten = shortenable_parents(&parents, measure);
+        for shorten_count in 1..=parents.len() {
+            if !can_shorten[shorten_count - 1] {
+                continue;
+            }
+            let parts = build_parent_parts(&parents, &can_shorten, shorten_count, 0, filename);
+            if parts_width(&parts, measure) <= budget {
+                return FittedPath {
+                    parts,
+                    shortened: true,
+                };
+            }
+        }
+        for drop_count in 1..=parents.len() {
+            let parts =
+                build_parent_parts(&parents, &can_shorten, parents.len(), drop_count, filename);
+            if parts_width(&parts, measure) <= budget {
+                return FittedPath {
+                    parts,
+                    shortened: true,
+                };
+            }
+        }
+        if (measure.text)(filename) <= budget {
+            return FittedPath {
+                parts: vec![PathPart::Text(filename.to_owned())],
+                shortened: true,
+            };
+        }
+    }
+
+    FittedPath {
+        parts: shorten_filename(filename, budget, measure),
+        shortened: true,
+    }
+}
+
+fn combine_rename(old: &[PathPart], new: &[PathPart]) -> Vec<PathPart> {
+    let mut parts = Vec::with_capacity(old.len() + new.len() + 1);
+    append_parts(&mut parts, old);
+    push_text(&mut parts, RENAME_ARROW);
+    append_parts(&mut parts, new);
+    parts
+}
+
+fn fit_rename_path<F: FnMut(&str) -> f32>(
+    old: &str,
+    new: &str,
+    budget: f32,
+    measure: &mut Measure<F>,
+) -> FittedPath {
+    let arrow_w = (measure.text)(RENAME_ARROW);
+    if (measure.text)(old) + arrow_w + (measure.text)(new) <= budget {
+        return FittedPath {
+            parts: vec![PathPart::Text(format!("{old}{RENAME_ARROW}{new}"))],
+            shortened: false,
+        };
+    }
+
+    let (old_parents, old_file) = split_path(old);
+    let (new_parents, new_file) = split_path(new);
+    let old_can = shortenable_parents(&old_parents, measure);
+    let new_can = shortenable_parents(&new_parents, measure);
+
+    let full_new = vec![PathPart::Text(new.to_owned())];
+    for shorten in 1..=old_parents.len() {
+        if !old_can[shorten - 1] {
+            continue;
+        }
+        let old_parts = build_parent_parts(&old_parents, &old_can, shorten, 0, old_file);
+        let parts = combine_rename(&old_parts, &full_new);
+        if parts_width(&parts, measure) <= budget {
+            return FittedPath {
+                parts,
+                shortened: true,
+            };
+        }
+    }
+
+    let short_old = build_parent_parts(&old_parents, &old_can, old_parents.len(), 0, old_file);
+    for shorten in 1..=new_parents.len() {
+        if !new_can[shorten - 1] {
+            continue;
+        }
+        let new_parts = build_parent_parts(&new_parents, &new_can, shorten, 0, new_file);
+        let parts = combine_rename(&short_old, &new_parts);
+        if parts_width(&parts, measure) <= budget {
+            return FittedPath {
+                parts,
+                shortened: true,
+            };
+        }
+    }
+
+    let short_new = build_parent_parts(&new_parents, &new_can, new_parents.len(), 0, new_file);
+    for drop in 1..=old_parents.len() {
+        let old_parts =
+            build_parent_parts(&old_parents, &old_can, old_parents.len(), drop, old_file);
+        let parts = combine_rename(&old_parts, &short_new);
+        if parts_width(&parts, measure) <= budget {
+            return FittedPath {
+                parts,
+                shortened: true,
+            };
+        }
+    }
+
+    let bare_old = vec![PathPart::Text(old_file.to_owned())];
+    if !old_parents.is_empty() {
+        let parts = combine_rename(&bare_old, &short_new);
+        if parts_width(&parts, measure) <= budget {
+            return FittedPath {
+                parts,
+                shortened: true,
+            };
+        }
+    }
+
+    for drop in 1..=new_parents.len() {
+        let new_parts =
+            build_parent_parts(&new_parents, &new_can, new_parents.len(), drop, new_file);
+        let parts = combine_rename(&bare_old, &new_parts);
+        if parts_width(&parts, measure) <= budget {
+            return FittedPath {
+                parts,
+                shortened: true,
+            };
+        }
+    }
+
+    let bare_new = vec![PathPart::Text(new_file.to_owned())];
+    let bare_pair = combine_rename(&bare_old, &bare_new);
+    if parts_width(&bare_pair, measure) <= budget {
+        return FittedPath {
+            parts: bare_pair,
+            shortened: true,
+        };
+    }
+
+    if measure.icon_width + arrow_w + (measure.text)(new_file) <= budget {
+        let mut parts = vec![PathPart::Shorthand];
+        push_text(&mut parts, &format!("{RENAME_ARROW}{new_file}"));
+        return FittedPath {
+            parts,
+            shortened: true,
+        };
+    }
+
+    let mut fitted = fit_path(new, budget, measure);
+    fitted.shortened = true;
+    fitted
+}
+
+fn shorten_filename<F: FnMut(&str) -> f32>(
+    filename: &str,
+    budget: f32,
+    measure: &mut Measure<F>,
+) -> Vec<PathPart> {
+    if (measure.text)(filename) <= budget {
+        return vec![PathPart::Text(filename.to_owned())];
+    }
+    let text_budget = budget - measure.icon_width;
+    if text_budget <= 0.0 {
+        return if measure.icon_width <= budget {
+            vec![PathPart::Shorthand]
+        } else {
+            Vec::new()
+        };
+    }
+    let chars: Vec<char> = filename.chars().collect();
+    if chars.len() <= 1 {
+        return vec![PathPart::Shorthand];
+    }
+    let widths: Vec<f32> = chars
+        .iter()
+        .map(|ch| {
+            let mut buf = [0u8; 4];
+            (measure.text)(ch.encode_utf8(&mut buf))
+        })
+        .collect();
+
+    let mut left = 0usize;
+    let mut right = chars.len();
+    let mut left_w = 0.0f32;
+    let mut right_w = 0.0f32;
+    loop {
+        if left + 1 >= right {
+            break;
+        }
+        let next_left = widths[left];
+        let next_right = widths[right - 1];
+        if left_w <= right_w && left_w + right_w + next_left <= text_budget {
+            left_w += next_left;
+            left += 1;
+        } else if left_w + right_w + next_right <= text_budget {
+            right_w += next_right;
+            right -= 1;
+        } else if left_w + right_w + next_left <= text_budget {
+            left_w += next_left;
+            left += 1;
+        } else {
+            break;
+        }
+    }
+
+    if left < 2 || chars.len() - right < 3 {
+        let mut prefix = String::new();
+        let mut used = 0.0f32;
+        for (ch, w) in chars.iter().zip(&widths) {
+            if used + *w > text_budget {
+                break;
+            }
+            used += *w;
+            prefix.push(*ch);
+        }
+        let mut parts = Vec::new();
+        push_text(&mut parts, &prefix);
+        parts.push(PathPart::Shorthand);
+        return parts;
+    }
+
+    let prefix: String = chars[..left].iter().collect();
+    let suffix: String = chars[right..].iter().collect();
+    let mut parts = Vec::new();
+    push_text(&mut parts, &prefix);
+    parts.push(PathPart::Shorthand);
+    push_text(&mut parts, &suffix);
+    parts
+}
+
+fn fit_change_parts<F: FnMut(&str) -> f32>(
+    file: &ChangedFile,
+    max_width: f32,
+    measure: &mut Measure<F>,
+) -> FittedPath {
+    let mark = file.status.chars().next().unwrap_or('?');
+    let prefix = format!("{mark}  ");
+    let stat_text = match file.stat.list_mark() {
+        Some(FileListMark::Counts { added, removed }) => format!("  {added} {removed}"),
+        Some(FileListMark::Marker(marker)) => format!("  {marker}"),
+        None => String::new(),
+    };
+    let reserved = (measure.text)(&prefix) + (measure.text)(&stat_text);
+    let path_budget = (max_width - reserved).max(0.0);
+    match &file.old_path {
+        Some(old) => fit_rename_path(old, &file.path, path_budget, measure),
+        None => fit_path(&file.path, path_budget, measure),
+    }
+}
+
+fn change_job(
+    ui: &egui::Ui,
+    file: &ChangedFile,
+    max_width: f32,
+    selected: bool,
+    metrics: &ChangeRowMetrics,
+) -> (egui::text::LayoutJob, bool) {
+    let fitted = ui.ctx().fonts_mut(|fonts| {
+        let mut measure = Measure {
+            text: |text: &str| {
+                text.chars()
+                    .map(|ch| fonts.glyph_width(&metrics.text_font, ch))
+                    .sum::<f32>()
+            },
+            icon_width: metrics.icon_width,
+        };
+        fit_change_parts(file, max_width, &mut measure)
+    });
+
+    let mut job = egui::text::LayoutJob::default();
+    let text_format = |color: egui::Color32| egui::TextFormat {
+        font_id: metrics.text_font.clone(),
         color,
+        valign: egui::Align::Center,
+        line_height: Some(metrics.row_height),
         ..Default::default()
     };
-    job.append(label, 0.0, format(egui::Color32::PLACEHOLDER));
-    match stat.list_mark() {
+    let icon_format = egui::TextFormat {
+        font_id: metrics.icon_font.clone(),
+        color: shorthand_icon_color(ui, selected),
+        valign: egui::Align::Center,
+        line_height: Some(metrics.row_height),
+        ..Default::default()
+    };
+
+    let mark = file.status.chars().next().unwrap_or('?');
+    job.append(
+        &format!("{mark}  "),
+        0.0,
+        text_format(egui::Color32::PLACEHOLDER),
+    );
+    for part in &fitted.parts {
+        match part {
+            PathPart::Text(text) => job.append(text, 0.0, text_format(egui::Color32::PLACEHOLDER)),
+            PathPart::Shorthand => job.append(&metrics.icon_glyph, 0.0, icon_format.clone()),
+        }
+    }
+    match file.stat.list_mark() {
         Some(FileListMark::Counts { added, removed }) => {
-            job.append(&format!("  {added}"), 0.0, format(added_count_color(ui)));
-            job.append(&format!(" {removed}"), 0.0, format(removed_count_color(ui)));
+            job.append(
+                &format!("  {added}"),
+                0.0,
+                text_format(added_count_color(ui)),
+            );
+            job.append(
+                &format!(" {removed}"),
+                0.0,
+                text_format(removed_count_color(ui)),
+            );
         }
         Some(FileListMark::Marker(marker)) => {
             job.append(
                 &format!("  {marker}"),
                 0.0,
-                format(ui.visuals().weak_text_color()),
+                text_format(ui.visuals().weak_text_color()),
             );
         }
         None => {}
     }
-    job
+    (job, fitted.shortened)
+}
+
+fn shorthand_icon_color(ui: &egui::Ui, selected: bool) -> egui::Color32 {
+    if selected {
+        let fg = ui.visuals().selection.stroke.color;
+        let bg = ui.visuals().selection.bg_fill;
+        let blend = |a: u8, b: u8| ((u16::from(a) * 3 + u16::from(b)) / 4) as u8;
+        egui::Color32::from_rgb(
+            blend(fg.r(), bg.r()),
+            blend(fg.g(), bg.g()),
+            blend(fg.b(), bg.b()),
+        )
+    } else if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(120, 130, 140)
+    } else {
+        egui::Color32::from_rgb(115, 125, 135)
+    }
 }
 
 pub(in crate::ui) fn added_count_color(ui: &egui::Ui) -> egui::Color32 {
@@ -290,5 +821,355 @@ pub(in crate::ui) fn removed_count_color(ui: &egui::Ui) -> egui::Color32 {
         egui::Color32::from_rgb(255, 123, 114)
     } else {
         egui::Color32::from_rgb(207, 34, 46)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ChangeRowMetrics;
+    use super::Measure;
+    use super::PathPart;
+    use super::SHORTHAND_ICON_NAME;
+    use super::change_job;
+    use super::fit_change_parts;
+    use super::fit_path;
+    use super::fit_rename_path;
+    use super::parts_width;
+    use super::shorthand_icon_color;
+    use crate::git::ChangedFile;
+    use crate::git::FileStat;
+
+    fn unit_measure(icon_width: f32) -> Measure<impl FnMut(&str) -> f32> {
+        Measure {
+            text: |text: &str| text.chars().count() as f32,
+            icon_width,
+        }
+    }
+
+    fn render(parts: &[PathPart]) -> String {
+        let mut out = String::new();
+        for part in parts {
+            match part {
+                PathPart::Text(text) => out.push_str(text),
+                PathPart::Shorthand => out.push('~'),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn fits_full_path_when_space_allows() {
+        let mut measure = unit_measure(1.5);
+        let fitted = fit_path("beanhub/models/access_token.py", 40.0, &mut measure);
+        assert!(!fitted.shortened);
+        assert_eq!(render(&fitted.parts), "beanhub/models/access_token.py");
+    }
+
+    #[test]
+    fn shortens_parent_folders_outermost_first_to_one_char_plus_icon() {
+        let mut measure = unit_measure(1.5);
+        // Full path is 30 chars.
+        // Shortening only `beanhub` -> `b~/models/access_token.py` = 25.5.
+        let one = fit_path("beanhub/models/access_token.py", 26.0, &mut measure);
+        assert!(one.shortened);
+        assert_eq!(render(&one.parts), "b~/models/access_token.py");
+
+        // Shortening both parents -> `b~/m~/access_token.py` = 22.0.
+        let both = fit_path("beanhub/models/access_token.py", 23.0, &mut measure);
+        assert!(both.shortened);
+        assert_eq!(render(&both.parts), "b~/m~/access_token.py");
+    }
+
+    #[test]
+    fn skips_shortening_parent_folders_that_would_not_shrink() {
+        let mut measure = unit_measure(1.5);
+        // `ui` is 2.0 wide while `u~` would be 2.5 wide, so `ui` stays intact.
+        // `beanhub/ui/sidebar.rs` (21) -> `b~/ui/sidebar.rs` (16.5).
+        let fitted = fit_path("beanhub/ui/sidebar.rs", 17.0, &mut measure);
+        assert!(fitted.shortened);
+        assert_eq!(render(&fitted.parts), "b~/ui/sidebar.rs");
+    }
+
+    #[test]
+    fn collapses_parents_then_shortens_filename_when_very_narrow() {
+        let mut measure = unit_measure(1.5);
+        let path = "beanhub/views/web/account/access_token/routes.py";
+        // `~/a~/routes.py` = 1.5 + 1 + 2.5 + 1 + 9 = 15.0.
+        let collapsed = fit_path(path, 15.5, &mut measure);
+        assert!(collapsed.shortened);
+        assert_eq!(render(&collapsed.parts), "~/a~/routes.py");
+
+        // `~/routes.py` = 11.5.
+        let all_parents_collapsed = fit_path(path, 12.0, &mut measure);
+        assert!(all_parents_collapsed.shortened);
+        assert_eq!(render(&all_parents_collapsed.parts), "~/routes.py");
+
+        // Just `routes.py` = 9.0 fits when `~/routes.py` does not.
+        let bare = fit_path(path, 9.5, &mut measure);
+        assert!(bare.shortened);
+        assert_eq!(render(&bare.parts), "routes.py");
+
+        // Long migration filename shortens in the middle while keeping extension.
+        let migration =
+            "migrations/versions/2026-12-02_d6e7f8a9b0c1_hash_access_tokens_and_auth_sessions.py";
+        let shortened = fit_path(migration, 26.0, &mut measure);
+        assert!(shortened.shortened);
+        assert!(parts_width(&shortened.parts, &mut measure) <= 26.0);
+        let text = render(&shortened.parts);
+        assert!(text.starts_with("2026-12-02_"), "{text}");
+        assert!(text.ends_with(".py"), "{text}");
+        assert!(text.contains('~'), "{text}");
+    }
+
+    #[test]
+    fn reserves_status_and_line_counts_over_long_paths() {
+        let file = ChangedFile {
+            status: "A".to_owned(),
+            path: "migrations/versions/2026-12-02_d6e7f8a9b0c1_hash_access_tokens_and_auth_sessions.py".to_owned(),
+            old_path: None,
+            stat: FileStat::Lines {
+                added: 119,
+                removed: 0,
+            },
+        };
+        let mut measure = unit_measure(1.5);
+        // Prefix `A  ` (3) + stat `  +119 −0` (9) = 12, leaving 24 for path.
+        let fitted = fit_change_parts(&file, 36.0, &mut measure);
+        assert!(fitted.shortened);
+        assert!(parts_width(&fitted.parts, &mut measure) <= 24.0);
+        assert!(render(&fitted.parts).ends_with(".py"));
+    }
+
+    #[test]
+    fn rename_compacts_old_path_before_new_filename() {
+        let mut measure = unit_measure(1.5);
+        let old = "src/ui/history_buttons.rs";
+        let new = "src/ui/tab_bar.rs";
+
+        // Full fits when wide.
+        let wide = fit_rename_path(old, new, 60.0, &mut measure);
+        assert!(!wide.shortened);
+        assert_eq!(
+            render(&wide.parts),
+            "src/ui/history_buttons.rs -> src/ui/tab_bar.rs"
+        );
+
+        // Drops old path down to `~ -> tab_bar.rs` (15.5) when narrow.
+        let narrow = fit_rename_path(old, new, 20.0, &mut measure);
+        assert!(narrow.shortened);
+        assert_eq!(render(&narrow.parts), "~ -> tab_bar.rs");
+
+        // Drops rename arrow too when only new filename fits.
+        let tighter = fit_rename_path(old, new, 11.0, &mut measure);
+        assert!(tighter.shortened);
+        assert_eq!(render(&tighter.parts), "tab_bar.rs");
+    }
+
+    #[test]
+    fn handles_unicode_and_tiny_budgets_without_panicking() {
+        let mut measure = unit_measure(1.5);
+        let path = "文档/模块/访问令牌_非常长的文件名.py";
+        for budget in [0.0, 0.5, 1.5, 3.0, 6.0, 12.0, 30.0] {
+            let fitted = fit_path(path, budget, &mut measure);
+            assert!(
+                parts_width(&fitted.parts, &mut measure) <= budget + 0.01,
+                "budget {budget}: {:?}",
+                fitted.parts
+            );
+        }
+    }
+
+    #[test]
+    fn shorthand_icon_exists_in_phosphor_and_never_wraps_in_egui() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        assert!(
+            crate::ui::kit::phosphor_icon(SHORTHAND_ICON_NAME).is_some(),
+            "missing phosphor icon {SHORTHAND_ICON_NAME}"
+        );
+        let files = [
+            ChangedFile {
+                status: "M".to_owned(),
+                path: "beanhub/models/access_token.py".to_owned(),
+                old_path: None,
+                stat: FileStat::Lines {
+                    added: 12,
+                    removed: 3,
+                },
+            },
+            ChangedFile {
+                status: "M".to_owned(),
+                path: "tests/integration/web/account/test_access_token.py".to_owned(),
+                old_path: None,
+                stat: FileStat::Lines {
+                    added: 99,
+                    removed: 8,
+                },
+            },
+            ChangedFile {
+                status: "A".to_owned(),
+                path: "migrations/versions/2026-12-02_d6e7f8a9b0c1_hash_access_tokens_and_auth_sessions.py".to_owned(),
+                old_path: None,
+                stat: FileStat::Lines {
+                    added: 119,
+                    removed: 0,
+                },
+            },
+            ChangedFile {
+                status: "R".to_owned(),
+                path: "src/ui/tab_bar.rs".to_owned(),
+                old_path: Some("src/ui/history_buttons.rs".to_owned()),
+                stat: FileStat::Renamed,
+            },
+        ];
+
+        for dark in [true, false] {
+            ctx.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let metrics = ChangeRowMetrics::new(ui);
+                assert!(metrics.icon_width > 0.0);
+                // Verify shorthand icon color clears both normal and selected row backgrounds.
+                let normal_fg = shorthand_icon_color(ui, false);
+                let normal_bg = ui.visuals().panel_fill;
+                assert!(contrast(normal_fg, normal_bg) >= 3.0);
+                let sel_fg = shorthand_icon_color(ui, true);
+                let sel_bg = ui.visuals().selection.bg_fill;
+                assert!(contrast(sel_fg, sel_bg) >= 3.0);
+
+                for width in [180.0_f32, 240.0, 280.0, 360.0] {
+                    let budget = width - 2.0 * ui.spacing().button_padding.x;
+                    for file in &files {
+                        let (job, _) = change_job(ui, file, budget, false, &metrics);
+                        let galley = egui::WidgetText::from(job).into_galley(
+                            ui,
+                            Some(egui::TextWrapMode::Extend),
+                            f32::INFINITY,
+                            egui::TextStyle::Body,
+                        );
+                        assert_eq!(
+                            galley.rows.len(),
+                            1,
+                            "wrapped at width {width} for {}",
+                            file.path
+                        );
+                        assert!(
+                            galley.size().x <= budget + 0.01,
+                            "overflowed at width {width} ({} > {budget}) for {}",
+                            galley.size().x,
+                            file.path
+                        );
+                    }
+                }
+            });
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn clicking_a_shortened_change_row_reports_the_full_path() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let changes = crate::ui::fixtures::long_changes();
+        let target = changes[3].path.clone();
+        let tree = crate::ui::fixtures::tree(&[]);
+        let props = super::SidebarProps {
+            tab: super::SideTab::Changes,
+            repo: Some(super::SidebarRepo {
+                review: "feature/narrow",
+                base: "master",
+                changes: &changes,
+                tree: &tree,
+                selected: None,
+            }),
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 400.0));
+        let mut target_pos = None;
+        // First pass: lay out the sidebar and locate the 4th row (index 3, long migration path).
+        let first = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                super::show(ui, &props);
+            },
+        );
+        for shape in &first.shapes {
+            if let egui::Shape::Text(text) = &shape.shape
+                && text.galley.text().contains("+119")
+            {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                assert!(
+                    rect.right() <= screen.right() + 0.5,
+                    "row painted past sidebar right edge: {} > {}",
+                    rect.right(),
+                    screen.right()
+                );
+                assert_eq!(text.galley.rows.len(), 1, "changed file row must not wrap");
+                target_pos = Some(rect.center());
+            }
+        }
+        first.drop_without_applying_deltas();
+        let pos = target_pos.expect("migration row should be painted");
+
+        // Second & third pass: press and release on the shortened row.
+        let mut clicked_event = None;
+        for pressed in [true, false] {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                if let Some(event) = super::show(ui, &props) {
+                    clicked_event = Some(event);
+                }
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            clicked_event,
+            Some(super::SidebarEvent::Change {
+                path: target,
+                command: false,
+            })
+        );
+    }
+
+    fn contrast(fg: egui::Color32, bg: egui::Color32) -> f32 {
+        let lum = |color: egui::Color32| {
+            let channel = |byte: u8| {
+                let s = f32::from(byte) / 255.0;
+                if s <= 0.04045 {
+                    s / 12.92
+                } else {
+                    ((s + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+        };
+        let (hi, lo) = {
+            let left = lum(fg);
+            let right = lum(bg);
+            if left > right {
+                (left, right)
+            } else {
+                (right, left)
+            }
+        };
+        (hi + 0.05) / (lo + 0.05)
     }
 }

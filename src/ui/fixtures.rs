@@ -80,6 +80,38 @@ pub(in crate::ui) fn changes() -> Vec<ChangedFile> {
     ]
 }
 
+/// Changed files with deep folder chains and long filenames for narrow-sidebar stories.
+pub(in crate::ui) fn long_changes() -> Vec<ChangedFile> {
+    let lines = |added, removed| FileStat::Lines { added, removed };
+    vec![
+        changed("M", "beanhub/models/access_token.py", None, lines(12, 3)),
+        changed(
+            "M",
+            "tests/integration/web/account/test_access_token.py",
+            None,
+            lines(99, 8),
+        ),
+        changed(
+            "M",
+            "beanhub/views/web/account/access_token/routes.py",
+            None,
+            lines(18, 4),
+        ),
+        changed(
+            "A",
+            "migrations/versions/2026-12-02_d6e7f8a9b0c1_hash_access_tokens_and_auth_sessions.py",
+            None,
+            lines(119, 0),
+        ),
+        changed(
+            "R",
+            "src/ui/tab_bar.rs",
+            Some("src/ui/history_buttons.rs"),
+            FileStat::Renamed,
+        ),
+    ]
+}
+
 /// A working tree with these slash-separated file paths. Folders come first,
 /// then names without case, the order `worktree::working_tree` gives.
 pub(in crate::ui) fn tree(paths: &[&str]) -> TreeNode {
