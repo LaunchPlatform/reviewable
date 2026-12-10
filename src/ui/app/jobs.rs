@@ -275,7 +275,6 @@ impl crate::ui::ReviewApp {
     pub(super) fn prepare_highlight(&self) -> Option<HighlightJob> {
         let session = self.session.as_ref()?;
         match &session.center {
-            Center::None => None,
             Center::Diff { path, .. } if crate::highlight::can_highlight(path) => {
                 Some(HighlightJob {
                     generation: 0,
@@ -300,7 +299,7 @@ impl crate::ui::ReviewApp {
                 three_dot: session.three_dot,
                 file_text: Some(join_lines(lines)),
             }),
-            Center::Diff { .. } | Center::File { .. } => None,
+            Center::None | Center::Diff { .. } | Center::File { .. } => None,
         }
     }
 }
@@ -309,6 +308,7 @@ impl crate::ui::ReviewApp {
 mod tests {
     use std::path::Path;
 
+    use crate::git::DiffRange;
     use crate::test_support::TempDir;
     use crate::test_support::git;
     use crate::ui::HighlightJob;
@@ -319,14 +319,14 @@ mod tests {
     const MAIN_TIP: &str = "fn shared() {}\nfn main_only() {}\nfn more() {}\n";
     const FEATURE: &str = "fn shared() {}\nfn feature() {}\n";
 
-    fn job(root: &Path, three_dot: bool, file_text: Option<String>) -> HighlightJob {
+    fn job(root: &Path, range: DiffRange, file_text: Option<String>) -> HighlightJob {
         HighlightJob {
             generation: 7,
             root: root.to_path_buf(),
             path: "lib.rs".to_owned(),
             base: "main".to_owned(),
             review: "feature".to_owned(),
-            three_dot,
+            three_dot: matches!(range, DiffRange::ThreeDot),
             file_text,
         }
     }
@@ -352,12 +352,12 @@ mod tests {
     fn a_three_dot_diff_colors_the_old_side_from_the_merge_base() {
         let temp = diverged();
         let highlight = |text| crate::highlight::highlight_source("lib.rs", text);
-        let done = run_highlight(job(&temp, true, None));
+        let done = run_highlight(job(&temp, DiffRange::ThreeDot, None));
         assert_eq!(done.generation, 7);
         assert_eq!(done.file_hash, None);
         assert_eq!(done.new_side, highlight(FEATURE));
         assert_eq!(done.old_side, highlight(BASE));
-        let two_dot = run_highlight(job(&temp, false, None));
+        let two_dot = run_highlight(job(&temp, DiffRange::TwoDot, None));
         assert_eq!(two_dot.old_side, highlight(MAIN_TIP));
     }
 
@@ -365,7 +365,7 @@ mod tests {
     fn a_plain_file_is_colored_from_the_loaded_text_alone() {
         let temp = diverged();
         let text = "fn unsaved() {}\n".to_owned();
-        let done = run_highlight(job(&temp, true, Some(text.clone())));
+        let done = run_highlight(job(&temp, DiffRange::ThreeDot, Some(text.clone())));
         assert_eq!(done.old_side, None);
         assert_eq!(done.file_hash, Some(super::content_hash(&text)));
         assert_eq!(

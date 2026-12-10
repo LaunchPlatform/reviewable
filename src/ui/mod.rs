@@ -37,6 +37,7 @@ use std::sync::mpsc;
 /// Ease a definition into view. egui's scroll animation uses this fixed duration.
 const JUMP_SECS: f32 = 0.25;
 
+/// Top-level desktop review application implementing [`eframe::App`].
 pub struct ReviewApp {
     path_input: String,
     session: Option<Session>,
@@ -76,11 +77,7 @@ pub struct ReviewApp {
     hunk_at: u32,
     notes: Vec<crate::shell::Note>,
     draft: Option<crate::shell::NoteDraft>,
-    notes_open: bool,
-    /// Scroll the open draft into view once, on the frame it is created.
-    draft_scroll: bool,
-    /// Focus the draft editor once it has been painted.
-    draft_focus: bool,
+    note_flags: NoteFlags,
     gutter: Option<GutterDrag>,
     /// Unified gutter mark whose floating frame is open. One at a time.
     open_deletion: Option<usize>,
@@ -97,6 +94,25 @@ pub struct ReviewApp {
     analysis_note: String,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
     pins: Vec<SymbolPin>,
+}
+
+impl std::fmt::Debug for ReviewApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReviewApp")
+            .field("path_input", &self.path_input)
+            .field("has_session", &self.session.is_some())
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct NoteFlags {
+    open: bool,
+    /// Scroll the open draft into view once, on the frame it is created.
+    draft_scroll: bool,
+    /// Focus the draft editor once it has been painted.
+    draft_focus: bool,
 }
 
 struct IndexWait {
@@ -385,6 +401,15 @@ impl PinColor {
 }
 
 #[derive(Default)]
+struct CodeFrameFlags {
+    pressed_inside: bool,
+    /// The code pane moved since the previous frame.
+    scrolled: bool,
+    /// Pointer is over the hover toolbar, so this press must not start a selection.
+    suppress_press: bool,
+}
+
+#[derive(Default)]
 struct CodeState {
     selection: Option<CodeSelection>,
     focused: bool,
@@ -395,13 +420,9 @@ struct CodeState {
     /// its line leaves this rect.
     viewport: Option<egui::Rect>,
     view_key: String,
-    pressed_inside: bool,
     /// Previous code scroll offset, so a wheel or scrollbar move is visible.
     scroll_offset: Option<egui::Vec2>,
-    /// The code pane moved since the previous frame.
-    scrolled: bool,
-    /// Pointer is over the hover toolbar, so this press must not start a selection.
-    suppress_press: bool,
+    frame: CodeFrameFlags,
     /// Set by the right-click Copy item. Handled after the menu closes.
     copy_menu: bool,
     menu_ident: Option<MenuIdent>,

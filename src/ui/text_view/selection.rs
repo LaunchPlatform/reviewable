@@ -108,8 +108,18 @@ pub(in crate::ui) fn selected_text(
     range_text(&lines, selection.anchor, selection.head)
 }
 
-pub(super) fn apply_press(selection: &mut Option<CodeSelection>, hit: LocHit, shift: bool) {
-    if shift
+#[derive(Clone, Copy)]
+pub(super) enum SelectionExtend {
+    Replace,
+    Extend,
+}
+
+pub(super) fn apply_press(
+    selection: &mut Option<CodeSelection>,
+    hit: LocHit,
+    extend: SelectionExtend,
+) {
+    if matches!(extend, SelectionExtend::Extend)
         && let Some(current) = selection.as_mut()
         && current.side == hit.side
     {
@@ -297,7 +307,7 @@ pub(super) fn jump_caret(
         }
     } else {
         let model = crate::diff::unified_model(&parsed.lines);
-        let text = model.rows.get(row).map(|line| line.text).unwrap_or("");
+        let text = model.rows.get(row).map_or("", |line| line.text);
         place(text, 0)
     }
 }

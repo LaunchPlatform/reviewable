@@ -1,5 +1,6 @@
 //! The left column: changed files, the working-tree file list, and the branch pickers.
 
+use super::file_icons::EntryKind;
 use super::file_icons::file_icon;
 use super::file_icons::icon_label;
 use crate::git::ChangedFile;
@@ -38,11 +39,10 @@ pub(in crate::ui) enum SidebarEvent {
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Option<SidebarEvent> {
     let mut tab = props.tab;
-    let changes_label = props
-        .repo
-        .as_ref()
-        .map(|repo| format!("Changes ({})", repo.changes.len()))
-        .unwrap_or_else(|| "Changes".to_owned());
+    let changes_label = props.repo.as_ref().map_or_else(
+        || "Changes".to_owned(),
+        |repo| format!("Changes ({})", repo.changes.len()),
+    );
     ui.horizontal(|ui| {
         ui.selectable_value(&mut tab, SideTab::Changes, changes_label);
         ui.selectable_value(&mut tab, SideTab::Files, "Files");
@@ -157,7 +157,12 @@ fn show_tree(
     event: &mut Option<SidebarEvent>,
 ) {
     for child in &node.children {
-        let icon = file_icon(&child.name, child.is_dir);
+        let kind = if child.is_dir {
+            EntryKind::Directory
+        } else {
+            EntryKind::File
+        };
+        let icon = file_icon(&child.name, kind);
         let label = icon_label(ui, icon, &child.name);
         if child.is_dir {
             egui::CollapsingHeader::new(label)
@@ -165,8 +170,12 @@ fn show_tree(
                 .default_open(depth == 0)
                 .show(ui, |ui| show_tree(ui, child, depth + 1, selected, event));
         } else {
-            let on = selected == Some(child.rel.as_str());
-            if show_file_row(ui, &child.rel, label, on)
+            let state = if selected == Some(child.rel.as_str()) {
+                RowState::Selected
+            } else {
+                RowState::Idle
+            };
+            if show_file_row(ui, &child.rel, label, state)
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
@@ -179,13 +188,20 @@ fn show_tree(
     }
 }
 
+#[derive(Clone, Copy)]
+enum RowState {
+    Idle,
+    Selected,
+}
+
 /// File row aligned with a collapsing header: the glyph starts at `indent`.
 fn show_file_row(
     ui: &mut egui::Ui,
     id_salt: &str,
     text: egui::text::LayoutJob,
-    selected: bool,
+    state: RowState,
 ) -> egui::Response {
+    let selected = matches!(state, RowState::Selected);
     let button_padding = ui.spacing().button_padding;
     let available = ui.available_rect_before_wrap();
     let text_pos = available.min + egui::vec2(ui.spacing().indent, 0.0);

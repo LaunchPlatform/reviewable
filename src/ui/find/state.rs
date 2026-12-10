@@ -9,10 +9,14 @@ use super::TextHit;
 
 /// Which code frame the bar belongs to. Single is the unified diff or a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FindPlace {
+    /// Unified diff or plain file pane.
     #[default]
     Single,
+    /// Left pane of a split diff.
     Left,
+    /// Right pane of a split diff.
     Right,
 }
 
@@ -30,7 +34,7 @@ impl FindPlace {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct FindPane {
     query: String,
     case_sensitive: bool,
@@ -39,21 +43,32 @@ struct FindPane {
 
 /// What the host did: the find shortcut, a code focus change, or a new view.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FindAction {
     /// Find shortcut. Opening one side clears the bar on the other.
     /// `selection` replaces the query when the code view has a range selected.
     Open {
+        /// Pane that receives the find bar.
         place: FindPlace,
+        /// Optional selected text used to seed the query.
         selection: Option<String>,
     },
     /// Code focus moved. The open bar stays where it is.
-    Focus { place: FindPlace },
+    Focus {
+        /// Newly focused pane.
+        place: FindPlace,
+    },
     /// The open file or diff mode changed. `key` names the view.
-    View { key: String, split: bool },
+    View {
+        /// Unique identifier for the displayed view.
+        key: String,
+        /// Whether the new view displays two panes side by side.
+        split: bool,
+    },
 }
 
 /// Open flag, per-side query, match cursor, and which side is showing the bar.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct FindState {
     panes: [FindPane; 2],
     showing: Option<FindPlace>,
@@ -125,7 +140,14 @@ impl FindState {
                 pane.active = 0;
                 self.pending_scroll = true;
             }
-            FindEvent::Step { backward } => step_cursor(self, match_count, *backward),
+            FindEvent::Step { backward } => {
+                let direction = if *backward {
+                    StepDirection::Backward
+                } else {
+                    StepDirection::Forward
+                };
+                step_cursor(self, match_count, direction);
+            }
             FindEvent::Close => self.close(),
         }
     }
@@ -197,30 +219,37 @@ impl FindState {
         self.edit_id = Some(chrome.edit_id);
     }
 
+    /// Returns whether the find bar is currently open.
     pub fn is_open(&self) -> bool {
         self.showing.is_some()
     }
 
+    /// Returns the pane currently hosting the find bar, if open.
     pub fn showing(&self) -> Option<FindPlace> {
         self.showing
     }
 
+    /// Returns the pane that currently has focus.
     pub fn focused(&self) -> FindPlace {
         self.focused
     }
 
+    /// Returns the search query stored for `place`.
     pub fn query_on(&self, place: FindPlace) -> &str {
         &self.panes[place.index()].query
     }
 
+    /// Returns the active match index stored for `place`.
     pub fn cursor_on(&self, place: FindPlace) -> usize {
         self.panes[place.index()].active
     }
 
+    /// Returns whether case-sensitive search is enabled for `place`.
     pub fn case_on(&self, place: FindPlace) -> bool {
         self.panes[place.index()].case_sensitive
     }
 
+    /// Returns whether the bar should focus its query field on the next frame.
     pub fn wants_focus(&self) -> bool {
         self.request_focus
     }
@@ -307,7 +336,13 @@ impl FindState {
     }
 }
 
-fn step_cursor(state: &mut FindState, count: usize, backward: bool) {
+#[derive(Clone, Copy)]
+enum StepDirection {
+    Forward,
+    Backward,
+}
+
+fn step_cursor(state: &mut FindState, count: usize, direction: StepDirection) {
     if count == 0 {
         return;
     }
@@ -315,10 +350,9 @@ fn step_cursor(state: &mut FindState, count: usize, backward: bool) {
         return;
     };
     let pane = &mut state.panes[place.index()];
-    pane.active = if backward {
-        prev_match(count, pane.active)
-    } else {
-        next_match(count, pane.active)
+    pane.active = match direction {
+        StepDirection::Backward => prev_match(count, pane.active),
+        StepDirection::Forward => next_match(count, pane.active),
     };
     state.pending_scroll = true;
 }

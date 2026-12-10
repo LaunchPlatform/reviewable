@@ -47,6 +47,24 @@ fn hover_contains(hover: &crate::ui::Hover, pos: egui::Pos2) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum DragState {
+    Idle,
+    Dragging,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum ScrollActivity {
+    Steady,
+    Scrolled,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum ToolbarState {
+    Closed,
+    Open,
+}
+
 /// Keep the open toolbar across the gap and across text underneath it.
 /// A pointer outside that union dismisses the toolbar, unless it lands on a
 /// name. A name that is not a function still keeps the hover, without the
@@ -57,10 +75,10 @@ pub(in crate::ui) fn settle_hover(
     mut current: Option<crate::ui::Hover>,
     pointer: Option<egui::Pos2>,
     hit: Option<HoverHit>,
-    dragging: bool,
-    scrolled: bool,
+    drag: DragState,
+    scroll: ScrollActivity,
 ) -> Option<crate::ui::Hover> {
-    if dragging {
+    if matches!(drag, DragState::Dragging) {
         return None;
     }
     let inside = current
@@ -94,7 +112,7 @@ pub(in crate::ui) fn settle_hover(
             explain: hit.explain,
         });
     }
-    if scrolled {
+    if matches!(scroll, ScrollActivity::Scrolled) {
         return current;
     }
     None
@@ -107,14 +125,14 @@ pub(in crate::ui) fn finish_hover(
     hover: Option<crate::ui::Hover>,
     pointer: Option<egui::Pos2>,
     toolbar: Option<egui::Rect>,
-    scrolled: bool,
+    scroll: ScrollActivity,
 ) -> Option<crate::ui::Hover> {
     let mut hover = hover?;
     let previous = hover.bar;
     if let Some(rect) = toolbar {
         hover.bar = Some(rect);
     }
-    if scrolled {
+    if matches!(scroll, ScrollActivity::Scrolled) {
         return Some(hover);
     }
     let pos = pointer?;
@@ -178,11 +196,10 @@ pub(in crate::ui) fn anchored_underline(token: egui::Rect) -> [egui::Pos2; 2] {
 /// The toolbar stays open across the gap, so the anchored name stays underlined.
 pub(in crate::ui) fn toolbar_underline_name(
     name: Option<&str>,
-    toolbar_open: bool,
+    toolbar: ToolbarState,
 ) -> Option<String> {
-    if toolbar_open {
-        name.map(str::to_owned)
-    } else {
-        None
+    match toolbar {
+        ToolbarState::Open => name.map(str::to_owned),
+        ToolbarState::Closed => None,
     }
 }

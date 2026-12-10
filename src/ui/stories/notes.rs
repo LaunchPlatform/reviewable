@@ -34,7 +34,7 @@ pub(super) fn stories() -> Vec<Story> {
             make: || {
                 let draft = NoteDraft {
                     body: "Should this keep the old order?".to_owned(),
-                    ..NoteDraft::from_lines(PATH, 40, 44, 0, false)
+                    ..NoteDraft::from_lines(PATH, 40, 44, 0, crate::shell::LineOrigin::Review)
                 };
                 Box::new(Inline::new(Vec::new(), Some(draft)))
             },
@@ -133,7 +133,13 @@ impl StoryState for Inline {
             ui.add_space(8.0);
         }
         if self.draft.is_none() && ui.button("New draft").clicked() {
-            self.draft = Some(NoteDraft::from_lines(PATH, 50, 50, 0, false));
+            self.draft = Some(NoteDraft::from_lines(
+                PATH,
+                50,
+                50,
+                0,
+                crate::shell::LineOrigin::Review,
+            ));
         }
     }
 }

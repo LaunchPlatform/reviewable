@@ -3,14 +3,22 @@
 use super::deletions::deletion_target;
 use super::dragged_split_ratio;
 use super::hover::pointer_over_toolbar;
+use super::pointer::ClickKind;
+use super::pointer::CodeActivity;
+use super::pointer::CodePointerOwner;
+use super::pointer::OriginFallback;
 use super::pointer::PointerClaim;
+use super::pointer::PointerFrame;
 use super::pointer::PointerIntent;
+use super::pointer::PointerOwnership;
+use super::pointer::PointerTarget;
 use super::pointer::code_row_owns_pointer;
 use super::pointer::deletion_mark_owns_pointer;
 use super::pointer::other_widget_owns;
 use super::pointer::pointer_frame;
 use super::pointer::pointer_intent;
 use super::pointer::press_started_in_code;
+use super::selection::SelectionExtend;
 use super::selection::apply_press;
 use super::selection::caret_on;
 use super::selection::gutter_line_at;
@@ -24,6 +32,12 @@ use crate::diff::DeletionClick;
 use crate::diff::deletion_click;
 use crate::ui::Center;
 use crate::ui::GutterDrag;
+
+#[derive(Clone, Copy)]
+enum DeletionClickOrigin {
+    Code,
+    Foreign,
+}
 
 impl crate::ui::ReviewApp {
     fn open_gutter_draft(&mut self) {
@@ -43,13 +57,13 @@ impl crate::ui::ReviewApp {
                 .session
                 .as_ref()
                 .is_some_and(|session| matches!(session.center, crate::ui::Center::Diff { .. }));
-        let mut draft = crate::shell::NoteDraft::from_lines(
-            &path,
-            drag.anchor,
-            drag.head,
-            drag.side,
-            split && drag.side == 0,
-        );
+        let origin = if split && drag.side == 0 {
+            crate::shell::LineOrigin::Base
+        } else {
+            crate::shell::LineOrigin::Review
+        };
+        let mut draft =
+            crate::shell::NoteDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
         if let Some(oid) = self.diff_commit_oid(drag.side) {
             draft.address = crate::symbols::line_note_address(
                 Some(&oid),
@@ -59,11 +73,11 @@ impl crate::ui::ReviewApp {
             );
         }
         self.draft = Some(draft);
-        self.draft_scroll = true;
-        self.draft_focus = true;
+        self.note_flags.draft_scroll = true;
+        self.note_flags.draft_focus = true;
     }
 
-    pub(in crate::ui) fn begin_frame_selection(&mut self, ctx: &egui::Context) {
+    fn sync_code_view_key(&mut self) {
         let key = match &self.session {
             Some(session) => view_key(session, self.diff_mode),
             None => "none".to_owned(),
@@ -77,11 +91,12 @@ impl crate::ui::ReviewApp {
             self.open_deletion = None;
             self.deletion_popup = None;
         }
-        self.code.pressed_inside = false;
-        let input = pointer_frame(ctx);
+    }
+
+    fn update_split_divider_drag(&mut self, input: PointerFrame) {
         // The bars sit on top of a code row. That press is the toolbar or find control, not a drag.
         let over_find = input.pos.is_some_and(|pos| self.find.covers_pointer(pos));
-        self.code.suppress_press =
+        self.code.frame.suppress_press =
             pointer_over_toolbar(self.hover.as_ref(), input.pos) || over_find;
         if let Some(pos) = input.pos {
             let near_left =
@@ -93,106 +108,159 @@ impl crate::ui::ReviewApp {
                 .split_divider
                 .is_some_and(|divider| divider.contains(pos));
             if near_left || near_explain || on_divider {
-                self.code.suppress_press = true;
+                self.code.frame.suppress_press = true;
             }
-            if input.pressed && on_divider {
+            if input.button.pressed && on_divider {
                 self.divider_drag = true;
             }
         }
         if self.divider_drag {
-            self.code.suppress_press = true;
+            self.code.frame.suppress_press = true;
             if let Some(pos) = input.pos
                 && let Some(track) = self.split_track
             {
                 self.split_ratio = dragged_split_ratio(track.left(), track.width(), pos.x);
             }
         }
-        if !input.down {
+        if !input.button.down {
             self.divider_drag = false;
         }
+    }
+
+    fn handle_deletion_click(&mut self, input: PointerFrame, origin: DeletionClickOrigin) {
+        let plain_press = input.button.pressed
+            && input.click == ClickKind::Single
+            && !input.modifiers.jump
+            && !input.modifiers.alt
+            && !self.code.frame.suppress_press;
+        if !plain_press {
+            return;
+        }
+        let Some(pos) = input.pos else {
+            return;
+        };
+        let Some(target) = deletion_target(
+            &self.code.deletion_marks,
+            self.deletion_popup,
+            self.open_deletion,
+            pos,
+        ) else {
+            return;
+        };
+        let on_gutter = if matches!(origin, DeletionClickOrigin::Code)
+            && matches!(target, DeletionClick::Outside)
+        {
+            gutter_line_at(&self.code.geoms, pos)
+        } else {
+            None
+        };
+        let swallow = !matches!(target, DeletionClick::Outside);
+        deletion_click(&mut self.open_deletion, target);
+        if swallow || on_gutter.is_some() {
+            self.code.frame.suppress_press = true;
+        }
+        if let Some((side, line)) = on_gutter {
+            self.gutter = Some(GutterDrag {
+                anchor: line,
+                head: line,
+                side,
+            });
+            self.find.focus_side(side);
+        }
+    }
+
+    fn pointer_claim_for(&self, input: PointerFrame, ownership: PointerOwnership) -> PointerClaim {
+        let target = if input
+            .pos
+            .is_some_and(|pos| gutter_line_at(&self.code.geoms, pos).is_some())
+        {
+            PointerTarget::Gutter
+        } else if input
+            .pos
+            .is_some_and(|pos| loc_at(&self.code.geoms, pos).is_some())
+        {
+            PointerTarget::Text
+        } else {
+            PointerTarget::None
+        };
+        let activity = if self
+            .code
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.dragging)
+        {
+            CodeActivity::Selecting
+        } else if self.gutter.is_some() {
+            CodeActivity::Noting
+        } else {
+            CodeActivity::Idle
+        };
+        PointerClaim {
+            button: input.button,
+            ownership,
+            target,
+            activity,
+            click: input.click,
+            jump: input.modifiers.jump,
+            alt: input.modifiers.alt,
+            suppress: self.code.frame.suppress_press,
+        }
+    }
+
+    pub(in crate::ui) fn begin_frame_selection(&mut self, ctx: &egui::Context) {
+        self.sync_code_view_key();
+        self.code.frame.pressed_inside = false;
+        let input = pointer_frame(ctx);
+        self.update_split_divider_drag(input);
         if self.jump.is_some()
-            && input.pressed
+            && input.button.pressed
             && let Some(jump) = &mut self.jump
         {
             jump.place_caret = false;
         }
         let row_owns = code_row_owns_pointer(ctx, &self.code.geoms, input.pos);
         let mark_owns = deletion_mark_owns_pointer(ctx, &self.code.deletion_marks, input.pos);
-        let other_owns = other_widget_owns(ctx, row_owns, mark_owns);
-        let press_in_code = press_started_in_code(
-            input.press_origin,
-            input.pos,
-            input.pressed || input.double,
-            self.code.viewport,
-        );
-        let foreign = !press_in_code || other_owns;
-        let plain_press = input.pressed
-            && !input.double
-            && !input.jump
-            && !input.alt
-            && !self.code.suppress_press;
-        if plain_press
-            && let Some(pos) = input.pos
-            && let Some(target) = deletion_target(
-                &self.code.deletion_marks,
-                self.deletion_popup,
-                self.open_deletion,
-                pos,
-            )
-        {
-            let on_gutter = if !foreign && matches!(target, DeletionClick::Outside) {
-                gutter_line_at(&self.code.geoms, pos)
-            } else {
-                None
-            };
-            let swallow = !matches!(target, DeletionClick::Outside);
-            deletion_click(&mut self.open_deletion, target);
-            if swallow || on_gutter.is_some() {
-                self.code.suppress_press = true;
-            }
-            if let Some((side, line)) = on_gutter {
-                self.gutter = Some(GutterDrag {
-                    anchor: line,
-                    head: line,
-                    side,
-                });
-                self.find.focus_side(side);
-            }
-        }
-        let claim = PointerClaim {
-            pressed: input.pressed,
-            down: input.down,
-            released: input.released,
+        let owner = if row_owns {
+            CodePointerOwner::CodeRow
+        } else if mark_owns {
+            CodePointerOwner::DeletionMark
+        } else {
+            CodePointerOwner::None
+        };
+        let other_owns = other_widget_owns(ctx, owner);
+        let fallback = if input.button.pressed || input.click == ClickKind::Double {
+            OriginFallback::UsePos
+        } else {
+            OriginFallback::Strict
+        };
+        let press_in_code =
+            press_started_in_code(input.press_origin, input.pos, fallback, self.code.viewport);
+        let origin = if press_in_code && !other_owns {
+            DeletionClickOrigin::Code
+        } else {
+            DeletionClickOrigin::Foreign
+        };
+        self.handle_deletion_click(input, origin);
+        let ownership = PointerOwnership {
             press_in_code,
             code_owns_pointer: row_owns,
             other_owns_pointer: other_owns,
-            over_text: input
-                .pos
-                .is_some_and(|pos| loc_at(&self.code.geoms, pos).is_some()),
-            over_gutter: input
-                .pos
-                .is_some_and(|pos| gutter_line_at(&self.code.geoms, pos).is_some()),
-            selecting: self
-                .code
-                .selection
-                .as_ref()
-                .is_some_and(|selection| selection.dragging),
-            noting: self.gutter.is_some(),
-            jump: input.jump,
-            alt: input.alt,
-            double_click: input.double,
-            suppress: self.code.suppress_press,
         };
-        let intent = pointer_intent(claim);
+        let intent = pointer_intent(self.pointer_claim_for(input, ownership));
         match intent {
             PointerIntent::None | PointerIntent::OpenNote => {}
             PointerIntent::SelectText => {
                 if let Some(pos) = input.pos
                     && let Some(hit) = loc_at(&self.code.geoms, pos)
                 {
-                    apply_press(&mut self.code.selection, hit, input.shift);
+                    let extend = if input.modifiers.shift {
+                        SelectionExtend::Extend
+                    } else {
+                        SelectionExtend::Replace
+                    };
+                    apply_press(&mut self.code.selection, hit, extend);
                     self.code.focused = true;
-                    self.code.pressed_inside = true;
+                    self.code.frame.pressed_inside = true;
                     ctx.memory_mut(egui::Memory::stop_text_input);
                 }
             }
@@ -217,7 +285,7 @@ impl crate::ui::ReviewApp {
                         side,
                     });
                     self.find.focus_side(side);
-                    self.code.suppress_press = true;
+                    self.code.frame.suppress_press = true;
                 }
             }
         }
@@ -229,12 +297,12 @@ impl crate::ui::ReviewApp {
             drag.head = line;
         }
         if matches!(intent, PointerIntent::OpenNote)
-            || (matches!(intent, PointerIntent::StartNote) && !input.down)
+            || (matches!(intent, PointerIntent::StartNote) && !input.button.down)
         {
             self.open_gutter_draft();
         }
         // A missed release must not leave the toolbar hidden.
-        if !input.down
+        if !input.button.down
             && let Some(selection) = &mut self.code.selection
         {
             selection.dragging = false;
@@ -243,10 +311,10 @@ impl crate::ui::ReviewApp {
 
     pub(in crate::ui) fn finish_frame_selection(&mut self, ctx: &egui::Context) {
         let input = pointer_frame(ctx);
-        if input.pressed && !input.jump && !self.code.pressed_inside {
+        if input.button.pressed && !input.modifiers.jump && !self.code.frame.pressed_inside {
             self.code.focused = false;
         }
-        if self.code.pressed_inside {
+        if self.code.frame.pressed_inside {
             ctx.memory_mut(egui::Memory::stop_text_input);
         }
     }
@@ -281,14 +349,14 @@ impl crate::ui::ReviewApp {
         let mode = self.diff_mode;
         let placed = match &session.center {
             Center::File { lines, .. } => {
-                let row = jump.line.saturating_sub(1) as usize;
+                let row = crate::idx(jump.line.saturating_sub(1));
                 lines.get(row).map(|text| match jump.span {
                     Some((start, end)) => span_selection(text, start, end, row, 0),
                     None => caret_on(text, &jump.name, row, 0),
                 })
             }
             Center::Diff { parsed, .. } => {
-                let row = jump.line.saturating_sub(1) as usize;
+                let row = crate::idx(jump.line.saturating_sub(1));
                 Some(jump_caret(parsed, mode, row, &jump.name, jump.span))
             }
             Center::None => None,

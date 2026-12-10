@@ -53,8 +53,7 @@ pub(super) fn toolbar_scroll_offset(
         return None;
     }
     let offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
-        .map(|state| state.unclamped_offset())
-        .unwrap_or(egui::Vec2::ZERO);
+        .map_or(egui::Vec2::ZERO, |state| state.unclamped_offset());
     let bars = scrollbar_rects(prior_viewport, ui.spacing().scroll.bar_width);
     let next = code_scroll_after_wheel(offset, delta, pointer, toolbar, &bars);
     (next != offset).then_some(next)

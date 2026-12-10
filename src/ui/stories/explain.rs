@@ -174,7 +174,7 @@ impl StoryState for Fixture {
         let report = ui
             .allocate_ui(egui::vec2(width, height), |ui| {
                 ui.set_min_size(egui::vec2(width, height));
-                crate::ui::explain::show(ui, &self.state, &props)
+                crate::ui::explain::show(ui, self.state, &props)
             })
             .inner;
         for event in report.events {

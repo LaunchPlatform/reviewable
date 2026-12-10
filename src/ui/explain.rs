@@ -172,34 +172,51 @@ struct SpanStats {
     removed_inside: u32,
 }
 
-pub(super) fn explain_layout(expanded: bool) -> ExplainLayout {
-    if expanded {
-        ExplainLayout::Vertical
-    } else {
-        ExplainLayout::Stacked
+#[derive(Clone, Copy)]
+pub(super) enum PanelExpansion {
+    Normal,
+    Expanded,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ColorMode {
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CallPathPresence {
+    Absent,
+    Present,
+}
+
+pub(super) fn explain_layout(expansion: PanelExpansion) -> ExplainLayout {
+    match expansion {
+        PanelExpansion::Expanded => ExplainLayout::Vertical,
+        PanelExpansion::Normal => ExplainLayout::Stacked,
     }
 }
 
 /// Region that draws `pane` for this layout. The other axis is unused.
 pub(super) fn pane_in_region(layout: ExplainLayout, region: ExplainRegion) -> Option<ExplainPane> {
     match (layout, region) {
-        (ExplainLayout::Stacked, ExplainRegion::Upper) => Some(ExplainPane::Current),
-        (ExplainLayout::Stacked, ExplainRegion::Lower) => Some(ExplainPane::Before),
-        (ExplainLayout::Vertical, ExplainRegion::Left) => Some(ExplainPane::Before),
-        (ExplainLayout::Vertical, ExplainRegion::Right) => Some(ExplainPane::Current),
+        (ExplainLayout::Stacked, ExplainRegion::Upper)
+        | (ExplainLayout::Vertical, ExplainRegion::Right) => Some(ExplainPane::Current),
+        (ExplainLayout::Stacked, ExplainRegion::Lower)
+        | (ExplainLayout::Vertical, ExplainRegion::Left) => Some(ExplainPane::Before),
         (ExplainLayout::Stacked, ExplainRegion::Left | ExplainRegion::Right)
         | (ExplainLayout::Vertical, ExplainRegion::Upper | ExplainRegion::Lower) => None,
     }
 }
 
-/// Pane a diff click should fill. `split` is the side-by-side code view.
+/// Pane a diff click should fill. `layout` distinguishes side-by-side from unified view.
 /// `side` 0 is the left pane. A context line updates the current commit only.
 pub(super) fn explain_pane_for_span(
-    split: bool,
+    layout: crate::diff::DiffLayout,
     side: u8,
     kind: Option<LineKind>,
 ) -> Option<ExplainPane> {
-    if split {
+    if layout == crate::diff::DiffLayout::Split {
         return match side {
             0 => Some(ExplainPane::Before),
             1 => Some(ExplainPane::Current),
@@ -329,18 +346,12 @@ pub(super) fn activate_explain_link(
         name: info
             .best
             .as_ref()
-            .map(|symbol| symbol.name.clone())
-            .unwrap_or_else(|| info.query.clone()),
+            .map_or_else(|| info.query.clone(), |symbol| symbol.name.clone()),
         path: info
             .best
             .as_ref()
-            .map(|symbol| symbol.path.clone())
-            .unwrap_or_else(|| info.from_file.clone()),
-        line: info
-            .best
-            .as_ref()
-            .map(|symbol| symbol.start_line)
-            .unwrap_or(0),
+            .map_or_else(|| info.from_file.clone(), |symbol| symbol.path.clone()),
+        line: info.best.as_ref().map_or(0, |symbol| symbol.start_line),
     };
     place_explain_click(panes, pane, info);
     target
@@ -356,7 +367,8 @@ pub(super) fn symbol_tone(change: SymbolChange) -> SymbolTone {
 }
 
 /// RGB for a tone. Amber stays orange: red leads, then green, then blue.
-pub(super) fn tone_rgb(tone: SymbolTone, dark: bool) -> Option<(u8, u8, u8)> {
+pub(super) fn tone_rgb(tone: SymbolTone, mode: ColorMode) -> Option<(u8, u8, u8)> {
+    let dark = matches!(mode, ColorMode::Dark);
     match tone {
         SymbolTone::Normal => None,
         SymbolTone::Green => Some(if dark { (126, 231, 135) } else { (15, 122, 55) }),
@@ -366,7 +378,12 @@ pub(super) fn tone_rgb(tone: SymbolTone, dark: bool) -> Option<(u8, u8, u8)> {
 }
 
 pub(super) fn symbol_tone_color(ui: &egui::Ui, tone: SymbolTone) -> Option<egui::Color32> {
-    let (red, green, blue) = tone_rgb(tone, ui.visuals().dark_mode)?;
+    let mode = if ui.visuals().dark_mode {
+        ColorMode::Dark
+    } else {
+        ColorMode::Light
+    };
+    let (red, green, blue) = tone_rgb(tone, mode)?;
     Some(egui::Color32::from_rgb(red, green, blue))
 }
 
@@ -819,11 +836,10 @@ pub(super) fn show_cursor_line(ui: &mut egui::Ui, cursor: &CursorInfo) {
 }
 
 /// Headings Explain draws for a file that is not a diff. The symbol list is not one of them.
-pub(super) fn explain_section_titles(has_call_path: bool) -> &'static [&'static str] {
-    if has_call_path {
-        &[]
-    } else {
-        &["Under cursor"]
+pub(super) fn explain_section_titles(call_path: CallPathPresence) -> &'static [&'static str] {
+    match call_path {
+        CallPathPresence::Present => &[],
+        CallPathPresence::Absent => &["Under cursor"],
     }
 }
 
@@ -941,7 +957,7 @@ fn paint_paired(
 /// The panel: header buttons, the index status, and one or two inspections.
 pub(in crate::ui) fn show(
     ui: &mut egui::Ui,
-    state: &ExplainUiState,
+    state: ExplainUiState,
     props: &ExplainProps<'_>,
 ) -> ExplainReport {
     let mut report = ExplainReport::default();
@@ -953,7 +969,7 @@ pub(in crate::ui) fn show(
     report
 }
 
-fn show_header(ui: &mut egui::Ui, expanded: bool, events: &mut Vec<ExplainEvent>) {
+fn show_header(ui: &mut egui::Ui, expansion: PanelExpansion, events: &mut Vec<ExplainEvent>) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new("Explain").strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -963,7 +979,7 @@ fn show_header(ui: &mut egui::Ui, expanded: bool, events: &mut Vec<ExplainEvent>
             {
                 events.push(ExplainEvent::Hide);
             }
-            if expanded {
+            if matches!(expansion, PanelExpansion::Expanded) {
                 if super::kit::icon_button(ui, "corners-in", "Restore the three columns")
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
@@ -986,12 +1002,17 @@ fn show_header(ui: &mut egui::Ui, expanded: bool, events: &mut Vec<ExplainEvent>
 
 fn show_frame(
     ui: &mut egui::Ui,
-    state: &ExplainUiState,
+    state: ExplainUiState,
     props: &ExplainProps<'_>,
     events: &mut Vec<ExplainEvent>,
 ) -> Option<String> {
     ui.set_width(ui.available_width());
-    show_header(ui, state.expanded, events);
+    let expansion = if state.expanded {
+        PanelExpansion::Expanded
+    } else {
+        PanelExpansion::Normal
+    };
+    show_header(ui, expansion, events);
     let mut node_hover = None;
     let Some(repo) = &props.repo else {
         ui.label("Open a repository to see structure.");
@@ -1004,7 +1025,7 @@ fn show_frame(
         if !has_path && paint_index_status(ui, repo) {
             ui.separator();
         }
-        let layout = explain_layout(state.expanded);
+        let layout = explain_layout(expansion);
         return paint_paired(
             ui,
             layout,
@@ -1036,7 +1057,12 @@ fn show_frame(
                     }
                 }
             }
-            for title in explain_section_titles(show_current_path) {
+            let presence = if show_current_path {
+                CallPathPresence::Present
+            } else {
+                CallPathPresence::Absent
+            };
+            for title in explain_section_titles(presence) {
                 ui.label(egui::RichText::new(*title).strong());
                 if *title == "Under cursor" {
                     match &panes.current {
@@ -1072,9 +1098,12 @@ fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::CallPathPresence;
+    use super::ColorMode;
     use super::ExplainLayout;
     use super::ExplainPane;
     use super::ExplainRegion;
+    use super::PanelExpansion;
     use super::SymbolChange;
     use super::SymbolTone;
     use super::activate_explain_link;
@@ -1088,6 +1117,7 @@ mod tests {
     use super::place_explain_click;
     use super::symbol_tone;
     use super::tone_rgb;
+    use crate::diff::DiffLayout;
     use crate::diff::LineKind;
     use crate::diff::parse_unified;
     use crate::ui::fixtures::cursor_named;
@@ -1096,8 +1126,8 @@ mod tests {
 
     #[test]
     fn explain_has_no_symbols_in_this_file_section() {
-        for has_path in [false, true] {
-            let titles = super::explain_section_titles(has_path);
+        for presence in [CallPathPresence::Absent, CallPathPresence::Present] {
+            let titles = super::explain_section_titles(presence);
             assert!(titles.iter().all(|title| *title != "Symbols in this file"));
         }
     }
@@ -1105,12 +1135,12 @@ mod tests {
     #[test]
     fn current_click_fills_the_upper_pane_and_before_click_fills_the_lower() {
         let mut panes = super::ExplainPanes::default();
-        let right = explain_pane_for_span(true, 1, Some(LineKind::Context)).unwrap();
-        let left = explain_pane_for_span(true, 0, Some(LineKind::Removed)).unwrap();
+        let right = explain_pane_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
+        let left = explain_pane_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
         place_explain_click(&mut panes, right, cursor_named("right_fn"));
         place_explain_click(&mut panes, left, cursor_named("left_fn"));
 
-        let stacked = explain_layout(false);
+        let stacked = explain_layout(PanelExpansion::Normal);
         assert_eq!(stacked, ExplainLayout::Stacked);
         assert_eq!(
             pane_in_region(stacked, ExplainRegion::Upper),
@@ -1123,18 +1153,20 @@ mod tests {
         assert_eq!(panes.current.as_ref().unwrap().query, "right_fn");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
-        let added = explain_pane_for_span(false, 0, Some(LineKind::Added)).unwrap();
+        let added = explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
         place_explain_click(&mut panes, added, cursor_named("added_line"));
         assert_eq!(added, ExplainPane::Current);
         assert_eq!(panes.current.as_ref().unwrap().query, "added_line");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
-        let context = explain_pane_for_span(false, 0, Some(LineKind::Context)).unwrap();
+        let context =
+            explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Context)).unwrap();
         place_explain_click(&mut panes, context, cursor_named("context_line"));
         assert_eq!(panes.current.as_ref().unwrap().query, "context_line");
         assert_eq!(panes.before.as_ref().unwrap().query, "left_fn");
 
-        let removed = explain_pane_for_span(false, 0, Some(LineKind::Removed)).unwrap();
+        let removed =
+            explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
         place_explain_click(&mut panes, removed, cursor_named("deleted_line"));
         assert_eq!(removed, ExplainPane::Before);
         assert_eq!(panes.before.as_ref().unwrap().query, "deleted_line");
@@ -1143,7 +1175,7 @@ mod tests {
 
     #[test]
     fn expand_switches_to_a_vertical_before_current_layout() {
-        let stacked = explain_layout(false);
+        let stacked = explain_layout(PanelExpansion::Normal);
         assert_eq!(
             pane_in_region(stacked, ExplainRegion::Upper),
             Some(ExplainPane::Current)
@@ -1154,7 +1186,7 @@ mod tests {
         );
         assert!(pane_in_region(stacked, ExplainRegion::Left).is_none());
 
-        let expanded = explain_layout(true);
+        let expanded = explain_layout(PanelExpansion::Expanded);
         assert_eq!(expanded, ExplainLayout::Vertical);
         assert_eq!(
             pane_in_region(expanded, ExplainRegion::Left),
@@ -1241,13 +1273,13 @@ mod tests {
             SymbolChange::Unchanged
         );
 
-        for dark in [true, false] {
-            let (red, green, blue) = tone_rgb(SymbolTone::Amber, dark).unwrap();
+        for mode in [ColorMode::Dark, ColorMode::Light] {
+            let (red, green, blue) = tone_rgb(SymbolTone::Amber, mode).unwrap();
             assert!(red > green && green > blue);
             assert!(red - green > 40);
-            let (red, green, blue) = tone_rgb(SymbolTone::Green, dark).unwrap();
+            let (red, green, blue) = tone_rgb(SymbolTone::Green, mode).unwrap();
             assert!(green > red && green > blue);
-            let (red, green, blue) = tone_rgb(SymbolTone::Red, dark).unwrap();
+            let (red, green, blue) = tone_rgb(SymbolTone::Red, mode).unwrap();
             assert!(red > green && red > blue);
         }
     }
@@ -1268,13 +1300,14 @@ mod tests {
             cursor_symbol(parse),
         );
         assert!(!expanded);
-        assert_eq!(explain_layout(expanded), ExplainLayout::Stacked);
+        let layout = explain_layout(PanelExpansion::Normal);
+        assert_eq!(layout, ExplainLayout::Stacked);
         assert_eq!(selected.name, "parse");
         assert_eq!(selected.path, "src/lib.rs");
         assert_eq!(selected.line, 40);
         assert_eq!(selected.pane, ExplainPane::Current);
         assert_eq!(
-            pane_in_region(explain_layout(expanded), ExplainRegion::Upper),
+            pane_in_region(layout, ExplainRegion::Upper),
             Some(ExplainPane::Current)
         );
         let current = panes.current.as_ref().unwrap();
@@ -1295,7 +1328,7 @@ mod tests {
         assert_eq!(selected.name, "old_parse");
         assert_eq!(selected.line, 10);
         assert_eq!(
-            pane_in_region(explain_layout(expanded), ExplainRegion::Lower),
+            pane_in_region(explain_layout(PanelExpansion::Normal), ExplainRegion::Lower),
             Some(ExplainPane::Before)
         );
         assert_eq!(
@@ -1319,12 +1352,12 @@ mod tests {
     #[test]
     fn call_path_from_each_side_keeps_its_own_graph() {
         let mut panes = super::ExplainPanes::default();
-        let before = explain_pane_for_span(true, 0, Some(LineKind::Removed)).unwrap();
-        let current = explain_pane_for_span(true, 1, Some(LineKind::Context)).unwrap();
+        let before = explain_pane_for_span(DiffLayout::Split, 0, Some(LineKind::Removed)).unwrap();
+        let current = explain_pane_for_span(DiffLayout::Split, 1, Some(LineKind::Context)).unwrap();
         place_call_path(&mut panes, before, path_for("resolve_role", "from_left"));
         place_call_path(&mut panes, current, path_for("resolve_role", "from_right"));
 
-        let stacked = explain_layout(false);
+        let stacked = explain_layout(PanelExpansion::Normal);
         let upper = pane_in_region(stacked, ExplainRegion::Upper).unwrap();
         let lower = pane_in_region(stacked, ExplainRegion::Lower).unwrap();
         let upper_path = call_path_in(&panes, upper).unwrap();
@@ -1346,9 +1379,10 @@ mod tests {
         );
 
         let mut panes = super::ExplainPanes::default();
-        let added = explain_pane_for_span(false, 0, Some(LineKind::Added)).unwrap();
+        let added = explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Added)).unwrap();
         place_call_path(&mut panes, added, path_for("resolve_role", "from_added"));
-        let removed = explain_pane_for_span(false, 0, Some(LineKind::Removed)).unwrap();
+        let removed =
+            explain_pane_for_span(DiffLayout::Unified, 0, Some(LineKind::Removed)).unwrap();
         place_call_path(
             &mut panes,
             removed,
@@ -1375,7 +1409,7 @@ mod tests {
             "from_added"
         );
 
-        let expanded = explain_layout(true);
+        let expanded = explain_layout(PanelExpansion::Expanded);
         let left = pane_in_region(expanded, ExplainRegion::Left).unwrap();
         let right = pane_in_region(expanded, ExplainRegion::Right).unwrap();
         assert_eq!(
@@ -1514,7 +1548,7 @@ mod tests {
         run_stack_frame(&ctx, &mut ratio, 0.3, Some(grab), Some(true));
         let mut at = grab;
         for (step, time) in [0.4, 0.5, 0.6].into_iter().enumerate() {
-            at = egui::pos2(grab.x, grab.y + 60.0 * (step as f32 + 1.0));
+            at = egui::pos2(grab.x, grab.y + 60.0 * (crate::count_f32(step) + 1.0));
             run_stack_frame(&ctx, &mut ratio, time, Some(at), None);
         }
         run_stack_frame(&ctx, &mut ratio, 0.7, Some(at), Some(false));

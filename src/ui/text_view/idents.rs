@@ -24,8 +24,8 @@ pub(super) fn in_string_or_comment(
     let byte_end = char_to_byte(text, end);
     tokens.iter().any(|token| {
         matches!(token.kind, TokenKind::String | TokenKind::Comment)
-            && (token.start as usize) <= byte_start
-            && byte_end <= token.end as usize
+            && crate::idx(token.start) <= byte_start
+            && byte_end <= crate::idx(token.end)
     })
 }
 

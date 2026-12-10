@@ -1,7 +1,12 @@
 //! Fixture data shared by the stories and the UI tests. Compiled for tests and
 //! the `storybook` feature only. Tests use some of them, so the rest are unused
 //! in a test build without the feature.
-#![cfg_attr(not(feature = "storybook"), allow(dead_code))]
+#![cfg_attr(
+    not(feature = "storybook"),
+    allow(dead_code, reason = "some fixtures are used only by storybook stories")
+)]
+
+use std::fmt::Write as _;
 
 use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
@@ -22,7 +27,7 @@ pub(in crate::ui) fn regions_diff(regions: usize) -> ParsedDiff {
     let mut diff = format!("@@ -1,{} +1,{} @@\n", regions * 2, regions * 3);
     for region in 1..=regions {
         diff.push_str(" kept\n");
-        diff.push_str(&format!("+region {region}\n"));
+        let _ = writeln!(diff, "+region {region}");
     }
     crate::diff::parse_unified(&diff)
 }
@@ -90,17 +95,17 @@ pub(in crate::ui) fn tree(paths: &[&str]) -> TreeNode {
         for (depth, part) in parts.iter().enumerate() {
             let rel = parts[..=depth].join("/");
             let is_dir = depth + 1 < parts.len();
-            let index = match node.children.iter().position(|child| child.rel == rel) {
-                Some(index) => index,
-                None => {
-                    node.children.push(TreeNode {
-                        name: (*part).to_owned(),
-                        rel,
-                        is_dir,
-                        children: Vec::new(),
-                    });
-                    node.children.len() - 1
-                }
+            let index = if let Some(index) = node.children.iter().position(|child| child.rel == rel)
+            {
+                index
+            } else {
+                node.children.push(TreeNode {
+                    name: (*part).to_owned(),
+                    rel,
+                    is_dir,
+                    children: Vec::new(),
+                });
+                node.children.len() - 1
             };
             node = &mut node.children[index];
         }
@@ -124,7 +129,7 @@ pub(in crate::ui) fn deep_paths(depth: usize) -> Vec<String> {
     let mut paths = Vec::new();
     let mut dir = String::from("crates");
     for level in 1..=depth {
-        dir.push_str(&format!("/level_{level}"));
+        let _ = write!(dir, "/level_{level}");
         paths.push(format!("{dir}/mod_{level}.rs"));
     }
     paths
@@ -188,10 +193,14 @@ pub(in crate::ui) fn call_path(target: &str, chains: &[&[&str]]) -> CallPath {
             .iter()
             .enumerate()
             .map(|(row, names)| {
+                let row_u32 = u32::try_from(row).unwrap_or(0);
                 names
                     .iter()
                     .enumerate()
-                    .map(|(step, name)| site(name, 10 + 20 * row as u32 + 4 * step as u32))
+                    .map(|(step, name)| {
+                        let step_u32 = u32::try_from(step).unwrap_or(0);
+                        site(name, 10 + 20 * row_u32 + 4 * step_u32)
+                    })
                     .collect()
             })
             .collect(),
@@ -290,6 +299,6 @@ pub(in crate::ui) fn note(path: &str, start: u32, end: u32, body: &str) -> crate
         submitted: false,
         address: format!("reviewable://worktree/{path}#L{start}-{end}"),
         side: 0,
-        base_lines: false,
+        lines: crate::shell::LineOrigin::Review,
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::ui::Center;
 use crate::ui::DiffMode;
+use crate::ui::find::CaseMatching;
 use crate::ui::find::FindAction;
 use crate::ui::find::FindMatch;
 use crate::ui::find::FindPlace;
@@ -39,14 +40,12 @@ impl crate::ui::ReviewApp {
         }
         let place = self.find.bar_place();
         let query = self.find.query_on(place);
-        let case_sensitive = self.find.case_on(place);
-        let hits = hits_on_side(
-            &session.center,
-            self.diff_mode,
-            query,
-            case_sensitive,
-            place.side(),
-        );
+        let case = if self.find.case_on(place) {
+            CaseMatching::Sensitive
+        } else {
+            CaseMatching::Insensitive
+        };
+        let hits = hits_on_side(&session.center, self.diff_mode, query, case, place.side());
         let mode = self.diff_mode;
         let labels = hits
             .iter()
@@ -157,17 +156,18 @@ fn hits_on_side(
     center: &Center,
     mode: DiffMode,
     query: &str,
-    case_sensitive: bool,
+    case: CaseMatching,
     side: u8,
 ) -> Vec<TextHit> {
     let side = u8::from(side == 1);
     let cells =
         painted_cells(center, mode).filter(|cell| mode != DiffMode::Split || cell.1 == side);
-    crate::ui::find::search(cells, query, case_sensitive)
+    crate::ui::find::search(cells, query, case)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::CaseMatching;
     use super::hits_on_side;
     use crate::ui::Center;
     use crate::ui::DiffMode;
@@ -203,7 +203,13 @@ mod tests {
     #[test]
     fn find_start_in_a_file_reports_both_hits_on_row_zero() {
         let center = file(&["let start = left.start"]);
-        let found = hits_on_side(&center, DiffMode::Unified, "start", true, 0);
+        let found = hits_on_side(
+            &center,
+            DiffMode::Unified,
+            "start",
+            CaseMatching::Sensitive,
+            0,
+        );
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].row, 0);
         assert_eq!(found[0].side, 0);
@@ -223,16 +229,28 @@ mod tests {
 ",
         );
         let mode = DiffMode::Split;
-        let left = hits_on_side(&center, mode, "alpha", true, 0);
-        let right = hits_on_side(&center, mode, "alpha", true, 1);
+        let left = hits_on_side(&center, mode, "alpha", CaseMatching::Sensitive, 0);
+        let right = hits_on_side(&center, mode, "alpha", CaseMatching::Sensitive, 1);
         assert_eq!(left.len(), 3);
         assert_eq!(right.len(), 3);
         assert!(left.iter().all(|hit| hit.side == 0));
         assert!(right.iter().all(|hit| hit.side == 1));
-        assert!(hits_on_side(&center, mode, "left", true, 1).is_empty());
-        assert_eq!(hits_on_side(&center, mode, "left", true, 0).len(), 1);
-        assert!(hits_on_side(&center, mode, "right", true, 0).is_empty());
-        assert_eq!(hits_on_side(&center, mode, "right", true, 1).len(), 1);
+        assert_eq!(
+            hits_on_side(&center, mode, "left", CaseMatching::Sensitive, 1),
+            Vec::new()
+        );
+        assert_eq!(
+            hits_on_side(&center, mode, "left", CaseMatching::Sensitive, 0).len(),
+            1
+        );
+        assert_eq!(
+            hits_on_side(&center, mode, "right", CaseMatching::Sensitive, 0),
+            Vec::new()
+        );
+        assert_eq!(
+            hits_on_side(&center, mode, "right", CaseMatching::Sensitive, 1).len(),
+            1
+        );
 
         let mut find = FindState::default();
         find.on_action(&FindAction::Open {
@@ -265,7 +283,7 @@ mod tests {
     fn match_span_is_the_query_slice() {
         let center = file(&["let start = left.start", "return start;", "let café start"]);
         let mode = DiffMode::Unified;
-        let hits = hits_on_side(&center, mode, "start", true, 0);
+        let hits = hits_on_side(&center, mode, "start", CaseMatching::Sensitive, 0);
         assert!(hits.len() > 2);
         let second = &hits[1];
         let line = line_at(&center, mode, second.row, second.side);
@@ -299,7 +317,7 @@ mod tests {
 ",
         );
         let mode = DiffMode::Unified;
-        let hits = hits_on_side(&center, mode, "alpha", true, 0);
+        let hits = hits_on_side(&center, mode, "alpha", CaseMatching::Sensitive, 0);
         assert_eq!(hits.len(), 2);
         let second = &hits[1];
         let line = line_at(&center, mode, second.row, second.side);

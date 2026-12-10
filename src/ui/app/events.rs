@@ -34,7 +34,7 @@ pub(in crate::ui) fn hunk_bar(
     ui: &mut egui::Ui,
     lines: &[DiffLine],
     current: u32,
-    split: bool,
+    layout: crate::diff::DiffLayout,
     cmds: &mut Vec<Cmd>,
 ) {
     let marks = crate::diff::hunk_marks(lines);
@@ -45,8 +45,9 @@ pub(in crate::ui) fn hunk_bar(
         return;
     };
     if let Some(mark) = event.target(&marks, current) {
-        let unified = (!split).then(|| crate::diff::unified_model(lines));
-        cmds.push(hunk_reveal(mark, split, unified.as_ref()));
+        let unified =
+            (layout == crate::diff::DiffLayout::Unified).then(|| crate::diff::unified_model(lines));
+        cmds.push(hunk_reveal(mark, layout, unified.as_ref()));
     }
 }
 
@@ -140,14 +141,28 @@ pub(in crate::ui) fn sidebar(
     };
     cmds.push(match event {
         SidebarEvent::Tab(tab) => Cmd::SideTab(tab),
-        SidebarEvent::Change { path, command } => Cmd::Change {
-            path,
-            new_tab: file_click_opens_new_tab(command),
-        },
-        SidebarEvent::File { path, command } => Cmd::File {
-            path,
-            new_tab: file_click_opens_new_tab(command),
-        },
+        SidebarEvent::Change { path, command } => {
+            let modifiers = if command {
+                crate::shell::ClickModifiers::CtrlOrCmd
+            } else {
+                crate::shell::ClickModifiers::None
+            };
+            Cmd::Change {
+                path,
+                new_tab: file_click_opens_new_tab(modifiers),
+            }
+        }
+        SidebarEvent::File { path, command } => {
+            let modifiers = if command {
+                crate::shell::ClickModifiers::CtrlOrCmd
+            } else {
+                crate::shell::ClickModifiers::None
+            };
+            Cmd::File {
+                path,
+                new_tab: file_click_opens_new_tab(modifiers),
+            }
+        }
     });
 }
 
@@ -188,7 +203,7 @@ pub(in crate::ui) fn explain(
         }),
         editor_symbol,
     };
-    let report = crate::ui::explain::show(ui, state, &props);
+    let report = crate::ui::explain::show(ui, *state, &props);
     for event in report.events {
         if state.on_event(&event) {
             continue;
@@ -237,10 +252,10 @@ pub(in crate::ui) fn notes_window(
 /// line is only the button identity and, in split, the pulsed gutter number.
 pub(in crate::ui) fn hunk_reveal(
     mark: &HunkMark,
-    split: bool,
+    layout: crate::diff::DiffLayout,
     unified: Option<&UnifiedModel<'_>>,
 ) -> Cmd {
-    let nav = if split {
+    let nav = if layout == crate::diff::DiffLayout::Split {
         Some(mark.line)
     } else {
         unified
@@ -249,7 +264,7 @@ pub(in crate::ui) fn hunk_reveal(
     };
     Cmd::RevealHunk {
         line: mark.line,
-        row: crate::diff::hunk_scroll_row(mark, split),
+        row: crate::diff::hunk_scroll_row(mark, layout),
         nav,
     }
 }

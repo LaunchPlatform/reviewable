@@ -107,12 +107,65 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
                 .width()
         })
         .collect();
+    let close_button = if props.tabs.len() > 1 {
+        CloseButton::Shown
+    } else {
+        CloseButton::Hidden
+    };
     let slots = place_tabs(
         strip,
         history_ui.min_rect().right(),
         &text_widths,
-        props.tabs.len() > 1,
+        close_button,
     );
+    let hits = collect_tab_hits(ui, &slots);
+
+    let stroke = seam_stroke(ui);
+    ui.painter()
+        .hline(strip.x_range(), strip.bottom() - stroke.width * 0.5, stroke);
+    for (index, slot) in slots.iter().enumerate() {
+        if index != props.active && slot.rect.width() >= 1.0 {
+            let hover = if hits[index].tab.hovered {
+                HoverState::Hot
+            } else {
+                HoverState::Idle
+            };
+            paint_inactive_tab(ui, slot.rect, hover);
+        }
+    }
+    if props.active < slots.len() && slots[props.active].rect.width() >= 1.0 {
+        paint_active_tab(ui, slots[props.active].rect);
+    }
+    for (index, (label, slot)) in props.tabs.iter().zip(&slots).enumerate() {
+        if slot.rect.width() < 1.0 {
+            continue;
+        }
+        let color = if index == props.active || hits[index].tab.hovered {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        paint_tab_label(ui, slot, label, &font, color);
+        if let Some(close) = slot.close {
+            let color = if hits[index].close.hovered || index == props.active {
+                ui.visuals().text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            paint_mark(ui, close, "x", "×", 12.0, color);
+        }
+    }
+    for (index, hit) in hits.iter().enumerate() {
+        if hit.close.clicked {
+            event = Some(TabBarEvent::Close(index));
+        } else if hit.tab.clicked {
+            event = Some(TabBarEvent::Select(index));
+        }
+    }
+    event
+}
+
+fn collect_tab_hits(ui: &mut egui::Ui, slots: &[TabSlot]) -> Vec<TabHit> {
     let mut hits = Vec::with_capacity(slots.len());
     for (index, slot) in slots.iter().enumerate() {
         let tab = ui
@@ -132,58 +185,51 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
             .on_hover_cursor(egui::CursorIcon::PointingHand)
         });
         hits.push(TabHit {
-            hovered: tab.hovered() || close.as_ref().is_some_and(egui::Response::hovered),
-            clicked: tab.clicked(),
-            close_hovered: close.as_ref().is_some_and(egui::Response::hovered),
-            close_clicked: close.as_ref().is_some_and(egui::Response::clicked),
+            tab: ButtonHit {
+                hovered: tab.hovered() || close.as_ref().is_some_and(egui::Response::hovered),
+                clicked: tab.clicked(),
+            },
+            close: ButtonHit {
+                hovered: close.as_ref().is_some_and(egui::Response::hovered),
+                clicked: close.as_ref().is_some_and(egui::Response::clicked),
+            },
         });
     }
+    hits
+}
 
-    let stroke = seam_stroke(ui);
-    ui.painter()
-        .hline(strip.x_range(), strip.bottom() - stroke.width * 0.5, stroke);
-    for (index, slot) in slots.iter().enumerate() {
-        if index != props.active && slot.rect.width() >= 1.0 {
-            paint_inactive_tab(ui, slot.rect, hits[index].hovered);
-        }
-    }
-    if props.active < slots.len() && slots[props.active].rect.width() >= 1.0 {
-        paint_active_tab(ui, slots[props.active].rect);
-    }
-    for (index, (label, slot)) in props.tabs.iter().zip(&slots).enumerate() {
-        if slot.rect.width() < 1.0 {
-            continue;
-        }
-        let color = if index == props.active || hits[index].hovered {
-            ui.visuals().text_color()
-        } else {
-            ui.visuals().weak_text_color()
-        };
-        paint_tab_label(ui, slot, label, &font, color);
-        if let Some(close) = slot.close {
-            let color = if hits[index].close_hovered || index == props.active {
-                ui.visuals().text_color()
-            } else {
-                ui.visuals().weak_text_color()
-            };
-            paint_mark(ui, close, "x", "×", 12.0, color);
-        }
-    }
-    for (index, hit) in hits.iter().enumerate() {
-        if hit.close_clicked {
-            event = Some(TabBarEvent::Close(index));
-        } else if hit.clicked {
-            event = Some(TabBarEvent::Select(index));
-        }
-    }
-    event
+struct ButtonHit {
+    hovered: bool,
+    clicked: bool,
 }
 
 struct TabHit {
-    hovered: bool,
-    clicked: bool,
-    close_hovered: bool,
-    close_clicked: bool,
+    tab: ButtonHit,
+    close: ButtonHit,
+}
+
+#[derive(Clone, Copy)]
+enum CloseButton {
+    Hidden,
+    Shown,
+}
+
+#[derive(Clone, Copy)]
+enum HoverState {
+    Idle,
+    Hot,
+}
+
+#[derive(Clone, Copy)]
+enum SegmentSide {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+enum ControlState {
+    Disabled,
+    Enabled,
 }
 
 struct TabSlot {
@@ -223,10 +269,7 @@ fn chrome_fill(ui: &egui::Ui) -> egui::Color32 {
 }
 
 fn tab_radius(rect: egui::Rect) -> egui::CornerRadius {
-    let limit = (rect.width() * 0.5)
-        .min(f32::from(TAB_RADIUS))
-        .floor()
-        .max(0.0) as u8;
+    let limit = super::kit::clamped_u8((rect.width() * 0.5).min(f32::from(TAB_RADIUS)).floor());
     egui::CornerRadius {
         nw: limit,
         ne: limit,
@@ -243,8 +286,9 @@ fn place_tabs(
     strip: egui::Rect,
     after_x: f32,
     text_widths: &[f32],
-    show_close: bool,
+    close_button: CloseButton,
 ) -> Vec<TabSlot> {
+    let show_close = matches!(close_button, CloseButton::Shown);
     let count = text_widths.len();
     if count == 0 {
         return Vec::new();
@@ -257,13 +301,14 @@ fn place_tabs(
         .iter()
         .map(|width| TAB_PAD_X + width + close_extra + TAB_PAD_X)
         .collect();
-    let gaps = TAB_GAP * (count.saturating_sub(1) as f32);
+    let count_f = crate::count_f32(count);
+    let gaps = TAB_GAP * crate::count_f32(count.saturating_sub(1));
     let preferred_sum = preferred.iter().copied().sum::<f32>() + gaps;
     let min_w = (TAB_PAD_X + close_extra + 24.0).max(48.0);
     let widths = if preferred_sum <= available {
         preferred
     } else {
-        let min_sum = min_w * count as f32 + gaps;
+        let min_sum = min_w * count_f + gaps;
         if available >= min_sum {
             let extra = available - min_sum;
             let flex = preferred
@@ -279,7 +324,7 @@ fn place_tabs(
                 })
                 .collect()
         } else {
-            let each = ((available - gaps) / count as f32).max(0.0);
+            let each = ((available - gaps) / count_f).max(0.0);
             vec![each; count]
         }
     };
@@ -296,9 +341,7 @@ fn place_tabs(
                 egui::vec2(CLOSE_W, CLOSE_W),
             )
         });
-        let label_right = close
-            .map(|close| close.left() - CLOSE_GAP)
-            .unwrap_or(rect.right() - TAB_PAD_X);
+        let label_right = close.map_or(rect.right() - TAB_PAD_X, |close| close.left() - CLOSE_GAP);
         let label_width = (label_right - (rect.left() + TAB_PAD_X)).max(0.0);
         slots.push(TabSlot {
             rect,
@@ -310,10 +353,10 @@ fn place_tabs(
     slots
 }
 
-fn paint_inactive_tab(ui: &egui::Ui, rect: egui::Rect, hot: bool) {
+fn paint_inactive_tab(ui: &egui::Ui, rect: egui::Rect, hover: HoverState) {
     let radius = tab_radius(rect);
     ui.painter().rect_filled(rect, radius, chrome_fill(ui));
-    if hot {
+    if matches!(hover, HoverState::Hot) {
         let fill = egui::Rect::from_min_max(
             rect.min,
             egui::pos2(rect.right(), rect.bottom() - seam_stroke(ui).width),
@@ -520,7 +563,7 @@ fn split_pair(origin: egui::Pos2, height: f32, outer_radius: u8) -> HistorySplit
     let step = egui::Rect::from_min_size(origin, egui::vec2(step_w, height));
     let menu =
         egui::Rect::from_min_size(egui::pos2(step.max.x, origin.y), egui::vec2(menu_w, height));
-    let limit = (height / 2.0).min(menu_w / 2.0).floor().max(0.0) as u8;
+    let limit = super::kit::clamped_u8((height / 2.0).min(menu_w / 2.0).floor());
     HistorySplit {
         step,
         menu,
@@ -539,51 +582,49 @@ fn history_splits(origin: egui::Pos2, height: f32, outer_radius: u8, gap: f32) -
     HistorySplitRow { back, forward, gap }
 }
 
-fn segment_corners(split: HistorySplit, left: bool) -> egui::CornerRadius {
-    if left {
-        egui::CornerRadius {
+fn segment_corners(split: HistorySplit, side: SegmentSide) -> egui::CornerRadius {
+    match side {
+        SegmentSide::Left => egui::CornerRadius {
             nw: split.outer_radius,
             ne: split.inner_radius,
             sw: split.outer_radius,
             se: split.inner_radius,
-        }
-    } else {
-        egui::CornerRadius {
+        },
+        SegmentSide::Right => egui::CornerRadius {
             nw: split.inner_radius,
             ne: split.outer_radius,
             sw: split.inner_radius,
             se: split.outer_radius,
+        },
+    }
+}
+
+fn segment_fill(ui: &egui::Ui, response: &egui::Response, state: ControlState) -> egui::Color32 {
+    match state {
+        ControlState::Enabled => ui.style().interact(response).weak_bg_fill,
+        ControlState::Disabled => ui.visuals().widgets.inactive.weak_bg_fill,
+    }
+}
+
+fn mark_color(ui: &egui::Ui, response: &egui::Response, state: ControlState) -> egui::Color32 {
+    match state {
+        ControlState::Enabled => ui.style().interact(response).fg_stroke.color,
+        ControlState::Disabled => ui.visuals().widgets.noninteractive.fg_stroke.color,
+    }
+}
+
+fn split_stroke(ui: &egui::Ui, hover: HoverState) -> egui::Stroke {
+    let color = match hover {
+        HoverState::Hot => ui.visuals().widgets.hovered.bg_stroke.color,
+        HoverState::Idle => {
+            let fill = ui.visuals().widgets.inactive.weak_bg_fill;
+            let quiet = ui.visuals().widgets.noninteractive.fg_stroke.color;
+            egui::Color32::from_rgb(
+                u8::midpoint(fill.r(), quiet.r()),
+                u8::midpoint(fill.g(), quiet.g()),
+                u8::midpoint(fill.b(), quiet.b()),
+            )
         }
-    }
-}
-
-fn segment_fill(ui: &egui::Ui, response: &egui::Response, enabled: bool) -> egui::Color32 {
-    if enabled {
-        ui.style().interact(response).weak_bg_fill
-    } else {
-        ui.visuals().widgets.inactive.weak_bg_fill
-    }
-}
-
-fn mark_color(ui: &egui::Ui, response: &egui::Response, enabled: bool) -> egui::Color32 {
-    if enabled {
-        ui.style().interact(response).fg_stroke.color
-    } else {
-        ui.visuals().widgets.noninteractive.fg_stroke.color
-    }
-}
-
-fn split_stroke(ui: &egui::Ui, hot: bool) -> egui::Stroke {
-    let color = if hot {
-        ui.visuals().widgets.hovered.bg_stroke.color
-    } else {
-        let fill = ui.visuals().widgets.inactive.weak_bg_fill;
-        let quiet = ui.visuals().widgets.noninteractive.fg_stroke.color;
-        egui::Color32::from_rgb(
-            u16::midpoint(u16::from(fill.r()), u16::from(quiet.r())) as u8,
-            u16::midpoint(u16::from(fill.g()), u16::from(quiet.g())) as u8,
-            u16::midpoint(u16::from(fill.b()), u16::from(quiet.b())) as u8,
-        )
     };
     egui::Stroke::new(1.0, color)
 }
@@ -620,8 +661,8 @@ fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
     if step_enabled && (step.hovered() || step.is_pointer_button_down_on()) {
         painter.rect(
             split.step,
-            segment_corners(split, true),
-            segment_fill(ui, step, true),
+            segment_corners(split, SegmentSide::Left),
+            segment_fill(ui, step, ControlState::Enabled),
             egui::Stroke::NONE,
             egui::StrokeKind::Inside,
         );
@@ -629,14 +670,18 @@ fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
     if menu_enabled && (menu.hovered() || menu.is_pointer_button_down_on()) {
         painter.rect(
             split.menu,
-            segment_corners(split, false),
-            segment_fill(ui, menu, true),
+            segment_corners(split, SegmentSide::Right),
+            segment_fill(ui, menu, ControlState::Enabled),
             egui::Stroke::NONE,
             egui::StrokeKind::Inside,
         );
     }
-    let hot = (step_enabled && step.hovered()) || (menu_enabled && menu.hovered());
-    let stroke = split_stroke(ui, hot);
+    let hover = if (step_enabled && step.hovered()) || (menu_enabled && menu.hovered()) {
+        HoverState::Hot
+    } else {
+        HoverState::Idle
+    };
+    let stroke = split_stroke(ui, hover);
     let seam = split.step.max.x;
     let inset = stroke.width;
     painter.line_segment(
@@ -653,13 +698,23 @@ fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
         stroke,
         egui::StrokeKind::Inside,
     );
+    let step_state = if step_enabled {
+        ControlState::Enabled
+    } else {
+        ControlState::Disabled
+    };
+    let menu_state = if menu_enabled {
+        ControlState::Enabled
+    } else {
+        ControlState::Disabled
+    };
     paint_mark(
         ui,
         split.step,
         icon,
         fallback,
         16.0,
-        mark_color(ui, step, step_enabled),
+        mark_color(ui, step, step_state),
     );
     paint_mark(
         ui,
@@ -667,7 +722,7 @@ fn paint_split(ui: &egui::Ui, paint: &SplitPaint<'_>) {
         "caret-down",
         "",
         11.0,
-        mark_color(ui, menu, menu_enabled),
+        mark_color(ui, menu, menu_state),
     );
 }
 
@@ -719,8 +774,8 @@ mod tests {
             assert_eq!(split.step.max.x, split.menu.min.x);
             assert_eq!(split.inner_radius, 0);
             assert!(split.outer_radius > 0);
-            let left = super::segment_corners(split, true);
-            let right = super::segment_corners(split, false);
+            let left = super::segment_corners(split, super::SegmentSide::Left);
+            let right = super::segment_corners(split, super::SegmentSide::Right);
             assert_eq!(left.ne, 0);
             assert_eq!(left.se, 0);
             assert_eq!(left.nw, split.outer_radius);
@@ -736,7 +791,7 @@ mod tests {
     fn tabs_share_the_strip_bottom_and_the_close_stays_inside() {
         let strip =
             egui::Rect::from_min_size(egui::pos2(0.0, 10.0), egui::vec2(800.0, super::TAB_H));
-        let slots = super::place_tabs(strip, 120.0, &[90.0, 70.0], true);
+        let slots = super::place_tabs(strip, 120.0, &[90.0, 70.0], super::CloseButton::Shown);
         assert_eq!(slots.len(), 2);
         assert!(slots[0].rect.right() < slots[1].rect.left());
         for slot in &slots {
@@ -749,9 +804,9 @@ mod tests {
         }
         let tight =
             egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(220.0, super::TAB_H));
-        let shrunk = super::place_tabs(tight, 80.0, &[200.0, 200.0], true);
+        let shrunk = super::place_tabs(tight, 80.0, &[200.0, 200.0], super::CloseButton::Shown);
         assert!(shrunk.last().unwrap().rect.right() <= tight.right() + 0.1);
-        let one = super::place_tabs(strip, 0.0, &[40.0], false);
+        let one = super::place_tabs(strip, 0.0, &[40.0], super::CloseButton::Hidden);
         assert!(one[0].close.is_none());
         assert!((one[0].rect.bottom() - strip.bottom()).abs() < 0.1);
     }
