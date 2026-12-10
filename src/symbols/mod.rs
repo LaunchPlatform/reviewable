@@ -45,13 +45,13 @@ use reviewable_model::symbol_address;
 use index_files::IndexedSource;
 use index_files::index_worktree;
 
-pub use modules::AnalysisQuery;
-pub use modules::SemanticLink;
+pub(crate) use modules::AnalysisQuery;
+pub(crate) use modules::SemanticLink;
 
-pub use call_sites::LocatedCall;
-pub use call_sites::node_symbol_name;
-pub use call_sites::sites_for_edge;
-pub use occurrences::SymbolMark;
+pub(crate) use call_sites::LocatedCall;
+pub(crate) use call_sites::node_symbol_name;
+pub(crate) use call_sites::sites_for_edge;
+pub(crate) use occurrences::SymbolMark;
 
 use packed::line_of_byte;
 
@@ -61,7 +61,7 @@ const SIGNATURE_CAP: usize = 160;
 
 /// How a clicked name is used. The grammar decides this, not the spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NameRole {
+pub(crate) enum NameRole {
     /// Variable, parameter, or other value name.
     Value,
     /// Name after `.` that is not the function being called.
@@ -71,40 +71,40 @@ pub enum NameRole {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Symbol {
-    pub name: String,
-    pub kind: String,
-    pub path: String,
-    pub start_line: u32,
-    pub end_line: u32,
-    pub signature_end_line: u32,
-    pub signature: String,
-    pub enclosing: Option<String>,
-    pub body: String,
+pub(crate) struct Symbol {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) path: String,
+    pub(crate) start_line: u32,
+    pub(crate) end_line: u32,
+    pub(crate) signature_end_line: u32,
+    pub(crate) signature: String,
+    pub(crate) enclosing: Option<String>,
+    pub(crate) body: String,
     /// Byte in the blob where `body` starts. Reference addresses add a call's
     /// offset inside that body.
-    pub body_start: u32,
-    pub address: String,
+    pub(crate) body_start: u32,
+    pub(crate) address: String,
 }
 
 impl Symbol {
-    pub fn is_function(&self) -> bool {
+    pub(crate) fn is_function(&self) -> bool {
         self.kind == FUNCTION
     }
 
-    pub fn is_field(&self) -> bool {
+    pub(crate) fn is_field(&self) -> bool {
         self.kind == FIELD
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct CallSite {
-    pub name: String,
-    pub path: String,
-    pub line: u32,
-    pub address: String,
+pub(crate) struct CallSite {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    pub(crate) line: u32,
+    pub(crate) address: String,
     /// This function is declared with `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
-    pub test: bool,
+    pub(crate) test: bool,
 }
 
 /// How one function reaches another.
@@ -113,33 +113,33 @@ pub struct CallSite {
 /// the function passed as a value. The kind is stored on the call, not inferred
 /// from the display name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CallEdgeKind {
+pub(crate) enum CallEdgeKind {
     Direct,
     Value,
 }
 
 #[derive(Clone, Debug)]
-pub struct CallPath {
-    pub target: String,
+pub(crate) struct CallPath {
+    pub(crate) target: String,
     /// Reviewable address of the one symbol this path describes. Empty when
     /// the name does not select one function.
-    pub address: String,
-    pub chains: Vec<Vec<CallSite>>,
+    pub(crate) address: String,
+    pub(crate) chains: Vec<Vec<CallSite>>,
     /// Direct callees of [`Self::address`] only. The caller diagram does not
     /// draw these boxes. Callers of this path, including tests, read the list.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "the caller diagram does not draw callees yet")
     )]
-    pub callees: Vec<CallSite>,
-    pub truncated: bool,
-    pub definitions: usize,
+    pub(crate) callees: Vec<CallSite>,
+    pub(crate) truncated: bool,
+    pub(crate) definitions: usize,
 }
 
 impl CallPath {
     /// Callers that are tests are removed. A test above a production caller is
     /// dropped from that chain. The production caller stays.
-    pub fn without_tests(&self) -> Self {
+    pub(crate) fn without_tests(&self) -> Self {
         let mut chains: Vec<Vec<CallSite>> = Vec::new();
         for chain in &self.chains {
             let Some(next) = chain_without_tests(chain) else {
@@ -187,8 +187,8 @@ fn same_chain(left: &[CallSite], right: &[CallSite]) -> bool {
 }
 
 #[derive(Debug, Default)]
-pub struct SymbolIndex {
-    pub symbols: Vec<Symbol>,
+pub(crate) struct SymbolIndex {
+    pub(crate) symbols: Vec<Symbol>,
     by_name: HashMap<String, Vec<usize>>,
     files: Vec<IndexedSource>,
     file_at: HashMap<String, usize>,
@@ -198,20 +198,20 @@ pub struct SymbolIndex {
     position: HashMap<(u32, u32), usize>,
     tree: TreeModel,
     modules: modules::ModuleIndex,
-    pub files_indexed: usize,
-    pub files_skipped: usize,
-    pub truncated: bool,
+    pub(crate) files_indexed: usize,
+    pub(crate) files_skipped: usize,
+    pub(crate) truncated: bool,
 }
 
-pub struct Resolved<'a> {
-    pub best: &'a Symbol,
-    pub alternatives: Vec<&'a Symbol>,
+pub(crate) struct Resolved<'a> {
+    pub(crate) best: &'a Symbol,
+    pub(crate) alternatives: Vec<&'a Symbol>,
     /// One definition won. Several candidates do not pick a file by path.
-    pub unique: bool,
+    pub(crate) unique: bool,
 }
 
 impl SymbolIndex {
-    pub fn enclosing_function(&self, path: &str, line: u32) -> Option<&Symbol> {
+    pub(crate) fn enclosing_function(&self, path: &str, line: u32) -> Option<&Symbol> {
         self.symbols
             .iter()
             .filter(|symbol| {
@@ -242,10 +242,9 @@ impl SymbolIndex {
             return u32::MAX;
         };
         self.files
-            .get(file as usize)
-            .and_then(|file| file.model.symbols.get(id as usize))
-            .map(|symbol| symbol.name_byte)
-            .unwrap_or(u32::MAX)
+            .get(crate::idx(file))
+            .and_then(|file| file.model.symbols.get(crate::idx(id)))
+            .map_or(u32::MAX, |symbol| symbol.name_byte)
     }
 
     fn project(&mut self, root: &Path, scanned: index_files::WorktreeIndex) {
@@ -265,7 +264,7 @@ impl SymbolIndex {
                 let name = file
                     .model
                     .strings
-                    .get(symbol.name as usize)
+                    .get(crate::idx(symbol.name))
                     .cloned()
                     .unwrap_or_else(|| "_".to_owned());
                 let address = symbol_address(&base, &file.model, id).unwrap_or_default();
@@ -293,12 +292,15 @@ impl SymbolIndex {
     }
 }
 
-pub fn index_repo(root: &Path) -> SymbolIndex {
+pub(crate) fn index_repo(root: &Path) -> SymbolIndex {
     let cache = reviewable_model::Cache::project();
     index_repo_cached(root, cache.as_ref())
 }
 
-pub fn index_repo_cached(root: &Path, cache: Option<&reviewable_model::Cache>) -> SymbolIndex {
+pub(crate) fn index_repo_cached(
+    root: &Path,
+    cache: Option<&reviewable_model::Cache>,
+) -> SymbolIndex {
     let mut index = SymbolIndex::default();
     index.project(root, index_worktree(root, cache));
     index
@@ -326,11 +328,11 @@ fn project_symbol(file: &IndexedSource, symbol: &PackedSym, name: &str, address:
 }
 
 fn parent_name(file: &PackedFile, parent: u32) -> Option<String> {
-    let symbol = file.symbols.get(parent as usize)?;
     if parent == NONE {
         return None;
     }
-    file.strings.get(symbol.name as usize).cloned()
+    let symbol = file.symbols.get(crate::idx(parent))?;
+    file.strings.get(crate::idx(symbol.name)).cloned()
 }
 
 fn display_kind(kind: u8) -> &'static str {
@@ -385,13 +387,13 @@ fn body_text(src: &str, start: u32, end: u32) -> String {
 }
 
 /// [`Symbol::kind`] of a function or method.
-pub const FUNCTION: &str = "function";
+pub(crate) const FUNCTION: &str = "function";
 /// [`Symbol::kind`] of a parameter, a local, or a loop variable.
 const BINDING: &str = "binding";
 /// [`Symbol::kind`] of a struct, enum, class, or property field.
 const FIELD: &str = "field";
 
-pub fn line_note_address(commit: Option<&str>, path: &str, start: u32, end: u32) -> String {
+pub(crate) fn line_note_address(commit: Option<&str>, path: &str, start: u32, end: u32) -> String {
     line_span_address(commit, path, start, end)
 }
 

@@ -14,15 +14,15 @@ use super::origin_is;
 /// One call of `callee` inside a function body. The text is the call
 /// (`self.show_cursor(`, `Type::show_cursor(`), not the callee's definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocatedCall {
-    pub path: String,
-    pub line: u32,
-    pub start_col: usize,
-    pub end_col: usize,
-    pub text: String,
-    pub callee: String,
+pub(crate) struct LocatedCall {
+    pub(crate) path: String,
+    pub(crate) line: u32,
+    pub(crate) start_col: usize,
+    pub(crate) end_col: usize,
+    pub(crate) text: String,
+    pub(crate) callee: String,
     /// `reviewable://` reference address of this use.
-    pub address: String,
+    pub(crate) address: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ struct CallSiteSpan {
 }
 
 /// Calls of `callee` inside `symbol`, in source order.
-pub fn call_sites_in(symbol: &Symbol, callee: &str) -> Vec<LocatedCall> {
+pub(crate) fn call_sites_in(symbol: &Symbol, callee: &str) -> Vec<LocatedCall> {
     call_site_spans(&symbol.body, callee)
         .into_iter()
         .map(|span| LocatedCall {
@@ -55,35 +55,35 @@ pub fn call_sites_in(symbol: &Symbol, callee: &str) -> Vec<LocatedCall> {
 ///
 /// Either id may be a `reviewable://` symbol address or the legacy
 /// `path:line:name` label.
-pub fn sites_for_edge(index: &SymbolIndex, from_id: &str, to_id: &str) -> Vec<LocatedCall> {
+pub(crate) fn sites_for_edge(index: &SymbolIndex, from_id: &str, to_id: &str) -> Vec<LocatedCall> {
     let Some(caller) = caller_symbol(index, from_id) else {
         return Vec::new();
     };
-    if let Some(callee) = caller_symbol(index, to_id) {
-        return sites_between(index, caller, callee);
+    if let Some(target) = caller_symbol(index, to_id) {
+        return sites_between(index, caller, target);
     }
-    let Some(callee) = node_symbol_name(to_id) else {
+    let Some(target_name) = node_symbol_name(to_id) else {
         return Vec::new();
     };
-    call_sites_in(caller, callee)
+    call_sites_in(caller, target_name)
 }
 
-fn sites_between(index: &SymbolIndex, caller: &Symbol, callee: &Symbol) -> Vec<LocatedCall> {
+fn sites_between(index: &SymbolIndex, caller: &Symbol, target: &Symbol) -> Vec<LocatedCall> {
     let Some(source) = source_of(index, &caller.path) else {
         return Vec::new();
     };
     let mut sites = Vec::new();
     for call in &index.tree.calls {
-        if !call_targets_symbol(&call.target, callee) {
+        if !call_targets_symbol(&call.target, target) {
             continue;
         }
-        let Some(path) = index.tree.paths.get(call.path_index as usize) else {
+        let Some(path) = index.tree.paths.get(crate::idx(call.path_index)) else {
             continue;
         };
         if path != &caller.path || !origin_is(&call.origin, caller) {
             continue;
         }
-        let Some(located) = located_call(source, caller, call.start, call.end, &callee.name) else {
+        let Some(located) = located_call(source, caller, call.start, call.end, &target.name) else {
             continue;
         };
         if !sites.iter().any(|site: &LocatedCall| {
@@ -105,7 +105,7 @@ fn located_call(
     caller: &Symbol,
     name_start: u32,
     name_end: u32,
-    callee: &str,
+    target_name: &str,
 ) -> Option<LocatedCall> {
     let name_at = usize::try_from(name_start).ok()?;
     let name_stop = usize::try_from(name_end).ok()?;
@@ -122,7 +122,7 @@ fn located_call(
         start_col: span.start_col,
         end_col: span.end_col,
         text: span.text,
-        callee: callee.to_owned(),
+        callee: target_name.to_owned(),
         address: Address::worktree(&caller.path)
             .with_focus(Focus::Reference {
                 start: u32::try_from(start).unwrap_or(name_start),
@@ -148,7 +148,7 @@ pub(super) fn caller_symbol<'a>(index: &'a SymbolIndex, id: &str) -> Option<&'a 
 }
 
 /// Display name from a symbol address or a legacy `path:line:name` id.
-pub fn node_symbol_name(id: &str) -> Option<&str> {
+pub(crate) fn node_symbol_name(id: &str) -> Option<&str> {
     if let Some(name) = address_symbol_name(id) {
         return Some(name);
     }
@@ -157,12 +157,9 @@ pub fn node_symbol_name(id: &str) -> Option<&str> {
 
 fn address_symbol_name(id: &str) -> Option<&str> {
     let fragment = id.split_once("#sym/")?.1;
-    let last = fragment
-        .rsplit_once('/')
-        .map(|(_, last)| last)
-        .unwrap_or(fragment);
+    let last = fragment.rsplit_once('/').map_or(fragment, |(_, last)| last);
     let name = last.split_once(':')?.1;
-    let name = name.split_once('@').map(|(name, _)| name).unwrap_or(name);
+    let name = name.split_once('@').map_or(name, |(name, _)| name);
     if name.is_empty() { None } else { Some(name) }
 }
 
@@ -302,8 +299,7 @@ fn line_at_byte(text: &str, byte: usize) -> Option<(u32, usize)> {
 fn next_line_byte(text: &str, line_start: usize) -> usize {
     text[line_start..]
         .find('\n')
-        .map(|index| line_start + index)
-        .unwrap_or(text.len())
+        .map_or(text.len(), |index| line_start + index)
 }
 
 fn reference_address(symbol: &Symbol, body_start_offset: usize, body_end_offset: usize) -> String {

@@ -7,6 +7,7 @@
 //! behind the banner. Proc-macro libraries load into the analyzer process, so
 //! that process is never the review window.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::BufRead;
 use std::io::BufReader;
@@ -33,7 +34,7 @@ use crate::symbols::SemanticLink;
 
 /// How far a project is allowed to go past the parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrustChoice {
+pub(crate) enum TrustChoice {
     /// First open. The banner is up and the index stays on syntax.
     Ask,
     /// The parser, including Rust module paths. rust-analyzer does not run.
@@ -42,19 +43,19 @@ pub enum TrustChoice {
     Trusted,
 }
 
-pub enum AnalysisOutcome {
+pub(crate) enum AnalysisOutcome {
     Ready(Vec<SemanticLink>),
     Failed(String),
 }
 
-pub fn load_trust(root: &Path) -> TrustChoice {
+pub(crate) fn load_trust(root: &Path) -> TrustChoice {
     let Some(dir) = trust_dir() else {
         return TrustChoice::Ask;
     };
     load_trust_from(&dir, root)
 }
 
-pub fn store_trust(root: &Path, choice: TrustChoice) {
+pub(crate) fn store_trust(root: &Path, choice: TrustChoice) {
     let Some(dir) = trust_dir() else {
         return;
     };
@@ -110,10 +111,10 @@ fn root_key(root: &Path) -> String {
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for byte in bytes {
         hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     hash
 }
@@ -122,7 +123,7 @@ fn fnv(bytes: &[u8]) -> u64 {
 ///
 /// `cancel` stops the process between requests. A missing binary is a failure
 /// string, not a panic: syntax navigation keeps working.
-pub fn index_with_rust_analyzer(
+pub(crate) fn index_with_rust_analyzer(
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
@@ -259,20 +260,20 @@ fn failure_line(text: &str) -> Option<String> {
             summary.push(' ');
             summary.push_str(next);
         }
-        return Some(clip_owned(summary));
+        return Some(clip_line(&summary).to_owned());
     }
     if let Some(line) = lines.iter().find(|line| {
         let lower = line.to_ascii_lowercase();
         lower.contains("error:") && !is_stack_frame(line)
     }) {
-        return Some(clip_owned((*line).to_owned()));
+        return Some(clip_line(line).to_owned());
     }
     lines
         .into_iter()
         .find(|line| {
             !is_stack_frame(line) && !line.to_ascii_lowercase().starts_with("stack backtrace")
         })
-        .map(|line| clip_owned(line.to_owned()))
+        .map(|line| clip_line(line).to_owned())
 }
 
 fn is_stack_frame(line: &str) -> bool {
@@ -314,17 +315,6 @@ fn clip_line(line: &str) -> &str {
     }
 }
 
-fn clip_owned(line: String) -> String {
-    if line.len() <= 240 {
-        return line;
-    }
-    let mut end = 240;
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    line[..end].to_owned()
-}
-
 /// Absolute path in the spelling rust-analyzer accepts.
 ///
 /// `canonicalize` on Windows is `\\?\C:\...`. rust-analyzer unwraps that form
@@ -333,9 +323,7 @@ fn analyzer_root(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
+        std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
     };
     let canonical = absolute.canonicalize().unwrap_or(absolute);
     strip_verbatim(&canonical)
@@ -382,9 +370,9 @@ fn drive(
         .take()
         .ok_or_else(|| "rust-analyzer closed stderr".to_owned())?;
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || read_messages(stdout, tx));
+    std::thread::spawn(move || read_messages(stdout, &tx));
     let log = Arc::clone(&stderr_log);
-    std::thread::spawn(move || collect_stderr(stderr, log));
+    std::thread::spawn(move || collect_stderr(stderr, &log));
     let mut conn = Conn {
         child,
         stdin,
@@ -415,6 +403,20 @@ fn drive_conn(
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
 ) -> Result<Vec<SemanticLink>, String> {
+    initialize_server(conn, root, cancel)?;
+    let sources: std::collections::HashMap<&str, &str> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    open_query_documents(conn, root, &sources, queries)?;
+    wait_quiescent(conn, cancel)?;
+    let links = query_definitions(conn, root, &sources, queries, cancel)?;
+    let _ = conn.request("shutdown", &json!(null));
+    let _ = conn.notify("exit", &json!(null));
+    Ok(links)
+}
+
+fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Result<(), String> {
     let root_uri = file_uri(root)?;
     let folder_name = root
         .file_name()
@@ -422,7 +424,7 @@ fn drive_conn(
         .unwrap_or("project");
     conn.request(
         "initialize",
-        json!({
+        &json!({
             "processId": std::process::id(),
             "rootUri": root_uri,
             "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
@@ -449,11 +451,15 @@ fn drive_conn(
     if init.get("error").is_some() {
         return Err("rust-analyzer rejected initialization.".to_owned());
     }
-    conn.notify("initialized", json!({}))?;
-    let sources: std::collections::HashMap<&str, &str> = files
-        .iter()
-        .map(|(path, text)| (path.as_str(), text.as_str()))
-        .collect();
+    conn.notify("initialized", &json!({}))
+}
+
+fn open_query_documents(
+    conn: &mut Conn,
+    root: &Path,
+    sources: &std::collections::HashMap<&str, &str>,
+    queries: &[AnalysisQuery],
+) -> Result<(), String> {
     let mut opened = std::collections::HashSet::new();
     for query in queries {
         if !opened.insert(query.file.as_str()) {
@@ -466,7 +472,7 @@ fn drive_conn(
         let uri = file_uri(&path)?;
         conn.notify(
             "textDocument/didOpen",
-            json!({
+            &json!({
                 "textDocument": {
                     "uri": uri,
                     "languageId": "rust",
@@ -476,6 +482,10 @@ fn drive_conn(
             }),
         )?;
     }
+    Ok(())
+}
+
+fn wait_quiescent(conn: &mut Conn, cancel: &AtomicBool) -> Result<(), String> {
     // `quiescent` flips when project load finishes. The deadline covers a
     // server that never sends experimental/serverStatus.
     let deadline = Instant::now() + Duration::from_secs(45);
@@ -487,6 +497,16 @@ fn drive_conn(
             return Err(exited_message(&stderr_text(&conn.stderr)));
         }
     }
+    Ok(())
+}
+
+fn query_definitions(
+    conn: &mut Conn,
+    root: &Path,
+    sources: &std::collections::HashMap<&str, &str>,
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+) -> Result<Vec<SemanticLink>, String> {
     let mut links = Vec::new();
     for query in queries {
         if cancel.load(Ordering::Relaxed) {
@@ -499,12 +519,12 @@ fn drive_conn(
         let uri = file_uri(&root.join(&query.file))?;
         let id = conn.request(
             "textDocument/definition",
-            json!({
+            &json!({
                 "textDocument": { "uri": uri },
                 "position": { "line": line, "character": character }
             }),
         )?;
-        let Some(message) = conn.wait_id(id, cancel, Duration::from_secs(20)).ok() else {
+        let Ok(message) = conn.wait_id(id, cancel, Duration::from_secs(20)) else {
             continue;
         };
         let Some(target) = first_location(message.get("result"), root) else {
@@ -519,13 +539,11 @@ fn drive_conn(
             target_name: query.name.clone(),
         });
     }
-    let _ = conn.request("shutdown", json!(null));
-    let _ = conn.notify("exit", json!(null));
     Ok(links)
 }
 
 impl Conn {
-    fn request(&mut self, method: &str, params: Value) -> Result<i64, String> {
+    fn request(&mut self, method: &str, params: &Value) -> Result<i64, String> {
         let id = self.next;
         self.next += 1;
         self.send(&json!({
@@ -537,7 +555,7 @@ impl Conn {
         Ok(id)
     }
 
-    fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+    fn notify(&mut self, method: &str, params: &Value) -> Result<(), String> {
         self.send(&json!({
             "jsonrpc": "2.0",
             "method": method,
@@ -601,7 +619,7 @@ impl Conn {
     }
 }
 
-fn collect_stderr(stderr: ChildStderr, log: Arc<Mutex<String>>) {
+fn collect_stderr(stderr: ChildStderr, log: &Arc<Mutex<String>>) {
     let mut reader = BufReader::new(stderr);
     let mut line = String::new();
     loop {
@@ -642,7 +660,7 @@ fn stderr_text(log: &Mutex<String>) -> String {
         .clone()
 }
 
-fn read_messages(stdout: std::process::ChildStdout, tx: mpsc::Sender<Value>) {
+fn read_messages(stdout: std::process::ChildStdout, tx: &mpsc::Sender<Value>) {
     let mut reader = BufReader::new(stdout);
     loop {
         let Some(len) = read_length(&mut reader) else {
@@ -807,9 +825,11 @@ fn file_uri_from_absolute(path: &str) -> String {
     for byte in slash.bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'_' | b'.' | b'~' | b':' => {
-                out.push(byte as char);
+                out.push(char::from(byte));
             }
-            _ => out.push_str(&format!("%{byte:02X}")),
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
         }
     }
     out

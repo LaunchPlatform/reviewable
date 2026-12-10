@@ -41,13 +41,12 @@ pub(super) fn byte_for(file: &PackedFile, line: Option<u32>, column: Option<u32>
     let Some(line) = line else {
         return 0;
     };
-    match column {
-        Some(column) => byte_on_line(file, line, column),
-        None => {
-            let start = line_start(file, line);
-            let end = line_limit(file, line);
-            if end > start { end - 1 } else { start }
-        }
+    if let Some(column) = column {
+        byte_on_line(file, line, column)
+    } else {
+        let start = line_start(file, line);
+        let end = line_limit(file, line);
+        if end > start { end - 1 } else { start }
     }
 }
 

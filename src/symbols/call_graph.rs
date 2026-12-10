@@ -29,7 +29,7 @@ impl SymbolIndex {
     /// (`any(name)`, `module::name`) when that use resolves to the same
     /// address. A different function with the same display name does not.
     #[cfg(test)]
-    pub fn textual_call_path(&self, name: &str) -> CallPath {
+    pub(crate) fn textual_call_path(&self, name: &str) -> CallPath {
         let functions = self.functions_named(name);
         if let [only] = functions.as_slice() {
             return self.call_path_for(&self.symbols[*only].address);
@@ -46,7 +46,7 @@ impl SymbolIndex {
 
     /// Callers of the symbol at `address`, plus one more hop, and its direct
     /// callees. Edges are the calls that resolved to that address.
-    pub fn call_path_for(&self, address: &str) -> CallPath {
+    pub(crate) fn call_path_for(&self, address: &str) -> CallPath {
         let Some(target_index) = self
             .symbols
             .iter()
@@ -141,7 +141,7 @@ impl SymbolIndex {
         let Some((file_index, packed_id)) = self.origin.get(target_index).copied() else {
             return Vec::new();
         };
-        let Some(file) = self.files.get(file_index as usize) else {
+        let Some(file) = self.files.get(crate::idx(file_index)) else {
             return Vec::new();
         };
         let Some(range) = caller_range(&file.model, packed_id) else {
@@ -168,7 +168,7 @@ impl SymbolIndex {
             if !call_targets_symbol(&call.target, target) {
                 continue;
             }
-            let Some(path) = self.tree.paths.get(call.path_index as usize) else {
+            let Some(path) = self.tree.paths.get(crate::idx(call.path_index)) else {
                 continue;
             };
             if path == &target.path {
@@ -196,15 +196,15 @@ impl SymbolIndex {
         let Some(caller) = caller_symbol(self, from_id) else {
             return CallEdgeKind::Direct;
         };
-        let Some(callee) = caller_symbol(self, to_id) else {
+        let Some(target) = caller_symbol(self, to_id) else {
             return CallEdgeKind::Direct;
         };
         let mut saw_value = false;
         for call in &self.tree.calls {
-            if !call_targets_symbol(&call.target, callee) {
+            if !call_targets_symbol(&call.target, target) {
                 continue;
             }
-            let Some(path) = self.tree.paths.get(call.path_index as usize) else {
+            let Some(path) = self.tree.paths.get(crate::idx(call.path_index)) else {
                 continue;
             };
             if path != &caller.path || !origin_is(&call.origin, caller) {
@@ -240,7 +240,7 @@ impl SymbolIndex {
         let Some((file_index, packed_id)) = self.origin.get(origin_index).copied() else {
             return Vec::new();
         };
-        let Some(file) = self.files.get(file_index as usize) else {
+        let Some(file) = self.files.get(crate::idx(file_index)) else {
             return Vec::new();
         };
         let Some(range) = callee_range(&file.model, packed_id) else {
@@ -267,7 +267,7 @@ impl SymbolIndex {
             if call.target.is_empty() || !origin_is(&call.origin, origin) {
                 continue;
             }
-            let Some(path) = self.tree.paths.get(call.path_index as usize) else {
+            let Some(path) = self.tree.paths.get(crate::idx(call.path_index)) else {
                 continue;
             };
             if path != &origin.path {

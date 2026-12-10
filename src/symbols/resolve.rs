@@ -24,7 +24,7 @@ use super::packed::span_hit;
 use super::packed::string_id;
 
 impl SymbolIndex {
-    pub fn resolve<'a>(&'a self, name: &str, from_file: &str) -> Option<Resolved<'a>> {
+    pub(crate) fn resolve<'a>(&'a self, name: &str, from_file: &str) -> Option<Resolved<'a>> {
         self.resolve_at(name, from_file, None)
     }
 
@@ -32,7 +32,7 @@ impl SymbolIndex {
     ///
     /// Value uses ignore field definitions. A field name uses [`Self::resolve_role`]
     /// with [`NameRole::Field`].
-    pub fn resolve_at<'a>(
+    pub(crate) fn resolve_at<'a>(
         &'a self,
         name: &str,
         from_file: &str,
@@ -47,7 +47,7 @@ impl SymbolIndex {
     /// other fields. Bindings are not candidates. No indexed field means no
     /// match. A same-file scope hit is unique even when another file repeats
     /// the name. Several remaining definitions stay a candidate list.
-    pub fn resolve_role<'a>(
+    pub(crate) fn resolve_role<'a>(
         &'a self,
         name: &str,
         from_file: &str,
@@ -58,7 +58,7 @@ impl SymbolIndex {
     }
 
     /// Grammar role of the name that starts at `byte_col` on `line`.
-    pub fn role_at(&self, path: &str, line: u32, byte_col: u32) -> NameRole {
+    pub(crate) fn role_at(&self, path: &str, line: u32, byte_col: u32) -> NameRole {
         let Some(file) = self.packed(path) else {
             return NameRole::Value;
         };
@@ -73,7 +73,7 @@ impl SymbolIndex {
     }
 
     /// Resolve the occurrence of `name` at this column.
-    pub fn resolve_at_byte<'a>(
+    pub(crate) fn resolve_at_byte<'a>(
         &'a self,
         name: &str,
         from_file: &str,
@@ -92,7 +92,7 @@ impl SymbolIndex {
     /// that byte, so the definition stays the hit when another file reuses the
     /// display name. Several remaining in-scope candidates do not offer a jump.
     /// Without a column, the line's last byte is the occurrence.
-    pub fn shows_toolbar(
+    pub(crate) fn shows_toolbar(
         &self,
         name: &str,
         from_file: &str,
@@ -108,7 +108,7 @@ impl SymbolIndex {
     ///
     /// A removed diff line is numbered in the base file. That number is not a
     /// byte in the review file, so scope lookup at that column is the wrong file.
-    pub fn shows_toolbar_named(&self, name: &str, from_file: &str) -> bool {
+    pub(crate) fn shows_toolbar_named(&self, name: &str, from_file: &str) -> bool {
         if is_path_keyword(name) {
             return false;
         }
@@ -132,7 +132,7 @@ impl SymbolIndex {
     }
 
     /// The definition that sits on this line, with the other matches listed.
-    pub fn pin<'a>(&'a self, name: &str, path: &str, line: u32) -> Option<Resolved<'a>> {
+    pub(crate) fn pin<'a>(&'a self, name: &str, path: &str, line: u32) -> Option<Resolved<'a>> {
         let hits = self.by_name.get(name)?;
         let symbols: Vec<&Symbol> = hits.iter().map(|index| &self.symbols[*index]).collect();
         let position = symbols
@@ -170,7 +170,7 @@ impl SymbolIndex {
     /// Resolve `name` at `column` on `line` using the same scope rule as a click.
     ///
     /// `column` is the name byte. None uses the last byte of the line.
-    pub fn resolve_at_column<'a>(
+    pub(crate) fn resolve_at_column<'a>(
         &'a self,
         name: &str,
         from_file: &str,
@@ -260,7 +260,7 @@ impl SymbolIndex {
             if call.start != start || call.target.is_empty() {
                 continue;
             }
-            let path = self.tree.paths.get(call.path_index as usize)?;
+            let path = self.tree.paths.get(crate::idx(call.path_index))?;
             if path != from_file {
                 continue;
             }
@@ -287,11 +287,12 @@ impl SymbolIndex {
         let unique = match &kept {
             ResolvedId::Unique(_) => true,
             ResolvedId::Candidates(ids) => ids.len() == 1,
+            _ => false,
         };
         let ids = match kept {
             ResolvedId::Unique(id) => vec![id],
             ResolvedId::Candidates(ids) if !ids.is_empty() => ids,
-            ResolvedId::Candidates(_) => return None,
+            _ => return None,
         };
         let best = self.symbol_in(file_index, ids[0])?;
         let mut alternatives: Vec<&Symbol> = ids
@@ -385,7 +386,7 @@ impl SymbolIndex {
     }
 
     fn symbol_for_def(&self, def: &TreeDef) -> Option<&Symbol> {
-        let path = self.tree.paths.get(def.path_index as usize)?;
+        let path = self.tree.paths.get(crate::idx(def.path_index))?;
         self.symbols
             .iter()
             .find(|symbol| symbol.path == *path && symbol.address.ends_with(def.symbol.as_str()))

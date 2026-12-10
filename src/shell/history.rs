@@ -1,29 +1,29 @@
 //! Per-tab views and the Back and Forward stacks.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewKind {
+pub(crate) enum ViewKind {
     None,
     Diff,
     File,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct ViewSnapshot {
-    pub path: String,
-    pub kind: ViewKind,
-    pub line: u32,
-    pub name: String,
-    pub review: String,
-    pub base: String,
-    pub split: bool,
-    pub split_ratio: f32,
-    pub hunk_at: u32,
+pub(crate) struct ViewSnapshot {
+    pub(crate) path: String,
+    pub(crate) kind: ViewKind,
+    pub(crate) line: u32,
+    pub(crate) name: String,
+    pub(crate) review: String,
+    pub(crate) base: String,
+    pub(crate) split: bool,
+    pub(crate) split_ratio: f32,
+    pub(crate) hunk_at: u32,
     /// `reviewable://` address of this view. Empty when the view has no place yet.
-    pub address: String,
+    pub(crate) address: String,
 }
 
 impl ViewSnapshot {
-    pub fn blank() -> Self {
+    pub(crate) fn blank() -> Self {
         Self {
             path: String::new(),
             kind: ViewKind::None,
@@ -39,7 +39,7 @@ impl ViewSnapshot {
     }
 
     /// Same file, view, line, address, and branches. Split layout is not a jump.
-    pub fn same_place(&self, other: &Self) -> bool {
+    pub(crate) fn same_place(&self, other: &Self) -> bool {
         self.path == other.path
             && self.kind == other.kind
             && self.line == other.line
@@ -51,40 +51,40 @@ impl ViewSnapshot {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct TabHistory {
+pub(crate) struct TabHistory {
     back: Vec<ViewSnapshot>,
     forward: Vec<ViewSnapshot>,
 }
 
 impl TabHistory {
-    pub fn record_departure(&mut self, here: ViewSnapshot) {
+    pub(crate) fn record_departure(&mut self, here: ViewSnapshot) {
         self.back.push(here);
         self.forward.clear();
     }
 
-    pub fn go_back(&mut self, here: ViewSnapshot) -> Option<ViewSnapshot> {
+    pub(crate) fn go_back(&mut self, here: ViewSnapshot) -> Option<ViewSnapshot> {
         let previous = self.back.pop()?;
         self.forward.push(here);
         Some(previous)
     }
 
-    pub fn go_forward(&mut self, here: ViewSnapshot) -> Option<ViewSnapshot> {
+    pub(crate) fn go_forward(&mut self, here: ViewSnapshot) -> Option<ViewSnapshot> {
         let next = self.forward.pop()?;
         self.back.push(here);
         Some(next)
     }
 
-    pub fn can_back(&self) -> bool {
+    pub(crate) fn can_back(&self) -> bool {
         !self.back.is_empty()
     }
 
-    pub fn can_forward(&self) -> bool {
+    pub(crate) fn can_forward(&self) -> bool {
         !self.forward.is_empty()
     }
 }
 
 /// Label for one history row: the symbol when the snapshot has one, then the file and line.
-pub fn history_label(view: &ViewSnapshot) -> String {
+pub(crate) fn history_label(view: &ViewSnapshot) -> String {
     if view.kind == ViewKind::None || view.path.is_empty() {
         return "New tab".to_owned();
     }
@@ -109,21 +109,21 @@ pub fn history_label(view: &ViewSnapshot) -> String {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct TabState {
-    pub id: u64,
-    pub history: TabHistory,
-    pub view: ViewSnapshot,
+pub(crate) struct TabState {
+    pub(crate) id: u64,
+    pub(crate) history: TabHistory,
+    pub(crate) view: ViewSnapshot,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct TabStrip {
+pub(crate) struct TabStrip {
     tabs: Vec<TabState>,
     active: usize,
     next_id: u64,
 }
 
 impl TabStrip {
-    pub fn new(view: ViewSnapshot) -> Self {
+    pub(crate) fn new(view: ViewSnapshot) -> Self {
         Self {
             tabs: vec![TabState {
                 id: 1,
@@ -135,37 +135,37 @@ impl TabStrip {
         }
     }
 
-    pub fn active_index(&self) -> usize {
+    pub(crate) fn active_index(&self) -> usize {
         self.active
     }
 
-    pub fn active(&self) -> &TabState {
+    pub(crate) fn active(&self) -> &TabState {
         &self.tabs[self.active]
     }
 
-    pub fn active_mut(&mut self) -> &mut TabState {
+    pub(crate) fn active_mut(&mut self) -> &mut TabState {
         &mut self.tabs[self.active]
     }
 
-    pub fn tabs(&self) -> &[TabState] {
+    pub(crate) fn tabs(&self) -> &[TabState] {
         &self.tabs
     }
 
-    pub fn can_back(&self) -> bool {
+    pub(crate) fn can_back(&self) -> bool {
         self.active().history.can_back()
     }
 
-    pub fn can_forward(&self) -> bool {
+    pub(crate) fn can_forward(&self) -> bool {
         self.active().history.can_forward()
     }
 
     /// Earlier views in this tab, newest first. That is the order Back visits.
-    pub fn earlier(&self) -> Vec<ViewSnapshot> {
+    pub(crate) fn earlier(&self) -> Vec<ViewSnapshot> {
         self.active().history.back.iter().rev().cloned().collect()
     }
 
     /// Later views in this tab, nearest first. That is the order Forward visits.
-    pub fn later(&self) -> Vec<ViewSnapshot> {
+    pub(crate) fn later(&self) -> Vec<ViewSnapshot> {
         self.active()
             .history
             .forward
@@ -179,7 +179,7 @@ impl TabStrip {
     ///
     /// Views between the chosen entry and the current one stay on the forward list,
     /// so Back and Forward still walk the same stack.
-    pub fn select_earlier(&mut self, index: usize) -> Option<ViewSnapshot> {
+    pub(crate) fn select_earlier(&mut self, index: usize) -> Option<ViewSnapshot> {
         let tab = &mut self.tabs[self.active];
         let len = tab.history.back.len();
         if index >= len {
@@ -200,7 +200,7 @@ impl TabStrip {
     ///
     /// Views between the current one and the chosen entry stay on the back list,
     /// so Back and Forward still walk the same stack.
-    pub fn select_later(&mut self, index: usize) -> Option<ViewSnapshot> {
+    pub(crate) fn select_later(&mut self, index: usize) -> Option<ViewSnapshot> {
         let tab = &mut self.tabs[self.active];
         let len = tab.history.forward.len();
         if index >= len {
@@ -218,7 +218,7 @@ impl TabStrip {
     }
 
     /// Remember the current view, then show `destination` in this tab.
-    pub fn record_jump(&mut self, destination: ViewSnapshot) {
+    pub(crate) fn record_jump(&mut self, destination: ViewSnapshot) {
         let here = self.tabs[self.active].view.clone();
         if here.same_place(&destination) {
             self.tabs[self.active].view = destination;
@@ -228,14 +228,14 @@ impl TabStrip {
         self.tabs[self.active].view = destination;
     }
 
-    pub fn go_back(&mut self) -> Option<ViewSnapshot> {
+    pub(crate) fn go_back(&mut self) -> Option<ViewSnapshot> {
         let here = self.tabs[self.active].view.clone();
         let previous = self.tabs[self.active].history.go_back(here)?;
         self.tabs[self.active].view = previous.clone();
         Some(previous)
     }
 
-    pub fn go_forward(&mut self) -> Option<ViewSnapshot> {
+    pub(crate) fn go_forward(&mut self) -> Option<ViewSnapshot> {
         let here = self.tabs[self.active].view.clone();
         let next = self.tabs[self.active].history.go_forward(here)?;
         self.tabs[self.active].view = next.clone();
@@ -243,7 +243,7 @@ impl TabStrip {
     }
 
     /// A new tab starts with an empty jump list. It does not copy the old one.
-    pub fn open_new(&mut self, view: ViewSnapshot) {
+    pub(crate) fn open_new(&mut self, view: ViewSnapshot) {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.tabs.push(TabState {
@@ -254,7 +254,7 @@ impl TabStrip {
         self.active = self.tabs.len() - 1;
     }
 
-    pub fn select(&mut self, index: usize) -> Option<ViewSnapshot> {
+    pub(crate) fn select(&mut self, index: usize) -> Option<ViewSnapshot> {
         if index >= self.tabs.len() {
             return None;
         }
@@ -262,7 +262,7 @@ impl TabStrip {
         Some(self.tabs[index].view.clone())
     }
 
-    pub fn close(&mut self, index: usize) -> Option<ViewSnapshot> {
+    pub(crate) fn close(&mut self, index: usize) -> Option<ViewSnapshot> {
         if self.tabs.len() <= 1 || index >= self.tabs.len() {
             return None;
         }
@@ -276,7 +276,7 @@ impl TabStrip {
     }
 }
 
-pub fn tab_label(view: &ViewSnapshot) -> String {
+pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
     let name = view
         .path
         .rsplit(['/', '\\'])

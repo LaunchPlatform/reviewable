@@ -26,21 +26,21 @@ use super::packed::byte_on_line;
 const QUERY_CAP: usize = 2_000;
 
 #[derive(Clone, Debug)]
-pub struct AnalysisQuery {
-    pub file: String,
-    pub start: u32,
-    pub end: u32,
-    pub name: String,
+pub(crate) struct AnalysisQuery {
+    pub(crate) file: String,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) name: String,
 }
 
 #[derive(Clone, Debug)]
-pub struct SemanticLink {
-    pub file: String,
-    pub start: u32,
-    pub end: u32,
-    pub target_file: String,
-    pub target_line: u32,
-    pub target_name: String,
+pub(crate) struct SemanticLink {
+    pub(crate) file: String,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) target_file: String,
+    pub(crate) target_line: u32,
+    pub(crate) target_name: String,
 }
 
 #[derive(Debug, Default)]
@@ -84,10 +84,10 @@ impl super::SymbolIndex {
         let Some(&(file_index, packed_id)) = self.origin.get(symbol_index) else {
             return false;
         };
-        let Some(file) = self.files.get(file_index as usize) else {
+        let Some(file) = self.files.get(crate::idx(file_index)) else {
             return false;
         };
-        let Some(packed) = file.model.symbols.get(packed_id as usize) else {
+        let Some(packed) = file.model.symbols.get(crate::idx(packed_id)) else {
             return false;
         };
         self.modules
@@ -110,11 +110,11 @@ impl super::SymbolIndex {
         slot.is_some_and(|index| self.name_byte_is_test(index))
     }
 
-    pub fn semantic_queries(&self) -> &[AnalysisQuery] {
+    pub(crate) fn semantic_queries(&self) -> &[AnalysisQuery] {
         &self.modules.queries
     }
 
-    pub fn rust_sources(&self) -> Vec<(String, String)> {
+    pub(crate) fn rust_sources(&self) -> Vec<(String, String)> {
         self.files
             .iter()
             .filter(|file| file.grammar == "rust")
@@ -122,7 +122,7 @@ impl super::SymbolIndex {
             .collect()
     }
 
-    pub fn set_semantic(&mut self, links: Vec<SemanticLink>) {
+    pub(crate) fn set_semantic(&mut self, links: Vec<SemanticLink>) {
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         for link in links {
@@ -141,7 +141,7 @@ impl super::SymbolIndex {
         }
     }
 
-    pub fn clear_semantic(&mut self) {
+    pub(crate) fn clear_semantic(&mut self) {
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
     }
@@ -160,14 +160,14 @@ impl super::SymbolIndex {
         let line = line?;
         let packed = self.packed(file)?;
         let byte = byte_on_line(packed, line, column);
-        self.symbol_covering(
+        symbol_covering(
             &self.modules.semantic_spans,
             &self.modules.semantic_symbols,
             file,
             byte,
         )
         .or_else(|| {
-            self.symbol_covering(
+            symbol_covering(
                 &self.modules.module_spans,
                 &self.modules.module_symbols,
                 file,
@@ -175,26 +175,25 @@ impl super::SymbolIndex {
             )
         })
     }
+}
 
-    fn symbol_covering<'a>(
-        &'a self,
-        spans: &[SpanHit],
-        symbols: &'a [Symbol],
-        file: &str,
-        byte: u32,
-    ) -> Option<&'a Symbol> {
-        let mut best: Option<(u32, usize)> = None;
-        for span in spans {
-            if span.file != file || byte < span.start || byte >= span.end {
-                continue;
-            }
-            let width = span.end.saturating_sub(span.start);
-            if best.is_none_or(|(seen, _)| width < seen) {
-                best = Some((width, span.symbol));
-            }
+fn symbol_covering<'a>(
+    spans: &[SpanHit],
+    symbols: &'a [Symbol],
+    file: &str,
+    byte: u32,
+) -> Option<&'a Symbol> {
+    let mut best: Option<(u32, usize)> = None;
+    for span in spans {
+        if span.file != file || byte < span.start || byte >= span.end {
+            continue;
         }
-        symbols.get(best?.1)
+        let width = span.end.saturating_sub(span.start);
+        if best.is_none_or(|(seen, _)| width < seen) {
+            best = Some((width, span.symbol));
+        }
     }
+    symbols.get(best?.1)
 }
 
 pub(super) fn is_path_keyword(name: &str) -> bool {
@@ -261,7 +260,9 @@ struct FileInfo {
     tests: Vec<u32>,
 }
 
-fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
+fn parse_rust_files(
+    files: &[(String, String)],
+) -> Option<(BTreeSet<String>, HashMap<String, FileInfo>)> {
     let mut present = BTreeSet::new();
     let mut infos = HashMap::new();
     let mut parser = Parser::new();
@@ -269,7 +270,7 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
         .set_language(&tree_sitter_rust::LANGUAGE.into())
         .is_err()
     {
-        return empty_built();
+        return None;
     }
     for (path, source) in files {
         present.insert(path.clone());
@@ -301,7 +302,13 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
             },
         );
     }
+    Some((present, infos))
+}
 
+fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
+    let Some((present, infos)) = parse_rust_files(files) else {
+        return empty_built();
+    };
     let mut mods = Vec::new();
     let mut claimed = HashSet::new();
     for root_file in crate_roots(root, &present) {
@@ -322,7 +329,7 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
             body_file: root_file.clone(),
             body_start: 0,
             body_end: info.source_len,
-            child_dir: child_dir(&root_file, true),
+            child_dir: child_dir(&root_file, ModuleFileKind::CrateRoot),
         });
         attach_decls(&mut mods, id, &info.mods, &infos, &present, &mut claimed);
     }
@@ -443,7 +450,7 @@ fn attach_decls(
             body_file: found.clone(),
             body_start: 0,
             body_end: info.source_len,
-            child_dir: child_dir(&found, false),
+            child_dir: child_dir(&found, ModuleFileKind::Submodule),
         });
         mods[parent].children.insert(decl.name.clone(), id);
         attach_decls(mods, id, &info.mods, infos, present, claimed);
@@ -487,12 +494,20 @@ fn extract_mods(node: Node<'_>, src: &str) -> Vec<Decl> {
     out
 }
 
+fn node_start(node: Node<'_>) -> u32 {
+    u32::try_from(node.start_byte()).unwrap_or(u32::MAX)
+}
+
+fn node_end(node: Node<'_>) -> u32 {
+    u32::try_from(node.end_byte()).unwrap_or(u32::MAX)
+}
+
 fn decl_from(item: Node<'_>, src: &str) -> Decl {
     let name_node = item.child_by_field_name("name");
     let name = name_node
         .map(|node| node_text(src, node).to_owned())
         .unwrap_or_default();
-    let name_start = name_node.map(|node| node.start_byte() as u32).unwrap_or(0);
+    let name_start = name_node.map_or(0, node_start);
     let name_line = line_of(src, name_start);
     let body = item.child_by_field_name("body");
     let inline = body.is_some();
@@ -503,8 +518,8 @@ fn decl_from(item: Node<'_>, src: &str) -> Decl {
         name_line,
         path_attr: path_attribute(item, src),
         inline,
-        body_start: body.map(|node| node.start_byte() as u32).unwrap_or(0),
-        body_end: body.map(|node| node.end_byte() as u32).unwrap_or(0),
+        body_start: body.map_or(0, node_start),
+        body_end: body.map_or(0, node_end),
         children,
     }
 }
@@ -522,7 +537,7 @@ fn harvest(
         && has_test_attribute(node, src)
         && let Some(name) = node.child_by_field_name("name")
     {
-        tests.push(name.start_byte() as u32);
+        tests.push(node_start(name));
     }
     if node.kind() == "visibility_modifier"
         && let Some(raw) = visibility_path(node, src, file)
@@ -554,8 +569,8 @@ fn harvest(
         if !name.is_empty() {
             methods.push(AnalysisQuery {
                 file: file.to_owned(),
-                start: node.start_byte() as u32,
-                end: node.end_byte() as u32,
+                start: node_start(node),
+                end: node_end(node),
                 name: name.to_owned(),
             });
         }
@@ -597,7 +612,7 @@ fn visibility_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
         {
             return Some(RawPath {
                 file: file.to_owned(),
-                at: child.start_byte() as u32,
+                at: node_start(child),
                 segments,
             });
         }
@@ -615,7 +630,7 @@ fn scoped_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
     }
     Some(RawPath {
         file: file.to_owned(),
-        at: node.start_byte() as u32,
+        at: node_start(node),
         segments,
     })
 }
@@ -632,8 +647,8 @@ fn segments_of(node: Node<'_>, src: &str) -> Option<Vec<Seg>> {
             } else {
                 Some(vec![Seg {
                     kind: SegKind::Name,
-                    start: node.start_byte() as u32,
-                    end: node.end_byte() as u32,
+                    start: node_start(node),
+                    end: node_end(node),
                     name,
                 }])
             }
@@ -660,8 +675,8 @@ fn keyword_seg(kind: SegKind, node: Node<'_>) -> Seg {
     };
     Seg {
         kind,
-        start: node.start_byte() as u32,
-        end: node.end_byte() as u32,
+        start: node_start(node),
+        end: node_end(node),
         name: name.to_owned(),
     }
 }
@@ -672,8 +687,8 @@ fn collect_use_idents(node: Node<'_>, src: &str, file: &str, out: &mut Vec<Analy
         if !name.is_empty() {
             out.push(AnalysisQuery {
                 file: file.to_owned(),
-                start: node.start_byte() as u32,
-                end: node.end_byte() as u32,
+                start: node_start(node),
+                end: node_end(node),
                 name: name.to_owned(),
             });
         }
@@ -897,9 +912,15 @@ fn attribute_path_value(item: Node<'_>, src: &str) -> Option<String> {
     }
 }
 
-fn child_dir(file: &str, crate_root: bool) -> String {
+#[derive(Clone, Copy)]
+enum ModuleFileKind {
+    CrateRoot,
+    Submodule,
+}
+
+fn child_dir(file: &str, kind: ModuleFileKind) -> String {
     let parent = parent_dir(file);
-    if crate_root || file.ends_with("/mod.rs") || file == "mod.rs" {
+    if matches!(kind, ModuleFileKind::CrateRoot) || file.ends_with("/mod.rs") || file == "mod.rs" {
         return parent;
     }
     let stem = file.rsplit('/').next().unwrap_or(file);
@@ -1037,7 +1058,9 @@ fn roots_of_package(package: &str, manifest: &str, present: &BTreeSet<String>) -
         for file in present {
             if let Some(name) = file.strip_prefix(&prefix)
                 && !name.contains('/')
-                && name.ends_with(".rs")
+                && Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
             {
                 roots.push(file.clone());
             }

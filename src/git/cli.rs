@@ -7,6 +7,7 @@ use std::process::Command;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
+use super::DiffRange;
 use super::GitError;
 use super::cli_output::parse_name_status_z;
 use super::cli_output::with_numstat;
@@ -32,8 +33,7 @@ fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     let code = output
         .status
         .code()
-        .map(|code| code.to_string())
-        .unwrap_or_else(|| "signal".to_owned());
+        .map_or_else(|| "signal".to_owned(), |code| code.to_string());
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     Err(GitError::Failed {
         args: args.join(" "),
@@ -157,13 +157,12 @@ pub(super) fn file_diff(
     base: &str,
     review: &str,
     path: &str,
-    three_dot: bool,
+    range: DiffRange,
     context: u32,
 ) -> Result<String, GitError> {
-    let spec = if three_dot {
-        format!("{base}...{review}")
-    } else {
-        format!("{base}..{review}")
+    let spec = match range {
+        DiffRange::ThreeDot => format!("{base}...{review}"),
+        DiffRange::TwoDot => format!("{base}..{review}"),
     };
     let unified = format!("--unified={context}");
     let bytes = run(
@@ -181,10 +180,9 @@ pub(super) fn file_diff(
     if !text.trim().is_empty() {
         return Ok(cap_diff(text));
     }
-    let old_rev = if three_dot {
-        merge_base(root, base, review)?.unwrap_or_else(|| base.to_owned())
-    } else {
-        base.to_owned()
+    let old_rev = match range {
+        DiffRange::ThreeDot => merge_base(root, base, review)?.unwrap_or_else(|| base.to_owned()),
+        DiffRange::TwoDot => base.to_owned(),
     };
     let new_text = show_raw(root, review, path).unwrap_or_default();
     let old_text = show_raw(root, &old_rev, path).unwrap_or_default();

@@ -11,7 +11,7 @@ use tree_sitter::StreamingIterator;
 use reviewable_model::MAX_FILE_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TokenKind {
+pub(crate) enum TokenKind {
     Keyword,
     Function,
     Type,
@@ -25,16 +25,16 @@ pub enum TokenKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TokenSpan {
-    pub start: u32,
-    pub end: u32,
-    pub kind: TokenKind,
+pub(crate) struct TokenSpan {
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    pub(crate) kind: TokenKind,
 }
 
 /// One entry per source line. Offsets are bytes within that line.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Highlighted {
-    pub lines: Vec<Vec<TokenSpan>>,
+pub(crate) struct Highlighted {
+    pub(crate) lines: Vec<Vec<TokenSpan>>,
 }
 
 struct RawSpan {
@@ -44,7 +44,7 @@ struct RawSpan {
     order: u32,
 }
 
-pub fn can_highlight(path: &str) -> bool {
+pub(crate) fn can_highlight(path: &str) -> bool {
     reviewable_model::for_path(Path::new(path))
         .and_then(reviewable_model::Language::highlight_query)
         .is_some()
@@ -52,8 +52,10 @@ pub fn can_highlight(path: &str) -> bool {
 
 /// `None` means the view should stay plain text: unknown language, a file past
 /// the index size cap, or a query that did not compile.
-pub fn highlight_source(path: &str, source: &str) -> Option<Highlighted> {
-    if source.len() as u64 > MAX_FILE_BYTES || source.as_bytes().contains(&0) {
+pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> {
+    if u64::try_from(source.len()).map_or(true, |len| len > MAX_FILE_BYTES)
+        || source.as_bytes().contains(&0)
+    {
         return None;
     }
     let lang = reviewable_model::for_path(Path::new(path))?;
@@ -70,7 +72,7 @@ pub fn highlight_source(path: &str, source: &str) -> Option<Highlighted> {
         let Some(capture) = query_match.captures().get(*capture_index) else {
             continue;
         };
-        let Some(name) = query.capture_names().get(capture.index as usize) else {
+        let Some(name) = query.capture_names().get(crate::idx(capture.index)) else {
             continue;
         };
         let Some(kind) = token_kind(name) else {
@@ -192,8 +194,8 @@ mod tests {
     use super::highlight_source;
 
     fn slice(line: &str, start: u32, end: u32) -> &str {
-        let end = (end as usize).min(line.len());
-        let start = (start as usize).min(end);
+        let end = crate::idx(end).min(line.len());
+        let start = crate::idx(start).min(end);
         &line[start..end]
     }
 
@@ -233,7 +235,7 @@ mod tests {
         assert!(!can_highlight("notes.txt"));
         assert!(highlight_source("notes.txt", "fn greet() {}\n").is_none());
         let huge = "fn main() {}\n".repeat(40_000);
-        assert!(huge.len() as u64 > MAX_FILE_BYTES);
+        assert!(u64::try_from(huge.len()).is_ok_and(|len| len > MAX_FILE_BYTES));
         assert!(highlight_source("huge.rs", &huge).is_none());
     }
 }
