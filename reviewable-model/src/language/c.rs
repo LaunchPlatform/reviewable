@@ -26,8 +26,11 @@ use crate::model::ROLE_ITEM;
 use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_PARAM;
 
+/// Tree-sitter language definition for C.
+#[derive(Debug)]
 pub struct C;
 
+/// Singleton C language module.
 pub static LANGUAGE: C = C;
 
 impl Language for C {
@@ -142,7 +145,7 @@ fn function_name(decl: Node<'_>) -> Option<Node<'_>> {
         "parenthesized_declarator" | "attributed_declarator" => {
             function_name(decl.child_by_field_name("declarator")?)
         }
-        "pointer_declarator" => None,
+        // Function pointer declarators remain variables, not function definitions.
         _ => None,
     }
 }

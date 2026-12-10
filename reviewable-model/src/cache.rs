@@ -15,8 +15,10 @@ use rkyv::util::AlignedVec;
 use crate::model::PackedFile;
 use crate::tree::TreeModel;
 
+/// On-disk cache format generation embedded in cache paths.
 pub const FORMAT_VERSION: &str = "v5";
 
+/// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]
 pub struct Cache {
     root: PathBuf,
@@ -24,6 +26,7 @@ pub struct Cache {
 }
 
 impl Cache {
+    /// Opens a cache rooted at `root` with no eviction budget.
     pub fn open(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
@@ -38,15 +41,24 @@ impl Cache {
             .map(|dirs| Self::open(dirs.cache_dir()))
     }
 
+    /// Sets the soft byte budget enforced during cache eviction.
+    #[must_use]
     pub fn with_budget(mut self, budget: u64) -> Self {
         self.budget = Some(budget);
         self
     }
 
+    /// Returns the root directory of this cache.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
+    /// Loads a cached file archive for `(grammar, blob_id)`, building and storing it on a miss.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError::Io`] on filesystem errors or [`CacheError::Archive`] if serialization
+    /// or archive validation fails.
     pub fn load_or_build(
         &self,
         grammar: &str,
@@ -60,6 +72,11 @@ impl Cache {
         self.store_blob(grammar, blob_id, &model)
     }
 
+    /// Loads and validates a cached [`PackedFile`] archive if present.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError::Io`] if reading an existing cache file fails.
     pub fn load_blob(
         &self,
         grammar: &str,
@@ -71,6 +88,12 @@ impl Cache {
         })
     }
 
+    /// Serializes, validates, and atomically stores a [`PackedFile`] archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError::Archive`] if serialization or validation fails, or [`CacheError::Io`]
+    /// if writing or evicting cache files fails.
     pub fn store_blob(
         &self,
         grammar: &str,
@@ -87,6 +110,11 @@ impl Cache {
         Ok(bytes)
     }
 
+    /// Loads and validates a cached [`TreeModel`] archive if present.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError::Io`] if reading an existing cache file fails.
     pub fn load_tree(&self, tree_id: &str) -> Result<Option<AlignedVec>, CacheError> {
         let path = self.tree_path(tree_id);
         load_checked(&path, |bytes| {
@@ -94,6 +122,12 @@ impl Cache {
         })
     }
 
+    /// Serializes, validates, and atomically stores a [`TreeModel`] archive.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError::Archive`] if serialization or validation fails, or [`CacheError::Io`]
+    /// if writing or evicting cache files fails.
     pub fn store_tree(&self, tree_id: &str, model: &TreeModel) -> Result<AlignedVec, CacheError> {
         let path = self.tree_path(tree_id);
         let bytes =
@@ -105,6 +139,7 @@ impl Cache {
         Ok(bytes)
     }
 
+    /// Returns the on-disk path for a cached blob archive.
     pub fn blob_path(&self, grammar: &str, blob_id: &str) -> PathBuf {
         let prefix = blob_id.get(..2).unwrap_or("00");
         self.root
@@ -116,6 +151,7 @@ impl Cache {
             .join(format!("{blob_id}.rkyv"))
     }
 
+    /// Returns the on-disk path for a cached tree archive.
     pub fn tree_path(&self, tree_id: &str) -> PathBuf {
         let prefix = tree_id.get(..2).unwrap_or("00");
         self.root
@@ -128,6 +164,10 @@ impl Cache {
 
     /// Tree archives go first. Then the least recently used blob archives.
     /// `protected` blob ids stay, even past the budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CacheError::Io`] if scanning the cache directory fails.
     pub fn evict(&self, protected: &[String]) -> Result<(), CacheError> {
         let Some(budget) = self.budget else {
             return Ok(());
@@ -255,17 +295,26 @@ fn store_checked(
     Ok(owned)
 }
 
+/// Errors produced when reading, validating, or writing the on-disk model cache.
+#[non_exhaustive]
 #[derive(Debug)]
 pub enum CacheError {
-    Io { path: PathBuf, message: String },
+    /// A filesystem operation on a cache path failed.
+    Io {
+        /// Path that caused the I/O failure.
+        path: PathBuf,
+        /// Underlying OS I/O error.
+        source: std::io::Error,
+    },
+    /// An `rkyv` payload failed serialization or validation.
     Archive,
 }
 
 impl CacheError {
-    fn io(path: &Path, err: std::io::Error) -> Self {
+    fn io(path: &Path, source: std::io::Error) -> Self {
         Self::Io {
             path: path.to_path_buf(),
-            message: err.to_string(),
+            source,
         }
     }
 }
@@ -273,27 +322,35 @@ impl CacheError {
 impl std::fmt::Display for CacheError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Io { path, message } => {
-                write!(formatter, "cache io {}: {message}", path.display())
+            Self::Io { path, source } => {
+                write!(formatter, "cache io {}: {source}", path.display())
             }
             Self::Archive => formatter.write_str("code model archive was rejected"),
         }
     }
 }
 
-impl std::error::Error for CacheError {}
+impl std::error::Error for CacheError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            Self::Archive => None,
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::SystemTime;
+
     use super::Cache;
     use crate::extract::extract_with;
     use crate::hash::ObjectHash;
     use crate::hash::blob_id;
     use crate::language::by_id;
     use crate::model::publish;
-    use std::fs;
-    use std::path::PathBuf;
-    use std::time::SystemTime;
 
     struct TempDir(PathBuf);
 
@@ -306,8 +363,7 @@ mod tests {
     fn temp_dir() -> TempDir {
         let nanos = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
+            .map_or(0, |duration| duration.as_nanos());
         let dir =
             std::env::temp_dir().join(format!("reviewable-cache-{nanos}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -400,7 +456,7 @@ mod tests {
             name_defs: Vec::new(),
             calls: Vec::new(),
         };
-        let tree_id = "ab".to_owned() + &"cd".repeat(19);
+        let tree_id = format!("ab{}", "cd".repeat(19));
         cache.store_tree(&tree_id, &tree).unwrap();
         assert!(cache.tree_path(&tree_id).exists());
         let tight = Cache::open(&temp.0).with_budget(1);

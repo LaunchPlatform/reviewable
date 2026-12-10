@@ -2,12 +2,17 @@
 
 use sha1::Digest as _;
 
+/// Git object hash algorithm used to compute blob identifiers.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectHash {
+    /// Legacy 160-bit SHA-1 object id.
     Sha1,
+    /// 256-bit SHA-256 object id.
     Sha256,
 }
 
+/// Computes the lowercase hexadecimal Git blob object id for `bytes`.
 pub fn blob_id(bytes: &[u8], hash: ObjectHash) -> String {
     let header = format!("blob {}\0", bytes.len());
     match hash {
@@ -47,19 +52,20 @@ fn digest_sha256(header: &[u8], bytes: &[u8]) -> String {
 fn hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0xf) as usize] as char);
+    for &byte in bytes {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0xf)]));
     }
     out
 }
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::ObjectHash;
     use super::blob_id;
     use super::content_key;
-    use std::process::Command;
 
     #[test]
     fn blob_id_matches_git_hash_object_and_edits_change_it() {

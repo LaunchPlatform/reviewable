@@ -48,4 +48,5 @@ pub use tree::build as build_tree;
 pub use tree::from_archived_bytes as tree_from_archived_bytes;
 pub use tree::lookup as lookup_tree;
 
+/// Maximum file size in bytes accepted by the parser and indexer.
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;

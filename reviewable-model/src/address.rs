@@ -9,50 +9,80 @@ use std::fmt::Write;
 use crate::model::NONE;
 use crate::model::PackedFile;
 use crate::model::encode_name;
+use crate::model::idx;
 use crate::model::kind_name;
 
+/// One step in a symbol address chain (`<kind>:<name>@b<byte>`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
+    /// Short lowercase kind tag (`fn`, `struct`, `var`, etc.).
     pub kind: String,
+    /// Decoded symbol display name.
     pub name: String,
+    /// Byte offset of the symbol's name token in the source file.
     pub byte: u32,
 }
 
+/// Target location inside a file addressed by [`Address`].
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Focus {
+    /// The file as a whole with no fragment.
     File,
+    /// A single 1-based source line (`#L<line>`).
     Line {
+        /// 1-based line number.
         line: u32,
     },
+    /// A half-open line/column span (`#L<start_line>C<start_col>-L<end_line>C<end_col>`).
     Range {
+        /// 1-based inclusive start line.
         start_line: u32,
+        /// 1-based inclusive start column.
         start_col: u32,
+        /// 1-based exclusive end line.
         end_line: u32,
+        /// 1-based exclusive end column.
         end_col: u32,
     },
+    /// A nested symbol path (`#sym/<kind>:<name>@b<byte>/...`).
     Symbol {
+        /// Outer-to-inner symbol segments.
         segments: Vec<Segment>,
     },
+    /// A byte span of a reference (`#ref@b<start>-b<end>`).
     Reference {
+        /// Inclusive start byte offset.
         start: u32,
+        /// Exclusive end byte offset.
         end: u32,
     },
 }
 
+/// Parsed `reviewable://` address pointing into a commit or the local worktree.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
+    /// An immutable file location at a full lowercase Git commit object id.
     Commit {
+        /// Full lowercase 40- or 64-character Git commit object id.
         oid: String,
+        /// Repository-relative slash-separated path.
         path: String,
+        /// Location focus within the file.
         focus: Focus,
     },
+    /// A file location in the current working tree.
     Worktree {
+        /// Repository-relative slash-separated path.
         path: String,
+        /// Location focus within the file.
         focus: Focus,
     },
 }
 
 impl Address {
+    /// Builds a worktree file address with [`Focus::File`].
     pub fn worktree(path: &str) -> Self {
         Self::Worktree {
             path: path.to_owned(),
@@ -60,6 +90,7 @@ impl Address {
         }
     }
 
+    /// Builds a commit file address with [`Focus::File`].
     pub fn commit(oid: &str, path: &str) -> Self {
         Self::Commit {
             oid: oid.to_owned(),
@@ -68,6 +99,8 @@ impl Address {
         }
     }
 
+    /// Replaces this address's focus fragment and returns the updated address.
+    #[must_use]
     pub fn with_focus(mut self, focus: Focus) -> Self {
         match &mut self {
             Self::Commit { focus: slot, .. } | Self::Worktree { focus: slot, .. } => {
@@ -77,18 +110,21 @@ impl Address {
         self
     }
 
+    /// Returns the repository-relative path component of this address.
     pub fn path(&self) -> &str {
         match self {
             Self::Commit { path, .. } | Self::Worktree { path, .. } => path,
         }
     }
 
+    /// Returns the focus fragment of this address.
     pub fn focus(&self) -> &Focus {
         match self {
             Self::Commit { focus, .. } | Self::Worktree { focus, .. } => focus,
         }
     }
 
+    /// Returns the 1-based start line when focused on a line or range.
     pub fn line(&self) -> Option<u32> {
         match self.focus() {
             Focus::Line { line } => Some(*line),
@@ -121,6 +157,7 @@ impl std::fmt::Display for Address {
     }
 }
 
+/// Parses a `reviewable://` address string, returning `None` if malformed.
 pub fn parse(text: &str) -> Option<Address> {
     let rest = text.strip_prefix("reviewable://")?;
     let (head, fragment) = match rest.split_once('#') {
@@ -148,19 +185,21 @@ pub fn parse(text: &str) -> Option<Address> {
     })
 }
 
+/// Builds a [`Focus::Symbol`] chain for symbol `id` in `file`.
 pub fn symbol_focus(file: &PackedFile, id: u32) -> Option<Focus> {
     let mut segments = Vec::new();
     let mut cur = id;
     for _ in 0..64 {
-        if cur == NONE || cur as usize >= file.symbols.len() {
+        if cur == NONE {
             break;
         }
-        let symbol = &file.symbols[cur as usize];
+        let Some(symbol) = file.symbols.get(idx(cur)) else {
+            break;
+        };
         let name = file
             .strings
-            .get(symbol.name as usize)
-            .map(String::as_str)
-            .unwrap_or("_");
+            .get(idx(symbol.name))
+            .map_or("_", String::as_str);
         segments.push(Segment {
             kind: kind_name(symbol.kind).to_owned(),
             name: name.to_owned(),
@@ -175,6 +214,7 @@ pub fn symbol_focus(file: &PackedFile, id: u32) -> Option<Focus> {
     Some(Focus::Symbol { segments })
 }
 
+/// Formats the full `reviewable://` symbol address for symbol `id` under `base`.
 pub fn symbol_address(base: &Address, file: &PackedFile, id: u32) -> Option<String> {
     let focus = symbol_focus(file, id)?;
     Some(base.clone().with_focus(focus).to_string())
@@ -188,13 +228,13 @@ pub fn open_symbol(file: &PackedFile, segments: &[Segment]) -> Option<u32> {
     let order = &file.by_name_byte;
     let start = order.partition_point(|&id| {
         file.symbols
-            .get(id as usize)
+            .get(idx(id))
             .is_none_or(|symbol| symbol.name_byte < last.byte)
     });
     let end = start
         + order[start..].partition_point(|&id| {
             file.symbols
-                .get(id as usize)
+                .get(idx(id))
                 .is_some_and(|symbol| symbol.name_byte == last.byte)
         });
     order[start..end]
@@ -203,6 +243,7 @@ pub fn open_symbol(file: &PackedFile, segments: &[Segment]) -> Option<u32> {
         .find(|&id| chain_matches(file, id, segments))
 }
 
+/// Formats a single-line `reviewable://` address for `path` and 1-based `line`.
 pub fn line_address(commit: Option<&str>, path: &str, line: u32) -> String {
     let base = match commit {
         Some(oid) if is_oid(oid) => Address::commit(oid, path),
@@ -241,7 +282,7 @@ pub fn line_span_address(commit: Option<&str>, path: &str, start: u32, end: u32)
 fn chain_matches(file: &PackedFile, id: u32, segments: &[Segment]) -> bool {
     let mut cur = id;
     for segment in segments.iter().rev() {
-        let Some(symbol) = file.symbols.get(cur as usize) else {
+        let Some(symbol) = file.symbols.get(idx(cur)) else {
             return false;
         };
         if kind_name(symbol.kind) != segment.kind || symbol.name_byte != segment.byte {
@@ -249,9 +290,8 @@ fn chain_matches(file: &PackedFile, id: u32, segments: &[Segment]) -> bool {
         }
         let name = file
             .strings
-            .get(symbol.name as usize)
-            .map(String::as_str)
-            .unwrap_or("_");
+            .get(idx(symbol.name))
+            .map_or("_", String::as_str);
         if name != segment.name {
             return false;
         }
@@ -354,12 +394,14 @@ fn parse_u32(text: &str) -> Option<u32> {
     text.parse().ok()
 }
 
+/// Returns whether `text` is a full lowercase 40- or 64-character Git object id.
 pub fn is_oid(text: &str) -> bool {
     matches!(text.len(), 40 | 64)
         && text.bytes().all(|byte| byte.is_ascii_hexdigit())
         && text.bytes().all(|byte| !byte.is_ascii_uppercase())
 }
 
+/// Percent-encodes each path component of `path` while preserving `/` separators.
 pub fn encode_path(path: &str) -> String {
     let mut out = String::new();
     for (index, component) in path.split('/').enumerate() {
@@ -376,7 +418,7 @@ fn encode_component(text: &str) -> String {
     for byte in text.bytes() {
         let plain = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
         if plain {
-            out.push(byte as char);
+            out.push(char::from(byte));
         } else {
             let _ = write!(out, "%{byte:02X}");
         }

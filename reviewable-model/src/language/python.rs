@@ -19,8 +19,11 @@ use crate::model::ROLE_ITEM;
 use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_PARAM;
 
+/// Tree-sitter language definition for Python.
+#[derive(Debug)]
 pub struct Python;
 
+/// Singleton Python language module.
 pub static LANGUAGE: Python = Python;
 
 impl Language for Python {
@@ -48,12 +51,12 @@ impl Language for Python {
             "parameters" => {
                 let mut names = Vec::new();
                 syntax::parameter_list_names(node, &mut names);
-                names_binding(names, ROLE_PARAM, false)
+                names_binding(names, ROLE_PARAM, BindingScope::Block)
             }
             "for_statement" => {
                 let mut names = Vec::new();
                 syntax::pattern_names(node, &mut names);
-                names_binding(names, ROLE_LOCAL, true)
+                names_binding(names, ROLE_LOCAL, BindingScope::Node)
             }
             _ => None,
         }
@@ -108,10 +111,16 @@ fn assignment<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
     }
     let mut names = Vec::new();
     syntax::collect_idents(left, &mut names, 0);
-    names_binding(names, ROLE_LOCAL, false)
+    names_binding(names, ROLE_LOCAL, BindingScope::Block)
 }
 
-fn names_binding(names: Vec<Node<'_>>, role: u8, scope_is_node: bool) -> Option<Definition<'_>> {
+#[derive(Clone, Copy)]
+enum BindingScope {
+    Block,
+    Node,
+}
+
+fn names_binding(names: Vec<Node<'_>>, role: u8, scope: BindingScope) -> Option<Definition<'_>> {
     if names.is_empty() {
         None
     } else {
@@ -119,7 +128,7 @@ fn names_binding(names: Vec<Node<'_>>, role: u8, scope_is_node: bool) -> Option<
             kind: KIND_VAR,
             role,
             names,
-            scope_is_node,
+            scope_is_node: matches!(scope, BindingScope::Node),
         }))
     }
 }
