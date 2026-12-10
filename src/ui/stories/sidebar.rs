@@ -108,7 +108,7 @@ impl StoryState for Fixture {
 }
 
 struct Branches {
-    branches: Vec<String>,
+    names: Vec<String>,
     review: String,
     base: String,
     last: String,
@@ -117,7 +117,7 @@ struct Branches {
 impl Branches {
     fn new() -> Self {
         Self {
-            branches: ["main", "release/1.2", "feature/sidebar", "fix/rename-marks"]
+            names: ["main", "release/1.2", "feature/sidebar", "fix/rename-marks"]
                 .map(str::to_owned)
                 .to_vec(),
             review: "feature/sidebar".to_owned(),
@@ -131,7 +131,7 @@ impl StoryState for Branches {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label(format!("Last event: {}", self.last));
         let props = BranchProps {
-            branches: &self.branches,
+            branches: &self.names,
             review: &self.review,
             base: &self.base,
             default: "main",

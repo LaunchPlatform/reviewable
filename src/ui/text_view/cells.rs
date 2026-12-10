@@ -101,7 +101,7 @@ pub(in crate::ui) fn painted_cells(
 pub(in crate::ui) fn line_at(center: &Center, mode: DiffMode, row: usize, side: u8) -> &str {
     match center {
         Center::None => "",
-        Center::File { lines, .. } => lines.get(row).map(String::as_str).unwrap_or(""),
+        Center::File { lines, .. } => lines.get(row).map_or("", String::as_str),
         Center::Diff { parsed, .. } => {
             if mode == DiffMode::Split {
                 let Some(split) = parsed.rows.get(row) else {

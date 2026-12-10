@@ -60,7 +60,7 @@ pub(super) fn paint_loose_notes(ui: &mut egui::Ui, path: &str, env: &mut PaintEn
         },
         |ui, placed| {
             if let crate::ui::viewer::Strip::Block { key, span, .. } = placed.strip {
-                paint_block_strip(ui, placed, span, key, env, false);
+                paint_block_strip(ui, placed, span, key, env, crate::diff::DiffLayout::Unified);
             }
             None
         },
@@ -74,24 +74,24 @@ pub(super) fn paint_block_strip(
     span: crate::ui::viewer::BlockSpan,
     key: u64,
     env: &mut PaintEnv<'_>,
-    split: bool,
+    layout: crate::diff::DiffLayout,
 ) {
     let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
-    let visual = block_rect(rect, span, split, env.split_ratio);
+    let visual = block_rect(rect, span, layout, env.split_ratio);
     crate::ui::notes::paint_inline_block(ui, visual, key, &mut env.notes);
 }
 
 fn block_rect(
     full: egui::Rect,
     span: crate::ui::viewer::BlockSpan,
-    split: bool,
+    layout: crate::diff::DiffLayout,
     ratio: f32,
 ) -> egui::Rect {
     let crate::ui::viewer::BlockSpan::Pane(side) = span else {
         return inset_block(full);
     };
-    if !split {
+    if layout != crate::diff::DiffLayout::Split {
         return inset_block(full);
     }
     let (x, width) = block_column(full.width(), ratio, side);
@@ -190,7 +190,7 @@ pub(super) fn remember_scroll(
 ) {
     code.viewport = viewport;
     if let Some(offset) = offset {
-        code.scrolled = code.scroll_offset.is_some_and(|prev| prev != offset);
+        code.frame.scrolled = code.scroll_offset.is_some_and(|prev| prev != offset);
         code.scroll_offset = Some(offset);
     }
 }
@@ -218,7 +218,7 @@ fn ease_to_code_row(
     line: u32,
     origin: f32,
 ) {
-    let row = line.saturating_sub(1) as usize;
+    let row = crate::idx(line.saturating_sub(1));
     let placed = layout
         .strips
         .iter()
@@ -263,7 +263,7 @@ pub(super) fn scrolled_row(row: u32, rows: usize) -> Option<usize> {
     if rows == 0 {
         return None;
     }
-    Some((row.saturating_sub(1) as usize).min(rows - 1))
+    Some(crate::idx(row.saturating_sub(1)).min(rows - 1))
 }
 
 /// Review-note highlight for one code row.

@@ -24,8 +24,11 @@ use crate::model::ROLE_METHOD;
 use crate::model::ROLE_PARAM;
 use crate::model::ROLE_VARIANT;
 
+/// Tree-sitter language definition for Java.
+#[derive(Debug)]
 pub struct Java;
 
+/// Singleton Java language module.
 pub static LANGUAGE: Java = Java;
 
 impl Language for Java {
@@ -54,9 +57,8 @@ impl Language for Java {
             "constructor_declaration" => named_container(KIND_FN, ROLE_CONSTRUCTOR, node),
             "enum_constant" => named_container(KIND_FIELD, ROLE_VARIANT, node),
             "formal_parameter" | "spread_parameter" => names(node, KIND_VAR, ROLE_PARAM),
-            "local_variable_declaration" => names(node, KIND_VAR, ROLE_LOCAL),
+            "local_variable_declaration" | "lambda_expression" => names(node, KIND_VAR, ROLE_LOCAL),
             "field_declaration" => names(node, KIND_FIELD, ROLE_ITEM),
-            "lambda_expression" => names(node, KIND_VAR, ROLE_LOCAL),
             _ => None,
         }
     }

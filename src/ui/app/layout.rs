@@ -8,6 +8,7 @@ pub(super) const CENTER_MIN: f32 = 360.0;
 pub(super) const EXPLAIN_MIN: f32 = 240.0;
 pub(super) const EXPLAIN_COLLAPSED: f32 = 36.0;
 
+#[derive(Clone, Copy)]
 pub(super) struct ColumnWidths {
     left: f32,
     center: f32,
@@ -20,22 +21,29 @@ pub(super) struct ColumnRects {
     pub(super) right: egui::Rect,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ExplainColumn {
+    Collapsed,
+    Open,
+    Expanded,
+}
+
 /// Partition the area under the top bar into three columns that share edges and do not overlap.
 pub(super) fn column_widths(
     total: f32,
     left_pref: f32,
     explain_pref: f32,
-    expanded: bool,
-    explain_open: bool,
+    explain: ExplainColumn,
 ) -> ColumnWidths {
     let total = total.max(0.0);
-    if explain_open && expanded {
+    if matches!(explain, ExplainColumn::Expanded) {
         return ColumnWidths {
             left: 0.0,
             center: 0.0,
             right: total,
         };
     }
+    let explain_open = matches!(explain, ExplainColumn::Open);
     let mut left = left_pref.clamp(LEFT_MIN, LEFT_MAX);
     let mut right = if explain_open {
         explain_pref.max(EXPLAIN_MIN)
@@ -53,7 +61,7 @@ pub(super) fn column_widths(
         left -= from_left;
         center += from_left;
     }
-    fit_columns(total, false, &mut left, &mut center, &mut right);
+    fit_columns(total, &mut left, &mut center, &mut right);
     ColumnWidths {
         left,
         center,
@@ -69,13 +77,7 @@ pub(super) fn clamp_width(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-pub(super) fn fit_columns(
-    total: f32,
-    extra_to_explain: bool,
-    left: &mut f32,
-    center: &mut f32,
-    right: &mut f32,
-) {
+pub(super) fn fit_columns(total: f32, left: &mut f32, center: &mut f32, right: &mut f32) {
     *left = left.max(0.0);
     *center = center.max(0.0);
     *right = right.max(0.0);
@@ -92,11 +94,7 @@ pub(super) fn fit_columns(
     }
     let sum = *left + *center + *right;
     if sum < total {
-        if extra_to_explain {
-            *right += total - sum;
-        } else {
-            *center += total - sum;
-        }
+        *center += total - sum;
     }
 }
 
@@ -108,7 +106,7 @@ pub(super) fn areas_overlap(left: egui::Rect, right: egui::Rect) -> bool {
         && right.top() < left.bottom()
 }
 
-pub(super) fn column_rects(area: egui::Rect, widths: ColumnWidths) -> ColumnRects {
+pub(super) fn column_rects(area: egui::Rect, widths: &ColumnWidths) -> ColumnRects {
     let left_right = (area.left() + widths.left).min(area.right());
     let from_center = (left_right + widths.center).min(area.right());
     let from_right = (area.right() - widths.right).max(left_right);
@@ -142,25 +140,27 @@ pub(super) fn jump_pulse(jump: Option<&JumpMotion>, now: f64) -> f32 {
         return 0.0;
     };
     let duration = f64::from(jump.duration).max(0.001);
-    let t = ((now - jump.started) / duration).clamp(0.0, 1.0) as f32;
+    let t = crate::ui::kit::narrow_f32(((now - jump.started) / duration).clamp(0.0, 1.0));
     (t * std::f32::consts::PI).sin()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::ExplainColumn;
+
     #[test]
     fn fullscreen_covers_the_file_column() {
         let total = 1680.0;
-        let full = super::column_widths(total, 280.0, 360.0, true, true);
+        let full = super::column_widths(total, 280.0, 360.0, ExplainColumn::Expanded);
         assert!(full.left < 1.0);
         assert!(full.center < 1.0);
         assert!((full.right - total).abs() < 1.0);
         let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(total, 800.0));
-        let rects = super::column_rects(area, full);
+        let rects = super::column_rects(area, &full);
         assert!(rects.right.left() <= area.left() + 0.5);
         assert!(rects.right.right() >= area.right() - 0.5);
         assert!(!super::areas_overlap(rects.left, rects.right));
-        let normal = super::column_widths(total, 280.0, 900.0, false, true);
+        let normal = super::column_widths(total, 280.0, 900.0, ExplainColumn::Open);
         assert!(normal.right > 420.0);
         assert!(normal.center >= super::CENTER_MIN - 0.5);
         assert!(normal.left > 1.0);
@@ -173,13 +173,12 @@ mod tests {
             for left_pref in [0.0, 280.0, 2000.0] {
                 for explain_pref in [0.0, 360.0, 5000.0] {
                     for explain_open in [false, true] {
-                        let widths = super::column_widths(
-                            total,
-                            left_pref,
-                            explain_pref,
-                            false,
-                            explain_open,
-                        );
+                        let explain = if explain_open {
+                            ExplainColumn::Open
+                        } else {
+                            ExplainColumn::Collapsed
+                        };
+                        let widths = super::column_widths(total, left_pref, explain_pref, explain);
                         let case = format!("{total} {left_pref} {explain_pref} {explain_open}");
                         assert!(widths.left >= 0.0 && widths.center >= 0.0 && widths.right >= 0.0);
                         let sum = widths.left + widths.center + widths.right;
@@ -196,7 +195,7 @@ mod tests {
                         }
                         let area =
                             egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(total, 600.0));
-                        let rects = super::column_rects(area, widths);
+                        let rects = super::column_rects(area, &widths);
                         assert!(!super::areas_overlap(rects.left, rects.center), "{case}");
                         assert!(!super::areas_overlap(rects.center, rects.right), "{case}");
                         assert!(!super::areas_overlap(rects.left, rects.right), "{case}");

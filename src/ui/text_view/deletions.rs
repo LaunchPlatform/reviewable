@@ -25,8 +25,8 @@ pub(super) fn deletion_gutter_extra(ui: &egui::Ui, model: &UnifiedModel<'_>) -> 
         .iter()
         .map(|mark| deletion_chip_width(ui, &crate::diff::deletion_mark_label(mark.lines.len())))
         .fold(0.0_f32, f32::max);
-    let gaps = 2.0 * slots.saturating_sub(1) as f32;
-    chip * slots as f32 + gaps + 4.0
+    let gaps = 2.0 * crate::count_f32(slots.saturating_sub(1));
+    chip * crate::count_f32(slots) + gaps + 4.0
 }
 
 fn deletion_chip_width(ui: &egui::Ui, label: &str) -> f32 {
@@ -172,9 +172,8 @@ pub(super) fn show_deletion_frame(
                                         crate::ui::explain::deleted_line_query(line.text)
                                 {
                                     let byte = line.text.find(&name);
-                                    let start = byte
-                                        .map(|byte| line.text[..byte].chars().count())
-                                        .unwrap_or(0);
+                                    let start =
+                                        byte.map_or(0, |byte| line.text[..byte].chars().count());
                                     picked = Some(IdentHit {
                                         name: name.clone(),
                                         file: file.to_owned(),
@@ -188,7 +187,7 @@ pub(super) fn show_deletion_frame(
                                         jump: false,
                                         new_tab: false,
                                         explain: crate::ui::explain::explain_pane_for_span(
-                                            false,
+                                            crate::diff::DiffLayout::Unified,
                                             0,
                                             Some(LineKind::Removed),
                                         ),

@@ -23,15 +23,15 @@ use super::packed::string_id;
 
 /// One name in the open file, in char columns on a 1-based line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SymbolMark {
-    pub line: u32,
-    pub start: usize,
-    pub end: usize,
+pub(crate) struct SymbolMark {
+    pub(crate) line: u32,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 impl SymbolIndex {
     /// Source line `line` (1-based), without the trailing newline.
-    pub fn line_text(&self, path: &str, line: u32) -> Option<&str> {
+    pub(crate) fn line_text(&self, path: &str, line: u32) -> Option<&str> {
         let file = self.files.get(*self.file_at.get(path)?)?;
         let start = usize::try_from(line_start(&file.model, line)).unwrap_or(0);
         let mut end = usize::try_from(line_limit(&file.model, line)).unwrap_or(file.source.len());
@@ -49,7 +49,7 @@ impl SymbolIndex {
     ///
     /// `byte_col` is the byte offset of the name on that line. Empty when the
     /// name does not resolve to one symbol.
-    pub fn occurrence_marks(
+    pub(crate) fn occurrence_marks(
         &self,
         path: &str,
         line: u32,
@@ -63,7 +63,7 @@ impl SymbolIndex {
     }
 
     /// Address of the one symbol at this name. Empty when it does not resolve.
-    pub fn symbol_address(
+    pub(crate) fn symbol_address(
         &self,
         path: &str,
         line: u32,
@@ -80,7 +80,7 @@ impl SymbolIndex {
     }
 
     /// Every name of `address` in `path`. Empty when that symbol is not in the file.
-    pub fn marks_for_address(&self, path: &str, address: &str) -> Vec<SymbolMark> {
+    pub(crate) fn marks_for_address(&self, path: &str, address: &str) -> Vec<SymbolMark> {
         if address.is_empty() {
             return Vec::new();
         }
@@ -106,7 +106,7 @@ impl SymbolIndex {
         let mut ranges = Vec::new();
         if symbol.path == path
             && let Some((origin_file, packed_id)) = self.origin.get(symbol_index).copied()
-            && origin_file as usize == file_index
+            && crate::idx(origin_file) == file_index
             && let Some(range) = name_range(&file.model, packed_id)
         {
             ranges.push(range);
@@ -153,9 +153,15 @@ impl SymbolIndex {
         match source_at(&file.source, byte) {
             SourceAt::String | SourceAt::PlainComment => return None,
             SourceAt::OuterDoc { end } => {
-                return self.doc_binding(file_index, false, end, byte, name);
+                return self.doc_binding(
+                    file_index,
+                    DocAttachment::Outer { comment_end: end },
+                    name,
+                );
             }
-            SourceAt::InnerDoc => return self.doc_binding(file_index, true, 0, byte, name),
+            SourceAt::InnerDoc => {
+                return self.doc_binding(file_index, DocAttachment::Inner { byte }, name);
+            }
             SourceAt::Code => {}
         }
         let resolved = self.resolve_at_byte(name, path, line, byte_col)?;
@@ -172,22 +178,21 @@ impl SymbolIndex {
 
     /// The one parameter or other binding of the function this doc comment documents.
     ///
-    /// `inner` is `//!` / `/*!`, which belongs to the enclosing function. An
-    /// outer doc comment belongs to the next item. Zero matches, or two
+    /// [`DocAttachment::Inner`] (`//!` / `/*!`) belongs to the enclosing function.
+    /// [`DocAttachment::Outer`] belongs to the next item. Zero matches, or two
     /// bindings with the same name, stay unresolved.
     fn doc_binding(
         &self,
         file_index: usize,
-        inner: bool,
-        comment_end: usize,
-        byte: u32,
+        attachment: DocAttachment,
         name: &str,
     ) -> Option<usize> {
         let file = self.files.get(file_index)?;
-        let fn_id = if inner {
-            tightest_fn(&file.model, byte)?
-        } else {
-            documented_fn(&file.model, &file.source, comment_end)?
+        let fn_id = match attachment {
+            DocAttachment::Inner { byte } => tightest_fn(&file.model, byte)?,
+            DocAttachment::Outer { comment_end } => {
+                documented_fn(&file.model, &file.source, comment_end)?
+            }
         };
         let name_id = string_id(&file.model, name)?;
         let mut found = None;
@@ -205,7 +210,7 @@ impl SymbolIndex {
 
     fn cross_file_calls(&self, path: &str, symbol: &Symbol, ranges: &mut Vec<(u32, u32)>) {
         for call in &self.tree.calls {
-            let Some(call_path) = self.tree.paths.get(call.path_index as usize) else {
+            let Some(call_path) = self.tree.paths.get(crate::idx(call.path_index)) else {
                 continue;
             };
             if call_path != path || !call_targets_symbol(&call.target, symbol) {
@@ -214,6 +219,12 @@ impl SymbolIndex {
             ranges.push((call.start, call.end));
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum DocAttachment {
+    Inner { byte: u32 },
+    Outer { comment_end: usize },
 }
 
 enum Defined {
@@ -257,8 +268,8 @@ fn sole_field(file: &PackedFile, name: &str) -> bool {
 }
 
 fn name_range(file: &PackedFile, id: u32) -> Option<(u32, u32)> {
-    let symbol = file.symbols.get(id as usize)?;
-    let name = file.strings.get(symbol.name as usize)?;
+    let symbol = file.symbols.get(crate::idx(id))?;
+    let name = file.strings.get(crate::idx(symbol.name))?;
     let end = symbol
         .name_byte
         .saturating_add(u32::try_from(name.len()).unwrap_or(0));
@@ -675,7 +686,6 @@ fn char_literal(bytes: &[u8], index: usize) -> Option<usize> {
 
 fn utf8_char_width(first: u8) -> usize {
     match first {
-        0x00..=0x7F => 1,
         0xC0..=0xDF => 2,
         0xE0..=0xEF => 3,
         0xF0..=0xF7 => 4,
@@ -759,7 +769,7 @@ mod tests {
         let prefixed = "let name = prefix\"kept\";\n";
         every_byte(prefixed);
         let at_r = prefixed.find("prefix").unwrap() + 1;
-        assert_eq!(&prefixed[at_r..at_r + 1], "r");
+        assert_eq!(&prefixed[at_r..=at_r], "r");
         assert!(matches!(
             source_at(prefixed, u32::try_from(at_r).unwrap()),
             SourceAt::Code

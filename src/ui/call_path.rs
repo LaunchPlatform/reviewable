@@ -40,11 +40,16 @@ impl CallPathView {
     }
 }
 
-pub(super) fn included_diagram(view: &CallPathView, show_tests: bool) -> &Diagram {
-    if show_tests {
-        &view.diagram
-    } else {
-        &view.production
+#[derive(Clone, Copy)]
+pub(super) enum TestVisibility {
+    ProductionOnly,
+    IncludeTests,
+}
+
+pub(super) fn included_diagram(view: &CallPathView, visibility: TestVisibility) -> &Diagram {
+    match visibility {
+        TestVisibility::IncludeTests => &view.diagram,
+        TestVisibility::ProductionOnly => &view.production,
     }
 }
 
@@ -94,7 +99,12 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
     if ui.checkbox(&mut show_tests, "Show tests").changed() {
         ui.data_mut(|data| data.insert_temp(tests_id, show_tests));
     }
-    let drawn = included_diagram(props.view, show_tests);
+    let visibility = if show_tests {
+        TestVisibility::IncludeTests
+    } else {
+        TestVisibility::ProductionOnly
+    };
+    let drawn = included_diagram(props.view, visibility);
     if path.definitions > 1 {
         ui.label(format!(
             "{} definitions share the name {}. This graph is only the callers and callees of this one.",
@@ -166,7 +176,7 @@ pub(super) fn path_list_height(paths: usize) -> f32 {
     if paths == 0 {
         0.0
     } else {
-        26.0 + (paths as f32 * 30.0).min(150.0)
+        26.0 + (crate::count_f32(paths) * 30.0).min(150.0)
     }
 }
 
@@ -862,7 +872,8 @@ pub(super) fn tone_color(color: egui::Color32, tone: PathTone) -> egui::Color32 
     match tone {
         PathTone::Normal => color,
         PathTone::Bright => {
-            let lift = |channel: u8| ((u16::from(channel) * 2 + 255) / 3) as u8;
+            let lift =
+                |channel: u8| u8::try_from((u16::from(channel) * 2 + 255) / 3).unwrap_or(u8::MAX);
             egui::Color32::from_rgb(lift(color.r()), lift(color.g()), lift(color.b()))
         }
         PathTone::Dim => egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70),
@@ -938,13 +949,18 @@ impl super::ReviewApp {
             return;
         };
         let site = site.clone();
-        let from_diff = self
+        let source = if self
             .session
             .as_ref()
-            .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+            .is_some_and(|session| matches!(session.center, Center::Diff { .. }))
+        {
+            super::tabs::JumpSource::Diff
+        } else {
+            super::tabs::JumpSource::File
+        };
         let span = (site.start_col, site.end_col);
-        let dest = self.jumped_view(&site.path, site.line, &site.callee, from_diff);
-        self.navigate(dest, false);
+        let dest = self.jumped_view(&site.path, site.line, &site.callee, source);
+        self.navigate(&dest, super::tabs::TabTarget::Current);
         self.jump_span = Some(span);
     }
 
@@ -987,17 +1003,22 @@ impl super::ReviewApp {
         match outcome {
             Some(Ok((path, visit))) => {
                 if let Some(symbol) = visit {
-                    let from_diff = self
+                    let source = if self
                         .session
                         .as_ref()
-                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }))
+                    {
+                        super::tabs::JumpSource::Diff
+                    } else {
+                        super::tabs::JumpSource::File
+                    };
                     let mut dest =
-                        self.jumped_view(&symbol.path, symbol.start_line, &symbol.name, from_diff);
+                        self.jumped_view(&symbol.path, symbol.start_line, &symbol.name, source);
                     if symbol.address.starts_with("reviewable://") {
                         dest.address = symbol.address;
                     }
                     // Record the function before a later explain click replaces the view.
-                    self.remember_visit(dest);
+                    self.remember_visit(&dest);
                 }
                 let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
                 if let Some(session) = &mut self.session {
@@ -1066,7 +1087,12 @@ mod tests {
             super::super::text_view::range_text(&[line], selection.anchor, selection.head),
             "self.show_cursor("
         );
-        match super::super::tabs::jump_load(true, "src/ui.rs", 40, "show_cursor") {
+        match super::super::tabs::jump_load(
+            super::super::tabs::JumpSource::Diff,
+            "src/ui.rs",
+            40,
+            "show_cursor",
+        ) {
             super::super::JumpLoad::Diff { path, line, .. } => {
                 assert_eq!(path, "src/ui.rs");
                 assert_eq!(line, 40);
@@ -1143,11 +1169,11 @@ mod tests {
         let resting = super::path_focus(&drawn.paths, None, &[], pin.as_ref());
         assert_eq!(resting.bright, vec![first]);
         assert_eq!(resting.rows, vec![first]);
-        assert!(resting.edges.is_empty());
+        assert_eq!(resting.edges, Vec::new());
 
         let row = super::path_focus(&drawn.paths, Some(side_paths[0]), &[shared], pin.as_ref());
         assert_eq!(row.bright, vec![side_paths[0]]);
-        assert!(row.edges.is_empty());
+        assert_eq!(row.edges, Vec::new());
 
         let switched =
             super::advance_pin(pin.as_ref(), &alone.from, &alone.to, &side_paths).expect("side");
@@ -1284,7 +1310,7 @@ mod tests {
             );
             cycles.extend(events.iter().filter_map(|event| match event {
                 super::CallPathEvent::CycleEdge { from, to } => Some((from.clone(), to.clone())),
-                _ => None,
+                super::CallPathEvent::Open { .. } => None,
             }));
             saw_thick_edge |= output
                 .shapes
@@ -1350,8 +1376,7 @@ mod tests {
             .nodes
             .iter()
             .find(|node| node.id == id)
-            .map(|node| node.name.as_str())
-            .unwrap_or("")
+            .map_or("", |node| node.name.as_str())
     }
 
     fn path_has(diagram: &crate::graph::Diagram, index: usize, name: &str) -> bool {
@@ -1362,7 +1387,7 @@ mod tests {
         let index = points.len() / 2;
         let (ax, ay) = points[index - 1];
         let (bx, by) = points[index];
-        ((ax + bx) * 0.5, (ay + by) * 0.5)
+        (f32::midpoint(ax, bx), f32::midpoint(ay, by))
     }
 
     #[test]
@@ -1384,7 +1409,12 @@ mod tests {
             .points
             .windows(2)
             .find(|pair| (pair[1].0 - pair[0].0).abs() > (pair[1].1 - pair[0].1).abs())
-            .map(|pair| ((pair[0].0 + pair[1].0) * 0.5, (pair[0].1 + pair[1].1) * 0.5))
+            .map(|pair| {
+                (
+                    f32::midpoint(pair[0].0, pair[1].0),
+                    f32::midpoint(pair[0].1, pair[1].1),
+                )
+            })
             .expect("side edge has a horizontal run");
         let hit = super::edges_at(&drawn.edges, egui::Pos2::ZERO, egui::pos2(sx, sy));
         assert_eq!(hit.len(), 1, "a private run is only that edge");
@@ -1552,10 +1582,17 @@ mod tests {
         assert!(super::super::text_view::jump_modifiers(ctrl));
         assert!(super::super::text_view::jump_modifiers(command));
         assert!(super::super::text_view::jump_modifiers(mac));
-        let activation = crate::shell::symbol_activation(false, true, false, true);
+        let activation = crate::shell::symbol_activation(
+            crate::shell::ClickModifiers::CtrlOrCmd,
+            crate::shell::ClickCount::Single,
+            crate::shell::LocalDefinition::Present,
+        );
         assert_eq!(activation, crate::shell::SymbolActivation::LocalJump);
         let opens_here = activation == crate::shell::SymbolActivation::LocalJump
-            && super::super::text_view::pointer_wants_jump(true, false);
+            && super::super::text_view::pointer_wants_jump(
+                super::super::text_view::JumpModifier::Active,
+                super::super::text_view::ClickKind::Single,
+            );
         let new_tab = activation == crate::shell::SymbolActivation::NewTab;
         assert!(opens_here);
         assert!(!new_tab);
@@ -1576,10 +1613,13 @@ mod tests {
         let caller = symbol("caller");
         let target = symbol("target");
         let other = symbol("other");
-        let call_line = source
-            .lines()
-            .position(|line| line.contains("target();"))
-            .expect("call site") as u32
+        let call_line = u32::try_from(
+            source
+                .lines()
+                .position(|line| line.contains("target();"))
+                .expect("call site"),
+        )
+        .expect("line fits u32")
             + 1;
         let mut app = super::super::ReviewApp::new(None);
         let mut session = crate::ui::fixtures::file_session(root, index, &caller.path, source);
@@ -1723,7 +1763,7 @@ mod tests {
                 name,
                 address,
             } => Some((path.clone(), *line, name.clone(), address.clone())),
-            _ => None,
+            super::CallPathEvent::CycleEdge { .. } => None,
         })
     }
 
@@ -1826,7 +1866,12 @@ fn checks_via_production() { production(); }
         let production = direct("production").expect("production caller");
         assert!(!production.test);
         let view = super::CallPathView::new(path, &index);
-        let shown = super::included_diagram(&view, super::remembered_show_tests(None));
+        let default_visibility = if super::remembered_show_tests(None) {
+            super::TestVisibility::IncludeTests
+        } else {
+            super::TestVisibility::ProductionOnly
+        };
+        let shown = super::included_diagram(&view, default_visibility);
         assert!(
             shown
                 .nodes
@@ -1859,7 +1904,7 @@ fn checks_via_production() { production(); }
                 .flatten()
                 .any(|node| node.name == "checks_target" && node.test)
         );
-        let with_tests = super::included_diagram(&view, true);
+        let with_tests = super::included_diagram(&view, super::TestVisibility::IncludeTests);
         assert!(
             with_tests
                 .nodes

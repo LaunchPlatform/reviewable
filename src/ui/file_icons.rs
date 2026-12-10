@@ -78,8 +78,23 @@ impl FileIcon {
             Self::File => '\u{E023}',
         }
     }
+}
 
-    fn color(self, dark_mode: bool) -> egui::Color32 {
+#[derive(Clone, Copy)]
+enum ThemeTone {
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum EntryKind {
+    File,
+    Directory,
+}
+
+impl FileIcon {
+    fn color(self, theme: ThemeTone) -> egui::Color32 {
+        let dark_mode = matches!(theme, ThemeTone::Dark);
         match self {
             Self::Folder | Self::Python | Self::TypeScript | Self::Tsx | Self::Go | Self::C => {
                 if dark_mode {
@@ -113,8 +128,8 @@ impl FileIcon {
 /// A directory is a folder. A file uses the grammar `for_path` selects
 /// from its name and extension. Anything that grammar does not know uses the
 /// generic file icon.
-pub(super) fn file_icon(path: &str, is_dir: bool) -> FileIcon {
-    if is_dir {
+pub(super) fn file_icon(path: &str, kind: EntryKind) -> FileIcon {
+    if matches!(kind, EntryKind::Directory) {
         return FileIcon::Folder;
     }
     match for_path(Path::new(path)) {
@@ -147,13 +162,18 @@ pub(super) fn icon_label(ui: &egui::Ui, icon: FileIcon, name: &str) -> egui::tex
     let row_height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&name_font));
     let icon_font = egui::FontId::new(name_font.size, egui::FontFamily::Name(SETI_FAMILY.into()));
     let mark = icon.glyph().to_string();
+    let theme = if ui.visuals().dark_mode {
+        ThemeTone::Dark
+    } else {
+        ThemeTone::Light
+    };
     let mut job = egui::text::LayoutJob::default();
     job.append(
         &mark,
         0.0,
         egui::TextFormat {
             font_id: icon_font,
-            color: icon.color(ui.visuals().dark_mode),
+            color: icon.color(theme),
             valign: egui::Align::Center,
             line_height: Some(row_height),
             ..Default::default()
@@ -181,8 +201,10 @@ mod tests {
     use reviewable_model::for_path;
     use reviewable_model::languages;
 
+    use super::EntryKind;
     use super::FileIcon;
     use super::SETI_TTF;
+    use super::ThemeTone;
     use super::file_icon;
     use super::install_file_icon_font;
 
@@ -205,15 +227,31 @@ mod tests {
             ("include/util.h", FileIcon::C),
         ];
         for (path, icon) in known {
-            assert_eq!(file_icon(path, false), icon, "{path}");
+            assert_eq!(file_icon(path, EntryKind::File), icon, "{path}");
             let lang = for_path(Path::new(path)).unwrap_or_else(|| panic!("{path}"));
             assert_eq!(FileIcon::for_grammar(lang), icon, "{path}");
-            assert_eq!(file_icon(path, true), FileIcon::Folder, "{path}");
+            assert_eq!(
+                file_icon(path, EntryKind::Directory),
+                FileIcon::Folder,
+                "{path}"
+            );
         }
-        assert_eq!(file_icon("a.js", false), file_icon("a.jsx", false));
-        assert_eq!(file_icon("a.js", false), file_icon("a.mjs", false));
-        assert_eq!(file_icon("a.c", false), file_icon("a.h", false));
-        assert_ne!(file_icon("a.ts", false), file_icon("a.tsx", false));
+        assert_eq!(
+            file_icon("a.js", EntryKind::File),
+            file_icon("a.jsx", EntryKind::File)
+        );
+        assert_eq!(
+            file_icon("a.js", EntryKind::File),
+            file_icon("a.mjs", EntryKind::File)
+        );
+        assert_eq!(
+            file_icon("a.c", EntryKind::File),
+            file_icon("a.h", EntryKind::File)
+        );
+        assert_ne!(
+            file_icon("a.ts", EntryKind::File),
+            file_icon("a.tsx", EntryKind::File)
+        );
 
         let unknown = [
             "README",
@@ -228,8 +266,12 @@ mod tests {
         ];
         for path in unknown {
             assert!(for_path(Path::new(path)).is_none(), "{path}");
-            assert_eq!(file_icon(path, false), FileIcon::File, "{path}");
-            assert_eq!(file_icon(path, true), FileIcon::Folder, "{path}");
+            assert_eq!(file_icon(path, EntryKind::File), FileIcon::File, "{path}");
+            assert_eq!(
+                file_icon(path, EntryKind::Directory),
+                FileIcon::Folder,
+                "{path}"
+            );
         }
     }
 
@@ -246,7 +288,7 @@ mod tests {
             assert_ne!(glyph, '\u{FFFD}', "{icon:?}");
             assert!(seen.insert(glyph), "duplicate glyph for {icon:?}");
             assert!(
-                font_has_codepoint(SETI_TTF, glyph as u32),
+                font_has_codepoint(SETI_TTF, u32::from(glyph)),
                 "{icon:?} is missing from the Seti font"
             );
         }
@@ -315,7 +357,12 @@ mod tests {
                 FileIcon::C,
                 FileIcon::File,
             ] {
-                let ratio = contrast(icon.color(dark), visuals.panel_fill);
+                let theme = if dark {
+                    ThemeTone::Dark
+                } else {
+                    ThemeTone::Light
+                };
+                let ratio = contrast(icon.color(theme), visuals.panel_fill);
                 assert!(
                     ratio >= 3.0,
                     "{icon:?} on {} sidebar contrast {ratio:.2}",
@@ -361,7 +408,7 @@ mod tests {
             let Some(offset) = be_u32(ttf, record + 4) else {
                 return false;
             };
-            if format12_has(ttf, cmap + offset as usize, codepoint) {
+            if format12_has(ttf, cmap + crate::idx(offset), codepoint) {
                 return true;
             }
         }
@@ -398,11 +445,11 @@ mod tests {
     }
 
     fn table_offset(ttf: &[u8], tag: [u8; 4]) -> Option<usize> {
-        let tables = be_u16(ttf, 4)? as usize;
+        let tables = usize::from(be_u16(ttf, 4)?);
         for index in 0..tables {
             let record = 12 + index * 16;
             if ttf.get(record..record + 4)? == tag {
-                return Some(be_u32(ttf, record + 8)? as usize);
+                return Some(crate::idx(be_u32(ttf, record + 8)?));
             }
         }
         None

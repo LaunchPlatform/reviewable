@@ -92,3 +92,47 @@ pub(in crate::ui) fn drag_handle(
         None
     }
 }
+
+/// Clamps a channel/alpha value in `0.0..=255.0` to `u8`, rounding to nearest.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to finite 0.0..=255.0 before narrowing to u8"
+)]
+pub(in crate::ui) fn clamped_u8(value: f32) -> u8 {
+    if !value.is_finite() {
+        return 0;
+    }
+    value.round().clamp(0.0, f32::from(u8::MAX)) as u8
+}
+
+/// Narrows a UI layout or timing `f64` to `f32` for egui coordinates.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "egui layout coordinates and durations are f32"
+)]
+pub(in crate::ui) fn narrow_f32(value: f64) -> f32 {
+    value as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamped_u8;
+    use super::narrow_f32;
+
+    #[test]
+    fn clamped_u8_bounds_and_rounds_channels() {
+        assert_eq!(clamped_u8(-10.0), 0);
+        assert_eq!(clamped_u8(f32::NAN), 0);
+        assert_eq!(clamped_u8(f32::INFINITY), 0);
+        assert_eq!(clamped_u8(12.6), 13);
+        assert_eq!(clamped_u8(300.0), 255);
+    }
+
+    #[test]
+    fn narrow_f32_preserves_small_ui_coordinates() {
+        assert!((narrow_f32(12.5) - 12.5).abs() < f32::EPSILON);
+    }
+}

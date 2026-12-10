@@ -53,14 +53,20 @@ use crate::model::ROLE_RECEIVER;
 use crate::model::ROLE_STATIC;
 use crate::model::ROLE_VARIANT;
 use crate::model::finish;
+use crate::model::idx;
 use crate::model::is_container;
 
 const MAX_SYMBOLS: usize = 100_000;
 const MAX_SITES: usize = 400_000;
 
+/// Raw symbols, sites, and diagnostics extracted from one parsed file.
+#[derive(Debug)]
 pub struct Extracted {
+    /// Indexed per-file model prior to [`crate::model::publish`].
     pub file: PackedFile,
+    /// Counts of interesting syntax node kinds not handled by the language module.
     pub unhandled: HashMap<String, u32>,
+    /// Whether extraction stopped early upon reaching symbol or site limits.
     pub truncated: bool,
 }
 
@@ -96,6 +102,7 @@ struct ValueUse {
     qualifiers: Vec<u32>,
 }
 
+/// Parses `src` with `parser` and extracts symbols and references using `lang`.
 pub fn extract_with(parser: &mut Parser, lang: &dyn Language, src: &str) -> Option<Extracted> {
     let tree = parser.parse(src, None)?;
     let mut ctx = Ctx {
@@ -145,13 +152,13 @@ fn resolve_value_paths(ctx: &mut Ctx<'_>) {
         .map(|value| (value.site, value.qualifiers.clone()))
         .collect();
     for (site_index, qualifiers) in pending {
-        let Some(site) = ctx.sites.get(site_index as usize) else {
+        let Some(site) = ctx.sites.get(idx(site_index)) else {
             continue;
         };
         let name = site.name;
         let byte = site.start;
         let target = crate::model::resolve_qualified_fn(&ctx.symbols, &qualifiers, name, byte);
-        if let Some(site) = ctx.sites.get_mut(site_index as usize) {
+        if let Some(site) = ctx.sites.get_mut(idx(site_index)) {
             site.pad[0] = 1;
             if let Some(target) = target {
                 site.target = target;
@@ -179,7 +186,7 @@ fn link_receivers(ctx: &mut Ctx<'_>) {
                 item.name_end,
             )
         });
-        if let Some(method) = ctx.symbols.get_mut(item.method as usize) {
+        if let Some(method) = ctx.symbols.get_mut(idx(item.method)) {
             method.parent = parent;
         }
     }
@@ -261,7 +268,7 @@ fn scope_of<'a>(ctx: &'a Ctx<'_>) -> Scope<'a> {
         container: ctx.container,
         container_kind: ctx
             .symbols
-            .get(ctx.container as usize)
+            .get(idx(ctx.container))
             .map(|symbol| symbol.kind),
         scope_end: ctx.scope_end,
         symbols: &ctx.symbols,
@@ -290,9 +297,7 @@ fn apply_container(node: Node<'_>, ctx: &mut Ctx<'_>, spec: Container<'_>) -> bo
     }
     let role = fn_role(ctx, spec.kind, spec.role);
     let (name_id, name_node, name_end) = placed_name(ctx, node, spec.name);
-    let name_byte = name_node
-        .map(start_byte)
-        .unwrap_or_else(|| start_byte(node));
+    let name_byte = name_node.map_or_else(|| start_byte(node), start_byte);
     let (parent, receiver) = match spec.parent {
         Parent::Enclosing => (ctx.container, None),
         Parent::Receiver(ident) => (NONE, ident.and_then(|ident| receiver_link(ctx, ident))),
@@ -363,8 +368,7 @@ fn emit_container(
     let span_end = end_byte(node);
     let sig_end = node
         .child_by_field_name("body")
-        .map(start_byte)
-        .unwrap_or(span_end);
+        .map_or(span_end, start_byte);
     let id = push_symbol(
         ctx, kind, role, name, parent, name_byte, span_start, span_end, sig_end,
     );
@@ -523,7 +527,7 @@ fn emit_binding(ctx: &mut Ctx<'_>, name_node: Node<'_>, sym_kind: u8, role: u8, 
         end_byte(name_node),
         end_byte(name_node),
     );
-    if let Some(symbol) = ctx.symbols.get_mut(id as usize) {
+    if let Some(symbol) = ctx.symbols.get_mut(idx(id)) {
         symbol.scope_end = span_end.max(symbol.span_end);
     }
     ctx.def_bytes.insert(start_byte(name_node));
@@ -599,7 +603,7 @@ fn maybe_ref(node: Node<'_>, ctx: &mut Ctx<'_>) {
         return;
     }
     let (ref_kind, form, qualifier) = classify_ref(ctx.lang, node, ctx.src);
-    let qualifier = qualifier.map(|text| intern(ctx, &text)).unwrap_or(NONE);
+    let qualifier = qualifier.map_or(NONE, |text| intern(ctx, &text));
     ctx.sites.push(PackedSite {
         origin: ctx.container,
         name,
@@ -995,6 +999,7 @@ mod tests {
     use crate::model::ROLE_CLOSURE;
     use crate::model::ROLE_PARAM;
     use crate::model::address;
+    use crate::model::idx;
     use crate::model::innermost;
     use crate::model::innermost_linear;
     use crate::model::innermost_scope;
@@ -1017,8 +1022,17 @@ mod tests {
     ) -> Vec<&'a crate::model::PackedSym> {
         file.symbols
             .iter()
-            .filter(|symbol| file.strings[symbol.name as usize] == name)
+            .filter(|symbol| file.strings[idx(symbol.name)] == name)
             .collect()
+    }
+
+    fn symbol_id(file: &crate::model::PackedFile, target: &crate::model::PackedSym) -> u32 {
+        let pos = file
+            .symbols
+            .iter()
+            .position(|symbol| std::ptr::eq(symbol, target))
+            .expect("symbol present");
+        u32::try_from(pos).expect("symbol id fits u32")
     }
 
     #[test]
@@ -1029,41 +1043,25 @@ mod tests {
             .into_iter()
             .find(|symbol| symbol.kind == KIND_FN)
             .expect("parse");
-        let parse_id = file
-            .symbols
-            .iter()
-            .position(|symbol| std::ptr::eq(symbol, parse_sym))
-            .unwrap() as u32;
+        let parse_id = symbol_id(&file, parse_sym);
         assert_eq!(address(&file, parse_id), "#sym/fn:parse@b3");
         let outer = named(&file, "name")
             .into_iter()
             .find(|symbol| symbol.kind == KIND_VAR && symbol.name_byte == 30)
             .expect("outer name");
-        let outer_id = file
-            .symbols
-            .iter()
-            .position(|symbol| std::ptr::eq(symbol, outer))
-            .unwrap() as u32;
+        let outer_id = symbol_id(&file, outer);
         assert_eq!(address(&file, outer_id), "#sym/fn:parse@b3/var:name@b30");
         let inner = named(&file, "inner")
             .into_iter()
             .find(|symbol| symbol.kind == KIND_FN)
             .expect("inner");
-        let inner_id = file
-            .symbols
-            .iter()
-            .position(|symbol| std::ptr::eq(symbol, inner))
-            .unwrap() as u32;
+        let inner_id = symbol_id(&file, inner);
         assert_eq!(address(&file, inner_id), "#sym/fn:parse@b3/fn:inner@b49");
         let inner_name = named(&file, "name")
             .into_iter()
             .find(|symbol| symbol.kind == KIND_VAR && symbol.name_byte == 71)
             .expect("inner name");
-        let inner_name_id = file
-            .symbols
-            .iter()
-            .position(|symbol| std::ptr::eq(symbol, inner_name))
-            .unwrap() as u32;
+        let inner_name_id = symbol_id(&file, inner_name);
         assert_eq!(
             address(&file, inner_name_id),
             "#sym/fn:parse@b3/fn:inner@b49/var:name@b71"
@@ -1081,14 +1079,11 @@ mod tests {
         let call = file
             .sites
             .iter()
-            .find(|site| site.ref_kind == REF_CALL && file.strings[site.name as usize] == "target")
+            .find(|site| site.ref_kind == REF_CALL && file.strings[idx(site.name)] == "target")
             .expect("call");
         let target = resolve_name(&file, call.name, call.start).expect("resolved");
-        assert_eq!(
-            file.strings[file.symbols[target as usize].name as usize],
-            "target"
-        );
-        assert_eq!(file.symbols[target as usize].kind, KIND_FN);
+        assert_eq!(file.strings[idx(file.symbols[idx(target)].name)], "target");
+        assert_eq!(file.symbols[idx(target)].kind, KIND_FN);
     }
 
     #[test]
@@ -1097,11 +1092,11 @@ mod tests {
         let file = parse("python", src);
         let hello = named(&file, "hello").into_iter().next().expect("hello");
         assert_eq!(hello.kind, KIND_FN);
-        let parent = &file.symbols[hello.parent as usize];
-        assert_eq!(file.strings[parent.name as usize], "Box");
+        let parent = &file.symbols[idx(hello.parent)];
+        assert_eq!(file.strings[idx(parent.name)], "Box");
         let inner = named(&file, "inner").into_iter().next().expect("inner");
-        let inner_parent = &file.symbols[inner.parent as usize];
-        assert_eq!(file.strings[inner_parent.name as usize], "hello");
+        let inner_parent = &file.symbols[idx(inner.parent)];
+        assert_eq!(file.strings[idx(inner_parent.name)], "hello");
         assert!(
             named(&file, "value")
                 .iter()
@@ -1121,7 +1116,7 @@ mod tests {
                 "{}:{}:{}",
                 crate::model::kind_name(symbol.kind),
                 crate::model::role_name(symbol.role),
-                file.strings[symbol.name as usize]
+                file.strings[idx(symbol.name)]
             ));
         }
         let mut out: Vec<_> = groups
@@ -1221,7 +1216,7 @@ mod tests {
                     "{} {} {} @b{} parent={}",
                     crate::model::kind_name(symbol.kind),
                     crate::model::role_name(symbol.role),
-                    file.strings[symbol.name as usize],
+                    file.strings[idx(symbol.name)],
                     symbol.name_byte,
                     address(file, u32::try_from(index).unwrap_or(crate::model::NONE))
                 )
@@ -1241,26 +1236,22 @@ mod tests {
         let linear = innermost_linear(&file.symbols, byte).expect("syntax");
         let indexed = innermost(&file, byte).expect("syntax walk");
         assert_eq!(linear, indexed, "{:?}", dump_symbols(&file));
-        assert_eq!(file.symbols[indexed as usize].kind, KIND_FN);
+        assert_eq!(file.symbols[idx(indexed)].kind, KIND_FN);
         let scopes = scope_span_order(&file);
         let walked = innermost_scope(&file, &scopes, byte);
         let tight = tightest_scope(&file, byte).expect("scope");
-        assert_eq!(file.symbols[tight as usize].kind, KIND_VAR);
+        assert_eq!(file.symbols[idx(tight)].kind, KIND_VAR);
         assert_ne!(walked, Some(tight), "{:?}", dump_symbols(&file));
         let use_of_name = file
             .sites
             .iter()
             .find(|site| {
-                site.ref_kind == crate::model::REF_READ
-                    && file.strings[site.name as usize] == "name"
+                site.ref_kind == crate::model::REF_READ && file.strings[idx(site.name)] == "name"
             })
             .expect("read");
         let target = resolve_name(&file, use_of_name.name, use_of_name.start).expect("local");
-        assert_eq!(file.symbols[target as usize].kind, KIND_VAR);
-        assert_eq!(
-            file.strings[file.symbols[target as usize].name as usize],
-            "name"
-        );
+        assert_eq!(file.symbols[idx(target)].kind, KIND_VAR);
+        assert_eq!(file.strings[idx(file.symbols[idx(target)].name)], "name");
     }
 
     #[test]
@@ -1268,11 +1259,11 @@ mod tests {
         let src = "class Greeter {\n  hello(name) {\n    const value = name;\n    return value;\n  }\n}\nfunction outer() {\n  function inner() {}\n}\n";
         let file = parse("javascript", src);
         let hello = named(&file, "hello").into_iter().next().expect("hello");
-        let parent = &file.symbols[hello.parent as usize];
-        assert_eq!(file.strings[parent.name as usize], "Greeter");
+        let parent = &file.symbols[idx(hello.parent)];
+        assert_eq!(file.strings[idx(parent.name)], "Greeter");
         let inner = named(&file, "inner").into_iter().next().expect("inner");
-        let inner_parent = &file.symbols[inner.parent as usize];
-        assert_eq!(file.strings[inner_parent.name as usize], "outer");
+        let inner_parent = &file.symbols[idx(inner.parent)];
+        assert_eq!(file.strings[idx(inner_parent.name)], "outer");
         assert!(
             named(&file, "value")
                 .iter()
@@ -1294,7 +1285,7 @@ mod tests {
             "symbols: {:?}",
             file.symbols
                 .iter()
-                .map(|s| &file.strings[s.name as usize])
+                .map(|s| &file.strings[idx(s.name)])
                 .collect::<Vec<_>>()
         );
         assert_eq!(gets[0].parent, gets[1].parent);
@@ -1307,11 +1298,11 @@ mod tests {
             "type Server struct{}\nfunc (s *Server) Listen() {}\nfunc (c *Client) Close() {}\n";
         let file = parse("go", src);
         let listen = named(&file, "Listen").into_iter().next().expect("Listen");
-        let parent = &file.symbols[listen.parent as usize];
-        assert_eq!(file.strings[parent.name as usize], "Server");
+        let parent = &file.symbols[idx(listen.parent)];
+        assert_eq!(file.strings[idx(parent.name)], "Server");
         let close = named(&file, "Close").into_iter().next().expect("Close");
-        let close_parent = &file.symbols[close.parent as usize];
-        assert_eq!(file.strings[close_parent.name as usize], "Client");
+        let close_parent = &file.symbols[idx(close.parent)];
+        assert_eq!(file.strings[idx(close_parent.name)], "Client");
     }
 
     #[test]

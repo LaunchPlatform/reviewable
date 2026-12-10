@@ -8,6 +8,7 @@ use gix::bstr::ByteSlice;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
+use super::DiffRange;
 use super::FileStat;
 use super::GitError;
 use super::fallback_default;
@@ -266,7 +267,7 @@ pub(super) fn file_diff(
     base: &str,
     review: &str,
     path: &str,
-    three_dot: bool,
+    range: DiffRange,
     context: u32,
 ) -> Result<String, GitError> {
     let repo = open(root)?;
@@ -275,14 +276,13 @@ pub(super) fn file_diff(
         .rev_parse_single(bstr(review))
         .map_err(gix_err)?
         .detach();
-    let old_rev = if three_dot {
-        match repo.merge_base(base_id, review_id) {
+    let old_rev = match range {
+        DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
             Ok(Some(id)) => id.to_string(),
             Ok(None) => base.to_owned(),
             Err(err) => return Err(gix_err(err)),
-        }
-    } else {
-        base.to_owned()
+        },
+        DiffRange::TwoDot => base.to_owned(),
     };
     let old_bytes = blob_bytes(&repo, &old_rev, path)?;
     let new_bytes = blob_bytes(&repo, review, path)?;

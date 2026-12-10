@@ -2,10 +2,12 @@
 
 use super::Story;
 use super::StoryState;
+use crate::ui::find::CaseMatching;
 use crate::ui::find::FindAction;
 use crate::ui::find::FindEvent;
 use crate::ui::find::FindMatch;
 use crate::ui::find::FindPlace;
+use crate::ui::find::FindReport;
 use crate::ui::find::FindState;
 use crate::ui::find::search;
 use crate::ui::find::show;
@@ -164,11 +166,16 @@ impl StoryState for SplitFixture {
 
 fn host(ui: &mut egui::Ui, state: &mut FindState, lines: &[String]) {
     ui.label("The find bar from the review window, over a code frame.");
-    let rect = code_frame(ui, lines.first().map(String::as_str).unwrap_or(""));
+    let rect = code_frame(ui, lines.first().map_or("", String::as_str));
     let place = state.showing().unwrap_or(state.focused());
-    let matches = fixture_matches(lines, state.query_on(place), state.case_on(place));
+    let case = if state.case_on(place) {
+        CaseMatching::Sensitive
+    } else {
+        CaseMatching::Insensitive
+    };
+    let matches = fixture_matches(lines, state.query_on(place), case);
     let Some(mut model) = state.model(&matches, rect) else {
-        state.on_report(&Default::default(), 0);
+        state.on_report(&FindReport::default(), 0);
         return;
     };
     model.clear_scrollbar = place != FindPlace::Left;
@@ -177,16 +184,12 @@ fn host(ui: &mut egui::Ui, state: &mut FindState, lines: &[String]) {
 }
 
 /// Matches from the same search the app runs, over the fixture lines as one pane.
-fn fixture_matches<'a>(
-    lines: &'a [String],
-    query: &str,
-    case_sensitive: bool,
-) -> Vec<FindMatch<'a>> {
+fn fixture_matches<'a>(lines: &'a [String], query: &str, case: CaseMatching) -> Vec<FindMatch<'a>> {
     let cells = lines
         .iter()
         .enumerate()
         .map(|(row, line)| (row, 0, line.as_str()));
-    search(cells, query, case_sensitive)
+    search(cells, query, case)
         .into_iter()
         .map(|hit| FindMatch {
             label: lines[hit.row].as_str(),

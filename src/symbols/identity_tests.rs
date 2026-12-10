@@ -195,13 +195,13 @@ fn uses(lang: &str, src: &str, name: &str) -> Vec<(String, u8)> {
         .file;
     let mut rows = Vec::new();
     for site in &file.sites {
-        if file.strings.get(site.name as usize).map(String::as_str) != Some(name) {
+        if file.strings.get(crate::idx(site.name)).map(String::as_str) != Some(name) {
             continue;
         }
         let origin = file
             .symbols
-            .get(site.origin as usize)
-            .and_then(|symbol| file.strings.get(symbol.name as usize))
+            .get(crate::idx(site.origin))
+            .and_then(|symbol| file.strings.get(crate::idx(symbol.name)))
             .cloned()
             .unwrap_or_default();
         rows.push((origin, site.ref_kind));
@@ -254,22 +254,22 @@ fn assert_distinct(symbols: &[&Symbol]) {
     }
 }
 
-fn ref_is_not_the_definition(index: &SymbolIndex, caller: &Symbol, callee: &Symbol) {
-    let sites = sites_for_edge(index, &caller.address, &callee.address);
+fn ref_is_not_the_definition(index: &SymbolIndex, caller: &Symbol, target: &Symbol) {
+    let sites = sites_for_edge(index, &caller.address, &target.address);
     assert!(
         !sites.is_empty(),
         "no call site from {} to {}",
         caller.address,
-        callee.address
+        target.address
     );
-    assert!(callee.address.contains("#sym/"));
+    assert!(target.address.contains("#sym/"));
     for site in &sites {
         assert!(
             site.address.contains("#ref@"),
             "a call use is a reference address, got {}",
             site.address
         );
-        assert_ne!(site.address, callee.address);
+        assert_ne!(site.address, target.address);
         assert_ne!(site.address, caller.address);
     }
 }

@@ -11,7 +11,7 @@ use super::GitError;
 const DIFF_BYTE_CAP: usize = 1_000_000;
 
 /// One context hunk of identical lines, so both split panes show the file.
-pub fn identical_unified(text: &str) -> String {
+pub(crate) fn identical_unified(text: &str) -> String {
     let lines = diff_lines(text);
     if lines.is_empty() {
         return String::new();
@@ -47,8 +47,8 @@ pub(super) fn diff_sides(
         .hunks()
         .map(|hunk| (hunk.before.clone(), hunk.after))
         .collect();
-    let before = side_lines(&input, true);
-    let after = side_lines(&input, false);
+    let before = side_lines(&input, DiffSide::Before);
+    let after = side_lines(&input, DiffSide::After);
     let text = cap_diff(emit_unified(&before, &after, &changes, context));
     // An empty body is a failed gitoxide diff, not "no changes". The caller
     // falls back to the git binary instead of painting a blank pane.
@@ -66,11 +66,20 @@ fn unified_has_text_line(text: &str) -> bool {
         .any(|line| matches!(line.chars().next(), Some('+' | '-' | ' ')))
 }
 
+#[derive(Clone, Copy)]
+enum DiffSide {
+    Before,
+    After,
+}
+
 fn side_lines<'a>(
     input: &'a gix::diff::blob::InternedInput<&'a str>,
-    before: bool,
+    side: DiffSide,
 ) -> Vec<&'a str> {
-    let tokens = if before { &input.before } else { &input.after };
+    let tokens = match side {
+        DiffSide::Before => &input.before,
+        DiffSide::After => &input.after,
+    };
     tokens
         .iter()
         .map(|token| line_without_terminator(input.interner[*token]))
@@ -180,7 +189,7 @@ fn line_count(lines: &[&str]) -> u32 {
 
 fn push_diff_line(out: &mut String, prefix: char, lines: &[&str], index: u32) {
     out.push(prefix);
-    if let Some(line) = lines.get(index as usize) {
+    if let Some(line) = lines.get(crate::idx(index)) {
         out.push_str(line);
     }
     out.push('\n');

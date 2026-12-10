@@ -1,36 +1,57 @@
 //! Review notes on a line range or a whole file. They stay in this process.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Note {
-    pub path: String,
-    pub start_line: u32,
-    pub end_line: u32,
-    pub body: String,
-    pub question: bool,
-    pub file_level: bool,
-    pub submitted: bool,
-    pub address: String,
-    /// 0 is the unified column, the file, or the left pane. 1 is the right pane.
-    pub side: u8,
-    /// Line numbers belong to the base pane (split left), not the review side.
-    pub base_lines: bool,
+/// Which side's line numbering a note range refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineOrigin {
+    /// Review-side line numbers (unified column, file view, or split right pane).
+    Review,
+    /// Base-side line numbers (split left pane).
+    Base,
+}
+
+impl LineOrigin {
+    pub(crate) const fn is_base(self) -> bool {
+        matches!(self, Self::Base)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NoteDraft {
-    pub path: String,
-    pub start_line: u32,
-    pub end_line: u32,
-    pub body: String,
-    pub question: bool,
-    pub file_level: bool,
-    pub address: String,
-    pub side: u8,
-    pub base_lines: bool,
+pub(crate) struct Note {
+    pub(crate) path: String,
+    pub(crate) start_line: u32,
+    pub(crate) end_line: u32,
+    pub(crate) body: String,
+    pub(crate) question: bool,
+    pub(crate) file_level: bool,
+    pub(crate) submitted: bool,
+    pub(crate) address: String,
+    /// 0 is the unified column, the file, or the left pane. 1 is the right pane.
+    pub(crate) side: u8,
+    /// Line numbers belong to the base pane (split left) or the review side.
+    pub(crate) lines: LineOrigin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NoteDraft {
+    pub(crate) path: String,
+    pub(crate) start_line: u32,
+    pub(crate) end_line: u32,
+    pub(crate) body: String,
+    pub(crate) question: bool,
+    pub(crate) file_level: bool,
+    pub(crate) address: String,
+    pub(crate) side: u8,
+    pub(crate) lines: LineOrigin,
 }
 
 impl NoteDraft {
-    pub fn from_lines(path: &str, anchor: u32, head: u32, side: u8, base_lines: bool) -> Self {
+    pub(crate) fn from_lines(
+        path: &str,
+        anchor: u32,
+        head: u32,
+        side: u8,
+        lines: LineOrigin,
+    ) -> Self {
         let (start_line, end_line) = ordered_lines(anchor, head);
         Self {
             path: path.to_owned(),
@@ -41,11 +62,11 @@ impl NoteDraft {
             file_level: false,
             address: crate::symbols::line_note_address(None, path, start_line, end_line),
             side,
-            base_lines,
+            lines,
         }
     }
 
-    pub fn on_file(path: &str) -> Self {
+    pub(crate) fn on_file(path: &str) -> Self {
         Self {
             path: path.to_owned(),
             start_line: 0,
@@ -55,12 +76,12 @@ impl NoteDraft {
             file_level: true,
             address: crate::symbols::line_note_address(None, path, 0, 0),
             side: 0,
-            base_lines: false,
+            lines: LineOrigin::Review,
         }
     }
 }
 
-pub fn ordered_lines(anchor: u32, head: u32) -> (u32, u32) {
+pub(crate) fn ordered_lines(anchor: u32, head: u32) -> (u32, u32) {
     if anchor <= head {
         (anchor, head)
     } else {
@@ -69,7 +90,7 @@ pub fn ordered_lines(anchor: u32, head: u32) -> (u32, u32) {
 }
 
 /// Store a gutter drag or a whole-file note. The note stays in this process.
-pub fn store_range_note(notes: &mut Vec<Note>, draft: &NoteDraft) {
+pub(crate) fn store_range_note(notes: &mut Vec<Note>, draft: &NoteDraft) {
     let (start_line, end_line) = if draft.file_level {
         (0, 0)
     } else {
@@ -90,23 +111,24 @@ pub fn store_range_note(notes: &mut Vec<Note>, draft: &NoteDraft) {
         submitted: false,
         address,
         side: draft.side,
-        base_lines: draft.base_lines,
+        lines: draft.lines,
     });
 }
 
-pub fn mark_submitted_on_this_machine(note: &mut Note) {
+pub(crate) fn mark_submitted_on_this_machine(note: &mut Note) {
     note.submitted = true;
 }
 
 #[cfg(test)]
 mod tests {
+    use super::LineOrigin;
     use super::NoteDraft;
     use super::store_range_note;
 
     #[test]
     fn a_stored_note_orders_its_lines_and_fills_a_missing_address() {
         let mut notes = Vec::new();
-        let mut upward = NoteDraft::from_lines("src/lib.rs", 9, 4, 1, true);
+        let mut upward = NoteDraft::from_lines("src/lib.rs", 9, 4, 1, LineOrigin::Base);
         assert_eq!((upward.start_line, upward.end_line), (4, 9));
         upward.start_line = 9;
         upward.end_line = 4;
@@ -119,8 +141,8 @@ mod tests {
             crate::symbols::line_note_address(None, "src/lib.rs", 4, 9)
         );
         assert_eq!(
-            (stored.side, stored.base_lines, stored.submitted),
-            (1, true, false)
+            (stored.side, stored.lines, stored.submitted),
+            (1, LineOrigin::Base, false)
         );
 
         let mut whole = NoteDraft::on_file("src/lib.rs");

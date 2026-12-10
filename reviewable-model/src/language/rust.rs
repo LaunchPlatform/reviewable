@@ -29,8 +29,11 @@ use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_PARAM;
 use crate::model::ROLE_VARIANT;
 
+/// Tree-sitter language definition for Rust.
+#[derive(Debug)]
 pub struct Rust;
 
+/// Singleton Rust language module.
 pub static LANGUAGE: Rust = Rust;
 
 impl Language for Rust {

@@ -14,10 +14,10 @@ static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 ///
 /// The name carries the process id and a per-process counter, so tests that
 /// run in parallel never share a directory.
-pub struct TempDir(PathBuf);
+pub(crate) struct TempDir(PathBuf);
 
 impl TempDir {
-    pub fn new(label: &str) -> Self {
+    pub(crate) fn new(label: &str) -> Self {
         let serial = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "reviewable-{label}-{}-{serial}",
@@ -29,7 +29,7 @@ impl TempDir {
     }
 
     /// A new directory holding each `(relative path, contents)` pair.
-    pub fn with_files(label: &str, files: &[(&str, &str)]) -> Self {
+    pub(crate) fn with_files(label: &str, files: &[(&str, &str)]) -> Self {
         let dir = Self::new(label);
         for (rel, contents) in files {
             dir.write(rel, contents);
@@ -38,7 +38,7 @@ impl TempDir {
     }
 
     /// Write `contents` at `rel`, creating parent directories.
-    pub fn write(&self, rel: &str, contents: &str) {
+    pub(crate) fn write(&self, rel: &str, contents: &str) {
         let path = self.0.join(rel);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -62,7 +62,7 @@ impl Drop for TempDir {
 }
 
 /// Run the `git` binary in `dir` and fail the test when it exits non-zero.
-pub fn git(dir: &Path, args: &[&str]) {
+pub(crate) fn git(dir: &Path, args: &[&str]) {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)

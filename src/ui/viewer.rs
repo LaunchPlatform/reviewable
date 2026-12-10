@@ -44,7 +44,7 @@ pub(super) struct LineAttachment {
     pub(super) side: u8,
     pub(super) end_line: u32,
     pub(super) file_level: bool,
-    pub(super) base_lines: bool,
+    pub(super) lines: crate::shell::LineOrigin,
     pub(super) order: u32,
     pub(super) key: u64,
     pub(super) editing: bool,
@@ -210,9 +210,9 @@ pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
         items += u32::try_from(note.body_lines).unwrap_or(0);
     }
     items += 1;
-    let rows = items as f32;
+    let rows = f32::from(u16::try_from(items).unwrap_or(u16::MAX));
     // egui inserts the gap between widgets, not after the last one inside the frame.
-    let gaps = items.saturating_sub(1) as f32 * GAP;
+    let gaps = f32::from(u16::try_from(items.saturating_sub(1)).unwrap_or(u16::MAX)) * GAP;
     // A multiline editor is a few pixels taller than a text row.
     let editor_pad = if note.editing { 6.0 } else { 0.0 };
     FRAME * 2.0 + INSET * 2.0 + rows * ROW + gaps + editor_pad
@@ -248,8 +248,7 @@ pub(super) fn layout_document(
             attachments
                 .iter()
                 .find(|note| note.key == block.key)
-                .map(|note| note.order)
-                .unwrap_or(0)
+                .map_or(0, |note| note.order)
         });
     }
 
@@ -344,7 +343,7 @@ fn find_row(mapped: &MappedRows, note: &LineAttachment) -> Option<usize> {
             .iter()
             .rposition(|row| pane_line(row, note.side) == Some(line));
     }
-    if note.base_lines {
+    if note.lines.is_base() {
         if let Some((_, row)) = mapped.omitted.iter().find(|(old, _)| *old == line) {
             return Some(*row);
         }
@@ -387,12 +386,18 @@ mod tests {
     use crate::diff::LineKind;
     use crate::diff::parse_unified;
 
-    fn note(key: u64, side: u8, end_line: u32, order: u32, base_lines: bool) -> LineAttachment {
+    fn note(
+        key: u64,
+        side: u8,
+        end_line: u32,
+        order: u32,
+        lines: crate::shell::LineOrigin,
+    ) -> LineAttachment {
         LineAttachment {
             side,
             end_line,
             file_level: false,
-            base_lines,
+            lines,
             order,
             key,
             editing: false,
@@ -415,7 +420,7 @@ mod tests {
     #[test]
     fn a_range_note_is_a_block_after_that_range() {
         let mapped = map_file(110);
-        let notes = [note(7, 0, 101, 0, false)];
+        let notes = [note(7, 0, 101, 0, crate::shell::LineOrigin::Review)];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 64.0);
         let at = layout
             .strips
@@ -449,7 +454,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![7]
         );
-        assert!(layout.slots[100].gutter.is_empty());
+        assert_eq!(layout.slots[100].gutter, Vec::<u64>::new());
         assert!(layout.slots[100].fold.is_none());
     }
 
@@ -457,7 +462,10 @@ mod tests {
     fn two_notes_on_different_ranges_stay_in_order() {
         let mapped = map_file(60);
         // Stored with the later range first.
-        let notes = [note(1, 0, 40, 0, false), note(2, 0, 12, 1, false)];
+        let notes = [
+            note(1, 0, 40, 0, crate::shell::LineOrigin::Review),
+            note(2, 0, 12, 1, crate::shell::LineOrigin::Review),
+        ];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 30.0);
         assert_eq!(block_keys(&layout), vec![2, 1]);
         let earlier = layout.strip_for_key(2).expect("line 12");
@@ -526,9 +534,9 @@ mod tests {
         assert!(new_41 + 1 < mapped.rows.len());
 
         let notes = [
-            note(3, 0, 42, 2, false),
-            note(2, 0, 21, 1, true),
-            note(1, 0, 40, 0, false),
+            note(3, 0, 42, 2, crate::shell::LineOrigin::Review),
+            note(2, 0, 21, 1, crate::shell::LineOrigin::Base),
+            note(1, 0, 40, 0, crate::shell::LineOrigin::Review),
         ];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 40.0);
         assert_eq!(block_keys(&layout), vec![1, 2, 3]);
@@ -584,13 +592,13 @@ mod tests {
             omitted: Vec::new(),
             columns: 2,
         };
-        let mut file = note(9, 0, 0, 0, false);
+        let mut file = note(9, 0, 0, 0, crate::shell::LineOrigin::Review);
         file.file_level = true;
         let notes = [
             file,
-            note(1, 0, 4, 1, true),
-            note(2, 1, 11, 2, false),
-            note(3, 1, 4, 3, false),
+            note(1, 0, 4, 1, crate::shell::LineOrigin::Base),
+            note(2, 1, 11, 2, crate::shell::LineOrigin::Review),
+            note(3, 1, 4, 3, crate::shell::LineOrigin::Review),
         ];
         let layout = layout_document(&mapped, &notes, 18.0, |_| 24.0);
         assert_eq!(block_keys(&layout), vec![9, 1, 2]);
@@ -624,8 +632,8 @@ mod tests {
     #[test]
     fn two_notes_on_one_line_do_not_leave_a_hole_between_them() {
         let mapped = map_file(20);
-        let first = note(1, 0, 10, 0, false);
-        let mut second = note(2, 0, 10, 1, false);
+        let first = note(1, 0, 10, 0, crate::shell::LineOrigin::Review);
+        let mut second = note(2, 0, 10, 1, crate::shell::LineOrigin::Review);
         second.body_lines = 0;
         let layout = layout_document(&mapped, &[first, second], 18.0, review_block_height);
         let earlier = layout.strip_for_key(1).expect("first note");

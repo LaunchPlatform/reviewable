@@ -1,3 +1,5 @@
+//! Entry point for the Reviewable desktop application.
+
 fn main() -> eframe::Result {
     let path = std::env::args().nth(1);
     let native_options = eframe::NativeOptions {

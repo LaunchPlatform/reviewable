@@ -12,27 +12,33 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Above the name",
-            make: || Box::new(Fixture::new(false)),
+            make: || Box::new(Fixture::new(Placement::Inline)),
         },
         Story {
             group: GROUP,
             name: "Below the name at the top edge",
-            make: || Box::new(Fixture::new(true)),
+            make: || Box::new(Fixture::new(Placement::TopEdge)),
         },
     ]
 }
 
-struct Fixture {
+#[derive(Clone, Copy)]
+enum Placement {
+    Inline,
     /// Paint the name at the very top of the window, so the bar flips below it.
-    top_edge: bool,
+    TopEdge,
+}
+
+struct Fixture {
+    placement: Placement,
     previous: Option<egui::Rect>,
     clicks: usize,
 }
 
 impl Fixture {
-    fn new(top_edge: bool) -> Self {
+    fn new(placement: Placement) -> Self {
         Self {
-            top_edge,
+            placement,
             previous: None,
             clicks: 0,
         }
@@ -45,7 +51,7 @@ impl StoryState for Fixture {
         ui.add_space(64.0);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let color = ui.visuals().text_color();
-        let token = if self.top_edge {
+        let token = if matches!(self.placement, Placement::TopEdge) {
             let origin = egui::pos2(ui.max_rect().right() - 260.0, 12.0);
             let galley = ui
                 .painter()

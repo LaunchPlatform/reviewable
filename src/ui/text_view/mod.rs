@@ -44,14 +44,21 @@ mod wheel;
 pub(super) use cells::PaneFrame;
 pub(super) use cells::line_at;
 pub(super) use cells::painted_cells;
+pub(super) use hover::DragState;
 pub(super) use hover::HoverAnchor;
 pub(super) use hover::HoverHit;
+pub(super) use hover::ScrollActivity;
+pub(super) use hover::ToolbarState;
 pub(super) use hover::anchored_underline;
 pub(super) use hover::finish_hover;
 pub(super) use hover::relocated_token;
 pub(super) use hover::settle_hover;
 pub(super) use hover::toolbar_underline_name;
 pub(in crate::ui) use idents::column_byte;
+#[cfg(test)]
+pub(super) use pointer::ClickKind;
+#[cfg(test)]
+pub(super) use pointer::JumpModifier;
 pub(super) use pointer::ctrl_or_cmd;
 #[cfg(test)]
 pub(super) use pointer::jump_modifiers;
@@ -140,6 +147,104 @@ pub(super) struct Span<'a> {
     tokens: &'a [TokenSpan],
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum HighlightSide {
+    Old,
+    New,
+}
+
+fn paint_center_header(
+    ui: &mut egui::Ui,
+    center: &Center,
+    mode: &mut DiffMode,
+    note_count: usize,
+    cmds: &mut Vec<Cmd>,
+) {
+    ui.horizontal_wrapped(|ui| match center {
+        Center::Diff { path, fallback, .. } => {
+            ui.monospace(path);
+            ui.label("diff");
+            if *fallback {
+                ui.label("Loaded with git.");
+            }
+            ui.selectable_value(mode, DiffMode::Unified, "Unified");
+            ui.selectable_value(mode, DiffMode::Split, "Split");
+            if ui.button("Note on this file").clicked() {
+                cmds.push(Cmd::FileNote);
+            }
+        }
+        Center::File {
+            path, truncated, ..
+        } => {
+            ui.monospace(path);
+            ui.label("Read only");
+            if *truncated {
+                ui.label("Showing the first 1 MB.");
+            }
+            if ui.button("Note on this file").clicked() {
+                cmds.push(Cmd::FileNote);
+            }
+        }
+        Center::None => {
+            ui.label("No file selected");
+        }
+    });
+    if ui.button(format!("Notes ({note_count})")).clicked() {
+        cmds.push(Cmd::ToggleNotes);
+    }
+}
+
+fn paint_center_body(
+    ui: &mut egui::Ui,
+    session: &Session,
+    mode: DiffMode,
+    hunk_at: u32,
+    cmds: &mut Vec<Cmd>,
+    env: &mut PaintEnv<'_>,
+) -> Option<IdentHit> {
+    match &session.center {
+        Center::None => {
+            env.code.viewport = None;
+            ui.label("Pick a changed file, or open one from the file list.");
+            None
+        }
+        Center::Diff { path, parsed, .. } => {
+            if let Some(message) = crate::diff::empty_diff_message(parsed) {
+                env.code.viewport = None;
+                ui.label(message);
+                paint_loose_notes(ui, path, env);
+                return None;
+            }
+            if let Some(note) = &parsed.note {
+                ui.label(note);
+            }
+            let diff_layout = if mode == DiffMode::Split {
+                ui.label("Base on the left. Change on the right.");
+                crate::diff::DiffLayout::Split
+            } else {
+                crate::diff::DiffLayout::Unified
+            };
+            crate::ui::app::events::hunk_bar(ui, &parsed.lines, hunk_at, diff_layout, cmds);
+            show_diff(
+                ui,
+                path,
+                parsed,
+                diff_layout,
+                side(session.highlights.as_ref(), path, HighlightSide::New),
+                side(session.highlights.as_ref(), path, HighlightSide::Old),
+                env,
+            )
+        }
+        Center::File { path, lines, .. } => show_file(
+            ui,
+            path,
+            lines,
+            side(session.highlights.as_ref(), path, HighlightSide::New),
+            env,
+        ),
+    }
+}
+
 pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
     let CenterPaint {
         session,
@@ -180,41 +285,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     };
     code.geoms.clear();
     code.deletion_marks.clear();
-    code.scrolled = false;
+    code.frame.scrolled = false;
     code.viewport = None;
-    let mode = &mut *mode;
-    ui.horizontal_wrapped(|ui| match &session.center {
-        Center::Diff { path, fallback, .. } => {
-            ui.monospace(path);
-            ui.label("diff");
-            if *fallback {
-                ui.label("Loaded with git.");
-            }
-            ui.selectable_value(mode, DiffMode::Unified, "Unified");
-            ui.selectable_value(mode, DiffMode::Split, "Split");
-            if ui.button("Note on this file").clicked() {
-                cmds.push(Cmd::FileNote);
-            }
-        }
-        Center::File {
-            path, truncated, ..
-        } => {
-            ui.monospace(path);
-            ui.label("Read only");
-            if *truncated {
-                ui.label("Showing the first 1 MB.");
-            }
-            if ui.button("Note on this file").clicked() {
-                cmds.push(Cmd::FileNote);
-            }
-        }
-        Center::None => {
-            ui.label("No file selected");
-        }
-    });
-    if ui.button(format!("Notes ({note_count})")).clicked() {
-        cmds.push(Cmd::ToggleNotes);
-    }
+    paint_center_header(ui, &session.center, mode, note_count, cmds);
     let drawn = view_key(session, *mode);
     if code.view_key != drawn {
         code.view_key = drawn;
@@ -223,127 +296,33 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code.deletion_marks.clear();
         *open_deletion = None;
     }
-    match &session.center {
-        Center::None => {
-            code.viewport = None;
-            ui.label("Pick a changed file, or open one from the file list.");
-            None
-        }
-        Center::Diff { path, parsed, .. } => {
-            if let Some(message) = crate::diff::empty_diff_message(parsed) {
-                code.viewport = None;
-                ui.label(message);
-                let mut env = PaintEnv {
-                    code,
-                    pointer: pointer_frame(ui.ctx()),
-                    line: session.highlight_line,
-                    index: session.index_ready.then_some(&session.index),
-                    pulse,
-                    scroll_line,
-                    split_ratio,
-                    divider,
-                    track,
-                    tab_id,
-                    occurrence,
-                    symbol_marks,
-                    pin_washes,
-                    pins,
-                    gutter_span,
-                    find_hits,
-                    find_active,
-                    find_frame,
-                    gutter_extra: 0.0,
-                    open_deletion,
-                    deletion_popup,
-                    notes,
-                    hover_bar,
-                    prior_viewport,
-                };
-                paint_loose_notes(ui, path, &mut env);
-                return None;
-            }
-            if let Some(note) = &parsed.note {
-                ui.label(note);
-            }
-            let split = *mode == DiffMode::Split;
-            if split {
-                ui.label("Base on the left. Change on the right.");
-            }
-            crate::ui::app::events::hunk_bar(ui, &parsed.lines, hunk_at, split, cmds);
-            let mut env = PaintEnv {
-                code,
-                pointer: pointer_frame(ui.ctx()),
-                line: session.highlight_line,
-                index: session.index_ready.then_some(&session.index),
-                pulse,
-                scroll_line,
-                split_ratio,
-                divider,
-                track,
-                tab_id,
-                occurrence,
-                symbol_marks,
-                pin_washes,
-                pins,
-                gutter_span,
-                find_hits,
-                find_active,
-                find_frame,
-                gutter_extra: 0.0,
-                open_deletion,
-                deletion_popup,
-                notes,
-                hover_bar,
-                prior_viewport,
-            };
-            show_diff(
-                ui,
-                path,
-                parsed,
-                split,
-                side(session.highlights.as_ref(), path, true),
-                side(session.highlights.as_ref(), path, false),
-                &mut env,
-            )
-        }
-        Center::File { path, lines, .. } => {
-            let mut ignored_divider = None;
-            let mut ignored_track = None;
-            let mut env = PaintEnv {
-                code,
-                pointer: pointer_frame(ui.ctx()),
-                line: session.highlight_line,
-                index: session.index_ready.then_some(&session.index),
-                pulse,
-                scroll_line,
-                split_ratio,
-                divider: &mut ignored_divider,
-                track: &mut ignored_track,
-                tab_id,
-                occurrence,
-                symbol_marks,
-                pin_washes,
-                pins,
-                gutter_span,
-                find_hits,
-                find_active,
-                find_frame,
-                gutter_extra: 0.0,
-                open_deletion,
-                deletion_popup,
-                notes,
-                hover_bar,
-                prior_viewport,
-            };
-            show_file(
-                ui,
-                path,
-                lines,
-                side(session.highlights.as_ref(), path, true),
-                &mut env,
-            )
-        }
-    }
+    let mut env = PaintEnv {
+        code,
+        pointer: pointer_frame(ui.ctx()),
+        line: session.highlight_line,
+        index: session.index_ready.then_some(&session.index),
+        pulse,
+        scroll_line,
+        split_ratio,
+        divider,
+        track,
+        tab_id,
+        occurrence,
+        symbol_marks,
+        pin_washes,
+        pins,
+        gutter_span,
+        find_hits,
+        find_active,
+        find_frame,
+        gutter_extra: 0.0,
+        open_deletion,
+        deletion_popup,
+        notes,
+        hover_bar,
+        prior_viewport,
+    };
+    paint_center_body(ui, session, *mode, hunk_at, cmds, &mut env)
 }
 
 pub(super) fn empty_state(ui: &mut egui::Ui) {
@@ -352,20 +331,50 @@ pub(super) fn empty_state(ui: &mut egui::Ui) {
     ui.label("Type a path above, or use Browse.");
 }
 
+fn update_diff_viewport(
+    ui: &egui::Ui,
+    viewport: Option<egui::Rect>,
+    diff_layout: crate::diff::DiffLayout,
+    env: &mut PaintEnv<'_>,
+) {
+    let Some(viewport) = viewport else {
+        *env.track = None;
+        *env.divider = None;
+        return;
+    };
+    if diff_layout == crate::diff::DiffLayout::Split {
+        let inner = (viewport.width() - SPLIT_GAP).max(1.0);
+        let left_w = split_left_width(inner, env.split_ratio);
+        *env.find_frame = Some(PaneFrame::split(viewport, left_w));
+        let x = viewport.left() + left_w + SPLIT_GAP * 0.5;
+        *env.track = Some(viewport);
+        *env.divider = Some(egui::Rect::from_min_max(
+            egui::pos2(x - 3.0, viewport.top()),
+            egui::pos2(x + 3.0, viewport.bottom()),
+        ));
+        ui.painter().vline(
+            x,
+            viewport.y_range(),
+            egui::Stroke::new(1.0, egui::Color32::from_gray(96)),
+        );
+    } else {
+        *env.find_frame = Some(PaneFrame::unified(viewport));
+        *env.track = None;
+        *env.divider = None;
+    }
+}
+
 pub(super) fn show_diff(
     ui: &mut egui::Ui,
     path: &str,
     parsed: &ParsedDiff,
-    split: bool,
+    diff_layout: crate::diff::DiffLayout,
     new_side: Option<&Highlighted>,
     old_side: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let unified = if split {
-        None
-    } else {
-        Some(crate::diff::unified_model(&parsed.lines))
-    };
+    let split = diff_layout == crate::diff::DiffLayout::Split;
+    let unified = (!split).then(|| crate::diff::unified_model(&parsed.lines));
     if let Some(model) = &unified {
         let stale = env
             .open_deletion
@@ -425,55 +434,27 @@ pub(super) fn show_diff(
                 }
             }
             super::viewer::Strip::Block { key, span, .. } => {
-                paint_block_strip(ui, placed, span, key, env, split);
+                paint_block_strip(ui, placed, span, key, env, diff_layout);
                 None
             }
         },
     );
     remember_scroll(env.code, viewport, offset);
-    if let Some(viewport) = viewport {
-        if split {
-            let inner = (viewport.width() - SPLIT_GAP).max(1.0);
-            let left_w = split_left_width(inner, env.split_ratio);
-            *env.find_frame = Some(PaneFrame::split(viewport, left_w));
-            let x = viewport.left() + left_w + SPLIT_GAP * 0.5;
-            *env.track = Some(viewport);
-            *env.divider = Some(egui::Rect::from_min_max(
-                egui::pos2(x - 3.0, viewport.top()),
-                egui::pos2(x + 3.0, viewport.bottom()),
-            ));
-            ui.painter().vline(
-                x,
-                viewport.y_range(),
-                egui::Stroke::new(1.0, egui::Color32::from_gray(96)),
-            );
-        } else {
-            *env.find_frame = Some(PaneFrame::unified(viewport));
-            *env.track = None;
-            *env.divider = None;
-        }
-    } else {
-        *env.track = None;
-        *env.divider = None;
-    }
-    if let Some(model) = &unified {
-        let open = *env.open_deletion;
-        let anchor = open.and_then(|index| {
-            env.code
-                .deletion_marks
-                .iter()
-                .find(|mark| mark.index == index)
-                .map(|mark| mark.rect)
-        });
-        if let Some(index) = open
-            && let Some(anchor) = anchor
-            && let Some(mark) = model.marks.get(index)
-        {
-            let (rect, deleted) = show_deletion_frame(ui, anchor, mark, env.tab_id, index, path);
-            *env.deletion_popup = Some(rect);
-            if deleted.is_some() {
-                return deleted;
-            }
+    update_diff_viewport(ui, viewport, diff_layout, env);
+    if let Some(model) = &unified
+        && let Some(index) = *env.open_deletion
+        && let Some(anchor) = env
+            .code
+            .deletion_marks
+            .iter()
+            .find(|mark| mark.index == index)
+            .map(|mark| mark.rect)
+        && let Some(mark) = model.marks.get(index)
+    {
+        let (rect, deleted) = show_deletion_frame(ui, anchor, mark, env.tab_id, index, path);
+        *env.deletion_popup = Some(rect);
+        if deleted.is_some() {
+            return deleted;
         }
     }
     hit
@@ -524,7 +505,7 @@ pub(super) fn show_file(
                 paint_row(ui, path, index, &[span], env)
             }
             super::viewer::Strip::Block { key, span, .. } => {
-                paint_block_strip(ui, placed, span, key, env, false);
+                paint_block_strip(ui, placed, span, key, env, crate::diff::DiffLayout::Unified);
                 None
             }
         },
@@ -603,24 +584,22 @@ pub(super) fn line_tokens(hl: Option<&Highlighted>, line_no: Option<u32>) -> &[T
         return &[];
     };
     hl.lines
-        .get(no.saturating_sub(1) as usize)
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
+        .get(crate::idx(no.saturating_sub(1)))
+        .map_or(&[], Vec::as_slice)
 }
 
 pub(super) fn side<'a>(
     highlights: Option<&'a FileHighlights>,
     path: &str,
-    new_side: bool,
+    which: HighlightSide,
 ) -> Option<&'a Highlighted> {
     let highlights = highlights?;
     if highlights.path != path {
         return None;
     }
-    if new_side {
-        highlights.new_side.as_ref()
-    } else {
-        highlights.old_side.as_ref()
+    match which {
+        HighlightSide::New => highlights.new_side.as_ref(),
+        HighlightSide::Old => highlights.old_side.as_ref(),
     }
 }
 

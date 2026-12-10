@@ -31,22 +31,22 @@ use crate::worktree::skip_dir;
 const MAX_FILES: usize = 1_500;
 
 #[derive(Debug)]
-pub struct IndexedSource {
-    pub path: String,
-    pub blob_id: String,
-    pub grammar: String,
-    pub model: PackedFile,
-    pub source: String,
+pub(super) struct IndexedSource {
+    pub(super) path: String,
+    pub(super) blob_id: String,
+    pub(super) grammar: String,
+    pub(super) model: PackedFile,
+    pub(super) source: String,
 }
 
-pub struct WorktreeIndex {
-    pub files: Vec<IndexedSource>,
-    pub tree: TreeModel,
-    pub files_skipped: usize,
-    pub truncated: bool,
+pub(super) struct WorktreeIndex {
+    pub(super) files: Vec<IndexedSource>,
+    pub(super) tree: TreeModel,
+    pub(super) files_skipped: usize,
+    pub(super) truncated: bool,
 }
 
-pub fn index_worktree(root: &Path, cache: Option<&Cache>) -> WorktreeIndex {
+pub(super) fn index_worktree(root: &Path, cache: Option<&Cache>) -> WorktreeIndex {
     let hash = repo_hash(root);
     let mut paths = Vec::new();
     let mut truncated = false;
@@ -201,7 +201,7 @@ fn read_source(path: &Path) -> Option<String> {
         return None;
     }
     let bytes = fs::read(path).ok()?;
-    if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
+    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_FILE_BYTES) || bytes.contains(&0) {
         return None;
     }
     Some(match String::from_utf8(bytes) {

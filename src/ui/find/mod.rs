@@ -16,6 +16,7 @@ pub use bar::FindMatch;
 pub use bar::FindModel;
 pub use bar::FindReport;
 pub use bar::show;
+pub use search::CaseMatching;
 pub use search::TextHit;
 pub use search::find_in_line;
 pub use search::search;

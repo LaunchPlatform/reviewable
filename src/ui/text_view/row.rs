@@ -15,8 +15,14 @@ use super::idents::path_keyword_at_byte;
 use super::idents::path_keyword_at_cursor;
 use super::idents::path_keywords;
 use super::idents::scan_idents;
+use super::pointer::ClickKind;
+use super::pointer::CodeActivity;
+use super::pointer::JumpModifier;
+use super::pointer::OriginFallback;
 use super::pointer::PointerClaim;
 use super::pointer::PointerIntent;
+use super::pointer::PointerOwnership;
+use super::pointer::PointerTarget;
 use super::pointer::hover_code_cursor;
 use super::pointer::pointer_intent;
 use super::pointer::pointer_reaches_code;
@@ -24,6 +30,7 @@ use super::pointer::pointer_wants_jump;
 use super::pointer::press_started_in_code;
 use super::pointer::response_owns_pointer;
 use super::selection::SelPaint;
+use super::selection::SelectionExtend;
 use super::selection::apply_press;
 use super::selection::char_at;
 use super::selection::paint_text_selection;
@@ -46,28 +53,440 @@ use crate::ui::PinColor;
 use crate::ui::RowGeom;
 use crate::ui::SymbolPin;
 use crate::ui::TextLoc;
+use std::sync::Arc;
 
-pub(super) fn paint_row(
-    ui: &mut egui::Ui,
-    file: &str,
+#[derive(Clone, Copy)]
+pub(super) enum LineHighlight {
+    Normal,
+    Active { pulse: f32 },
+}
+
+struct SpanContext<'a> {
+    file: &'a str,
     row: usize,
-    spans: &[Span<'_>],
+    side: u8,
+    split: bool,
+    span_rect: egui::Rect,
+    text_pos: egui::Pos2,
+    galley: &'a egui::Galley,
+}
+
+fn handle_span_pointer(
+    ctx: &SpanContext<'_>,
+    span: &Span<'_>,
+    ownership: PointerOwnership,
     env: &mut PaintEnv<'_>,
+) {
+    let over_text = env
+        .pointer
+        .pos
+        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x >= ctx.text_pos.x);
+    let over_gutter = env
+        .pointer
+        .pos
+        .is_some_and(|pos| ctx.span_rect.contains(pos) && pos.x < ctx.text_pos.x);
+    let target = if over_text {
+        PointerTarget::Text
+    } else if over_gutter {
+        PointerTarget::Gutter
+    } else {
+        PointerTarget::None
+    };
+    let activity = if env
+        .code
+        .selection
+        .is_some_and(|selection| selection.dragging)
+    {
+        CodeActivity::Selecting
+    } else {
+        CodeActivity::Idle
+    };
+    let claim = PointerClaim {
+        button: env.pointer.button,
+        ownership,
+        target,
+        activity,
+        click: env.pointer.click,
+        jump: env.pointer.modifiers.jump,
+        alt: env.pointer.modifiers.alt,
+        suppress: env.code.frame.suppress_press,
+    };
+    if env.pointer.click == ClickKind::Double
+        && !env.pointer.modifiers.jump
+        && pointer_reaches_code(&claim)
+        && over_text
+        && let Some(pos) = env.pointer.pos
+    {
+        let col = char_at(ctx.galley, ctx.text_pos, pos);
+        if let Some(selection) = word_selection(span.text, col, ctx.row, ctx.side) {
+            env.code.selection = Some(selection);
+            env.code.focused = true;
+            env.code.frame.pressed_inside = true;
+        }
+    } else if pointer_intent(claim) == PointerIntent::SelectText
+        && let Some(pos) = env.pointer.pos
+    {
+        let extend = if env.pointer.modifiers.shift {
+            SelectionExtend::Extend
+        } else {
+            SelectionExtend::Replace
+        };
+        apply_press(
+            &mut env.code.selection,
+            LocHit {
+                loc: TextLoc {
+                    row: ctx.row,
+                    col: char_at(ctx.galley, ctx.text_pos, pos),
+                },
+                side: ctx.side,
+            },
+            extend,
+        );
+        if !env.pointer.button.down
+            && let Some(selection) = &mut env.code.selection
+        {
+            selection.dragging = false;
+        }
+        env.code.focused = true;
+        env.code.frame.pressed_inside = true;
+    }
+}
+
+fn paint_span_visuals(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    ctx: &SpanContext<'_>,
+    span: &Span<'_>,
+    spans: &[Span<'_>],
+    galley: &Arc<egui::Galley>,
+    env: &PaintEnv<'_>,
+) {
+    let highlight = if env.line.is_some() && env.line == span.nav_line {
+        LineHighlight::Active { pulse: env.pulse }
+    } else {
+        LineHighlight::Normal
+    };
+    let (bg, fg) = line_colors(span.kind, highlight);
+    if bg != egui::Color32::TRANSPARENT {
+        painter.rect_filled(ctx.span_rect, 0.0, bg);
+    }
+    if let Some((marked_side, start, end)) = env.gutter_span
+        && marked_side == ctx.side
+        && let Some(line_no) = span.no
+        && (start..=end).contains(&line_no)
+    {
+        painter.rect_filled(
+            note_line_band(ctx.span_rect, ctx.text_pos.x),
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
+        );
+    }
+    painter.text(
+        egui::pos2(
+            ctx.span_rect.left() + env.gutter_extra + 4.0,
+            ctx.span_rect.top() + 1.0,
+        ),
+        egui::Align2::LEFT_TOP,
+        gutter_label(span.kind, span.no),
+        egui::FontId::monospace(CODE_SIZE),
+        egui::Color32::from_gray(145),
+    );
+    if let Some(name) = env.occurrence {
+        paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
+    }
+    let link = ui.visuals().hyperlink_color;
+    let quiet = quiet_occurrence_color(link);
+    let frame = occurrence_frame(link);
+    let mut covered = Vec::new();
+    for wash in env.pin_washes {
+        for (start, end) in pin_ranges(env.index, ctx.file, &wash.marks, span, spans) {
+            if in_string_or_comment(span.text, span.tokens, start, end) {
+                continue;
+            }
+            covered.push((start, end));
+            paint_token_wash(
+                painter,
+                ctx.galley,
+                ctx.text_pos,
+                start,
+                end,
+                wash.color.fill(),
+                Some(wash.color.frame()),
+            );
+        }
+    }
+    for (start, end) in mark_ranges(env.symbol_marks, span, spans) {
+        if in_string_or_comment(span.text, span.tokens, start, end) {
+            continue;
+        }
+        if covered
+            .iter()
+            .any(|range| ranges_overlap(*range, (start, end)))
+        {
+            continue;
+        }
+        paint_token_wash(
+            painter,
+            ctx.galley,
+            ctx.text_pos,
+            start,
+            end,
+            quiet,
+            Some(frame),
+        );
+    }
+    if !env.find_hits.is_empty() {
+        paint_find_hits(
+            painter,
+            ctx.galley,
+            ctx.text_pos,
+            ctx.span_rect,
+            env.find_hits,
+            env.find_active,
+            (ctx.row, ctx.side),
+        );
+    }
+    painter.galley(ctx.text_pos, Arc::clone(galley), fg);
+    paint_text_selection(
+        painter,
+        &SelPaint {
+            galley: ctx.galley,
+            origin: ctx.text_pos,
+            row_rect: ctx.span_rect,
+            text: span.text,
+            row: ctx.row,
+            side: ctx.side,
+            selection: env.code.selection,
+            focused: env.code.focused,
+        },
+    );
+}
+
+fn span_activation(
+    pointer: super::pointer::PointerFrame,
+    definition: crate::shell::LocalDefinition,
+) -> SymbolActivation {
+    let modifiers = if pointer.modifiers.alt {
+        crate::shell::ClickModifiers::Alt
+    } else if pointer.modifiers.jump {
+        crate::shell::ClickModifiers::CtrlOrCmd
+    } else {
+        crate::shell::ClickModifiers::None
+    };
+    let click = match pointer.click {
+        ClickKind::Double => crate::shell::ClickCount::Double,
+        ClickKind::Single => crate::shell::ClickCount::Single,
+    };
+    symbol_activation(modifiers, click, definition)
+}
+
+fn inspect_span_ident(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    pointer: Option<egui::Pos2>,
+    ctx: &SpanContext<'_>,
+    span: &Span<'_>,
+    env: &mut PaintEnv<'_>,
+    saw_secondary_ident: &mut bool,
 ) -> Option<IdentHit> {
-    let available = ui.available_width().max(1.0);
+    let pos = pointer?;
+    if !ctx.span_rect.contains(pos) || pos.x < ctx.text_pos.x {
+        return None;
+    }
+    let (name, start, end) = jump_token(
+        span.text,
+        ctx.galley,
+        pos - ctx.text_pos,
+        env.index,
+        ctx.file,
+        span.nav_line,
+    )?;
+    if env.pointer.modifiers.jump
+        && let Some(line_no) = span.nav_line
+        && let Some(index) = env.index
+        && hovered_underline_names(
+            span.text,
+            span.tokens,
+            index,
+            ctx.file,
+            line_no,
+            Some(&name),
+            Some(column_byte(span.text, start)),
+        )
+        .iter()
+        .any(|found| found == &name)
+    {
+        paint_underline(ui, ctx.galley, ctx.text_pos, start, end);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let token = token_rect(ctx.galley, ctx.text_pos, start, end);
+    let byte = column_byte(span.text, start);
+    let role = span.nav_line.map_or(NameRole::Value, |line_no| {
+        env.index.map_or(NameRole::Value, |index| {
+            index.role_at(ctx.file, line_no, byte)
+        })
+    });
+    let linkable = span.nav_line.is_some_and(|line_no| {
+        env.index.is_some_and(|index| {
+            !in_string_or_comment(span.text, span.tokens, start, end)
+                && index
+                    .resolve_at_byte(&name, ctx.file, line_no, byte)
+                    .is_some_and(|resolved| resolved.unique)
+        })
+    });
+    let definition = if linkable {
+        crate::shell::LocalDefinition::Present
+    } else {
+        crate::shell::LocalDefinition::Missing
+    };
+    let activation = span_activation(env.pointer, definition);
+    let column = span.nav_line.map(|_| byte);
+    let layout = if ctx.split {
+        crate::diff::DiffLayout::Split
+    } else {
+        crate::diff::DiffLayout::Unified
+    };
+    let explain = crate::ui::explain::explain_pane_for_span(layout, ctx.side, span.kind);
+    if response.secondary_clicked() {
+        env.code.menu_ident = Some(MenuIdent {
+            name: name.clone(),
+            file: ctx.file.to_owned(),
+            line: span.nav_line,
+            column,
+            role,
+            explain,
+            removed_line: (span.kind == Some(LineKind::Removed)).then(|| span.text.to_owned()),
+        });
+        *saw_secondary_ident = true;
+    }
+    let jump_mod = if env.pointer.modifiers.jump {
+        JumpModifier::Active
+    } else {
+        JumpModifier::None
+    };
+    Some(IdentHit {
+        name,
+        file: ctx.file.to_owned(),
+        line: span.nav_line,
+        column,
+        start,
+        end,
+        side: ctx.side,
+        token,
+        role,
+        explain,
+        jump: response.clicked()
+            && activation == SymbolActivation::LocalJump
+            && pointer_wants_jump(jump_mod, env.pointer.click),
+        new_tab: response.clicked() && activation == SymbolActivation::NewTab,
+        removed_line: (span.kind == Some(LineKind::Removed)).then(|| span.text.to_owned()),
+    })
+}
+
+fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
+    let show_menu = selection_nonempty(env.code.selection)
+        || env.code.menu_ident.is_some()
+        || response.secondary_clicked()
+        || response.context_menu_opened();
+    if !show_menu {
+        return;
+    }
+    response.context_menu(|ui| {
+        let can_copy = selection_nonempty(env.code.selection);
+        if ui
+            .add_enabled(can_copy, egui::Button::new("Copy"))
+            .clicked()
+        {
+            env.code.copy_menu = true;
+            ui.close();
+        }
+        let mut showed_colors = false;
+        if let Some(ident) = env.code.menu_ident.clone() {
+            if menu_offers_call_path(env.index, &ident) && ui.button("Call path to here").clicked()
+            {
+                env.code.menu_pick = Some(MenuPick::CallPath {
+                    name: ident.name.clone(),
+                    file: ident.file.clone(),
+                    line: ident.line,
+                    explain: ident.explain,
+                });
+                ui.close();
+            }
+            if ui.button("Open definition").clicked() {
+                env.code.menu_pick = Some(MenuPick::Open {
+                    name: ident.name.clone(),
+                    file: ident.file.clone(),
+                    line: ident.line,
+                    column: ident.column,
+                    new_tab: false,
+                    role: ident.role,
+                    explain: ident.explain,
+                });
+                ui.close();
+            }
+            if ui.button("Open in new tab").clicked() {
+                env.code.menu_pick = Some(MenuPick::Open {
+                    name: ident.name.clone(),
+                    file: ident.file.clone(),
+                    line: ident.line,
+                    column: ident.column,
+                    new_tab: true,
+                    role: ident.role,
+                    explain: ident.explain,
+                });
+                ui.close();
+            }
+            if let Some(address) = menu_pin_address(env.index, &ident) {
+                showed_colors = true;
+                ui.separator();
+                let current = pinned_color(env.pins, &ident.file, &address);
+                if let Some(choice) = paint_pin_row(ui, current) {
+                    env.code.menu_pick = Some(match choice {
+                        PinRowChoice::Color(color) => MenuPick::Pin {
+                            file: ident.file.clone(),
+                            address,
+                            color,
+                        },
+                        PinRowChoice::Clear => MenuPick::ClearPin {
+                            file: ident.file,
+                            address,
+                        },
+                    });
+                    ui.close();
+                }
+            }
+        }
+        if !env.pins.is_empty() {
+            if !showed_colors {
+                ui.separator();
+            }
+            if ui.button("Clear highlights").clicked() {
+                env.code.menu_pick = Some(MenuPick::ClearPins);
+                ui.close();
+            }
+        }
+    });
+}
+
+fn layout_row_spans(
+    ui: &egui::Ui,
+    spans: &[Span<'_>],
+    available: f32,
+    gutter_extra: f32,
+    split_ratio: f32,
+) -> (Vec<Arc<egui::Galley>>, Vec<f32>, f32) {
     let split = spans.len() > 1;
-    let gutter_extra = env.gutter_extra;
     let galleys: Vec<_> = spans
         .iter()
         .map(|span| {
-            let (_bg, fg) = line_colors(span.kind, false, 0.0);
+            let (_bg, fg) = line_colors(span.kind, LineHighlight::Normal);
             ui.painter()
                 .layout_job(code_job(span.text, span.tokens, fg))
         })
         .collect();
     let widths: Vec<f32> = if split {
         let inner = (available - SPLIT_GAP).max(1.0);
-        let left = split_left_width(inner, env.split_ratio);
+        let left = split_left_width(inner, split_ratio);
         vec![left, (inner - left).max(1.0)]
     } else {
         galleys
@@ -80,21 +499,44 @@ pub(super) fn paint_row(
     } else {
         widths.iter().copied().sum::<f32>().max(available)
     };
+    (galleys, widths, total)
+}
+
+pub(super) fn paint_row(
+    ui: &mut egui::Ui,
+    file: &str,
+    row: usize,
+    spans: &[Span<'_>],
+    env: &mut PaintEnv<'_>,
+) -> Option<IdentHit> {
+    let available = ui.available_width().max(1.0);
+    let split = spans.len() > 1;
+    let gutter_extra = env.gutter_extra;
+    let (galleys, widths, total) =
+        layout_row_spans(ui, spans, available, gutter_extra, env.split_ratio);
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click_and_drag());
     let row_owns = response_owns_pointer(&response);
     // The viewport rect is stored after these rows paint, so it is empty here.
     // The row response is the press that began on this row. A scrollbar or a
     // nav button has its own response, and this one stays idle.
+    let fallback = if env.pointer.button.pressed || env.pointer.click == ClickKind::Double {
+        OriginFallback::UsePos
+    } else {
+        OriginFallback::Strict
+    };
     let press_in_code = row_owns
         || press_started_in_code(
             env.pointer.press_origin,
             env.pointer.pos,
-            env.pointer.pressed || env.pointer.double,
+            fallback,
             env.code.viewport,
         );
-    let other_owns = env.pointer.pointer_in_use && !row_owns;
-    let font = egui::FontId::monospace(CODE_SIZE);
+    let ownership = PointerOwnership {
+        press_in_code,
+        code_owns_pointer: row_owns,
+        other_owns_pointer: env.pointer.pointer_in_use && !row_owns,
+    };
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());
@@ -105,7 +547,7 @@ pub(super) fn paint_row(
         let side = u8::try_from(index).unwrap_or(u8::MAX);
         let span_rect =
             egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, ROW_H));
-        let painter = ui
+        let span_painter = ui
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
         let text_pos = egui::pos2(
@@ -115,255 +557,36 @@ pub(super) fn paint_row(
         if let Some(pos) = pointer {
             hover_code_cursor(ui, pos, span_rect, text_pos.x, span.no);
         }
-        let over_text = env
-            .pointer
-            .pos
-            .is_some_and(|pos| span_rect.contains(pos) && pos.x >= text_pos.x);
-        let over_gutter = env
-            .pointer
-            .pos
-            .is_some_and(|pos| span_rect.contains(pos) && pos.x < text_pos.x);
-        let claim = PointerClaim {
-            pressed: env.pointer.pressed,
-            down: env.pointer.down,
-            released: env.pointer.released,
-            press_in_code,
-            code_owns_pointer: row_owns,
-            other_owns_pointer: other_owns,
-            over_text,
-            over_gutter,
-            selecting: env
-                .code
-                .selection
-                .is_some_and(|selection| selection.dragging),
-            noting: false,
-            jump: env.pointer.jump,
-            alt: env.pointer.alt,
-            double_click: env.pointer.double,
-            suppress: env.code.suppress_press,
+        let ctx = SpanContext {
+            file,
+            row,
+            side,
+            split,
+            span_rect,
+            text_pos,
+            galley: &galley,
         };
-        if env.pointer.double
-            && !env.pointer.jump
-            && pointer_reaches_code(&claim)
-            && over_text
-            && let Some(pos) = env.pointer.pos
-        {
-            let col = char_at(&galley, text_pos, pos);
-            if let Some(selection) = word_selection(span.text, col, row, side) {
-                env.code.selection = Some(selection);
-                env.code.focused = true;
-                env.code.pressed_inside = true;
-            }
-        } else if pointer_intent(claim) == PointerIntent::SelectText
-            && let Some(pos) = env.pointer.pos
-        {
-            apply_press(
-                &mut env.code.selection,
-                LocHit {
-                    loc: TextLoc {
-                        row,
-                        col: char_at(&galley, text_pos, pos),
-                    },
-                    side,
-                },
-                env.pointer.shift,
-            );
-            if !env.pointer.down
-                && let Some(selection) = &mut env.code.selection
-            {
-                selection.dragging = false;
-            }
-            env.code.focused = true;
-            env.code.pressed_inside = true;
-        }
+        handle_span_pointer(&ctx, span, ownership, env);
         env.code.geoms.push(RowGeom {
             id: response.id,
             row,
             side,
             origin: text_pos,
             rect: span_rect,
-            galley: galley.clone(),
+            galley: Arc::clone(&galley),
             line_no: span.no,
         });
-        let highlighted = env.line.is_some() && env.line == span.nav_line;
-        let pulse = if highlighted { env.pulse } else { 0.0 };
-        let (bg, fg) = line_colors(span.kind, highlighted, pulse);
-        if bg != egui::Color32::TRANSPARENT {
-            painter.rect_filled(span_rect, 0.0, bg);
-        }
-        if let Some((marked_side, start, end)) = env.gutter_span
-            && marked_side == side
-            && let Some(line_no) = span.no
-            && (start..=end).contains(&line_no)
-        {
-            painter.rect_filled(
-                note_line_band(span_rect, text_pos.x),
-                0.0,
-                egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
-            );
-        }
-        painter.text(
-            egui::pos2(span_rect.left() + gutter_extra + 4.0, span_rect.top() + 1.0),
-            egui::Align2::LEFT_TOP,
-            gutter_label(span.kind, span.no),
-            font.clone(),
-            egui::Color32::from_gray(145),
-        );
-        if let Some(name) = env.occurrence {
-            paint_occurrences(&painter, &galley, text_pos, span.text, name);
-        }
-        let link = ui.visuals().hyperlink_color;
-        let quiet = quiet_occurrence_color(link);
-        let frame = occurrence_frame(link);
-        let mut covered = Vec::new();
-        for wash in env.pin_washes {
-            for (start, end) in pin_ranges(env.index, file, &wash.marks, span, spans) {
-                if in_string_or_comment(span.text, span.tokens, start, end) {
-                    continue;
-                }
-                covered.push((start, end));
-                paint_token_wash(
-                    &painter,
-                    &galley,
-                    text_pos,
-                    start,
-                    end,
-                    wash.color.fill(),
-                    Some(wash.color.frame()),
-                );
-            }
-        }
-        for (start, end) in mark_ranges(env.symbol_marks, span, spans) {
-            if in_string_or_comment(span.text, span.tokens, start, end) {
-                continue;
-            }
-            if covered
-                .iter()
-                .any(|range| ranges_overlap(*range, (start, end)))
-            {
-                continue;
-            }
-            paint_token_wash(&painter, &galley, text_pos, start, end, quiet, Some(frame));
-        }
-        if !env.find_hits.is_empty() {
-            paint_find_hits(
-                &painter,
-                &galley,
-                text_pos,
-                span_rect,
-                env.find_hits,
-                env.find_active,
-                (row, side),
-            );
-        }
-        painter.galley(text_pos, galley.clone(), fg);
-        paint_text_selection(
-            &painter,
-            &SelPaint {
-                galley: &galley,
-                origin: text_pos,
-                row_rect: span_rect,
-                text: span.text,
-                row,
-                side,
-                selection: env.code.selection,
-                focused: env.code.focused,
-            },
-        );
-        if env.pointer.jump
-            && let Some(line_no) = span.nav_line
-            && let Some(index) = env.index
-            && let Some(pos) = pointer
-            && span_rect.contains(pos)
-            && pos.x >= text_pos.x
-            && let Some((name, start, end)) = jump_token(
-                span.text,
-                &galley,
-                pos - text_pos,
-                env.index,
-                file,
-                span.nav_line,
-            )
-            && hovered_underline_names(
-                span.text,
-                span.tokens,
-                index,
-                file,
-                line_no,
-                Some(&name),
-                Some(column_byte(span.text, start)),
-            )
-            .iter()
-            .any(|found| found == &name)
-        {
-            paint_underline(ui, &galley, text_pos, start, end);
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if let Some(pos) = pointer
-            && span_rect.contains(pos)
-            && pos.x >= text_pos.x
-            && let Some((name, start, end)) = jump_token(
-                span.text,
-                &galley,
-                pos - text_pos,
-                env.index,
-                file,
-                span.nav_line,
-            )
-        {
-            let token = token_rect(&galley, text_pos, start, end);
-            let byte = column_byte(span.text, start);
-            let role = span.nav_line.map_or(NameRole::Value, |line_no| {
-                env.index
-                    .map(|index| index.role_at(file, line_no, byte))
-                    .unwrap_or(NameRole::Value)
-            });
-            let linkable = span.nav_line.is_some_and(|line_no| {
-                env.index.is_some_and(|index| {
-                    !in_string_or_comment(span.text, span.tokens, start, end)
-                        && index
-                            .resolve_at_byte(&name, file, line_no, byte)
-                            .is_some_and(|resolved| resolved.unique)
-                })
-            });
-            let activation = symbol_activation(
-                env.pointer.alt,
-                env.pointer.jump,
-                env.pointer.double,
-                linkable,
-            );
-            let column = span.nav_line.map(|_| byte);
-            let explain = crate::ui::explain::explain_pane_for_span(split, side, span.kind);
-            if response.secondary_clicked() {
-                env.code.menu_ident = Some(MenuIdent {
-                    name: name.clone(),
-                    file: file.to_owned(),
-                    line: span.nav_line,
-                    column,
-                    role,
-                    explain,
-                    removed_line: (span.kind == Some(LineKind::Removed))
-                        .then(|| span.text.to_owned()),
-                });
-                saw_secondary_ident = true;
-            }
-            hit = Some(IdentHit {
-                name,
-                file: file.to_owned(),
-                line: span.nav_line,
-                column,
-                start,
-                end,
-                side,
-                token,
-                role,
-                explain,
-                jump: response.clicked()
-                    && activation == SymbolActivation::LocalJump
-                    && pointer_wants_jump(env.pointer.jump, env.pointer.double),
-                new_tab: response.clicked() && activation == SymbolActivation::NewTab,
-                removed_line: (span.kind == Some(LineKind::Removed)).then(|| span.text.to_owned()),
-            });
+        paint_span_visuals(ui, &span_painter, &ctx, span, spans, &galley, env);
+        if let Some(found) = inspect_span_ident(
+            ui,
+            &response,
+            pointer,
+            &ctx,
+            span,
+            env,
+            &mut saw_secondary_ident,
+        ) {
+            hit = Some(found);
         }
         x += width;
         if split && index == 0 {
@@ -373,88 +596,7 @@ pub(super) fn paint_row(
     if response.secondary_clicked() && !saw_secondary_ident {
         env.code.menu_ident = None;
     }
-    let show_menu = selection_nonempty(env.code.selection)
-        || env.code.menu_ident.is_some()
-        || response.secondary_clicked()
-        || response.context_menu_opened();
-    if show_menu {
-        response.context_menu(|ui| {
-            let can_copy = selection_nonempty(env.code.selection);
-            if ui
-                .add_enabled(can_copy, egui::Button::new("Copy"))
-                .clicked()
-            {
-                env.code.copy_menu = true;
-                ui.close();
-            }
-            let mut showed_colors = false;
-            if let Some(ident) = env.code.menu_ident.clone() {
-                if menu_offers_call_path(env.index, &ident)
-                    && ui.button("Call path to here").clicked()
-                {
-                    env.code.menu_pick = Some(MenuPick::CallPath {
-                        name: ident.name.clone(),
-                        file: ident.file.clone(),
-                        line: ident.line,
-                        explain: ident.explain,
-                    });
-                    ui.close();
-                }
-                if ui.button("Open definition").clicked() {
-                    env.code.menu_pick = Some(MenuPick::Open {
-                        name: ident.name.clone(),
-                        file: ident.file.clone(),
-                        line: ident.line,
-                        column: ident.column,
-                        new_tab: false,
-                        role: ident.role,
-                        explain: ident.explain,
-                    });
-                    ui.close();
-                }
-                if ui.button("Open in new tab").clicked() {
-                    env.code.menu_pick = Some(MenuPick::Open {
-                        name: ident.name.clone(),
-                        file: ident.file.clone(),
-                        line: ident.line,
-                        column: ident.column,
-                        new_tab: true,
-                        role: ident.role,
-                        explain: ident.explain,
-                    });
-                    ui.close();
-                }
-                if let Some(address) = menu_pin_address(env.index, &ident) {
-                    showed_colors = true;
-                    ui.separator();
-                    let current = pinned_color(env.pins, &ident.file, &address);
-                    if let Some(choice) = paint_pin_row(ui, current) {
-                        env.code.menu_pick = Some(match choice {
-                            PinRowChoice::Color(color) => MenuPick::Pin {
-                                file: ident.file.clone(),
-                                address,
-                                color,
-                            },
-                            PinRowChoice::Clear => MenuPick::ClearPin {
-                                file: ident.file,
-                                address,
-                            },
-                        });
-                        ui.close();
-                    }
-                }
-            }
-            if !env.pins.is_empty() {
-                if !showed_colors {
-                    ui.separator();
-                }
-                if ui.button("Clear highlights").clicked() {
-                    env.code.menu_pick = Some(MenuPick::ClearPins);
-                    ui.close();
-                }
-            }
-        });
-    }
+    show_code_context_menu(&response, env);
     hit
 }
 
@@ -485,7 +627,7 @@ pub(super) fn paint_pin_row(ui: &mut egui::Ui, current: Option<PinColor>) -> Opt
     let mut choice = None;
     ui.label("Keep highlight");
     let gap = 4.0;
-    let count = PinColor::ALL.len() as f32;
+    let count = crate::count_f32(PinColor::ALL.len());
     let width = count * COLOR_BOX + count * gap + 18.0;
     ui.allocate_ui_with_layout(
         egui::vec2(width, COLOR_BOX.max(18.0)),
@@ -493,14 +635,19 @@ pub(super) fn paint_pin_row(ui: &mut egui::Ui, current: Option<PinColor>) -> Opt
         |ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for color in PinColor::ALL {
-                if color_box(ui, color, current == Some(color)).clicked() {
+                let selection = if current == Some(color) {
+                    BoxSelection::Selected
+                } else {
+                    BoxSelection::Unselected
+                };
+                if color_box(ui, color, selection).clicked() {
                     choice = Some(PinRowChoice::Color(color));
                 }
             }
-            if current.is_some() && clear_icon(ui, true).clicked() {
+            if current.is_some() && clear_icon(ui, IconState::Enabled).clicked() {
                 choice = Some(PinRowChoice::Clear);
             } else if current.is_none() {
-                let _ = clear_icon(ui, false);
+                let _ = clear_icon(ui, IconState::Disabled);
             }
         },
     );
@@ -509,14 +656,26 @@ pub(super) fn paint_pin_row(ui: &mut egui::Ui, current: Option<PinColor>) -> Opt
 
 const COLOR_BOX: f32 = 16.0;
 
-fn color_box(ui: &mut egui::Ui, color: PinColor, selected: bool) -> egui::Response {
+#[derive(Clone, Copy)]
+enum BoxSelection {
+    Unselected,
+    Selected,
+}
+
+#[derive(Clone, Copy)]
+enum IconState {
+    Disabled,
+    Enabled,
+}
+
+fn color_box(ui: &mut egui::Ui, color: PinColor, selection: BoxSelection) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(COLOR_BOX, COLOR_BOX), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(rect, 3.0, color.solid());
-        if selected {
+        if matches!(selection, BoxSelection::Selected) {
             painter.rect_stroke(
                 rect,
                 3.0,
@@ -528,7 +687,8 @@ fn color_box(ui: &mut egui::Ui, color: PinColor, selected: bool) -> egui::Respon
     response
 }
 
-fn clear_icon(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+fn clear_icon(ui: &mut egui::Ui, state: IconState) -> egui::Response {
+    let enabled = matches!(state, IconState::Enabled);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
     let response = if enabled {
         response
@@ -596,8 +756,8 @@ pub(super) fn code_job(
     }
     let mut cursor = 0usize;
     for token in tokens {
-        let start = (token.start as usize).min(text.len());
-        let end = (token.end as usize).min(text.len());
+        let start = crate::idx(token.start).min(text.len());
+        let end = crate::idx(token.end).min(text.len());
         if end <= cursor
             || start >= text.len()
             || !text.is_char_boundary(start)
@@ -942,11 +1102,10 @@ pub(super) fn token_rect(
 
 pub(super) fn line_colors(
     kind: Option<LineKind>,
-    highlight: bool,
-    pulse: f32,
+    highlight: LineHighlight,
 ) -> (egui::Color32, egui::Color32) {
-    if highlight {
-        let boost = (pulse.clamp(0.0, 1.0) * 48.0) as u8;
+    if let LineHighlight::Active { pulse } = highlight {
+        let boost = super::super::kit::clamped_u8(pulse.clamp(0.0, 1.0) * 48.0);
         return (
             egui::Color32::from_rgb(36 + boost, 64 + boost / 2, 112 + boost.min(36)),
             egui::Color32::from_rgb(232, 238, 255),

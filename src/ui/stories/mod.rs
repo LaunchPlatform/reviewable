@@ -17,15 +17,28 @@ mod trust;
 
 /// What a story keeps between frames. `ui` draws the component and any story controls.
 pub trait StoryState {
+    /// Paints one frame of the story inside `ui`.
     fn ui(&mut self, ui: &mut egui::Ui);
 }
 
 /// One entry in the storybook. `make` builds fresh state, so a story can be reset.
 #[derive(Clone, Copy)]
 pub struct Story {
+    /// Section heading that groups related stories in the sidebar.
     pub group: &'static str,
+    /// Display name of this story within its group.
     pub name: &'static str,
+    /// Factory that constructs a fresh [`StoryState`] instance.
     pub make: fn() -> Box<dyn StoryState>,
+}
+
+impl std::fmt::Debug for Story {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Story")
+            .field("group", &self.group)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Every story, in the order the browser lists them. Groups stay contiguous.
@@ -63,7 +76,7 @@ pub fn run_story(story: &Story, frames: usize) {
     for frame in 0..frames {
         let input = egui::RawInput {
             screen_rect: Some(screen),
-            time: Some(frame as f64 / 60.0),
+            time: Some(f64::from(u32::try_from(frame).unwrap_or(u32::MAX)) / 60.0),
             ..Default::default()
         };
         let output = ctx.run_ui(input, |ui| stage(ui, story, state.as_mut()));
@@ -76,6 +89,15 @@ pub struct Browser {
     stories: Vec<Story>,
     selected: usize,
     state: Box<dyn StoryState>,
+}
+
+impl std::fmt::Debug for Browser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Browser")
+            .field("story_count", &self.stories.len())
+            .field("selected", &self.selected)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Browser {

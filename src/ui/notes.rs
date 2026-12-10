@@ -80,7 +80,7 @@ pub(super) fn inline_attachments(
             side: note.side,
             end_line: note.end_line,
             file_level: note.file_level,
-            base_lines: note.base_lines,
+            lines: note.lines,
             order: u32::try_from(index).unwrap_or(u32::MAX - 1),
             key: u64::try_from(index).unwrap_or(0),
             editing: false,
@@ -93,7 +93,7 @@ pub(super) fn inline_attachments(
             side: draft.side,
             end_line: draft.end_line,
             file_level: draft.file_level,
-            base_lines: draft.base_lines,
+            lines: draft.lines,
             order: u32::MAX,
             key: DRAFT_KEY,
             editing: true,
@@ -298,7 +298,13 @@ mod tests {
 
     #[test]
     fn an_empty_draft_does_not_reserve_a_window() {
-        let draft = NoteDraft::from_lines("src/ui/notes.rs", 38, 38, 0, false);
+        let draft = NoteDraft::from_lines(
+            "src/ui/notes.rs",
+            38,
+            38,
+            0,
+            crate::shell::LineOrigin::Review,
+        );
         let attachment = inline_attachments("src/ui/notes.rs", &[], Some(&draft));
         let reserved = review_block_height(&attachment[0]);
         let mut notes = Vec::new();

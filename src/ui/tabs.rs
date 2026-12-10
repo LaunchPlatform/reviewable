@@ -8,21 +8,38 @@ use super::JumpLoad;
 /// A jump keeps the whole file, same as selecting the file from the change list.
 pub(super) const JUMP_DIFF_CONTEXT: u32 = crate::git::FULL_FILE_CONTEXT;
 
+#[derive(Clone, Copy)]
+pub(super) enum JumpSource {
+    Diff,
+    File,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TabTarget {
+    Current,
+    NewTab,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RestoreScroll {
+    Keep,
+    Force,
+}
+
 /// A jump that starts in the diff asks for a diff of the target file.
-pub(super) fn jump_load(from_diff: bool, path: &str, line: u32, name: &str) -> JumpLoad {
-    if from_diff {
-        JumpLoad::Diff {
+pub(super) fn jump_load(source: JumpSource, path: &str, line: u32, name: &str) -> JumpLoad {
+    match source {
+        JumpSource::Diff => JumpLoad::Diff {
             path: path.to_owned(),
             line,
             name: name.to_owned(),
             context: JUMP_DIFF_CONTEXT,
-        }
-    } else {
-        JumpLoad::File {
+        },
+        JumpSource::File => JumpLoad::File {
             path: path.to_owned(),
             line,
             name: name.to_owned(),
-        }
+        },
     }
 }
 
@@ -71,17 +88,16 @@ impl super::ReviewApp {
         path: &str,
         line: u32,
         name: &str,
-        from_diff: bool,
+        source: JumpSource,
     ) -> crate::shell::ViewSnapshot {
         let mut view = self.capture();
         if view.path != path {
             view.split_ratio = 0.5;
         }
         path.clone_into(&mut view.path);
-        view.kind = if from_diff {
-            crate::shell::ViewKind::Diff
-        } else {
-            crate::shell::ViewKind::File
+        view.kind = match source {
+            JumpSource::Diff => crate::shell::ViewKind::Diff,
+            JumpSource::File => crate::shell::ViewKind::File,
         };
         view.line = line;
         name.clone_into(&mut view.name);
@@ -117,33 +133,37 @@ impl super::ReviewApp {
         }
     }
 
-    pub(super) fn navigate(&mut self, dest: crate::shell::ViewSnapshot, new_tab: bool) {
+    pub(super) fn navigate(&mut self, dest: &crate::shell::ViewSnapshot, target: TabTarget) {
         self.sync_tab();
-        if new_tab {
-            self.tabs.open_new(dest.clone());
-            self.selections.push(None);
-            self.restore(&dest, None, true);
-        } else {
-            self.tabs.record_jump(dest.clone());
-            self.restore(&dest, None, true);
+        match target {
+            TabTarget::NewTab => {
+                self.tabs.open_new(dest.clone());
+                self.selections.push(None);
+                self.restore(dest, None, RestoreScroll::Force);
+            }
+            TabTarget::Current => {
+                self.tabs.record_jump(dest.clone());
+                self.restore(dest, None, RestoreScroll::Force);
+            }
         }
     }
 
     /// Record `dest` as the current visit. An exact match of the current entry is left as it is.
-    pub(super) fn remember_visit(&mut self, dest: crate::shell::ViewSnapshot) {
+    pub(super) fn remember_visit(&mut self, dest: &crate::shell::ViewSnapshot) {
         self.sync_tab();
-        if self.tabs.active().view.same_place(&dest) {
+        if self.tabs.active().view.same_place(dest) {
             return;
         }
-        self.navigate(dest, false);
+        self.navigate(dest, TabTarget::Current);
     }
 
     pub(super) fn restore(
         &mut self,
         view: &crate::shell::ViewSnapshot,
         selection: Option<CodeSelection>,
-        force_scroll: bool,
+        scroll_mode: RestoreScroll,
     ) {
+        let force_scroll = matches!(scroll_mode, RestoreScroll::Force);
         self.restoring = true;
         self.diff_mode = if view.split {
             DiffMode::Split
@@ -169,7 +189,7 @@ impl super::ReviewApp {
                 }
                 crate::shell::ViewKind::Diff => {
                     if let Some(line) = scroll {
-                        match jump_load(true, &view.path, line, &view.name) {
+                        match jump_load(JumpSource::Diff, &view.path, line, &view.name) {
                             JumpLoad::Diff {
                                 path,
                                 line,
@@ -255,7 +275,7 @@ impl super::ReviewApp {
         let Some(previous) = self.tabs.go_back() else {
             return;
         };
-        self.restore(&previous, None, true);
+        self.restore(&previous, None, RestoreScroll::Force);
     }
 
     pub(super) fn select_earlier_visit(&mut self, index: usize) {
@@ -263,7 +283,7 @@ impl super::ReviewApp {
         let Some(view) = self.tabs.select_earlier(index) else {
             return;
         };
-        self.restore(&view, None, true);
+        self.restore(&view, None, RestoreScroll::Force);
     }
 
     pub(super) fn select_later_visit(&mut self, index: usize) {
@@ -271,7 +291,7 @@ impl super::ReviewApp {
         let Some(view) = self.tabs.select_later(index) else {
             return;
         };
-        self.restore(&view, None, true);
+        self.restore(&view, None, RestoreScroll::Force);
     }
 
     pub(super) fn go_forward_tab(&mut self) {
@@ -279,7 +299,7 @@ impl super::ReviewApp {
         let Some(next) = self.tabs.go_forward() else {
             return;
         };
-        self.restore(&next, None, true);
+        self.restore(&next, None, RestoreScroll::Force);
     }
 
     pub(super) fn select_tab(&mut self, index: usize) {
@@ -291,7 +311,7 @@ impl super::ReviewApp {
             return;
         };
         let selection = self.selections.get(index).copied().flatten();
-        self.restore(&view, selection, false);
+        self.restore(&view, selection, RestoreScroll::Keep);
     }
 
     pub(super) fn close_tab(&mut self, index: usize) {
@@ -309,15 +329,17 @@ impl super::ReviewApp {
             .get(self.tabs.active_index())
             .copied()
             .flatten();
-        self.restore(&view, selection, false);
+        self.restore(&view, selection, RestoreScroll::Keep);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::JumpSource;
+
     #[test]
     fn diff_origin_jump_asks_for_a_diff() {
-        match super::jump_load(true, "src/lib.rs", 12, "added") {
+        match super::jump_load(JumpSource::Diff, "src/lib.rs", 12, "added") {
             super::super::JumpLoad::Diff {
                 path,
                 line,
@@ -331,7 +353,7 @@ mod tests {
             }
             super::super::JumpLoad::File { .. } => panic!("a diff jump must ask for a diff"),
         }
-        match super::jump_load(false, "src/lib.rs", 4, "kept") {
+        match super::jump_load(JumpSource::File, "src/lib.rs", 4, "kept") {
             super::super::JumpLoad::File { path, line, name } => {
                 assert_eq!(path, "src/lib.rs");
                 assert_eq!(line, 4);

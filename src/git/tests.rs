@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 
 use reviewable_model::ObjectHash;
@@ -5,6 +6,7 @@ use reviewable_model::ObjectHash;
 use crate::test_support::TempDir;
 use crate::test_support::git;
 
+use super::DiffRange;
 use super::FileListMark;
 use super::FileStat;
 use super::compare;
@@ -61,10 +63,24 @@ fn feature_branch_lists_the_changed_file() {
             removed: 0
         }
     );
-    let diff = super::file_diff(&repo.root, "main", "feature", "src/lib.rs", true).unwrap();
+    let diff = super::file_diff(
+        &repo.root,
+        "main",
+        "feature",
+        "src/lib.rs",
+        DiffRange::ThreeDot,
+    )
+    .unwrap();
     assert!(diff.text.contains("fn added()"), "{}", diff.text);
     assert!(!diff.used_binary);
-    let same = super::file_diff(&repo.root, "main", "feature", "notes.txt", true).unwrap();
+    let same = super::file_diff(
+        &repo.root,
+        "main",
+        "feature",
+        "notes.txt",
+        DiffRange::ThreeDot,
+    )
+    .unwrap();
     assert!(!same.used_binary);
     let parsed = crate::diff::parse_unified(&same.text);
     assert!(parsed.rows.iter().any(|row| {
@@ -113,7 +129,10 @@ fn git_numstat_counts_text_and_marks_rename_and_binary() {
     git(&temp, &["add", "."]);
     git(&temp, &["commit", "-m", "base"]);
     git(&temp, &["switch", "-c", "feature"]);
-    let rewritten: String = (0..12).map(|index| format!("n{index}\n")).collect();
+    let mut rewritten = String::new();
+    for index in 0..12 {
+        let _ = writeln!(rewritten, "n{index}");
+    }
     fs::write(temp.join("src/git.rs"), rewritten).unwrap();
     git(&temp, &["mv", "old.rs", "new.rs"]);
     fs::write(temp.join("pic.bin"), [0, 255]).unwrap();
@@ -191,7 +210,7 @@ fn a_nul_in_the_middle_of_a_buffer_is_binary() {
         super::unified::diff_sides(Some(&text), Some(&nulled), super::FULL_FILE_CONTEXT).unwrap();
     let parsed = crate::diff::parse_unified(&binary);
     assert!(parsed.binary);
-    assert!(parsed.lines.is_empty());
+    assert!(parsed.lines.is_empty(), "binary diff has no text lines");
 }
 
 #[test]
@@ -240,7 +259,7 @@ fn added_file_numstat_3296_is_not_an_empty_diff() {
     git(&temp, &["switch", "-c", "feature"]);
     let mut body = String::new();
     for n in 1..=3296 {
-        body.push_str(&format!("fn line_{n}() {{}}\n"));
+        let _ = writeln!(body, "fn line_{n}() {{}}");
     }
     fs::write(temp.join("src/ui.rs"), &body).unwrap();
     git(&temp, &["add", "src/ui.rs"]);
@@ -259,7 +278,8 @@ fn added_file_numstat_3296_is_not_an_empty_diff() {
         }
         other => panic!("expected +3296 line counts, got {other:?}"),
     }
-    let diff = super::file_diff(&temp, "main", "feature", "src/ui.rs", true).unwrap();
+    let diff =
+        super::file_diff(&temp, "main", "feature", "src/ui.rs", DiffRange::ThreeDot).unwrap();
     let parsed = crate::diff::parse_unified(&diff.text);
     let added_lines = parsed
         .lines
@@ -298,7 +318,7 @@ fn whole_file_keeps_unchanged_lines_around_a_change() {
     init_repo(&temp);
     let mut before = String::new();
     for n in 1..=40 {
-        before.push_str(&format!("line {n}\n"));
+        let _ = writeln!(before, "line {n}");
     }
     fs::write(temp.join("notes.txt"), &before).unwrap();
     git(&temp, &["add", "notes.txt"]);
@@ -309,7 +329,8 @@ fn whole_file_keeps_unchanged_lines_around_a_change() {
     git(&temp, &["add", "notes.txt"]);
     git(&temp, &["commit", "-m", "edit"]);
 
-    let diff = super::file_diff(&temp, "main", "feature", "notes.txt", true).unwrap();
+    let diff =
+        super::file_diff(&temp, "main", "feature", "notes.txt", DiffRange::ThreeDot).unwrap();
     let parsed = crate::diff::parse_unified(&diff.text);
     assert!(
         parsed
@@ -347,7 +368,8 @@ fn lines_inserted_at_the_start_stay_in_the_diff() {
     git(&temp, &["add", "notes.txt"]);
     git(&temp, &["commit", "-m", "insert"]);
 
-    let diff = super::file_diff(&temp, "main", "feature", "notes.txt", true).unwrap();
+    let diff =
+        super::file_diff(&temp, "main", "feature", "notes.txt", DiffRange::ThreeDot).unwrap();
     let parsed = crate::diff::parse_unified(&diff.text);
     assert!(
         parsed
@@ -464,8 +486,10 @@ fn gitoxide_and_the_binary_agree_on_a_diverged_history() {
     );
 
     for path in ["src/lib.rs", "new.txt", "gone.txt"] {
-        let cli = super::cli::file_diff(&root, "main", "feature", path, true, 3).unwrap();
-        let gix = super::oxide::file_diff(&root, "main", "feature", path, true, 3).unwrap();
+        let cli =
+            super::cli::file_diff(&root, "main", "feature", path, DiffRange::ThreeDot, 3).unwrap();
+        let gix = super::oxide::file_diff(&root, "main", "feature", path, DiffRange::ThreeDot, 3)
+            .unwrap();
         assert_eq!(diff_body(&gix), diff_body(&cli), "{path}");
     }
 

@@ -130,8 +130,19 @@ fn step_hover(
     hit: Option<super::hover::HoverHit>,
     toolbar: egui::Rect,
 ) -> Option<crate::ui::Hover> {
-    let settled = super::hover::settle_hover(hover, Some(pos), hit, false, false);
-    super::hover::finish_hover(settled, Some(pos), Some(toolbar), false)
+    let settled = super::hover::settle_hover(
+        hover,
+        Some(pos),
+        hit,
+        super::hover::DragState::Idle,
+        super::hover::ScrollActivity::Steady,
+    );
+    super::hover::finish_hover(
+        settled,
+        Some(pos),
+        Some(toolbar),
+        super::hover::ScrollActivity::Steady,
+    )
 }
 #[test]
 fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
@@ -152,10 +163,16 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         explain: None,
     });
     let kept = super::hover::finish_hover(
-        super::hover::settle_hover(open, Some(outside), None, false, true),
+        super::hover::settle_hover(
+            open,
+            Some(outside),
+            None,
+            super::hover::DragState::Idle,
+            super::hover::ScrollActivity::Scrolled,
+        ),
         Some(outside),
         Some(toolbar),
-        true,
+        super::hover::ScrollActivity::Scrolled,
     );
     let kept = kept.expect("scroll keeps the symbol");
     assert_eq!(kept.name, "greet");
@@ -163,10 +180,16 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
     assert_eq!(kept.side, 1);
     assert!(
         super::hover::finish_hover(
-            super::hover::settle_hover(Some(kept), Some(outside), None, false, false),
+            super::hover::settle_hover(
+                Some(kept),
+                Some(outside),
+                None,
+                super::hover::DragState::Idle,
+                super::hover::ScrollActivity::Steady,
+            ),
             Some(outside),
             Some(toolbar),
-            false,
+            super::hover::ScrollActivity::Steady,
         )
         .is_none()
     );
@@ -232,7 +255,7 @@ class Box {
     .unwrap()
         + 1;
     let call_col = u32::try_from(call.find("put").unwrap()).unwrap();
-    assert!(
+    assert_eq!(
         super::row::hovered_underline_names(
             call,
             &[],
@@ -241,8 +264,8 @@ class Box {
             call_line,
             Some("put"),
             Some(call_col),
-        )
-        .is_empty()
+        ),
+        Vec::<String>::new()
     );
 }
 #[test]
@@ -267,9 +290,9 @@ fn greet() {
     };
     assert_eq!(names(Some("message")), vec!["message".to_owned()]);
     assert_eq!(names(Some("greet")), vec!["greet".to_owned()]);
-    assert!(names(None).is_empty());
-    assert!(names(Some("let")).is_empty());
-    assert!(names(Some("plain")).is_empty());
+    assert_eq!(names(None), Vec::<String>::new());
+    assert_eq!(names(Some("let")), Vec::<String>::new());
+    assert_eq!(names(Some("plain")), Vec::<String>::new());
 }
 #[test]
 fn double_click_inside_show_cursor_selects_that_word_only() {
@@ -294,9 +317,18 @@ fn double_click_inside_show_cursor_selects_that_word_only() {
         super::selection::range_text(&[unicode], wide.anchor, wide.head),
         "名前_2"
     );
-    assert!(!super::pointer::pointer_wants_jump(true, true));
-    assert!(super::pointer::pointer_wants_jump(true, false));
-    assert!(!super::pointer::pointer_wants_jump(false, true));
+    assert!(!super::pointer::pointer_wants_jump(
+        super::pointer::JumpModifier::Active,
+        super::pointer::ClickKind::Double,
+    ));
+    assert!(super::pointer::pointer_wants_jump(
+        super::pointer::JumpModifier::Active,
+        super::pointer::ClickKind::Single,
+    ));
+    assert!(!super::pointer::pointer_wants_jump(
+        super::pointer::JumpModifier::None,
+        super::pointer::ClickKind::Double,
+    ));
 }
 #[test]
 fn a_scroll_moves_the_hover_with_the_text_or_hides_it() {
@@ -330,9 +362,14 @@ fn a_scroll_moves_the_hover_with_the_text_or_hides_it() {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0));
     let origin = egui::pos2(90.0, 220.0);
     let delta = egui::vec2(0.0, -64.0);
-    let before_row = hover_geom(origin, 134, 0, galley.clone());
-    let after_row = hover_geom(origin + delta, 134, 0, galley.clone());
-    let other_line = hover_geom(egui::pos2(90.0, 300.0), 200, 0, galley.clone());
+    let before_row = hover_geom(origin, 134, 0, std::sync::Arc::clone(&galley));
+    let after_row = hover_geom(origin + delta, 134, 0, std::sync::Arc::clone(&galley));
+    let other_line = hover_geom(
+        egui::pos2(90.0, 300.0),
+        200,
+        0,
+        std::sync::Arc::clone(&galley),
+    );
     let cached = super::hover::relocated_token(anchor, &[before_row], viewport).expect("on screen");
     let drawn = super::hover::relocated_token(anchor, &[other_line, after_row], viewport)
         .expect("still on screen");
@@ -347,9 +384,19 @@ fn a_scroll_moves_the_hover_with_the_text_or_hides_it() {
     let (bar_after, _) = crate::ui::hover_toolbar::toolbar_anchor(drawn, screen);
     assert!((bar_after.x - bar_before.x - delta.x).abs() < 0.5);
     assert!((bar_after.y - bar_before.y - delta.y).abs() < 0.5);
-    let above = hover_geom(egui::pos2(90.0, 8.0), 134, 0, galley.clone());
+    let above = hover_geom(
+        egui::pos2(90.0, 8.0),
+        134,
+        0,
+        std::sync::Arc::clone(&galley),
+    );
     assert!(super::hover::relocated_token(anchor, &[above], viewport).is_none());
-    let below = hover_geom(egui::pos2(90.0, 700.0), 134, 0, galley.clone());
+    let below = hover_geom(
+        egui::pos2(90.0, 700.0),
+        134,
+        0,
+        std::sync::Arc::clone(&galley),
+    );
     assert!(super::hover::relocated_token(anchor, &[below], viewport).is_none());
     let other_side = hover_geom(origin, 134, 1, galley);
     assert!(super::hover::relocated_token(anchor, &[other_side], viewport).is_none());
@@ -399,10 +446,17 @@ fn toolbar_underline_stays_on_the_anchored_symbol() {
     assert!(super::hover::hover_region(token, bar).contains(gap));
     assert!(super::hover::hover_region(token, bar).contains(bar.center()));
     assert_eq!(
-        super::hover::toolbar_underline_name(Some("show_cursor"), true).as_deref(),
+        super::hover::toolbar_underline_name(Some("show_cursor"), super::hover::ToolbarState::Open)
+            .as_deref(),
         Some("show_cursor")
     );
-    assert!(super::hover::toolbar_underline_name(Some("show_cursor"), false).is_none());
+    assert!(
+        super::hover::toolbar_underline_name(
+            Some("show_cursor"),
+            super::hover::ToolbarState::Closed,
+        )
+        .is_none()
+    );
     let segment = super::hover::anchored_underline(token);
     assert!((segment[0].x - token.left()).abs() < 0.1);
     assert!((segment[1].x - token.right()).abs() < 0.1);
@@ -512,7 +566,11 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         let address = reviewable_model::address::parse(&mark.address).unwrap();
         assert_eq!(address.line(), Some(mark.line));
         assert!(mark.address.starts_with("reviewable://commit/"));
-        let cmd = crate::ui::app::events::hunk_reveal(mark, false, Some(&unified));
+        let cmd = crate::ui::app::events::hunk_reveal(
+            mark,
+            crate::diff::DiffLayout::Unified,
+            Some(&unified),
+        );
         let crate::ui::Cmd::RevealHunk { line, row, nav } = cmd else {
             panic!("hunk buttons reveal a viewport row");
         };
@@ -520,7 +578,10 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         assert_eq!(nav, unified.rows[mark.unified_row].new_no);
         let index = super::document::scrolled_row(row, rows).unwrap();
         assert_eq!(index, mark.unified_row);
-        assert_eq!(row, crate::diff::hunk_scroll_row(mark, false));
+        assert_eq!(
+            row,
+            crate::diff::hunk_scroll_row(mark, crate::diff::DiffLayout::Unified)
+        );
         landed.push(index);
         current = mark.line;
     }
@@ -531,7 +592,8 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         Some(beta.unified_row)
     );
 
-    let split = crate::ui::app::events::hunk_reveal(&marks[1], true, None);
+    let split =
+        crate::ui::app::events::hunk_reveal(&marks[1], crate::diff::DiffLayout::Split, None);
     let crate::ui::Cmd::RevealHunk { row, nav, .. } = split else {
         panic!("split reveal");
     };
@@ -540,7 +602,7 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         super::document::scrolled_row(row, parsed.rows.len()),
         Some(marks[1].split_row)
     );
-    assert_ne!(marks[1].split_row, (marks[1].line as usize) - 1);
+    assert_ne!(marks[1].split_row, crate::idx(marks[1].line) - 1);
 }
 
 #[test]
@@ -569,7 +631,11 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
         let Some(mark) = crate::diff::next_hunk(&marks, current) else {
             break;
         };
-        let cmd = crate::ui::app::events::hunk_reveal(mark, false, Some(&unified));
+        let cmd = crate::ui::app::events::hunk_reveal(
+            mark,
+            crate::diff::DiffLayout::Unified,
+            Some(&unified),
+        );
         let crate::ui::Cmd::RevealHunk { line, row, .. } = cmd else {
             panic!("next hunk reveals a row");
         };
@@ -591,7 +657,8 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
         unified.rows[landed[2].1].text,
         "pub const MAX_BODY_CHECKS: usize = 100;"
     );
-    let split = crate::ui::app::events::hunk_reveal(&marks[1], true, None);
+    let split =
+        crate::ui::app::events::hunk_reveal(&marks[1], crate::diff::DiffLayout::Split, None);
     let crate::ui::Cmd::RevealHunk { row, .. } = split else {
         panic!("split reveal");
     };
@@ -698,19 +765,21 @@ fn next_and_previous_cycle_three_hunks() {
 
 fn code_claim() -> super::pointer::PointerClaim {
     super::pointer::PointerClaim {
-        pressed: true,
-        down: true,
-        released: false,
-        press_in_code: true,
-        code_owns_pointer: true,
-        other_owns_pointer: false,
-        over_text: false,
-        over_gutter: false,
-        selecting: false,
-        noting: false,
+        button: super::pointer::PrimaryButton {
+            pressed: true,
+            down: true,
+            released: false,
+        },
+        ownership: super::pointer::PointerOwnership {
+            press_in_code: true,
+            code_owns_pointer: true,
+            other_owns_pointer: false,
+        },
+        target: super::pointer::PointerTarget::None,
+        activity: super::pointer::CodeActivity::Idle,
+        click: super::pointer::ClickKind::Single,
         jump: false,
         alt: false,
-        double_click: false,
         suppress: false,
     }
 }
@@ -718,18 +787,18 @@ fn code_claim() -> super::pointer::PointerClaim {
 #[test]
 fn code_drag_keeps_selecting_when_the_pointer_crosses_a_bar() {
     let mut claim = code_claim();
-    claim.pressed = false;
-    claim.selecting = true;
-    claim.over_text = true;
+    claim.button.pressed = false;
+    claim.activity = super::pointer::CodeActivity::Selecting;
+    claim.target = super::pointer::PointerTarget::Text;
     assert_eq!(
         super::pointer::pointer_intent(claim),
         super::pointer::PointerIntent::DragText
     );
 
-    claim.over_text = false;
-    claim.code_owns_pointer = false;
-    claim.other_owns_pointer = true;
-    claim.press_in_code = true;
+    claim.target = super::pointer::PointerTarget::None;
+    claim.ownership.code_owns_pointer = false;
+    claim.ownership.other_owns_pointer = true;
+    claim.ownership.press_in_code = true;
     assert_eq!(
         super::pointer::pointer_intent(claim),
         super::pointer::PointerIntent::DragText
@@ -762,10 +831,10 @@ fn a_line_selection_spans_the_pane_not_the_gutter() {
 fn a_three_line_selection_is_full_rows_without_a_gap() {
     let width = 640.0;
     let text_x = super::GUTTER_W + 12.0;
-    let bands: Vec<_> = (0..3)
+    let bands: Vec<_> = (0u16..3)
         .map(|index| {
             let row = egui::Rect::from_min_size(
-                egui::pos2(16.0, 40.0 + index as f32 * super::ROW_H),
+                egui::pos2(16.0, 40.0 + f32::from(index) * super::ROW_H),
                 egui::vec2(width, super::ROW_H),
             );
             super::document::note_line_band(row, text_x)
@@ -880,9 +949,9 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
                 notes: &mut app.notes,
                 draft: &mut app.draft,
                 edit_id: &mut app.note_edit_id,
-                draft_scroll: &mut app.draft_scroll,
-                draft_focus: &mut app.draft_focus,
-                open_list: &mut app.notes_open,
+                draft_scroll: &mut app.note_flags.draft_scroll,
+                draft_focus: &mut app.note_flags.draft_focus,
+                open_list: &mut app.note_flags.open,
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
         },
@@ -1044,8 +1113,7 @@ fn scrollbar_and_nav_presses_do_not_select_text_or_open_a_note() {
 fn self_method_call_is_the_hover_target_and_an_unknown_show_is_not() {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+        .map_or(0, |duration| duration.as_nanos());
     let dir =
         std::env::temp_dir().join(format!("reviewable-ui-self-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -1070,12 +1138,15 @@ fn foreign() {
     let index = crate::symbols::index_repo(&dir);
     let _ = std::fs::remove_dir_all(&dir);
     let call = "        self.poll_index(ctx);";
-    let call_line = source[..source.find(call).unwrap()]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count() as u32
+    let call_line = u32::try_from(
+        source[..source.find(call).unwrap()]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count(),
+    )
+    .unwrap()
         + 1;
-    let call_col = call.find("poll_index").unwrap() as u32;
+    let call_col = u32::try_from(call.find("poll_index").unwrap()).unwrap();
     let method = index
         .symbols
         .iter()
@@ -1099,13 +1170,16 @@ fn foreign() {
         vec!["poll_index".to_owned()]
     );
     let show = "    something.show();";
-    let show_line = source[..source.find(show).unwrap()]
-        .bytes()
-        .filter(|byte| *byte == b'\n')
-        .count() as u32
+    let show_line = u32::try_from(
+        source[..source.find(show).unwrap()]
+            .bytes()
+            .filter(|byte| *byte == b'\n')
+            .count(),
+    )
+    .unwrap()
         + 1;
-    let show_col = show.find("show").unwrap() as u32;
-    assert!(
+    let show_col = u32::try_from(show.find("show").unwrap()).unwrap();
+    assert_eq!(
         super::row::hovered_underline_names(
             show,
             &[],
@@ -1114,8 +1188,8 @@ fn foreign() {
             show_line,
             Some("show"),
             Some(show_col),
-        )
-        .is_empty()
+        ),
+        Vec::<String>::new()
     );
     assert!(
         index
@@ -1150,22 +1224,34 @@ fn wheel_over_the_toolbar_changes_code_scroll_and_a_scrollbar_does_not() {
     assert_eq!(held, offset);
 }
 
+#[derive(Clone, Copy)]
+enum WheelToolbar {
+    Hidden,
+    Visible,
+}
+
+#[derive(Clone, Copy)]
+enum WheelPointer {
+    OverToolbar,
+    OverScrollbar,
+}
+
 #[test]
 fn wheel_over_the_painted_toolbar_scrolls_and_the_scrollbar_stays_the_same() {
-    let over_toolbar = wheel_delta(true, false);
+    let over_toolbar = wheel_delta(WheelToolbar::Visible, WheelPointer::OverToolbar);
     assert!(
         over_toolbar.abs() > 0.5,
         "a wheel whose pointer is inside the toolbar should move the code, got {over_toolbar}"
     );
-    let bar = wheel_delta(false, true);
-    let bar_with_toolbar = wheel_delta(true, true);
+    let bar = wheel_delta(WheelToolbar::Hidden, WheelPointer::OverScrollbar);
+    let bar_with_toolbar = wheel_delta(WheelToolbar::Visible, WheelPointer::OverScrollbar);
     assert!(
         (bar - bar_with_toolbar).abs() < 0.5,
         "a wheel on the scrollbar changed from {bar} to {bar_with_toolbar} when the toolbar was open"
     );
 }
 
-fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
+fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
     let mut app = open_file_app();
     let ctx = egui::Context::default();
     let _ = run_wheel_frame(&mut app, &ctx, 0.20, None, None, None);
@@ -1179,7 +1265,7 @@ fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
         egui::pos2(requested.left(), requested.bottom() + 8.0),
         egui::vec2(48.0, super::ROW_H),
     );
-    let painted = if toolbar {
+    let painted = if matches!(toolbar, WheelToolbar::Visible) {
         let props = crate::ui::hover_toolbar::HoverToolbarProps {
             token,
             previous: None,
@@ -1203,15 +1289,16 @@ fn wheel_delta(toolbar: bool, on_scrollbar: bool) -> f32 {
         None
     };
     let before = app.code.scroll_offset.unwrap_or(egui::Vec2::ZERO);
-    let pointer = if on_scrollbar {
-        let at = egui::pos2(viewport.right() - 4.0, viewport.center().y);
-        assert!(
-            painted.is_none_or(|bar| !bar.contains(at)),
-            "the scrollbar probe must sit outside the toolbar"
-        );
-        at
-    } else {
-        painted.expect("toolbar wheel").center()
+    let pointer = match pointer_target {
+        WheelPointer::OverScrollbar => {
+            let at = egui::pos2(viewport.right() - 4.0, viewport.center().y);
+            assert!(
+                painted.is_none_or(|bar| !bar.contains(at)),
+                "the scrollbar probe must sit outside the toolbar"
+            );
+            at
+        }
+        WheelPointer::OverToolbar => painted.expect("toolbar wheel").center(),
     };
     let _ = run_wheel_frame(
         &mut app,
@@ -1353,10 +1440,7 @@ fn spot(source: &str, needle: &str) -> (u32, usize) {
     )
     .unwrap()
         + 1;
-    let line_start = source[..ui_at]
-        .rfind('\n')
-        .map(|index| index + 1)
-        .unwrap_or(0);
+    let line_start = source[..ui_at].rfind('\n').map_or(0, |index| index + 1);
     let column = source[line_start..ui_at].chars().count();
     (line, column)
 }
@@ -1487,9 +1571,7 @@ fn third() -> bool {
     assert!(split.iter().all(|(color, _)| *color == quiet));
 }
 
-#[test]
-fn doc_comment_mention_marks_that_parameter_and_not_another_split() {
-    let source = "\
+const DOC_COMMENT_TEST_SOURCE: &str = "\
 /// Pane a diff click should fill. `split` is the side-by-side code view.
 /// `side` 0 is the left pane. A context line updates the current commit only.
 pub(super) fn explain_pane_for_span(split: bool, side: u8) -> u8 {
@@ -1538,16 +1620,29 @@ fn shadowed(split: bool) -> i32 {
     split
 }
 ";
+
+fn marks_at_source_line(
+    index: &crate::symbols::SymbolIndex,
+    source: &str,
+    line: &str,
+    name: &str,
+) -> Vec<crate::symbols::SymbolMark> {
+    let line_no = line_number(source, line);
+    let text = source
+        .lines()
+        .nth(crate::idx(line_no).saturating_sub(1))
+        .unwrap_or("");
+    let col = u32::try_from(text.find(name).unwrap_or(0)).unwrap();
+    index.occurrence_marks("src/pane.rs", line_no, col, name)
+}
+
+#[test]
+fn doc_comment_mention_marks_that_parameter_and_not_another_split() {
+    let source = DOC_COMMENT_TEST_SOURCE;
     let dir = crate::test_support::TempDir::with_files("occ-doc", &[("src/pane.rs", source)]);
     let index = crate::symbols::index_repo(&dir);
-    let at = |line: &str, name: &str| -> Vec<crate::symbols::SymbolMark> {
-        let line_no = line_number(source, line);
-        let text = source.lines().nth(line_no as usize - 1).unwrap_or("");
-        let col = u32::try_from(text.find(name).unwrap_or(0)).unwrap();
-        index.occurrence_marks("src/pane.rs", line_no, col, name)
-    };
+    let at = |line: &str, name: &str| marks_at_source_line(&index, source, line, name);
     let doc = "/// Pane a diff click should fill. `split` is the side-by-side code view.";
-    let side_doc = "/// `side` 0 is the left pane. A context line updates the current commit only.";
     let signature = "pub(super) fn explain_pane_for_span(split: bool, side: u8) -> u8 {";
     let use_split = "    if split {";
     let kept = "    let kept = split;";
@@ -1555,11 +1650,9 @@ fn shadowed(split: bool) -> i32 {
     let raw_line = "    let _ = r#\"split\"#;";
     let comment = "    // split in a comment";
     let evenly = "/// split evenly, so neither pane collapses.";
-    let other_doc = "/// `split` is the divider position.";
     let other_let = "    let split = area;";
     let other_use = "    split";
     let struct_doc = "/// `split` is the pair.";
-    let flag_doc = "/// `flag` is set.";
     let inner = "    //! `split` selects the pane.";
     let shadow_doc = "/// `split` is shadowed.";
 
@@ -1568,29 +1661,12 @@ fn shadowed(split: bool) -> i32 {
     let param_line = line_number(source, signature);
     let use_line = line_number(source, use_split);
     let kept_line = line_number(source, kept);
-    assert!(
-        got.contains(&(param_line, "split".to_owned())),
-        "the doc comment names the parameter, got {got:?}"
-    );
-    assert!(
-        got.contains(&(use_line, "split".to_owned())),
-        "the use in the body is that parameter, got {got:?}"
-    );
-    assert!(
-        got.contains(&(kept_line, "split".to_owned())),
-        "a use after a string is still that parameter, got {got:?}"
-    );
+    assert!(got.contains(&(param_line, "split".to_owned())));
+    assert!(got.contains(&(use_line, "split".to_owned())));
+    assert!(got.contains(&(kept_line, "split".to_owned())));
     assert_eq!(got.len(), 3, "only that binding, got {got:?}");
-    assert_eq!(
-        from_doc,
-        at(signature, "split"),
-        "hovering the parameter marks the same binding"
-    );
-    assert_eq!(
-        from_doc,
-        at(use_split, "split"),
-        "hovering the use marks the same binding"
-    );
+    assert_eq!(from_doc, at(signature, "split"));
+    assert_eq!(from_doc, at(use_split, "split"));
     assert_eq!(from_doc, at(kept, "split"));
 
     let absent = [
@@ -1605,121 +1681,88 @@ fn shadowed(split: bool) -> i32 {
         line_number(source, shadow_doc),
         line_number(source, inner),
     ];
-    assert!(
-        got.iter().all(|(line, _)| !absent.contains(line)),
-        "a string, a plain comment, and another function's split stay out, got {got:?}"
-    );
-    assert!(at(string_line, "split").is_empty(), "a string is not a use");
-    assert!(
-        at(raw_line, "split").is_empty(),
-        "a raw string is not a use"
-    );
-    assert!(
-        at(comment, "split").is_empty(),
-        "a plain comment does not light up the binding"
-    );
-    assert!(
-        at(evenly, "split").is_empty(),
-        "a doc comment of another function does not light up this parameter"
-    );
-    assert!(
-        at(struct_doc, "split").is_empty(),
-        "a struct's doc comment does not attach to the next function"
-    );
-    assert!(
-        at(shadow_doc, "split").is_empty(),
-        "two bindings of the same name stay unresolved"
-    );
+    assert!(got.iter().all(|(line, _)| !absent.contains(line)));
+    for skipped in [
+        string_line,
+        raw_line,
+        comment,
+        evenly,
+        struct_doc,
+        shadow_doc,
+    ] {
+        assert!(at(skipped, "split").is_empty(), "{skipped}");
+    }
+    assert_secondary_doc_comment_bindings(&index, source, param_line, use_line, kept_line);
+    assert_doc_comment_washes(source, use_split, use_line, &from_doc);
+}
+
+fn assert_secondary_doc_comment_bindings(
+    index: &crate::symbols::SymbolIndex,
+    source: &str,
+    param_line: u32,
+    use_line: u32,
+    kept_line: u32,
+) {
+    let at = |line: &str, name: &str| marks_at_source_line(index, source, line, name);
+    let side_doc = "/// `side` 0 is the left pane. A context line updates the current commit only.";
+    let other_doc = "/// `split` is the divider position.";
+    let other_let = "    let split = area;";
+    let other_use = "    split";
+    let flag_doc = "/// `flag` is set.";
+    let inner = "    //! `split` selects the pane.";
 
     let side = marked_text(source, &at(side_doc, "side"));
-    assert!(
-        side.contains(&(param_line, "side".to_owned())),
-        "side in the same comment is the side parameter, got {side:?}"
-    );
-    assert!(
-        side.contains(&(
-            line_number(source, "        return side;"),
-            "side".to_owned()
-        )),
-        "the use of side, got {side:?}"
-    );
-    assert!(
-        side.iter().all(|(_, text)| text == "side"),
-        "side must not mark split, got {side:?}"
-    );
+    assert!(side.contains(&(param_line, "side".to_owned())));
+    assert!(side.contains(&(
+        line_number(source, "        return side;"),
+        "side".to_owned(),
+    )));
+    assert!(side.iter().all(|(_, text)| text == "side"));
     assert!(
         side.iter()
-            .all(|(line, _)| *line != use_line && *line != kept_line),
-        "side must not mark split's uses, got {side:?}"
+            .all(|(line, _)| *line != use_line && *line != kept_line)
     );
 
     let other = marked_text(source, &at(other_let, "split"));
-    assert_eq!(
-        at(other_doc, "split"),
-        at(other_let, "split"),
-        "a doc comment names that function's local, not the other parameter"
-    );
-    assert!(
-        other.contains(&(line_number(source, other_let), "split".to_owned())),
-        "the other function's binding, got {other:?}"
-    );
-    assert!(
-        other.contains(&(line_number(source, other_use), "split".to_owned())),
-        "the other function's use, got {other:?}"
-    );
-    assert_eq!(
-        other.len(),
-        2,
-        "not the parameter of explain_pane_for_span, got {other:?}"
-    );
+    assert_eq!(at(other_doc, "split"), at(other_let, "split"));
+    assert!(other.contains(&(line_number(source, other_let), "split".to_owned())));
+    assert!(other.contains(&(line_number(source, other_use), "split".to_owned())));
+    assert_eq!(other.len(), 2);
     assert!(
         other
             .iter()
-            .all(|(line, _)| *line != param_line && *line != use_line),
-        "the other binding stays in its function, got {other:?}"
+            .all(|(line, _)| *line != param_line && *line != use_line)
     );
 
-    let flag = marked_text(source, &at(flag_doc, "flag"));
-    assert_eq!(
-        flag.len(),
-        2,
-        "an attribute between the doc comment and the function still attaches, got {flag:?}"
-    );
+    assert_eq!(marked_text(source, &at(flag_doc, "flag")).len(), 2);
     let inner_marks = marked_text(source, &at(inner, "split"));
-    assert_eq!(
-        inner_marks.len(),
-        2,
-        "an inner doc comment uses that function's binding, got {inner_marks:?}"
-    );
+    assert_eq!(inner_marks.len(), 2);
     assert!(
         inner_marks
             .iter()
-            .all(|(line, _)| *line != param_line && *line != use_line),
-        "the inner doc comment does not use the other split, got {inner_marks:?}"
+            .all(|(line, _)| *line != param_line && *line != use_line)
     );
+}
 
-    let quiet = wash_fills(use_split, use_line, &from_doc, None);
+fn assert_doc_comment_washes(
+    source: &str,
+    use_split: &str,
+    use_line: u32,
+    from_doc: &[crate::symbols::SymbolMark],
+) {
+    let string_line = "    let _ = \"split\";";
+    let comment = "    // split in a comment";
+    let other_let = "    let split = area;";
+    let quiet = wash_fills(use_split, use_line, from_doc, None);
     assert_eq!(quiet.len(), 1, "the use is washed");
     assert!(quiet[0].0.a() >= 90 && quiet[0].0.a() < super::selection::selection_fill().a());
     assert_ne!(quiet[0].0, super::selection::selection_fill());
-    assert!(
-        wash_fills(
-            string_line,
-            line_number(source, string_line),
-            &from_doc,
-            None
-        )
-        .is_empty(),
-        "the string is not painted"
-    );
-    assert!(
-        wash_fills(comment, line_number(source, comment), &from_doc, None).is_empty(),
-        "the plain comment is not painted"
-    );
-    assert!(
-        wash_fills(other_let, line_number(source, other_let), &from_doc, None).is_empty(),
-        "the other function is not painted"
-    );
+    for skipped in [string_line, comment, other_let] {
+        assert!(
+            wash_fills(skipped, line_number(source, skipped), from_doc, None).is_empty(),
+            "{skipped}"
+        );
+    }
 }
 
 fn line_number(source: &str, line: &str) -> u32 {
@@ -1733,7 +1776,10 @@ fn marked_text(source: &str, marks: &[crate::symbols::SymbolMark]) -> Vec<(u32, 
     marks
         .iter()
         .map(|mark| {
-            let line = source.lines().nth(mark.line as usize - 1).unwrap_or("");
+            let line = source
+                .lines()
+                .nth(crate::idx(mark.line).saturating_sub(1))
+                .unwrap_or("");
             let slice: String = line
                 .chars()
                 .skip(mark.start)
@@ -1928,8 +1974,7 @@ fn keep_highlight_colors_share_one_row_and_the_clear_icon_is_last() {
         },
     );
     let clear = super::super::kit::phosphor_icon("x")
-        .map(|(glyph, _)| glyph.to_string())
-        .unwrap_or_else(|| "×".to_owned());
+        .map_or_else(|| "×".to_owned(), |(glyph, _)| glyph.to_string());
     for clipped in &output.shapes {
         collect_pin_row(
             &clipped.shape,

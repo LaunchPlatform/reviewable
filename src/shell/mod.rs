@@ -6,66 +6,83 @@
 mod history;
 mod notes;
 
-pub use history::TabStrip;
-pub use history::ViewKind;
-pub use history::ViewSnapshot;
-pub use history::history_label;
-pub use history::tab_label;
-pub use notes::Note;
-pub use notes::NoteDraft;
-pub use notes::mark_submitted_on_this_machine;
-pub use notes::ordered_lines;
-pub use notes::store_range_note;
+pub(crate) use history::TabStrip;
+pub(crate) use history::ViewKind;
+pub(crate) use history::ViewSnapshot;
+pub(crate) use history::history_label;
+pub(crate) use history::tab_label;
+pub(crate) use notes::LineOrigin;
+pub(crate) use notes::Note;
+pub(crate) use notes::NoteDraft;
+pub(crate) use notes::mark_submitted_on_this_machine;
+pub(crate) use notes::ordered_lines;
+pub(crate) use notes::store_range_note;
 
 /// No symbol-to-docs index is built. Callers must not open a browser.
-pub fn external_doc_url() -> Option<&'static str> {
+pub(crate) fn external_doc_url() -> Option<&'static str> {
     None
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SymbolActivation {
+pub(crate) enum SymbolActivation {
     None,
     LocalJump,
     NewTab,
 }
 
-/// Alt opens a new tab. Ctrl or Cmd stays on a local definition.
-/// A missing definition does not invent a doc page.
-pub fn symbol_activation(
-    alt: bool,
-    ctrl_or_cmd: bool,
-    double_click: bool,
-    has_local_definition: bool,
-) -> SymbolActivation {
-    if double_click || !has_local_definition {
-        return SymbolActivation::None;
-    }
-    if alt {
-        return SymbolActivation::NewTab;
-    }
-    if ctrl_or_cmd && external_doc_url().is_none() {
-        return SymbolActivation::LocalJump;
-    }
-    SymbolActivation::None
-}
-
-pub fn file_click_opens_new_tab(ctrl_or_cmd: bool) -> bool {
-    ctrl_or_cmd
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClickModifiers {
+    None,
+    CtrlOrCmd,
+    Alt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EditorRange {
-    pub row: usize,
-    pub start: usize,
-    pub end: usize,
+pub(crate) enum ClickCount {
+    Single,
+    Double,
 }
 
-pub fn symbol_name_from_node(node_id: &str) -> &str {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocalDefinition {
+    Missing,
+    Present,
+}
+
+/// Alt opens a new tab. Ctrl or Cmd stays on a local definition.
+/// A missing definition does not invent a doc page.
+pub(crate) fn symbol_activation(
+    modifiers: ClickModifiers,
+    click: ClickCount,
+    definition: LocalDefinition,
+) -> SymbolActivation {
+    if click == ClickCount::Double || definition == LocalDefinition::Missing {
+        return SymbolActivation::None;
+    }
+    match modifiers {
+        ClickModifiers::Alt => SymbolActivation::NewTab,
+        ClickModifiers::CtrlOrCmd if external_doc_url().is_none() => SymbolActivation::LocalJump,
+        ClickModifiers::CtrlOrCmd | ClickModifiers::None => SymbolActivation::None,
+    }
+}
+
+pub(crate) fn file_click_opens_new_tab(modifiers: ClickModifiers) -> bool {
+    modifiers == ClickModifiers::CtrlOrCmd
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EditorRange {
+    pub(crate) row: usize,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
+
+pub(crate) fn symbol_name_from_node(node_id: &str) -> &str {
     crate::symbols::node_symbol_name(node_id).unwrap_or(node_id)
 }
 
 /// Occurrences of the graph node's symbol. The name is the last `:` segment.
-pub fn highlight_ranges_for_node(node_id: &str, lines: &[&str]) -> Vec<EditorRange> {
+pub(crate) fn highlight_ranges_for_node(node_id: &str, lines: &[&str]) -> Vec<EditorRange> {
     let name = symbol_name_from_node(node_id);
     if name.is_empty() {
         return Vec::new();
@@ -79,7 +96,7 @@ pub fn highlight_ranges_for_node(node_id: &str, lines: &[&str]) -> Vec<EditorRan
     ranges
 }
 
-pub fn ident_occurrences(line: &str, name: &str) -> Vec<(usize, usize)> {
+pub(crate) fn ident_occurrences(line: &str, name: &str) -> Vec<(usize, usize)> {
     if name.is_empty() {
         return Vec::new();
     }
@@ -108,6 +125,7 @@ fn is_ident_char(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::EditorRange;
+    use super::LineOrigin;
     use super::NoteDraft;
     use super::TabStrip;
     use super::ViewKind;
@@ -285,7 +303,7 @@ mod tests {
     #[test]
     fn a_line_number_drag_stores_a_range_note() {
         let mut notes = Vec::new();
-        let mut draft = NoteDraft::from_lines("src/ui.rs", 14, 10, 1, false);
+        let mut draft = NoteDraft::from_lines("src/ui.rs", 14, 10, 1, LineOrigin::Review);
         draft.body = "why this range".to_owned();
         draft.question = true;
         store_range_note(&mut notes, &draft);
@@ -297,7 +315,7 @@ mod tests {
         assert!(!notes[0].file_level);
         assert!(!notes[0].submitted);
         assert_eq!(notes[0].side, 1);
-        assert!(!notes[0].base_lines);
+        assert_eq!(notes[0].lines, LineOrigin::Review);
         assert_eq!(notes[0].body, "why this range");
         assert_eq!(
             notes[0].address,

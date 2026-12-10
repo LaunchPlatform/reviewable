@@ -36,28 +36,28 @@ enum Grammar {
     Tsx,
 }
 
-pub struct Script {
+pub(super) struct Script {
     id: &'static str,
     extensions: &'static [&'static str],
     grammar: Grammar,
     typescript: bool,
 }
 
-pub static JAVASCRIPT: Script = Script {
+pub(super) static JAVASCRIPT: Script = Script {
     id: "javascript",
     extensions: &["js", "jsx", "mjs", "cjs"],
     grammar: Grammar::JavaScript,
     typescript: false,
 };
 
-pub static TYPESCRIPT: Script = Script {
+pub(super) static TYPESCRIPT: Script = Script {
     id: "typescript",
     extensions: &["ts"],
     grammar: Grammar::TypeScript,
     typescript: true,
 };
 
-pub static TSX: Script = Script {
+pub(super) static TSX: Script = Script {
     id: "tsx",
     extensions: &["tsx"],
     grammar: Grammar::Tsx,

@@ -9,56 +9,56 @@ use crate::symbols::CallSite;
 use crate::symbols::SymbolIndex;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CallNode {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub path: String,
-    pub line: u32,
-    pub target: bool,
+pub(crate) struct CallNode {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) path: String,
+    pub(crate) line: u32,
+    pub(crate) target: bool,
     /// This function is a `#[test]` (or `tokio::test` / `async_std::test`).
-    pub test: bool,
+    pub(crate) test: bool,
     /// 0 is an earlier visit. 1 is the chain's sink. A recursive target keeps both.
     occurrence: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct PlacedNode {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub path: String,
-    pub line: u32,
-    pub target: bool,
-    pub test: bool,
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
+pub(crate) struct PlacedNode {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) path: String,
+    pub(crate) line: u32,
+    pub(crate) target: bool,
+    pub(crate) test: bool,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct DiagramEdge {
-    pub from: String,
-    pub to: String,
-    pub points: Vec<(f32, f32)>,
-    pub kind: CallEdgeKind,
+pub(crate) struct DiagramEdge {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    pub(crate) points: Vec<(f32, f32)>,
+    pub(crate) kind: CallEdgeKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PathTone {
+pub(crate) enum PathTone {
     Normal,
     Bright,
     Dim,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Diagram {
-    pub nodes: Vec<PlacedNode>,
-    pub edges: Vec<DiagramEdge>,
-    pub paths: Vec<Vec<CallNode>>,
-    pub width: f32,
-    pub height: f32,
+pub(crate) struct Diagram {
+    pub(crate) nodes: Vec<PlacedNode>,
+    pub(crate) edges: Vec<DiagramEdge>,
+    pub(crate) paths: Vec<Vec<CallNode>>,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
 }
 
 struct Built {
@@ -67,7 +67,7 @@ struct Built {
     paths: Vec<Vec<CallNode>>,
 }
 
-pub fn diagram(path: &CallPath, index: &SymbolIndex) -> Diagram {
+pub(crate) fn diagram(path: &CallPath, index: &SymbolIndex) -> Diagram {
     let built = graph(path, index);
     let placed = place(&built.nodes, &built.edges);
     Diagram {
@@ -90,13 +90,17 @@ fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
         for (step, site) in chain.iter().enumerate() {
             // The last step is its own box. Merging it into an earlier visit of the
             // same function drops the sink, and a pathless stand-in cannot be opened.
-            row.push(upsert(
-                &mut nodes,
-                site,
-                index,
-                site.name == path.target,
-                step == last,
-            ));
+            let target_role = if site.name == path.target {
+                TargetMatch::Target
+            } else {
+                TargetMatch::Caller
+            };
+            let chain_pos = if step == last {
+                ChainPosition::Sink
+            } else {
+                ChainPosition::Earlier
+            };
+            row.push(upsert(&mut nodes, site, index, target_role, chain_pos));
         }
         if row
             .last()
@@ -128,12 +132,24 @@ fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TargetMatch {
+    Caller,
+    Target,
+}
+
+#[derive(Clone, Copy)]
+enum ChainPosition {
+    Earlier,
+    Sink,
+}
+
 fn upsert(
     nodes: &mut Vec<CallNode>,
     site: &CallSite,
     index: &SymbolIndex,
-    target: bool,
-    sink: bool,
+    target_role: TargetMatch,
+    chain_pos: ChainPosition,
 ) -> usize {
     let node = CallNode {
         id: site_id(site),
@@ -141,9 +157,9 @@ fn upsert(
         kind: kind_of(index, site),
         path: site.path.clone(),
         line: site.line,
-        target,
+        target: matches!(target_role, TargetMatch::Target),
         test: site.test,
-        occurrence: u8::from(sink),
+        occurrence: u8::from(matches!(chain_pos, ChainPosition::Sink)),
     };
     upsert_node(nodes, node)
 }
@@ -275,8 +291,10 @@ fn kind_of(index: &SymbolIndex, site: &CallSite) -> String {
         .find(|symbol| {
             symbol.name == site.name && symbol.path == site.path && symbol.start_line == site.line
         })
-        .map(|symbol| symbol.kind.clone())
-        .unwrap_or_else(|| crate::symbols::FUNCTION.to_owned())
+        .map_or_else(
+            || crate::symbols::FUNCTION.to_owned(),
+            |symbol| symbol.kind.clone(),
+        )
 }
 
 struct Placed {
@@ -295,27 +313,7 @@ fn place(nodes: &[CallNode], edges: &[(usize, usize, CallEdgeKind)]) -> Placed {
             height: 16.0,
         };
     }
-    let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
-    for &(source, target, _) in edges {
-        if source == target || source >= nodes.len() || target >= nodes.len() {
-            continue;
-        }
-        incoming[target].push(source);
-    }
-    let mut rank = vec![None; nodes.len()];
-    let mut visiting = vec![false; nodes.len()];
-    for index in 0..nodes.len() {
-        rank_of(index, &incoming, &mut rank, &mut visiting);
-    }
-    let max_rank = rank.iter().flatten().copied().max().unwrap_or(0);
-    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); max_rank + 1];
-    for (index, value) in rank.iter().enumerate() {
-        rows[value.unwrap_or(0)].push(index);
-    }
-    for row in &mut rows {
-        row.sort_by_key(|index| nodes[*index].id.as_str());
-    }
-    order_rows(&mut rows, &incoming);
+    let rows = rank_rows(nodes, edges);
     let sizes: Vec<(f32, f32)> = nodes.iter().map(node_size).collect();
     let gap_x = 28.0;
     let gap_y = 40.0;
@@ -324,7 +322,7 @@ fn place(nodes: &[CallNode], edges: &[(usize, usize, CallEdgeKind)]) -> Placed {
         .iter()
         .map(|row| {
             let sum: f32 = row.iter().map(|index| sizes[*index].0).sum();
-            sum + gap_x * row.len().saturating_sub(1) as f32
+            sum + gap_x * crate::count_f32(row.len().saturating_sub(1))
         })
         .collect();
     let board = row_widths.iter().copied().fold(160.0, f32::max);
@@ -364,6 +362,45 @@ fn place(nodes: &[CallNode], edges: &[(usize, usize, CallEdgeKind)]) -> Placed {
             }
         })
         .collect();
+    let routed = route_edges(&placed_nodes, edges);
+    let (width, height) = board_bounds(&placed_nodes, &routed, board, y - gap_y + pad, pad);
+    Placed {
+        nodes: placed_nodes,
+        edges: routed,
+        width,
+        height,
+    }
+}
+
+fn rank_rows(nodes: &[CallNode], edges: &[(usize, usize, CallEdgeKind)]) -> Vec<Vec<usize>> {
+    let mut incoming: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    for &(source, target, _) in edges {
+        if source == target || source >= nodes.len() || target >= nodes.len() {
+            continue;
+        }
+        incoming[target].push(source);
+    }
+    let mut rank = vec![None; nodes.len()];
+    let mut visiting = vec![false; nodes.len()];
+    for index in 0..nodes.len() {
+        rank_of(index, &incoming, &mut rank, &mut visiting);
+    }
+    let max_rank = rank.iter().flatten().copied().max().unwrap_or(0);
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); max_rank + 1];
+    for (index, value) in rank.iter().enumerate() {
+        rows[value.unwrap_or(0)].push(index);
+    }
+    for row in &mut rows {
+        row.sort_by_key(|index| nodes[*index].id.as_str());
+    }
+    order_rows(&mut rows, &incoming);
+    rows
+}
+
+fn route_edges(
+    placed_nodes: &[PlacedNode],
+    edges: &[(usize, usize, CallEdgeKind)],
+) -> Vec<DiagramEdge> {
     let mut routed = Vec::new();
     for &(source, target, kind) in edges {
         let (Some(from), Some(to)) = (placed_nodes.get(source), placed_nodes.get(target)) else {
@@ -379,24 +416,29 @@ fn place(nodes: &[CallNode], edges: &[(usize, usize, CallEdgeKind)]) -> Placed {
             kind,
         });
     }
+    routed
+}
+
+fn board_bounds(
+    placed_nodes: &[PlacedNode],
+    routed: &[DiagramEdge],
+    board: f32,
+    min_y: f32,
+    pad: f32,
+) -> (f32, f32) {
     let mut max_x = board + pad * 2.0;
-    let mut max_y = (y - gap_y + pad).max(pad);
-    for node in &placed_nodes {
+    let mut max_y = min_y.max(pad);
+    for node in placed_nodes {
         max_x = max_x.max(node.x + node.w + pad);
         max_y = max_y.max(node.y + node.h + pad);
     }
-    for edge in &routed {
+    for edge in routed {
         for (x, y) in &edge.points {
             max_x = max_x.max(*x + pad);
             max_y = max_y.max(*y + pad);
         }
     }
-    Placed {
-        nodes: placed_nodes,
-        edges: routed,
-        width: max_x,
-        height: max_y,
-    }
+    (max_x, max_y)
 }
 
 fn rank_of(
@@ -443,14 +485,14 @@ fn order_rows(rows: &mut [Vec<usize>], incoming: &[Vec<usize>]) {
 fn bary(index: usize, incoming: &[Vec<usize>], index_of: &[usize]) -> f32 {
     let preds = &incoming[index];
     if preds.is_empty() {
-        return index_of[index] as f32;
+        return crate::count_f32(index_of[index]);
     }
     let sum: usize = preds.iter().map(|pred| index_of[*pred]).sum();
-    sum as f32 / preds.len() as f32
+    crate::count_f32(sum) / crate::count_f32(preds.len())
 }
 
 fn node_size(node: &CallNode) -> (f32, f32) {
-    let chars = node.name.chars().count().max(node.kind.chars().count()) as f32;
+    let chars = crate::count_f32(node.name.chars().count().max(node.kind.chars().count()));
     // Wide enough for a full Rust name when the panel has room. Fit-to-width
     // scales the whole board down only when the row is still wider than the panel.
     let width = (chars * 7.6 + 40.0).clamp(148.0, 560.0);
@@ -458,7 +500,7 @@ fn node_size(node: &CallNode) -> (f32, f32) {
 }
 
 /// Shrink a diagram so it fits the panel. A board that already fits is unchanged.
-pub fn fit_to_width(diagram: &Diagram, available: f32) -> Diagram {
+pub(crate) fn fit_to_width(diagram: &Diagram, available: f32) -> Diagram {
     let available = available.max(1.0);
     if diagram.width <= available || diagram.width <= 1.0 {
         return diagram.clone();
@@ -497,7 +539,7 @@ pub fn fit_to_width(diagram: &Diagram, available: f32) -> Diagram {
 }
 
 /// Path indexes whose consecutive steps are the directed edge `from` -> `to`.
-pub fn paths_through_edge(paths: &[Vec<CallNode>], from: &str, to: &str) -> Vec<usize> {
+pub(crate) fn paths_through_edge(paths: &[Vec<CallNode>], from: &str, to: &str) -> Vec<usize> {
     paths
         .iter()
         .enumerate()
@@ -514,14 +556,19 @@ pub fn paths_through_edge(paths: &[Vec<CallNode>], from: &str, to: &str) -> Vec<
 ///
 /// An empty list leaves every node at the normal tone. A node on any selected
 /// path is bright. A node on none of them is dim.
-pub fn path_tone(node_id: &str, highlighted: &[usize], paths: &[Vec<CallNode>]) -> PathTone {
+pub(crate) fn path_tone(node_id: &str, highlighted: &[usize], paths: &[Vec<CallNode>]) -> PathTone {
     membership_tone(highlighted, paths, |chain| {
         chain.iter().any(|node| node.id == node_id)
     })
 }
 
 /// Tone for an edge when `highlighted` paths are selected. Same rules as [`path_tone`].
-pub fn edge_tone(from: &str, to: &str, highlighted: &[usize], paths: &[Vec<CallNode>]) -> PathTone {
+pub(crate) fn edge_tone(
+    from: &str,
+    to: &str,
+    highlighted: &[usize],
+    paths: &[Vec<CallNode>],
+) -> PathTone {
     membership_tone(highlighted, paths, |chain| {
         chain
             .windows(2)
@@ -792,6 +839,9 @@ mod tests {
         assert!(node.h > 1.0);
         assert!(drawn.width >= node.w);
         assert!(drawn.height >= node.h);
-        assert!(drawn.paths.is_empty());
+        assert!(
+            drawn.paths.is_empty(),
+            "target with no callers has no chains"
+        );
     }
 }

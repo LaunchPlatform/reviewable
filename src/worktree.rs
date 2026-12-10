@@ -14,7 +14,7 @@ const FILE_BYTE_CAP: u64 = 1_000_000;
 const TREE_BUDGET: usize = 8_000;
 
 #[derive(Debug, Error)]
-pub enum WorktreeError {
+pub(crate) enum WorktreeError {
     #[error("Path is outside the repository.")]
     OutsideRepo,
     #[error("Could not read {path}: {source}")]
@@ -25,23 +25,23 @@ pub enum WorktreeError {
 }
 
 #[derive(Clone, Debug)]
-pub struct TreeNode {
-    pub name: String,
-    pub rel: String,
-    pub is_dir: bool,
-    pub children: Vec<Self>,
+pub(crate) struct TreeNode {
+    pub(crate) name: String,
+    pub(crate) rel: String,
+    pub(crate) is_dir: bool,
+    pub(crate) children: Vec<Self>,
 }
 
 #[derive(Clone, Debug)]
-pub struct LoadedFile {
-    pub lines: Vec<String>,
-    pub truncated: bool,
+pub(crate) struct LoadedFile {
+    pub(crate) lines: Vec<String>,
+    pub(crate) truncated: bool,
 }
 
 /// The first [`FILE_BYTE_CAP`] bytes of `rel`, split into lines.
 ///
 /// `rel` must stay inside `root` after symlinks resolve.
-pub fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, WorktreeError> {
+pub(crate) fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, WorktreeError> {
     if !safe_rel(rel) {
         return Err(WorktreeError::OutsideRepo);
     }
@@ -73,7 +73,7 @@ fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> WorktreeError + '_ 
 }
 
 /// The Files tab tree rooted at `root`, and whether the node budget cut it short.
-pub fn working_tree(root: &Path) -> (TreeNode, bool) {
+pub(crate) fn working_tree(root: &Path) -> (TreeNode, bool) {
     let mut budget = TREE_BUDGET;
     let mut truncated = false;
     let children = read_dir_nodes(root, root, &mut budget, &mut truncated);
@@ -154,7 +154,7 @@ fn read_dir_nodes(
 }
 
 /// Directories neither the Files tab nor the indexer walk into.
-pub fn skip_dir(name: &str) -> bool {
+pub(crate) fn skip_dir(name: &str) -> bool {
     matches!(
         name,
         ".git"
@@ -170,7 +170,7 @@ pub fn skip_dir(name: &str) -> bool {
 }
 
 /// A relative path with no root, prefix, or `..` component.
-pub fn safe_rel(rel: &str) -> bool {
+pub(crate) fn safe_rel(rel: &str) -> bool {
     let path = Path::new(rel);
     !path.is_absolute()
         && path.components().all(|component| {
@@ -182,7 +182,7 @@ pub fn safe_rel(rel: &str) -> bool {
 }
 
 /// `path` relative to `root`, joined with `/` on every platform.
-pub fn rel_slash(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn rel_slash(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     if rel.as_os_str().is_empty() {
         return None;

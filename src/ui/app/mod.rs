@@ -32,6 +32,7 @@ pub(super) use picker::FolderBrowse;
 pub(super) use session::selected_path;
 
 impl super::ReviewApp {
+    /// Creates a new [`Self`], immediately opening `path` if provided.
     pub fn new(path: Option<String>) -> Self {
         let path_input = path.unwrap_or_default();
         let mut app = Self {
@@ -69,9 +70,7 @@ impl super::ReviewApp {
             hunk_at: 0,
             notes: Vec::new(),
             draft: None,
-            notes_open: false,
-            draft_scroll: false,
-            draft_focus: false,
+            note_flags: super::NoteFlags::default(),
             gutter: None,
             open_deletion: None,
             deletion_popup: None,
@@ -141,7 +140,12 @@ impl super::ReviewApp {
                     }
                     crate::analysis::TrustChoice::Trusted => {
                         if !analysis_note.is_empty() {
-                            resolving_status(ui, &analysis_note, analysis_running);
+                            let activity = if analysis_running {
+                                AnalysisActivity::Running
+                            } else {
+                                AnalysisActivity::Idle
+                            };
+                            resolving_status(ui, &analysis_note, activity);
                         }
                         if ui.button("Names only").clicked() {
                             cmds.push(Cmd::SyntaxOnly);
@@ -384,12 +388,18 @@ fn shown_hover_line<'a>(
     }
 }
 
+#[derive(Clone, Copy)]
+enum AnalysisActivity {
+    Idle,
+    Running,
+}
+
 /// Status text, and a mark while name resolution is still running.
 ///
 /// The mark does not ask for frames. `poll_analysis` already requests one
 /// every 120ms until the thread finishes.
-fn resolving_status(ui: &mut egui::Ui, note: &str, running: bool) {
-    if running {
+fn resolving_status(ui: &mut egui::Ui, note: &str, activity: AnalysisActivity) {
+    if matches!(activity, AnalysisActivity::Running) {
         paint_resolving_spinner(ui);
     }
     ui.label(note);
@@ -411,33 +421,20 @@ fn paint_resolving_spinner(ui: &mut egui::Ui) {
 }
 
 fn resolving_spinner_points(center: egui::Pos2, radius: f32, time: f64) -> Vec<egui::Pos2> {
-    const POINTS: usize = 10;
+    const POINTS: u32 = 10;
     let start = time * std::f64::consts::TAU;
     let sweep = 240f64.to_radians();
     (0..POINTS)
         .map(|index| {
-            let angle = start + sweep * (index as f64 / POINTS as f64);
+            let angle = start + sweep * (f64::from(index) / f64::from(POINTS));
             let (sin, cos) = angle.sin_cos();
-            center + radius * egui::vec2(cos as f32, sin as f32)
+            center + radius * egui::vec2(super::kit::narrow_f32(cos), super::kit::narrow_f32(sin))
         })
         .collect()
 }
 
-impl eframe::App for super::ReviewApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_index(ctx);
-        self.poll_analysis(ctx);
-        self.poll_highlight(ctx);
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if !self.styled {
-            ui.ctx().set_visuals(egui::Visuals::dark());
-            super::kit::install_fonts(ui.ctx());
-            self.styled = true;
-        }
-        self.sync_find_view();
-        self.take_find_shortcut(ui.ctx());
+impl super::ReviewApp {
+    fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<u32>, f32) {
         let mode_now = self.diff_mode;
         let jump_request = self.session.as_mut().and_then(|session| {
             let name = std::mem::take(&mut session.scroll_name);
@@ -458,9 +455,9 @@ impl eframe::App for super::ReviewApp {
             .session
             .as_ref()
             .map(|session| super::text_view::view_key(session, self.diff_mode));
-        self.begin_frame_selection(ui.ctx());
+        self.begin_frame_selection(ctx);
         if let Some((line, name)) = jump_request.clone() {
-            let now = ui.ctx().input(|input| input.time);
+            let now = ctx.input(|input| input.time);
             self.jump = Some(JumpMotion {
                 view_key: jump_key.unwrap_or_default(),
                 line,
@@ -471,33 +468,55 @@ impl eframe::App for super::ReviewApp {
                 span: self.jump_span.take(),
             });
         }
-        self.settle_jump(ui.ctx());
-        let scroll_line = jump_request.map(|(line, _)| line);
-        let now = ui.ctx().input(|input| input.time);
-        let pulse = jump_pulse(self.jump.as_ref(), now);
-        let mut cmds = Vec::new();
-        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
-        let ask = self
-            .session
+        self.settle_jump(ctx);
+        let now = ctx.input(|input| input.time);
+        (
+            jump_request.map(|(line, _)| line),
+            jump_pulse(self.jump.as_ref(), now),
+        )
+    }
+
+    fn gutter_span_for(&self, open_path: Option<&str>) -> Option<(u8, u32, u32)> {
+        self.gutter
             .as_ref()
-            .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
-        if ask {
-            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui) {
-                super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
-                super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
-                super::trust::TrustBannerEvent::None => {}
-            });
-        }
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &mut cmds));
-        let area = ui.available_rect_before_wrap();
+            .map(|drag| {
+                let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
+                (drag.side, start, end)
+            })
+            .or_else(|| {
+                self.draft.as_ref().and_then(|draft| {
+                    if draft.file_level || open_path != Some(draft.path.as_str()) {
+                        None
+                    } else {
+                        Some((draft.side, draft.start_line, draft.end_line))
+                    }
+                })
+            })
+    }
+
+    fn paint_columns(
+        &mut self,
+        ui: &mut egui::Ui,
+        area: egui::Rect,
+        scroll_line: Option<u32>,
+        pulse: f32,
+        open_path: Option<&str>,
+        cmds: &mut Vec<Cmd>,
+    ) -> Option<super::IdentHit> {
+        let explain = if self.explain_ui.open && self.explain_ui.expanded {
+            layout::ExplainColumn::Expanded
+        } else if self.explain_ui.open {
+            layout::ExplainColumn::Open
+        } else {
+            layout::ExplainColumn::Collapsed
+        };
         let widths = column_widths(
             area.width(),
             self.sidebar_width,
             self.explain_width,
-            self.explain_ui.expanded,
-            self.explain_ui.open,
+            explain,
         );
-        let rects = column_rects(area, widths);
+        let rects = column_rects(area, &widths);
         self.left_handle_x = rects.left.right();
         self.explain_handle_x = if self.explain_ui.open && !self.explain_ui.expanded {
             Some(rects.right.left())
@@ -505,8 +524,41 @@ impl eframe::App for super::ReviewApp {
             None
         };
         column_ui(ui, rects.left, "col-files", |ui| {
-            events::sidebar(ui, self.side_tab, self.session.as_ref(), &mut cmds);
+            events::sidebar(ui, self.side_tab, self.session.as_ref(), cmds);
         });
+        let (hit, editor_symbol) =
+            self.paint_center_column(ui, rects.center, scroll_line, pulse, open_path, cmds);
+        let mut node_hover = None;
+        column_ui(ui, rects.right, "col-explain", |ui| {
+            if self.explain_ui.open {
+                node_hover = events::explain(
+                    ui,
+                    &mut self.explain_ui,
+                    self.session.as_ref(),
+                    editor_symbol.as_deref(),
+                    cmds,
+                );
+            } else if ui.button("›").on_hover_text("Show explain").clicked() {
+                self.explain_ui.open = true;
+            }
+        });
+        self.occurrence = node_hover
+            .as_deref()
+            .map(crate::shell::symbol_name_from_node)
+            .map(str::to_owned);
+        self.paint_column_dividers(ui, area, &rects);
+        hit
+    }
+
+    fn paint_center_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        scroll_line: Option<u32>,
+        pulse: f32,
+        open_path: Option<&str>,
+        cmds: &mut Vec<Cmd>,
+    ) -> (Option<super::IdentHit>, Option<String>) {
         let mut mode = self.diff_mode;
         let mut hit = None;
         let mut divider = None;
@@ -516,27 +568,7 @@ impl eframe::App for super::ReviewApp {
         let symbol_marks = self.symbol_occurrence_marks();
         let pin_washes = self.pin_washes();
         let pins = self.pins.clone();
-        let open_path = self
-            .session
-            .as_ref()
-            .and_then(session::selected_path)
-            .map(str::to_owned);
-        let gutter_span = self
-            .gutter
-            .as_ref()
-            .map(|drag| {
-                let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
-                (drag.side, start, end)
-            })
-            .or_else(|| {
-                self.draft.as_ref().and_then(|draft| {
-                    if draft.file_level || open_path.as_deref() != Some(draft.path.as_str()) {
-                        None
-                    } else {
-                        Some((draft.side, draft.start_line, draft.end_line))
-                    }
-                })
-            });
+        let gutter_span = self.gutter_span_for(open_path);
         let tab_id = self.tabs.active().id;
         let hunk_at = self.hunk_at;
         let note_count = self.notes.len();
@@ -544,8 +576,8 @@ impl eframe::App for super::ReviewApp {
         self.show_find_bar(ui);
         let (find_hits, find_active, find_scroll) = self.find_scroll();
         let scroll_line = scroll_line.or(find_scroll);
-        column_ui(ui, rects.center, "col-center", |ui| {
-            events::tab_bar(ui, &self.tabs, &mut cmds);
+        column_ui(ui, rect, "col-center", |ui| {
+            events::tab_bar(ui, &self.tabs, cmds);
             hit = super::text_view::paint_center(
                 ui,
                 super::text_view::CenterPaint {
@@ -557,7 +589,7 @@ impl eframe::App for super::ReviewApp {
                     split_ratio: ratio,
                     divider: &mut divider,
                     track: &mut track,
-                    cmds: &mut cmds,
+                    cmds,
                     tab_id,
                     occurrence: occurrence.as_deref(),
                     symbol_marks: &symbol_marks,
@@ -575,33 +607,32 @@ impl eframe::App for super::ReviewApp {
                         notes: &mut self.notes,
                         draft: &mut self.draft,
                         edit_id: &mut self.note_edit_id,
-                        draft_scroll: &mut self.draft_scroll,
-                        draft_focus: &mut self.draft_focus,
-                        open_list: &mut self.notes_open,
+                        draft_scroll: &mut self.note_flags.draft_scroll,
+                        draft_focus: &mut self.note_flags.draft_focus,
+                        open_list: &mut self.note_flags.open,
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
         });
-        let mut node_hover = None;
-        column_ui(ui, rects.right, "col-explain", |ui| {
-            if self.explain_ui.open {
-                node_hover = events::explain(
-                    ui,
-                    &mut self.explain_ui,
-                    self.session.as_ref(),
-                    editor_symbol.as_deref(),
-                    &mut cmds,
-                );
-            } else if ui.button("›").on_hover_text("Show explain").clicked() {
-                self.explain_ui.open = true;
-            }
-        });
-        self.occurrence = node_hover
-            .as_deref()
-            .map(crate::shell::symbol_name_from_node)
-            .map(str::to_owned);
+        self.diff_mode = mode;
+        if mode == DiffMode::Split {
+            self.split_divider = divider;
+            self.split_track = track;
+        } else {
+            self.split_divider = None;
+            self.split_track = None;
+        }
+        (hit, editor_symbol)
+    }
+
+    fn paint_column_dividers(
+        &mut self,
+        ui: &mut egui::Ui,
+        area: egui::Rect,
+        rects: &layout::ColumnRects,
+    ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
         if !self.explain_ui.expanded {
             ui.painter()
@@ -623,24 +654,25 @@ impl eframe::App for super::ReviewApp {
             self.explain_width = clamp_width(area.right() - x, EXPLAIN_MIN, max_explain);
         }
         ui.advance_cursor_after_rect(area);
+    }
+
+    fn finish_frame_interactions(
+        &mut self,
+        ui: &mut egui::Ui,
+        hit: Option<&super::IdentHit>,
+        open_path: Option<&str>,
+        cmds: &mut Vec<Cmd>,
+    ) {
         if let Some(icon) = self.find.hover_cursor() {
             ui.ctx().set_cursor_icon(icon);
         }
-        if self.code.pressed_inside
+        if self.code.frame.pressed_inside
             && let Some(selection) = self.code.selection
         {
             self.find.focus_side(selection.side);
         }
-        self.diff_mode = mode;
-        if mode == DiffMode::Split {
-            self.split_divider = divider;
-            self.split_track = track;
-        } else {
-            self.split_divider = None;
-            self.split_track = None;
-        }
         self.finish_frame_selection(ui.ctx());
-        self.place_hover(open_path.as_deref());
+        self.place_hover(open_path);
         let dragging = self
             .code
             .selection
@@ -649,7 +681,7 @@ impl eframe::App for super::ReviewApp {
         let pointer = ui
             .ctx()
             .input(|input| input.pointer.interact_pos().or(input.pointer.hover_pos()));
-        if let Some(hit) = &hit {
+        if let Some(hit) = hit {
             if hit.jump || hit.new_tab {
                 let from_diff = self
                     .session
@@ -676,36 +708,80 @@ impl eframe::App for super::ReviewApp {
                 });
             }
         }
-        let hover_hit = hit.as_ref().map(|hit| self.hover_hit_for(hit));
+        let drag = if dragging {
+            super::text_view::DragState::Dragging
+        } else {
+            super::text_view::DragState::Idle
+        };
+        self.update_hover_toolbar(ui, pointer, hit, drag, cmds);
+        events::folder_picker(ui, self.picker.as_ref(), cmds);
+        if self.note_flags.open {
+            events::notes_window(ui, &self.notes, cmds);
+        }
+        self.apply_menu(cmds);
+        self.handle_history_shortcuts(ui.ctx(), cmds);
+        self.copy_selection(ui.ctx());
+        if dragging
+            || self.jump.is_some()
+            || self.highlight_wait.is_some()
+            || self.index_wait.is_some()
+            || !cmds.is_empty()
+        {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn update_hover_toolbar(
+        &mut self,
+        ui: &mut egui::Ui,
+        pointer: Option<egui::Pos2>,
+        hit: Option<&super::IdentHit>,
+        drag: super::text_view::DragState,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        let hover_hit = hit.map(|hit| self.hover_hit_for(hit));
         // A scroll with no pointer move still follows the symbol. A different
         // name inside the gap does not replace it. Leaving the region closes
         // the toolbar only once the pane has settled. A binding has no toolbar.
         // The hover still stays while the pointer is on that name, so its other
         // occurrences stay marked.
-        let scrolled = self.code.scrolled;
-        self.hover = super::text_view::settle_hover(
-            self.hover.take(),
-            pointer,
-            hover_hit,
-            dragging,
-            scrolled,
-        );
-        let toolbar = if dragging || self.hover.as_ref().is_some_and(|hover| !hover.toolbar) {
+        let scroll = if self.code.frame.scrolled {
+            super::text_view::ScrollActivity::Scrolled
+        } else {
+            super::text_view::ScrollActivity::Steady
+        };
+        self.hover =
+            super::text_view::settle_hover(self.hover.take(), pointer, hover_hit, drag, scroll);
+        let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
+            || self.hover.as_ref().is_some_and(|hover| !hover.toolbar)
+        {
             None
         } else {
-            events::hover_toolbar(ui, self.hover.as_ref(), &mut cmds)
+            events::hover_toolbar(ui, self.hover.as_ref(), cmds)
         };
-        self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scrolled);
-        events::folder_picker(ui, self.picker.as_ref(), &mut cmds);
-        if self.notes_open {
-            events::notes_window(ui, &self.notes, &mut cmds);
+        self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scroll);
+        if let Some(hover) = &self.hover {
+            let state = if hover.toolbar {
+                super::text_view::ToolbarState::Open
+            } else {
+                super::text_view::ToolbarState::Closed
+            };
+            if super::text_view::toolbar_underline_name(Some(&hover.name), state).is_some() {
+                let segment = super::text_view::anchored_underline(hover.token);
+                ui.painter().line_segment(
+                    segment,
+                    egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
+                );
+            }
         }
-        self.apply_menu(&mut cmds);
-        let typing = ui.ctx().memory(|mem| {
+    }
+
+    fn handle_history_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+        let typing = ctx.memory(|mem| {
             self.path_edit_id.is_some_and(|id| mem.has_focus(id))
                 || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
         });
-        let (mouse_back, mouse_forward, alt_left, alt_right) = ui.ctx().input(|input| {
+        let (mouse_back, mouse_forward, alt_left, alt_right) = ctx.input(|input| {
             (
                 input.pointer.button_pressed(egui::PointerButton::Extra1),
                 input.pointer.button_pressed(egui::PointerButton::Extra2),
@@ -719,26 +795,54 @@ impl eframe::App for super::ReviewApp {
         if mouse_forward || (alt_right && !typing) {
             cmds.push(Cmd::Forward);
         }
-        if let Some(hover) = &self.hover
-            && super::text_view::toolbar_underline_name(Some(&hover.name), hover.toolbar).is_some()
-        {
-            let segment = super::text_view::anchored_underline(hover.token);
-            ui.painter().line_segment(
-                segment,
-                egui::Stroke::new(1.0, ui.visuals().hyperlink_color),
-            );
+    }
+}
+
+impl eframe::App for super::ReviewApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_index(ctx);
+        self.poll_analysis(ctx);
+        self.poll_highlight(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if !self.styled {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            super::kit::install_fonts(ui.ctx());
+            self.styled = true;
         }
-        self.copy_selection(ui.ctx());
-        if dragging
-            || self.jump.is_some()
-            || self.highlight_wait.is_some()
-            || self.index_wait.is_some()
-        {
-            ui.ctx().request_repaint();
+        self.sync_find_view();
+        self.take_find_shortcut(ui.ctx());
+        let (scroll_line, pulse) = self.prepare_frame_jump(ui.ctx());
+        let mut cmds = Vec::new();
+        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
+        let ask = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
+        if ask {
+            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui) {
+                super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
+                super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
+                super::trust::TrustBannerEvent::None => {}
+            });
         }
-        if !cmds.is_empty() {
-            ui.ctx().request_repaint();
-        }
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &mut cmds));
+        let area = ui.available_rect_before_wrap();
+        let open_path = self
+            .session
+            .as_ref()
+            .and_then(session::selected_path)
+            .map(str::to_owned);
+        let hit = self.paint_columns(
+            ui,
+            area,
+            scroll_line,
+            pulse,
+            open_path.as_deref(),
+            &mut cmds,
+        );
+        self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         for cmd in cmds {
             self.apply(cmd);
         }
@@ -750,7 +854,9 @@ impl eframe::App for super::ReviewApp {
 mod resolving_mark_tests {
     use std::time::Duration;
 
-    fn paint(running: bool, note: &str, time: f64) -> (Vec<egui::Pos2>, Duration) {
+    use super::AnalysisActivity;
+
+    fn paint(activity: AnalysisActivity, note: &str, time: f64) -> (Vec<egui::Pos2>, Duration) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -761,7 +867,7 @@ mod resolving_mark_tests {
             ..Default::default()
         };
         let output = ctx.run_ui(input, |ui| {
-            super::resolving_status(ui, note, running);
+            super::resolving_status(ui, note, activity);
         });
         let mut points = Vec::new();
         for clipped in &output.shapes {
@@ -793,9 +899,9 @@ mod resolving_mark_tests {
 
     #[test]
     fn the_spinner_is_shown_only_while_analysis_is_running() {
-        let (running, running_delay) = paint(true, "Resolving names…", 0.2);
-        let (idle, idle_delay) = paint(false, "Resolving names…", 0.2);
-        let (failed, _) = paint(false, "Name resolution stopped.", 0.2);
+        let (running, running_delay) = paint(AnalysisActivity::Running, "Resolving names…", 0.2);
+        let (idle, idle_delay) = paint(AnalysisActivity::Idle, "Resolving names…", 0.2);
+        let (failed, _) = paint(AnalysisActivity::Idle, "Name resolution stopped.", 0.2);
         assert_eq!(running.len(), 10, "a running analysis draws the mark");
         assert!(idle.is_empty(), "idle status text has no mark");
         assert!(failed.is_empty(), "a failure has no mark");
@@ -807,8 +913,8 @@ mod resolving_mark_tests {
 
     #[test]
     fn a_later_frame_advances_the_spinner() {
-        let (earlier, _) = paint(true, "Resolving names…", 0.0);
-        let (later, _) = paint(true, "Resolving names…", 0.25);
+        let (earlier, _) = paint(AnalysisActivity::Running, "Resolving names…", 0.0);
+        let (later, _) = paint(AnalysisActivity::Running, "Resolving names…", 0.25);
         assert_eq!(earlier.len(), 10);
         assert_eq!(later.len(), 10);
         assert_ne!(earlier, later);
@@ -823,49 +929,7 @@ mod occurrence_hover_tests {
 
     #[test]
     fn hovering_the_name_parameter_washes_both_body_uses_in_the_diff() {
-        let lines = [
-            "impl Index {",
-            "    pub fn shows_toolbar(",
-            "        &self,",
-            "        name: &str,",
-            "    ) -> bool {",
-            "        let _ = \"name\";",
-            "        // name in a comment",
-            "        self.resolve_at_column(name)",
-            "            .is_some_and(|resolved| toolbar_symbol(name, resolved.best))",
-            "    }",
-            "",
-            "    pub fn other(&self, name: &str) -> bool {",
-            "        name.is_empty()",
-            "    }",
-            "}",
-        ];
-        let source = format!("{}\n", lines.join("\n"));
-        let changed = lines
-            .iter()
-            .position(|line| line.contains("toolbar_symbol"))
-            .expect("changed body line");
-        let diff = unified_diff(
-            &lines,
-            changed,
-            "            .is_some_and(|resolved| resolved.unique)",
-        );
-        let dir = crate::test_support::TempDir::with_files("occ-name", &[(PATH, source.as_str())]);
-        let index = crate::symbols::index_repo(&dir);
-        let mut app = crate::ui::ReviewApp::new(None);
-        app.diff_mode = crate::ui::DiffMode::Unified;
-        app.session = Some(crate::ui::fixtures::file_session(
-            dir.to_path_buf(),
-            index,
-            PATH,
-            &source,
-        ));
-        app.session.as_mut().expect("session").center = crate::ui::Center::Diff {
-            path: PATH.to_owned(),
-            parsed: crate::diff::parse_unified(&diff),
-            fallback: false,
-        };
-
+        let (mut app, source, _dir) = open_name_diff();
         let param_line = line_no(&source, "        name: &str,");
         let call_line = line_no(&source, "        self.resolve_at_column(name)");
         let closure_line = line_no(&source, "toolbar_symbol(name, resolved.best)");
@@ -890,11 +954,15 @@ mod occurrence_hover_tests {
             None,
             Some(pointer),
             Some(hover_hit),
-            false,
-            false,
+            super::super::text_view::DragState::Idle,
+            super::super::text_view::ScrollActivity::Steady,
         );
-        app.hover =
-            super::super::text_view::finish_hover(app.hover.take(), Some(pointer), None, false);
+        app.hover = super::super::text_view::finish_hover(
+            app.hover.take(),
+            Some(pointer),
+            None,
+            super::super::text_view::ScrollActivity::Steady,
+        );
         assert!(
             app.hover.as_ref().is_some_and(|hover| !hover.toolbar),
             "the parameter hover must not grow a toolbar"
@@ -922,8 +990,20 @@ mod occurrence_hover_tests {
         );
 
         let (_, washes) = paint_washes(&mut app, &ctx, 0.3, None, &marks);
+        assert_washed_binding(
+            &washes,
+            &[param_line, call_line, closure_line],
+            &[string_line, comment_line, other_line, other_use],
+        );
+    }
+
+    fn assert_washed_binding(
+        washes: &[(u32, egui::Color32, f32)],
+        included: &[u32],
+        excluded: &[u32],
+    ) {
         let mut wash_color = None;
-        for line in [param_line, call_line, closure_line] {
+        for &line in included {
             let painted: Vec<_> = washes
                 .iter()
                 .filter(|(found, _, _)| *found == line)
@@ -938,7 +1018,7 @@ mod occurrence_hover_tests {
             assert!(height < crate::ui::text_view::ROW_H - 1.0);
             assert_eq!(wash_color.get_or_insert(color), &color);
         }
-        for line in [string_line, comment_line, other_line, other_use] {
+        for &line in excluded {
             assert!(
                 washes.iter().all(|(found, _, _)| *found != line),
                 "line {line} is not washed, got {washes:?}"
@@ -1134,8 +1214,8 @@ mod occurrence_hover_tests {
         let start_pos = geom.galley.pos_from_cursor(egui::text::CCursor::new(start));
         let end_pos = geom.galley.pos_from_cursor(egui::text::CCursor::new(end));
         egui::pos2(
-            geom.origin.x + (start_pos.min.x + end_pos.min.x) * 0.5,
-            geom.origin.y + (start_pos.min.y + start_pos.max.y) * 0.5,
+            geom.origin.x + start_pos.min.x.midpoint(end_pos.min.x),
+            geom.origin.y + start_pos.min.y.midpoint(start_pos.max.y),
         )
     }
 
@@ -1148,7 +1228,10 @@ mod occurrence_hover_tests {
         marks
             .iter()
             .map(|mark| {
-                let line = source.lines().nth(mark.line as usize - 1).unwrap_or("");
+                let line = source
+                    .lines()
+                    .nth(crate::idx(mark.line).saturating_sub(1))
+                    .unwrap_or("");
                 let slice: String = line
                     .chars()
                     .skip(mark.start)
@@ -1241,9 +1324,9 @@ fn paint_washes(
                     notes: &mut app.notes,
                     draft: &mut app.draft,
                     edit_id: &mut app.note_edit_id,
-                    draft_scroll: &mut app.draft_scroll,
-                    draft_focus: &mut app.draft_focus,
-                    open_list: &mut app.notes_open,
+                    draft_scroll: &mut app.note_flags.draft_scroll,
+                    draft_focus: &mut app.note_flags.draft_focus,
+                    open_list: &mut app.note_flags.open,
                 },
                 hover_bar: None,
             },

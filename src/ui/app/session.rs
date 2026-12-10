@@ -19,14 +19,20 @@ pub(in crate::ui) fn selected_path(session: &Session) -> Option<&str> {
     }
 }
 
-pub(super) fn empty_cursor(name: &str, file: &str, pending_index: bool) -> CursorInfo {
+#[derive(Clone, Copy)]
+pub(super) enum IndexStatus {
+    Ready,
+    Pending,
+}
+
+pub(super) fn empty_cursor(name: &str, file: &str, status: IndexStatus) -> CursorInfo {
     CursorInfo {
         query: name.to_owned(),
         best: None,
         alternatives: Vec::new(),
         enclosing: None,
         from_file: file.to_owned(),
-        pending_index,
+        pending_index: matches!(status, IndexStatus::Pending),
     }
 }
 
@@ -90,7 +96,7 @@ impl crate::ui::ReviewApp {
             .is_some_and(|session| session.root == root);
         if !same_root {
             self.notes.clear();
-            self.notes_open = false;
+            self.note_flags.open = false;
             self.pins.clear();
         }
         self.session = Some(Session {
@@ -124,8 +130,8 @@ impl crate::ui::ReviewApp {
         self.occurrence = None;
         self.hunk_at = 0;
         self.draft = None;
-        self.draft_scroll = false;
-        self.draft_focus = false;
+        self.note_flags.draft_scroll = false;
+        self.note_flags.draft_focus = false;
         self.error = compare_error;
         if let Some(path) = first_change {
             self.show_diff(&path);
@@ -229,11 +235,15 @@ impl crate::ui::ReviewApp {
         let root = session.root.clone();
         let base = session.base_branch.clone();
         let review = session.review_branch.clone();
-        let three_dot = session.three_dot;
-        let loaded = if context == crate::git::FULL_FILE_CONTEXT {
-            crate::git::file_diff(&root, &base, &review, path, three_dot)
+        let range = if session.three_dot {
+            crate::git::DiffRange::ThreeDot
         } else {
-            crate::git::file_diff_with_context(&root, &base, &review, path, three_dot, context)
+            crate::git::DiffRange::TwoDot
+        };
+        let loaded = if context == crate::git::FULL_FILE_CONTEXT {
+            crate::git::file_diff(&root, &base, &review, path, range)
+        } else {
+            crate::git::file_diff_with_context(&root, &base, &review, path, range, context)
         };
         match loaded {
             Ok(loaded) => {
@@ -353,10 +363,10 @@ impl crate::ui::ReviewApp {
         role: NameRole,
     ) -> CursorInfo {
         let Some(session) = &self.session else {
-            return empty_cursor(name, file, false);
+            return empty_cursor(name, file, IndexStatus::Ready);
         };
         if !session.index_ready {
-            return empty_cursor(name, file, true);
+            return empty_cursor(name, file, IndexStatus::Pending);
         }
         let resolved = session
             .index
@@ -386,10 +396,10 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn cursor_pinned(&self, name: &str, path: &str, line: u32) -> CursorInfo {
         let Some(session) = &self.session else {
-            return empty_cursor(name, path, false);
+            return empty_cursor(name, path, IndexStatus::Ready);
         };
         if !session.index_ready {
-            return empty_cursor(name, path, true);
+            return empty_cursor(name, path, IndexStatus::Pending);
         }
         let Some(resolved) = session.index.pin(name, path, line) else {
             return self.cursor_from(name, path, Some(line), None, NameRole::Value);

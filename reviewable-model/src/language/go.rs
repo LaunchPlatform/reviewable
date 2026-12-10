@@ -29,8 +29,11 @@ use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_METHOD;
 use crate::model::ROLE_PARAM;
 
+/// Tree-sitter language definition for Go.
+#[derive(Debug)]
 pub struct Go;
 
+/// Singleton Go language module.
 pub static LANGUAGE: Go = Go;
 
 impl Language for Go {

@@ -1,7 +1,7 @@
 //! Unified diff text from `git diff`, split into rows for both views.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineKind {
+pub(crate) enum LineKind {
     Context,
     Added,
     Removed,
@@ -10,33 +10,33 @@ pub enum LineKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiffLine {
-    pub kind: LineKind,
-    pub old_no: Option<u32>,
-    pub new_no: Option<u32>,
-    pub text: String,
+pub(crate) struct DiffLine {
+    pub(crate) kind: LineKind,
+    pub(crate) old_no: Option<u32>,
+    pub(crate) new_no: Option<u32>,
+    pub(crate) text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SplitRow {
-    pub left_kind: Option<LineKind>,
-    pub left_no: Option<u32>,
-    pub left_text: Option<String>,
-    pub right_kind: Option<LineKind>,
-    pub right_no: Option<u32>,
-    pub right_text: Option<String>,
+pub(crate) struct SplitRow {
+    pub(crate) left_kind: Option<LineKind>,
+    pub(crate) left_no: Option<u32>,
+    pub(crate) left_text: Option<String>,
+    pub(crate) right_kind: Option<LineKind>,
+    pub(crate) right_no: Option<u32>,
+    pub(crate) right_text: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParsedDiff {
-    pub lines: Vec<DiffLine>,
-    pub rows: Vec<SplitRow>,
-    pub binary: bool,
-    pub note: Option<String>,
+pub(crate) struct ParsedDiff {
+    pub(crate) lines: Vec<DiffLine>,
+    pub(crate) rows: Vec<SplitRow>,
+    pub(crate) binary: bool,
+    pub(crate) note: Option<String>,
 }
 
 /// Sentence shown when the center has nothing to draw. `None` when text lines exist.
-pub fn empty_diff_message(parsed: &ParsedDiff) -> Option<String> {
+pub(crate) fn empty_diff_message(parsed: &ParsedDiff) -> Option<String> {
     if parsed.binary || (parsed.lines.is_empty() && parsed.rows.is_empty()) {
         Some(
             parsed
@@ -60,7 +60,7 @@ fn git_binary_marker(line: &str) -> bool {
 }
 
 /// Parse `git diff` unified output. Non-hunk headers are ignored.
-pub fn parse_unified(diff: &str) -> ParsedDiff {
+pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
     let binary = diff.lines().any(git_binary_marker);
     let truncated = diff.contains("[diff truncated]");
     let mut note = None;
@@ -214,23 +214,23 @@ fn hunk_header(line: &str) -> Option<(u32, u32, &str)> {
 }
 
 fn parse_hunk_start(value: &str) -> Option<u32> {
-    let head = value.split_once(',').map(|(head, _)| head).unwrap_or(value);
+    let head = value.split_once(',').map_or(value, |(head, _)| head);
     head.parse().ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HunkMark {
-    pub label: String,
-    pub line: u32,
+pub(crate) struct HunkMark {
+    pub(crate) label: String,
+    pub(crate) line: u32,
     /// Address of this hunk in the view that owns the diff. Empty until the
     /// window knows the commit. The form is `reviewable://…#L<line>`.
     /// Scrolling uses [`HunkMark::unified_row`] or [`HunkMark::split_row`].
-    pub address: String,
+    pub(crate) address: String,
     /// 0-based row in the unified column. Pure deletions are not rows there,
     /// so this is the review row the hunk is drawn against.
-    pub unified_row: usize,
+    pub(crate) unified_row: usize,
     /// 0-based row in the split view, which still shows deletions.
-    pub split_row: usize,
+    pub(crate) split_row: usize,
 }
 
 /// One hunk per edit region, plus the visible row in each diff view.
@@ -242,7 +242,7 @@ pub struct HunkMark {
 /// A header section that contains no edits still counts as one hunk at its
 /// first source line. The rows are indexes into the painted columns, not
 /// `line - 1`.
-pub fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
+pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
     let mut build = HunkBuild {
         marks: Vec::new(),
         rows: visible_rows(lines),
@@ -355,7 +355,7 @@ impl HunkBuild {
 /// when none is selected. The last hunk wraps to the first. One hunk stays
 /// there. A later deletion can have a smaller line number than an earlier
 /// insertion, so the walk follows the marks, not the numbers.
-pub fn next_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+pub(crate) fn next_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
     if marks.is_empty() {
         return None;
     }
@@ -373,7 +373,7 @@ pub fn next_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
 
 /// Previous hunk in file order. The first hunk wraps to the last. One hunk
 /// stays there. `None` when `current` is not one of the marks.
-pub fn prev_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+pub(crate) fn prev_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
     let index = marks.iter().position(|mark| mark.line == current)?;
     let prev = if index == 0 {
         marks.len() - 1
@@ -383,12 +383,17 @@ pub fn prev_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
     marks.get(prev)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffLayout {
+    Unified,
+    Split,
+}
+
 /// 1-based viewport row for the scroller. This is not the source line.
-pub fn hunk_scroll_row(mark: &HunkMark, split: bool) -> u32 {
-    let row = if split {
-        mark.split_row
-    } else {
-        mark.unified_row
+pub(crate) fn hunk_scroll_row(mark: &HunkMark, layout: DiffLayout) -> u32 {
+    let row = match layout {
+        DiffLayout::Split => mark.split_row,
+        DiffLayout::Unified => mark.unified_row,
     };
     u32::try_from(row).unwrap_or(u32::MAX).saturating_add(1)
 }
@@ -521,42 +526,42 @@ fn visible_rows(lines: &[DiffLine]) -> VisibleRows {
 
 /// One removed line carried by a gutter mark. It is not a row in the unified column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeletedLine<'a> {
-    pub old_no: Option<u32>,
-    pub text: &'a str,
+pub(crate) struct DeletedLine<'a> {
+    pub(crate) old_no: Option<u32>,
+    pub(crate) text: &'a str,
 }
 
 /// A run of deletions drawn beside one review-side line.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeletionMark<'a> {
+pub(crate) struct DeletionMark<'a> {
     /// Index into [`UnifiedModel::rows`].
-    pub row: usize,
+    pub(crate) row: usize,
     /// New-side line number of that row, when it has one.
-    pub anchor: Option<u32>,
-    pub lines: Vec<DeletedLine<'a>>,
+    pub(crate) anchor: Option<u32>,
+    pub(crate) lines: Vec<DeletedLine<'a>>,
 }
 
 /// One row of the unified column: context, an addition, or a hunk header.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnifiedRow<'a> {
-    pub kind: LineKind,
-    pub old_no: Option<u32>,
-    pub new_no: Option<u32>,
-    pub text: &'a str,
+pub(crate) struct UnifiedRow<'a> {
+    pub(crate) kind: LineKind,
+    pub(crate) old_no: Option<u32>,
+    pub(crate) new_no: Option<u32>,
+    pub(crate) text: &'a str,
     /// Indexes into [`UnifiedModel::marks`] drawn in this row's gutter.
-    pub marks: Vec<usize>,
+    pub(crate) marks: Vec<usize>,
 }
 
 /// Review-side rows plus the deletion marks that sit in the gutter.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnifiedModel<'a> {
-    pub rows: Vec<UnifiedRow<'a>>,
-    pub marks: Vec<DeletionMark<'a>>,
+pub(crate) struct UnifiedModel<'a> {
+    pub(crate) rows: Vec<UnifiedRow<'a>>,
+    pub(crate) marks: Vec<DeletionMark<'a>>,
 }
 
 /// Where a pointer press landed relative to the open deletion frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeletionClick {
+pub(crate) enum DeletionClick {
     /// Gutter mark `usize` (an index into [`UnifiedModel::marks`]).
     Mark(usize),
     /// Inside the floating frame.
@@ -568,7 +573,7 @@ pub enum DeletionClick {
 /// Unified column for `lines`. Deleted lines are omitted. Each contiguous run
 /// becomes one gutter mark on the review line after the gap, or on the previous
 /// review line when the run ends the file.
-pub fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
+pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
     let mut rows = Vec::new();
     let mut marks = Vec::new();
     let mut pending = Vec::new();
@@ -622,7 +627,7 @@ pub fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
 }
 
 /// Row to reveal for a review line, or for a deleted line's old number.
-pub fn unified_row_for_line(model: &UnifiedModel<'_>, line: u32) -> Option<usize> {
+pub(crate) fn unified_row_for_line(model: &UnifiedModel<'_>, line: u32) -> Option<usize> {
     if let Some(index) = model.rows.iter().position(|row| row.new_no == Some(line)) {
         return Some(index);
     }
@@ -637,7 +642,7 @@ pub fn unified_row_for_line(model: &UnifiedModel<'_>, line: u32) -> Option<usize
 }
 
 /// Gutter cue for a deletion mark. Three deleted lines read as `−3`.
-pub fn deletion_mark_label(count: usize) -> String {
+pub(crate) fn deletion_mark_label(count: usize) -> String {
     format!("\u{2212}{count}")
 }
 
@@ -645,7 +650,7 @@ pub fn deletion_mark_label(count: usize) -> String {
 ///
 /// Clicking the open mark closes it. Clicking another mark switches to that
 /// mark. A press inside the frame leaves it open. A press anywhere else closes it.
-pub fn deletion_click(open: &mut Option<usize>, target: DeletionClick) {
+pub(crate) fn deletion_click(open: &mut Option<usize>, target: DeletionClick) {
     match target {
         DeletionClick::Mark(index) => {
             *open = if *open == Some(index) {
@@ -692,7 +697,10 @@ fn previous_deletion_anchor(rows: &[UnifiedRow<'_>]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::DeletionClick;
+    use super::DiffLayout;
     use super::LineKind;
     use super::deletion_click;
     use super::deletion_mark_label;
@@ -769,11 +777,11 @@ diff --git a/a.rs b/a.rs
 
         let binary = parse_unified("Binary files a/a.png and b/a.png differ\n");
         assert!(binary.binary);
-        assert!(binary.lines.is_empty());
+        assert!(binary.lines.is_empty(), "binary diff should have no lines");
         assert!(binary.note.is_some());
         let patch = parse_unified("GIT binary patch\nliteral 4\n");
         assert!(patch.binary);
-        assert!(patch.lines.is_empty());
+        assert!(patch.lines.is_empty(), "binary patch should have no lines");
     }
 
     #[test]
@@ -783,7 +791,7 @@ diff --git a/a.rs b/a.rs
         // binary notices. Those quotes are source text.
         let mut diff = String::from("@@ -1,40 +1,586 @@\n");
         for n in 0..38 {
-            diff.push_str(&format!("-old line {n}\n"));
+            let _ = writeln!(diff, "-old line {n}");
         }
         for n in 0..584 {
             if n == 10 {
@@ -793,7 +801,7 @@ diff --git a/a.rs b/a.rs
             } else if n == 11 {
                 diff.push_str("+    let sample = \"Binary files a/a.png and b/a.png differ\";\n");
             } else {
-                diff.push_str(&format!("+    let value_{n} = {n};\n"));
+                let _ = writeln!(diff, "+    let value_{n} = {n};");
             }
         }
         diff.push_str(" fn untouched() {}\n");
@@ -964,13 +972,13 @@ diff --git a/a.rs b/a.rs
         let second = next_hunk(&marks, marks[0].line).unwrap();
         assert_eq!(second.line, marks[1].line);
         assert_eq!(
-            hunk_scroll_row(second, false),
-            (marks[1].unified_row as u32) + 1
+            hunk_scroll_row(second, DiffLayout::Unified),
+            u32::try_from(marks[1].unified_row).unwrap() + 1
         );
-        assert_ne!(hunk_scroll_row(second, false), 1);
+        assert_ne!(hunk_scroll_row(second, DiffLayout::Unified), 1);
         assert_eq!(
-            hunk_scroll_row(second, true),
-            (marks[1].split_row as u32) + 1
+            hunk_scroll_row(second, DiffLayout::Split),
+            u32::try_from(marks[1].split_row).unwrap() + 1
         );
     }
 
@@ -1039,13 +1047,13 @@ diff --git a/a.rs b/a.rs
         let row_count = unified_model(&parsed.lines).rows.len();
         let treated_as_lines = marks
             .iter()
-            .map(|mark| (mark.line.saturating_sub(1) as usize).min(row_count - 1))
+            .map(|mark| crate::idx(mark.line.saturating_sub(1)).min(row_count - 1))
             .collect::<Vec<_>>();
         assert_ne!(rows, treated_as_lines);
         assert_eq!(
             marks
                 .iter()
-                .map(|mark| hunk_scroll_row(mark, false))
+                .map(|mark| hunk_scroll_row(mark, DiffLayout::Unified))
                 .collect::<Vec<_>>(),
             vec![1, 3, 5]
         );
@@ -1065,9 +1073,12 @@ diff --git a/a.rs b/a.rs
         assert_eq!(marks[0].unified_row, 0);
         assert_eq!(marks[0].split_row, 0);
         let rows = unified_model(&parsed.lines).rows.len();
-        let treated_as_line = (marks[0].line.saturating_sub(1) as usize).min(rows - 1);
+        let treated_as_line = crate::idx(marks[0].line.saturating_sub(1)).min(rows - 1);
         assert_ne!(marks[0].unified_row, treated_as_line);
-        assert_ne!(hunk_scroll_row(&marks[0], false), marks[0].line);
+        assert_ne!(
+            hunk_scroll_row(&marks[0], DiffLayout::Unified),
+            marks[0].line
+        );
         assert_eq!(next_hunk(&marks, 0).map(|mark| mark.unified_row), Some(0));
     }
 
@@ -1131,7 +1142,7 @@ diff --git a/a.rs b/a.rs
             Some("tail")
         );
         let row_count = parsed.rows.len();
-        let treated_as_line = (next.line.saturating_sub(1) as usize).min(row_count - 1);
+        let treated_as_line = crate::idx(next.line.saturating_sub(1)).min(row_count - 1);
         assert_ne!(next.split_row, treated_as_line);
         let unified = unified_model(&parsed.lines);
         assert!(unified.rows.iter().all(|row| row.kind != LineKind::Removed));

@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
@@ -457,13 +458,7 @@ fn noise() {
     );
 }
 
-#[test]
-fn function_passed_by_value_lists_the_enclosing_caller() {
-    let temp = temp_dir();
-    fs::create_dir_all(temp.join("src")).unwrap();
-    fs::write(
-        temp.join("src/diff.rs"),
-        "\
+const VALUE_PASS_DIFF_RS: &str = "\
 fn parse_unified(diff: &str) -> bool {
     let binary = diff.lines().any(git_binary_marker);
     let _mapped = diff.lines().map(normalize);
@@ -507,12 +502,9 @@ mod left {
 mod right {
     fn shared() {}
 }
-",
-    )
-    .unwrap();
-    fs::write(
-        temp.join("src/other.rs"),
-        "\
+";
+
+const VALUE_PASS_OTHER_RS: &str = "\
 fn git_binary_marker(line: &str) -> bool {
     false
 }
@@ -530,9 +522,100 @@ fn shared() {}
 fn elsewhere() {
     git_binary_marker(\"\");
 }
-",
-    )
-    .unwrap();
+";
+
+fn assert_value_pass_callbacks(index: &super::SymbolIndex, parse: &super::Symbol) {
+    for (name, label) in [
+        ("normalize", "map"),
+        ("keep_line", "filter"),
+        ("on_binary", "callback"),
+    ] {
+        let target = function_named(index, name, "src/diff.rs", None);
+        let other = function_named(index, name, "src/other.rs", None);
+        assert_ne!(target.address, other.address);
+        let path = index.call_path_for(&target.address);
+        assert!(
+            path.chains
+                .iter()
+                .any(|chain| chain_has(chain, parse) && chain_ends(chain, target)),
+            "{label} should list parse_unified, got {path:?}"
+        );
+        assert!(
+            path.chains.iter().all(|chain| !chain_ends(chain, other)),
+            "{label} must not attach parse_unified to the other file, got {path:?}"
+        );
+        assert!(
+            index
+                .call_path_for(&other.address)
+                .chains
+                .iter()
+                .all(|chain| !chain_has(chain, parse)),
+            "{label} must not attach parse_unified to the other address"
+        );
+    }
+}
+
+fn assert_value_pass_scoped(index: &super::SymbolIndex, parse: &super::Symbol) {
+    let checks = function_named(index, "marker", "src/diff.rs", Some("checks"));
+    let root_marker = function_named(index, "marker", "src/diff.rs", None);
+    let far_marker = function_named(index, "marker", "src/other.rs", None);
+    assert_ne!(checks.address, root_marker.address);
+    assert_ne!(checks.address, far_marker.address);
+    let qualified = index.call_path_for(&checks.address);
+    assert!(
+        qualified
+            .chains
+            .iter()
+            .any(|chain| chain_has(chain, parse) && chain_ends(chain, checks)),
+        "checks::marker is the qualified value, got {qualified:?}"
+    );
+    assert!(
+        index
+            .call_path_for(&root_marker.address)
+            .chains
+            .iter()
+            .all(|chain| !chain_has(chain, parse))
+            && index
+                .call_path_for(&far_marker.address)
+                .chains
+                .iter()
+                .all(|chain| !chain_has(chain, parse)),
+        "the qualified path does not attach to another marker, got {qualified:?}"
+    );
+    let left_parse = function_named(index, "parse", "src/diff.rs", Some("left"));
+    let left_shared = function_named(index, "shared", "src/diff.rs", Some("left"));
+    let right_shared = function_named(index, "shared", "src/diff.rs", Some("right"));
+    let other_shared = function_named(index, "shared", "src/other.rs", None);
+    assert_ne!(left_shared.address, right_shared.address);
+    let shared = index.call_path_for(&left_shared.address);
+    assert!(
+        shared
+            .chains
+            .iter()
+            .any(|chain| chain_has(chain, left_parse) && chain_ends(chain, left_shared)),
+        "left::parse passes left::shared, got {shared:?}"
+    );
+    assert!(
+        index
+            .call_path_for(&right_shared.address)
+            .chains
+            .iter()
+            .all(|chain| !chain_has(chain, left_parse))
+            && index
+                .call_path_for(&other_shared.address)
+                .chains
+                .iter()
+                .all(|chain| !chain_has(chain, left_parse)),
+        "left::parse does not attach to another shared, got {shared:?}"
+    );
+}
+
+#[test]
+fn function_passed_by_value_lists_the_enclosing_caller() {
+    let temp = temp_dir();
+    fs::create_dir_all(temp.join("src")).unwrap();
+    fs::write(temp.join("src/diff.rs"), VALUE_PASS_DIFF_RS).unwrap();
+    fs::write(temp.join("src/other.rs"), VALUE_PASS_OTHER_RS).unwrap();
     let index = index_repo_cached(&temp, None);
     let parse = function_named(&index, "parse_unified", "src/diff.rs", None);
     let direct = function_named(&index, "direct", "src/diff.rs", None);
@@ -600,86 +683,8 @@ fn elsewhere() {
             .any(|site| site.text == "git_binary_marker(" && site.path == direct.path),
         "the direct call is still an edge, got {called:?}"
     );
-    for (name, label) in [
-        ("normalize", "map"),
-        ("keep_line", "filter"),
-        ("on_binary", "callback"),
-    ] {
-        let target = function_named(&index, name, "src/diff.rs", None);
-        let other = function_named(&index, name, "src/other.rs", None);
-        assert_ne!(target.address, other.address);
-        let path = index.call_path_for(&target.address);
-        assert!(
-            path.chains
-                .iter()
-                .any(|chain| chain_has(chain, parse) && chain_ends(chain, target)),
-            "{label} should list parse_unified, got {path:?}"
-        );
-        assert!(
-            path.chains.iter().all(|chain| !chain_ends(chain, other)),
-            "{label} must not attach parse_unified to the other file, got {path:?}"
-        );
-        assert!(
-            index
-                .call_path_for(&other.address)
-                .chains
-                .iter()
-                .all(|chain| !chain_has(chain, parse)),
-            "{label} must not attach parse_unified to the other address"
-        );
-    }
-    let checks = function_named(&index, "marker", "src/diff.rs", Some("checks"));
-    let root_marker = function_named(&index, "marker", "src/diff.rs", None);
-    let far_marker = function_named(&index, "marker", "src/other.rs", None);
-    assert_ne!(checks.address, root_marker.address);
-    assert_ne!(checks.address, far_marker.address);
-    let qualified = index.call_path_for(&checks.address);
-    assert!(
-        qualified
-            .chains
-            .iter()
-            .any(|chain| chain_has(chain, parse) && chain_ends(chain, checks)),
-        "checks::marker is the qualified value, got {qualified:?}"
-    );
-    assert!(
-        index
-            .call_path_for(&root_marker.address)
-            .chains
-            .iter()
-            .all(|chain| !chain_has(chain, parse))
-            && index
-                .call_path_for(&far_marker.address)
-                .chains
-                .iter()
-                .all(|chain| !chain_has(chain, parse)),
-        "the qualified path does not attach to another marker, got {qualified:?}"
-    );
-    let left_parse = function_named(&index, "parse", "src/diff.rs", Some("left"));
-    let left_shared = function_named(&index, "shared", "src/diff.rs", Some("left"));
-    let right_shared = function_named(&index, "shared", "src/diff.rs", Some("right"));
-    let other_shared = function_named(&index, "shared", "src/other.rs", None);
-    assert_ne!(left_shared.address, right_shared.address);
-    let shared = index.call_path_for(&left_shared.address);
-    assert!(
-        shared
-            .chains
-            .iter()
-            .any(|chain| { chain_has(chain, left_parse) && chain_ends(chain, left_shared) }),
-        "left::parse passes left::shared, got {shared:?}"
-    );
-    assert!(
-        index
-            .call_path_for(&right_shared.address)
-            .chains
-            .iter()
-            .all(|chain| !chain_has(chain, left_parse))
-            && index
-                .call_path_for(&other_shared.address)
-                .chains
-                .iter()
-                .all(|chain| !chain_has(chain, left_parse)),
-        "left::parse does not attach to another shared, got {shared:?}"
-    );
+    assert_value_pass_callbacks(&index, parse);
+    assert_value_pass_scoped(&index, parse);
 }
 
 #[test]
@@ -806,14 +811,7 @@ fn chain_ends(chain: &[super::CallSite], symbol: &super::Symbol) -> bool {
     })
 }
 
-#[test]
-fn local_let_is_not_a_toolbar_target_and_beats_a_far_function() {
-    let temp = temp_dir();
-    fs::create_dir_all(temp.join("src")).unwrap();
-    fs::write(temp.join("src/far.rs"), "fn message() {}\n").unwrap();
-    fs::write(
-        temp.join("src/near.rs"),
-        "\
+const LOCAL_LET_NEAR_RS: &str = "\
 fn demo(name: &str) {
     let message = 1;
     for item in [1, 2] {
@@ -825,39 +823,38 @@ fn demo(name: &str) {
 }
 fn greet() {}
 const FLAG: i32 = 1;
-",
-    )
-    .unwrap();
-    fs::write(
-        temp.join("app.py"),
-        "\
+";
+
+const LOCAL_LET_APP_PY: &str = "\
 def greet(name):
     value = name
     return value
-",
-    )
-    .unwrap();
-    fs::write(
-        temp.join("web.js"),
-        "\
+";
+
+const LOCAL_LET_WEB_JS: &str = "\
 function greet(name) {
   const value = name;
   return value;
 }
 const FLAG = 1;
-",
-    )
-    .unwrap();
-    fs::write(
-        temp.join("web.ts"),
-        "\
+";
+
+const LOCAL_LET_WEB_TS: &str = "\
 function greet(name: string): number {
   const value = 1;
   return value;
 }
-",
-    )
-    .unwrap();
+";
+
+#[test]
+fn local_let_is_not_a_toolbar_target_and_beats_a_far_function() {
+    let temp = temp_dir();
+    fs::create_dir_all(temp.join("src")).unwrap();
+    fs::write(temp.join("src/far.rs"), "fn message() {}\n").unwrap();
+    fs::write(temp.join("src/near.rs"), LOCAL_LET_NEAR_RS).unwrap();
+    fs::write(temp.join("app.py"), LOCAL_LET_APP_PY).unwrap();
+    fs::write(temp.join("web.js"), LOCAL_LET_WEB_JS).unwrap();
+    fs::write(temp.join("web.ts"), LOCAL_LET_WEB_TS).unwrap();
     let index = index_repo(&temp);
     assert!(!index.shows_toolbar("message", "src/near.rs", Some(4), None, NameRole::Value));
     assert!(index.shows_toolbar("greet", "src/near.rs", Some(8), None, NameRole::Value));
@@ -882,15 +879,8 @@ function greet(name: string): number {
             .kind,
         "binding"
     );
-    assert_eq!(
-        index
-            .resolve_at("item", "src/near.rs", Some(5))
-            .unwrap()
-            .best
-            .kind,
-        "binding"
-    );
     let item = index.resolve_at("item", "src/near.rs", Some(5)).unwrap();
+    assert_eq!(item.best.kind, "binding");
     assert_eq!(item.best.start_line, 3);
     assert!(item.best.end_line < 8);
     assert_eq!(
@@ -1050,19 +1040,7 @@ fn nearest_definition_prefers_the_closer_file_and_skips_build_dirs() {
     assert!(index.files_skipped >= 1);
 }
 
-#[test]
-fn pub_super_fn_is_callable_after_an_earlier_file_fills_the_cap() {
-    let temp = temp_dir();
-    let mut filler = String::from("fn filler() {\n");
-    for index in 0..2_100 {
-        filler.push_str(&format!("    let v{index} = {index};\n"));
-    }
-    filler.push_str("}\n");
-    fs::write(temp.join("a_fill.rs"), filler).unwrap();
-    fs::write(temp.join("m_other.rs"), "fn ease_to_line() {}\n").unwrap();
-    fs::write(
-        temp.join("z_call.rs"),
-        "\
+const PUB_SUPER_Z_CALL_RS: &str = "\
 pub(super) fn scroll_code() {
     ease_to_line(ui, line, range.start, rows);
 }
@@ -1084,19 +1062,75 @@ impl Unit {
 trait Task {
     fn work(&self);
 }
-",
-    )
-    .unwrap();
-    let index = index_repo(&temp);
-    let find = |name: &str, path: &str| {
+";
+
+fn assert_z_call_toolbar(index: &super::SymbolIndex) {
+    let find = |name: &str| {
         index
             .symbols
             .iter()
-            .find(|symbol| symbol.name == name && symbol.path == path)
-            .unwrap_or_else(|| panic!("missing {name} in {path}"))
+            .find(|sym| sym.name == name && sym.path == "z_call.rs")
+            .unwrap_or_else(|| panic!("missing {name}"))
     };
-    let ease = find("ease_to_line", "z_call.rs");
-    let scroll = find("scroll_code", "z_call.rs");
+    for name in [
+        "crate_fn",
+        "in_path",
+        "private_fn",
+        "nested",
+        "method",
+        "work",
+    ] {
+        let sym = find(name);
+        assert_eq!(sym.kind, "function", "{name}");
+        assert!(
+            index.shows_toolbar(
+                name,
+                "z_call.rs",
+                Some(sym.start_line),
+                None,
+                NameRole::Value
+            ),
+            "{name}"
+        );
+    }
+    let message = find("message");
+    assert_eq!(message.kind, "binding");
+    assert!(!index.shows_toolbar(
+        "message",
+        "z_call.rs",
+        Some(message.start_line),
+        None,
+        NameRole::Value
+    ));
+    for name in ["Unit", "Task"] {
+        let sym = find(name);
+        assert!(
+            !index.shows_toolbar(
+                name,
+                "z_call.rs",
+                Some(sym.start_line),
+                None,
+                NameRole::Value
+            ),
+            "{name} is not a call"
+        );
+    }
+}
+
+#[test]
+fn pub_super_fn_is_callable_after_an_earlier_file_fills_the_cap() {
+    let temp = temp_dir();
+    let mut filler = String::from("fn filler() {\n");
+    for index in 0..2_100 {
+        let _ = writeln!(filler, "    let v{index} = {index};");
+    }
+    filler.push_str("}\n");
+    fs::write(temp.join("a_fill.rs"), filler).unwrap();
+    fs::write(temp.join("m_other.rs"), "fn ease_to_line() {}\n").unwrap();
+    fs::write(temp.join("z_call.rs"), PUB_SUPER_Z_CALL_RS).unwrap();
+    let index = index_repo(&temp);
+    let ease = symbol(&index, "ease_to_line", "z_call.rs");
+    let scroll = symbol(&index, "scroll_code", "z_call.rs");
     let call_line = scroll.start_line + 1;
     assert_eq!(ease.kind, "function");
     assert!(index.shows_toolbar(
@@ -1123,51 +1157,9 @@ trait Task {
         resolved
             .alternatives
             .iter()
-            .any(|symbol| symbol.path == "m_other.rs" && symbol.name == "ease_to_line")
+            .any(|sym| sym.path == "m_other.rs" && sym.name == "ease_to_line")
     );
-    for name in [
-        "crate_fn",
-        "in_path",
-        "private_fn",
-        "nested",
-        "method",
-        "work",
-    ] {
-        let symbol = find(name, "z_call.rs");
-        assert_eq!(symbol.kind, "function", "{name}");
-        assert!(
-            index.shows_toolbar(
-                name,
-                "z_call.rs",
-                Some(symbol.start_line),
-                None,
-                NameRole::Value
-            ),
-            "{name}"
-        );
-    }
-    let message = find("message", "z_call.rs");
-    assert_eq!(message.kind, "binding");
-    assert!(!index.shows_toolbar(
-        "message",
-        "z_call.rs",
-        Some(message.start_line),
-        None,
-        NameRole::Value
-    ));
-    for name in ["Unit", "Task"] {
-        let symbol = find(name, "z_call.rs");
-        assert!(
-            !index.shows_toolbar(
-                name,
-                "z_call.rs",
-                Some(symbol.start_line),
-                None,
-                NameRole::Value
-            ),
-            "{name} is not a call"
-        );
-    }
+    assert_z_call_toolbar(&index);
     let path = index.call_path_for(&ease.address);
     assert!(path.definitions >= 2);
     assert_eq!(path.address, ease.address);
@@ -1181,7 +1173,7 @@ trait Task {
             .last()
             .is_some_and(|site| site.address == ease.address)
     }));
-    let other = find("ease_to_line", "m_other.rs");
+    let other = symbol(&index, "ease_to_line", "m_other.rs");
     let other_path = index.call_path_for(&other.address);
     assert!(
         other_path
@@ -1199,7 +1191,7 @@ trait Task {
         }),
         "{sites:?}"
     );
-    let nested = find("nested", "z_call.rs");
+    let nested = symbol(&index, "nested", "z_call.rs");
     let nested_sites = super::call_sites::call_sites_in(nested, "ease_to_line");
     assert!(
         nested_sites
@@ -1207,19 +1199,10 @@ trait Task {
             .any(|site| site.text == "ease_to_line(" && site.path == "z_call.rs")
     );
     assert!(index.truncated);
-    assert!(
-        index
-            .symbols
-            .iter()
-            .any(|symbol| symbol.path == "z_call.rs")
-    );
+    assert!(index.symbols.iter().any(|sym| sym.path == "z_call.rs"));
 }
 
-#[test]
-fn field_click_resolves_to_the_struct_field_and_the_local_use_to_the_let() {
-    let temp = temp_dir();
-    fs::create_dir_all(temp.join("src")).unwrap();
-    let source = "\
+const FIELD_CLICK_HIGHLIGHT_RS: &str = "\
 struct RawSpan {
     start: usize,
     end: usize,
@@ -1253,10 +1236,8 @@ fn only_local() {
     let _ = gap;
 }
 ";
-    fs::write(temp.join("src/highlight.rs"), source).unwrap();
-    fs::write(
-        temp.join("src/other.rs"),
-        "\
+
+const FIELD_CLICK_OTHER_RS: &str = "\
 struct Far {
     start: usize,
 }
@@ -1264,84 +1245,9 @@ struct Far {
 enum Mark {
     At { start: u8 },
 }
-",
-    )
-    .unwrap();
-    let index = index_repo(&temp);
-    let path = "src/highlight.rs";
-    let access_line = line_of(source, "let start = left.start");
-    let access = line_text(source, access_line);
-    let field = index
-        .resolve_at_byte("start", path, access_line, field_col(access, "start"))
-        .unwrap();
-    assert_eq!(field.best.kind, "field");
-    assert_eq!(field.best.path, path);
-    assert_eq!(field.best.enclosing.as_deref(), Some("RawSpan"));
-    assert_eq!(field.best.start_line, line_of(source, "start: usize"));
-    assert!(
-        field
-            .alternatives
-            .iter()
-            .any(|symbol| symbol.kind == "field" && symbol.enclosing.as_deref() == Some("Other"))
-    );
-    assert!(field.alternatives.iter().any(|symbol| {
-        symbol.kind == "field"
-            && symbol.path == "src/other.rs"
-            && symbol.enclosing.as_deref() == Some("Far")
-    }));
-    assert!(
-        field.alternatives.iter().any(|symbol| {
-            symbol.kind == "field"
-                && symbol.path == "src/other.rs"
-                && symbol.enclosing.as_deref() == Some("At")
-                && symbol.address.contains("enum:Mark@")
-        }),
-        "an enum variant field parents to the variant, {:?}",
-        field
-            .alternatives
-            .iter()
-            .map(|symbol| {
-                (
-                    symbol.path.as_str(),
-                    symbol.enclosing.as_deref(),
-                    symbol.address.as_str(),
-                )
-            })
-            .collect::<Vec<_>>()
-    );
-    assert!(
-        field
-            .alternatives
-            .iter()
-            .all(|symbol| symbol.kind == "field")
-    );
+";
 
-    let use_line = line_of(source, "let _ = start");
-    let local = index
-        .resolve_at_byte(
-            "start",
-            path,
-            use_line,
-            value_col(line_text(source, use_line), "start"),
-        )
-        .unwrap();
-    assert_eq!(local.best.kind, "binding");
-    assert_eq!(local.best.path, path);
-    assert_eq!(local.best.start_line, access_line);
-
-    let shorthand_line = line_of(source, "RawSpan { start, end: 0 }");
-    let shorthand = line_text(source, shorthand_line);
-    let shorthand_hit = index
-        .resolve_at_byte("start", path, shorthand_line, value_col(shorthand, "start"))
-        .unwrap();
-    assert_eq!(shorthand_hit.best.kind, "binding");
-    let end_at = shorthand.find("end:").unwrap() as u32;
-    let end_field = index
-        .resolve_at_byte("end", path, shorthand_line, end_at)
-        .unwrap();
-    assert_eq!(end_field.best.kind, "field");
-    assert_eq!(end_field.best.enclosing.as_deref(), Some("RawSpan"));
-
+fn assert_field_click_missing_fields(index: &super::SymbolIndex, source: &str, path: &str) {
     let call_line = line_of(source, "left.start()");
     assert!(
         index
@@ -1354,7 +1260,6 @@ enum Mark {
             .is_none(),
         "left.start() is an unknown receiver and does not bind to fn start"
     );
-
     let width_line = line_of(source, "let _ = left.width");
     assert!(
         index
@@ -1425,9 +1330,82 @@ enum Mark {
 }
 
 #[test]
-fn attribute_names_do_not_resolve_to_value_bindings() {
+fn field_click_resolves_to_the_struct_field_and_the_local_use_to_the_let() {
     let temp = temp_dir();
-    let python = "\
+    fs::create_dir_all(temp.join("src")).unwrap();
+    let source = FIELD_CLICK_HIGHLIGHT_RS;
+    fs::write(temp.join("src/highlight.rs"), source).unwrap();
+    fs::write(temp.join("src/other.rs"), FIELD_CLICK_OTHER_RS).unwrap();
+    let index = index_repo(&temp);
+    let path = "src/highlight.rs";
+    let access_line = line_of(source, "let start = left.start");
+    let access = line_text(source, access_line);
+    let field = index
+        .resolve_at_byte("start", path, access_line, field_col(access, "start"))
+        .unwrap();
+    assert_eq!(field.best.kind, "field");
+    assert_eq!(field.best.path, path);
+    assert_eq!(field.best.enclosing.as_deref(), Some("RawSpan"));
+    assert_eq!(field.best.start_line, line_of(source, "start: usize"));
+    assert!(
+        field
+            .alternatives
+            .iter()
+            .any(|sym| sym.kind == "field" && sym.enclosing.as_deref() == Some("Other"))
+    );
+    assert!(field.alternatives.iter().any(|sym| {
+        sym.kind == "field" && sym.path == "src/other.rs" && sym.enclosing.as_deref() == Some("Far")
+    }));
+    assert!(
+        field.alternatives.iter().any(|sym| {
+            sym.kind == "field"
+                && sym.path == "src/other.rs"
+                && sym.enclosing.as_deref() == Some("At")
+                && sym.address.contains("enum:Mark@")
+        }),
+        "an enum variant field parents to the variant, {:?}",
+        field
+            .alternatives
+            .iter()
+            .map(|sym| (
+                sym.path.as_str(),
+                sym.enclosing.as_deref(),
+                sym.address.as_str()
+            ))
+            .collect::<Vec<_>>()
+    );
+    assert!(field.alternatives.iter().all(|sym| sym.kind == "field"));
+
+    let use_line = line_of(source, "let _ = start");
+    let local = index
+        .resolve_at_byte(
+            "start",
+            path,
+            use_line,
+            value_col(line_text(source, use_line), "start"),
+        )
+        .unwrap();
+    assert_eq!(local.best.kind, "binding");
+    assert_eq!(local.best.path, path);
+    assert_eq!(local.best.start_line, access_line);
+
+    let shorthand_line = line_of(source, "RawSpan { start, end: 0 }");
+    let shorthand = line_text(source, shorthand_line);
+    let shorthand_hit = index
+        .resolve_at_byte("start", path, shorthand_line, value_col(shorthand, "start"))
+        .unwrap();
+    assert_eq!(shorthand_hit.best.kind, "binding");
+    let end_at = u32::try_from(shorthand.find("end:").unwrap()).unwrap();
+    let end_field = index
+        .resolve_at_byte("end", path, shorthand_line, end_at)
+        .unwrap();
+    assert_eq!(end_field.best.kind, "field");
+    assert_eq!(end_field.best.enclosing.as_deref(), Some("RawSpan"));
+
+    assert_field_click_missing_fields(&index, source, path);
+}
+
+const ATTR_PYTHON: &str = "\
 class RawSpan:
     start: int
 
@@ -1446,7 +1424,8 @@ def call(left):
     start = 1
     return left.start()
 ";
-    let javascript = "\
+
+const ATTR_JAVASCRIPT: &str = "\
 class RawSpan {
   start = 0;
 }
@@ -1466,7 +1445,8 @@ function keep(start) {
   return item;
 }
 ";
-    let typescript = "\
+
+const ATTR_TYPESCRIPT: &str = "\
 interface RawSpan {
   start: number;
 }
@@ -1482,131 +1462,36 @@ function call(left: RawSpan): number {
   return left.start();
 }
 ";
-    fs::write(temp.join("app.py"), python).unwrap();
-    fs::write(temp.join("web.js"), javascript).unwrap();
-    fs::write(temp.join("web.ts"), typescript).unwrap();
-    let index = index_repo(&temp);
 
-    let py_access = line_of(python, "return left.start + start");
-    let py_field = index
+fn assert_script_attributes(index: &super::SymbolIndex, path: &str, src: &str, field_decl: &str) {
+    let access = line_of(src, "return left.start + start");
+    let field = index
         .resolve_at_byte(
             "start",
-            "app.py",
-            py_access,
-            field_col(line_text(python, py_access), "start"),
+            path,
+            access,
+            field_col(line_text(src, access), "start"),
         )
         .unwrap();
-    assert_eq!(py_field.best.kind, "field");
-    assert_eq!(py_field.best.enclosing.as_deref(), Some("RawSpan"));
-    assert_eq!(py_field.best.start_line, line_of(python, "start: int"));
-    let py_use = index
+    assert_eq!(field.best.kind, "field");
+    assert_eq!(field.best.start_line, line_of(src, field_decl));
+    let local = index
         .resolve_at_byte(
             "start",
-            "app.py",
-            py_access,
-            value_col(line_text(python, py_access), "start"),
+            path,
+            access,
+            value_col(line_text(src, access), "start"),
         )
         .unwrap();
-    assert_eq!(py_use.best.kind, "binding");
-    assert_eq!(py_use.best.start_line, line_of(python, "start = 1"));
-    let py_call = line_of(python, "return left.start()");
+    assert_eq!(local.best.kind, "binding");
+    let call = line_of(src, "return left.start()");
     assert!(
         index
             .resolve_at_byte(
                 "start",
-                "app.py",
-                py_call,
-                field_col(line_text(python, py_call), "start"),
-            )
-            .is_none(),
-        "left.start() does not bind to def start"
-    );
-    let py_end = line_of(python, "return self.end");
-    let py_attr = index
-        .resolve_at_byte(
-            "end",
-            "app.py",
-            py_end,
-            field_col(line_text(python, py_end), "end"),
-        )
-        .unwrap();
-    assert_eq!(py_attr.best.kind, "field");
-    assert_eq!(py_attr.best.start_line, line_of(python, "self.end = 1"));
-
-    let js_access = line_of(javascript, "return left.start + start");
-    let js_field = index
-        .resolve_at_byte(
-            "start",
-            "web.js",
-            js_access,
-            field_col(line_text(javascript, js_access), "start"),
-        )
-        .unwrap();
-    assert_eq!(js_field.best.kind, "field");
-    assert_eq!(js_field.best.start_line, line_of(javascript, "start = 0"));
-    let js_use = index
-        .resolve_at_byte(
-            "start",
-            "web.js",
-            js_access,
-            value_col(line_text(javascript, js_access), "start"),
-        )
-        .unwrap();
-    assert_eq!(js_use.best.kind, "binding");
-    let js_call = line_of(javascript, "return left.start()");
-    assert!(
-        index
-            .resolve_at_byte(
-                "start",
-                "web.js",
-                js_call,
-                field_col(line_text(javascript, js_call), "start"),
-            )
-            .is_none(),
-        "left.start() does not bind to function start"
-    );
-    let js_short = line_of(javascript, "const item = { start }");
-    let js_value = index
-        .resolve_at_byte(
-            "start",
-            "web.js",
-            js_short,
-            value_col(line_text(javascript, js_short), "start"),
-        )
-        .unwrap();
-    assert_eq!(js_value.best.kind, "binding");
-
-    let ts_access = line_of(typescript, "return left.start + start");
-    let ts_field = index
-        .resolve_at_byte(
-            "start",
-            "web.ts",
-            ts_access,
-            field_col(line_text(typescript, ts_access), "start"),
-        )
-        .unwrap();
-    assert_eq!(ts_field.best.kind, "field");
-    assert_eq!(
-        ts_field.best.start_line,
-        line_of(typescript, "start: number")
-    );
-    let ts_use = index
-        .resolve_at_byte(
-            "start",
-            "web.ts",
-            ts_access,
-            value_col(line_text(typescript, ts_access), "start"),
-        )
-        .unwrap();
-    assert_eq!(ts_use.best.kind, "binding");
-    let ts_call = line_of(typescript, "return left.start()");
-    assert!(
-        index
-            .resolve_at_byte(
-                "start",
-                "web.ts",
-                ts_call,
-                field_col(line_text(typescript, ts_call), "start"),
+                path,
+                call,
+                field_col(line_text(src, call), "start")
             )
             .is_none(),
         "left.start() does not bind to function start"
@@ -1614,11 +1499,64 @@ function call(left: RawSpan): number {
 }
 
 #[test]
-fn nested_bindings_and_overloads_are_different_addresses() {
+fn attribute_names_do_not_resolve_to_value_bindings() {
     let temp = temp_dir();
-    fs::write(
-        temp.join("main.rs"),
-        "\
+    fs::write(temp.join("app.py"), ATTR_PYTHON).unwrap();
+    fs::write(temp.join("web.js"), ATTR_JAVASCRIPT).unwrap();
+    fs::write(temp.join("web.ts"), ATTR_TYPESCRIPT).unwrap();
+    let index = index_repo(&temp);
+
+    assert_script_attributes(&index, "app.py", ATTR_PYTHON, "start: int");
+    let py_access = line_of(ATTR_PYTHON, "return left.start + start");
+    let py_field = index
+        .resolve_at_byte(
+            "start",
+            "app.py",
+            py_access,
+            field_col(line_text(ATTR_PYTHON, py_access), "start"),
+        )
+        .unwrap();
+    assert_eq!(py_field.best.enclosing.as_deref(), Some("RawSpan"));
+    let py_use = index
+        .resolve_at_byte(
+            "start",
+            "app.py",
+            py_access,
+            value_col(line_text(ATTR_PYTHON, py_access), "start"),
+        )
+        .unwrap();
+    assert_eq!(py_use.best.start_line, line_of(ATTR_PYTHON, "start = 1"));
+    let py_end = line_of(ATTR_PYTHON, "return self.end");
+    let py_attr = index
+        .resolve_at_byte(
+            "end",
+            "app.py",
+            py_end,
+            field_col(line_text(ATTR_PYTHON, py_end), "end"),
+        )
+        .unwrap();
+    assert_eq!(py_attr.best.kind, "field");
+    assert_eq!(
+        py_attr.best.start_line,
+        line_of(ATTR_PYTHON, "self.end = 1")
+    );
+
+    assert_script_attributes(&index, "web.js", ATTR_JAVASCRIPT, "start = 0");
+    let js_short = line_of(ATTR_JAVASCRIPT, "const item = { start }");
+    let js_value = index
+        .resolve_at_byte(
+            "start",
+            "web.js",
+            js_short,
+            value_col(line_text(ATTR_JAVASCRIPT, js_short), "start"),
+        )
+        .unwrap();
+    assert_eq!(js_value.best.kind, "binding");
+
+    assert_script_attributes(&index, "web.ts", ATTR_TYPESCRIPT, "start: number");
+}
+
+const NESTED_MAIN_RS: &str = "\
 fn parse(src: &str) {
     let name = \"x\";
     fn inner() {
@@ -1632,53 +1570,100 @@ mod a {
 mod b {
     fn foo() {}
 }
-",
-    )
-    .unwrap();
-    fs::write(
-        temp.join("Box.java"),
-        "\
+";
+
+const NESTED_BOX_JAVA: &str = "\
 class Box {
     void put(int x) {}
     void put(String x) {}
     void run() { put(1); }
 }
-",
-    )
-    .unwrap();
-    fs::write(
-        temp.join("main.go"),
-        "\
+";
+
+const NESTED_MAIN_GO: &str = "\
 package main
 func ping() {}
 type Server struct{}
 func (s Server) ping() {}
-",
-    )
-    .unwrap();
-    fs::write(
-        temp.join("main.c"),
-        "\
+";
+
+const NESTED_MAIN_C: &str = "\
 int length;
 void left(void) { int length; }
 void right(void) { int length; }
-",
-    )
-    .unwrap();
+";
+
+fn assert_nested_other_languages(index: &super::SymbolIndex) {
+    let puts: Vec<&super::Symbol> = index
+        .symbols
+        .iter()
+        .filter(|sym| sym.path == "Box.java" && sym.name == "put")
+        .collect();
+    assert_eq!(puts.len(), 2);
+    assert_ne!(puts[0].address, puts[1].address);
+    assert!(puts.iter().all(|sym| sym.kind == "function"));
+    let call = index
+        .resolve_at_byte(
+            "put",
+            "Box.java",
+            line_of(NESTED_BOX_JAVA, "void run()"),
+            value_col("    void run() { put(1); }", "put"),
+        )
+        .unwrap();
+    assert!(!call.unique, "overloads stay a candidate list");
+    assert_eq!(call.best.kind, "function");
+
+    let go_ping: Vec<&super::Symbol> = index
+        .symbols
+        .iter()
+        .filter(|sym| sym.path == "main.go" && sym.name == "ping")
+        .collect();
+    assert_eq!(go_ping.len(), 2);
+    assert_ne!(go_ping[0].address, go_ping[1].address);
+    assert!(
+        go_ping
+            .iter()
+            .any(|sym| sym.enclosing.as_deref() == Some("Server"))
+    );
+
+    let lengths: Vec<&super::Symbol> = index
+        .symbols
+        .iter()
+        .filter(|sym| {
+            sym.path == "main.c"
+                && sym.name == "length"
+                && sym.kind == "binding"
+                && sym.address.contains("/fn:")
+        })
+        .collect();
+    assert_eq!(lengths.len(), 2);
+    assert_ne!(lengths[0].address, lengths[1].address);
+    assert!(lengths[0].address.contains("/fn:left@") ^ lengths[1].address.contains("/fn:left@"));
+}
+
+#[test]
+fn nested_bindings_and_overloads_are_different_addresses() {
+    let temp = temp_dir();
+    fs::write(temp.join("main.rs"), NESTED_MAIN_RS).unwrap();
+    fs::write(temp.join("Box.java"), NESTED_BOX_JAVA).unwrap();
+    fs::write(temp.join("main.go"), NESTED_MAIN_GO).unwrap();
+    fs::write(temp.join("main.c"), NESTED_MAIN_C).unwrap();
     let index = super::index_repo(&temp);
     let names: Vec<&super::Symbol> = index
         .symbols
         .iter()
-        .filter(|symbol| symbol.path == "main.rs" && symbol.name == "name")
+        .filter(|sym| sym.path == "main.rs" && sym.name == "name")
         .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     assert_ne!(names[0].address, names[1].address);
-    assert!(names.iter().any(|symbol| {
-        symbol.address.contains("/fn:parse@") && symbol.address.ends_with("/var:name@b30")
+    assert!(names.iter().any(|sym| {
+        sym.address.contains("/fn:parse@") && sym.address.ends_with("/var:name@b30")
     }));
-    assert!(names.iter().any(|symbol| {
-        symbol.address.contains("/fn:inner@") && symbol.address.contains("/var:name@b")
-    }));
+    assert!(
+        names.iter().any(|sym| {
+            sym.address.contains("/fn:inner@") && sym.address.contains("/var:name@b")
+        })
+    );
     let inner_use = index
         .resolve_at_byte(
             "name",
@@ -1704,28 +1689,11 @@ void right(void) { int length; }
     let foos: Vec<&super::Symbol> = index
         .symbols
         .iter()
-        .filter(|symbol| symbol.path == "main.rs" && symbol.name == "foo")
+        .filter(|sym| sym.path == "main.rs" && sym.name == "foo")
         .collect();
     assert_eq!(foos.len(), 2);
     assert_ne!(foos[0].address, foos[1].address);
-    let bar_line = line_of(
-        "\
-fn parse(src: &str) {
-    let name = \"x\";
-    fn inner() {
-        let name = \"y\";
-    }
-}
-mod a {
-    fn foo() {}
-    fn bar() { foo(); }
-}
-mod b {
-    fn foo() {}
-}
-",
-        "fn bar()",
-    );
+    let bar_line = line_of(NESTED_MAIN_RS, "fn bar()");
     let call_col = value_col("    fn bar() { foo(); }", "foo");
     let inside = index
         .resolve_at_byte("foo", "main.rs", bar_line, call_col)
@@ -1736,47 +1704,7 @@ mod b {
         "{}",
         inside.best.address
     );
-
-    let puts: Vec<&super::Symbol> = index
-        .symbols
-        .iter()
-        .filter(|symbol| symbol.path == "Box.java" && symbol.name == "put")
-        .collect();
-    assert_eq!(puts.len(), 2);
-    assert_ne!(puts[0].address, puts[1].address);
-    assert!(puts.iter().all(|symbol| symbol.kind == "function"));
-    let call = index
-            .resolve_at_byte("put", "Box.java", line_of("class Box {\n    void put(int x) {}\n    void put(String x) {}\n    void run() { put(1); }\n}", "void run()"), value_col("    void run() { put(1); }", "put"))
-            .unwrap();
-    assert!(!call.unique, "overloads stay a candidate list");
-    assert_eq!(call.best.kind, "function");
-
-    let go_ping: Vec<&super::Symbol> = index
-        .symbols
-        .iter()
-        .filter(|symbol| symbol.path == "main.go" && symbol.name == "ping")
-        .collect();
-    assert_eq!(go_ping.len(), 2);
-    assert_ne!(go_ping[0].address, go_ping[1].address);
-    assert!(
-        go_ping
-            .iter()
-            .any(|symbol| symbol.enclosing.as_deref() == Some("Server"))
-    );
-
-    let lengths: Vec<&super::Symbol> = index
-        .symbols
-        .iter()
-        .filter(|symbol| {
-            symbol.path == "main.c"
-                && symbol.name == "length"
-                && symbol.kind == "binding"
-                && symbol.address.contains("/fn:")
-        })
-        .collect();
-    assert_eq!(lengths.len(), 2);
-    assert_ne!(lengths[0].address, lengths[1].address);
-    assert!(lengths[0].address.contains("/fn:left@") ^ lengths[1].address.contains("/fn:left@"));
+    assert_nested_other_languages(&index);
 }
 
 #[test]
@@ -1869,7 +1797,7 @@ fn line_of(source: &str, needle: &str) -> u32 {
 }
 
 fn line_text(source: &str, line: u32) -> &str {
-    source.lines().nth(line as usize - 1).unwrap()
+    source.lines().nth(crate::idx(line) - 1).unwrap()
 }
 
 fn field_col(line: &str, name: &str) -> u32 {
