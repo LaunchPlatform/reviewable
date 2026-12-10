@@ -86,13 +86,17 @@ fn show_changes(
     let text_budget = (row_width - 2.0 * ui.spacing().button_padding.x).max(0.0);
     let metrics = ChangeRowMetrics::new(ui);
     for (index, file) in repo.changes.iter().enumerate() {
-        let on = repo.selected == Some(file.path.as_str());
-        let (job, shortened) = change_job(ui, file, text_budget, on, &metrics);
+        let state = if repo.selected == Some(file.path.as_str()) {
+            RowState::Selected
+        } else {
+            RowState::Idle
+        };
+        let (job, shortened) = change_job(ui, file, text_budget, state, &metrics);
         let mut response = show_change_row(
             ui,
             ("change", index, file.path.as_str()),
             job,
-            on,
+            state,
             row_width,
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -295,9 +299,10 @@ fn show_change_row(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     text: egui::text::LayoutJob,
-    selected: bool,
+    state: RowState,
     max_width: f32,
 ) -> egui::Response {
+    let selected = matches!(state, RowState::Selected);
     let button_padding = ui.spacing().button_padding;
     let available = ui.available_rect_before_wrap();
     let row_width = max_width.min(available.width()).max(0.0);
@@ -723,7 +728,7 @@ fn change_job(
     ui: &egui::Ui,
     file: &ChangedFile,
     max_width: f32,
-    selected: bool,
+    state: RowState,
     metrics: &ChangeRowMetrics,
 ) -> (egui::text::LayoutJob, bool) {
     let fitted = ui.ctx().fonts_mut(|fonts| {
@@ -748,7 +753,7 @@ fn change_job(
     };
     let icon_format = egui::TextFormat {
         font_id: metrics.icon_font.clone(),
-        color: shorthand_icon_color(ui, selected),
+        color: shorthand_icon_color(ui, state),
         valign: egui::Align::Center,
         line_height: Some(metrics.row_height),
         ..Default::default()
@@ -791,11 +796,11 @@ fn change_job(
     (job, fitted.shortened)
 }
 
-fn shorthand_icon_color(ui: &egui::Ui, selected: bool) -> egui::Color32 {
-    if selected {
+fn shorthand_icon_color(ui: &egui::Ui, state: RowState) -> egui::Color32 {
+    if matches!(state, RowState::Selected) {
         let fg = ui.visuals().selection.stroke.color;
         let bg = ui.visuals().selection.bg_fill;
-        let blend = |a: u8, b: u8| ((u16::from(a) * 3 + u16::from(b)) / 4) as u8;
+        let blend = |a: u8, b: u8| u8::try_from((u16::from(a) * 3 + u16::from(b)) / 4).unwrap_or(a);
         egui::Color32::from_rgb(
             blend(fg.r(), bg.r()),
             blend(fg.g(), bg.g()),
@@ -829,6 +834,7 @@ mod tests {
     use super::ChangeRowMetrics;
     use super::Measure;
     use super::PathPart;
+    use super::RowState;
     use super::SHORTHAND_ICON_NAME;
     use super::change_job;
     use super::fit_change_parts;
@@ -841,7 +847,7 @@ mod tests {
 
     fn unit_measure(icon_width: f32) -> Measure<impl FnMut(&str) -> f32> {
         Measure {
-            text: |text: &str| text.chars().count() as f32,
+            text: |text: &str| crate::count_f32(text.chars().count()),
             icon_width,
         }
     }
@@ -917,7 +923,13 @@ mod tests {
         assert!(parts_width(&shortened.parts, &mut measure) <= 26.0);
         let text = render(&shortened.parts);
         assert!(text.starts_with("2026-12-02_"), "{text}");
-        assert!(text.ends_with(".py"), "{text}");
+        assert_eq!(
+            std::path::Path::new(&text)
+                .extension()
+                .and_then(std::ffi::OsStr::to_str),
+            Some("py"),
+            "{text}"
+        );
         assert!(text.contains('~'), "{text}");
     }
 
@@ -937,7 +949,14 @@ mod tests {
         let fitted = fit_change_parts(&file, 36.0, &mut measure);
         assert!(fitted.shortened);
         assert!(parts_width(&fitted.parts, &mut measure) <= 24.0);
-        assert!(render(&fitted.parts).ends_with(".py"));
+        let rendered = render(&fitted.parts);
+        assert_eq!(
+            std::path::Path::new(&rendered)
+                .extension()
+                .and_then(std::ffi::OsStr::to_str),
+            Some("py"),
+            "{rendered}"
+        );
     }
 
     #[test]
@@ -1033,17 +1052,17 @@ mod tests {
                 let metrics = ChangeRowMetrics::new(ui);
                 assert!(metrics.icon_width > 0.0);
                 // Verify shorthand icon color clears both normal and selected row backgrounds.
-                let normal_fg = shorthand_icon_color(ui, false);
-                let normal_bg = ui.visuals().panel_fill;
-                assert!(contrast(normal_fg, normal_bg) >= 3.0);
-                let sel_fg = shorthand_icon_color(ui, true);
-                let sel_bg = ui.visuals().selection.bg_fill;
-                assert!(contrast(sel_fg, sel_bg) >= 3.0);
+                let idle_icon = shorthand_icon_color(ui, RowState::Idle);
+                let idle_fill = ui.visuals().panel_fill;
+                assert!(contrast(idle_icon, idle_fill) >= 3.0);
+                let selected_icon = shorthand_icon_color(ui, RowState::Selected);
+                let selected_fill = ui.visuals().selection.bg_fill;
+                assert!(contrast(selected_icon, selected_fill) >= 3.0);
 
                 for width in [180.0_f32, 240.0, 280.0, 360.0] {
                     let budget = width - 2.0 * ui.spacing().button_padding.x;
                     for file in &files {
-                        let (job, _) = change_job(ui, file, budget, false, &metrics);
+                        let (job, _) = change_job(ui, file, budget, RowState::Idle, &metrics);
                         let galley = egui::WidgetText::from(job).into_galley(
                             ui,
                             Some(egui::TextWrapMode::Extend),
