@@ -1,5 +1,7 @@
-//! Git sidebar view: searchable branch switcher, commit history,
-//! single- and two-commit diff selection, and adjustable changed-files split.
+//! Git sidebar view: searchable branch switcher, virtualized commit history,
+//! branch-diff and commit-pair range highlighting, and adjustable changed-files split.
+
+use std::collections::HashMap;
 
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
@@ -11,6 +13,17 @@ const GIT_PANE_MIN: f32 = 88.0;
 /// Height of the draggable horizontal divider between commits and changed files.
 const GIT_SPLIT_GAP: f32 = 12.0;
 const GIT_DIVIDER_ID: &str = "git-split-divider";
+/// Trigger background pagination when the viewport gets within this many rows of the end.
+const AUTOLOAD_LOOKAHEAD: usize = 30;
+
+/// Pagination state at the bottom of the commit list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) enum HistoryTail {
+    #[default]
+    Complete,
+    HasMore,
+    Loading,
+}
 
 /// Modifier mode when clicking a commit row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +59,7 @@ impl CommitSelection {
         oid: &str,
         click: CommitClick,
         commits: &[CommitSummary],
+        index_by_oid: Option<&HashMap<String, usize>>,
     ) -> Self {
         match click {
             CommitClick::Single => Self::One {
@@ -59,7 +73,8 @@ impl CommitSelection {
                     if first == oid {
                         Self::None
                     } else {
-                        let (base_oid, review_oid) = order_older_to_newer(&first, oid, commits);
+                        let (base_oid, review_oid) =
+                            order_older_to_newer(&first, oid, commits, index_by_oid);
                         Self::Pair {
                             anchor_oid: first,
                             base_oid,
@@ -78,7 +93,7 @@ impl CommitSelection {
                         Self::One { oid: base_oid }
                     } else {
                         let (next_base, next_review) =
-                            order_older_to_newer(&anchor_oid, oid, commits);
+                            order_older_to_newer(&anchor_oid, oid, commits, index_by_oid);
                         Self::Pair {
                             anchor_oid,
                             base_oid: next_base,
@@ -95,7 +110,8 @@ impl CommitSelection {
                     if first == oid {
                         Self::One { oid: first }
                     } else {
-                        let (base_oid, review_oid) = order_older_to_newer(&first, oid, commits);
+                        let (base_oid, review_oid) =
+                            order_older_to_newer(&first, oid, commits, index_by_oid);
                         Self::Pair {
                             anchor_oid: first,
                             base_oid,
@@ -108,7 +124,7 @@ impl CommitSelection {
                         Self::One { oid: anchor_oid }
                     } else {
                         let (next_base, next_review) =
-                            order_older_to_newer(&anchor_oid, oid, commits);
+                            order_older_to_newer(&anchor_oid, oid, commits, index_by_oid);
                         Self::Pair {
                             anchor_oid,
                             base_oid: next_base,
@@ -147,14 +163,15 @@ impl CommitSelection {
     pub(in crate::ui) fn diff_pair<'a>(
         &'a self,
         commits: &'a [CommitSummary],
+        index_by_oid: Option<&HashMap<String, usize>>,
     ) -> Option<(&'a str, &'a str)> {
         match self {
             Self::None => None,
             Self::One { oid } => {
-                let base = commits
-                    .iter()
-                    .find(|commit| commit.oid == *oid)
-                    .and_then(|commit| commit.parents.first())
+                let commit = lookup_commit_index(oid, commits, index_by_oid)
+                    .and_then(|idx| commits.get(idx));
+                let base = commit
+                    .and_then(|entry| entry.parents.first())
                     .map_or(EMPTY_TREE_SHA1, String::as_str);
                 Some((base, oid.as_str()))
             }
@@ -167,9 +184,25 @@ impl CommitSelection {
     }
 }
 
-fn order_older_to_newer(first: &str, second: &str, commits: &[CommitSummary]) -> (String, String) {
-    let first_idx = commits.iter().position(|commit| commit.oid == first);
-    let second_idx = commits.iter().position(|commit| commit.oid == second);
+fn lookup_commit_index(
+    oid: &str,
+    commits: &[CommitSummary],
+    index_by_oid: Option<&HashMap<String, usize>>,
+) -> Option<usize> {
+    if let Some(map) = index_by_oid {
+        return map.get(oid).copied();
+    }
+    commits.iter().position(|commit| commit.oid == oid)
+}
+
+fn order_older_to_newer(
+    first: &str,
+    second: &str,
+    commits: &[CommitSummary],
+    index_by_oid: Option<&HashMap<String, usize>>,
+) -> (String, String) {
+    let first_idx = lookup_commit_index(first, commits, index_by_oid);
+    let second_idx = lookup_commit_index(second, commits, index_by_oid);
     match (first_idx, second_idx) {
         // Commits are newest-first, so a larger index is older (the diff base).
         (Some(a), Some(b)) if a < b => (second.to_owned(), first.to_owned()),
@@ -183,7 +216,11 @@ pub(in crate::ui) struct CommitsProps<'a> {
     pub base_branch: &'a str,
     pub checked_out: Option<&'a str>,
     pub commits: &'a [CommitSummary],
-    pub has_more: bool,
+    /// Optional O(1) oid-to-index map so large histories never scan linearly per frame.
+    pub commit_index: Option<&'a HashMap<String, usize>>,
+    /// `(merge_base_oid, review_oid)` highlighted in the commit log when viewing Branch diff.
+    pub branch_diff_range: Option<(&'a str, &'a str)>,
+    pub tail: HistoryTail,
     pub selection: &'a CommitSelection,
     pub changes: &'a [ChangedFile],
     pub selected_path: Option<&'a str>,
@@ -255,10 +292,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option
         show_branch_diff_row(ui, props, &mut event);
         show_hint_line(ui);
         ui.add_space(2.0);
-        egui::ScrollArea::vertical()
-            .id_salt("sidebar-commits")
-            .auto_shrink([false, false])
-            .show(ui, |ui| show_commit_list(ui, props, &mut event));
+        show_commit_list(ui, props, &mut event);
     });
 
     let divider_hovered = ui.rect_contains_pointer(divider);
@@ -566,13 +600,14 @@ fn compact_icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Respon
         .on_hover_text(tip)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CommitRowRole {
     Idle,
     InRange,
     Single,
     Base,
     Review,
+    BranchHead,
 }
 
 impl CommitRowRole {
@@ -580,13 +615,104 @@ impl CommitRowRole {
         match self {
             Self::Base => Some("Base"),
             Self::Review => Some("Review"),
+            Self::BranchHead => Some("Head"),
             Self::Single => Some("Commit"),
             Self::Idle | Self::InRange => None,
         }
     }
 
     fn is_endpoint(self) -> bool {
-        matches!(self, Self::Base | Self::Review | Self::Single)
+        matches!(
+            self,
+            Self::Base | Self::Review | Self::BranchHead | Self::Single
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeKind {
+    BranchDiff,
+    CommitPair,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveRange<'a> {
+    kind: RangeKind,
+    base_oid: &'a str,
+    review_oid: &'a str,
+    /// Smallest loaded index in the highlighted range.
+    top: usize,
+    /// Largest loaded index in the highlighted range, or `None` when the base
+    /// commit lies past the currently loaded history.
+    bottom: Option<usize>,
+}
+
+impl<'a> ActiveRange<'a> {
+    fn resolve(
+        selection: &'a CommitSelection,
+        branch_diff_range: Option<(&'a str, &'a str)>,
+        commits: &[CommitSummary],
+        index_by_oid: Option<&HashMap<String, usize>>,
+        tail: HistoryTail,
+    ) -> Option<Self> {
+        let (kind, base_oid, review_oid) = match selection {
+            CommitSelection::Pair {
+                base_oid,
+                review_oid,
+                ..
+            } => (
+                RangeKind::CommitPair,
+                base_oid.as_str(),
+                review_oid.as_str(),
+            ),
+            CommitSelection::None => {
+                let (base_oid, review_oid) = branch_diff_range?;
+                if base_oid.is_empty() || review_oid.is_empty() || base_oid == review_oid {
+                    return None;
+                }
+                (RangeKind::BranchDiff, base_oid, review_oid)
+            }
+            CommitSelection::One { .. } => return None,
+        };
+        let base_idx = lookup_commit_index(base_oid, commits, index_by_oid);
+        let review_idx = lookup_commit_index(review_oid, commits, index_by_oid);
+        match (review_idx, base_idx) {
+            (Some(r), Some(b)) => Some(Self {
+                kind,
+                base_oid,
+                review_oid,
+                top: r.min(b),
+                bottom: Some(r.max(b)),
+            }),
+            (Some(r), None) if tail != HistoryTail::Complete => Some(Self {
+                kind,
+                base_oid,
+                review_oid,
+                top: r,
+                bottom: None,
+            }),
+            _ => None,
+        }
+    }
+
+    fn has_active_up(self, index: usize) -> bool {
+        if index == 0 {
+            return false;
+        }
+        match self.bottom {
+            Some(hi) => index > self.top && index <= hi,
+            None => index > self.top,
+        }
+    }
+
+    fn has_active_down(self, index: usize, total: usize, tail: HistoryTail) -> bool {
+        if index + 1 >= total {
+            return tail != HistoryTail::Complete && self.bottom.is_none() && index >= self.top;
+        }
+        match self.bottom {
+            Some(hi) => index >= self.top && index < hi,
+            None => index >= self.top,
+        }
     }
 }
 
@@ -637,54 +763,61 @@ impl CommitRowMetrics {
     }
 }
 
-fn range_bounds(selection: &CommitSelection, commits: &[CommitSummary]) -> Option<(usize, usize)> {
-    let CommitSelection::Pair {
-        base_oid,
-        review_oid,
-        ..
-    } = selection
-    else {
-        return None;
-    };
-    let a = commits.iter().position(|commit| commit.oid == *base_oid)?;
-    let b = commits
-        .iter()
-        .position(|commit| commit.oid == *review_oid)?;
-    Some((a.min(b), a.max(b)))
-}
-
 fn row_role(
     index: usize,
     oid: &str,
     selection: &CommitSelection,
-    bounds: Option<(usize, usize)>,
+    range: Option<ActiveRange<'_>>,
 ) -> CommitRowRole {
-    match selection {
-        CommitSelection::One { oid: picked } if picked == oid => CommitRowRole::Single,
-        CommitSelection::Pair { base_oid, .. } if base_oid == oid => CommitRowRole::Base,
-        CommitSelection::Pair { review_oid, .. } if review_oid == oid => CommitRowRole::Review,
-        CommitSelection::Pair { .. } => match bounds {
-            Some((lo, hi)) if lo < index && index < hi => CommitRowRole::InRange,
-            _ => CommitRowRole::Idle,
-        },
-        CommitSelection::None | CommitSelection::One { .. } => CommitRowRole::Idle,
+    if let CommitSelection::One { oid: picked } = selection {
+        return if picked == oid {
+            CommitRowRole::Single
+        } else {
+            CommitRowRole::Idle
+        };
+    }
+    let Some(range) = range else {
+        return CommitRowRole::Idle;
+    };
+    if oid == range.base_oid {
+        CommitRowRole::Base
+    } else if oid == range.review_oid {
+        match range.kind {
+            RangeKind::BranchDiff => CommitRowRole::BranchHead,
+            RangeKind::CommitPair => CommitRowRole::Review,
+        }
+    } else {
+        let in_between = match range.bottom {
+            Some(hi) => range.top < index && index < hi,
+            None => index > range.top,
+        };
+        if in_between {
+            CommitRowRole::InRange
+        } else {
+            CommitRowRole::Idle
+        }
     }
 }
 
-fn rail_links(index: usize, total: usize, bounds: Option<(usize, usize)>) -> RailLinks {
+fn rail_links(
+    index: usize,
+    total: usize,
+    range: Option<ActiveRange<'_>>,
+    tail: HistoryTail,
+) -> RailLinks {
     let up = if index == 0 {
         RailLink::None
-    } else if bounds.is_some_and(|(lo, hi)| index > lo && index <= hi) {
+    } else if range.is_some_and(|active| active.has_active_up(index)) {
         RailLink::Active
     } else {
         RailLink::Muted
     };
-    let down = if index + 1 >= total {
-        RailLink::None
-    } else if bounds.is_some_and(|(lo, hi)| index >= lo && index < hi) {
+    let down = if range.is_some_and(|active| active.has_active_down(index, total, tail)) {
         RailLink::Active
-    } else {
+    } else if index + 1 < total || tail != HistoryTail::Complete {
         RailLink::Muted
+    } else {
+        RailLink::None
     };
     RailLinks { up, down }
 }
@@ -701,39 +834,100 @@ fn commit_click_mode(ui: &egui::Ui) -> CommitClick {
 
 fn show_commit_list(ui: &mut egui::Ui, props: &CommitsProps<'_>, event: &mut Option<CommitsEvent>) {
     if props.commits.is_empty() {
-        paint_single_line_weak(ui, "No commits on this branch.");
+        let msg = if props.tail == HistoryTail::Loading {
+            "Loading commits…"
+        } else {
+            "No commits on this branch."
+        };
+        paint_single_line_weak(ui, msg);
         return;
     }
-    let row_width = ui.available_width().max(0.0);
     let metrics = CommitRowMetrics::new(ui);
-    let bounds = range_bounds(props.selection, props.commits);
-    let total = props.commits.len();
-    for (index, commit) in props.commits.iter().enumerate() {
-        let role = row_role(index, &commit.oid, props.selection, bounds);
-        let links = rail_links(index, total, bounds);
-        let response = show_commit_row(ui, index, commit, role, links, row_width, &metrics)
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(commit_tooltip(commit, props.selection));
-        if response.clicked() {
-            *event = Some(CommitsEvent::ClickCommit {
-                oid: commit.oid.clone(),
-                click: commit_click_mode(ui),
-            });
-        }
-    }
-    if props.has_more {
-        ui.add_space(4.0);
-        if ui
-            .button("Load more commits")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            *event = Some(CommitsEvent::LoadMore);
-        }
-    }
+    let range = ActiveRange::resolve(
+        props.selection,
+        props.branch_diff_range,
+        props.commits,
+        props.commit_index,
+        props.tail,
+    );
+    let commit_count = props.commits.len();
+    let has_footer = props.tail != HistoryTail::Complete;
+    let total_rows = commit_count + usize::from(has_footer);
+
+    egui::ScrollArea::vertical()
+        .id_salt("sidebar-commits")
+        .auto_shrink([false, false])
+        .show_rows(ui, metrics.row_h, total_rows, |ui, row_range| {
+            // Keep zero inter-row gap inside `show_rows` so the rail connects seamlessly
+            // and the row height matches `metrics.row_h` exactly.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let row_width = ui.available_width().max(0.0);
+            for index in row_range.clone() {
+                if let Some(commit) = props.commits.get(index) {
+                    let role = row_role(index, &commit.oid, props.selection, range);
+                    let links = rail_links(index, commit_count, range, props.tail);
+                    let response =
+                        show_commit_row(ui, index, commit, role, links, row_width, &metrics)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_ui(|ui| {
+                                ui.label(commit_tooltip(commit, props.selection, role));
+                            });
+                    if response.clicked() {
+                        *event = Some(CommitsEvent::ClickCommit {
+                            oid: commit.oid.clone(),
+                            click: commit_click_mode(ui),
+                        });
+                    }
+                } else {
+                    show_tail_row(ui, props.tail, row_width, metrics.row_h, event);
+                }
+            }
+            if props.tail == HistoryTail::HasMore
+                && event.is_none()
+                && row_range.start > 0
+                && row_range.end.saturating_add(AUTOLOAD_LOOKAHEAD) >= commit_count
+            {
+                *event = Some(CommitsEvent::LoadMore);
+            }
+        });
 }
 
-fn commit_tooltip(commit: &CommitSummary, selection: &CommitSelection) -> String {
+fn show_tail_row(
+    ui: &mut egui::Ui,
+    tail: HistoryTail,
+    row_width: f32,
+    row_h: f32,
+    event: &mut Option<CommitsEvent>,
+) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(row_width, row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(20.0);
+            match tail {
+                HistoryTail::HasMore => {
+                    if ui
+                        .button("Load more commits")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        *event = Some(CommitsEvent::LoadMore);
+                    }
+                }
+                HistoryTail::Loading => {
+                    paint_single_line_weak(ui, "Loading more commits…");
+                }
+                HistoryTail::Complete => {}
+            }
+        },
+    );
+}
+
+fn commit_tooltip(
+    commit: &CommitSummary,
+    selection: &CommitSelection,
+    role: CommitRowRole,
+) -> String {
     let date = format_commit_date(commit.time_secs);
     let mut lines = vec![commit.subject.clone(), commit.oid.clone()];
     if commit.author.is_empty() {
@@ -750,11 +944,20 @@ fn commit_tooltip(commit: &CommitSummary, selection: &CommitSelection) -> String
         "Ctrl"
     };
     let hint = match selection {
-        CommitSelection::None => {
-            format!(
+        CommitSelection::None => match role {
+            CommitRowRole::BranchHead => format!(
+                "Branch diff head · click to inspect this commit alone · {mod_key}/Shift+click to compare"
+            ),
+            CommitRowRole::Base => format!(
+                "Branch diff merge base · click to inspect this commit alone · {mod_key}/Shift+click to compare"
+            ),
+            CommitRowRole::InRange => format!(
+                "Included in branch diff · click to inspect this commit alone · {mod_key}/Shift+click to compare"
+            ),
+            _ => format!(
                 "Click to show this commit's diff · {mod_key}/Shift+click to compare two commits"
-            )
-        }
+            ),
+        },
         CommitSelection::One { oid } if oid == &commit.oid => {
             format!("Showing this commit · {mod_key}+click to clear")
         }
@@ -910,7 +1113,7 @@ fn paint_rail(
         CommitRowRole::Base => {
             painter.circle_filled(center, 4.0, base_badge_color(ui));
         }
-        CommitRowRole::Review | CommitRowRole::Single => {
+        CommitRowRole::Review | CommitRowRole::BranchHead | CommitRowRole::Single => {
             painter.circle_filled(center, 4.0, review_badge_color(ui));
         }
         CommitRowRole::InRange => {
@@ -949,7 +1152,9 @@ fn paint_title_line(
     if let Some(badge) = role.badge() {
         let bg = match role {
             CommitRowRole::Base => base_badge_color(ui),
-            CommitRowRole::Review | CommitRowRole::Single => review_badge_color(ui),
+            CommitRowRole::Review | CommitRowRole::BranchHead | CommitRowRole::Single => {
+                review_badge_color(ui)
+            }
             CommitRowRole::Idle | CommitRowRole::InRange => ui.visuals().weak_text_color(),
         };
         let galley = ui.ctx().fonts_mut(|fonts| {
@@ -1192,11 +1397,17 @@ pub(in crate::ui) fn format_commit_date(unix_secs: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use super::ActiveRange;
     use super::CommitClick;
+    use super::CommitRowRole;
     use super::CommitSelection;
     use super::CommitsEvent;
     use super::CommitsProps;
+    use super::HistoryTail;
     use super::format_commit_date;
+    use super::row_role;
     use super::split_rects;
     use crate::git::CommitSummary;
     use crate::git::EMPTY_TREE_SHA1;
@@ -1246,6 +1457,66 @@ mod tests {
     }
 
     #[test]
+    fn branch_diff_marks_head_in_range_and_merge_base_including_when_base_is_unloaded() {
+        let commits = sample_commits();
+        let d = commits[0].oid.as_str();
+        let c = commits[1].oid.as_str();
+        let b = commits[2].oid.as_str();
+        let a = commits[3].oid.as_str();
+
+        // Merge base (`b`) is loaded -> `d` is Head, `c` is InRange, `b` is Base, `a` is Idle.
+        let range = ActiveRange::resolve(
+            &CommitSelection::None,
+            Some((b, d)),
+            &commits,
+            None,
+            HistoryTail::Complete,
+        );
+        assert_eq!(
+            row_role(0, d, &CommitSelection::None, range),
+            CommitRowRole::BranchHead
+        );
+        assert_eq!(
+            row_role(1, c, &CommitSelection::None, range),
+            CommitRowRole::InRange
+        );
+        assert_eq!(
+            row_role(2, b, &CommitSelection::None, range),
+            CommitRowRole::Base
+        );
+        assert_eq!(
+            row_role(3, a, &CommitSelection::None, range),
+            CommitRowRole::Idle
+        );
+
+        // Merge base not yet loaded (`HasMore`) -> `d` is Head and all loaded rows below stay InRange.
+        let open_range = ActiveRange::resolve(
+            &CommitSelection::None,
+            Some(("0000000000000000000000000000000000000000", d)),
+            &commits,
+            None,
+            HistoryTail::HasMore,
+        );
+        assert_eq!(
+            row_role(0, d, &CommitSelection::None, open_range),
+            CommitRowRole::BranchHead
+        );
+        assert_eq!(
+            row_role(1, c, &CommitSelection::None, open_range),
+            CommitRowRole::InRange
+        );
+        assert_eq!(
+            row_role(3, a, &CommitSelection::None, open_range),
+            CommitRowRole::InRange
+        );
+        assert!(open_range.expect("open range").has_active_down(
+            3,
+            commits.len(),
+            HistoryTail::HasMore
+        ));
+    }
+
+    #[test]
     fn single_ctrl_and_shift_click_selection_transitions() {
         let commits = sample_commits();
         let d = &commits[0].oid;
@@ -1254,17 +1525,23 @@ mod tests {
         let a = &commits[3].oid;
 
         // Plain click selects one commit and diffs against its parent.
-        let one = CommitSelection::None.select(d, CommitClick::Single, &commits);
+        let one = CommitSelection::None.select(d, CommitClick::Single, &commits, None);
         assert_eq!(one, CommitSelection::One { oid: d.clone() });
-        assert_eq!(one.diff_pair(&commits), Some((c.as_str(), d.as_str())));
+        assert_eq!(
+            one.diff_pair(&commits, None),
+            Some((c.as_str(), d.as_str()))
+        );
 
         // Another plain click switches straight to that single commit (not a pair).
-        let switched = one.clone().select(b, CommitClick::Single, &commits);
+        let switched = one.clone().select(b, CommitClick::Single, &commits, None);
         assert_eq!(switched, CommitSelection::One { oid: b.clone() });
-        assert_eq!(switched.diff_pair(&commits), Some((a.as_str(), b.as_str())));
+        assert_eq!(
+            switched.diff_pair(&commits, None),
+            Some((a.as_str(), b.as_str()))
+        );
 
         // Ctrl/Cmd+click on a second commit creates an older->newer pair.
-        let pair = one.select(b, CommitClick::ToggleCompare, &commits);
+        let pair = one.select(b, CommitClick::ToggleCompare, &commits, None);
         assert_eq!(
             pair,
             CommitSelection::Pair {
@@ -1275,7 +1552,9 @@ mod tests {
         );
 
         // Shift+click extends from the anchor commit (`d`) to `a`.
-        let extended = pair.clone().select(a, CommitClick::RangeCompare, &commits);
+        let extended = pair
+            .clone()
+            .select(a, CommitClick::RangeCompare, &commits, None);
         assert_eq!(
             extended,
             CommitSelection::Pair {
@@ -1298,30 +1577,101 @@ mod tests {
 
         // Ctrl/Cmd+click on one endpoint of a pair leaves the other selected.
         assert_eq!(
-            pair.clone().select(b, CommitClick::ToggleCompare, &commits),
+            pair.clone()
+                .select(b, CommitClick::ToggleCompare, &commits, None),
             CommitSelection::One { oid: d.clone() }
         );
         assert_eq!(
-            pair.clone().select(d, CommitClick::ToggleCompare, &commits),
+            pair.clone()
+                .select(d, CommitClick::ToggleCompare, &commits, None),
             CommitSelection::One { oid: b.clone() }
         );
 
         // Plain click from a pair returns to inspecting that single commit only.
         assert_eq!(
-            pair.select(c, CommitClick::Single, &commits),
+            pair.select(c, CommitClick::Single, &commits, None),
             CommitSelection::One { oid: c.clone() }
         );
 
         // Ctrl/Cmd+click on the sole selected commit clears back to branch diff.
         assert_eq!(
-            CommitSelection::One { oid: a.clone() }.select(a, CommitClick::ToggleCompare, &commits),
+            CommitSelection::One { oid: a.clone() }.select(
+                a,
+                CommitClick::ToggleCompare,
+                &commits,
+                None
+            ),
             CommitSelection::None
         );
 
         // Root commit diffs against Git's empty tree.
         assert_eq!(
-            CommitSelection::One { oid: a.clone() }.diff_pair(&commits),
+            CommitSelection::One { oid: a.clone() }.diff_pair(&commits, None),
             Some((EMPTY_TREE_SHA1, a.as_str()))
+        );
+    }
+
+    #[test]
+    fn very_long_history_virtualizes_rows_so_only_visible_commits_paint() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let mut commits = Vec::with_capacity(20_000);
+        let mut index_by_oid = HashMap::with_capacity(20_000);
+        for i in 0..20_000usize {
+            let oid = format!("{i:040x}");
+            let short_oid = oid[..7].to_owned();
+            index_by_oid.insert(oid.clone(), i);
+            commits.push(CommitSummary {
+                oid,
+                short_oid,
+                subject: format!("Commit number {i}"),
+                author: "Author".to_owned(),
+                time_secs: 1_797_107_158 - i64::try_from(i).unwrap_or(0) * 60,
+                parents: Vec::new(),
+                branches: Vec::new(),
+            });
+        }
+        let branches = vec!["main".to_owned()];
+        let selection = CommitSelection::None;
+        let props = CommitsProps {
+            branches: &branches,
+            current_branch: "main",
+            base_branch: "main",
+            checked_out: Some("main"),
+            commits: &commits,
+            commit_index: Some(&index_by_oid),
+            branch_diff_range: None,
+            tail: HistoryTail::HasMore,
+            selection: &selection,
+            changes: &[],
+            selected_path: None,
+            split_ratio: 0.5,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 600.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, &props);
+            },
+        );
+        let painted_commit_titles = output
+            .shapes
+            .iter()
+            .filter(|clipped| {
+                matches!(
+                    &clipped.shape,
+                    egui::Shape::Text(text) if text.galley.text().starts_with("Commit number ")
+                )
+            })
+            .count();
+        output.drop_without_applying_deltas();
+        assert!(
+            (1..=40).contains(&painted_commit_titles),
+            "expected virtualized viewport to paint only visible rows, painted {painted_commit_titles}"
         );
     }
 
@@ -1379,7 +1729,9 @@ mod tests {
                 base_branch: "main",
                 checked_out: Some("feature/commits"),
                 commits: &commits,
-                has_more: false,
+                commit_index: None,
+                branch_diff_range: Some((commits[2].oid.as_str(), commits[0].oid.as_str())),
+                tail: HistoryTail::Complete,
                 selection: &selection,
                 changes: &changes,
                 selected_path: None,
@@ -1423,7 +1775,9 @@ mod tests {
             base_branch: "main",
             checked_out: Some("feature/commits"),
             commits: &commits,
-            has_more: true,
+            commit_index: None,
+            branch_diff_range: Some((commits[2].oid.as_str(), commits[0].oid.as_str())),
+            tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &changes,
             selected_path: Some("src/ui/sidebar.rs"),
@@ -1485,7 +1839,9 @@ mod tests {
             base_branch: "main",
             checked_out: Some("feature/commits"),
             commits: &commits,
-            has_more: false,
+            commit_index: None,
+            branch_diff_range: Some((commits[2].oid.as_str(), commits[0].oid.as_str())),
+            tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
             selected_path: None,

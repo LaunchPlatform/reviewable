@@ -879,15 +879,12 @@ fn open_file_app() -> crate::ui::ReviewApp {
         diff_base: "main".to_owned(),
         review_oid: String::new(),
         base_oid: String::new(),
+        branch_review_oid: None,
+        branch_merge_base_oid: None,
         three_dot: false,
         compare_note: String::new(),
         changes: Vec::new(),
-        history: crate::ui::CommitHistory {
-            commits: Vec::new(),
-            has_more: false,
-            limit: 200,
-            selection: crate::ui::commits::CommitSelection::None,
-        },
+        history: crate::ui::CommitHistory::default(),
         tree: crate::worktree::TreeNode {
             name: String::new(),
             rel: String::new(),

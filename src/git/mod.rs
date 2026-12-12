@@ -285,7 +285,61 @@ pub(crate) fn compare_commits(root: &Path, base: &str, review: &str) -> Result<C
     })
 }
 
+/// Incremental background commit history stream for one revision.
+///
+/// Holds a single `gix` revision walker across pages so subsequent pages run in
+/// `O(page_size)` without re-walking from HEAD. Falls back to `git log` when
+/// `gix` cannot open the repository. Dropping the stream stops its worker thread.
+pub(crate) struct CommitStream {
+    req_tx: std::sync::mpsc::Sender<usize>,
+    page_rx: std::sync::mpsc::Receiver<Result<CommitPage, GitError>>,
+}
+
+impl CommitStream {
+    /// Opens a commit stream for `rev`, loads the first `initial_limit` commits,
+    /// and keeps the background walker alive only when more commits remain.
+    pub(crate) fn open(
+        root: &Path,
+        rev: &str,
+        initial_limit: usize,
+    ) -> Result<(CommitPage, Option<Self>), GitError> {
+        check_rev_name(rev)?;
+        let (req_tx, req_rx) = std::sync::mpsc::channel();
+        let (page_tx, page_rx) = std::sync::mpsc::channel();
+        let root_owned = root.to_path_buf();
+        let rev_owned = rev.to_owned();
+        std::thread::Builder::new()
+            .name("reviewable-commits".to_owned())
+            .spawn(move || {
+                if oxide::stream_commits(&root_owned, &rev_owned, initial_limit, &req_rx, &page_tx)
+                    .is_err()
+                {
+                    cli::stream_commits(&root_owned, &rev_owned, initial_limit, &req_rx, &page_tx);
+                }
+            })
+            .map_err(|err| GitError::Message(format!("Could not start commit reader: {err}")))?;
+        let first = page_rx.recv().map_err(|_| {
+            GitError::Message("Commit reader stopped before returning history.".to_owned())
+        })??;
+        let stream = first.has_more.then_some(Self { req_tx, page_rx });
+        Ok((first, stream))
+    }
+
+    /// Ask the worker thread for the next `limit` commits.
+    pub(crate) fn request_more(&self, limit: usize) -> bool {
+        self.req_tx.send(limit).is_ok()
+    }
+
+    /// Poll for an arriving page without blocking the UI thread.
+    pub(crate) fn try_recv(
+        &self,
+    ) -> Result<Result<CommitPage, GitError>, std::sync::mpsc::TryRecvError> {
+        self.page_rx.try_recv()
+    }
+}
+
 /// Up to `limit` commits reachable from `rev`, newest commit time first.
+#[cfg(test)]
 pub(crate) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
     check_rev_name(rev)?;
     Ok(prefer_gix(

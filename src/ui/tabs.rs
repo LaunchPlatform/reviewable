@@ -303,6 +303,15 @@ impl super::ReviewApp {
                     session.compare_note = compared.note;
                     session.review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
                     session.base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
+                    if compare == crate::git::CompareKind::Branches {
+                        let (br, mb) = super::app::branch_diff_endpoints(
+                            &root,
+                            &session.base_branch,
+                            &session.review_branch,
+                        );
+                        session.branch_review_oid = br;
+                        session.branch_merge_base_oid = mb;
+                    }
                 }
                 self.error = None;
             }

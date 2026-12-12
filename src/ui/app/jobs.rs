@@ -411,6 +411,45 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    pub(super) fn poll_commits(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(session) = &self.session else {
+                return;
+            };
+            if session.history.tail != crate::ui::commits::HistoryTail::Loading {
+                return;
+            }
+            let Some(stream) = &session.history.stream else {
+                return;
+            };
+            stream.try_recv()
+        };
+        match received {
+            Ok(Ok(page)) => {
+                if let Some(session) = &mut self.session {
+                    session.history.append_page(page);
+                }
+                ctx.request_repaint();
+            }
+            Ok(Err(err)) => {
+                self.error = Some(err.to_string());
+                if let Some(session) = &mut self.session {
+                    session.history.tail = crate::ui::commits::HistoryTail::Complete;
+                    session.history.stream = None;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(40));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                if let Some(session) = &mut self.session {
+                    session.history.tail = crate::ui::commits::HistoryTail::Complete;
+                    session.history.stream = None;
+                }
+            }
+        }
+    }
+
     pub(super) fn store_highlight(&mut self, done: HighlightDone) {
         if done.generation != self.highlight_generation {
             return;

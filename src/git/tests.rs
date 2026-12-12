@@ -657,3 +657,62 @@ fn commits_and_compare_commits_agree_between_gitoxide_and_the_binary() {
             .any(|line| line.kind == crate::diff::LineKind::Added && line.text == "one")
     );
 }
+
+#[test]
+fn commit_stream_pages_incrementally_without_gaps_or_duplicates() {
+    let temp = temp_git();
+    init_repo(&temp);
+    for n in 1..=23 {
+        fs::write(temp.join("log.txt"), format!("commit {n}\n")).unwrap();
+        git(&temp, &["add", "log.txt"]);
+        git(&temp, &["commit", "-m", &format!("commit {n}")]);
+    }
+    let root = super::cli::toplevel(&temp).unwrap();
+    let expected = super::commits(&root, "main", 100).unwrap();
+    assert_eq!(expected.commits.len(), 23);
+    assert!(!expected.has_more);
+
+    let (first, stream) = super::CommitStream::open(&root, "main", 7).unwrap();
+    assert!(first.has_more);
+    assert_eq!(first.commits.len(), 7);
+    let stream = stream.expect("stream stays open while more commits remain");
+
+    let mut collected = first.commits;
+    loop {
+        assert!(stream.request_more(7));
+        let page = loop {
+            match stream.try_recv() {
+                Ok(result) => break result.unwrap(),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    panic!("commit stream closed unexpectedly");
+                }
+            }
+        };
+        collected.extend(page.commits);
+        if !page.has_more {
+            break;
+        }
+    }
+    assert_eq!(collected, expected.commits);
+
+    // CLI stream produces the exact same sequence across pages.
+    let (req_tx, req_rx) = std::sync::mpsc::channel();
+    let (page_tx, page_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        super::cli::stream_commits(&root, "main", 7, &req_rx, &page_tx);
+    });
+    let mut cli_collected = Vec::new();
+    let mut first_page = page_rx.recv().unwrap().unwrap();
+    cli_collected.append(&mut first_page.commits);
+    while first_page.has_more {
+        req_tx.send(7).unwrap();
+        first_page = page_rx.recv().unwrap().unwrap();
+        cli_collected.append(&mut first_page.commits);
+    }
+    drop(req_tx);
+    handle.join().unwrap();
+    assert_eq!(cli_collected, expected.commits);
+}

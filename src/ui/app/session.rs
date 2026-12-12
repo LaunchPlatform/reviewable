@@ -16,6 +16,22 @@ use crate::ui::commits::CommitSelection;
 /// Initial number of commits loaded for a branch in the Git sidebar tab.
 const INITIAL_COMMITS_LIMIT: usize = 200;
 
+/// Additional commits fetched per incremental scroll or Load more page.
+const MORE_COMMITS_PAGE: usize = 250;
+
+pub(in crate::ui) fn branch_diff_endpoints(
+    root: &Path,
+    base: &str,
+    review: &str,
+) -> (Option<String>, Option<String>) {
+    if base == review {
+        return (None, None);
+    }
+    let review_oid = crate::git::commit_id(root, review);
+    let merge_base = crate::git::merge_base_commit(root, base, review);
+    (review_oid, merge_base)
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum AutoOpenDiff {
     IfDiffOrNone,
@@ -105,11 +121,14 @@ impl crate::ui::ReviewApp {
                 Ok(compared) => (compared.files, compared.three_dot, compared.note, None),
                 Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
             };
-        let (commits, commits_has_more) =
-            match crate::git::commits(&root, &review, INITIAL_COMMITS_LIMIT) {
-                Ok(page) => (page.commits, page.has_more),
-                Err(_) => (Vec::new(), false),
-            };
+        let history = match crate::git::CommitStream::open(&root, &review, INITIAL_COMMITS_LIMIT) {
+            Ok((page, stream)) => crate::ui::CommitHistory::from_page(page, stream),
+            Err(_) => crate::ui::CommitHistory::default(),
+        };
+        let review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
+        let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
+        let (branch_review_oid, branch_merge_base_oid) =
+            branch_diff_endpoints(&root, &base, &review);
         let first_change = changes.first().map(|file| file.path.clone());
         let same_root = self
             .session
@@ -127,19 +146,16 @@ impl crate::ui::ReviewApp {
             default_branch: repo.default_branch,
             review_branch: review.clone(),
             base_branch: base.clone(),
-            diff_review: review.clone(),
-            diff_base: base.clone(),
-            review_oid: crate::git::commit_id(&root, &review).unwrap_or_default(),
-            base_oid: crate::git::commit_id(&root, &base).unwrap_or_default(),
+            diff_review: review,
+            diff_base: base,
+            review_oid,
+            base_oid,
+            branch_review_oid,
+            branch_merge_base_oid,
             three_dot,
             compare_note: note,
             changes,
-            history: crate::ui::CommitHistory {
-                commits,
-                has_more: commits_has_more,
-                limit: INITIAL_COMMITS_LIMIT,
-                selection: CommitSelection::None,
-            },
+            history,
             tree: repo.tree,
             tree_truncated: repo.tree_truncated,
             index: SymbolIndex::default(),
@@ -181,7 +197,6 @@ impl crate::ui::ReviewApp {
             session.review_branch = branch;
             session.base_branch.clone_from(&session.default_branch);
             session.history.selection = CommitSelection::None;
-            session.history.limit = INITIAL_COMMITS_LIMIT;
         }
         self.reload_commits();
         self.reload_compare(AutoOpenDiff::Always);
@@ -195,6 +210,7 @@ impl crate::ui::ReviewApp {
             oid,
             click,
             &session.history.commits,
+            Some(&session.history.index_by_oid),
         );
         session.history.selection = next;
         self.reload_compare(AutoOpenDiff::Always);
@@ -224,35 +240,49 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn load_more_commits(&mut self) {
-        if let Some(session) = &mut self.session {
-            session.history.limit = session.history.limit.saturating_add(INITIAL_COMMITS_LIMIT);
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if session.history.tail != crate::ui::commits::HistoryTail::HasMore {
+            return;
         }
-        self.reload_commits();
+        let sent = session
+            .history
+            .stream
+            .as_ref()
+            .is_some_and(|stream| stream.request_more(MORE_COMMITS_PAGE));
+        if sent {
+            session.history.tail = crate::ui::commits::HistoryTail::Loading;
+        } else {
+            session.history.tail = crate::ui::commits::HistoryTail::Complete;
+            session.history.stream = None;
+        }
     }
 
     pub(in crate::ui) fn reload_commits(&mut self) {
-        let (root, review, limit) = {
+        let (root, review) = {
             let Some(session) = &self.session else {
                 return;
             };
-            (
-                session.root.clone(),
-                session.review_branch.clone(),
-                session.history.limit,
-            )
+            (session.root.clone(), session.review_branch.clone())
         };
-        match crate::git::commits(&root, &review, limit) {
-            Ok(page) => {
+        match crate::git::CommitStream::open(&root, &review, INITIAL_COMMITS_LIMIT) {
+            Ok((page, stream)) => {
                 if let Some(session) = &mut self.session {
-                    session.history.commits = page.commits;
-                    session.history.has_more = page.has_more;
+                    let selection = std::mem::take(&mut session.history.selection);
+                    let mut history = crate::ui::CommitHistory::from_page(page, stream);
+                    history.selection = selection;
+                    session.history = history;
                 }
             }
             Err(err) => {
                 self.error = Some(err.to_string());
                 if let Some(session) = &mut self.session {
-                    session.history.commits.clear();
-                    session.history.has_more = false;
+                    let selection = std::mem::take(&mut session.history.selection);
+                    session.history = crate::ui::CommitHistory {
+                        selection,
+                        ..crate::ui::CommitHistory::default()
+                    };
                 }
             }
         }
@@ -268,11 +298,10 @@ impl crate::ui::ReviewApp {
                 _ => None,
             };
             let center_is_none = matches!(session.center, Center::None);
-            let target = match session
-                .history
-                .selection
-                .diff_pair(&session.history.commits)
-            {
+            let target = match session.history.selection.diff_pair(
+                &session.history.commits,
+                Some(&session.history.index_by_oid),
+            ) {
                 Some((base_oid, review_oid)) => CompareTarget::Commits {
                     base: base_oid.to_owned(),
                     review: review_oid.to_owned(),
@@ -285,6 +314,7 @@ impl crate::ui::ReviewApp {
             (session.root.clone(), target, previous, center_is_none)
         };
 
+        let is_branches = matches!(compare_target, CompareTarget::Branches { .. });
         let (diff_base, diff_review, result) = match compare_target {
             CompareTarget::Branches { base, review } => {
                 let res = crate::git::compare(&root, &base, &review);
@@ -312,6 +342,11 @@ impl crate::ui::ReviewApp {
                     session.review_oid =
                         crate::git::commit_id(&root, &diff_review).unwrap_or_default();
                     session.base_oid = crate::git::commit_id(&root, &diff_base).unwrap_or_default();
+                    if is_branches {
+                        let (br, mb) = branch_diff_endpoints(&root, &diff_base, &diff_review);
+                        session.branch_review_oid = br;
+                        session.branch_merge_base_oid = mb;
+                    }
                 }
                 self.error = None;
                 let should_update_center = match auto_open {
@@ -580,6 +615,8 @@ mod tests {
         let c3 = session.history.commits[0].oid.clone();
         let c2 = session.history.commits[1].oid.clone();
         let c1 = session.history.commits[2].oid.clone();
+        assert_eq!(session.branch_review_oid.as_deref(), Some(c3.as_str()));
+        assert_eq!(session.branch_merge_base_oid.as_deref(), Some(c2.as_str()));
 
         // Switch current branch to main: commits reload and main vs main has no branch diff.
         app.apply(Cmd::SelectBranch("main".to_owned()));
@@ -588,6 +625,8 @@ mod tests {
         assert_eq!(session.base_branch, "main");
         assert_eq!(session.history.commits.len(), 2);
         assert_eq!(session.changes, Vec::new());
+        assert_eq!(session.branch_review_oid, None);
+        assert_eq!(session.branch_merge_base_oid, None);
 
         // Switch back to feature: defaults to feature HEAD vs default branch (main -> feat.rs).
         app.apply(Cmd::SelectBranch("feature".to_owned()));
@@ -595,6 +634,8 @@ mod tests {
         assert_eq!(session.review_branch, "feature");
         assert_eq!(session.base_branch, "main");
         assert_eq!(session.history.selection, CommitSelection::None);
+        assert_eq!(session.branch_review_oid.as_deref(), Some(c3.as_str()));
+        assert_eq!(session.branch_merge_base_oid.as_deref(), Some(c2.as_str()));
         assert_eq!(session.changes.len(), 1);
         assert_eq!(session.changes[0].path, "feat.rs");
 

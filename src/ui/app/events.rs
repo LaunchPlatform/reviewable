@@ -191,7 +191,13 @@ pub(in crate::ui) fn sidebar(
             changes: &session.changes,
             tree: &session.tree,
             commits: &session.history.commits,
-            commits_has_more: session.history.has_more,
+            commit_index: Some(&session.history.index_by_oid),
+            branch_diff_range: session
+                .branch_merge_base_oid
+                .as_deref()
+                .zip(session.branch_review_oid.as_deref())
+                .filter(|(base, review)| base != review),
+            commits_tail: session.history.tail,
             commit_selection: &session.history.selection,
             selected: super::selected_path(session),
         }),

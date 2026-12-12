@@ -257,14 +257,68 @@ pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
     let branch_heads = local_branch_heads(root)?;
+    commits_page(root, rev, 0, limit, &branch_heads)
+}
+
+pub(super) fn stream_commits(
+    root: &Path,
+    rev: &str,
+    initial_limit: usize,
+    req_rx: &std::sync::mpsc::Receiver<usize>,
+    page_tx: &std::sync::mpsc::Sender<Result<CommitPage, GitError>>,
+) {
+    let branch_heads = match local_branch_heads(root) {
+        Ok(heads) => heads,
+        Err(err) => {
+            let _ = page_tx.send(Err(err));
+            return;
+        }
+    };
+    let mut offset = 0usize;
+    let first = commits_page(root, rev, offset, initial_limit, &branch_heads);
+    let more = match &first {
+        Ok(page) => {
+            offset = offset.saturating_add(page.commits.len());
+            page.has_more
+        }
+        Err(_) => false,
+    };
+    if page_tx.send(first).is_err() || !more {
+        return;
+    }
+    while let Ok(limit) = req_rx.recv() {
+        let next = commits_page(root, rev, offset, limit, &branch_heads);
+        let more = match &next {
+            Ok(page) => {
+                offset = offset.saturating_add(page.commits.len());
+                page.has_more
+            }
+            Err(_) => false,
+        };
+        if page_tx.send(next).is_err() || !more {
+            break;
+        }
+    }
+}
+
+fn commits_page(
+    root: &Path,
+    rev: &str,
+    skip: usize,
+    limit: usize,
+    branch_heads: &HashMap<String, Vec<String>>,
+) -> Result<CommitPage, GitError> {
+    let skip_arg = format!("--skip={skip}");
     let max_count = format!("--max-count={}", limit.saturating_add(1));
     let bytes = run(
         root,
         &[
             "log",
             "--date-order",
+            skip_arg.as_str(),
             max_count.as_str(),
             "--format=%H%x1f%P%x1f%an%x1f%ct%x1f%s%x1e",
             rev,

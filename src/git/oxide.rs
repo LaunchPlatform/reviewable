@@ -355,8 +355,10 @@ pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
     })
 }
 
+#[cfg(test)]
 pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
-    let repo = open(root)?;
+    let mut repo = open(root)?;
+    repo.object_cache_size_if_unset(4 * 1024 * 1024);
     let tip = repo
         .rev_parse_single(bstr(rev))
         .map_err(gix_err)?
@@ -366,57 +368,135 @@ pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage
         .map_err(gix_err)?
         .id;
     let branch_heads = local_branch_heads(&repo)?;
-    let walk = repo
+    let mut walk = repo
         .rev_walk([tip])
         .sorting(gix::revision::walk::Sorting::ByCommitTime(
             gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
         ))
         .all()
         .map_err(gix_err)?;
-    let mut commits = Vec::with_capacity(limit.min(256));
-    let mut has_more = false;
-    for entry in walk {
-        let info = entry.map_err(gix_err)?;
-        if commits.len() >= limit {
-            has_more = true;
+    let mut pending = None;
+    next_walk_page(&mut walk, &branch_heads, &mut pending, limit)
+}
+
+/// Keeps a single `gix` revision walker alive across pages so subsequent pages
+/// advance in `O(page_size)` without re-walking from HEAD.
+///
+/// Returns `Err` only if opening or reading the first page fails (before
+/// anything is sent on `page_tx`), allowing the caller to fall back to `git`.
+pub(super) fn stream_commits(
+    root: &Path,
+    rev: &str,
+    initial_limit: usize,
+    req_rx: &std::sync::mpsc::Receiver<usize>,
+    page_tx: &std::sync::mpsc::Sender<Result<CommitPage, GitError>>,
+) -> Result<(), GitError> {
+    let mut repo = open(root)?;
+    repo.object_cache_size_if_unset(4 * 1024 * 1024);
+    let tip = repo
+        .rev_parse_single(bstr(rev))
+        .map_err(gix_err)?
+        .object()
+        .map_err(gix_err)?
+        .peel_to_commit()
+        .map_err(gix_err)?
+        .id;
+    let branch_heads = local_branch_heads(&repo)?;
+    let mut walk = repo
+        .rev_walk([tip])
+        .sorting(gix::revision::walk::Sorting::ByCommitTime(
+            gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
+        ))
+        .all()
+        .map_err(gix_err)?;
+    let mut pending = None;
+    let first = next_walk_page(&mut walk, &branch_heads, &mut pending, initial_limit)?;
+    let more = first.has_more;
+    if page_tx.send(Ok(first)).is_err() || !more {
+        return Ok(());
+    }
+    while let Ok(limit) = req_rx.recv() {
+        let next = next_walk_page(&mut walk, &branch_heads, &mut pending, limit);
+        let more = next.as_ref().is_ok_and(|page| page.has_more);
+        if page_tx.send(next).is_err() || !more {
             break;
         }
-        let commit = info.object().map_err(gix_err)?;
-        let decoded = commit.decode().map_err(gix_err)?;
-        let oid = info.id.to_hex().to_string();
-        let short = short_oid(&oid).to_owned();
-        let subject = commit_subject(&decoded.message.to_str_lossy());
-        let author = decoded
-            .author()
-            .map(|sig| sig.name.to_str_lossy().trim().to_owned())
-            .unwrap_or_default();
-        let time_secs = info
-            .commit_time
-            .or_else(|| {
-                decoded
-                    .committer()
-                    .ok()
-                    .and_then(|sig| sig.time().ok())
-                    .map(|time| time.seconds)
-            })
-            .unwrap_or(0);
-        let parents = info
-            .parent_ids
-            .iter()
-            .map(|id| id.to_hex().to_string())
-            .collect();
-        let branches = branch_heads.get(&info.id).cloned().unwrap_or_default();
-        commits.push(CommitSummary {
-            oid,
-            short_oid: short,
-            subject,
-            author,
-            time_secs,
-            parents,
-            branches,
-        });
     }
-    Ok(CommitPage { commits, has_more })
+    Ok(())
+}
+
+fn next_walk_page(
+    walk: &mut gix::revision::Walk<'_>,
+    branch_heads: &HashMap<gix::ObjectId, Vec<String>>,
+    pending: &mut Option<CommitSummary>,
+    limit: usize,
+) -> Result<CommitPage, GitError> {
+    let mut commits = Vec::with_capacity(limit.min(256));
+    if limit > 0
+        && let Some(first) = pending.take()
+    {
+        commits.push(first);
+    }
+    while commits.len() < limit {
+        let Some(entry) = walk.next() else {
+            return Ok(CommitPage {
+                commits,
+                has_more: false,
+            });
+        };
+        let info = entry.map_err(gix_err)?;
+        commits.push(decode_walk_entry(&info, branch_heads)?);
+    }
+    if pending.is_none()
+        && let Some(entry) = walk.next()
+    {
+        let info = entry.map_err(gix_err)?;
+        *pending = Some(decode_walk_entry(&info, branch_heads)?);
+    }
+    Ok(CommitPage {
+        commits,
+        has_more: pending.is_some(),
+    })
+}
+
+fn decode_walk_entry(
+    info: &gix::revision::walk::Info<'_>,
+    branch_heads: &HashMap<gix::ObjectId, Vec<String>>,
+) -> Result<CommitSummary, GitError> {
+    let commit = info.object().map_err(gix_err)?;
+    let decoded = commit.decode().map_err(gix_err)?;
+    let oid = info.id.to_hex().to_string();
+    let short = short_oid(&oid).to_owned();
+    let subject = commit_subject(&decoded.message.to_str_lossy());
+    let author = decoded
+        .author()
+        .map(|sig| sig.name.to_str_lossy().trim().to_owned())
+        .unwrap_or_default();
+    let time_secs = info
+        .commit_time
+        .or_else(|| {
+            decoded
+                .committer()
+                .ok()
+                .and_then(|sig| sig.time().ok())
+                .map(|time| time.seconds)
+        })
+        .unwrap_or(0);
+    let parents = info
+        .parent_ids
+        .iter()
+        .map(|id| id.to_hex().to_string())
+        .collect();
+    let branches = branch_heads.get(&info.id).cloned().unwrap_or_default();
+    Ok(CommitSummary {
+        oid,
+        short_oid: short,
+        subject,
+        author,
+        time_secs,
+        parents,
+        branches,
+    })
 }
 
 fn local_branch_heads(

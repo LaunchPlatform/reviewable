@@ -29,6 +29,7 @@ mod picker;
 mod session;
 
 pub(super) use picker::FolderBrowse;
+pub(super) use session::branch_diff_endpoints;
 pub(super) use session::selected_path;
 
 impl super::ReviewApp {
@@ -837,6 +838,7 @@ impl eframe::App for super::ReviewApp {
         self.poll_analysis(ctx);
         self.poll_highlight(ctx);
         self.poll_cli(ctx);
+        self.poll_commits(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

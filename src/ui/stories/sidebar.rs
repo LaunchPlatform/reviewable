@@ -6,6 +6,7 @@ use super::StoryState;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
 use crate::ui::commits::CommitSelection;
+use crate::ui::commits::HistoryTail;
 use crate::ui::fixtures;
 use crate::ui::sidebar::SideTab;
 use crate::ui::sidebar::SidebarEvent;
@@ -115,7 +116,10 @@ impl StoryState for Fixture {
                 changes,
                 tree,
                 commits: &self.commits,
-                commits_has_more: false,
+                commit_index: None,
+                branch_diff_range: (self.review != "main" && self.commits.len() >= 3)
+                    .then(|| (self.commits[2].oid.as_str(), self.commits[0].oid.as_str())),
+                commits_tail: HistoryTail::Complete,
                 commit_selection: &self.commit_selection,
                 selected: self.selected.as_deref(),
             }),
@@ -140,8 +144,12 @@ impl StoryState for Fixture {
             }
             SidebarEvent::Refresh | SidebarEvent::LoadMoreCommits => {}
             SidebarEvent::ClickCommit { oid, click } => {
-                self.commit_selection =
-                    std::mem::take(&mut self.commit_selection).select(&oid, click, &self.commits);
+                self.commit_selection = std::mem::take(&mut self.commit_selection).select(
+                    &oid,
+                    click,
+                    &self.commits,
+                    None,
+                );
             }
             SidebarEvent::SwapCommitSelection => {
                 self.commit_selection = std::mem::take(&mut self.commit_selection).swap();

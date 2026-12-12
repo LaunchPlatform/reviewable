@@ -7,22 +7,23 @@ use crate::git::CommitSummary;
 use crate::ui::commits::CommitSelection;
 use crate::ui::commits::CommitsEvent;
 use crate::ui::commits::CommitsProps;
+use crate::ui::commits::HistoryTail;
 use crate::ui::fixtures;
 
 const GROUP: &str = "Git view";
-
-#[derive(Clone, Copy)]
-enum MoreCommits {
-    No,
-    Yes,
-}
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
             name: "Default branch diff",
-            make: || Box::new(Fixture::new(CommitSelection::None, 300.0, MoreCommits::No)),
+            make: || {
+                Box::new(Fixture::new(
+                    CommitSelection::None,
+                    300.0,
+                    HistoryTail::Complete,
+                ))
+            },
         },
         Story {
             group: GROUP,
@@ -33,7 +34,7 @@ pub(super) fn stories() -> Vec<Story> {
                 Box::new(Fixture::new(
                     CommitSelection::One { oid },
                     300.0,
-                    MoreCommits::No,
+                    HistoryTail::Complete,
                 ))
             },
         },
@@ -49,7 +50,7 @@ pub(super) fn stories() -> Vec<Story> {
                         review_oid: commits[0].oid.clone(),
                     },
                     300.0,
-                    MoreCommits::No,
+                    HistoryTail::Complete,
                 ))
             },
         },
@@ -70,14 +71,31 @@ pub(super) fn stories() -> Vec<Story> {
                         review_oid: commits[0].oid.clone(),
                     },
                     210.0,
-                    MoreCommits::No,
+                    HistoryTail::Complete,
                 ))
             },
         },
         Story {
             group: GROUP,
             name: "More commits available",
-            make: || Box::new(Fixture::new(CommitSelection::None, 300.0, MoreCommits::Yes)),
+            make: || {
+                Box::new(Fixture::new(
+                    CommitSelection::None,
+                    300.0,
+                    HistoryTail::HasMore,
+                ))
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Loading more commits",
+            make: || {
+                Box::new(Fixture::new(
+                    CommitSelection::None,
+                    300.0,
+                    HistoryTail::Loading,
+                ))
+            },
         },
         Story {
             group: GROUP,
@@ -91,7 +109,7 @@ struct Fixture {
     branches: Vec<String>,
     current_branch: String,
     commits: Vec<CommitSummary>,
-    has_more: bool,
+    tail: HistoryTail,
     selection: CommitSelection,
     changes: Vec<ChangedFile>,
     selected_path: Option<String>,
@@ -101,7 +119,7 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(selection: CommitSelection, width: f32, more: MoreCommits) -> Self {
+    fn new(selection: CommitSelection, width: f32, tail: HistoryTail) -> Self {
         let changes = fixtures::changes();
         let selected_path = changes.first().map(|file| file.path.clone());
         Self {
@@ -110,7 +128,7 @@ impl Fixture {
                 .to_vec(),
             current_branch: "feature/commits".to_owned(),
             commits: fixtures::commits(),
-            has_more: matches!(more, MoreCommits::Yes),
+            tail,
             selection,
             changes,
             selected_path,
@@ -121,7 +139,7 @@ impl Fixture {
     }
 
     fn many_branches() -> Self {
-        let mut fixture = Self::new(CommitSelection::None, 300.0, MoreCommits::No);
+        let mut fixture = Self::new(CommitSelection::None, 300.0, HistoryTail::Complete);
         let mut branches = vec!["main".to_owned(), "feature/commits".to_owned()];
         for n in 1..=25 {
             branches.push(format!("feature/issue-{n:03}-sidebar-polish"));
@@ -136,7 +154,7 @@ impl Fixture {
             branches: vec!["main".to_owned()],
             current_branch: "main".to_owned(),
             commits: Vec::new(),
-            has_more: false,
+            tail: HistoryTail::Complete,
             selection: CommitSelection::None,
             changes: Vec::new(),
             selected_path: None,
@@ -155,13 +173,17 @@ impl StoryState for Fixture {
             ui.add(egui::Slider::new(&mut self.width, 180.0..=520.0).text("Width"));
         });
         ui.separator();
+        let branch_diff_range = (self.current_branch != "main" && self.commits.len() >= 3)
+            .then(|| (self.commits[2].oid.as_str(), self.commits[0].oid.as_str()));
         let props = CommitsProps {
             branches: &self.branches,
             current_branch: &self.current_branch,
             base_branch: "main",
             checked_out: Some("feature/commits"),
             commits: &self.commits,
-            has_more: self.has_more,
+            commit_index: None,
+            branch_diff_range,
+            tail: self.tail,
             selection: &self.selection,
             changes: &self.changes,
             selected_path: self.selected_path.as_deref(),
@@ -184,7 +206,7 @@ impl StoryState for Fixture {
             CommitsEvent::Refresh => {}
             CommitsEvent::ClickCommit { oid, click } => {
                 self.selection =
-                    std::mem::take(&mut self.selection).select(&oid, click, &self.commits);
+                    std::mem::take(&mut self.selection).select(&oid, click, &self.commits, None);
             }
             CommitsEvent::SwapSelection => {
                 self.selection = std::mem::take(&mut self.selection).swap();
@@ -193,7 +215,7 @@ impl StoryState for Fixture {
                 self.selection = CommitSelection::None;
             }
             CommitsEvent::LoadMore => {
-                self.has_more = false;
+                self.tail = HistoryTail::Complete;
             }
             CommitsEvent::Change { path, .. } => {
                 self.selected_path = Some(path);

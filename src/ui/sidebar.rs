@@ -5,6 +5,7 @@ use super::commits::CommitClick;
 use super::commits::CommitSelection;
 use super::commits::CommitsEvent;
 use super::commits::CommitsProps;
+use super::commits::HistoryTail;
 use super::file_icons::EntryKind;
 use super::file_icons::file_icon;
 use super::file_icons::icon_label;
@@ -12,6 +13,7 @@ use crate::git::ChangedFile;
 use crate::git::CommitSummary;
 use crate::git::FileListMark;
 use crate::worktree::TreeNode;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum SideTab {
@@ -35,7 +37,9 @@ pub(in crate::ui) struct SidebarRepo<'a> {
     pub changes: &'a [ChangedFile],
     pub tree: &'a TreeNode,
     pub commits: &'a [CommitSummary],
-    pub commits_has_more: bool,
+    pub commit_index: Option<&'a HashMap<String, usize>>,
+    pub branch_diff_range: Option<(&'a str, &'a str)>,
+    pub commits_tail: HistoryTail,
     pub commit_selection: &'a CommitSelection,
     /// Path open in the center pane, highlighted in both lists.
     pub selected: Option<&'a str>,
@@ -93,7 +97,9 @@ fn show_git(
         base_branch: repo.base,
         checked_out: repo.checked_out,
         commits: repo.commits,
-        has_more: repo.commits_has_more,
+        commit_index: repo.commit_index,
+        branch_diff_range: repo.branch_diff_range,
+        tail: repo.commits_tail,
         selection: repo.commit_selection,
         changes: repo.changes,
         selected_path: repo.selected,
@@ -1098,7 +1104,9 @@ mod tests {
                 changes: &changes,
                 tree: &tree,
                 commits: &[],
-                commits_has_more: false,
+                commit_index: None,
+                branch_diff_range: None,
+                commits_tail: super::HistoryTail::Complete,
                 commit_selection: &selection,
                 selected: None,
             }),

@@ -202,11 +202,48 @@ struct FileHighlights {
     old_side: Option<Highlighted>,
 }
 
+#[derive(Default)]
 struct CommitHistory {
     commits: Vec<crate::git::CommitSummary>,
-    has_more: bool,
-    limit: usize,
+    index_by_oid: std::collections::HashMap<String, usize>,
+    tail: commits::HistoryTail,
     selection: commits::CommitSelection,
+    stream: Option<crate::git::CommitStream>,
+}
+
+impl CommitHistory {
+    fn from_page(page: crate::git::CommitPage, stream: Option<crate::git::CommitStream>) -> Self {
+        let mut index_by_oid = std::collections::HashMap::with_capacity(page.commits.len());
+        for (idx, commit) in page.commits.iter().enumerate() {
+            index_by_oid.insert(commit.oid.clone(), idx);
+        }
+        let tail = if page.has_more && stream.is_some() {
+            commits::HistoryTail::HasMore
+        } else {
+            commits::HistoryTail::Complete
+        };
+        Self {
+            commits: page.commits,
+            index_by_oid,
+            tail,
+            selection: commits::CommitSelection::None,
+            stream,
+        }
+    }
+
+    fn append_page(&mut self, page: crate::git::CommitPage) {
+        let start = self.commits.len();
+        self.commits.extend(page.commits);
+        for (offset, commit) in self.commits[start..].iter().enumerate() {
+            self.index_by_oid.insert(commit.oid.clone(), start + offset);
+        }
+        if page.has_more && self.stream.is_some() {
+            self.tail = commits::HistoryTail::HasMore;
+        } else {
+            self.tail = commits::HistoryTail::Complete;
+            self.stream = None;
+        }
+    }
 }
 
 struct Session {
@@ -220,6 +257,8 @@ struct Session {
     diff_base: String,
     review_oid: String,
     base_oid: String,
+    branch_review_oid: Option<String>,
+    branch_merge_base_oid: Option<String>,
     three_dot: bool,
     compare_note: String,
     changes: Vec<ChangedFile>,
