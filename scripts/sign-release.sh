@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: sign-release <tag> [--dry-run]
+
+Download SHA256SUMS.txt from a GitHub Release, detach-sign it locally with the
+pinned GPG release key, verify the signature, and upload SHA256SUMS.txt.asc.
+
+Options:
+  --dry-run   Download, sign, and verify locally without uploading to GitHub.
+  -h, --help  Show this help message.
+EOF
+}
+
+tag=""
+dry_run="false"
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run)
+      dry_run="true"
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -*)
+      echo "Unknown option: $1" >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      if [ -n "$tag" ]; then
+        echo "Unexpected extra argument: $1" >&2
+        usage >&2
+        exit 1
+      fi
+      tag="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ -z "$tag" ]; then
+  usage >&2
+  exit 1
+fi
+
+for cmd in git gpg gh; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "Required tool '${cmd}' is not installed." >&2
+    exit 1
+  fi
+done
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+allowed_fpr="$(awk -F '"' '/ALLOWED_GPG_PRIMARY_FPR:/{print $2; exit}' .github/workflows/release.yml)"
+if [ -z "$allowed_fpr" ]; then
+  echo "Could not read ALLOWED_GPG_PRIMARY_FPR from .github/workflows/release.yml" >&2
+  exit 1
+fi
+
+if ! gpg --batch --with-colons --list-secret-keys "$allowed_fpr" >/dev/null 2>&1; then
+  echo "GPG secret key ${allowed_fpr} was not found in your local keyring." >&2
+  exit 1
+fi
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+echo "Downloading SHA256SUMS.txt from release '${tag}'..."
+gh release download "$tag" --pattern SHA256SUMS.txt --dir "$tmp"
+
+echo ""
+echo "SHA256SUMS.txt for release '${tag}':"
+cat "$tmp/SHA256SUMS.txt"
+echo ""
+
+if [ -t 0 ]; then
+  read -r -p "Sign SHA256SUMS.txt with key ${allowed_fpr}? [y/N]: " confirm
+  if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+    echo "Aborted."
+    exit 1
+  fi
+fi
+
+if [ -z "${GPG_TTY:-}" ] && tty -s; then
+  GPG_TTY="$(tty)"
+  export GPG_TTY
+fi
+
+gpg --detach-sign --armor --local-user "$allowed_fpr" \
+  --output "$tmp/SHA256SUMS.txt.asc" \
+  "$tmp/SHA256SUMS.txt"
+
+# Verify signature in an isolated keyring containing only the pinned release key.
+gnupg_home="$(mktemp -d)"
+chmod 700 "$gnupg_home"
+verify_rc=0
+(
+  export GNUPGHOME="$gnupg_home"
+  gpg --batch --quiet --import "$repo_root/.github/keys/release-signing-key.asc"
+  printf '%s:6:\n' "$allowed_fpr" | gpg --batch --quiet --import-ownertrust
+  raw_status="$(gpg --batch --status-fd 1 --verify "$tmp/SHA256SUMS.txt.asc" "$tmp/SHA256SUMS.txt" 2>&1)"
+  if ! printf '%s\n' "$raw_status" | awk -v fpr="$allowed_fpr" '
+    $1 == "[GNUPG:]" && $2 == "GOODSIG" { good = 1 }
+    $1 == "[GNUPG:]" && $2 == "TRUST_ULTIMATE" { trusted = 1 }
+    $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
+      primary = (NF >= 12 ? $12 : $3)
+      if (primary == fpr) valid = 1
+    }
+    END { exit !(good && trusted && valid) }
+  '; then
+    printf '%s\n' "$raw_status" >&2
+    exit 1
+  fi
+) || verify_rc=$?
+rm -rf "$gnupg_home"
+
+if [ "$verify_rc" -ne 0 ]; then
+  echo "Failed to verify SHA256SUMS.txt.asc against ${allowed_fpr}." >&2
+  exit 1
+fi
+
+echo "Verified SHA256SUMS.txt.asc."
+
+if [ "$dry_run" = "true" ]; then
+  echo "[dry-run] Skipping upload of SHA256SUMS.txt.asc."
+  exit 0
+fi
+
+gh release upload "$tag" "$tmp/SHA256SUMS.txt.asc" --clobber
+echo "Uploaded SHA256SUMS.txt.asc to release '${tag}'."
