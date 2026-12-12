@@ -185,6 +185,40 @@ verify_signed_tag() {
   return "$rc"
 }
 
+check_cargo_lock_versions() {
+  python3 - <<'PY'
+import tomllib
+
+with open("Cargo.toml", "rb") as f:
+    root = tomllib.load(f)
+ws_version = root.get("workspace", {}).get("package", {}).get("version")
+
+with open("Cargo.lock", "rb") as f:
+    lock = tomllib.load(f)
+
+lock_versions = {
+    pkg["name"]: pkg["version"]
+    for pkg in lock.get("package", [])
+    if "source" not in pkg
+}
+
+for manifest in ("Cargo.toml", "reviewable-model/Cargo.toml"):
+    with open(manifest, "rb") as f:
+        data = tomllib.load(f)
+    pkg = data["package"]
+    name = pkg["name"]
+    ver = pkg["version"]
+    if isinstance(ver, dict) and ver.get("workspace"):
+        ver = ws_version
+    locked = lock_versions.get(name)
+    if locked != ver:
+        raise SystemExit(
+            f"Cargo.lock has {name} {locked!r} but {manifest} has {ver!r}. "
+            "Run 'cargo update --workspace' and commit Cargo.lock before releasing."
+        )
+PY
+}
+
 cargo_version="$(read_cargo_version)"
 allowed_fpr="$(read_pinned_fingerprint)"
 latest_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
@@ -269,6 +303,10 @@ if [ "$cargo_version" != "$version" ]; then
       do_bump="true"
     fi
   fi
+fi
+
+if [ "$do_bump" != "true" ]; then
+  check_cargo_lock_versions
 fi
 
 # Reuse an existing local tag on retry if it already points to HEAD and passes
