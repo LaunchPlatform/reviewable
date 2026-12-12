@@ -6,8 +6,9 @@ A component is a widget that paints from borrowed props and reports what the use
 
 ```text
 src/ui/kit.rs              install_fonts, phosphor_icon, icon_button, column_ui, drag_handle
-src/ui/sidebar.rs          changed files, file tree, commits tab wrapper, branch pickers
-src/ui/commits.rs          Git commits view: branch switcher, commit list, two-commit diff picker
+src/ui/sidebar.rs          Git / Files tab switcher, file tree, changed-file row layout
+src/ui/branch_picker.rs    searchable branch dropdown popup
+src/ui/commits.rs          Git sidebar view: searchable branch switcher, commit list, adjustable changed-files split
 src/ui/tab_bar.rs          Back and Forward split buttons, tabs
 src/ui/hunk_bar.rs         Previous hunk, counter, Next hunk
 src/ui/find/               find bar: search engine, FindState reducer, bar widget
@@ -41,9 +42,8 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 
 | Component | Props in | Events out | Stories |
 | --- | --- | --- | --- |
-| Sidebar (`sidebar::show`) | `SidebarProps`, `SidebarRepo` | `SidebarEvent::{Tab, Change, File, SelectBranch, ClickCommit, SwapCommitSelection, ClearCommitSelection, LoadMoreCommits}` | No repository; Counts, rename, and binary; Long paths, narrow sidebar; No changed files; Deep file tree; Commits tab |
-| Commits (`commits::show`) | `CommitsProps` | `CommitsEvent::{SelectBranch, ClickCommit, SwapSelection, ClearSelection, LoadMore, Change}` | Branch history; One commit selected; Two commits compared; Narrow sidebar; More commits available; Empty history |
-| Branch pickers (`sidebar::show_branches`) | `BranchProps` | `BranchEvent::{Review, Base}` | Branch pickers |
+| Sidebar (`sidebar::show`) | `SidebarProps`, `SidebarRepo` | `SidebarEvent::{Tab, Change, File, SelectBranch, Refresh, ClickCommit, SwapCommitSelection, ClearCommitSelection, LoadMoreCommits, GitSplitRatio}` | No repository; Git tab (counts, rename, binary); Long paths, narrow sidebar; No changed files; Deep file tree |
+| Git view (`commits::show`) | `CommitsProps` | `CommitsEvent::{SelectBranch, Refresh, ClickCommit, SwapSelection, ClearSelection, LoadMore, Change, SplitRatio}` | Default branch diff; Single commit selected; Two commits compared; Many searchable branches; Narrow sidebar; More commits available; Empty history |
 | Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
 | Hunk bar (`hunk_bar::show`) | `HunkBarProps::new(&marks, current)` | `HunkBarEvent::{Previous, Next}` | None selected; Middle hunk; Single hunk; No hunks |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |

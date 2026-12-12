@@ -1,5 +1,7 @@
-//! The left column: changed files, the working-tree file list, git commits, and branch pickers.
+//! The left column: the Git view (branch switcher, commit history, changed files)
+//! and the working-tree file browser.
 
+use super::commits::CommitClick;
 use super::commits::CommitSelection;
 use super::commits::CommitsEvent;
 use super::commits::CommitsProps;
@@ -13,13 +15,14 @@ use crate::worktree::TreeNode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum SideTab {
-    Changes,
+    Git,
     Files,
-    Commits,
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
     pub tab: SideTab,
+    /// Upper-pane share for the Git commits/changed-files split (`0.5` by default).
+    pub git_split_ratio: f32,
     /// Absent until a repository is open.
     pub repo: Option<SidebarRepo<'a>>,
 }
@@ -29,8 +32,6 @@ pub(in crate::ui) struct SidebarRepo<'a> {
     pub checked_out: Option<&'a str>,
     pub review: &'a str,
     pub base: &'a str,
-    pub diff_review_label: &'a str,
-    pub diff_base_label: &'a str,
     pub changes: &'a [ChangedFile],
     pub tree: &'a TreeNode,
     pub commits: &'a [CommitSummary],
@@ -41,36 +42,30 @@ pub(in crate::ui) struct SidebarRepo<'a> {
 }
 
 /// `command` is Ctrl or Cmd held on the click. The host decides what it means.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SidebarEvent {
     Tab(SideTab),
     Change { path: String, command: bool },
     File { path: String, command: bool },
     SelectBranch(String),
-    ClickCommit(String),
+    Refresh,
+    ClickCommit { oid: String, click: CommitClick },
     SwapCommitSelection,
     ClearCommitSelection,
     LoadMoreCommits,
+    GitSplitRatio(f32),
 }
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Option<SidebarEvent> {
     let mut tab = props.tab;
-    let changes_label = props.repo.as_ref().map_or_else(
-        || "Changes".to_owned(),
-        |repo| format!("Changes ({})", repo.changes.len()),
-    );
     ui.horizontal(|ui| {
-        ui.selectable_value(&mut tab, SideTab::Changes, changes_label);
+        ui.selectable_value(&mut tab, SideTab::Git, "Git");
         ui.selectable_value(&mut tab, SideTab::Files, "Files");
-        ui.selectable_value(&mut tab, SideTab::Commits, "Commits");
     });
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
     match tab {
-        SideTab::Changes => {
-            egui::ScrollArea::vertical()
-                .id_salt("sidebar-changes")
-                .auto_shrink([false, false])
-                .show(ui, |ui| show_changes(ui, props.repo.as_ref(), &mut event));
+        SideTab::Git => {
+            show_git(ui, props.repo.as_ref(), props.git_split_ratio, &mut event);
         }
         SideTab::Files => {
             egui::ScrollArea::both()
@@ -78,87 +73,43 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Option
                 .auto_shrink([false, false])
                 .show(ui, |ui| show_files(ui, props.repo.as_ref(), &mut event));
         }
-        SideTab::Commits => {
-            show_commits(ui, props.repo.as_ref(), &mut event);
-        }
     }
     event
 }
 
-fn show_commits(
+fn show_git(
     ui: &mut egui::Ui,
     repo: Option<&SidebarRepo<'_>>,
+    split_ratio: f32,
     event: &mut Option<SidebarEvent>,
 ) {
     let Some(repo) = repo else {
-        ui.label("Open a repository to view commit history.");
+        ui.label("Open a repository to view commits and changed files.");
         return;
     };
     let commits_props = CommitsProps {
         branches: repo.branches,
         current_branch: repo.review,
+        base_branch: repo.base,
         checked_out: repo.checked_out,
         commits: repo.commits,
         has_more: repo.commits_has_more,
         selection: repo.commit_selection,
         changes: repo.changes,
         selected_path: repo.selected,
+        split_ratio,
     };
     if let Some(commits_event) = super::commits::show(ui, &commits_props) {
         *event = Some(match commits_event {
             CommitsEvent::SelectBranch(branch) => SidebarEvent::SelectBranch(branch),
-            CommitsEvent::ClickCommit(oid) => SidebarEvent::ClickCommit(oid),
+            CommitsEvent::Refresh => SidebarEvent::Refresh,
+            CommitsEvent::ClickCommit { oid, click } => SidebarEvent::ClickCommit { oid, click },
             CommitsEvent::SwapSelection => SidebarEvent::SwapCommitSelection,
             CommitsEvent::ClearSelection => SidebarEvent::ClearCommitSelection,
             CommitsEvent::LoadMore => SidebarEvent::LoadMoreCommits,
             CommitsEvent::Change { path, command } => SidebarEvent::Change { path, command },
+            CommitsEvent::SplitRatio(ratio) => SidebarEvent::GitSplitRatio(ratio),
         });
-    }
-}
-
-fn show_changes(
-    ui: &mut egui::Ui,
-    repo: Option<&SidebarRepo<'_>>,
-    event: &mut Option<SidebarEvent>,
-) {
-    let Some(repo) = repo else {
-        ui.label("Open a repository to list changed files.");
-        return;
-    };
-    if repo.commit_selection.is_active() {
-        ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} vs {}",
-                    repo.diff_review_label, repo.diff_base_label
-                ))
-                .small()
-                .weak(),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("Branches")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Clear commit diff and return to branch comparison")
-                    .clicked()
-                {
-                    *event = Some(SidebarEvent::ClearCommitSelection);
-                }
-            });
-        });
-    } else {
-        ui.label(
-            egui::RichText::new(format!("{} vs {}", repo.review, repo.base))
-                .small()
-                .weak(),
-        );
-    }
-    if repo.changes.is_empty() {
-        ui.label("No changed files.");
-        return;
-    }
-    if let Some((path, command)) = show_change_rows(ui, "change", repo.changes, repo.selected) {
-        *event = Some(SidebarEvent::Change { path, command });
     }
 }
 
@@ -204,53 +155,6 @@ fn show_files(ui: &mut egui::Ui, repo: Option<&SidebarRepo<'_>>, event: &mut Opt
     };
     ui.label(egui::RichText::new("Working tree").small().weak());
     show_tree(ui, repo.tree, 0, repo.selected, event);
-}
-
-pub(in crate::ui) struct BranchProps<'a> {
-    pub branches: &'a [String],
-    pub review: &'a str,
-    pub base: &'a str,
-    /// The repository's default branch, named in the Base tooltip.
-    pub default: &'a str,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum BranchEvent {
-    Review(String),
-    Base(String),
-}
-
-/// The Review and Base pickers. Both can change on one frame.
-pub(in crate::ui) fn show_branches(ui: &mut egui::Ui, props: &BranchProps<'_>) -> Vec<BranchEvent> {
-    let mut review = props.review.to_owned();
-    let mut base = props.base.to_owned();
-    ui.label("Review");
-    egui::ComboBox::from_id_salt("review-branch")
-        .selected_text(review.as_str())
-        .width(150.0)
-        .show_ui(ui, |ui| {
-            for branch in props.branches {
-                ui.selectable_value(&mut review, branch.clone(), branch);
-            }
-        });
-    ui.label("Base")
-        .on_hover_text(format!("Repository default is {}", props.default));
-    egui::ComboBox::from_id_salt("base-branch")
-        .selected_text(base.as_str())
-        .width(150.0)
-        .show_ui(ui, |ui| {
-            for branch in props.branches {
-                ui.selectable_value(&mut base, branch.clone(), branch);
-            }
-        });
-    let mut events = Vec::new();
-    if review != props.review {
-        events.push(BranchEvent::Review(review));
-    }
-    if base != props.base {
-        events.push(BranchEvent::Base(base));
-    }
-    events
 }
 
 fn show_tree(
@@ -1184,14 +1088,13 @@ mod tests {
         let branches = vec!["feature/narrow".to_owned(), "master".to_owned()];
         let selection = super::CommitSelection::None;
         let props = super::SidebarProps {
-            tab: super::SideTab::Changes,
+            tab: super::SideTab::Git,
+            git_split_ratio: 0.5,
             repo: Some(super::SidebarRepo {
                 branches: &branches,
                 checked_out: Some("feature/narrow"),
                 review: "feature/narrow",
                 base: "master",
-                diff_review_label: "feature/narrow",
-                diff_base_label: "master",
                 changes: &changes,
                 tree: &tree,
                 commits: &[],
@@ -1200,7 +1103,7 @@ mod tests {
                 selected: None,
             }),
         };
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 400.0));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 560.0));
         let mut target_pos = None;
         // First pass: lay out the sidebar and locate the 4th row (index 3, long migration path).
         let first = ctx.run_ui(

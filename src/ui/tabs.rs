@@ -264,9 +264,16 @@ impl super::ReviewApp {
                     session.history.selection = super::commits::CommitSelection::None;
                 }
                 crate::git::CompareKind::Commits => {
-                    session.history.selection = super::commits::CommitSelection::Pair {
-                        base_oid: base.to_owned(),
-                        review_oid: review.to_owned(),
+                    session.history.selection = if crate::git::is_empty_tree(base) {
+                        super::commits::CommitSelection::One {
+                            oid: review.to_owned(),
+                        }
+                    } else {
+                        super::commits::CommitSelection::Pair {
+                            anchor_oid: review.to_owned(),
+                            base_oid: base.to_owned(),
+                            review_oid: review.to_owned(),
+                        }
                     };
                 }
             }

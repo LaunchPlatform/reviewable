@@ -4,6 +4,7 @@
 
 mod about;
 mod app;
+mod branch_picker;
 mod call_path;
 mod cli_install;
 mod commits;
@@ -63,6 +64,7 @@ pub struct ReviewApp {
     highlight_generation: u64,
     styled: bool,
     sidebar_width: f32,
+    git_split_ratio: f32,
     explain_width: f32,
     split_ratio: f32,
     split_path: String,
@@ -513,8 +515,7 @@ enum Cmd {
     OpenPath,
     Browse,
     Refresh,
-    Review(String),
-    Base(String),
+    SelectBranch(String),
     Focus {
         name: String,
         file: String,
@@ -577,10 +578,14 @@ enum Cmd {
     SelectTab(usize),
     CloseTab(usize),
     SideTab(SideTab),
-    ClickCommit(String),
+    ClickCommit {
+        oid: String,
+        click: commits::CommitClick,
+    },
     SwapCommitSelection,
     ClearCommitSelection,
     LoadMoreCommits,
+    GitSplitRatio(f32),
     /// Scroll to a hunk's viewport row. `line` selects the hunk button.
     /// `row` is the 1-based row in the open diff view. `nav` pulses that row.
     RevealHunk {

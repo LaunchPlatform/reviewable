@@ -10,9 +10,10 @@ use crate::ui::Center;
 use crate::ui::CursorInfo;
 use crate::ui::IndexWait;
 use crate::ui::Session;
+use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 
-/// Initial number of commits loaded for a branch in the Commits sidebar tab.
+/// Initial number of commits loaded for a branch in the Git sidebar tab.
 const INITIAL_COMMITS_LIMIT: usize = 200;
 
 #[derive(Clone, Copy)]
@@ -24,7 +25,6 @@ pub(super) enum AutoOpenDiff {
 enum CompareTarget {
     Branches { base: String, review: String },
     Commits { base: String, review: String },
-    RootCommit { oid: String },
 }
 
 /// Path open in the center pane, if any.
@@ -168,42 +168,34 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn set_review(&mut self, branch: String) {
+    pub(super) fn select_branch(&mut self, branch: String) {
         let changed = self.session.as_ref().is_some_and(|session| {
-            session.review_branch != branch || session.history.selection.is_active()
+            session.review_branch != branch
+                || session.base_branch != session.default_branch
+                || session.history.selection.is_active()
         });
         if !changed {
             return;
         }
         if let Some(session) = &mut self.session {
             session.review_branch = branch;
+            session.base_branch.clone_from(&session.default_branch);
             session.history.selection = CommitSelection::None;
             session.history.limit = INITIAL_COMMITS_LIMIT;
         }
         self.reload_commits();
-        self.reload_compare(AutoOpenDiff::IfDiffOrNone);
+        self.reload_compare(AutoOpenDiff::Always);
     }
 
-    pub(super) fn set_base(&mut self, branch: String) {
-        let changed = self.session.as_ref().is_some_and(|session| {
-            session.base_branch != branch || session.history.selection.is_active()
-        });
-        if !changed {
-            return;
-        }
-        if let Some(session) = &mut self.session {
-            session.base_branch = branch;
-            session.history.selection = CommitSelection::None;
-        }
-        self.reload_compare(AutoOpenDiff::IfDiffOrNone);
-    }
-
-    pub(super) fn click_commit(&mut self, oid: &str) {
+    pub(super) fn click_commit(&mut self, oid: &str, click: CommitClick) {
         let Some(session) = &mut self.session else {
             return;
         };
-        let next =
-            std::mem::take(&mut session.history.selection).toggle(oid, &session.history.commits);
+        let next = std::mem::take(&mut session.history.selection).select(
+            oid,
+            click,
+            &session.history.commits,
+        );
         session.history.selection = next;
         self.reload_compare(AutoOpenDiff::Always);
     }
@@ -276,30 +268,18 @@ impl crate::ui::ReviewApp {
                 _ => None,
             };
             let center_is_none = matches!(session.center, Center::None);
-            let target = match &session.history.selection {
-                CommitSelection::None => CompareTarget::Branches {
+            let target = match session
+                .history
+                .selection
+                .diff_pair(&session.history.commits)
+            {
+                Some((base_oid, review_oid)) => CompareTarget::Commits {
+                    base: base_oid.to_owned(),
+                    review: review_oid.to_owned(),
+                },
+                None => CompareTarget::Branches {
                     base: session.base_branch.clone(),
                     review: session.review_branch.clone(),
-                },
-                CommitSelection::One { oid } => {
-                    match session
-                        .history
-                        .selection
-                        .diff_pair(&session.history.commits)
-                    {
-                        Some((base_oid, review_oid)) => CompareTarget::Commits {
-                            base: base_oid.to_owned(),
-                            review: review_oid.to_owned(),
-                        },
-                        None => CompareTarget::RootCommit { oid: oid.clone() },
-                    }
-                }
-                CommitSelection::Pair {
-                    base_oid,
-                    review_oid,
-                } => CompareTarget::Commits {
-                    base: base_oid.clone(),
-                    review: review_oid.clone(),
                 },
             };
             (session.root.clone(), target, previous, center_is_none)
@@ -313,18 +293,6 @@ impl crate::ui::ReviewApp {
             CompareTarget::Commits { base, review } => {
                 let res = crate::git::compare_commits(&root, &base, &review);
                 (base, review, res)
-            }
-            CompareTarget::RootCommit { oid } => {
-                let note = format!(
-                    "Root commit {} selected. Click another commit to compare.",
-                    crate::git::short_oid(&oid)
-                );
-                let compared = crate::git::Compare {
-                    files: Vec::new(),
-                    three_dot: false,
-                    note,
-                };
-                (oid.clone(), oid, Ok(compared))
             }
         };
 
@@ -580,6 +548,7 @@ mod tests {
     use crate::ui::Center;
     use crate::ui::Cmd;
     use crate::ui::ReviewApp;
+    use crate::ui::commits::CommitClick;
     use crate::ui::commits::CommitSelection;
 
     fn repo_with_branches_and_commits() -> TempDir {
@@ -601,30 +570,72 @@ mod tests {
     }
 
     #[test]
-    fn switching_branches_and_comparing_two_commits_updates_diff_and_changes() {
+    fn switching_branches_and_comparing_commits_updates_diff_and_changes() {
         let dir = repo_with_branches_and_commits();
         let mut app = ReviewApp::new(Some(dir.display().to_string()));
         let session = app.session.as_ref().expect("session opened");
         assert_eq!(session.review_branch, "feature");
+        assert_eq!(session.base_branch, "main");
         assert_eq!(session.history.commits.len(), 3);
         let c3 = session.history.commits[0].oid.clone();
+        let c2 = session.history.commits[1].oid.clone();
         let c1 = session.history.commits[2].oid.clone();
 
         // Switch current branch to main: commits reload and main vs main has no branch diff.
-        app.apply(Cmd::Review("main".to_owned()));
+        app.apply(Cmd::SelectBranch("main".to_owned()));
         let session = app.session.as_ref().expect("session");
         assert_eq!(session.review_branch, "main");
+        assert_eq!(session.base_branch, "main");
         assert_eq!(session.history.commits.len(), 2);
         assert_eq!(session.changes, Vec::new());
 
-        // Switch back to feature and select two commits (c3 then c1 -> ordered c1..c3).
-        app.apply(Cmd::Review("feature".to_owned()));
-        app.apply(Cmd::ClickCommit(c3.clone()));
-        app.apply(Cmd::ClickCommit(c1.clone()));
+        // Switch back to feature: defaults to feature HEAD vs default branch (main -> feat.rs).
+        app.apply(Cmd::SelectBranch("feature".to_owned()));
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(session.review_branch, "feature");
+        assert_eq!(session.base_branch, "main");
+        assert_eq!(session.history.selection, CommitSelection::None);
+        assert_eq!(session.changes.len(), 1);
+        assert_eq!(session.changes[0].path, "feat.rs");
+
+        // Plain single click on c2 shows only c2's diff (app.rs).
+        app.apply(Cmd::ClickCommit {
+            oid: c2.clone(),
+            click: CommitClick::Single,
+        });
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(session.history.selection, CommitSelection::One { oid: c2 });
+        assert_eq!(session.changes.len(), 1);
+        assert_eq!(session.changes[0].path, "app.rs");
+
+        // Plain single click on root commit c1 shows root commit diff (added app.rs).
+        app.apply(Cmd::ClickCommit {
+            oid: c1.clone(),
+            click: CommitClick::Single,
+        });
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(
+            session.history.selection,
+            CommitSelection::One { oid: c1.clone() }
+        );
+        assert_eq!(session.changes.len(), 1);
+        assert_eq!(session.changes[0].path, "app.rs");
+        assert_eq!(session.changes[0].status, "A");
+
+        // Plain click c3, then Ctrl/Cmd+click c1 -> two-commit diff c1..c3 (app.rs, feat.rs).
+        app.apply(Cmd::ClickCommit {
+            oid: c3.clone(),
+            click: CommitClick::Single,
+        });
+        app.apply(Cmd::ClickCommit {
+            oid: c1.clone(),
+            click: CommitClick::ToggleCompare,
+        });
         let session = app.session.as_ref().expect("session");
         assert_eq!(
             session.history.selection,
             CommitSelection::Pair {
+                anchor_oid: c3.clone(),
                 base_oid: c1,
                 review_oid: c3,
             }
@@ -648,7 +659,7 @@ mod tests {
             .expect("feat.rs in swapped diff");
         assert_eq!(feat.status, "D");
 
-        // Clearing returns to branch comparison (feature vs main -> only feat.rs).
+        // Clearing returns to default branch comparison (feature vs main -> only feat.rs).
         app.apply(Cmd::ClearCommitSelection);
         let session = app.session.as_ref().expect("session");
         assert_eq!(session.history.selection, CommitSelection::None);

@@ -1,14 +1,12 @@
-//! Sidebar stories: the changed-file list, the file tree, and the branch pickers.
+//! Sidebar stories: the Git view (branch switcher, commit history, changed files)
+//! and the working-tree file browser.
 
 use super::Story;
 use super::StoryState;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
-use crate::git::short_oid;
 use crate::ui::commits::CommitSelection;
 use crate::ui::fixtures;
-use crate::ui::sidebar::BranchEvent;
-use crate::ui::sidebar::BranchProps;
 use crate::ui::sidebar::SideTab;
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
@@ -26,45 +24,30 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
-            name: "Counts, rename, and binary",
-            make: || Box::new(Fixture::open(SideTab::Changes, fixtures::changes(), 320.0)),
+            name: "Git tab (counts, rename, binary)",
+            make: || Box::new(Fixture::open(SideTab::Git, fixtures::changes(), 320.0)),
         },
         Story {
             group: GROUP,
             name: "Long paths, narrow sidebar",
-            make: || {
-                Box::new(Fixture::open(
-                    SideTab::Changes,
-                    fixtures::long_changes(),
-                    260.0,
-                ))
-            },
+            make: || Box::new(Fixture::open(SideTab::Git, fixtures::long_changes(), 260.0)),
         },
         Story {
             group: GROUP,
             name: "No changed files",
-            make: || Box::new(Fixture::open(SideTab::Changes, Vec::new(), 320.0)),
+            make: || Box::new(Fixture::open(SideTab::Git, Vec::new(), 320.0)),
         },
         Story {
             group: GROUP,
             name: "Deep file tree",
             make: || Box::new(Fixture::open(SideTab::Files, fixtures::changes(), 320.0)),
         },
-        Story {
-            group: GROUP,
-            name: "Commits tab",
-            make: || Box::new(Fixture::open(SideTab::Commits, fixtures::changes(), 320.0)),
-        },
-        Story {
-            group: GROUP,
-            name: "Branch pickers",
-            make: || Box::new(Branches::new()),
-        },
     ]
 }
 
 struct Fixture {
     tab: SideTab,
+    git_split_ratio: f32,
     branches: Vec<String>,
     review: String,
     commits: Vec<CommitSummary>,
@@ -78,7 +61,8 @@ struct Fixture {
 impl Fixture {
     fn closed() -> Self {
         Self {
-            tab: SideTab::Changes,
+            tab: SideTab::Git,
+            git_split_ratio: 0.5,
             branches: Vec::new(),
             review: String::new(),
             commits: Vec::new(),
@@ -97,7 +81,8 @@ impl Fixture {
         let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
         Self {
             tab,
-            branches: ["feature/sidebar", "main", "release/1.2"]
+            git_split_ratio: 0.5,
+            branches: ["feature/sidebar", "main", "release/1.2", "fix/rename-marks"]
                 .map(str::to_owned)
                 .to_vec(),
             review: "feature/sidebar".to_owned(),
@@ -119,20 +104,14 @@ impl StoryState for Fixture {
             ui.add(egui::Slider::new(&mut self.width, 180.0..=520.0).text("Width"));
         });
         ui.separator();
-        let (diff_base_label, diff_review_label) =
-            match self.commit_selection.diff_pair(&self.commits) {
-                Some((base, review)) => (short_oid(base).to_owned(), short_oid(review).to_owned()),
-                None => ("main".to_owned(), self.review.clone()),
-            };
         let props = SidebarProps {
             tab: self.tab,
+            git_split_ratio: self.git_split_ratio,
             repo: self.repo.as_ref().map(|(changes, tree)| SidebarRepo {
                 branches: &self.branches,
                 checked_out: Some("feature/sidebar"),
                 review: &self.review,
                 base: "main",
-                diff_review_label: &diff_review_label,
-                diff_base_label: &diff_base_label,
                 changes,
                 tree,
                 commits: &self.commits,
@@ -159,9 +138,10 @@ impl StoryState for Fixture {
                 self.review = branch;
                 self.commit_selection = CommitSelection::None;
             }
-            SidebarEvent::ClickCommit(oid) => {
+            SidebarEvent::Refresh | SidebarEvent::LoadMoreCommits => {}
+            SidebarEvent::ClickCommit { oid, click } => {
                 self.commit_selection =
-                    std::mem::take(&mut self.commit_selection).toggle(&oid, &self.commits);
+                    std::mem::take(&mut self.commit_selection).select(&oid, click, &self.commits);
             }
             SidebarEvent::SwapCommitSelection => {
                 self.commit_selection = std::mem::take(&mut self.commit_selection).swap();
@@ -169,49 +149,7 @@ impl StoryState for Fixture {
             SidebarEvent::ClearCommitSelection => {
                 self.commit_selection = CommitSelection::None;
             }
-            SidebarEvent::LoadMoreCommits => {}
-        }
-    }
-}
-
-struct Branches {
-    names: Vec<String>,
-    review: String,
-    base: String,
-    last: String,
-}
-
-impl Branches {
-    fn new() -> Self {
-        Self {
-            names: ["main", "release/1.2", "feature/sidebar", "fix/rename-marks"]
-                .map(str::to_owned)
-                .to_vec(),
-            review: "feature/sidebar".to_owned(),
-            base: "main".to_owned(),
-            last: "none".to_owned(),
-        }
-    }
-}
-
-impl StoryState for Branches {
-    fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("Last event: {}", self.last));
-        let props = BranchProps {
-            branches: &self.names,
-            review: &self.review,
-            base: &self.base,
-            default: "main",
-        };
-        let events = ui
-            .horizontal(|ui| crate::ui::sidebar::show_branches(ui, &props))
-            .inner;
-        for event in events {
-            self.last = format!("{event:?}");
-            match event {
-                BranchEvent::Review(branch) => self.review = branch,
-                BranchEvent::Base(branch) => self.base = branch,
-            }
+            SidebarEvent::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
         }
     }
 }

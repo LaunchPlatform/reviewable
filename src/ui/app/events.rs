@@ -26,8 +26,6 @@ use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
 use crate::ui::notes::NotesEvent;
-use crate::ui::sidebar::BranchEvent;
-use crate::ui::sidebar::BranchProps;
 use crate::ui::sidebar::SideTab;
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
@@ -174,38 +172,22 @@ pub(in crate::ui) fn tab_bar(
     });
 }
 
-/// Draws the changed-file list, file tree, or commit history for the open repository.
+/// Draws the Git view (branch switcher, commit history, changed files) or file tree.
 pub(in crate::ui) fn sidebar(
     ui: &mut egui::Ui,
     tab: SideTab,
+    git_split_ratio: f32,
     session: Option<&Session>,
     cmds: &mut Vec<Cmd>,
 ) {
-    let diff_review_label = session.map(|session| {
-        if session.history.selection.is_active() {
-            crate::git::short_oid(&session.diff_review).to_owned()
-        } else {
-            session.review_branch.clone()
-        }
-    });
-    let diff_base_label = session.map(|session| {
-        if session.history.selection.is_active() {
-            crate::git::short_oid(&session.diff_base).to_owned()
-        } else {
-            session.base_branch.clone()
-        }
-    });
     let props = SidebarProps {
         tab,
+        git_split_ratio,
         repo: session.map(|session| SidebarRepo {
             branches: &session.branches,
             checked_out: session.checked_out_branch.as_deref(),
             review: &session.review_branch,
             base: &session.base_branch,
-            diff_review_label: diff_review_label
-                .as_deref()
-                .unwrap_or(&session.review_branch),
-            diff_base_label: diff_base_label.as_deref().unwrap_or(&session.base_branch),
             changes: &session.changes,
             tree: &session.tree,
             commits: &session.history.commits,
@@ -241,28 +223,14 @@ pub(in crate::ui) fn sidebar(
                 new_tab: file_click_opens_new_tab(modifiers),
             }
         }
-        SidebarEvent::SelectBranch(branch) => Cmd::Review(branch),
-        SidebarEvent::ClickCommit(oid) => Cmd::ClickCommit(oid),
+        SidebarEvent::SelectBranch(branch) => Cmd::SelectBranch(branch),
+        SidebarEvent::Refresh => Cmd::Refresh,
+        SidebarEvent::ClickCommit { oid, click } => Cmd::ClickCommit { oid, click },
         SidebarEvent::SwapCommitSelection => Cmd::SwapCommitSelection,
         SidebarEvent::ClearCommitSelection => Cmd::ClearCommitSelection,
         SidebarEvent::LoadMoreCommits => Cmd::LoadMoreCommits,
+        SidebarEvent::GitSplitRatio(ratio) => Cmd::GitSplitRatio(ratio),
     });
-}
-
-/// Draws the Review and Base pickers in the top bar.
-pub(in crate::ui) fn branches(ui: &mut egui::Ui, session: &Session, cmds: &mut Vec<Cmd>) {
-    let props = BranchProps {
-        branches: &session.branches,
-        review: &session.review_branch,
-        base: &session.base_branch,
-        default: &session.default_branch,
-    };
-    for event in crate::ui::sidebar::show_branches(ui, &props) {
-        cmds.push(match event {
-            BranchEvent::Review(branch) => Cmd::Review(branch),
-            BranchEvent::Base(branch) => Cmd::Base(branch),
-        });
-    }
 }
 
 /// Draws the Explain panel. Its own events apply to `state` at once, so the rest
