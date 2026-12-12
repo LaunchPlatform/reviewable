@@ -12,13 +12,7 @@
 
   languages.rust = {
     enable = true;
-    channel = "1.99.1";
-    components = [
-      "rustc"
-      "cargo"
-      "clippy"
-      "rustfmt"
-    ];
+    toolchainFile = ./rust-toolchain.toml;
   };
 
   scripts.release = {
