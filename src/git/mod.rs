@@ -23,6 +23,17 @@ pub(crate) use unified::identical_unified;
 /// the whole file, with additions and deletions highlighted in place.
 pub(crate) const FULL_FILE_CONTEXT: u32 = 2_000_000_000;
 
+/// Git's empty tree object id (SHA-1). Used as the virtual base when diffing a root commit.
+pub(crate) const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Git's empty tree object id (SHA-256).
+pub(crate) const EMPTY_TREE_SHA256: &str =
+    "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+
+pub(crate) fn is_empty_tree(rev: &str) -> bool {
+    rev == EMPTY_TREE_SHA1 || rev == EMPTY_TREE_SHA256
+}
+
 /// Whether a diff compares against the merge base (`base...review`) or tip-to-tip (`base..review`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiffRange {
@@ -262,7 +273,11 @@ pub(crate) fn compare_commits(root: &Path, base: &str, review: &str) -> Result<C
         || cli::name_status(root, base, review, DiffRange::TwoDot),
     )?;
     let files = listed.value.1;
-    let note = format!("Changes from {short_base} to {short_review}.");
+    let note = if is_empty_tree(base) {
+        format!("Changes in root commit {short_review}.")
+    } else {
+        format!("Changes from {short_base} to {short_review}.")
+    };
     Ok(Compare {
         files,
         three_dot: false,

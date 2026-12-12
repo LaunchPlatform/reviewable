@@ -11,12 +11,15 @@ use super::ChangedFile;
 use super::CommitPage;
 use super::CommitSummary;
 use super::DiffRange;
+use super::EMPTY_TREE_SHA1;
+use super::EMPTY_TREE_SHA256;
 use super::GitError;
 use super::cli_output::parse_name_status_z;
 use super::cli_output::with_numstat;
 use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
+use super::is_empty_tree;
 use super::short_oid;
 use super::unified::cap_diff;
 use super::unified::identical_unified;
@@ -126,20 +129,32 @@ pub(super) fn merge_base(
     }
 }
 
+fn empty_tree_for(root: &Path) -> &'static str {
+    match object_hash(root) {
+        Ok(ObjectHash::Sha256) => EMPTY_TREE_SHA256,
+        _ => EMPTY_TREE_SHA1,
+    }
+}
+
 pub(super) fn name_status(
     root: &Path,
     base: &str,
     review: &str,
     range: DiffRange,
 ) -> Result<(bool, Vec<ChangedFile>), GitError> {
+    let resolved_base = if range == DiffRange::TwoDot && is_empty_tree(base) {
+        empty_tree_for(root)
+    } else {
+        base
+    };
     let three_dot = match range {
-        DiffRange::ThreeDot => merge_base_exists(root, base, review),
+        DiffRange::ThreeDot => merge_base_exists(root, resolved_base, review),
         DiffRange::TwoDot => false,
     };
     let spec = if three_dot {
-        format!("{base}...{review}")
+        format!("{resolved_base}...{review}")
     } else {
-        format!("{base}..{review}")
+        format!("{resolved_base}..{review}")
     };
     let status_bytes = run(
         root,
@@ -169,9 +184,14 @@ pub(super) fn file_diff(
     range: DiffRange,
     context: u32,
 ) -> Result<String, GitError> {
+    let resolved_base = if range == DiffRange::TwoDot && is_empty_tree(base) {
+        empty_tree_for(root)
+    } else {
+        base
+    };
     let spec = match range {
-        DiffRange::ThreeDot => format!("{base}...{review}"),
-        DiffRange::TwoDot => format!("{base}..{review}"),
+        DiffRange::ThreeDot => format!("{resolved_base}...{review}"),
+        DiffRange::TwoDot => format!("{resolved_base}..{review}"),
     };
     let unified = format!("--unified={context}");
     let bytes = run(
@@ -190,11 +210,17 @@ pub(super) fn file_diff(
         return Ok(cap_diff(text));
     }
     let old_rev = match range {
-        DiffRange::ThreeDot => merge_base(root, base, review)?.unwrap_or_else(|| base.to_owned()),
-        DiffRange::TwoDot => base.to_owned(),
+        DiffRange::ThreeDot => {
+            merge_base(root, resolved_base, review)?.unwrap_or_else(|| resolved_base.to_owned())
+        }
+        DiffRange::TwoDot => resolved_base.to_owned(),
     };
     let new_text = show_raw(root, review, path).unwrap_or_default();
-    let old_text = show_raw(root, &old_rev, path).unwrap_or_default();
+    let old_text = if is_empty_tree(&old_rev) {
+        String::new()
+    } else {
+        show_raw(root, &old_rev, path).unwrap_or_default()
+    };
     if new_text == old_text && !new_text.is_empty() && !new_text.contains('\0') {
         return Ok(identical_unified(&new_text));
     }
@@ -202,6 +228,9 @@ pub(super) fn file_diff(
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+    if is_empty_tree(rev) {
+        return Ok(None);
+    }
     match show_raw(root, rev, path) {
         Some(text) => Ok(indexable_text(text.into_bytes())),
         None => match run(root, &["rev-parse", "--verify", rev]) {

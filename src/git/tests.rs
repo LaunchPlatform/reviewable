@@ -630,4 +630,30 @@ fn commits_and_compare_commits_agree_between_gitoxide_and_the_binary() {
     cli_rev.sort_by(|a, b| a.path.cmp(&b.path));
     gix_rev.sort_by(|a, b| a.path.cmp(&b.path));
     assert_eq!(gix_rev, cli_rev);
+
+    // Root commit diffs against the empty tree and agrees across both backends.
+    let (_, gix_root) =
+        super::oxide::name_status(&root, super::EMPTY_TREE_SHA1, oldest, DiffRange::TwoDot)
+            .unwrap();
+    let (_, cli_root) =
+        super::cli::name_status(&root, super::EMPTY_TREE_SHA1, oldest, DiffRange::TwoDot).unwrap();
+    assert_eq!(gix_root, cli_root);
+    assert_eq!(gix_root.len(), 1);
+    assert_eq!(gix_root[0].path, "a.txt");
+    assert_eq!(gix_root[0].status, "A");
+    let root_diff = super::file_diff(
+        &root,
+        super::EMPTY_TREE_SHA1,
+        oldest,
+        "a.txt",
+        DiffRange::TwoDot,
+    )
+    .unwrap();
+    let parsed_root = crate::diff::parse_unified(&root_diff.text);
+    assert!(
+        parsed_root
+            .lines
+            .iter()
+            .any(|line| line.kind == crate::diff::LineKind::Added && line.text == "one")
+    );
 }

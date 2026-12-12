@@ -17,6 +17,7 @@ use super::GitError;
 use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
+use super::is_empty_tree;
 use super::short_oid;
 use super::unified::diff_sides;
 
@@ -114,32 +115,37 @@ pub(super) fn name_status(
     range: DiffRange,
 ) -> Result<(bool, Vec<ChangedFile>), GitError> {
     let repo = open(root)?;
-    let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
     let review_id = repo
         .rev_parse_single(bstr(review))
         .map_err(gix_err)?
         .detach();
-    let (three_dot, old_id) = match range {
-        DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
-            Ok(Some(id)) => (true, id.detach()),
-            Ok(None) => (false, base_id),
-            Err(err) => return Err(gix_err(err)),
-        },
-        DiffRange::TwoDot => (false, base_id),
-    };
-    let old_tree = repo
-        .find_commit(old_id)
-        .map_err(gix_err)?
-        .tree()
-        .map_err(gix_err)?;
     let new_tree = repo
         .find_commit(review_id)
         .map_err(gix_err)?
         .tree()
         .map_err(gix_err)?;
+    let (three_dot, old_tree) = if range == DiffRange::TwoDot && is_empty_tree(base) {
+        (false, None)
+    } else {
+        let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+        let (three_dot, old_id) = match range {
+            DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
+                Ok(Some(id)) => (true, id.detach()),
+                Ok(None) => (false, base_id),
+                Err(err) => return Err(gix_err(err)),
+            },
+            DiffRange::TwoDot => (false, base_id),
+        };
+        let tree = repo
+            .find_commit(old_id)
+            .map_err(gix_err)?
+            .tree()
+            .map_err(gix_err)?;
+        (three_dot, Some(tree))
+    };
     let changes = repo
         .diff_tree_to_tree(
-            Some(&old_tree),
+            old_tree.as_ref(),
             Some(&new_tree),
             Some(gix::diff::Options::default().with_rewrites(Some(gix::diff::Rewrites::default()))),
         )
@@ -280,20 +286,24 @@ pub(super) fn file_diff(
     context: u32,
 ) -> Result<String, GitError> {
     let repo = open(root)?;
-    let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
     let review_id = repo
         .rev_parse_single(bstr(review))
         .map_err(gix_err)?
         .detach();
-    let old_rev = match range {
-        DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
-            Ok(Some(id)) => id.to_string(),
-            Ok(None) => base.to_owned(),
-            Err(err) => return Err(gix_err(err)),
-        },
-        DiffRange::TwoDot => base.to_owned(),
+    let old_bytes = if range == DiffRange::TwoDot && is_empty_tree(base) {
+        None
+    } else {
+        let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+        let old_rev = match range {
+            DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
+                Ok(Some(id)) => id.to_string(),
+                Ok(None) => base.to_owned(),
+                Err(err) => return Err(gix_err(err)),
+            },
+            DiffRange::TwoDot => base.to_owned(),
+        };
+        blob_bytes(&repo, &old_rev, path)?
     };
-    let old_bytes = blob_bytes(&repo, &old_rev, path)?;
     let new_bytes = blob_bytes(&repo, review, path)?;
     // A missing path is `Ok(None)`. Both sides missing is a failed read, not
     // an empty file. `prefer_gix` then runs the git binary.
@@ -316,6 +326,9 @@ fn blob_bytes(repo: &gix::Repository, rev: &str, path: &str) -> Result<Option<Ve
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+    if is_empty_tree(rev) {
+        return Ok(None);
+    }
     let repo = open(root)?;
     repo.rev_parse_single(bstr(rev)).map_err(gix_err)?;
     let bytes = blob_bytes(&repo, rev, path)?;
