@@ -26,16 +26,50 @@ impl CliOp {
     }
 }
 
-fn run_cli_op(
-    op: CliOp,
-) -> (
-    Result<crate::cli::CliStatus, String>,
-    Option<crate::ui::cli_install::CliFeedback>,
-) {
+fn apply_known_path_dir(status: &mut crate::cli::CliStatus, known_dir: Option<&std::path::Path>) {
+    let Some(known) = known_dir else {
+        return;
+    };
+    let matches_known = |install_path: &std::path::Path| install_path.parent() == Some(known);
+    match status {
+        crate::cli::CliStatus::NotInstalled {
+            install_path,
+            path_membership,
+        }
+        | crate::cli::CliStatus::Installed {
+            install_path,
+            path_membership,
+            ..
+        }
+        | crate::cli::CliStatus::Outdated {
+            install_path,
+            path_membership,
+            ..
+        } if matches_known(install_path) => {
+            *path_membership = crate::cli::PathMembership::OnPath;
+        }
+        _ => {}
+    }
+}
+
+fn run_cli_op(op: CliOp, known_on_path_dir: Option<std::path::PathBuf>) -> crate::ui::CliJobDone {
     match op {
-        CliOp::Inspect => (crate::cli::inspect().map_err(|err| err.to_string()), None),
+        CliOp::Inspect => {
+            let status = crate::cli::inspect()
+                .map(|mut status| {
+                    apply_known_path_dir(&mut status, known_on_path_dir.as_deref());
+                    status
+                })
+                .map_err(|err| err.to_string());
+            crate::ui::CliJobDone {
+                status,
+                feedback: None,
+                path_dir_update: crate::ui::CliPathDirUpdate::Keep,
+            }
+        }
         CliOp::Install => {
-            let mut added_user_path = false;
+            let mut path_dir_update = crate::ui::CliPathDirUpdate::Keep;
+            let mut effective_dir = known_on_path_dir;
             let feedback = match crate::cli::install() {
                 Ok(outcome) => {
                     let mut msg = format!(
@@ -44,7 +78,11 @@ fn run_cli_op(
                         outcome.install_path.display()
                     );
                     if outcome.updated_user_path == crate::cli::PathUpdate::AddedToUserPath {
-                        added_user_path = true;
+                        if let Some(dir) = outcome.install_path.parent() {
+                            let dir_buf = dir.to_path_buf();
+                            effective_dir = Some(dir_buf.clone());
+                            path_dir_update = crate::ui::CliPathDirUpdate::Added(dir_buf);
+                        }
                         msg.push_str(" Open a new terminal to use it.");
                     }
                     crate::ui::cli_install::CliFeedback::Success(msg)
@@ -53,29 +91,42 @@ fn run_cli_op(
             };
             let status = crate::cli::inspect()
                 .map(|mut status| {
-                    if added_user_path
-                        && let crate::cli::CliStatus::Installed {
-                            path_membership, ..
-                        } = &mut status
-                    {
-                        *path_membership = crate::cli::PathMembership::OnPath;
-                    }
+                    apply_known_path_dir(&mut status, effective_dir.as_deref());
                     status
                 })
                 .map_err(|err| err.to_string());
-            (status, Some(feedback))
+            crate::ui::CliJobDone {
+                status,
+                feedback: Some(feedback),
+                path_dir_update,
+            }
         }
         CliOp::Uninstall => {
+            let mut path_dir_update = crate::ui::CliPathDirUpdate::Keep;
+            let mut effective_dir = known_on_path_dir;
             let feedback = match crate::cli::uninstall() {
-                Ok(removed) => crate::ui::cli_install::CliFeedback::Success(format!(
-                    "Removed '{}' from {}.",
-                    crate::cli::COMMAND_NAME,
-                    removed.display()
-                )),
+                Ok(removed) => {
+                    path_dir_update = crate::ui::CliPathDirUpdate::Cleared;
+                    effective_dir = None;
+                    crate::ui::cli_install::CliFeedback::Success(format!(
+                        "Removed '{}' from {}.",
+                        crate::cli::COMMAND_NAME,
+                        removed.display()
+                    ))
+                }
                 Err(err) => crate::ui::cli_install::CliFeedback::Error(err.to_string()),
             };
-            let status = crate::cli::inspect().map_err(|err| err.to_string());
-            (status, Some(feedback))
+            let status = crate::cli::inspect()
+                .map(|mut status| {
+                    apply_known_path_dir(&mut status, effective_dir.as_deref());
+                    status
+                })
+                .map_err(|err| err.to_string());
+            crate::ui::CliJobDone {
+                status,
+                feedback: Some(feedback),
+                path_dir_update,
+            }
         }
     }
 }
@@ -271,8 +322,14 @@ impl crate::ui::ReviewApp {
         match received {
             Ok(done) => {
                 self.cli_wait = None;
-                if done.generation != self.cli_generation {
-                    return;
+                match done.path_dir_update {
+                    crate::ui::CliPathDirUpdate::Keep => {}
+                    crate::ui::CliPathDirUpdate::Added(dir) => {
+                        self.cli_added_path_dir = Some(dir);
+                    }
+                    crate::ui::CliPathDirUpdate::Cleared => {
+                        self.cli_added_path_dir = None;
+                    }
                 }
                 if let Some(dialog) = &mut self.cli_dialog {
                     dialog.status = Some(done.status);
@@ -301,9 +358,8 @@ impl crate::ui::ReviewApp {
         if self.cli_wait.is_some() {
             return;
         }
-        self.cli_generation = self.cli_generation.saturating_add(1);
-        let generation = self.cli_generation;
         let busy_label = op.busy_label();
+        let known_dir = self.cli_added_path_dir.clone();
         let dialog = self.cli_dialog.get_or_insert(crate::ui::CliDialog {
             status: None,
             feedback: None,
@@ -317,15 +373,10 @@ impl crate::ui::ReviewApp {
         match std::thread::Builder::new()
             .name("reviewable-cli".to_owned())
             .spawn(move || {
-                let (status, feedback) = run_cli_op(op);
-                let _ = tx.send(crate::ui::CliJobDone {
-                    generation,
-                    status,
-                    feedback,
-                });
+                let _ = tx.send(run_cli_op(op, known_dir));
             }) {
             Ok(_) => {
-                self.cli_wait = Some(crate::ui::CliWait { rx });
+                self.cli_wait = Some(crate::ui::CliWait { busy_label, rx });
             }
             Err(err) => {
                 if let Some(dialog) = &mut self.cli_dialog {

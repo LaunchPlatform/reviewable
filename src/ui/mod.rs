@@ -51,7 +51,7 @@ pub struct ReviewApp {
     picker: Option<app::FolderBrowse>,
     cli_dialog: Option<CliDialog>,
     cli_wait: Option<CliWait>,
-    cli_generation: u64,
+    cli_added_path_dir: Option<PathBuf>,
     hover: Option<Hover>,
     code: CodeState,
     index_wait: Option<IndexWait>,
@@ -126,12 +126,19 @@ struct CliDialog {
 }
 
 struct CliJobDone {
-    generation: u64,
     status: Result<crate::cli::CliStatus, String>,
     feedback: Option<cli_install::CliFeedback>,
+    path_dir_update: CliPathDirUpdate,
+}
+
+enum CliPathDirUpdate {
+    Keep,
+    Added(PathBuf),
+    Cleared,
 }
 
 struct CliWait {
+    busy_label: &'static str,
     rx: mpsc::Receiver<CliJobDone>,
 }
 

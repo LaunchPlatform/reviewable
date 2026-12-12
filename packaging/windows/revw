@@ -1,5 +1,6 @@
 #!/bin/sh
 # reviewable-cli-managed
+# schema: 2
 # target: %~dp0..\reviewable.exe
 set -eu
 
@@ -30,7 +31,13 @@ resolve_unix_path() {
   else
     case "$p" in
       /*) printf '%s\n' "$p" ;;
-      *) printf '%s/%s\n' "$PWD" "$p" ;;
+      *)
+        if [ "$PWD" = "/" ]; then
+          printf '/%s\n' "$p"
+        else
+          printf '%s/%s\n' "$PWD" "$p"
+        fi
+        ;;
     esac
   fi
 }

@@ -1,5 +1,6 @@
 @echo off
 :: reviewable-cli-managed
+:: schema: 2
 :: target: %~dp0..\reviewable.exe
 setlocal EnableExtensions
 
@@ -32,11 +33,7 @@ if /I "%~1"=="--wait" (
   goto parse_args
 )
 set "FIRST_ARG=%~1"
-if "%FIRST_ARG:~0,1%"=="-" (
-  echo revw: unknown option: %~1 1>&2
-  echo Run 'revw --help' for usage. 1>&2
-  exit /b 2
-)
+if "%FIRST_ARG:~0,1%"=="-" goto unknown_opt
 
 :positional
 if defined TARGET_ARG (
@@ -55,12 +52,19 @@ if not exist "%TARGET_BIN%" (
   echo Open Reviewable and reinstall the revw CLI command. 1>&2
   exit /b 1
 )
-if "%WAIT_MODE%"=="1" (
-  "%TARGET_BIN%" -- "%TARGET_ARG%"
-  exit /b %ERRORLEVEL%
-)
+if "%WAIT_MODE%"=="1" goto run_wait
 "%TARGET_BIN%" --open-detached -- "%TARGET_ARG%"
 exit /b %ERRORLEVEL%
+
+:run_wait
+"%TARGET_BIN%" -- "%TARGET_ARG%"
+exit /b %ERRORLEVEL%
+
+:unknown_opt
+setlocal EnableDelayedExpansion
+echo revw: unknown option: !FIRST_ARG! 1>&2
+echo Run 'revw --help' for usage. 1>&2
+exit /b 2
 
 :show_help
 echo Usage: revw [OPTIONS] [PATH]

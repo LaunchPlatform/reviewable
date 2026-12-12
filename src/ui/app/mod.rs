@@ -47,7 +47,7 @@ impl super::ReviewApp {
             picker: None,
             cli_dialog: None,
             cli_wait: None,
-            cli_generation: 0,
+            cli_added_path_dir: None,
             hover: None,
             code: CodeState::default(),
             index_wait: None,

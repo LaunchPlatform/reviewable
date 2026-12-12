@@ -147,6 +147,15 @@ impl crate::ui::ReviewApp {
     fn apply_cli(&mut self, action: crate::ui::CliAction) {
         match action {
             crate::ui::CliAction::Open => {
+                if let Some(wait) = &self.cli_wait {
+                    let dialog = self.cli_dialog.get_or_insert(crate::ui::CliDialog {
+                        status: None,
+                        feedback: None,
+                        busy: None,
+                    });
+                    dialog.busy = Some(wait.busy_label);
+                    return;
+                }
                 if self.cli_dialog.is_none() {
                     self.cli_dialog = Some(crate::ui::CliDialog {
                         status: None,
@@ -164,9 +173,9 @@ impl crate::ui::ReviewApp {
     }
 
     fn close_cli_install(&mut self) {
-        self.cli_generation = self.cli_generation.saturating_add(1);
+        // Keep `cli_wait` running so re-opening the dialog cannot spawn a second
+        // concurrent install/uninstall worker racing on files or User PATH.
         self.cli_dialog = None;
-        self.cli_wait = None;
     }
 
     fn refresh_if_open(&mut self) {

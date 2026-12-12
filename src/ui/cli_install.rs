@@ -127,6 +127,12 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &CliInstallProps<'_>) -> Option<
     event
 }
 
+struct PathNotice<'a> {
+    membership: PathMembership,
+    shadowed_by: Option<&'a Path>,
+    hint: Option<&'a str>,
+}
+
 fn paint_status(
     ui: &mut egui::Ui,
     status: &CliStatus,
@@ -151,33 +157,36 @@ fn paint_status(
             target,
             path_membership,
             shadowed_by,
-        } => paint_installed(
-            ui,
-            install_path,
-            target,
-            *path_membership,
-            shadowed_by.as_deref(),
-            path_hint,
-            controls,
-            event,
-        ),
+        } => {
+            let notice = PathNotice {
+                membership: *path_membership,
+                shadowed_by: shadowed_by.as_deref(),
+                hint: path_hint,
+            };
+            paint_installed(ui, install_path, target, &notice, controls, event);
+        }
         CliStatus::Outdated {
             install_path,
             installed_target,
             current_target,
             path_membership,
             shadowed_by,
-        } => paint_outdated(
-            ui,
-            install_path,
-            installed_target,
-            current_target,
-            *path_membership,
-            shadowed_by.as_deref(),
-            path_hint,
-            controls,
-            event,
-        ),
+        } => {
+            let notice = PathNotice {
+                membership: *path_membership,
+                shadowed_by: shadowed_by.as_deref(),
+                hint: path_hint,
+            };
+            paint_outdated(
+                ui,
+                install_path,
+                installed_target,
+                current_target,
+                &notice,
+                controls,
+                event,
+            );
+        }
         CliStatus::Conflict { existing_path, .. } => {
             paint_conflict(ui, existing_path, controls, event);
         }
@@ -220,17 +229,11 @@ fn paint_not_installed(
     });
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "status variant fields forwarded for painting without an extra wrapper"
-)]
 fn paint_installed(
     ui: &mut egui::Ui,
     install_path: &Path,
     target: &Path,
-    path_membership: PathMembership,
-    shadowed_by: Option<&Path>,
-    path_hint: Option<&str>,
+    notice: &PathNotice<'_>,
     controls: ControlsState,
     event: &mut Option<CliInstallEvent>,
 ) {
@@ -247,7 +250,7 @@ fn paint_installed(
         ui.label("Launches:");
         ui.monospace(target.display().to_string());
     });
-    paint_path_warnings(ui, path_membership, shadowed_by, path_hint);
+    paint_path_warnings(ui, notice);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui
@@ -268,23 +271,23 @@ fn paint_installed(
     });
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "status variant fields forwarded for painting without an extra wrapper"
-)]
 fn paint_outdated(
     ui: &mut egui::Ui,
     install_path: &Path,
     installed_target: &Path,
     current_target: &Path,
-    path_membership: PathMembership,
-    shadowed_by: Option<&Path>,
-    path_hint: Option<&str>,
+    notice: &PathNotice<'_>,
     controls: ControlsState,
     event: &mut Option<CliInstallEvent>,
 ) {
+    let same_target = installed_target == current_target;
+    let heading = if same_target {
+        "Status: Update available (older launcher script)"
+    } else {
+        "Status: Installed (points to another copy)"
+    };
     ui.label(
-        egui::RichText::new("Status: Installed (points to another copy)")
+        egui::RichText::new(heading)
             .strong()
             .color(egui::Color32::from_rgb(245, 200, 120)),
     );
@@ -292,15 +295,22 @@ fn paint_outdated(
         ui.label("Command:");
         ui.monospace(install_path.display().to_string());
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.label("Currently points to:");
-        ui.monospace(installed_target.display().to_string());
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.label("This app:");
-        ui.monospace(current_target.display().to_string());
-    });
-    paint_path_warnings(ui, path_membership, shadowed_by, path_hint);
+    if same_target {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Launches:");
+            ui.monospace(current_target.display().to_string());
+        });
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Currently points to:");
+            ui.monospace(installed_target.display().to_string());
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("This app:");
+            ui.monospace(current_target.display().to_string());
+        });
+    }
+    paint_path_warnings(ui, notice);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         if ui
@@ -348,13 +358,8 @@ fn paint_conflict(
     }
 }
 
-fn paint_path_warnings(
-    ui: &mut egui::Ui,
-    path_membership: PathMembership,
-    shadowed_by: Option<&Path>,
-    path_hint: Option<&str>,
-) {
-    if let Some(other) = shadowed_by {
+fn paint_path_warnings(ui: &mut egui::Ui, notice: &PathNotice<'_>) {
+    if let Some(other) = notice.shadowed_by {
         ui.add_space(4.0);
         ui.label(
             egui::RichText::new(format!(
@@ -363,8 +368,8 @@ fn paint_path_warnings(
             ))
             .color(egui::Color32::from_rgb(245, 200, 120)),
         );
-    } else if path_membership == PathMembership::MissingFromPath {
-        paint_path_hint(ui, path_hint);
+    } else if notice.membership == PathMembership::MissingFromPath {
+        paint_path_hint(ui, notice.hint);
     }
 }
 

@@ -21,6 +21,9 @@ const MANAGED_MARKER_UNIX: &str = "# reviewable-cli-managed";
 const MANAGED_MARKER_WINDOWS: &str = ":: reviewable-cli-managed";
 const TARGET_PREFIX_UNIX: &str = "# target: ";
 const TARGET_PREFIX_WINDOWS: &str = ":: target: ";
+const SCHEMA_PREFIX_UNIX: &str = "# schema: ";
+const SCHEMA_PREFIX_WINDOWS: &str = ":: schema: ";
+const CURRENT_LAUNCHER_SCHEMA: u32 = 2;
 
 /// Action selected by parsing command-line arguments passed to `reviewable`.
 #[non_exhaustive]
@@ -186,7 +189,8 @@ impl LaunchTarget {
     /// Returns [`CliError::CurrentExe`] if the executable path cannot be determined.
     pub fn current() -> Result<Self, CliError> {
         let exe = std::env::current_exe().map_err(CliError::CurrentExe)?;
-        let executable = fs::canonicalize(&exe).unwrap_or(exe);
+        let canonical = fs::canonicalize(&exe).unwrap_or(exe);
+        let executable = strip_windows_verbatim_prefix(canonical);
         Ok(Self::from_executable(executable))
     }
 
@@ -494,12 +498,21 @@ pub fn format_status_text(status: &CliStatus) -> String {
             installed_target,
             current_target,
             ..
-        } => format!(
-            "'{COMMAND_NAME}' is installed at {}, but points to {} instead of {}.\nRun 'reviewable --install-cli' to update it.",
-            install_path.display(),
-            installed_target.display(),
-            current_target.display()
-        ),
+        } => {
+            if paths_equivalent(installed_target, current_target) {
+                format!(
+                    "'{COMMAND_NAME}' at {} was created by an older launcher template.\nRun 'reviewable --install-cli' to update it.",
+                    install_path.display()
+                )
+            } else {
+                format!(
+                    "'{COMMAND_NAME}' is installed at {}, but points to {} instead of {}.\nRun 'reviewable --install-cli' to update it.",
+                    install_path.display(),
+                    installed_target.display(),
+                    current_target.display()
+                )
+            }
+        }
         CliStatus::Conflict { existing_path, .. } => format!(
             "Conflict: '{}' already exists at {} and is not managed by Reviewable.",
             COMMAND_NAME,
@@ -539,7 +552,10 @@ fn platform_extra_managed_candidates(_target: &LaunchTarget) -> Vec<PathBuf> {
 #[derive(Debug, PartialEq, Eq)]
 enum FileInspection {
     Missing,
-    Managed { recorded_target: PathBuf },
+    Managed {
+        recorded_target: PathBuf,
+        schema: u32,
+    },
     Unmanaged,
 }
 
@@ -550,23 +566,35 @@ fn inspect_file(path: &Path) -> FileInspection {
     let Ok(text) = fs::read_to_string(path) else {
         return FileInspection::Unmanaged;
     };
-    parse_managed_target(path, &text).map_or(FileInspection::Unmanaged, |recorded_target| {
-        FileInspection::Managed { recorded_target }
-    })
+    parse_managed_header(path, &text).map_or(
+        FileInspection::Unmanaged,
+        |(recorded_target, schema)| FileInspection::Managed {
+            recorded_target,
+            schema,
+        },
+    )
 }
 
-fn parse_managed_target(script_path: &Path, script: &str) -> Option<PathBuf> {
+fn parse_managed_header(script_path: &Path, script: &str) -> Option<(PathBuf, u32)> {
     let mut is_managed = false;
     let mut raw_target: Option<&str> = None;
+    let mut schema: u32 = 1;
 
     for line in script.lines().take(8) {
         let trimmed = line.trim_end_matches('\r');
         if trimmed == MANAGED_MARKER_UNIX || trimmed == MANAGED_MARKER_WINDOWS {
             is_managed = true;
-        } else if let Some(rest) = trimmed.strip_prefix(TARGET_PREFIX_UNIX) {
+        } else if let Some(rest) = trimmed
+            .strip_prefix(TARGET_PREFIX_UNIX)
+            .or_else(|| trimmed.strip_prefix(TARGET_PREFIX_WINDOWS))
+        {
             raw_target = Some(rest);
-        } else if let Some(rest) = trimmed.strip_prefix(TARGET_PREFIX_WINDOWS) {
-            raw_target = Some(rest);
+        } else if let Some(rest) = trimmed
+            .strip_prefix(SCHEMA_PREFIX_UNIX)
+            .or_else(|| trimmed.strip_prefix(SCHEMA_PREFIX_WINDOWS))
+            && let Ok(parsed) = rest.trim().parse::<u32>()
+        {
+            schema = parsed;
         }
     }
 
@@ -574,7 +602,7 @@ fn parse_managed_target(script_path: &Path, script: &str) -> Option<PathBuf> {
         return None;
     }
     let Some(raw) = raw_target else {
-        return Some(PathBuf::new());
+        return Some((PathBuf::new(), schema));
     };
     if let Some(rel) = raw.strip_prefix("%~dp0") {
         let base = script_path.parent().unwrap_or_else(|| Path::new(""));
@@ -588,9 +616,14 @@ fn parse_managed_target(script_path: &Path, script: &str) -> Option<PathBuf> {
                 segment => resolved.push(segment),
             }
         }
-        return Some(resolved);
+        return Some((resolved, schema));
     }
-    Some(PathBuf::from(raw))
+    Some((strip_windows_verbatim_prefix(PathBuf::from(raw)), schema))
+}
+
+#[cfg(test)]
+fn parse_managed_target(script_path: &Path, script: &str) -> Option<PathBuf> {
+    parse_managed_header(script_path, script).map(|(target, _)| target)
 }
 
 fn inspect_with(
@@ -603,8 +636,17 @@ fn inspect_with(
 
     // 1. Check the default install location first.
     match inspect_file(default_path) {
-        FileInspection::Managed { recorded_target } => {
-            return managed_status(default_path, recorded_target, current_target, path_env);
+        FileInspection::Managed {
+            recorded_target,
+            schema,
+        } => {
+            return managed_status(
+                default_path,
+                recorded_target,
+                schema,
+                current_target,
+                path_env,
+            );
         }
         FileInspection::Unmanaged => {
             return CliStatus::Conflict {
@@ -617,16 +659,23 @@ fn inspect_with(
 
     // 2. Check known alternate managed locations (e.g. Inno Setup's `{app}\bin\revw.cmd`).
     for candidate in extra_candidates {
-        if let FileInspection::Managed { recorded_target } = inspect_file(candidate) {
-            return managed_status(candidate, recorded_target, current_target, path_env);
+        if let FileInspection::Managed {
+            recorded_target,
+            schema,
+        } = inspect_file(candidate)
+        {
+            return managed_status(candidate, recorded_target, schema, current_target, path_env);
         }
     }
 
     // 3. Scan PATH for an existing command (either a managed install elsewhere or a conflict).
     for found in find_commands_on_path(path_env) {
         match inspect_file(&found) {
-            FileInspection::Managed { recorded_target } => {
-                return managed_status(&found, recorded_target, current_target, path_env);
+            FileInspection::Managed {
+                recorded_target,
+                schema,
+            } => {
+                return managed_status(&found, recorded_target, schema, current_target, path_env);
             }
             FileInspection::Unmanaged => {
                 return CliStatus::Conflict {
@@ -648,12 +697,17 @@ fn inspect_with(
 fn managed_status(
     install_path: &Path,
     recorded_target: PathBuf,
+    schema: u32,
     current_target: &Path,
     path_env: Option<&OsStr>,
 ) -> CliStatus {
     let path_membership = dir_path_membership(install_path, path_env);
     let shadowed_by = find_shadowing_command(install_path, path_env);
-    if paths_equivalent(&recorded_target, current_target) {
+    let companion_current = windows_companion_is_current(install_path, current_target);
+    if schema >= CURRENT_LAUNCHER_SCHEMA
+        && companion_current
+        && paths_equivalent(&recorded_target, current_target)
+    {
         CliStatus::Installed {
             install_path: install_path.to_path_buf(),
             target: recorded_target,
@@ -669,6 +723,24 @@ fn managed_status(
             shadowed_by,
         }
     }
+}
+
+#[cfg(windows)]
+fn windows_companion_is_current(install_path: &Path, current_target: &Path) -> bool {
+    let companion = install_path.with_file_name(COMMAND_NAME);
+    matches!(
+        inspect_file(&companion),
+        FileInspection::Managed {
+            recorded_target,
+            schema,
+        } if schema >= CURRENT_LAUNCHER_SCHEMA
+            && paths_equivalent(&recorded_target, current_target)
+    )
+}
+
+#[cfg(not(windows))]
+fn windows_companion_is_current(_install_path: &Path, _current_target: &Path) -> bool {
+    true
 }
 
 fn dir_path_membership(install_path: &Path, path_env: Option<&OsStr>) -> PathMembership {
@@ -711,11 +783,13 @@ fn find_commands_on_path(path_env: Option<&OsStr>) -> Vec<PathBuf> {
         }
         #[cfg(windows)]
         {
+            // Check in standard Windows PATHEXT precedence so `revw.exe` shadowing `revw.cmd`
+            // in the same directory is detected accurately.
             for name in [
-                format!("{COMMAND_NAME}.cmd"),
+                format!("{COMMAND_NAME}.com"),
                 format!("{COMMAND_NAME}.exe"),
                 format!("{COMMAND_NAME}.bat"),
-                format!("{COMMAND_NAME}.com"),
+                format!("{COMMAND_NAME}.cmd"),
             ] {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
@@ -746,15 +820,38 @@ fn is_executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Strips Windows `\\?\` / `\\?\UNC\` verbatim prefixes returned by `fs::canonicalize`
+/// so generated scripts (`revw.cmd`, WSL `wslpath -u`) and UI labels see standard paths.
+fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(unc_rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{unc_rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
 fn paths_equivalent(left: &Path, right: &Path) -> bool {
     normalize_for_compare(left) == normalize_for_compare(right)
 }
 
 fn normalize_for_compare(path: &Path) -> OsString {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = strip_windows_verbatim_prefix(
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+    );
     #[cfg(windows)]
     {
-        OsString::from(resolved.to_string_lossy().to_ascii_lowercase())
+        let lowered = resolved.to_string_lossy().to_ascii_lowercase();
+        let trimmed = lowered.trim_end_matches(['\\', '/']);
+        if trimmed.len() == 2 && trimmed.ends_with(':') {
+            OsString::from(format!("{trimmed}\\"))
+        } else {
+            OsString::from(trimmed)
+        }
     }
     #[cfg(not(windows))]
     {
@@ -782,6 +879,7 @@ pub fn render_unix_script(target: &LaunchTarget, version: &str) -> Result<String
         "\
 #!/bin/sh
 {MANAGED_MARKER_UNIX}
+{SCHEMA_PREFIX_UNIX}{CURRENT_LAUNCHER_SCHEMA}
 {TARGET_PREFIX_UNIX}{target_str}
 set -eu
 
@@ -813,7 +911,13 @@ resolve_path() {{
   else
     case \"$p\" in
       /*) printf '%s\\n' \"$p\" ;;
-      *) printf '%s/%s\\n' \"$PWD\" \"$p\" ;;
+      *)
+        if [ \"$PWD\" = \"/\" ]; then
+          printf '/%s\\n' \"$p\"
+        else
+          printf '%s/%s\\n' \"$PWD\" \"$p\"
+        fi
+        ;;
     esac
   fi
 }}
@@ -874,9 +978,9 @@ fi
 
 if [ -n \"$APP_BUNDLE\" ] && [ -d \"$APP_BUNDLE\" ] && command -v open >/dev/null 2>&1; then
   if [ \"$wait_mode\" -eq 1 ]; then
-    exec open -W -n -a \"$APP_BUNDLE\" --args \"$target_path\"
+    exec open -W -n -a \"$APP_BUNDLE\" --args -- \"$target_path\"
   else
-    exec open -n -a \"$APP_BUNDLE\" --args \"$target_path\"
+    exec open -n -a \"$APP_BUNDLE\" --args -- \"$target_path\"
   fi
 fi
 
@@ -887,9 +991,9 @@ if [ ! -x \"$TARGET_BIN\" ]; then
 fi
 
 if [ \"$wait_mode\" -eq 1 ]; then
-  exec \"$TARGET_BIN\" \"$target_path\"
+  exec \"$TARGET_BIN\" -- \"$target_path\"
 else
-  nohup \"$TARGET_BIN\" \"$target_path\" >/dev/null 2>&1 </dev/null &
+  nohup \"$TARGET_BIN\" -- \"$target_path\" >/dev/null 2>&1 </dev/null &
 fi
 "
     ))
@@ -911,6 +1015,7 @@ pub fn render_windows_script(target: &LaunchTarget, version: &str) -> Result<Str
         "\
 @echo off\r\n\
 {MANAGED_MARKER_WINDOWS}\r\n\
+{SCHEMA_PREFIX_WINDOWS}{CURRENT_LAUNCHER_SCHEMA}\r\n\
 {TARGET_PREFIX_WINDOWS}{exe_str}\r\n\
 setlocal EnableExtensions\r\n\
 \r\n\
@@ -944,11 +1049,7 @@ if /I \"%~1\"==\"--wait\" (\r\n\
   goto parse_args\r\n\
 )\r\n\
 set \"FIRST_ARG=%~1\"\r\n\
-if \"%FIRST_ARG:~0,1%\"==\"-\" (\r\n\
-  echo {COMMAND_NAME}: unknown option: %~1 1>&2\r\n\
-  echo Run '{COMMAND_NAME} --help' for usage. 1>&2\r\n\
-  exit /b 2\r\n\
-)\r\n\
+if \"%FIRST_ARG:~0,1%\"==\"-\" goto unknown_opt\r\n\
 \r\n\
 :positional\r\n\
 if defined TARGET_ARG (\r\n\
@@ -967,12 +1068,19 @@ if not exist \"%TARGET_BIN%\" (\r\n\
   echo Open Reviewable and reinstall the {COMMAND_NAME} CLI command. 1>&2\r\n\
   exit /b 1\r\n\
 )\r\n\
-if \"%WAIT_MODE%\"==\"1\" (\r\n\
-  \"%TARGET_BIN%\" -- \"%TARGET_ARG%\"\r\n\
-  exit /b %ERRORLEVEL%\r\n\
-)\r\n\
+if \"%WAIT_MODE%\"==\"1\" goto run_wait\r\n\
 \"%TARGET_BIN%\" --open-detached -- \"%TARGET_ARG%\"\r\n\
 exit /b %ERRORLEVEL%\r\n\
+\r\n\
+:run_wait\r\n\
+\"%TARGET_BIN%\" -- \"%TARGET_ARG%\"\r\n\
+exit /b %ERRORLEVEL%\r\n\
+\r\n\
+:unknown_opt\r\n\
+setlocal EnableDelayedExpansion\r\n\
+echo {COMMAND_NAME}: unknown option: !FIRST_ARG! 1>&2\r\n\
+echo Run '{COMMAND_NAME} --help' for usage. 1>&2\r\n\
+exit /b 2\r\n\
 \r\n\
 :show_help\r\n\
 echo Usage: {COMMAND_NAME} [OPTIONS] [PATH]\r\n\
@@ -1011,6 +1119,7 @@ pub fn render_windows_posix_script(
         "\
 #!/bin/sh
 {MANAGED_MARKER_UNIX}
+{SCHEMA_PREFIX_UNIX}{CURRENT_LAUNCHER_SCHEMA}
 {TARGET_PREFIX_UNIX}{exe_str}
 set -eu
 
@@ -1041,7 +1150,13 @@ resolve_unix_path() {{
   else
     case \"$p\" in
       /*) printf '%s\\n' \"$p\" ;;
-      *) printf '%s/%s\\n' \"$PWD\" \"$p\" ;;
+      *)
+        if [ \"$PWD\" = \"/\" ]; then
+          printf '/%s\\n' \"$p\"
+        else
+          printf '%s/%s\\n' \"$PWD\" \"$p\"
+        fi
+        ;;
     esac
   fi
 }}
@@ -1306,6 +1421,58 @@ fn applescript_string_escape(value: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
+fn create_staging_script(script: &str) -> Result<PathBuf, CliError> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let tmp_dir = std::env::temp_dir();
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+
+    for attempt in 0u32..32 {
+        let candidate = tmp_dir.join(format!(
+            "reviewable-{COMMAND_NAME}-install-{pid}-{nanos}-{attempt}.sh"
+        ));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(mut file) => {
+                if let Err(source) = file.write_all(script.as_bytes()) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(CliError::Io {
+                        action: format!(
+                            "could not write temporary script at {}",
+                            candidate.display()
+                        ),
+                        source,
+                    });
+                }
+                return Ok(candidate);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return Err(CliError::Io {
+                    action: format!(
+                        "could not stage temporary script at {}",
+                        candidate.display()
+                    ),
+                    source,
+                });
+            }
+        }
+    }
+
+    Err(CliError::Command(
+        "Could not allocate a unique temporary file for elevated installation.".to_owned(),
+    ))
+}
+
+#[cfg(target_os = "macos")]
 fn install_launcher_macos_elevated(
     parent: &Path,
     install_path: &Path,
@@ -1313,15 +1480,8 @@ fn install_launcher_macos_elevated(
 ) -> Result<(), CliError> {
     let parent_str = validated_path_str(parent)?;
     let install_str = validated_path_str(install_path)?;
-    let tmp_path = std::env::temp_dir().join(format!(
-        "reviewable-{COMMAND_NAME}-install-{}.sh",
-        std::process::id()
-    ));
+    let tmp_path = create_staging_script(script)?;
     let tmp_str = validated_path_str(&tmp_path)?.to_owned();
-    fs::write(&tmp_path, script.as_bytes()).map_err(|source| CliError::Io {
-        action: format!("could not stage temporary script at {}", tmp_path.display()),
-        source,
-    })?;
 
     let shell_cmd = format!(
         "mkdir -p {} && install -m 0755 {} {}",
@@ -1473,6 +1633,7 @@ mod tests {
     use super::render_windows_posix_script;
     use super::render_windows_script;
     use super::shell_single_quote;
+    use super::strip_windows_verbatim_prefix;
     use super::uninstall_at_path;
 
     #[test]
@@ -1583,6 +1744,17 @@ mod tests {
             !script.contains("start \"\""),
             "Windows launcher must not use cmd `start` which attaches a console window"
         );
+        assert!(
+            script.contains("goto run_wait") && script.contains(":run_wait"),
+            "Windows launcher must exit outside `if (...)` so %ERRORLEVEL% reflects reviewable.exe"
+        );
+        assert!(
+            script.contains("goto unknown_opt")
+                && script.contains("setlocal EnableDelayedExpansion")
+                && script.contains("!FIRST_ARG!")
+                && !script.contains("unknown option: %~1"),
+            "Windows launcher must print unknown options via delayed expansion to prevent cmd metacharacter injection"
+        );
 
         let relative_script =
             "@echo off\r\n:: reviewable-cli-managed\r\n:: target: %~dp0..\\reviewable.exe\r\n";
@@ -1590,6 +1762,62 @@ mod tests {
             parse_managed_target(Path::new("/opt/Reviewable/bin/revw.cmd"), relative_script),
             Some(PathBuf::from("/opt/Reviewable/reviewable.exe"))
         );
+    }
+
+    #[test]
+    fn strips_windows_verbatim_prefixes_from_canonical_paths() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(
+                r"\\?\C:\Users\ada\Reviewable\reviewable.exe"
+            )),
+            PathBuf::from(r"C:\Users\ada\Reviewable\reviewable.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\reviewable.exe")),
+            PathBuf::from(r"\\server\share\reviewable.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from("/usr/bin/reviewable")),
+            PathBuf::from("/usr/bin/reviewable")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn legacy_schema_managed_launcher_is_reported_outdated() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root =
+            std::env::temp_dir().join(format!("reviewable-cli-schema-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let bin_dir = root.join("bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let fake_exe = root.join("reviewable-bin");
+        fs::write(&fake_exe, "#!/bin/sh\nexit 0\n").unwrap();
+        let install_path = bin_dir.join(COMMAND_NAME);
+        fs::write(
+            &install_path,
+            format!(
+                "#!/bin/sh\n# reviewable-cli-managed\n# target: {}\n",
+                fake_exe.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&install_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let target = LaunchTarget::from_executable(fake_exe);
+        let path_env = std::env::join_paths([&bin_dir]).unwrap();
+        let status = inspect_with(&target, &install_path, &[], Some(&path_env));
+        assert!(
+            matches!(status, CliStatus::Outdated { .. }),
+            "legacy schema-1 launcher should prompt an update, got {status:?}"
+        );
+        assert!(
+            super::format_status_text(&status).contains("older launcher template"),
+            "status text should explain template upgrade when target path matches"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1746,9 +1974,11 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         let recorded = fs::read_to_string(&args_log).unwrap();
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(lines.first().copied(), Some("--"));
         assert_eq!(
-            PathBuf::from(recorded.trim()),
-            fs::canonicalize(&work_dir).unwrap()
+            lines.get(1).map(PathBuf::from),
+            Some(fs::canonicalize(&work_dir).unwrap())
         );
 
         // Relative path argument resolves against current working directory.
@@ -1759,9 +1989,11 @@ mod tests {
             .unwrap();
         assert!(out.status.success());
         let recorded = fs::read_to_string(&args_log).unwrap();
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(lines.first().copied(), Some("--"));
         assert_eq!(
-            PathBuf::from(recorded.trim()),
-            fs::canonicalize(&sub_dir).unwrap()
+            lines.get(1).map(PathBuf::from),
+            Some(fs::canonicalize(&sub_dir).unwrap())
         );
 
         // Dash-prefixed directory after `--` resolves safely.
@@ -1772,9 +2004,11 @@ mod tests {
             .unwrap();
         assert!(out.status.success());
         let recorded = fs::read_to_string(&args_log).unwrap();
+        let lines: Vec<&str> = recorded.lines().collect();
+        assert_eq!(lines.first().copied(), Some("--"));
         assert_eq!(
-            PathBuf::from(recorded.trim()),
-            fs::canonicalize(&dash_dir).unwrap()
+            lines.get(1).map(PathBuf::from),
+            Some(fs::canonicalize(&dash_dir).unwrap())
         );
 
         // Unknown flag exits non-zero.
@@ -1825,7 +2059,9 @@ mod tests {
             if let Ok(text) = fs::read_to_string(&args_log)
                 && !text.trim().is_empty()
             {
-                got = Some(PathBuf::from(text.trim()));
+                let lines: Vec<&str> = text.lines().collect();
+                assert_eq!(lines.first().copied(), Some("--"));
+                got = lines.get(1).map(PathBuf::from);
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(25));
