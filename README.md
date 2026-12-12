@@ -64,7 +64,7 @@ The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-component
 
 ## Releases and installers
 
-GitHub Actions builds installers for macOS (Apple Silicon and Intel `.dmg`), Windows (x64 `.exe`), and Linux (x64 and ARM64 `.deb` and `.rpm`):
+GitHub Actions builds installers for macOS (Apple Silicon `.dmg`), Windows (x64 `.exe`), and Linux (x64 and ARM64 `.deb` and `.rpm`):
 
 - **Pull request build**: Comment `/build-app` at the start of a comment on an open pull request (requires write access to the repository). On fork pull requests, pin the reviewed commit SHA with `/build-app <sha-prefix>` (at least 7 hex characters). The workflow builds installers for that exact commit and replies to the PR with direct artifact download links.
 - **Branch build**: Run the **Build Installers** workflow from the Actions tab on any branch (or run `gh workflow run build-installers.yml --ref <branch>`).
