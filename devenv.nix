@@ -18,14 +18,14 @@
   scripts.release = {
     description = "Create, GPG-sign, verify, and push a Reviewable release tag";
     exec = ''
-      exec "$DEVENV_ROOT/scripts/release.sh" "$@"
+      exec ${pkgs.bash}/bin/bash "$DEVENV_ROOT/scripts/release.sh" "$@"
     '';
   };
 
   scripts.sign-release = {
     description = "GPG-sign SHA256SUMS.txt for a GitHub Release and upload SHA256SUMS.txt.asc";
     exec = ''
-      exec "$DEVENV_ROOT/scripts/sign-release.sh" "$@"
+      exec ${pkgs.bash}/bin/bash "$DEVENV_ROOT/scripts/sign-release.sh" "$@"
     '';
   };
 
