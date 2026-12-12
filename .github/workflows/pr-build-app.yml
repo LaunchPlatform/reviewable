@@ -22,40 +22,100 @@ jobs:
       head_sha: ${{ steps.check.outputs.head_sha }}
       short_sha: ${{ steps.check.outputs.short_sha }}
       pr_number: ${{ steps.check.outputs.pr_number }}
-      version: ${{ steps.check.outputs.version }}
+      version_suffix: ${{ steps.check.outputs.version_suffix }}
       comment_author: ${{ steps.check.outputs.comment_author }}
     steps:
-      - name: Check command and authorization
+      - name: Check command, authorization, and commit pin
         id: check
         uses: actions/github-script@v7
         with:
           script: |
             const body = (context.payload.comment.body || '').trim();
-            if (!/^\/build-app(?:\s|$)/.test(body)) {
+            const firstLine = body.split(/\r?\n/, 1)[0].trim();
+            if (!/^\/build-app(?:\s|$)/.test(firstLine)) {
+              core.setOutput('should_build', 'false');
+              return;
+            }
+
+            const commenter = context.payload.comment.user;
+            if (!commenter || commenter.type !== 'User') {
+              core.info('Ignoring /build-app from non-user account.');
               core.setOutput('should_build', 'false');
               return;
             }
 
             const { owner, repo } = context.repo;
-            const author = context.payload.comment.user.login;
-            const perm = await github.rest.repos.getCollaboratorPermissionLevel({
-              owner,
-              repo,
-              username: author,
-            });
+            const author = commenter.login;
+            let permission = 'none';
+            try {
+              const perm = await github.rest.repos.getCollaboratorPermissionLevel({
+                owner,
+                repo,
+                username: author,
+              });
+              permission = perm.data.permission;
+            } catch (err) {
+              if (err.status === 404) {
+                core.info(`Ignoring /build-app from ${author} (not a collaborator).`);
+                core.setOutput('should_build', 'false');
+                return;
+              }
+              throw err;
+            }
+
             const allowed = new Set(['admin', 'maintain', 'write']);
-            if (!allowed.has(perm.data.permission)) {
-              core.info(`Ignoring /build-app from ${author} (permission: ${perm.data.permission})`);
+            if (!allowed.has(permission)) {
+              core.info(`Ignoring /build-app from ${author} (permission: ${permission}).`);
               core.setOutput('should_build', 'false');
               return;
             }
 
             const prNumber = context.payload.issue.number;
+            const replyError = async (message) => {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body: `@${author} ${message}`,
+              });
+              core.setOutput('should_build', 'false');
+            };
+
             const { data: pr } = await github.rest.pulls.get({
               owner,
               repo,
               pull_number: prNumber,
             });
+
+            if (pr.state !== 'open') {
+              await replyError('`/build-app` only runs on open pull requests.');
+              return;
+            }
+
+            const tokens = firstLine.split(/\s+/);
+            if (tokens.length > 2 || (tokens.length === 2 && !/^[0-9a-fA-F]{7,40}$/.test(tokens[1]))) {
+              await replyError('Usage: `/build-app` (same-repo PRs) or `/build-app <sha-prefix>` (at least 7 hex characters).');
+              return;
+            }
+
+            const requestedSha = tokens[1] ? tokens[1].toLowerCase() : '';
+            const headSha = pr.head.sha.toLowerCase();
+            const shortSha = headSha.slice(0, 7);
+            const isFork = pr.head.repo?.full_name !== `${owner}/${repo}`;
+
+            if (isFork && !requestedSha) {
+              await replyError(
+                `Fork pull requests require pinning the reviewed commit SHA to prevent push-race attacks. Review commit \`${shortSha}\` and comment \`/build-app ${shortSha}\`.`
+              );
+              return;
+            }
+
+            if (requestedSha && !headSha.startsWith(requestedSha)) {
+              await replyError(
+                `PR head is currently \`${shortSha}\`, which does not match requested commit \`${requestedSha}\`. Review the latest commit and comment \`/build-app ${shortSha}\`.`
+              );
+              return;
+            }
 
             await github.rest.reactions.createForIssueComment({
               owner,
@@ -64,34 +124,12 @@ jobs:
               content: 'rocket',
             });
 
-            let cargoVersion = '0.0.0';
-            try {
-              const { data: cargoFile } = await github.rest.repos.getContent({
-                owner,
-                repo,
-                path: 'Cargo.toml',
-                ref: pr.head.sha,
-              });
-              if ('content' in cargoFile && cargoFile.content) {
-                const text = Buffer.from(cargoFile.content, 'base64').toString('utf8');
-                const match = text.match(/\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
-                if (match) {
-                  cargoVersion = match[1];
-                }
-              }
-            } catch (err) {
-              core.warning(`Could not read Cargo.toml from ${pr.head.sha}: ${err.message}`);
-            }
-
-            const shortSha = pr.head.sha.slice(0, 7);
-            const version = `${cargoVersion}-pr.${prNumber}.${shortSha}`;
-
             core.setOutput('should_build', 'true');
             core.setOutput('head_ref', `refs/pull/${prNumber}/head`);
             core.setOutput('head_sha', pr.head.sha);
             core.setOutput('short_sha', shortSha);
             core.setOutput('pr_number', String(prNumber));
-            core.setOutput('version', version);
+            core.setOutput('version_suffix', `pr.${prNumber}`);
             core.setOutput('comment_author', author);
 
   build:
@@ -102,7 +140,8 @@ jobs:
     with:
       ref: ${{ needs.check-command.outputs.head_ref }}
       expected_sha: ${{ needs.check-command.outputs.head_sha }}
-      version: ${{ needs.check-command.outputs.version }}
+      version_suffix: ${{ needs.check-command.outputs.version_suffix }}
+      use_cache: true
       artifact_retention_days: 14
     permissions:
       contents: read
@@ -128,8 +167,9 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const runId = context.runId;
+            const prNumber = Number(process.env.PR_NUMBER);
             const runUrl = `https://github.com/${owner}/${repo}/actions/runs/${runId}`;
-            const commitUrl = `https://github.com/${owner}/${repo}/commit/${process.env.HEAD_SHA}`;
+            const commitUrl = `https://github.com/${owner}/${repo}/pull/${prNumber}/commits/${process.env.HEAD_SHA}`;
             const buildResult = process.env.BUILD_RESULT;
 
             const labels = {
@@ -177,6 +217,6 @@ jobs:
             await github.rest.issues.createComment({
               owner,
               repo,
-              issue_number: Number(process.env.PR_NUMBER),
+              issue_number: prNumber,
               body: lines.join('\n'),
             });

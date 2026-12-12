@@ -49,6 +49,7 @@ Name: "addtopath"; Description: "Add Reviewable to PATH (allows running reviewab
 [Files]
 Source: "{#BinaryPath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\assets\icons\seti\NOTICE"; DestDir: "{app}"; DestName: "SETI-ICONS-NOTICE.txt"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
@@ -76,41 +77,80 @@ begin
     Result := 'Environment';
 end;
 
+function PathContainsEntry(Paths, Entry: String): Boolean;
+var
+  NormalizedEntry: String;
+begin
+  NormalizedEntry := Uppercase(RemoveBackslashUnlessRoot(Entry));
+  Result :=
+    (Pos(';' + NormalizedEntry + ';', ';' + Uppercase(Paths) + ';') > 0) or
+    (Pos(';' + NormalizedEntry + '\;', ';' + Uppercase(Paths) + ';') > 0);
+end;
+
 procedure EnvAddPath(PathToAdd: String);
 var
   Paths: String;
+  CleanPath: String;
 begin
-  if not RegQueryStringValue(EnvRootKey, EnvSubKey, 'Path', Paths) then
+  CleanPath := RemoveBackslashUnlessRoot(PathToAdd);
+
+  if RegValueExists(EnvRootKey, EnvSubKey, 'Path') then
+  begin
+    if not RegQueryStringValue(EnvRootKey, EnvSubKey, 'Path', Paths) then
+    begin
+      Log('Skipping PATH update: existing Path registry value could not be read.');
+      exit;
+    end;
+  end
+  else
     Paths := '';
 
-  if Pos(';' + Uppercase(PathToAdd) + ';', ';' + Uppercase(Paths) + ';') > 0 then
+  if PathContainsEntry(Paths, CleanPath) then
     exit;
 
   if (Length(Paths) > 0) and (Paths[Length(Paths)] <> ';') then
     Paths := Paths + ';';
-  Paths := Paths + PathToAdd;
+  Paths := Paths + CleanPath;
 
-  RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', Paths);
+  if not RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', Paths) then
+    Log('Failed to write updated Path registry value.');
+end;
+
+procedure RemoveAllPathMatches(var Paths: String; Candidate: String);
+var
+  P: Integer;
+begin
+  while True do
+  begin
+    P := Pos(';' + Uppercase(Candidate) + ';', ';' + Uppercase(Paths) + ';');
+    if P = 0 then
+      break;
+    if P = 1 then
+      Delete(Paths, 1, Length(Candidate) + 1)
+    else
+      Delete(Paths, P - 1, Length(Candidate) + 1);
+  end;
 end;
 
 procedure EnvRemovePath(PathToRemove: String);
 var
   Paths: String;
-  P: Integer;
+  OriginalPaths: String;
+  CleanPath: String;
 begin
   if not RegQueryStringValue(EnvRootKey, EnvSubKey, 'Path', Paths) then
     exit;
 
-  P := Pos(';' + Uppercase(PathToRemove) + ';', ';' + Uppercase(Paths) + ';');
-  if P = 0 then
-    exit;
+  OriginalPaths := Paths;
+  CleanPath := RemoveBackslashUnlessRoot(PathToRemove);
+  RemoveAllPathMatches(Paths, CleanPath);
+  RemoveAllPathMatches(Paths, CleanPath + '\');
 
-  if P = 1 then
-    Delete(Paths, 1, Length(PathToRemove) + 1)
-  else
-    Delete(Paths, P - 1, Length(PathToRemove) + 1);
-
-  RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', Paths);
+  if Paths <> OriginalPaths then
+  begin
+    if not RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', Paths) then
+      Log('Failed to write cleaned Path registry value.');
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -121,6 +161,8 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then
+  // Run in usUninstall so Inno Setup's ChangesEnvironment WM_SETTINGCHANGE broadcast
+  // (during PerformUninstall) picks up the updated registry value.
+  if CurUninstallStep = usUninstall then
     EnvRemovePath(ExpandConstant('{app}'));
 end;

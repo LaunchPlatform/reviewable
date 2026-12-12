@@ -12,10 +12,28 @@ arch="$3"
 out_dir="$4"
 
 version="${raw_version#v}"
+if [[ ! "$version" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+  echo "Invalid version string for macOS DMG packaging: ${raw_version}" >&2
+  exit 1
+fi
+
 bundle_version="$(printf '%s' "$version" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)"
 if [ -z "$bundle_version" ]; then
   bundle_version="0.0.0"
 fi
+
+# Verify the compiled binary actually contains the requested Mach-O architecture.
+binary_archs="$(lipo -archs "$binary")"
+if [[ " ${binary_archs} " != *" ${arch} "* ]]; then
+  echo "Binary ${binary} has architectures '${binary_archs}', expected '${arch}'" >&2
+  exit 1
+fi
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+}
+version_xml="$(xml_escape "$version")"
+bundle_version_xml="$(xml_escape "$bundle_version")"
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${script_dir}/../.." && pwd)"
@@ -29,6 +47,7 @@ mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources"
 
 install -m 0755 "$binary" "${app_dir}/Contents/MacOS/reviewable"
 install -m 0644 "${repo_root}/LICENSE" "${app_dir}/Contents/Resources/LICENSE"
+install -m 0644 "${repo_root}/assets/icons/seti/NOTICE" "${app_dir}/Contents/Resources/SETI-ICONS-NOTICE"
 
 cat > "${app_dir}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,9 +69,9 @@ cat > "${app_dir}/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>${version}</string>
+    <string>${version_xml}</string>
     <key>CFBundleVersion</key>
-    <string>${bundle_version}</string>
+    <string>${bundle_version_xml}</string>
     <key>LSMinimumSystemVersion</key>
     <string>11.0</string>
     <key>NSHighResolutionCapable</key>
@@ -63,7 +82,9 @@ cat > "${app_dir}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-codesign --force --deep --sign - "$app_dir"
+# Sign the executable first, then the app bundle (avoids deprecated codesign --deep for signing).
+codesign --force --sign - "${app_dir}/Contents/MacOS/reviewable"
+codesign --force --sign - "$app_dir"
 codesign --verify --deep --strict "$app_dir"
 
 ln -s /Applications "${staging}/Applications"

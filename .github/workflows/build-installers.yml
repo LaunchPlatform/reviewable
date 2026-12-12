@@ -17,10 +17,20 @@ on:
         type: string
         default: ""
       version:
-        description: Version string for installer names and metadata
+        description: Exact version string for installer names and metadata
         required: false
         type: string
         default: ""
+      version_suffix:
+        description: Optional prerelease suffix appended with short SHA when version is omitted (e.g. pr.3)
+        required: false
+        type: string
+        default: ""
+      use_cache:
+        description: Whether to use Swatinem/rust-cache (disable for clean release builds)
+        required: false
+        type: boolean
+        default: true
       artifact_retention_days:
         description: Days to retain uploaded artifacts
         required: false
@@ -57,12 +67,13 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
-      - name: Resolve version and commit SHA
+      - name: Resolve and validate version and commit SHA
         id: meta
         shell: bash
         env:
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           INPUT_VERSION: ${{ inputs.version }}
+          VERSION_SUFFIX: ${{ inputs.version_suffix }}
         run: |
           set -euo pipefail
           commit_sha="$(git rev-parse HEAD)"
@@ -75,8 +86,33 @@ jobs:
           if [ -n "$INPUT_VERSION" ]; then
             version="${INPUT_VERSION#v}"
           else
-            cargo_version="$(awk -F '"' '/^\[package\]/{p=1} p&&/^version =/{print $2; exit}' Cargo.toml)"
-            version="${cargo_version}-dev.${short_sha}"
+            cargo_version="$(python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          pkg = data.get("package", {})
+          ver = pkg.get("version")
+          if isinstance(ver, dict) and ver.get("workspace"):
+              ver = data.get("workspace", {}).get("package", {}).get("version")
+          if not isinstance(ver, str) or not ver:
+              raise SystemExit("Unable to determine package version from Cargo.toml")
+          print(ver)
+          PY
+            )"
+            if [ -n "$VERSION_SUFFIX" ]; then
+              if [[ ! "$VERSION_SUFFIX" =~ ^[0-9A-Za-z][0-9A-Za-z.-]*$ ]] || [[ "$VERSION_SUFFIX" == *..* ]]; then
+                echo "Invalid version_suffix: ${VERSION_SUFFIX}" >&2
+                exit 1
+              fi
+              version="${cargo_version}-${VERSION_SUFFIX}.${short_sha}"
+            else
+              version="${cargo_version}-dev.${short_sha}"
+            fi
+          fi
+
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]] || [[ "$version" == *..* ]]; then
+            echo "Invalid version string: ${version}" >&2
+            exit 1
           fi
 
           echo "commit_sha=${commit_sha}" >> "$GITHUB_OUTPUT"
@@ -109,13 +145,13 @@ jobs:
             platform: windows
             arch: x86_64
           - name: linux-amd64
-            os: ubuntu-24.04
+            os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             platform: linux
             deb_arch: amd64
             rpm_arch: x86_64
           - name: linux-arm64
-            os: ubuntu-24.04-arm
+            os: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
             platform: linux
             deb_arch: arm64
@@ -144,17 +180,16 @@ jobs:
           RUST_TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          channel="$(awk -F '"' '/^channel =/{print $2; exit}' rust-toolchain.toml)"
-          rustup toolchain install "$channel" --profile minimal --target "$RUST_TARGET"
-          rustup default "$channel"
+          rustup toolchain install --no-self-update --target "$RUST_TARGET"
           rustc --version
           cargo --version
 
       - name: Cache Cargo build
+        if: inputs.use_cache || github.event_name == 'workflow_dispatch'
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.name }}
           shared-key: reviewable-${{ matrix.target }}
+          save-if: ${{ github.event_name != 'issue_comment' }}
 
       - name: Build release binary
         shell: bash
@@ -199,6 +234,8 @@ jobs:
           RUST_TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+
           $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
           if (-not $iscc) {
             $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -206,8 +243,12 @@ jobs:
               $iscc = $defaultPath
             } else {
               choco install -y innosetup
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               $iscc = $defaultPath
             }
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "ISCC.exe not found at $iscc"
           }
 
           $version = $env:APP_VERSION
@@ -224,6 +265,7 @@ jobs:
             "/DBinaryPath=..\..\target\$($env:RUST_TARGET)\release\reviewable.exe" `
             "/DOutputDir=..\..\dist" `
             packaging\windows\reviewable.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4

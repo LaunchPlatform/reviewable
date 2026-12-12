@@ -10,12 +10,16 @@ on:
       - '[0-9]+.[0-9]+.[0-9]+-*'
       - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-*'
-  release:
-    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to build and attach to its GitHub Release (e.g. 0.0.1)
+        required: true
+        type: string
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || github.ref_name }}
-  cancel-in-progress: true
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   resolve-tag:
@@ -25,22 +29,48 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
     steps:
-      - name: Extract release tag and version
+      - name: Validate release tag
         id: tag
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          tag="${RELEASE_TAG:-$REF_NAME}"
-          if [ -z "$tag" ]; then
-            echo "Unable to determine release tag" >&2
+          tag="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]] || [[ "$tag" == *..* ]]; then
+            echo "Invalid release tag: ${tag}" >&2
             exit 1
           fi
           version="${tag#v}"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tag to check Cargo.toml version
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+      - name: Warn if tag differs from Cargo.toml version
+        shell: bash
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          cargo_version="$(python3 - <<'PY'
+          import tomllib
+          with open("Cargo.toml", "rb") as f:
+              data = tomllib.load(f)
+          pkg = data.get("package", {})
+          ver = pkg.get("version")
+          if isinstance(ver, dict) and ver.get("workspace"):
+              ver = data.get("workspace", {}).get("package", {}).get("version")
+          print(ver or "")
+          PY
+          )"
+          if [ -n "$cargo_version" ] && [ "$cargo_version" != "$VERSION" ]; then
+            echo "::warning::Release tag version ${VERSION} differs from Cargo.toml version ${cargo_version}"
+          fi
 
   build:
     name: Build release installers
@@ -49,6 +79,7 @@ jobs:
     with:
       ref: refs/tags/${{ needs.resolve-tag.outputs.tag }}
       version: ${{ needs.resolve-tag.outputs.version }}
+      use_cache: false
       artifact_retention_days: 30
     permissions:
       contents: read
@@ -74,7 +105,47 @@ jobs:
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Attach installers to GitHub Release
+      - name: Ensure GitHub Release exists
+        uses: actions/github-script@v7
+        env:
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = process.env.TAG;
+
+            try {
+              await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              core.info(`Found existing published release for tag ${tag}.`);
+              return;
+            } catch (err) {
+              if (err.status !== 404) {
+                throw err;
+              }
+            }
+
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+            const draft = releases.find((r) => r.draft && r.tag_name === tag);
+            if (draft) {
+              core.info(`Found existing draft release #${draft.id} for tag ${tag}.`);
+              return;
+            }
+
+            await github.rest.repos.createRelease({
+              owner,
+              repo,
+              tag_name: tag,
+              name: tag,
+              generate_release_notes: true,
+              prerelease: tag.includes('-'),
+            });
+            core.info(`Created release for tag ${tag}.`);
+
+      - name: Upload installers to GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -82,17 +153,4 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          prerelease_args=()
-          if [[ "$TAG" == *-* ]]; then
-            prerelease_args+=(--prerelease)
-          fi
-
-          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release create "$TAG" \
-              --repo "$REPO" \
-              --title "$TAG" \
-              --generate-notes \
-              "${prerelease_args[@]}"
-          fi
-
           gh release upload "$TAG" release-assets/* --repo "$REPO" --clobber

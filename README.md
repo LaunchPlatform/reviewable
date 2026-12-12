@@ -66,10 +66,12 @@ The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-component
 
 GitHub Actions builds installers for macOS (Apple Silicon and Intel `.dmg`), Windows (x64 `.exe`), and Linux (x64 and ARM64 `.deb` and `.rpm`):
 
-- **Pull request build**: Comment `/build-app` on a pull request (requires write access to the repository). The workflow builds installers for the PR's head commit and replies to the PR with direct artifact download links.
+- **Pull request build**: Comment `/build-app` at the start of a comment on an open pull request (requires write access to the repository). On fork pull requests, pin the reviewed commit SHA with `/build-app <sha-prefix>` (at least 7 hex characters). The workflow builds installers for that exact commit and replies to the PR with direct artifact download links.
 - **Branch build**: Run the **Build Installers** workflow from the Actions tab on any branch (or run `gh workflow run build-installers.yml --ref <branch>`).
-- **Tagged release**: Create a GitHub Release with a version tag such as `0.0.1` (or push the tag with `git tag 0.0.1 && git push origin 0.0.1`). The Release workflow builds installers for every platform and attaches them along with `SHA256SUMS.txt` to the GitHub Release.
+- **Tagged release**: Push a version tag such as `0.1.0` (`git tag 0.1.0 && git push origin 0.1.0`) or create a GitHub Release with a new version tag. The Release workflow builds clean installers for every platform, generates `SHA256SUMS.txt`, and attaches them to the GitHub Release (and can also be re-run manually for an existing tag via `workflow_dispatch`).
+
+macOS `.dmg` bundles are ad-hoc signed and Windows `.exe` installers are unsigned, so macOS Gatekeeper or Windows SmartScreen may prompt before first launch.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). Third-party icon notices are in [assets/icons/seti/NOTICE](assets/icons/seti/NOTICE).
