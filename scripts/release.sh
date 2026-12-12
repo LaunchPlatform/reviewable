@@ -309,7 +309,7 @@ fi
 if [ "$do_bump" = "true" ]; then
   bump_manifest_version Cargo.toml "$version"
   bump_manifest_version reviewable-model/Cargo.toml "$version"
-  cargo update --workspace --offline
+  cargo update --workspace
   echo ""
   git diff -- Cargo.toml reviewable-model/Cargo.toml Cargo.lock
   echo ""
