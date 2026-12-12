@@ -14,6 +14,7 @@ mod hover_toolbar;
 mod hunk_bar;
 pub mod kit;
 mod notes;
+mod references;
 mod sidebar;
 #[cfg(feature = "storybook")]
 pub mod stories;
@@ -213,6 +214,9 @@ struct Hover {
     name: String,
     file: String,
     line: Option<u32>,
+    /// Name byte on `line`. Actions resolve this exact occurrence.
+    column: Option<u32>,
+    role: NameRole,
     /// Char range of the name on that line. A scroll rebuilds `token` from it.
     start: usize,
     end: usize,
@@ -220,9 +224,8 @@ struct Hover {
     token: egui::Rect,
     /// Toolbar rect from the previous frame. A press inside it is a button click.
     bar: Option<egui::Rect>,
-    /// Call-path toolbar. A parameter or other binding keeps the hover so its
-    /// other occurrences can be marked, and leaves this false.
-    toolbar: bool,
+    /// Actions offered in the floating hover toolbar for this symbol.
+    toolbar: hover_toolbar::HoverToolbarActions,
     /// Diff side this toolbar belongs to. Absent on a plain file.
     explain: Option<explain::ExplainPane>,
 }
@@ -307,6 +310,14 @@ enum MenuPick {
         name: String,
         file: String,
         line: Option<u32>,
+        explain: Option<explain::ExplainPane>,
+    },
+    References {
+        name: String,
+        file: String,
+        line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
         explain: Option<explain::ExplainPane>,
     },
     Open {
@@ -485,6 +496,15 @@ enum Cmd {
         /// Diff side. Absent on a plain file, which fills the current pane.
         explain: Option<explain::ExplainPane>,
     },
+    References {
+        name: String,
+        file: String,
+        line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
+        /// Diff side. Absent on a plain file, which fills the current pane.
+        explain: Option<explain::ExplainPane>,
+    },
     OpenSymbol {
         path: String,
         line: u32,
@@ -493,6 +513,14 @@ enum Cmd {
         /// Pane the link was drawn in. Expanded mode closes and this pane
         /// receives the target.
         pane: explain::ExplainPane,
+    },
+    OpenReference {
+        path: String,
+        line: u32,
+        start_col: usize,
+        end_col: usize,
+        name: String,
+        address: String,
     },
     PickerUp,
     PickerEnter(PathBuf),

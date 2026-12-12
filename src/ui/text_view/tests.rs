@@ -48,27 +48,31 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
         name: "greet".to_owned(),
         file: "src/near.rs".to_owned(),
         line: Some(3),
+        column: Some(0),
+        role: crate::symbols::NameRole::Value,
         start: 0,
         end: 5,
         side: 0,
         token: symbol,
-        toolbar_ok: true,
+        toolbar: crate::ui::hover_toolbar::HoverToolbarActions::CallPathAndReferences,
         explain: None,
     };
     let under = super::hover::HoverHit {
         name: "message".to_owned(),
         file: "src/near.rs".to_owned(),
         line: Some(2),
+        column: Some(0),
+        role: crate::symbols::NameRole::Value,
         start: 0,
         end: 7,
         side: 0,
         token: egui::Rect::from_min_max(egui::pos2(40.0, 64.0), egui::pos2(100.0, 78.0)),
-        toolbar_ok: false,
+        toolbar: crate::ui::hover_toolbar::HoverToolbarActions::None,
         explain: None,
     };
     let mut other_fn = under.clone();
     other_fn.name = "other_fn".to_owned();
-    other_fn.toolbar_ok = true;
+    other_fn.toolbar = crate::ui::hover_toolbar::HoverToolbarActions::CallPathAndReferences;
     let mut hover = None;
     let path = [
         (symbol.center(), Some(greet)),
@@ -94,12 +98,14 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
         name: "greet".to_owned(),
         file: "src/near.rs".to_owned(),
         line: Some(3),
+        column: Some(0),
+        role: crate::symbols::NameRole::Value,
         start: 0,
         end: 5,
         side: 0,
         token: symbol,
         bar: Some(toolbar),
-        toolbar: true,
+        toolbar: crate::ui::hover_toolbar::HoverToolbarActions::CallPathAndReferences,
         explain: None,
     });
     let switched = step_hover(
@@ -109,11 +115,13 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
             name: "other_fn".to_owned(),
             file: "src/far.rs".to_owned(),
             line: Some(9),
+            column: Some(0),
+            role: crate::symbols::NameRole::Value,
             start: 0,
             end: 8,
             side: 0,
             token: far,
-            toolbar_ok: true,
+            toolbar: crate::ui::hover_toolbar::HoverToolbarActions::CallPathAndReferences,
             explain: None,
         }),
         far_bar,
@@ -154,12 +162,14 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         name: "greet".to_owned(),
         file: "src/near.rs".to_owned(),
         line: Some(3),
+        column: Some(4),
+        role: crate::symbols::NameRole::Value,
         start: 4,
         end: 9,
         side: 1,
         token: moved,
         bar: Some(toolbar),
-        toolbar: true,
+        toolbar: crate::ui::hover_toolbar::HoverToolbarActions::CallPathAndReferences,
         explain: None,
     });
     let kept = super::hover::finish_hover(
@@ -1269,6 +1279,7 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
         let props = crate::ui::hover_toolbar::HoverToolbarProps {
             token,
             previous: None,
+            actions: crate::ui::hover_toolbar::HoverToolbarActions::CallPathAndReferences,
         };
         let painted =
             run_wheel_frame(&mut app, &ctx, 0.30, None, None, Some(props)).expect("toolbar");
@@ -1276,12 +1287,14 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
             name: "line".to_owned(),
             file: "src/demo.rs".to_owned(),
             line: Some(2),
+            column: Some(0),
+            role: crate::symbols::NameRole::Value,
             start: 0,
             end: 4,
             side: 0,
             token,
             bar: Some(painted),
-            toolbar: true,
+            toolbar: crate::ui::hover_toolbar::HoverToolbarActions::CallPathAndReferences,
             explain: None,
         });
         Some(painted)
@@ -1309,6 +1322,7 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
         painted.map(|bar| crate::ui::hover_toolbar::HoverToolbarProps {
             token,
             previous: Some(bar),
+            actions: crate::ui::hover_toolbar::HoverToolbarActions::CallPathAndReferences,
         }),
     );
     let after = app.code.scroll_offset.expect("scroll offset");

@@ -2,6 +2,7 @@
 
 use super::Story;
 use super::StoryState;
+use crate::ui::hover_toolbar::HoverToolbarActions;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 
@@ -12,12 +13,32 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Above the name",
-            make: || Box::new(Fixture::new(Placement::Inline)),
+            make: || {
+                Box::new(Fixture::new(
+                    Placement::Inline,
+                    HoverToolbarActions::CallPathAndReferences,
+                ))
+            },
         },
         Story {
             group: GROUP,
             name: "Below the name at the top edge",
-            make: || Box::new(Fixture::new(Placement::TopEdge)),
+            make: || {
+                Box::new(Fixture::new(
+                    Placement::TopEdge,
+                    HoverToolbarActions::CallPathAndReferences,
+                ))
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Variable (references only)",
+            make: || {
+                Box::new(Fixture::new(
+                    Placement::Inline,
+                    HoverToolbarActions::References,
+                ))
+            },
         },
     ]
 }
@@ -31,23 +52,30 @@ enum Placement {
 
 struct Fixture {
     placement: Placement,
+    actions: HoverToolbarActions,
     previous: Option<egui::Rect>,
-    clicks: usize,
+    call_path_clicks: usize,
+    references_clicks: usize,
 }
 
 impl Fixture {
-    fn new(placement: Placement) -> Self {
+    fn new(placement: Placement, actions: HoverToolbarActions) -> Self {
         Self {
             placement,
+            actions,
             previous: None,
-            clicks: 0,
+            call_path_clicks: 0,
+            references_clicks: 0,
         }
     }
 }
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("Call path clicks: {}", self.clicks));
+        ui.label(format!(
+            "Call path clicks: {}, References clicks: {}",
+            self.call_path_clicks, self.references_clicks
+        ));
         ui.add_space(64.0);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let color = ui.visuals().text_color();
@@ -81,10 +109,13 @@ impl StoryState for Fixture {
         let props = HoverToolbarProps {
             token,
             previous: self.previous,
+            actions: self.actions,
         };
         let report = crate::ui::hover_toolbar::show(ui, &props);
-        if report.event == Some(HoverToolbarEvent::CallPath) {
-            self.clicks += 1;
+        match report.event {
+            Some(HoverToolbarEvent::CallPath) => self.call_path_clicks += 1,
+            Some(HoverToolbarEvent::References) => self.references_clicks += 1,
+            None => {}
         }
         self.previous = Some(report.rect);
     }
