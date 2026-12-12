@@ -1,5 +1,7 @@
 //! Entry point for the Reviewable desktop application.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 fn main() -> eframe::Result {
     let path = std::env::args().nth(1);
     let native_options = eframe::NativeOptions {
