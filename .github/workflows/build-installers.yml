@@ -134,11 +134,6 @@ jobs:
             target: aarch64-apple-darwin
             platform: macos
             arch: arm64
-          - name: macos-x86_64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            platform: macos
-            arch: x86_64
           - name: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -180,7 +175,8 @@ jobs:
           RUST_TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          rustup toolchain install --no-self-update --target "$RUST_TARGET"
+          rustup show active-toolchain
+          rustup target add "$RUST_TARGET"
           rustc --version
           cargo --version
 
