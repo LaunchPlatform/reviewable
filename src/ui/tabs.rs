@@ -58,8 +58,13 @@ impl super::ReviewApp {
             kind,
             line: session.highlight_line.unwrap_or(0),
             name: session.land_name.clone(),
-            review: session.review_branch.clone(),
-            base: session.base_branch.clone(),
+            review: session.diff_review.clone(),
+            base: session.diff_base.clone(),
+            compare: if session.history.selection.is_active() {
+                crate::git::CompareKind::Commits
+            } else {
+                crate::git::CompareKind::Branches
+            },
             split: self.diff_mode == DiffMode::Split,
             split_ratio: self.split_ratio,
             hunk_at: self.hunk_at,
@@ -175,7 +180,7 @@ impl super::ReviewApp {
         self.hunk_at = view.hunk_at;
         self.jump_span = None;
         if self.session.is_some() {
-            self.assign_branches(&view.base, &view.review);
+            self.assign_compare(&view.base, &view.review, view.compare);
             let scroll = (force_scroll && view.line > 0).then_some(view.line);
             match view.kind {
                 crate::shell::ViewKind::None => {
@@ -230,17 +235,44 @@ impl super::ReviewApp {
         self.restoring = false;
     }
 
-    pub(super) fn assign_branches(&mut self, base: &str, review: &str) {
-        let same = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.base_branch == base && session.review_branch == review);
+    pub(super) fn assign_compare(
+        &mut self,
+        base: &str,
+        review: &str,
+        compare: crate::git::CompareKind,
+    ) {
+        let same = self.session.as_ref().is_some_and(|session| {
+            let current_kind = if session.history.selection.is_active() {
+                crate::git::CompareKind::Commits
+            } else {
+                crate::git::CompareKind::Branches
+            };
+            current_kind == compare && session.diff_base == base && session.diff_review == review
+        });
         if same {
             return;
         }
+        let mut review_branch_changed = false;
         if let Some(session) = &mut self.session {
-            base.clone_into(&mut session.base_branch);
-            review.clone_into(&mut session.review_branch);
+            base.clone_into(&mut session.diff_base);
+            review.clone_into(&mut session.diff_review);
+            match compare {
+                crate::git::CompareKind::Branches => {
+                    review_branch_changed = session.review_branch != review;
+                    base.clone_into(&mut session.base_branch);
+                    review.clone_into(&mut session.review_branch);
+                    session.history.selection = super::commits::CommitSelection::None;
+                }
+                crate::git::CompareKind::Commits => {
+                    session.history.selection = super::commits::CommitSelection::Pair {
+                        base_oid: base.to_owned(),
+                        review_oid: review.to_owned(),
+                    };
+                }
+            }
+        }
+        if review_branch_changed {
+            self.reload_commits();
         }
         let (root, base, review) = {
             let Some(session) = &self.session else {
@@ -248,16 +280,22 @@ impl super::ReviewApp {
             };
             (
                 session.root.clone(),
-                session.base_branch.clone(),
-                session.review_branch.clone(),
+                session.diff_base.clone(),
+                session.diff_review.clone(),
             )
         };
-        match crate::git::compare(&root, &base, &review) {
+        let result = match compare {
+            crate::git::CompareKind::Branches => crate::git::compare(&root, &base, &review),
+            crate::git::CompareKind::Commits => crate::git::compare_commits(&root, &base, &review),
+        };
+        match result {
             Ok(compared) => {
                 if let Some(session) = &mut self.session {
                     session.changes = compared.files;
                     session.three_dot = compared.three_dot;
                     session.compare_note = compared.note;
+                    session.review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
+                    session.base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
                 }
                 self.error = None;
             }

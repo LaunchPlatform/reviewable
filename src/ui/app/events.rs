@@ -174,20 +174,43 @@ pub(in crate::ui) fn tab_bar(
     });
 }
 
-/// Draws the changed-file list or the file tree for the open repository.
+/// Draws the changed-file list, file tree, or commit history for the open repository.
 pub(in crate::ui) fn sidebar(
     ui: &mut egui::Ui,
     tab: SideTab,
     session: Option<&Session>,
     cmds: &mut Vec<Cmd>,
 ) {
+    let diff_review_label = session.map(|session| {
+        if session.history.selection.is_active() {
+            crate::git::short_oid(&session.diff_review).to_owned()
+        } else {
+            session.review_branch.clone()
+        }
+    });
+    let diff_base_label = session.map(|session| {
+        if session.history.selection.is_active() {
+            crate::git::short_oid(&session.diff_base).to_owned()
+        } else {
+            session.base_branch.clone()
+        }
+    });
     let props = SidebarProps {
         tab,
         repo: session.map(|session| SidebarRepo {
+            branches: &session.branches,
+            checked_out: session.checked_out_branch.as_deref(),
             review: &session.review_branch,
             base: &session.base_branch,
+            diff_review_label: diff_review_label
+                .as_deref()
+                .unwrap_or(&session.review_branch),
+            diff_base_label: diff_base_label.as_deref().unwrap_or(&session.base_branch),
             changes: &session.changes,
             tree: &session.tree,
+            commits: &session.history.commits,
+            commits_has_more: session.history.has_more,
+            commit_selection: &session.history.selection,
             selected: super::selected_path(session),
         }),
     };
@@ -218,6 +241,11 @@ pub(in crate::ui) fn sidebar(
                 new_tab: file_click_opens_new_tab(modifiers),
             }
         }
+        SidebarEvent::SelectBranch(branch) => Cmd::Review(branch),
+        SidebarEvent::ClickCommit(oid) => Cmd::ClickCommit(oid),
+        SidebarEvent::SwapCommitSelection => Cmd::SwapCommitSelection,
+        SidebarEvent::ClearCommitSelection => Cmd::ClearCommitSelection,
+        SidebarEvent::LoadMoreCommits => Cmd::LoadMoreCommits,
     });
 }
 

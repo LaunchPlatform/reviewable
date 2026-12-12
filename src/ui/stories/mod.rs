@@ -7,6 +7,7 @@
 mod about;
 mod call_path;
 mod cli_install;
+mod commits;
 mod explain;
 mod find;
 mod folder_picker;
@@ -47,6 +48,7 @@ impl std::fmt::Debug for Story {
 pub fn all() -> Vec<Story> {
     [
         sidebar::stories(),
+        commits::stories(),
         tab_bar::stories(),
         hunk_bar::stories(),
         find::stories(),

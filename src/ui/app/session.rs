@@ -10,6 +10,22 @@ use crate::ui::Center;
 use crate::ui::CursorInfo;
 use crate::ui::IndexWait;
 use crate::ui::Session;
+use crate::ui::commits::CommitSelection;
+
+/// Initial number of commits loaded for a branch in the Commits sidebar tab.
+const INITIAL_COMMITS_LIMIT: usize = 200;
+
+#[derive(Clone, Copy)]
+pub(super) enum AutoOpenDiff {
+    IfDiffOrNone,
+    Always,
+}
+
+enum CompareTarget {
+    Branches { base: String, review: String },
+    Commits { base: String, review: String },
+    RootCommit { oid: String },
+}
 
 /// Path open in the center pane, if any.
 pub(in crate::ui) fn selected_path(session: &Session) -> Option<&str> {
@@ -89,6 +105,11 @@ impl crate::ui::ReviewApp {
                 Ok(compared) => (compared.files, compared.three_dot, compared.note, None),
                 Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
             };
+        let (commits, commits_has_more) =
+            match crate::git::commits(&root, &review, INITIAL_COMMITS_LIMIT) {
+                Ok(page) => (page.commits, page.has_more),
+                Err(_) => (Vec::new(), false),
+            };
         let first_change = changes.first().map(|file| file.path.clone());
         let same_root = self
             .session
@@ -102,14 +123,23 @@ impl crate::ui::ReviewApp {
         self.session = Some(Session {
             root: root.clone(),
             branches: repo.branches,
+            checked_out_branch: repo.checked_out_branch,
             default_branch: repo.default_branch,
             review_branch: review.clone(),
             base_branch: base.clone(),
+            diff_review: review.clone(),
+            diff_base: base.clone(),
             review_oid: crate::git::commit_id(&root, &review).unwrap_or_default(),
             base_oid: crate::git::commit_id(&root, &base).unwrap_or_default(),
             three_dot,
             compare_note: note,
             changes,
+            history: crate::ui::CommitHistory {
+                commits,
+                has_more: commits_has_more,
+                limit: INITIAL_COMMITS_LIMIT,
+                selection: CommitSelection::None,
+            },
             tree: repo.tree,
             tree_truncated: repo.tree_truncated,
             index: SymbolIndex::default(),
@@ -139,35 +169,105 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn set_review(&mut self, branch: String) {
-        let changed = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.review_branch != branch);
+        let changed = self.session.as_ref().is_some_and(|session| {
+            session.review_branch != branch || session.history.selection.is_active()
+        });
         if !changed {
             return;
         }
         if let Some(session) = &mut self.session {
             session.review_branch = branch;
+            session.history.selection = CommitSelection::None;
+            session.history.limit = INITIAL_COMMITS_LIMIT;
         }
-        self.reload_compare();
+        self.reload_commits();
+        self.reload_compare(AutoOpenDiff::IfDiffOrNone);
     }
 
     pub(super) fn set_base(&mut self, branch: String) {
-        let changed = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.base_branch != branch);
+        let changed = self.session.as_ref().is_some_and(|session| {
+            session.base_branch != branch || session.history.selection.is_active()
+        });
         if !changed {
             return;
         }
         if let Some(session) = &mut self.session {
             session.base_branch = branch;
+            session.history.selection = CommitSelection::None;
         }
-        self.reload_compare();
+        self.reload_compare(AutoOpenDiff::IfDiffOrNone);
     }
 
-    pub(super) fn reload_compare(&mut self) {
-        let (root, base, review, previous) = {
+    pub(super) fn click_commit(&mut self, oid: &str) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let next =
+            std::mem::take(&mut session.history.selection).toggle(oid, &session.history.commits);
+        session.history.selection = next;
+        self.reload_compare(AutoOpenDiff::Always);
+    }
+
+    pub(super) fn swap_commit_selection(&mut self) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let next = std::mem::take(&mut session.history.selection).swap();
+        session.history.selection = next;
+        self.reload_compare(AutoOpenDiff::Always);
+    }
+
+    pub(super) fn clear_commit_selection(&mut self) {
+        let active = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.history.selection.is_active());
+        if !active {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            session.history.selection = CommitSelection::None;
+        }
+        self.reload_compare(AutoOpenDiff::IfDiffOrNone);
+    }
+
+    pub(super) fn load_more_commits(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.history.limit = session.history.limit.saturating_add(INITIAL_COMMITS_LIMIT);
+        }
+        self.reload_commits();
+    }
+
+    pub(in crate::ui) fn reload_commits(&mut self) {
+        let (root, review, limit) = {
+            let Some(session) = &self.session else {
+                return;
+            };
+            (
+                session.root.clone(),
+                session.review_branch.clone(),
+                session.history.limit,
+            )
+        };
+        match crate::git::commits(&root, &review, limit) {
+            Ok(page) => {
+                if let Some(session) = &mut self.session {
+                    session.history.commits = page.commits;
+                    session.history.has_more = page.has_more;
+                }
+            }
+            Err(err) => {
+                self.error = Some(err.to_string());
+                if let Some(session) = &mut self.session {
+                    session.history.commits.clear();
+                    session.history.has_more = false;
+                }
+            }
+        }
+    }
+
+    pub(super) fn reload_compare(&mut self, auto_open: AutoOpenDiff) {
+        let (root, compare_target, previous, center_is_none) = {
             let Some(session) = &self.session else {
                 return;
             };
@@ -175,14 +275,60 @@ impl crate::ui::ReviewApp {
                 Center::Diff { path, .. } => Some(path.clone()),
                 _ => None,
             };
-            (
-                session.root.clone(),
-                session.base_branch.clone(),
-                session.review_branch.clone(),
-                previous,
-            )
+            let center_is_none = matches!(session.center, Center::None);
+            let target = match &session.history.selection {
+                CommitSelection::None => CompareTarget::Branches {
+                    base: session.base_branch.clone(),
+                    review: session.review_branch.clone(),
+                },
+                CommitSelection::One { oid } => {
+                    match session
+                        .history
+                        .selection
+                        .diff_pair(&session.history.commits)
+                    {
+                        Some((base_oid, review_oid)) => CompareTarget::Commits {
+                            base: base_oid.to_owned(),
+                            review: review_oid.to_owned(),
+                        },
+                        None => CompareTarget::RootCommit { oid: oid.clone() },
+                    }
+                }
+                CommitSelection::Pair {
+                    base_oid,
+                    review_oid,
+                } => CompareTarget::Commits {
+                    base: base_oid.clone(),
+                    review: review_oid.clone(),
+                },
+            };
+            (session.root.clone(), target, previous, center_is_none)
         };
-        match crate::git::compare(&root, &base, &review) {
+
+        let (diff_base, diff_review, result) = match compare_target {
+            CompareTarget::Branches { base, review } => {
+                let res = crate::git::compare(&root, &base, &review);
+                (base, review, res)
+            }
+            CompareTarget::Commits { base, review } => {
+                let res = crate::git::compare_commits(&root, &base, &review);
+                (base, review, res)
+            }
+            CompareTarget::RootCommit { oid } => {
+                let note = format!(
+                    "Root commit {} selected. Click another commit to compare.",
+                    crate::git::short_oid(&oid)
+                );
+                let compared = crate::git::Compare {
+                    files: Vec::new(),
+                    three_dot: false,
+                    note,
+                };
+                (oid.clone(), oid, Ok(compared))
+            }
+        };
+
+        match result {
             Ok(compared) => {
                 let keep = previous
                     .as_ref()
@@ -190,17 +336,26 @@ impl crate::ui::ReviewApp {
                     .cloned();
                 let first = compared.files.first().map(|file| file.path.clone());
                 if let Some(session) = &mut self.session {
+                    session.diff_base.clone_from(&diff_base);
+                    session.diff_review.clone_from(&diff_review);
                     session.changes = compared.files;
                     session.three_dot = compared.three_dot;
                     session.compare_note = compared.note;
-                    session.review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
-                    session.base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
+                    session.review_oid =
+                        crate::git::commit_id(&root, &diff_review).unwrap_or_default();
+                    session.base_oid = crate::git::commit_id(&root, &diff_base).unwrap_or_default();
                 }
                 self.error = None;
-                if previous.is_some() {
+                let should_update_center = match auto_open {
+                    AutoOpenDiff::Always => true,
+                    AutoOpenDiff::IfDiffOrNone => previous.is_some() || center_is_none,
+                };
+                if should_update_center {
                     if let Some(path) = keep.or(first) {
                         self.show_diff(&path);
-                    } else if let Some(session) = &mut self.session {
+                    } else if let Some(session) = &mut self.session
+                        && matches!(session.center, Center::Diff { .. })
+                    {
                         session.center = Center::None;
                     }
                 }
@@ -233,8 +388,8 @@ impl crate::ui::ReviewApp {
             return;
         };
         let root = session.root.clone();
-        let base = session.base_branch.clone();
-        let review = session.review_branch.clone();
+        let base = session.diff_base.clone();
+        let review = session.diff_review.clone();
         let range = if session.three_dot {
             crate::git::DiffRange::ThreeDot
         } else {
@@ -413,5 +568,95 @@ impl crate::ui::ReviewApp {
             from_file: path.to_owned(),
             pending_index: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use crate::test_support::TempDir;
+    use crate::test_support::git;
+    use crate::ui::Center;
+    use crate::ui::Cmd;
+    use crate::ui::ReviewApp;
+    use crate::ui::commits::CommitSelection;
+
+    fn repo_with_branches_and_commits() -> TempDir {
+        let temp = TempDir::new("commits-session");
+        git(&temp, &["init", "-b", "main"]);
+        git(&temp, &["config", "user.email", "test@example.com"]);
+        git(&temp, &["config", "user.name", "Test"]);
+        fs::write(temp.join("app.rs"), "fn v1() {}\n").unwrap();
+        git(&temp, &["add", "app.rs"]);
+        git(&temp, &["commit", "-m", "c1: initial"]);
+        fs::write(temp.join("app.rs"), "fn v1() {}\nfn v2() {}\n").unwrap();
+        git(&temp, &["add", "app.rs"]);
+        git(&temp, &["commit", "-m", "c2: add v2"]);
+        git(&temp, &["switch", "-c", "feature"]);
+        fs::write(temp.join("feat.rs"), "fn feature_fn() {}\n").unwrap();
+        git(&temp, &["add", "feat.rs"]);
+        git(&temp, &["commit", "-m", "c3: add feature"]);
+        temp
+    }
+
+    #[test]
+    fn switching_branches_and_comparing_two_commits_updates_diff_and_changes() {
+        let dir = repo_with_branches_and_commits();
+        let mut app = ReviewApp::new(Some(dir.display().to_string()));
+        let session = app.session.as_ref().expect("session opened");
+        assert_eq!(session.review_branch, "feature");
+        assert_eq!(session.history.commits.len(), 3);
+        let c3 = session.history.commits[0].oid.clone();
+        let c1 = session.history.commits[2].oid.clone();
+
+        // Switch current branch to main: commits reload and main vs main has no branch diff.
+        app.apply(Cmd::Review("main".to_owned()));
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(session.review_branch, "main");
+        assert_eq!(session.history.commits.len(), 2);
+        assert_eq!(session.changes, Vec::new());
+
+        // Switch back to feature and select two commits (c3 then c1 -> ordered c1..c3).
+        app.apply(Cmd::Review("feature".to_owned()));
+        app.apply(Cmd::ClickCommit(c3.clone()));
+        app.apply(Cmd::ClickCommit(c1.clone()));
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(
+            session.history.selection,
+            CommitSelection::Pair {
+                base_oid: c1,
+                review_oid: c3,
+            }
+        );
+        assert!(!session.three_dot);
+        let paths: Vec<&str> = session
+            .changes
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["app.rs", "feat.rs"]);
+        assert!(matches!(session.center, Center::Diff { .. }));
+
+        // Swapping reverses the two-dot diff so feat.rs becomes a deletion.
+        app.apply(Cmd::SwapCommitSelection);
+        let session = app.session.as_ref().expect("session");
+        let feat = session
+            .changes
+            .iter()
+            .find(|file| file.path == "feat.rs")
+            .expect("feat.rs in swapped diff");
+        assert_eq!(feat.status, "D");
+
+        // Clearing returns to branch comparison (feature vs main -> only feat.rs).
+        app.apply(Cmd::ClearCommitSelection);
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(session.history.selection, CommitSelection::None);
+        let paths: Vec<&str> = session
+            .changes
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["feat.rs"]);
     }
 }

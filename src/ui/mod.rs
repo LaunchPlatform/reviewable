@@ -6,6 +6,7 @@ mod about;
 mod app;
 mod call_path;
 mod cli_install;
+mod commits;
 mod explain;
 mod file_icons;
 pub mod find;
@@ -199,17 +200,28 @@ struct FileHighlights {
     old_side: Option<Highlighted>,
 }
 
+struct CommitHistory {
+    commits: Vec<crate::git::CommitSummary>,
+    has_more: bool,
+    limit: usize,
+    selection: commits::CommitSelection,
+}
+
 struct Session {
     root: PathBuf,
     branches: Vec<String>,
+    checked_out_branch: Option<String>,
     default_branch: String,
     review_branch: String,
     base_branch: String,
+    diff_review: String,
+    diff_base: String,
     review_oid: String,
     base_oid: String,
     three_dot: bool,
     compare_note: String,
     changes: Vec<ChangedFile>,
+    history: CommitHistory,
     tree: TreeNode,
     tree_truncated: bool,
     index: SymbolIndex,
@@ -565,6 +577,10 @@ enum Cmd {
     SelectTab(usize),
     CloseTab(usize),
     SideTab(SideTab),
+    ClickCommit(String),
+    SwapCommitSelection,
+    ClearCommitSelection,
+    LoadMoreCommits,
     /// Scroll to a hunk's viewport row. `line` selects the hunk button.
     /// `row` is the 1-based row in the open diff view. `nav` pulses that row.
     RevealHunk {

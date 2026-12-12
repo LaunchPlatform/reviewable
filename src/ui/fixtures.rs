@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 
 use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
+use crate::git::CommitSummary;
 use crate::git::FileStat;
 use crate::shell::ViewKind;
 use crate::shell::ViewSnapshot;
@@ -280,6 +281,60 @@ pub(in crate::ui) fn index(symbols: Vec<Symbol>, files: usize) -> SymbolIndex {
     index
 }
 
+/// Sample commit history for Commits and Sidebar stories, ordered newest first.
+pub(in crate::ui) fn commits() -> Vec<CommitSummary> {
+    vec![
+        CommitSummary {
+            oid: "e4f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3".to_owned(),
+            short_oid: "e4f1a2b".to_owned(),
+            subject: "Add Git commits view to the left sidebar with two-commit diff".to_owned(),
+            author: "Ada Lovelace".to_owned(),
+            time_secs: 1_797_107_158,
+            parents: vec!["d3e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2".to_owned()],
+            branches: vec!["feature/commits".to_owned()],
+        },
+        CommitSummary {
+            oid: "d3e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2".to_owned(),
+            short_oid: "d3e0f1a".to_owned(),
+            subject: "Expose commit log and two-dot compare in gitoxide backend".to_owned(),
+            author: "Grace Hopper".to_owned(),
+            time_secs: 1_797_020_758,
+            parents: vec!["c2d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091".to_owned()],
+            branches: Vec::new(),
+        },
+        CommitSummary {
+            oid: "c2d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091".to_owned(),
+            short_oid: "c2d9e0f".to_owned(),
+            subject: "Merge branch 'main' into feature/commits".to_owned(),
+            author: "Linus".to_owned(),
+            time_secs: 1_796_934_358,
+            parents: vec![
+                "b1c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f80".to_owned(),
+                "90a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f".to_owned(),
+            ],
+            branches: vec!["main".to_owned()],
+        },
+        CommitSummary {
+            oid: "b1c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f80".to_owned(),
+            short_oid: "b1c8d9e".to_owned(),
+            subject: "Compact long paths in the changed-file sidebar".to_owned(),
+            author: "Ada Lovelace".to_owned(),
+            time_secs: 1_796_847_958,
+            parents: vec!["a0b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f".to_owned()],
+            branches: Vec::new(),
+        },
+        CommitSummary {
+            oid: "a0b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f".to_owned(),
+            short_oid: "a0b7c8d".to_owned(),
+            subject: "Initial commit".to_owned(),
+            author: "Linus".to_owned(),
+            time_secs: 1_796_761_558,
+            parents: Vec::new(),
+            branches: Vec::new(),
+        },
+    ]
+}
+
 #[cfg(test)]
 /// A session with `path` open as a plain file of `source`, on an indexed tree.
 pub(in crate::ui) fn file_session(
@@ -291,14 +346,23 @@ pub(in crate::ui) fn file_session(
     crate::ui::Session {
         root,
         branches: Vec::new(),
+        checked_out_branch: None,
         default_branch: String::new(),
         review_branch: String::new(),
         base_branch: String::new(),
+        diff_review: String::new(),
+        diff_base: String::new(),
         review_oid: String::new(),
         base_oid: String::new(),
         three_dot: false,
         compare_note: String::new(),
         changes: Vec::new(),
+        history: crate::ui::CommitHistory {
+            commits: Vec::new(),
+            has_more: false,
+            limit: 200,
+            selection: crate::ui::commits::CommitSelection::None,
+        },
         tree: tree(&[]),
         tree_truncated: false,
         index,

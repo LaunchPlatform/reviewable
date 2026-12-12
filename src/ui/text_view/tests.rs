@@ -871,14 +871,23 @@ fn open_file_app() -> crate::ui::ReviewApp {
     app.session = Some(crate::ui::Session {
         root: std::path::PathBuf::from("/tmp/reviewable-gesture"),
         branches: vec!["main".to_owned()],
+        checked_out_branch: Some("main".to_owned()),
         default_branch: "main".to_owned(),
         review_branch: "main".to_owned(),
         base_branch: "main".to_owned(),
+        diff_review: "main".to_owned(),
+        diff_base: "main".to_owned(),
         review_oid: String::new(),
         base_oid: String::new(),
         three_dot: false,
         compare_note: String::new(),
         changes: Vec::new(),
+        history: crate::ui::CommitHistory {
+            commits: Vec::new(),
+            has_more: false,
+            limit: 200,
+            selection: crate::ui::commits::CommitSelection::None,
+        },
         tree: crate::worktree::TreeNode {
             name: String::new(),
             rel: String::new(),

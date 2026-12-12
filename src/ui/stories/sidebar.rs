@@ -3,6 +3,9 @@
 use super::Story;
 use super::StoryState;
 use crate::git::ChangedFile;
+use crate::git::CommitSummary;
+use crate::git::short_oid;
+use crate::ui::commits::CommitSelection;
 use crate::ui::fixtures;
 use crate::ui::sidebar::BranchEvent;
 use crate::ui::sidebar::BranchProps;
@@ -49,6 +52,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Commits tab",
+            make: || Box::new(Fixture::open(SideTab::Commits, fixtures::changes(), 320.0)),
+        },
+        Story {
+            group: GROUP,
             name: "Branch pickers",
             make: || Box::new(Branches::new()),
         },
@@ -57,6 +65,10 @@ pub(super) fn stories() -> Vec<Story> {
 
 struct Fixture {
     tab: SideTab,
+    branches: Vec<String>,
+    review: String,
+    commits: Vec<CommitSummary>,
+    commit_selection: CommitSelection,
     repo: Option<(Vec<ChangedFile>, TreeNode)>,
     selected: Option<String>,
     width: f32,
@@ -67,6 +79,10 @@ impl Fixture {
     fn closed() -> Self {
         Self {
             tab: SideTab::Changes,
+            branches: Vec::new(),
+            review: String::new(),
+            commits: Vec::new(),
+            commit_selection: CommitSelection::None,
             repo: None,
             selected: None,
             width: 320.0,
@@ -81,6 +97,12 @@ impl Fixture {
         let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
         Self {
             tab,
+            branches: ["feature/sidebar", "main", "release/1.2"]
+                .map(str::to_owned)
+                .to_vec(),
+            review: "feature/sidebar".to_owned(),
+            commits: fixtures::commits(),
+            commit_selection: CommitSelection::None,
             selected: changes.first().map(|file| file.path.clone()),
             repo: Some((changes, fixtures::tree(&refs))),
             width,
@@ -97,13 +119,25 @@ impl StoryState for Fixture {
             ui.add(egui::Slider::new(&mut self.width, 180.0..=520.0).text("Width"));
         });
         ui.separator();
+        let (diff_base_label, diff_review_label) =
+            match self.commit_selection.diff_pair(&self.commits) {
+                Some((base, review)) => (short_oid(base).to_owned(), short_oid(review).to_owned()),
+                None => ("main".to_owned(), self.review.clone()),
+            };
         let props = SidebarProps {
             tab: self.tab,
             repo: self.repo.as_ref().map(|(changes, tree)| SidebarRepo {
-                review: "feature/sidebar",
+                branches: &self.branches,
+                checked_out: Some("feature/sidebar"),
+                review: &self.review,
                 base: "main",
+                diff_review_label: &diff_review_label,
+                diff_base_label: &diff_base_label,
                 changes,
                 tree,
+                commits: &self.commits,
+                commits_has_more: false,
+                commit_selection: &self.commit_selection,
                 selected: self.selected.as_deref(),
             }),
         };
@@ -121,6 +155,21 @@ impl StoryState for Fixture {
             SidebarEvent::Change { path, .. } | SidebarEvent::File { path, .. } => {
                 self.selected = Some(path);
             }
+            SidebarEvent::SelectBranch(branch) => {
+                self.review = branch;
+                self.commit_selection = CommitSelection::None;
+            }
+            SidebarEvent::ClickCommit(oid) => {
+                self.commit_selection =
+                    std::mem::take(&mut self.commit_selection).toggle(&oid, &self.commits);
+            }
+            SidebarEvent::SwapCommitSelection => {
+                self.commit_selection = std::mem::take(&mut self.commit_selection).swap();
+            }
+            SidebarEvent::ClearCommitSelection => {
+                self.commit_selection = CommitSelection::None;
+            }
+            SidebarEvent::LoadMoreCommits => {}
         }
     }
 }

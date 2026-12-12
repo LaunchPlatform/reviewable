@@ -422,8 +422,7 @@ impl crate::ui::ReviewApp {
             Center::Diff { path, .. } | Center::File { path, .. } => path == &done.path,
             Center::None => false,
         };
-        if !path_matches || session.base_branch != done.base || session.review_branch != done.review
-        {
+        if !path_matches || session.diff_base != done.base || session.diff_review != done.review {
             return;
         }
         if let Some(expected) = done.file_hash
@@ -479,8 +478,8 @@ impl crate::ui::ReviewApp {
                     generation: 0,
                     root: session.root.clone(),
                     path: path.clone(),
-                    base: session.base_branch.clone(),
-                    review: session.review_branch.clone(),
+                    base: session.diff_base.clone(),
+                    review: session.diff_review.clone(),
                     three_dot: session.three_dot,
                     file_text: None,
                 })
@@ -493,8 +492,8 @@ impl crate::ui::ReviewApp {
                 generation: 0,
                 root: session.root.clone(),
                 path: path.clone(),
-                base: session.base_branch.clone(),
-                review: session.review_branch.clone(),
+                base: session.diff_base.clone(),
+                review: session.diff_review.clone(),
                 three_dot: session.three_dot,
                 file_text: Some(join_lines(lines)),
             }),
