@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Reviewable
+Comment=Desktop app for reading a local Git diff and the structure around it
+Exec=/usr/bin/reviewable %f
+Terminal=false
+Type=Application
+Categories=Development;RevisionControl;
+StartupWMClass=Reviewable

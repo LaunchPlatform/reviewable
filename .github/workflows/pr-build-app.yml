@@ -1,0 +1,222 @@
+name: PR Build App
+
+permissions:
+  contents: read
+
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  check-command:
+    name: Validate /build-app command
+    if: github.event.issue.pull_request != null && contains(github.event.comment.body, '/build-app')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      head_ref: ${{ steps.check.outputs.head_ref }}
+      head_sha: ${{ steps.check.outputs.head_sha }}
+      short_sha: ${{ steps.check.outputs.short_sha }}
+      pr_number: ${{ steps.check.outputs.pr_number }}
+      version_suffix: ${{ steps.check.outputs.version_suffix }}
+      comment_author: ${{ steps.check.outputs.comment_author }}
+    steps:
+      - name: Check command, authorization, and commit pin
+        id: check
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = (context.payload.comment.body || '').trim();
+            const firstLine = body.split(/\r?\n/, 1)[0].trim();
+            if (!/^\/build-app(?:\s|$)/.test(firstLine)) {
+              core.setOutput('should_build', 'false');
+              return;
+            }
+
+            const commenter = context.payload.comment.user;
+            if (!commenter || commenter.type !== 'User') {
+              core.info('Ignoring /build-app from non-user account.');
+              core.setOutput('should_build', 'false');
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const author = commenter.login;
+            let permission = 'none';
+            try {
+              const perm = await github.rest.repos.getCollaboratorPermissionLevel({
+                owner,
+                repo,
+                username: author,
+              });
+              permission = perm.data.permission;
+            } catch (err) {
+              if (err.status === 404) {
+                core.info(`Ignoring /build-app from ${author} (not a collaborator).`);
+                core.setOutput('should_build', 'false');
+                return;
+              }
+              throw err;
+            }
+
+            const allowed = new Set(['admin', 'maintain', 'write']);
+            if (!allowed.has(permission)) {
+              core.info(`Ignoring /build-app from ${author} (permission: ${permission}).`);
+              core.setOutput('should_build', 'false');
+              return;
+            }
+
+            const prNumber = context.payload.issue.number;
+            const replyError = async (message) => {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: prNumber,
+                body: `@${author} ${message}`,
+              });
+              core.setOutput('should_build', 'false');
+            };
+
+            const { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: prNumber,
+            });
+
+            if (pr.state !== 'open') {
+              await replyError('`/build-app` only runs on open pull requests.');
+              return;
+            }
+
+            const tokens = firstLine.split(/\s+/);
+            if (tokens.length > 2 || (tokens.length === 2 && !/^[0-9a-fA-F]{7,40}$/.test(tokens[1]))) {
+              await replyError('Usage: `/build-app` (same-repo PRs) or `/build-app <sha-prefix>` (at least 7 hex characters).');
+              return;
+            }
+
+            const requestedSha = tokens[1] ? tokens[1].toLowerCase() : '';
+            const headSha = pr.head.sha.toLowerCase();
+            const shortSha = headSha.slice(0, 7);
+            const isFork = pr.head.repo?.full_name !== `${owner}/${repo}`;
+
+            if (isFork && !requestedSha) {
+              await replyError(
+                `Fork pull requests require pinning the reviewed commit SHA to prevent push-race attacks. Review commit \`${shortSha}\` and comment \`/build-app ${shortSha}\`.`
+              );
+              return;
+            }
+
+            if (requestedSha && !headSha.startsWith(requestedSha)) {
+              await replyError(
+                `PR head is currently \`${shortSha}\`, which does not match requested commit \`${requestedSha}\`. Review the latest commit and comment \`/build-app ${shortSha}\`.`
+              );
+              return;
+            }
+
+            await github.rest.reactions.createForIssueComment({
+              owner,
+              repo,
+              comment_id: context.payload.comment.id,
+              content: 'rocket',
+            });
+
+            core.setOutput('should_build', 'true');
+            core.setOutput('head_ref', `refs/pull/${prNumber}/head`);
+            core.setOutput('head_sha', pr.head.sha);
+            core.setOutput('short_sha', shortSha);
+            core.setOutput('pr_number', String(prNumber));
+            core.setOutput('version_suffix', `pr.${prNumber}`);
+            core.setOutput('comment_author', author);
+
+  build:
+    name: Build PR installers
+    needs: check-command
+    if: needs.check-command.outputs.should_build == 'true'
+    uses: ./.github/workflows/build-installers.yml
+    with:
+      ref: ${{ needs.check-command.outputs.head_ref }}
+      expected_sha: ${{ needs.check-command.outputs.head_sha }}
+      version_suffix: ${{ needs.check-command.outputs.version_suffix }}
+      use_cache: true
+      artifact_retention_days: 14
+    permissions:
+      contents: read
+
+  reply:
+    name: Reply with installer artifacts
+    needs: [check-command, build]
+    if: always() && needs.check-command.outputs.should_build == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Post artifacts comment
+        uses: actions/github-script@v7
+        env:
+          BUILD_RESULT: ${{ needs.build.result }}
+          HEAD_SHA: ${{ needs.check-command.outputs.head_sha }}
+          SHORT_SHA: ${{ needs.check-command.outputs.short_sha }}
+          PR_NUMBER: ${{ needs.check-command.outputs.pr_number }}
+          COMMENT_AUTHOR: ${{ needs.check-command.outputs.comment_author }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const runId = context.runId;
+            const prNumber = Number(process.env.PR_NUMBER);
+            const runUrl = `https://github.com/${owner}/${repo}/actions/runs/${runId}`;
+            const commitUrl = `https://github.com/${owner}/${repo}/pull/${prNumber}/commits/${process.env.HEAD_SHA}`;
+            const buildResult = process.env.BUILD_RESULT;
+
+            const labels = {
+              'reviewable-macos-arm64': 'macOS (Apple Silicon) — `.dmg`',
+              'reviewable-macos-x86_64': 'macOS (Intel) — `.dmg`',
+              'reviewable-windows-x86_64': 'Windows (x64) — `.exe` installer',
+              'reviewable-linux-amd64': 'Linux (x64) — `.deb` & `.rpm`',
+              'reviewable-linux-arm64': 'Linux (ARM64) — `.deb` & `.rpm`',
+            };
+            const order = Object.keys(labels);
+
+            const artifacts = await github.paginate(
+              github.rest.actions.listWorkflowRunArtifacts,
+              { owner, repo, run_id: runId }
+            );
+            artifacts.sort((a, b) => {
+              const ai = order.indexOf(a.name);
+              const bi = order.indexOf(b.name);
+              return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+            });
+
+            const lines = [];
+            if (buildResult === 'success') {
+              lines.push(`@${process.env.COMMENT_AUTHOR} Installers for commit [\`${process.env.SHORT_SHA}\`](${commitUrl}) are ready:`);
+            } else {
+              lines.push(`@${process.env.COMMENT_AUTHOR} Installer build for commit [\`${process.env.SHORT_SHA}\`](${commitUrl}) finished with status \`${buildResult}\` ([view logs](${runUrl})).`);
+            }
+            lines.push('');
+
+            if (artifacts.length > 0) {
+              lines.push('| Platform | Artifact | Size |');
+              lines.push('| --- | --- | --- |');
+              for (const artifact of artifacts) {
+                const label = labels[artifact.name] || artifact.name;
+                const url = `${runUrl}/artifacts/${artifact.id}`;
+                const sizeMb = (artifact.size_in_bytes / (1024 * 1024)).toFixed(1);
+                lines.push(`| ${label} | [\`${artifact.name}\`](${url}) | ${sizeMb} MiB |`);
+              }
+              lines.push('');
+              lines.push(`Artifacts are retained for 14 days (sign in to GitHub to download) — [workflow run](${runUrl}#artifacts).`);
+            } else {
+              lines.push(`No installer artifacts were produced. Check the [workflow run](${runUrl}) for details.`);
+            }
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: prNumber,
+              body: lines.join('\n'),
+            });
