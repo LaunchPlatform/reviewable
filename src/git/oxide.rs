@@ -1,6 +1,7 @@
 //! gitoxide (`gix`) reads. Each call opens the repository and returns a
 //! [`GitError`] that lets the caller fall back to the `git` binary.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -8,11 +9,15 @@ use gix::bstr::ByteSlice;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
+use super::CommitPage;
+use super::CommitSummary;
 use super::DiffRange;
 use super::FileStat;
 use super::GitError;
+use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
+use super::short_oid;
 use super::unified::diff_sides;
 
 fn gix_err(err: impl std::fmt::Display) -> GitError {
@@ -106,6 +111,7 @@ pub(super) fn name_status(
     root: &Path,
     base: &str,
     review: &str,
+    range: DiffRange,
 ) -> Result<(bool, Vec<ChangedFile>), GitError> {
     let repo = open(root)?;
     let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
@@ -113,10 +119,13 @@ pub(super) fn name_status(
         .rev_parse_single(bstr(review))
         .map_err(gix_err)?
         .detach();
-    let (three_dot, old_id) = match repo.merge_base(base_id, review_id) {
-        Ok(Some(id)) => (true, id.detach()),
-        Ok(None) => (false, base_id),
-        Err(err) => return Err(gix_err(err)),
+    let (three_dot, old_id) = match range {
+        DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
+            Ok(Some(id)) => (true, id.detach()),
+            Ok(None) => (false, base_id),
+            Err(err) => return Err(gix_err(err)),
+        },
+        DiffRange::TwoDot => (false, base_id),
     };
     let old_tree = repo
         .find_commit(old_id)
@@ -331,4 +340,89 @@ pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
     } else {
         ObjectHash::Sha1
     })
+}
+
+pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
+    let repo = open(root)?;
+    let tip = repo
+        .rev_parse_single(bstr(rev))
+        .map_err(gix_err)?
+        .object()
+        .map_err(gix_err)?
+        .peel_to_commit()
+        .map_err(gix_err)?
+        .id;
+    let branch_heads = local_branch_heads(&repo)?;
+    let walk = repo
+        .rev_walk([tip])
+        .sorting(gix::revision::walk::Sorting::ByCommitTime(
+            gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
+        ))
+        .all()
+        .map_err(gix_err)?;
+    let mut commits = Vec::with_capacity(limit.min(256));
+    let mut has_more = false;
+    for entry in walk {
+        let info = entry.map_err(gix_err)?;
+        if commits.len() >= limit {
+            has_more = true;
+            break;
+        }
+        let commit = info.object().map_err(gix_err)?;
+        let decoded = commit.decode().map_err(gix_err)?;
+        let oid = info.id.to_hex().to_string();
+        let short = short_oid(&oid).to_owned();
+        let subject = commit_subject(&decoded.message.to_str_lossy());
+        let author = decoded
+            .author()
+            .map(|sig| sig.name.to_str_lossy().trim().to_owned())
+            .unwrap_or_default();
+        let time_secs = info
+            .commit_time
+            .or_else(|| {
+                decoded
+                    .committer()
+                    .ok()
+                    .and_then(|sig| sig.time().ok())
+                    .map(|time| time.seconds)
+            })
+            .unwrap_or(0);
+        let parents = info
+            .parent_ids
+            .iter()
+            .map(|id| id.to_hex().to_string())
+            .collect();
+        let branches = branch_heads.get(&info.id).cloned().unwrap_or_default();
+        commits.push(CommitSummary {
+            oid,
+            short_oid: short,
+            subject,
+            author,
+            time_secs,
+            parents,
+            branches,
+        });
+    }
+    Ok(CommitPage { commits, has_more })
+}
+
+fn local_branch_heads(
+    repo: &gix::Repository,
+) -> Result<HashMap<gix::ObjectId, Vec<String>>, GitError> {
+    let mut by_oid: HashMap<gix::ObjectId, Vec<String>> = HashMap::new();
+    let references = repo.references().map_err(gix_err)?;
+    for reference in references.local_branches().map_err(gix_err)? {
+        let mut reference = reference.map_err(gix_err)?;
+        let short = reference.name().shorten().to_string();
+        if short.is_empty() {
+            continue;
+        }
+        if let Ok(id) = reference.peel_to_id() {
+            by_oid.entry(id.detach()).or_default().push(short);
+        }
+    }
+    for names in by_oid.values_mut() {
+        names.sort();
+    }
+    Ok(by_oid)
 }

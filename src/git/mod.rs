@@ -30,6 +30,41 @@ pub(crate) enum DiffRange {
     ThreeDot,
 }
 
+/// Whether the active diff compares two branches or two explicit commits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CompareKind {
+    #[default]
+    Branches,
+    Commits,
+}
+
+/// Summary metadata for one commit in a branch's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CommitSummary {
+    /// Full lowercase hex object id.
+    pub(crate) oid: String,
+    /// Abbreviated lowercase hex object id.
+    pub(crate) short_oid: String,
+    /// First line of the commit message, trimmed.
+    pub(crate) subject: String,
+    /// Author display name.
+    pub(crate) author: String,
+    /// Commit timestamp in Unix seconds.
+    pub(crate) time_secs: i64,
+    /// Full lowercase hex object ids of parent commits.
+    pub(crate) parents: Vec<String>,
+    /// Local branch names pointing directly at this commit, sorted.
+    pub(crate) branches: Vec<String>,
+}
+
+/// One page of commits reachable from a branch or revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CommitPage {
+    pub(crate) commits: Vec<CommitSummary>,
+    /// Whether more ancestor commits exist beyond the requested limit.
+    pub(crate) has_more: bool,
+}
+
 #[derive(Debug, Error)]
 pub(crate) enum GitError {
     #[error("could not run git ({0}). Install Git and make sure it is on PATH.")]
@@ -91,6 +126,7 @@ impl FileStat {
 pub(crate) struct Repo {
     pub(crate) root: PathBuf,
     pub(crate) branches: Vec<String>,
+    pub(crate) checked_out_branch: Option<String>,
     pub(crate) default_branch: String,
     pub(crate) review_branch: String,
     pub(crate) tree: TreeNode,
@@ -157,19 +193,20 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
         || Ok(cli::default_branch(&root, &branches)),
     )?
     .value;
-    let review_branch = match prefer_gix(
+    let checked_out_branch = prefer_gix(
         || oxide::current_branch(&root),
         || Ok(cli::current_branch(&root)),
     )?
-    .value
-    {
-        Some(name) if branches.iter().any(|branch| branch == &name) => name,
+    .value;
+    let review_branch = match &checked_out_branch {
+        Some(name) if branches.iter().any(|branch| branch == name) => name.clone(),
         _ => default_branch.clone(),
     };
     let (tree, tree_truncated) = working_tree(&root);
     Ok(Repo {
         root,
         branches,
+        checked_out_branch,
         default_branch,
         review_branch,
         tree,
@@ -188,8 +225,8 @@ pub(crate) fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, 
         });
     }
     let listed = prefer_gix(
-        || oxide::name_status(root, base, review),
-        || cli::name_status(root, base, review),
+        || oxide::name_status(root, base, review, DiffRange::ThreeDot),
+        || cli::name_status(root, base, review, DiffRange::ThreeDot),
     )?;
     let three_dot = listed.value.0;
     let files = listed.value.1;
@@ -205,6 +242,56 @@ pub(crate) fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, 
         three_dot,
         note,
     })
+}
+
+/// Direct tree-to-tree diff (`base..review`) between two commits.
+pub(crate) fn compare_commits(root: &Path, base: &str, review: &str) -> Result<Compare, GitError> {
+    check_rev_name(base)?;
+    check_rev_name(review)?;
+    let short_base = short_oid(base);
+    let short_review = short_oid(review);
+    if base == review {
+        return Ok(Compare {
+            files: Vec::new(),
+            three_dot: false,
+            note: format!("Both selected commits are {short_base}, so there is no diff."),
+        });
+    }
+    let listed = prefer_gix(
+        || oxide::name_status(root, base, review, DiffRange::TwoDot),
+        || cli::name_status(root, base, review, DiffRange::TwoDot),
+    )?;
+    let files = listed.value.1;
+    let note = format!("Changes from {short_base} to {short_review}.");
+    Ok(Compare {
+        files,
+        three_dot: false,
+        note,
+    })
+}
+
+/// Up to `limit` commits reachable from `rev`, newest commit time first.
+pub(crate) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
+    check_rev_name(rev)?;
+    Ok(prefer_gix(
+        || oxide::commits(root, rev, limit),
+        || cli::commits(root, rev, limit),
+    )?
+    .value)
+}
+
+/// First 7 characters of a commit id, or the whole string when shorter.
+pub(crate) fn short_oid(oid: &str) -> &str {
+    oid.get(..7).unwrap_or(oid)
+}
+
+fn commit_subject(message: &str) -> String {
+    message
+        .lines()
+        .next()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 pub(crate) fn file_diff(

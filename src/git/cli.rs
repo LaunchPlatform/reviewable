@@ -1,5 +1,6 @@
 //! The system `git` binary. It runs only for a call gitoxide could not finish.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -7,12 +8,16 @@ use std::process::Command;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
+use super::CommitPage;
+use super::CommitSummary;
 use super::DiffRange;
 use super::GitError;
 use super::cli_output::parse_name_status_z;
 use super::cli_output::with_numstat;
+use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
+use super::short_oid;
 use super::unified::cap_diff;
 use super::unified::identical_unified;
 
@@ -125,8 +130,12 @@ pub(super) fn name_status(
     root: &Path,
     base: &str,
     review: &str,
+    range: DiffRange,
 ) -> Result<(bool, Vec<ChangedFile>), GitError> {
-    let three_dot = merge_base_exists(root, base, review);
+    let three_dot = match range {
+        DiffRange::ThreeDot => merge_base_exists(root, base, review),
+        DiffRange::TwoDot => false,
+    };
     let spec = if three_dot {
         format!("{base}...{review}")
     } else {
@@ -217,4 +226,88 @@ pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
             "unknown object format {other:?}"
         ))),
     }
+}
+
+pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
+    let branch_heads = local_branch_heads(root)?;
+    let max_count = format!("--max-count={}", limit.saturating_add(1));
+    let bytes = run(
+        root,
+        &[
+            "log",
+            "--date-order",
+            max_count.as_str(),
+            "--format=%H%x1f%P%x1f%an%x1f%ct%x1f%s%x1e",
+            rev,
+            "--",
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut commits = Vec::with_capacity(limit.min(256));
+    let mut has_more = false;
+    for record in text.split('\x1e') {
+        let record = record.trim_matches(['\n', '\r']);
+        if record.is_empty() {
+            continue;
+        }
+        if commits.len() >= limit {
+            has_more = true;
+            break;
+        }
+        let mut fields = record.splitn(5, '\x1f');
+        let Some(oid) = fields.next().map(str::trim).filter(|oid| !oid.is_empty()) else {
+            continue;
+        };
+        let parents_raw = fields.next().unwrap_or("");
+        let author = fields.next().unwrap_or("").trim().to_owned();
+        let time_secs = fields
+            .next()
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        let subject = commit_subject(fields.next().unwrap_or(""));
+        let parents = parents_raw
+            .split_whitespace()
+            .map(ToOwned::to_owned)
+            .collect();
+        let branches = branch_heads.get(oid).cloned().unwrap_or_default();
+        commits.push(CommitSummary {
+            oid: oid.to_owned(),
+            short_oid: short_oid(oid).to_owned(),
+            subject,
+            author,
+            time_secs,
+            parents,
+            branches,
+        });
+    }
+    Ok(CommitPage { commits, has_more })
+}
+
+fn local_branch_heads(root: &Path) -> Result<HashMap<String, Vec<String>>, GitError> {
+    let bytes = run(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)\t%(refname:short)",
+            "refs/heads",
+        ],
+    )?;
+    let mut by_oid: HashMap<String, Vec<String>> = HashMap::new();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let Some((oid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let oid = oid.trim();
+        let name = name.trim();
+        if !oid.is_empty() && !name.is_empty() {
+            by_oid
+                .entry(oid.to_owned())
+                .or_default()
+                .push(name.to_owned());
+        }
+    }
+    for names in by_oid.values_mut() {
+        names.sort();
+    }
+    Ok(by_oid)
 }

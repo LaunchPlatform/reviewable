@@ -148,6 +148,7 @@ mod tests {
             name: String::new(),
             review: "feature".to_owned(),
             base: "main".to_owned(),
+            compare: crate::git::CompareKind::Branches,
             split: false,
             split_ratio: 0.5,
             hunk_at: 0,
