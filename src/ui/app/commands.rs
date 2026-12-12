@@ -101,6 +101,7 @@ impl crate::ui::ReviewApp {
             Cmd::PickerEnter(path) => self.picker = Some(FolderBrowse::at(path)),
             Cmd::PickerChoose => self.picker_choose(),
             Cmd::PickerClose => self.picker = None,
+            Cmd::Cli(action) => self.apply_cli(action),
             Cmd::SideTab(tab) => self.side_tab = tab,
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
@@ -141,6 +142,69 @@ impl crate::ui::ReviewApp {
 
     fn open_picker(&mut self) {
         self.picker = Some(FolderBrowse::at(browse_start(&self.path_input)));
+    }
+
+    fn apply_cli(&mut self, action: crate::ui::CliAction) {
+        match action {
+            crate::ui::CliAction::Open => self.open_cli_install(),
+            crate::ui::CliAction::Install => self.run_install_cli(),
+            crate::ui::CliAction::Uninstall => self.run_uninstall_cli(),
+            crate::ui::CliAction::Refresh => self.refresh_cli_status(),
+            crate::ui::CliAction::Close => self.cli_dialog = None,
+        }
+    }
+
+    fn open_cli_install(&mut self) {
+        let status = crate::cli::inspect().map_err(|err| err.to_string());
+        self.cli_dialog = Some(crate::ui::CliDialog {
+            status,
+            feedback: None,
+        });
+    }
+
+    fn refresh_cli_status(&mut self) {
+        if let Some(dialog) = &mut self.cli_dialog {
+            dialog.status = crate::cli::inspect().map_err(|err| err.to_string());
+            dialog.feedback = None;
+        }
+    }
+
+    fn run_install_cli(&mut self) {
+        let feedback = match crate::cli::install() {
+            Ok(outcome) => {
+                let mut msg = format!(
+                    "Installed '{}' at {}.",
+                    crate::cli::COMMAND_NAME,
+                    outcome.install_path.display()
+                );
+                if outcome.updated_user_path == crate::cli::PathUpdate::AddedToUserPath {
+                    msg.push_str(" Open a new terminal to use it.");
+                }
+                crate::ui::cli_install::CliFeedback::Success(msg)
+            }
+            Err(err) => crate::ui::cli_install::CliFeedback::Error(err.to_string()),
+        };
+        let status = crate::cli::inspect().map_err(|err| err.to_string());
+        self.cli_dialog = Some(crate::ui::CliDialog {
+            status,
+            feedback: Some(feedback),
+        });
+    }
+
+    fn run_uninstall_cli(&mut self) {
+        let feedback = match crate::cli::uninstall() {
+            Ok(removed) => crate::ui::cli_install::CliFeedback::Success(format!(
+                "Removed '{}' from {}.",
+                crate::cli::COMMAND_NAME,
+                removed.display()
+            )),
+            Err(err) => crate::ui::cli_install::CliFeedback::Error(err.to_string()),
+        };
+        let status = crate::cli::inspect().map_err(|err| err.to_string());
+        self.cli_dialog = Some(crate::ui::CliDialog {
+            status,
+            feedback: Some(feedback),
+        });
     }
 
     fn refresh_if_open(&mut self) {

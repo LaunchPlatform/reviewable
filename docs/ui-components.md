@@ -15,6 +15,7 @@ src/ui/explain.rs          Explain panel, ExplainUiState, the change classifiers
 src/ui/call_path.rs        call-path diagram and path rows, CallPathView
 src/ui/notes.rs            notes window, inline note blocks
 src/ui/folder_picker.rs    the "Open folder" window
+src/ui/cli_install.rs      the optional `revw` CLI command installer window
 src/ui/app/events.rs       every component event to Cmd, in one place
 src/ui/fixtures.rs         shared fixture data (cfg test or feature "storybook")
 src/ui/stories/            one file of stories per component, Story registry, Browser
@@ -49,6 +50,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Notes window (`notes::notes_window`) | `&[Note]` | `NotesEvent::{MarkSubmitted, Close}` | Notes window; Empty notes window |
 | Inline note block (`notes::paint_inline_block`) | `NoteUi` (mutable) | edits `NoteUi` in place | Inline saved notes; Inline draft |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { current, listing }` | `FolderPickerEvent::{Up, Enter, Choose, Close}` | Home folder; Empty folder; Unreadable folder; Long listing |
+| CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint }` | `CliInstallEvent::{Install, Uninstall, Refresh, Close}` | Not installed; Installed; Not on PATH; Outdated target; Conflict on PATH |
 
 The storybook lists the groups in that order, top to bottom of the review window.
 

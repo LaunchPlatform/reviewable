@@ -72,6 +72,30 @@ GitHub Actions builds installers for macOS (Apple Silicon `.dmg`), Windows (x64 
 
 macOS `.dmg` bundles are ad-hoc signed and Windows `.exe` installers are unsigned, so macOS Gatekeeper or Windows SmartScreen may prompt before first launch.
 
+## Shell command (`revw`)
+
+After installing Reviewable, you can optionally install the `revw` shell command so you can launch the GUI directly from any terminal (similar to `code` or `cursor`):
+
+```bash
+revw                # open Reviewable in the current folder
+revw /path/to/repo  # open Reviewable in another folder
+revw --wait         # keep the terminal attached until the window closes
+```
+
+### Installing or uninstalling `revw`
+
+- **From the app**: Click **CLI** in the top bar, then click **Install 'revw'** (or **Uninstall 'revw'**).
+- **From a terminal**: Run `reviewable --install-cli` (or `reviewable --uninstall-cli` / `reviewable --cli-status`). On macOS this is `/Applications/Reviewable.app/Contents/MacOS/reviewable --install-cli`.
+- **Windows installer**: You can also enable the optional **Install optional 'revw' shell command** checkbox during setup.
+
+Install locations:
+
+- **macOS**: `/usr/local/bin/revw` (prompts for administrator authorization only if `/usr/local/bin` is not writable).
+- **Linux**: `~/.local/bin/revw` (no root required; the CLI dialog shows the `PATH` export line if `~/.local/bin` is not yet on `PATH`).
+- **Windows**: `%LOCALAPPDATA%\Reviewable\bin\revw.cmd` (or `{app}\bin\revw.cmd` when selected in the installer) and adds that folder to `PATH`.
+
+Reviewable marks its launcher script and refuses to overwrite or remove an existing unmanaged `revw` binary on `PATH`.
+
 ## License
 
 MIT. See [LICENSE](LICENSE). Third-party icon notices are in [assets/icons/seti/NOTICE](assets/icons/seti/NOTICE).

@@ -4,6 +4,7 @@
 
 mod app;
 mod call_path;
+mod cli_install;
 mod explain;
 mod file_icons;
 pub mod find;
@@ -48,6 +49,7 @@ pub struct ReviewApp {
     path_edit_id: Option<egui::Id>,
     jump: Option<JumpMotion>,
     picker: Option<app::FolderBrowse>,
+    cli_dialog: Option<CliDialog>,
     hover: Option<Hover>,
     code: CodeState,
     index_wait: Option<IndexWait>,
@@ -113,6 +115,20 @@ struct NoteFlags {
     draft_scroll: bool,
     /// Focus the draft editor once it has been painted.
     draft_focus: bool,
+}
+
+struct CliDialog {
+    status: Result<crate::cli::CliStatus, String>,
+    feedback: Option<cli_install::CliFeedback>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CliAction {
+    Open,
+    Install,
+    Uninstall,
+    Refresh,
+    Close,
 }
 
 struct IndexWait {
@@ -498,6 +514,7 @@ enum Cmd {
     PickerEnter(PathBuf),
     PickerChoose,
     PickerClose,
+    Cli(CliAction),
     CycleEdge {
         from: String,
         to: String,

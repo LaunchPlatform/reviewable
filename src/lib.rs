@@ -1,6 +1,7 @@
 //! Desktop code-review application built on `eframe`/`egui` and [`reviewable_model`].
 
 mod analysis;
+pub mod cli;
 mod diff;
 mod git;
 mod graph;

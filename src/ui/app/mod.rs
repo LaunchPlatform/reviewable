@@ -45,6 +45,7 @@ impl super::ReviewApp {
             path_edit_id: None,
             jump: None,
             picker: None,
+            cli_dialog: None,
             hover: None,
             code: CodeState::default(),
             index_wait: None,
@@ -108,6 +109,16 @@ impl super::ReviewApp {
             }
             if self.session.is_some() && ui.button("Refresh").clicked() {
                 cmds.push(Cmd::Refresh);
+            }
+            if ui
+                .button("CLI")
+                .on_hover_text(format!(
+                    "Install or manage the optional '{}' shell command",
+                    crate::cli::COMMAND_NAME
+                ))
+                .clicked()
+            {
+                cmds.push(Cmd::Cli(super::CliAction::Open));
             }
             if let Some(session) = &self.session {
                 events::branches(ui, session, cmds);
@@ -715,6 +726,7 @@ impl super::ReviewApp {
         };
         self.update_hover_toolbar(ui, pointer, hit, drag, cmds);
         events::folder_picker(ui, self.picker.as_ref(), cmds);
+        events::cli_install(ui, self.cli_dialog.as_ref(), cmds);
         if self.note_flags.open {
             events::notes_window(ui, &self.notes, cmds);
         }

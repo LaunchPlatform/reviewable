@@ -5,6 +5,7 @@
 //! [`StoryState`] next to the component's other stories and listing it in [`all`].
 
 mod call_path;
+mod cli_install;
 mod explain;
 mod find;
 mod folder_picker;
@@ -53,6 +54,7 @@ pub fn all() -> Vec<Story> {
         call_path::stories(),
         notes::stories(),
         folder_picker::stories(),
+        cli_install::stories(),
         trust::stories(),
     ]
     .concat()

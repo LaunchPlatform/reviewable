@@ -45,9 +45,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "addtopath"; Description: "Add Reviewable to PATH (allows running reviewable from a terminal)"; GroupDescription: "Other tasks:"
+Name: "installrevw"; Description: "Install optional 'revw' shell command (run revw to open the current folder)"; GroupDescription: "Other tasks:"; Flags: unchecked
 
 [Files]
 Source: "{#BinaryPath}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "revw.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion; Tasks: installrevw
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\assets\icons\seti\NOTICE"; DestDir: "{app}"; DestName: "SETI-ICONS-NOTICE.txt"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
@@ -155,8 +157,13 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
-    EnvAddPath(ExpandConstant('{app}'));
+  if CurStep = ssPostInstall then
+  begin
+    if WizardIsTaskSelected('addtopath') then
+      EnvAddPath(ExpandConstant('{app}'));
+    if WizardIsTaskSelected('installrevw') then
+      EnvAddPath(ExpandConstant('{app}\bin'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -164,5 +171,8 @@ begin
   // Run in usUninstall so Inno Setup's ChangesEnvironment WM_SETTINGCHANGE broadcast
   // (during PerformUninstall) picks up the updated registry value.
   if CurUninstallStep = usUninstall then
+  begin
     EnvRemovePath(ExpandConstant('{app}'));
+    EnvRemovePath(ExpandConstant('{app}\bin'));
+  end;
 end;
