@@ -136,13 +136,25 @@ impl SymbolIndex {
         marks
     }
 
-    fn hovered_symbol(&self, path: &str, line: u32, byte_col: u32, name: &str) -> Option<usize> {
+    pub(super) fn hovered_symbol(
+        &self,
+        path: &str,
+        line: u32,
+        byte_col: u32,
+        name: &str,
+    ) -> Option<usize> {
         let file_index = *self.file_at.get(path)?;
         let file = self.files.get(file_index)?;
         let byte = byte_for(&file.model, Some(line), Some(byte_col));
         match defined_at(&file.model, byte, name) {
             Defined::One(id) => {
-                return self.symbol_position(u32::try_from(file_index).ok()?, id);
+                let pos = self.symbol_position(u32::try_from(file_index).ok()?, id)?;
+                if self.symbols.get(pos).is_some_and(|sym| sym.kind == "impl")
+                    && let Some(ty) = self.unique_type_for_impl(name)
+                {
+                    return Some(ty);
+                }
+                return Some(pos);
             }
             Defined::Many => return None,
             Defined::None => {}
@@ -165,15 +177,59 @@ impl SymbolIndex {
             SourceAt::Code => {}
         }
         let resolved = self.resolve_at_byte(name, path, line, byte_col)?;
-        if !resolved.unique {
-            return None;
-        }
+        let target = if resolved.unique {
+            resolved.best
+        } else {
+            let mut non_impl = std::iter::once(resolved.best)
+                .chain(resolved.alternatives.iter().copied())
+                .filter(|sym| sym.kind != "impl");
+            let first = non_impl.next()?;
+            if non_impl.next().is_some() {
+                return None;
+            }
+            first
+        };
         if self.role_at(path, line, byte_col) == NameRole::Field && !sole_field(&file.model, name) {
             return None;
         }
+        if target.kind == "impl"
+            && let Some(ty) = self.unique_type_for_impl(name)
+        {
+            return Some(ty);
+        }
+        if target.address.is_empty() {
+            if super::modules::is_path_keyword(name) {
+                return None;
+            }
+            return self.symbols.iter().position(|item| {
+                !item.address.is_empty()
+                    && item.path == target.path
+                    && item.start_line == target.start_line
+                    && item.name == target.name
+            });
+        }
         self.symbols
             .iter()
-            .position(|item| item.address == resolved.best.address)
+            .position(|item| item.address == target.address)
+    }
+
+    pub(super) fn unique_type_for_impl(&self, name: &str) -> Option<usize> {
+        let mut found = None;
+        for (index, symbol) in self.symbols.iter().enumerate() {
+            if symbol.name != name
+                || symbol.address.is_empty()
+                || symbol.kind == "impl"
+                || symbol.kind == super::BINDING
+                || symbol.is_field()
+            {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(index);
+        }
+        found
     }
 
     /// The one parameter or other binding of the function this doc comment documents.
@@ -267,7 +323,7 @@ fn sole_field(file: &PackedFile, name: &str) -> bool {
         == 1
 }
 
-fn name_range(file: &PackedFile, id: u32) -> Option<(u32, u32)> {
+pub(super) fn name_range(file: &PackedFile, id: u32) -> Option<(u32, u32)> {
     let symbol = file.symbols.get(crate::idx(id))?;
     let name = file.strings.get(crate::idx(symbol.name))?;
     let end = symbol

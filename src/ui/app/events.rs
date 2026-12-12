@@ -61,15 +61,25 @@ pub(in crate::ui) fn hover_toolbar(
     let props = HoverToolbarProps {
         token: hover.token,
         previous: hover.bar,
+        actions: hover.toolbar,
     };
     let report = crate::ui::hover_toolbar::show(ui, &props);
-    if report.event == Some(HoverToolbarEvent::CallPath) {
-        cmds.push(Cmd::CallPath {
+    match report.event {
+        Some(HoverToolbarEvent::CallPath) => cmds.push(Cmd::CallPath {
             name: hover.name.clone(),
             file: hover.file.clone(),
             line: hover.line,
             explain: hover.explain,
-        });
+        }),
+        Some(HoverToolbarEvent::References) => cmds.push(Cmd::References {
+            name: hover.name.clone(),
+            file: hover.file.clone(),
+            line: hover.line,
+            column: hover.column,
+            role: hover.role,
+            explain: hover.explain,
+        }),
+        None => {}
     }
     Some(report.rect)
 }
@@ -221,6 +231,46 @@ pub(in crate::ui) fn explain(
                 name,
                 address,
                 pane,
+            }),
+            ExplainEvent::OpenReference {
+                path,
+                line,
+                start_col,
+                end_col,
+                name,
+                address,
+                pane: _,
+            } => cmds.push(Cmd::OpenReference {
+                path,
+                line,
+                start_col,
+                end_col,
+                name,
+                address,
+            }),
+            ExplainEvent::ShowReferences {
+                name,
+                file,
+                line,
+                pane,
+            } => cmds.push(Cmd::References {
+                name,
+                file,
+                line,
+                column: None,
+                role: crate::symbols::NameRole::Value,
+                explain: Some(pane),
+            }),
+            ExplainEvent::ShowCallPath {
+                name,
+                file,
+                line,
+                pane,
+            } => cmds.push(Cmd::CallPath {
+                name,
+                file,
+                line,
+                explain: Some(pane),
             }),
             ExplainEvent::CycleEdge { from, to, pane } => {
                 cmds.push(Cmd::CycleEdge { from, to, pane });

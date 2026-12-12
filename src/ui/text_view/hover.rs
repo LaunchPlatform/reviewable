@@ -28,16 +28,21 @@ pub(in crate::ui) struct HoverHit {
     pub name: String,
     pub file: String,
     pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub role: crate::symbols::NameRole,
     pub start: usize,
     pub end: usize,
     pub side: u8,
     pub token: egui::Rect,
-    pub toolbar_ok: bool,
+    pub toolbar: crate::ui::hover_toolbar::HoverToolbarActions,
     pub explain: Option<crate::ui::explain::ExplainPane>,
 }
 
 fn same_hover(hover: &crate::ui::Hover, hit: &HoverHit) -> bool {
-    hover.name == hit.name && hover.file == hit.file && hover.line == hit.line
+    hover.name == hit.name
+        && hover.file == hit.file
+        && hover.line == hit.line
+        && hover.start == hit.start
 }
 
 fn hover_contains(hover: &crate::ui::Hover, pos: egui::Pos2) -> bool {
@@ -90,11 +95,13 @@ pub(in crate::ui) fn settle_hover(
             && same_hover(hover, hit)
         {
             hover.token = hit.token;
+            hover.column = hit.column;
+            hover.role = hit.role;
             hover.start = hit.start;
             hover.end = hit.end;
             hover.side = hit.side;
             hover.explain = hit.explain;
-            hover.toolbar = hit.toolbar_ok;
+            hover.toolbar = hit.toolbar;
         }
         return current;
     }
@@ -103,12 +110,14 @@ pub(in crate::ui) fn settle_hover(
             name: hit.name,
             file: hit.file,
             line: hit.line,
+            column: hit.column,
+            role: hit.role,
             start: hit.start,
             end: hit.end,
             side: hit.side,
             token: hit.token,
             bar: None,
-            toolbar: hit.toolbar_ok,
+            toolbar: hit.toolbar,
             explain: hit.explain,
         });
     }

@@ -15,10 +15,14 @@ use crate::shell::ViewKind;
 use crate::shell::ViewSnapshot;
 use crate::symbols::CallPath;
 use crate::symbols::CallSite;
+use crate::symbols::ReferenceKind;
+use crate::symbols::ReferenceList;
 use crate::symbols::Symbol;
 use crate::symbols::SymbolIndex;
+use crate::symbols::SymbolReference;
 use crate::ui::CursorInfo;
 use crate::ui::call_path::CallPathView;
+use crate::ui::references::ReferencesView;
 use crate::worktree::TreeNode;
 
 /// One hunk with `regions` added lines, each after a kept line. Every added
@@ -245,6 +249,113 @@ pub(in crate::ui) fn call_path(target: &str, chains: &[&[&str]]) -> CallPath {
 /// [`call_path`] laid out against an empty index, the way the app stores it.
 pub(in crate::ui) fn call_path_view(target: &str, chains: &[&[&str]]) -> CallPathView {
     CallPathView::new(call_path(target, chains), &SymbolIndex::default())
+}
+
+/// Sample cross-file references for a function, including production and test calls.
+pub(in crate::ui) fn function_references_view() -> ReferencesView {
+    ReferencesView::new(ReferenceList {
+        target: "parse".to_owned(),
+        kind: "function".to_owned(),
+        address: "reviewable://worktree/src/parser.rs#sym/fn:parse@b1".to_owned(),
+        path: "src/parser.rs".to_owned(),
+        line: 1,
+        is_function: true,
+        definitions: 1,
+        references: vec![
+            SymbolReference {
+                path: "src/parser.rs".to_owned(),
+                line: 18,
+                start_col: 12,
+                end_col: 17,
+                kind: ReferenceKind::Call,
+                enclosing: Some("parse_all".to_owned()),
+                test: false,
+                line_text: "    let ast = parse(input, true);".to_owned(),
+                address: "reviewable://worktree/src/parser.rs#ref=b200..b205".to_owned(),
+            },
+            SymbolReference {
+                path: "src/driver.rs".to_owned(),
+                line: 4,
+                start_col: 18,
+                end_col: 23,
+                kind: ReferenceKind::Import,
+                enclosing: None,
+                test: false,
+                line_text: "use crate::parser::parse;".to_owned(),
+                address: "reviewable://worktree/src/driver.rs#ref=b40..b45".to_owned(),
+            },
+            SymbolReference {
+                path: "src/driver.rs".to_owned(),
+                line: 27,
+                start_col: 8,
+                end_col: 13,
+                kind: ReferenceKind::Call,
+                enclosing: Some("compile".to_owned()),
+                test: false,
+                line_text: "        parse(source, opts.strict)".to_owned(),
+                address: "reviewable://worktree/src/driver.rs#ref=b310..b315".to_owned(),
+            },
+            SymbolReference {
+                path: "src/parser.rs".to_owned(),
+                line: 42,
+                start_col: 14,
+                end_col: 19,
+                kind: ReferenceKind::Call,
+                enclosing: Some("parses_empty_input".to_owned()),
+                test: true,
+                line_text: "    assert!(parse(\"\", false).is_empty());".to_owned(),
+                address: "reviewable://worktree/src/parser.rs#ref=b510..b515".to_owned(),
+            },
+        ],
+    })
+}
+
+/// Sample references for a local variable with reads and writes.
+pub(in crate::ui) fn variable_references_view() -> ReferencesView {
+    ReferencesView::new(ReferenceList {
+        target: "total".to_owned(),
+        kind: "binding".to_owned(),
+        address: "reviewable://worktree/src/calc.rs#sym/var:total@b32".to_owned(),
+        path: "src/calc.rs".to_owned(),
+        line: 3,
+        is_function: false,
+        definitions: 1,
+        references: vec![
+            SymbolReference {
+                path: "src/calc.rs".to_owned(),
+                line: 5,
+                start_col: 8,
+                end_col: 13,
+                kind: ReferenceKind::Write,
+                enclosing: Some("sum_items".to_owned()),
+                test: false,
+                line_text: "        total += item.amount;".to_owned(),
+                address: "reviewable://worktree/src/calc.rs#ref=b70..b75".to_owned(),
+            },
+            SymbolReference {
+                path: "src/calc.rs".to_owned(),
+                line: 8,
+                start_col: 7,
+                end_col: 12,
+                kind: ReferenceKind::Read,
+                enclosing: Some("sum_items".to_owned()),
+                test: false,
+                line_text: "    if total > limit {".to_owned(),
+                address: "reviewable://worktree/src/calc.rs#ref=b110..b115".to_owned(),
+            },
+            SymbolReference {
+                path: "src/calc.rs".to_owned(),
+                line: 11,
+                start_col: 4,
+                end_col: 9,
+                kind: ReferenceKind::Read,
+                enclosing: Some("sum_items".to_owned()),
+                test: false,
+                line_text: "    total".to_owned(),
+                address: "reviewable://worktree/src/calc.rs#ref=b145..b150".to_owned(),
+            },
+        ],
+    })
 }
 
 /// Three paths into `target`. `main` and `other` both pass through `helper`,

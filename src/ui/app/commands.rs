@@ -18,6 +18,24 @@ struct GotoTarget<'a> {
     explain: Option<crate::ui::explain::ExplainPane>,
 }
 
+struct ReferencesQuery<'a> {
+    name: &'a str,
+    file: &'a str,
+    line: Option<u32>,
+    column: Option<u32>,
+    role: crate::symbols::NameRole,
+    explain: Option<crate::ui::explain::ExplainPane>,
+}
+
+struct ReferenceJump<'a> {
+    path: &'a str,
+    line: u32,
+    start_col: usize,
+    end_col: usize,
+    name: &'a str,
+    address: &'a str,
+}
+
 impl crate::ui::ReviewApp {
     pub(in crate::ui) fn apply(&mut self, cmd: Cmd) {
         match cmd {
@@ -27,27 +45,45 @@ impl crate::ui::ReviewApp {
             Cmd::Review(branch) => self.set_review(branch),
             Cmd::Base(branch) => self.set_base(branch),
             Cmd::Change { path, new_tab } => {
-                self.open_nav_target(
-                    &path,
-                    JumpSource::Diff,
-                    if new_tab {
-                        TabTarget::NewTab
-                    } else {
-                        TabTarget::Current
-                    },
-                );
+                let target = if new_tab {
+                    TabTarget::NewTab
+                } else {
+                    TabTarget::Current
+                };
+                self.open_nav_target(&path, JumpSource::Diff, target);
             }
             Cmd::File { path, new_tab } => {
-                self.open_nav_target(
-                    &path,
-                    JumpSource::File,
-                    if new_tab {
-                        TabTarget::NewTab
-                    } else {
-                        TabTarget::Current
-                    },
-                );
+                let target = if new_tab {
+                    TabTarget::NewTab
+                } else {
+                    TabTarget::Current
+                };
+                self.open_nav_target(&path, JumpSource::File, target);
             }
+            Cmd::PickerUp => self.picker_up(),
+            Cmd::PickerEnter(path) => self.picker = Some(FolderBrowse::at(path)),
+            Cmd::PickerChoose => self.picker_choose(),
+            Cmd::PickerClose => self.picker = None,
+            Cmd::SideTab(tab) => self.side_tab = tab,
+            Cmd::Back => self.go_back_tab(),
+            Cmd::Forward => self.go_forward_tab(),
+            Cmd::SelectEarlier(index) => self.select_earlier_visit(index),
+            Cmd::SelectLater(index) => self.select_later_visit(index),
+            Cmd::SelectTab(index) => self.select_tab(index),
+            Cmd::CloseTab(index) => self.close_tab(index),
+            Cmd::RevealHunk { line, row, nav } => self.apply_reveal_hunk(line, row, nav),
+            Cmd::FileNote => self.open_file_note_draft(),
+            Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
+            Cmd::CloseNotes => self.note_flags.open = false,
+            Cmd::MarkSubmitted(index) => self.mark_note_submitted(index),
+            Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
+            Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
+            other => self.apply_symbol_cmd(other),
+        }
+    }
+
+    fn apply_symbol_cmd(&mut self, cmd: Cmd) {
+        match cmd {
             Cmd::Focus {
                 name,
                 file,
@@ -89,6 +125,21 @@ impl crate::ui::ReviewApp {
                 line,
                 explain,
             } => self.store_call_path(&name, &file, line, explain),
+            Cmd::References {
+                name,
+                file,
+                line,
+                column,
+                role,
+                explain,
+            } => self.store_references(&ReferencesQuery {
+                name: &name,
+                file: &file,
+                line,
+                column,
+                role,
+                explain,
+            }),
             Cmd::OpenSymbol {
                 path,
                 line,
@@ -96,25 +147,23 @@ impl crate::ui::ReviewApp {
                 address,
                 pane,
             } => self.apply_open_symbol(&path, line, &name, address, pane),
+            Cmd::OpenReference {
+                path,
+                line,
+                start_col,
+                end_col,
+                name,
+                address,
+            } => self.apply_open_reference(&ReferenceJump {
+                path: &path,
+                line,
+                start_col,
+                end_col,
+                name: &name,
+                address: &address,
+            }),
             Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
-            Cmd::PickerUp => self.picker_up(),
-            Cmd::PickerEnter(path) => self.picker = Some(FolderBrowse::at(path)),
-            Cmd::PickerChoose => self.picker_choose(),
-            Cmd::PickerClose => self.picker = None,
-            Cmd::SideTab(tab) => self.side_tab = tab,
-            Cmd::Back => self.go_back_tab(),
-            Cmd::Forward => self.go_forward_tab(),
-            Cmd::SelectEarlier(index) => self.select_earlier_visit(index),
-            Cmd::SelectLater(index) => self.select_later_visit(index),
-            Cmd::SelectTab(index) => self.select_tab(index),
-            Cmd::CloseTab(index) => self.close_tab(index),
-            Cmd::RevealHunk { line, row, nav } => self.apply_reveal_hunk(line, row, nav),
-            Cmd::FileNote => self.open_file_note_draft(),
-            Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
-            Cmd::CloseNotes => self.note_flags.open = false,
-            Cmd::MarkSubmitted(index) => self.mark_note_submitted(index),
-            Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
-            Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
+            _ => {}
         }
     }
 
@@ -222,6 +271,67 @@ impl crate::ui::ReviewApp {
             expanded = false;
         }
         self.explain_ui.expanded = expanded;
+    }
+
+    fn store_references(&mut self, query: &ReferencesQuery<'_>) {
+        let outcome = self.session.as_ref().map(|session| {
+            if !session.index_ready {
+                return Err("The index is still running.".to_owned());
+            }
+            let from_file = if query.file.is_empty() {
+                match &session.center {
+                    Center::Diff { path, .. } | Center::File { path, .. } => path.clone(),
+                    Center::None => String::new(),
+                }
+            } else {
+                query.file.to_owned()
+            };
+            let at = query.line.or(session.highlight_line);
+            let Some(symbol) = session.index.resolve_symbol_for_references(
+                query.name,
+                &from_file,
+                at,
+                query.column,
+                query.role,
+            ) else {
+                return Err("No unique symbol resolved for that name.".to_owned());
+            };
+            Ok(session.index.references_for(&symbol.address))
+        });
+        match outcome {
+            Some(Ok(list)) => {
+                let pane = query
+                    .explain
+                    .unwrap_or(crate::ui::explain::ExplainPane::Current);
+                if let Some(session) = &mut self.session {
+                    let view = crate::ui::references::ReferencesView::new(list);
+                    crate::ui::explain::place_references(&mut session.explain, pane, view);
+                }
+                self.explain_ui.open = true;
+                self.error = None;
+            }
+            Some(Err(message)) => self.error = Some(message),
+            None => {}
+        }
+    }
+
+    fn apply_open_reference(&mut self, reference: &ReferenceJump<'_>) {
+        let source = if self
+            .session
+            .as_ref()
+            .is_some_and(|session| matches!(session.center, Center::Diff { .. }))
+        {
+            JumpSource::Diff
+        } else {
+            JumpSource::File
+        };
+        let mut dest = self.jumped_view(reference.path, reference.line, reference.name, source);
+        if reference.address.starts_with("reviewable://") {
+            reference.address.clone_into(&mut dest.address);
+        }
+        self.navigate(&dest, TabTarget::Current);
+        self.jump_span = Some((reference.start_col, reference.end_col));
+        self.explain_ui.expanded = false;
     }
 
     fn apply_reveal_hunk(&mut self, line: u32, row: u32, nav: Option<u32>) {

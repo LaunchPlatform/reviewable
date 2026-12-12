@@ -412,6 +412,17 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
+            if menu_offers_references(env.index, &ident) && ui.button("References").clicked() {
+                env.code.menu_pick = Some(MenuPick::References {
+                    name: ident.name.clone(),
+                    file: ident.file.clone(),
+                    line: ident.line,
+                    column: ident.column,
+                    role: ident.role,
+                    explain: ident.explain,
+                });
+                ui.close();
+            }
             if ui.button("Open definition").clicked() {
                 env.code.menu_pick = Some(MenuPick::Open {
                     name: ident.name.clone(),
@@ -734,6 +745,25 @@ fn menu_offers_call_path(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool
         );
     }
     index.shows_toolbar(
+        &ident.name,
+        &ident.file,
+        ident.line,
+        ident.column,
+        ident.role,
+    )
+}
+
+/// References apply to any uniquely resolved symbol (functions, bindings, types, constants, fields).
+fn menu_offers_references(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool {
+    let Some(index) = index else {
+        return false;
+    };
+    if ident.removed_line.is_some() {
+        return index
+            .resolve_symbol_for_references(&ident.name, &ident.file, None, None, ident.role)
+            .is_some();
+    }
+    index.shows_references(
         &ident.name,
         &ident.file,
         ident.line,

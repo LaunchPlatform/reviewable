@@ -79,6 +79,19 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "With references",
+            make: || {
+                let mut panes = both_sides();
+                crate::ui::explain::place_references(
+                    &mut panes,
+                    ExplainPane::Current,
+                    fixtures::function_references_view(),
+                );
+                Box::new(Fixture::new(panes, Some(DIFF)))
+            },
+        },
+        Story {
+            group: GROUP,
             name: "Many definitions",
             make: || {
                 let mut cursor = parse_cursor();

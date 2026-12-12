@@ -8,6 +8,9 @@ use super::CursorInfo;
 use super::call_path::CallPathEvent;
 use super::call_path::CallPathProps;
 use super::call_path::CallPathView;
+use super::references::ReferencesEvent;
+use super::references::ReferencesProps;
+use super::references::ReferencesView;
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
 use crate::symbols::SymbolIndex;
@@ -74,6 +77,10 @@ pub(super) struct ExplainPanes {
     pub(super) current_path: Option<CallPathView>,
     /// Call path for the structure before the commit.
     pub(super) before_path: Option<CallPathView>,
+    /// References list for the current commit. Independent of `before_refs`.
+    pub(super) current_refs: Option<ReferencesView>,
+    /// References list for the structure before the commit.
+    pub(super) before_refs: Option<ReferencesView>,
 }
 
 /// The symbol a link selected, after expanded mode has been left.
@@ -116,7 +123,11 @@ impl ExplainUiState {
             ExplainEvent::Expand => self.expanded = true,
             ExplainEvent::Restore => self.expanded = false,
             ExplainEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
-            ExplainEvent::OpenSymbol { .. } | ExplainEvent::CycleEdge { .. } => return false,
+            ExplainEvent::OpenSymbol { .. }
+            | ExplainEvent::OpenReference { .. }
+            | ExplainEvent::ShowReferences { .. }
+            | ExplainEvent::ShowCallPath { .. }
+            | ExplainEvent::CycleEdge { .. } => return false,
         }
         true
     }
@@ -150,6 +161,27 @@ pub(in crate::ui) enum ExplainEvent {
         line: u32,
         name: String,
         address: String,
+        pane: ExplainPane,
+    },
+    OpenReference {
+        path: String,
+        line: u32,
+        start_col: usize,
+        end_col: usize,
+        name: String,
+        address: String,
+        pane: ExplainPane,
+    },
+    ShowReferences {
+        name: String,
+        file: String,
+        line: Option<u32>,
+        pane: ExplainPane,
+    },
+    ShowCallPath {
+        name: String,
+        file: String,
+        line: Option<u32>,
         pane: ExplainPane,
     },
     CycleEdge {
@@ -246,11 +278,17 @@ pub(super) fn place_explain_focus(
     place_explain_click(panes, pane.unwrap_or(ExplainPane::Current), info);
 }
 
-/// Write one side's call path. The other side's graph stays.
+/// Write one side's call path. The other side's view stays.
 pub(super) fn place_call_path(panes: &mut ExplainPanes, pane: ExplainPane, path: CallPathView) {
     match pane {
-        ExplainPane::Current => panes.current_path = Some(path),
-        ExplainPane::Before => panes.before_path = Some(path),
+        ExplainPane::Current => {
+            panes.current_path = Some(path);
+            panes.current_refs = None;
+        }
+        ExplainPane::Before => {
+            panes.before_path = Some(path);
+            panes.before_refs = None;
+        }
     }
 }
 
@@ -258,6 +296,27 @@ pub(super) fn call_path_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&C
     match pane {
         ExplainPane::Current => panes.current_path.as_ref(),
         ExplainPane::Before => panes.before_path.as_ref(),
+    }
+}
+
+/// Write one side's references list. The other side's view stays.
+pub(super) fn place_references(panes: &mut ExplainPanes, pane: ExplainPane, refs: ReferencesView) {
+    match pane {
+        ExplainPane::Current => {
+            panes.current_refs = Some(refs);
+            panes.current_path = None;
+        }
+        ExplainPane::Before => {
+            panes.before_refs = Some(refs);
+            panes.before_path = None;
+        }
+    }
+}
+
+pub(super) fn references_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&ReferencesView> {
+    match pane {
+        ExplainPane::Current => panes.current_refs.as_ref(),
+        ExplainPane::Before => panes.before_refs.as_ref(),
     }
 }
 
@@ -694,6 +753,64 @@ impl ExplainEvent {
             CallPathEvent::CycleEdge { from, to } => Self::CycleEdge { from, to, pane },
         }
     }
+
+    fn from_references(pane: ExplainPane, event: ReferencesEvent) -> Self {
+        match event {
+            ReferencesEvent::Reference {
+                path,
+                line,
+                start_col,
+                end_col,
+                name,
+                address,
+            } => Self::OpenReference {
+                path,
+                line,
+                start_col,
+                end_col,
+                name,
+                address,
+                pane,
+            },
+            ReferencesEvent::Definition {
+                path,
+                line,
+                name,
+                address,
+            } => Self::OpenSymbol {
+                path,
+                line,
+                name,
+                address,
+                pane,
+            },
+            ReferencesEvent::CallPath { path, line, name } => Self::ShowCallPath {
+                name,
+                file: path,
+                line: Some(line),
+                pane,
+            },
+        }
+    }
+}
+
+/// One pane's references list.
+fn show_references(
+    ui: &mut egui::Ui,
+    view: &ReferencesView,
+    pane: ExplainPane,
+    events: &mut Vec<ExplainEvent>,
+) {
+    let props = ReferencesProps { view };
+    let report = ui
+        .push_id(pane_salt(pane), |ui| super::references::show(ui, &props))
+        .inner;
+    events.extend(
+        report
+            .events
+            .into_iter()
+            .map(|event| ExplainEvent::from_references(pane, event)),
+    );
 }
 
 /// One pane's diagram. Returns the box under the pointer.
@@ -769,15 +886,33 @@ pub(super) fn show_cursor(
         if let Some(enclosing) = &best.enclosing {
             ui.label(format!("Inside {enclosing}"));
         }
-        if ui.button("Open definition").clicked() {
-            events.push(ExplainEvent::OpenSymbol {
-                path: best.path.clone(),
-                line: best.start_line,
-                name: best.name.clone(),
-                address: best.address.clone(),
-                pane,
-            });
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Open definition").clicked() {
+                events.push(ExplainEvent::OpenSymbol {
+                    path: best.path.clone(),
+                    line: best.start_line,
+                    name: best.name.clone(),
+                    address: best.address.clone(),
+                    pane,
+                });
+            }
+            if !best.address.is_empty() && ui.button("References").clicked() {
+                events.push(ExplainEvent::ShowReferences {
+                    name: best.name.clone(),
+                    file: best.path.clone(),
+                    line: Some(best.start_line),
+                    pane,
+                });
+            }
+            if best.is_function() && !best.address.is_empty() && ui.button("Call path").clicked() {
+                events.push(ExplainEvent::ShowCallPath {
+                    name: best.name.clone(),
+                    file: best.path.clone(),
+                    line: Some(best.start_line),
+                    pane,
+                });
+            }
+        });
     } else {
         ui.label(format!("No definition named {}.", cursor.query));
     }
@@ -873,6 +1008,14 @@ fn paint_pane(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
+            if let Some(refs) = references_in(paint.panes, pane) {
+                show_references(ui, refs, pane, events);
+                if let Some(cursor) = cursor_in(paint.panes, pane) {
+                    ui.separator();
+                    show_cursor_line(ui, cursor);
+                }
+                return;
+            }
             match cursor_in(paint.panes, pane) {
                 Some(cursor) => show_cursor(ui, cursor, pane, paint.file, paint.lines, events),
                 None => {
@@ -1019,10 +1162,13 @@ fn show_frame(
         return None;
     };
     let panes = repo.panes;
-    let has_path = panes.current_path.is_some() || panes.before_path.is_some();
+    let has_inspection = panes.current_path.is_some()
+        || panes.before_path.is_some()
+        || panes.current_refs.is_some()
+        || panes.before_refs.is_some();
     let (file, lines) = repo.diff.unwrap_or(("", &[]));
     if state.expanded || repo.diff.is_some() {
-        if !has_path && paint_index_status(ui, repo) {
+        if !has_inspection && paint_index_status(ui, repo) {
             ui.separator();
         }
         let layout = explain_layout(expansion);
@@ -1039,12 +1185,12 @@ fn show_frame(
             events,
         );
     }
-    let show_current_path = panes.current_path.is_some();
+    let show_current_inspection = panes.current_path.is_some() || panes.current_refs.is_some();
     egui::ScrollArea::vertical()
         .id_salt("explain-scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if !has_path && paint_index_status(ui, repo) {
+            if !has_inspection && paint_index_status(ui, repo) {
                 ui.separator();
             }
             if let Some(path) = &panes.current_path {
@@ -1056,8 +1202,14 @@ fn show_frame(
                         ui.label(egui::RichText::new("Under cursor").small().weak());
                     }
                 }
+            } else if let Some(refs) = &panes.current_refs {
+                show_references(ui, refs, ExplainPane::Current, events);
+                if let Some(cursor) = &panes.current {
+                    ui.separator();
+                    show_cursor_line(ui, cursor);
+                }
             }
-            let presence = if show_current_path {
+            let presence = if show_current_inspection {
                 CallPathPresence::Present
             } else {
                 CallPathPresence::Absent
@@ -1650,5 +1802,41 @@ mod tests {
             "pub(crate) fn first_line() {}",
             &parsed.lines
         ));
+    }
+
+    #[test]
+    fn references_and_call_path_replace_only_their_own_pane() {
+        let mut panes = super::ExplainPanes::default();
+        let path_current = crate::ui::fixtures::call_path_view("parse", &[&["run"]]);
+        let path_before = crate::ui::fixtures::call_path_view("old_parse", &[&["legacy"]]);
+        let refs_current = crate::ui::fixtures::variable_references_view();
+
+        super::place_call_path(&mut panes, ExplainPane::Current, path_current);
+        super::place_call_path(&mut panes, ExplainPane::Before, path_before);
+        assert!(super::call_path_in(&panes, ExplainPane::Current).is_some());
+        assert!(super::call_path_in(&panes, ExplainPane::Before).is_some());
+
+        super::place_references(&mut panes, ExplainPane::Current, refs_current);
+        assert!(super::call_path_in(&panes, ExplainPane::Current).is_none());
+        assert_eq!(
+            super::references_in(&panes, ExplainPane::Current).map(|v| v.list.target.as_str()),
+            Some("total")
+        );
+        assert_eq!(
+            super::call_path_in(&panes, ExplainPane::Before).map(|v| v.path.target.as_str()),
+            Some("old_parse")
+        );
+
+        let refs_before = crate::ui::fixtures::function_references_view();
+        super::place_references(&mut panes, ExplainPane::Before, refs_before);
+        assert!(super::call_path_in(&panes, ExplainPane::Before).is_none());
+        assert_eq!(
+            super::references_in(&panes, ExplainPane::Before).map(|v| v.list.target.as_str()),
+            Some("parse")
+        );
+        assert_eq!(
+            super::references_in(&panes, ExplainPane::Current).map(|v| v.list.target.as_str()),
+            Some("total")
+        );
     }
 }

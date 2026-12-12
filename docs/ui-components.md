@@ -13,6 +13,7 @@ src/ui/find/               find bar: search engine, FindState reducer, bar widge
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/explain.rs          Explain panel, ExplainUiState, the change classifiers
 src/ui/call_path.rs        call-path diagram and path rows, CallPathView
+src/ui/references.rs       references list grouped by file, ReferencesView
 src/ui/notes.rs            notes window, inline note blocks
 src/ui/folder_picker.rs    the "Open folder" window
 src/ui/app/events.rs       every component event to Cmd, in one place
@@ -43,9 +44,10 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
 | Hunk bar (`hunk_bar::show`) | `HunkBarProps::new(&marks, current)` | `HunkBarEvent::{Previous, Next}` | None selected; Middle hunk; Single hunk; No hunks |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
-| Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous }` | `HoverToolbarReport { rect, event: CallPath }` | Above the name; Below the name at the top edge |
-| Explain (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
+| Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous, actions }` | `HoverToolbarReport { rect, event: CallPath \| References }` | Above the name; Below the name at the top edge; Variable (references only) |
+| Explain (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; With references; Many definitions |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
+| References (`references::show`) | `ReferencesProps { view: &ReferencesView }` | `ReferencesReport` (`ReferencesEvent::{Reference, Definition, CallPath}`) | Function across files; Variable reads and writes; No references |
 | Notes window (`notes::notes_window`) | `&[Note]` | `NotesEvent::{MarkSubmitted, Close}` | Notes window; Empty notes window |
 | Inline note block (`notes::paint_inline_block`) | `NoteUi` (mutable) | edits `NoteUi` in place | Inline saved notes; Inline draft |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { current, listing }` | `FolderPickerEvent::{Up, Enter, Choose, Close}` | Home folder; Empty folder; Unreadable folder; Long listing |

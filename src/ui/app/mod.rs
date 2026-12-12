@@ -193,36 +193,61 @@ impl super::ReviewApp {
 
     /// The same hover record the frame stores after a pointer hit in the code view.
     fn hover_hit_for(&self, hit: &super::IdentHit) -> super::text_view::HoverHit {
-        let toolbar_ok = self.session.as_ref().is_some_and(|session| {
-            if !session.index_ready {
-                return false;
-            }
-            if let Some(text) = &hit.removed_line {
-                let lines = match &session.center {
-                    Center::Diff { parsed, .. } => parsed.lines.as_slice(),
-                    _ => &[],
-                };
-                return super::explain::removed_line_offers_toolbar(
-                    &session.index,
-                    &hit.file,
-                    &hit.name,
-                    text,
-                    lines,
-                );
-            }
-            session
-                .index
-                .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
-        });
+        let toolbar = self.session.as_ref().map_or(
+            super::hover_toolbar::HoverToolbarActions::None,
+            |session| {
+                if !session.index_ready {
+                    return super::hover_toolbar::HoverToolbarActions::None;
+                }
+                if let Some(text) = &hit.removed_line {
+                    let lines = match &session.center {
+                        Center::Diff { parsed, .. } => parsed.lines.as_slice(),
+                        _ => &[],
+                    };
+                    if super::explain::removed_line_offers_toolbar(
+                        &session.index,
+                        &hit.file,
+                        &hit.name,
+                        text,
+                        lines,
+                    ) {
+                        return super::hover_toolbar::HoverToolbarActions::CallPathAndReferences;
+                    }
+                    if session
+                        .index
+                        .resolve_symbol_for_references(&hit.name, &hit.file, None, None, hit.role)
+                        .is_some()
+                    {
+                        return super::hover_toolbar::HoverToolbarActions::References;
+                    }
+                    return super::hover_toolbar::HoverToolbarActions::None;
+                }
+                if session
+                    .index
+                    .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
+                {
+                    super::hover_toolbar::HoverToolbarActions::CallPathAndReferences
+                } else if session
+                    .index
+                    .shows_references(&hit.name, &hit.file, hit.line, hit.column, hit.role)
+                {
+                    super::hover_toolbar::HoverToolbarActions::References
+                } else {
+                    super::hover_toolbar::HoverToolbarActions::None
+                }
+            },
+        );
         super::text_view::HoverHit {
             name: hit.name.clone(),
             file: hit.file.clone(),
             line: hit.line,
+            column: hit.column,
+            role: hit.role,
             start: hit.start,
             end: hit.end,
             side: hit.side,
             token: hit.token,
-            toolbar_ok,
+            toolbar,
             explain: hit.explain,
         }
     }
@@ -325,6 +350,23 @@ impl super::ReviewApp {
                     name,
                     file,
                     line,
+                    explain,
+                });
+            }
+            MenuPick::References {
+                name,
+                file,
+                line,
+                column,
+                role,
+                explain,
+            } => {
+                cmds.push(Cmd::References {
+                    name,
+                    file,
+                    line,
+                    column,
+                    role,
                     explain,
                 });
             }
@@ -753,7 +795,10 @@ impl super::ReviewApp {
         self.hover =
             super::text_view::settle_hover(self.hover.take(), pointer, hover_hit, drag, scroll);
         let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
-            || self.hover.as_ref().is_some_and(|hover| !hover.toolbar)
+            || self
+                .hover
+                .as_ref()
+                .is_some_and(|hover| !hover.toolbar.has_any())
         {
             None
         } else {
@@ -761,7 +806,7 @@ impl super::ReviewApp {
         };
         self.hover = super::text_view::finish_hover(self.hover.take(), pointer, toolbar, scroll);
         if let Some(hover) = &self.hover {
-            let state = if hover.toolbar {
+            let state = if hover.toolbar.has_any() {
                 super::text_view::ToolbarState::Open
             } else {
                 super::text_view::ToolbarState::Closed
@@ -946,9 +991,10 @@ mod occurrence_hover_tests {
         assert_eq!(hit.name, "name");
         assert_eq!(hit.line, Some(param_line));
         let hover_hit = app.hover_hit_for(&hit);
-        assert!(
-            !hover_hit.toolbar_ok,
-            "a parameter does not open the call-path toolbar"
+        assert_eq!(
+            hover_hit.toolbar,
+            super::super::hover_toolbar::HoverToolbarActions::References,
+            "a parameter offers References and not Call path to here"
         );
         app.hover = super::super::text_view::settle_hover(
             None,
@@ -964,8 +1010,10 @@ mod occurrence_hover_tests {
             super::super::text_view::ScrollActivity::Steady,
         );
         assert!(
-            app.hover.as_ref().is_some_and(|hover| !hover.toolbar),
-            "the parameter hover must not grow a toolbar"
+            app.hover.as_ref().is_some_and(
+                |hover| !hover.toolbar.has_call_path() && hover.toolbar.has_references()
+            ),
+            "the parameter hover offers References only"
         );
 
         let marks = app.symbol_occurrence_marks();
@@ -994,6 +1042,71 @@ mod occurrence_hover_tests {
             &washes,
             &[param_line, call_line, closure_line],
             &[string_line, comment_line, other_line, other_use],
+        );
+    }
+
+    #[test]
+    fn references_command_on_parameter_lists_uses_and_open_reference_jumps_with_span() {
+        let (mut app, source, _dir) = open_name_diff();
+        if let Some(session) = &mut app.session {
+            session.center = super::super::Center::File {
+                path: PATH.to_owned(),
+                lines: source.lines().map(str::to_owned).collect(),
+                truncated: false,
+            };
+        }
+        let param_line = line_no(&source, "        name: &str,");
+        let call_line = line_no(&source, "        self.resolve_at_column(name)");
+        let closure_line = line_no(&source, "toolbar_symbol(name, resolved.best)");
+        let col = u32::try_from("        name: &str,".find("name").unwrap()).unwrap();
+
+        app.explain_ui.open = false;
+        app.apply(super::super::Cmd::References {
+            name: "name".to_owned(),
+            file: PATH.to_owned(),
+            line: Some(param_line),
+            column: Some(col),
+            role: crate::symbols::NameRole::Value,
+            explain: Some(super::super::explain::ExplainPane::Current),
+        });
+
+        assert!(app.explain_ui.open);
+        assert_eq!(app.error, None);
+        let refs = app
+            .session
+            .as_ref()
+            .and_then(|session| {
+                super::super::explain::references_in(
+                    &session.explain,
+                    super::super::explain::ExplainPane::Current,
+                )
+            })
+            .expect("references stored in Current pane");
+        let lines: Vec<u32> = refs.list.references.iter().map(|r| r.line).collect();
+        assert_eq!(lines, vec![call_line, closure_line]);
+
+        let first = refs.list.references[0].clone();
+        app.explain_ui.expanded = true;
+        app.apply(super::super::Cmd::OpenReference {
+            path: first.path.clone(),
+            line: first.line,
+            start_col: first.start_col,
+            end_col: first.end_col,
+            name: "name".to_owned(),
+            address: first.address.clone(),
+        });
+
+        assert!(!app.explain_ui.expanded);
+        assert_eq!(app.jump_span, Some((first.start_col, first.end_col)));
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(session.scroll_line, Some(call_line));
+        // References list stays open so the reviewer can click through remaining uses.
+        assert!(
+            super::super::explain::references_in(
+                &session.explain,
+                super::super::explain::ExplainPane::Current,
+            )
+            .is_some()
         );
     }
 
