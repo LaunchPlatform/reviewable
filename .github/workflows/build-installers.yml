@@ -1,0 +1,234 @@
+name: Build Installers
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref (branch, tag, or PR ref) to check out
+        required: false
+        type: string
+        default: ""
+      expected_sha:
+        description: Expected commit SHA to verify after checkout
+        required: false
+        type: string
+        default: ""
+      version:
+        description: Version string for installer names and metadata
+        required: false
+        type: string
+        default: ""
+      artifact_retention_days:
+        description: Days to retain uploaded artifacts
+        required: false
+        type: number
+        default: 14
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Optional version override (defaults to Cargo.toml version + short SHA)
+        required: false
+        type: string
+        default: ""
+      artifact_retention_days:
+        description: Days to retain uploaded artifacts
+        required: false
+        type: number
+        default: 14
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  resolve-metadata:
+    name: Resolve build metadata
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Resolve version and commit SHA
+        id: meta
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          commit_sha="$(git rev-parse HEAD)"
+          if [ -n "$EXPECTED_SHA" ] && [ "$commit_sha" != "$EXPECTED_SHA" ]; then
+            echo "Checked-out commit ${commit_sha} does not match expected ${EXPECTED_SHA}" >&2
+            exit 1
+          fi
+
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          if [ -n "$INPUT_VERSION" ]; then
+            version="${INPUT_VERSION#v}"
+          else
+            cargo_version="$(awk -F '"' '/^\[package\]/{p=1} p&&/^version =/{print $2; exit}' Cargo.toml)"
+            version="${cargo_version}-dev.${short_sha}"
+          fi
+
+          echo "commit_sha=${commit_sha}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: resolve-metadata
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-arm64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos
+            arch: arm64
+          - name: macos-x86_64
+            os: macos-latest
+            target: x86_64-apple-darwin
+            platform: macos
+            arch: x86_64
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows
+            arch: x86_64
+          - name: linux-amd64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            platform: linux
+            deb_arch: amd64
+            rpm_arch: x86_64
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            platform: linux
+            deb_arch: arm64
+            rpm_arch: aarch64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || needs.resolve-metadata.outputs.commit_sha }}
+
+      - name: Verify checked-out commit SHA
+        shell: bash
+        env:
+          COMMIT_SHA: ${{ needs.resolve-metadata.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse HEAD)"
+          if [ "$actual_sha" != "$COMMIT_SHA" ]; then
+            echo "Checked-out commit ${actual_sha} does not match expected ${COMMIT_SHA}" >&2
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          channel="$(awk -F '"' '/^channel =/{print $2; exit}' rust-toolchain.toml)"
+          rustup toolchain install "$channel" --profile minimal --target "$RUST_TARGET"
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.name }}
+          shared-key: reviewable-${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin reviewable --target "$RUST_TARGET"
+
+      - name: Package macOS DMG installer
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.resolve-metadata.outputs.version }}
+          RUST_TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          bash packaging/macos/build-dmg.sh "target/${RUST_TARGET}/release/reviewable" "$APP_VERSION" "$ARCH" dist
+
+      - name: Package Linux DEB and RPM installers
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.resolve-metadata.outputs.version }}
+          RUST_TARGET: ${{ matrix.target }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          RPM_ARCH: ${{ matrix.rpm_arch }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y rpm
+          bash packaging/linux/build-deb.sh "target/${RUST_TARGET}/release/reviewable" "$APP_VERSION" "$DEB_ARCH" dist
+          bash packaging/linux/build-rpm.sh "target/${RUST_TARGET}/release/reviewable" "$APP_VERSION" "$RPM_ARCH" dist
+
+      - name: Package Windows installer
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.resolve-metadata.outputs.version }}
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) {
+            $defaultPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) {
+              $iscc = $defaultPath
+            } else {
+              choco install -y innosetup
+              $iscc = $defaultPath
+            }
+          }
+
+          $version = $env:APP_VERSION
+          if ($version -match '^(\d+\.\d+\.\d+)') {
+            $numericVersion = "$($Matches[1]).0"
+          } else {
+            $numericVersion = "0.0.0.0"
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          & $iscc `
+            "/DAppVersion=$version" `
+            "/DNumericVersion=$numericVersion" `
+            "/DBinaryPath=..\..\target\$($env:RUST_TARGET)\release\reviewable.exe" `
+            "/DOutputDir=..\..\dist" `
+            packaging\windows\reviewable.iss
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: reviewable-${{ matrix.name }}
+          path: dist/*
+          retention-days: ${{ inputs.artifact_retention_days || 14 }}
+          if-no-files-found: error
