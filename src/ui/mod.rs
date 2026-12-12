@@ -50,6 +50,8 @@ pub struct ReviewApp {
     jump: Option<JumpMotion>,
     picker: Option<app::FolderBrowse>,
     cli_dialog: Option<CliDialog>,
+    cli_wait: Option<CliWait>,
+    cli_generation: u64,
     hover: Option<Hover>,
     code: CodeState,
     index_wait: Option<IndexWait>,
@@ -118,8 +120,19 @@ struct NoteFlags {
 }
 
 struct CliDialog {
+    status: Option<Result<crate::cli::CliStatus, String>>,
+    feedback: Option<cli_install::CliFeedback>,
+    busy: Option<&'static str>,
+}
+
+struct CliJobDone {
+    generation: u64,
     status: Result<crate::cli::CliStatus, String>,
     feedback: Option<cli_install::CliFeedback>,
+}
+
+struct CliWait {
+    rx: mpsc::Receiver<CliJobDone>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -1,7 +1,9 @@
 //! The optional "Shell command (`revw`)" installer window.
 //!
-//! Draws the current [`CliStatus`] computed by the host and returns the button
-//! action the user clicked without performing filesystem I/O during paint.
+//! Draws the current [`CliStatus`] computed off the UI thread by the host and
+//! returns the button action the user clicked without performing I/O during paint.
+
+use std::path::Path;
 
 use crate::cli::COMMAND_NAME;
 use crate::cli::CliStatus;
@@ -15,10 +17,12 @@ pub(in crate::ui) enum CliFeedback {
 }
 
 pub(in crate::ui) struct CliInstallProps<'a> {
-    /// Current `revw` status, or why inspecting it failed.
-    pub status: &'a Result<CliStatus, String>,
+    /// Current `revw` status, or `None` while the initial check is still running.
+    pub status: Option<&'a Result<CliStatus, String>>,
     /// Optional outcome message from the last action in this window.
     pub feedback: Option<&'a CliFeedback>,
+    /// Active background operation label (disables action buttons while running).
+    pub busy: Option<&'a str>,
     /// Shell snippet to add the install folder to `PATH`, when missing.
     pub path_hint: Option<&'a str>,
 }
@@ -31,9 +35,27 @@ pub(in crate::ui) enum CliInstallEvent {
     Close,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ControlsState {
+    Enabled,
+    Disabled,
+}
+
+impl ControlsState {
+    fn is_enabled(self) -> bool {
+        self == Self::Enabled
+    }
+}
+
 pub(in crate::ui) fn show(ui: &egui::Ui, props: &CliInstallProps<'_>) -> Option<CliInstallEvent> {
     let mut event = None;
     let mut open = true;
+    let controls = if props.busy.is_some() {
+        ControlsState::Disabled
+    } else {
+        ControlsState::Enabled
+    };
+
     egui::Window::new(format!("Shell command ({COMMAND_NAME})"))
         .id(ui.make_persistent_id("cli-install"))
         .open(&mut open)
@@ -54,17 +76,31 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &CliInstallProps<'_>) -> Option<
             ui.separator();
 
             match props.status {
-                Ok(status) => paint_status(ui, status, props.path_hint, &mut event),
-                Err(err) => {
+                Some(Ok(status)) => {
+                    paint_status(ui, status, props.path_hint, controls, &mut event);
+                }
+                Some(Err(err)) => {
                     ui.label(
                         egui::RichText::new(err)
                             .color(egui::Color32::from_rgb(255, 170, 170)),
                     );
                     ui.add_space(6.0);
-                    if ui.button("Re-check").clicked() {
+                    if ui
+                        .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+                        .clicked()
+                    {
                         event = Some(CliInstallEvent::Refresh);
                     }
                 }
+                None => {}
+            }
+
+            if let Some(busy) = props.busy {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(busy);
+                });
             }
 
             if let Some(feedback) = props.feedback {
@@ -95,13 +131,21 @@ fn paint_status(
     ui: &mut egui::Ui,
     status: &CliStatus,
     path_hint: Option<&str>,
+    controls: ControlsState,
     event: &mut Option<CliInstallEvent>,
 ) {
     match status {
         CliStatus::NotInstalled {
             install_path,
             path_membership,
-        } => paint_not_installed(ui, install_path, *path_membership, path_hint, event),
+        } => paint_not_installed(
+            ui,
+            install_path,
+            *path_membership,
+            path_hint,
+            controls,
+            event,
+        ),
         CliStatus::Installed {
             install_path,
             target,
@@ -114,6 +158,7 @@ fn paint_status(
             *path_membership,
             shadowed_by.as_deref(),
             path_hint,
+            controls,
             event,
         ),
         CliStatus::Outdated {
@@ -130,17 +175,21 @@ fn paint_status(
             *path_membership,
             shadowed_by.as_deref(),
             path_hint,
+            controls,
             event,
         ),
-        CliStatus::Conflict { existing_path, .. } => paint_conflict(ui, existing_path, event),
+        CliStatus::Conflict { existing_path, .. } => {
+            paint_conflict(ui, existing_path, controls, event);
+        }
     }
 }
 
 fn paint_not_installed(
     ui: &mut egui::Ui,
-    install_path: &std::path::Path,
+    install_path: &Path,
     path_membership: PathMembership,
     path_hint: Option<&str>,
+    controls: ControlsState,
     event: &mut Option<CliInstallEvent>,
 ) {
     ui.label(egui::RichText::new("Status: Not installed").strong());
@@ -153,22 +202,36 @@ fn paint_not_installed(
     }
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button(format!("Install '{COMMAND_NAME}'")).clicked() {
+        if ui
+            .add_enabled(
+                controls.is_enabled(),
+                egui::Button::new(format!("Install '{COMMAND_NAME}'")),
+            )
+            .clicked()
+        {
             *event = Some(CliInstallEvent::Install);
         }
-        if ui.button("Re-check").clicked() {
+        if ui
+            .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+            .clicked()
+        {
             *event = Some(CliInstallEvent::Refresh);
         }
     });
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "status variant fields forwarded for painting without an extra wrapper"
+)]
 fn paint_installed(
     ui: &mut egui::Ui,
-    install_path: &std::path::Path,
-    target: &std::path::Path,
+    install_path: &Path,
+    target: &Path,
     path_membership: PathMembership,
-    shadowed_by: Option<&std::path::Path>,
+    shadowed_by: Option<&Path>,
     path_hint: Option<&str>,
+    controls: ControlsState,
     event: &mut Option<CliInstallEvent>,
 ) {
     ui.label(
@@ -187,10 +250,19 @@ fn paint_installed(
     paint_path_warnings(ui, path_membership, shadowed_by, path_hint);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button(format!("Uninstall '{COMMAND_NAME}'")).clicked() {
+        if ui
+            .add_enabled(
+                controls.is_enabled(),
+                egui::Button::new(format!("Uninstall '{COMMAND_NAME}'")),
+            )
+            .clicked()
+        {
             *event = Some(CliInstallEvent::Uninstall);
         }
-        if ui.button("Re-check").clicked() {
+        if ui
+            .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+            .clicked()
+        {
             *event = Some(CliInstallEvent::Refresh);
         }
     });
@@ -202,12 +274,13 @@ fn paint_installed(
 )]
 fn paint_outdated(
     ui: &mut egui::Ui,
-    install_path: &std::path::Path,
-    installed_target: &std::path::Path,
-    current_target: &std::path::Path,
+    install_path: &Path,
+    installed_target: &Path,
+    current_target: &Path,
     path_membership: PathMembership,
-    shadowed_by: Option<&std::path::Path>,
+    shadowed_by: Option<&Path>,
     path_hint: Option<&str>,
+    controls: ControlsState,
     event: &mut Option<CliInstallEvent>,
 ) {
     ui.label(
@@ -230,10 +303,19 @@ fn paint_outdated(
     paint_path_warnings(ui, path_membership, shadowed_by, path_hint);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.button(format!("Update '{COMMAND_NAME}'")).clicked() {
+        if ui
+            .add_enabled(
+                controls.is_enabled(),
+                egui::Button::new(format!("Update '{COMMAND_NAME}'")),
+            )
+            .clicked()
+        {
             *event = Some(CliInstallEvent::Install);
         }
-        if ui.button("Uninstall").clicked() {
+        if ui
+            .add_enabled(controls.is_enabled(), egui::Button::new("Uninstall"))
+            .clicked()
+        {
             *event = Some(CliInstallEvent::Uninstall);
         }
     });
@@ -241,7 +323,8 @@ fn paint_outdated(
 
 fn paint_conflict(
     ui: &mut egui::Ui,
-    existing_path: &std::path::Path,
+    existing_path: &Path,
+    controls: ControlsState,
     event: &mut Option<CliInstallEvent>,
 ) {
     ui.label(
@@ -257,7 +340,10 @@ fn paint_conflict(
         "Reviewable will not overwrite an unmanaged '{COMMAND_NAME}' command. Remove or rename it, then click Re-check."
     ));
     ui.add_space(8.0);
-    if ui.button("Re-check").clicked() {
+    if ui
+        .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+        .clicked()
+    {
         *event = Some(CliInstallEvent::Refresh);
     }
 }
@@ -265,7 +351,7 @@ fn paint_conflict(
 fn paint_path_warnings(
     ui: &mut egui::Ui,
     path_membership: PathMembership,
-    shadowed_by: Option<&std::path::Path>,
+    shadowed_by: Option<&Path>,
     path_hint: Option<&str>,
 ) {
     if let Some(other) = shadowed_by {

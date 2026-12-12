@@ -106,18 +106,23 @@ pub(in crate::ui) fn cli_install(ui: &egui::Ui, dialog: Option<&CliDialog>, cmds
     let Some(dialog) = dialog else {
         return;
     };
-    let path_hint = dialog.status.as_ref().ok().and_then(|status| match status {
-        crate::cli::CliStatus::NotInstalled { install_path, .. }
-        | crate::cli::CliStatus::Installed { install_path, .. }
-        | crate::cli::CliStatus::Outdated { install_path, .. } => {
-            crate::cli::path_export_hint(install_path)
-        }
-        _ => None,
-    });
+    let path_hint = dialog
+        .status
+        .as_ref()
+        .and_then(|res| res.as_ref().ok())
+        .and_then(|status| match status {
+            crate::cli::CliStatus::NotInstalled { install_path, .. }
+            | crate::cli::CliStatus::Installed { install_path, .. }
+            | crate::cli::CliStatus::Outdated { install_path, .. } => {
+                crate::cli::path_export_hint(install_path)
+            }
+            _ => None,
+        });
     let props = CliInstallProps {
-        status: &dialog.status,
+        status: dialog.status.as_ref(),
         feedback: dialog.feedback.as_ref(),
         path_hint: path_hint.as_deref(),
+        busy: dialog.busy,
     };
     let Some(event) = crate::ui::cli_install::show(ui, &props) else {
         return;

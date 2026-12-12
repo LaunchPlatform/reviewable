@@ -50,7 +50,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Notes window (`notes::notes_window`) | `&[Note]` | `NotesEvent::{MarkSubmitted, Close}` | Notes window; Empty notes window |
 | Inline note block (`notes::paint_inline_block`) | `NoteUi` (mutable) | edits `NoteUi` in place | Inline saved notes; Inline draft |
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { current, listing }` | `FolderPickerEvent::{Up, Enter, Choose, Close}` | Home folder; Empty folder; Unreadable folder; Long listing |
-| CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint }` | `CliInstallEvent::{Install, Uninstall, Refresh, Close}` | Not installed; Installed; Not on PATH; Outdated target; Conflict on PATH |
+| CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint, busy }` | `CliInstallEvent::{Install, Uninstall, Refresh, Close}` | Not installed; Installing; Installed; Not on PATH; Outdated target; Conflict on PATH |
 
 The storybook lists the groups in that order, top to bottom of the review window.
 

@@ -46,6 +46,8 @@ impl super::ReviewApp {
             jump: None,
             picker: None,
             cli_dialog: None,
+            cli_wait: None,
+            cli_generation: 0,
             hover: None,
             code: CodeState::default(),
             index_wait: None,
@@ -815,6 +817,7 @@ impl eframe::App for super::ReviewApp {
         self.poll_index(ctx);
         self.poll_analysis(ctx);
         self.poll_highlight(ctx);
+        self.poll_cli(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

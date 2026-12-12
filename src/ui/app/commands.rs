@@ -146,65 +146,27 @@ impl crate::ui::ReviewApp {
 
     fn apply_cli(&mut self, action: crate::ui::CliAction) {
         match action {
-            crate::ui::CliAction::Open => self.open_cli_install(),
-            crate::ui::CliAction::Install => self.run_install_cli(),
-            crate::ui::CliAction::Uninstall => self.run_uninstall_cli(),
-            crate::ui::CliAction::Refresh => self.refresh_cli_status(),
-            crate::ui::CliAction::Close => self.cli_dialog = None,
-        }
-    }
-
-    fn open_cli_install(&mut self) {
-        let status = crate::cli::inspect().map_err(|err| err.to_string());
-        self.cli_dialog = Some(crate::ui::CliDialog {
-            status,
-            feedback: None,
-        });
-    }
-
-    fn refresh_cli_status(&mut self) {
-        if let Some(dialog) = &mut self.cli_dialog {
-            dialog.status = crate::cli::inspect().map_err(|err| err.to_string());
-            dialog.feedback = None;
-        }
-    }
-
-    fn run_install_cli(&mut self) {
-        let feedback = match crate::cli::install() {
-            Ok(outcome) => {
-                let mut msg = format!(
-                    "Installed '{}' at {}.",
-                    crate::cli::COMMAND_NAME,
-                    outcome.install_path.display()
-                );
-                if outcome.updated_user_path == crate::cli::PathUpdate::AddedToUserPath {
-                    msg.push_str(" Open a new terminal to use it.");
+            crate::ui::CliAction::Open => {
+                if self.cli_dialog.is_none() {
+                    self.cli_dialog = Some(crate::ui::CliDialog {
+                        status: None,
+                        feedback: None,
+                        busy: None,
+                    });
                 }
-                crate::ui::cli_install::CliFeedback::Success(msg)
+                self.start_cli_job(super::jobs::CliOp::Inspect);
             }
-            Err(err) => crate::ui::cli_install::CliFeedback::Error(err.to_string()),
-        };
-        let status = crate::cli::inspect().map_err(|err| err.to_string());
-        self.cli_dialog = Some(crate::ui::CliDialog {
-            status,
-            feedback: Some(feedback),
-        });
+            crate::ui::CliAction::Install => self.start_cli_job(super::jobs::CliOp::Install),
+            crate::ui::CliAction::Uninstall => self.start_cli_job(super::jobs::CliOp::Uninstall),
+            crate::ui::CliAction::Refresh => self.start_cli_job(super::jobs::CliOp::Inspect),
+            crate::ui::CliAction::Close => self.close_cli_install(),
+        }
     }
 
-    fn run_uninstall_cli(&mut self) {
-        let feedback = match crate::cli::uninstall() {
-            Ok(removed) => crate::ui::cli_install::CliFeedback::Success(format!(
-                "Removed '{}' from {}.",
-                crate::cli::COMMAND_NAME,
-                removed.display()
-            )),
-            Err(err) => crate::ui::cli_install::CliFeedback::Error(err.to_string()),
-        };
-        let status = crate::cli::inspect().map_err(|err| err.to_string());
-        self.cli_dialog = Some(crate::ui::CliDialog {
-            status,
-            feedback: Some(feedback),
-        });
+    fn close_cli_install(&mut self) {
+        self.cli_generation = self.cli_generation.saturating_add(1);
+        self.cli_dialog = None;
+        self.cli_wait = None;
     }
 
     fn refresh_if_open(&mut self) {
