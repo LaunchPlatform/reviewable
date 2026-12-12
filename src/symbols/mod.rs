@@ -23,6 +23,7 @@ mod index_files;
 mod modules;
 mod occurrences;
 mod packed;
+mod references;
 mod resolve;
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,9 @@ pub(crate) use call_sites::LocatedCall;
 pub(crate) use call_sites::node_symbol_name;
 pub(crate) use call_sites::sites_for_edge;
 pub(crate) use occurrences::SymbolMark;
+pub(crate) use references::ReferenceKind;
+pub(crate) use references::ReferenceList;
+pub(crate) use references::SymbolReference;
 
 use packed::line_of_byte;
 

@@ -84,7 +84,11 @@ impl super::SymbolIndex {
         let Some(&(file_index, packed_id)) = self.origin.get(symbol_index) else {
             return false;
         };
-        let Some(file) = self.files.get(crate::idx(file_index)) else {
+        self.packed_is_test(crate::idx(file_index), packed_id)
+    }
+
+    pub(super) fn packed_is_test(&self, file_index: usize, packed_id: u32) -> bool {
+        let Some(file) = self.files.get(file_index) else {
             return false;
         };
         let Some(packed) = file.model.symbols.get(crate::idx(packed_id)) else {
@@ -94,6 +98,26 @@ impl super::SymbolIndex {
             .test_names
             .get(&file.path)
             .is_some_and(|bytes| bytes.contains(&packed.name_byte))
+    }
+
+    pub(super) fn semantic_refs_to(
+        &self,
+        path: &str,
+        line: u32,
+        name: &str,
+    ) -> Vec<(&str, u32, u32)> {
+        self.modules
+            .semantic_spans
+            .iter()
+            .filter_map(|span| {
+                let target = self.modules.semantic_symbols.get(span.symbol)?;
+                if target.path == path && target.start_line == line && target.name == name {
+                    Some((span.file.as_str(), span.start, span.end))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     pub(crate) fn symbol_is_test(&self, symbol: &Symbol) -> bool {
