@@ -14,6 +14,8 @@ Reviewable is a desktop prototype. Product intent lives in [docs/design.md](docs
 
 Before handing work back:
 
+- If you have an open PR and the user asks for changes, fetch `origin/master`, rebase the PR branch onto the latest `origin/master`, and push with `--force-with-lease` before asking the user to review again.
+
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
