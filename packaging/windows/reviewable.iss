@@ -50,6 +50,7 @@ Name: "installrevw"; Description: "Install optional 'revw' shell command (run re
 [Files]
 Source: "{#BinaryPath}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "revw.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion; Tasks: installrevw
+Source: "revw"; DestDir: "{app}\bin"; Flags: ignoreversion; Tasks: installrevw
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\assets\icons\seti\NOTICE"; DestDir: "{app}"; DestName: "SETI-ICONS-NOTICE.txt"; Flags: ignoreversion
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion

@@ -31,6 +31,11 @@ pub enum StartupAction {
         /// Initial repository or folder path, if provided.
         path: Option<String>,
     },
+    /// Spawn a detached desktop GUI instance and exit immediately.
+    LaunchDetached {
+        /// Initial repository or folder path, if provided.
+        path: Option<String>,
+    },
     /// Install or update the optional `revw` shell command and exit.
     InstallCli,
     /// Uninstall the managed `revw` shell command and exit.
@@ -52,6 +57,7 @@ where
     S: AsRef<str>,
 {
     let mut path: Option<String> = None;
+    let mut detached = false;
     let mut end_of_options = false;
 
     for raw in args {
@@ -67,6 +73,10 @@ where
                 "--install-cli" => return StartupAction::InstallCli,
                 "--uninstall-cli" => return StartupAction::UninstallCli,
                 "--cli-status" => return StartupAction::CliStatus,
+                "--open-detached" => {
+                    detached = true;
+                    continue;
+                }
                 "--" => {
                     end_of_options = true;
                     continue;
@@ -87,7 +97,11 @@ where
         path = Some(arg.to_owned());
     }
 
-    StartupAction::LaunchGui { path }
+    if detached {
+        StartupAction::LaunchDetached { path }
+    } else {
+        StartupAction::LaunchGui { path }
+    }
 }
 
 /// Usage text for `reviewable --help`.
@@ -110,6 +124,40 @@ Options:
 /// Version line for `reviewable --version`.
 pub fn reviewable_version_text() -> String {
     format!("reviewable {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Spawns a detached Reviewable GUI process and returns immediately.
+///
+/// On Windows this uses `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` with null
+/// standard handles (the same pattern VS Code uses), so no extra console window
+/// appears and closing the parent terminal does not terminate the GUI.
+///
+/// # Errors
+/// Returns an error if the current executable cannot be resolved or spawned.
+pub fn spawn_detached_gui(path: Option<&str>) -> Result<(), CliError> {
+    let exe = std::env::current_exe().map_err(CliError::CurrentExe)?;
+    let mut cmd = std::process::Command::new(&exe);
+    if let Some(target) = path {
+        cmd.arg("--").arg(target);
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    }
+
+    cmd.spawn().map_err(|source| CliError::Io {
+        action: format!("could not launch {}", exe.display()),
+        source,
+    })?;
+    Ok(())
 }
 
 /// Whether the CLI install directory currently appears in `PATH`.
@@ -913,17 +961,18 @@ goto parse_args\r\n\
 \r\n\
 :done_args\r\n\
 if not defined TARGET_ARG set \"TARGET_ARG=%CD%\"\r\n\
+if \"%TARGET_ARG:~-1%\"==\"\\\" set \"TARGET_ARG=%TARGET_ARG%.\"\r\n\
 if not exist \"%TARGET_BIN%\" (\r\n\
   echo {COMMAND_NAME}: Reviewable executable not found at \"%TARGET_BIN%\" 1>&2\r\n\
   echo Open Reviewable and reinstall the {COMMAND_NAME} CLI command. 1>&2\r\n\
   exit /b 1\r\n\
 )\r\n\
 if \"%WAIT_MODE%\"==\"1\" (\r\n\
-  \"%TARGET_BIN%\" \"%TARGET_ARG%\"\r\n\
+  \"%TARGET_BIN%\" -- \"%TARGET_ARG%\"\r\n\
   exit /b %ERRORLEVEL%\r\n\
 )\r\n\
-start \"\" \"%TARGET_BIN%\" \"%TARGET_ARG%\"\r\n\
-exit /b 0\r\n\
+\"%TARGET_BIN%\" --open-detached -- \"%TARGET_ARG%\"\r\n\
+exit /b %ERRORLEVEL%\r\n\
 \r\n\
 :show_help\r\n\
 echo Usage: {COMMAND_NAME} [OPTIONS] [PATH]\r\n\
@@ -939,6 +988,170 @@ exit /b 0\r\n\
 :show_version\r\n\
 echo {COMMAND_NAME} %VERSION%\r\n\
 exit /b 0\r\n"
+    ))
+}
+
+/// Renders the companion POSIX `sh` launcher script installed next to `revw.cmd` on Windows.
+///
+/// WSL and Git Bash / MSYS2 ignore `.cmd` files on `PATH` and execute this extensionless script
+/// instead, translating Linux/MSYS paths to Windows paths (`wslpath -w` / `cygpath -w`) before
+/// launching `reviewable.exe`.
+///
+/// # Errors
+/// Returns [`CliError::UnsupportedPath`] if the executable path contains newline or NUL characters.
+pub fn render_windows_posix_script(
+    target: &LaunchTarget,
+    version: &str,
+) -> Result<String, CliError> {
+    let exe_str = validated_path_str(&target.executable)?;
+    let quoted_exe = shell_single_quote(exe_str);
+    let quoted_version = shell_single_quote(version);
+
+    Ok(format!(
+        "\
+#!/bin/sh
+{MANAGED_MARKER_UNIX}
+{TARGET_PREFIX_UNIX}{exe_str}
+set -eu
+
+TARGET_WIN={quoted_exe}
+VERSION={quoted_version}
+
+usage() {{
+  cat <<'EOF'
+Usage: {COMMAND_NAME} [OPTIONS] [PATH]
+
+Open Reviewable in the current folder, or at PATH.
+
+Options:
+  -w, --wait       Wait for the Reviewable window to close
+  -h, --help       Show this help message
+  -V, --version    Show version information
+EOF
+}}
+
+resolve_unix_path() {{
+  p=\"$1\"
+  if [ -d \"$p\" ]; then
+    (cd -- \"$p\" && pwd)
+  elif [ -e \"$p\" ]; then
+    d=$(dirname -- \"$p\")
+    b=$(basename -- \"$p\")
+    printf '%s/%s\\n' \"$(cd -- \"$d\" && pwd)\" \"$b\"
+  else
+    case \"$p\" in
+      /*) printf '%s\\n' \"$p\" ;;
+      *) printf '%s/%s\\n' \"$PWD\" \"$p\" ;;
+    esac
+  fi
+}}
+
+to_windows_path() {{
+  p=\"$1\"
+  case \"$p\" in
+    [A-Za-z]:\\\\*|[A-Za-z]:/*|\\\\\\\\*)
+      printf '%s\\n' \"$p\"
+      return 0
+      ;;
+  esac
+  unix_path=$(resolve_unix_path \"$p\")
+  if command -v wslpath >/dev/null 2>&1; then
+    if out=$(wslpath -w \"$unix_path\" 2>/dev/null); then
+      printf '%s\\n' \"$out\"
+      return 0
+    fi
+    d=$(dirname -- \"$unix_path\")
+    b=$(basename -- \"$unix_path\")
+    if parent=$(wslpath -w \"$d\" 2>/dev/null); then
+      printf '%s\\\\%s\\n' \"$parent\" \"$b\"
+      return 0
+    fi
+  elif command -v cygpath >/dev/null 2>&1; then
+    cygpath -w \"$unix_path\"
+    return 0
+  fi
+  printf '%s\\n' \"$unix_path\"
+}}
+
+to_unix_path() {{
+  p=\"$1\"
+  if command -v wslpath >/dev/null 2>&1; then
+    wslpath -u \"$p\"
+  elif command -v cygpath >/dev/null 2>&1; then
+    cygpath -u \"$p\"
+  else
+    printf '%s\\n' \"$p\"
+  fi
+}}
+
+wait_mode=0
+target_arg=\"\"
+
+while [ \"$#\" -gt 0 ]; do
+  case \"$1\" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -V|--version)
+      printf '{COMMAND_NAME} %s\\n' \"$VERSION\"
+      exit 0
+      ;;
+    -w|--wait)
+      wait_mode=1
+      shift
+      ;;
+    --)
+      shift
+      if [ \"$#\" -gt 0 ]; then
+        if [ -n \"$target_arg\" ]; then
+          printf '{COMMAND_NAME}: expected at most one path argument\\n' >&2
+          exit 2
+        fi
+        target_arg=\"$1\"
+        shift
+      fi
+      if [ \"$#\" -gt 0 ]; then
+        printf '{COMMAND_NAME}: expected at most one path argument\\n' >&2
+        exit 2
+      fi
+      ;;
+    -*)
+      printf '{COMMAND_NAME}: unknown option: %s\\n' \"$1\" >&2
+      printf \"Run '{COMMAND_NAME} --help' for usage.\\n\" >&2
+      exit 2
+      ;;
+    *)
+      if [ -n \"$target_arg\" ]; then
+        printf '{COMMAND_NAME}: expected at most one path argument\\n' >&2
+        exit 2
+      fi
+      target_arg=\"$1\"
+      shift
+      ;;
+  esac
+done
+
+if [ -z \"$target_arg\" ]; then
+  win_path=$(to_windows_path \"$PWD\")
+else
+  win_path=$(to_windows_path \"$target_arg\")
+fi
+
+target_bin=$(to_unix_path \"$TARGET_WIN\")
+
+if [ ! -e \"$target_bin\" ]; then
+  printf '{COMMAND_NAME}: Reviewable executable not found at %s\\n' \"$TARGET_WIN\" >&2
+  printf 'Open Reviewable and reinstall the {COMMAND_NAME} CLI command.\\n' >&2
+  exit 1
+fi
+
+if [ \"$wait_mode\" -eq 1 ]; then
+  MSYS_NO_PATHCONV=1 exec \"$target_bin\" -- \"$win_path\"
+else
+  MSYS_NO_PATHCONV=1 exec \"$target_bin\" --open-detached -- \"$win_path\"
+fi
+"
     ))
 }
 
@@ -974,11 +1187,21 @@ fn install_to_path(
     let version = env!("CARGO_PKG_VERSION");
 
     #[cfg(windows)]
-    let script = render_windows_script(target, version)?;
+    {
+        let companion_path = install_path.with_file_name(COMMAND_NAME);
+        if matches!(inspect_file(&companion_path), FileInspection::Unmanaged) {
+            return Err(CliError::Conflict(companion_path));
+        }
+        let cmd_script = render_windows_script(target, version)?;
+        let posix_script = render_windows_posix_script(target, version)?;
+        write_launcher(install_path, &cmd_script)?;
+        write_launcher(&companion_path, &posix_script)?;
+    }
     #[cfg(not(windows))]
-    let script = render_unix_script(target, version)?;
-
-    write_launcher(install_path, &script)?;
+    {
+        let script = render_unix_script(target, version)?;
+        write_launcher(install_path, &script)?;
+    }
 
     #[cfg(windows)]
     let updated_user_path = ensure_windows_user_path(install_path)?;
@@ -1045,6 +1268,16 @@ fn uninstall_at_path(install_path: &Path) -> Result<(), CliError> {
 
     match fs::remove_file(install_path) {
         Ok(()) => {
+            #[cfg(windows)]
+            {
+                let companion_path = install_path.with_file_name(COMMAND_NAME);
+                if matches!(
+                    inspect_file(&companion_path),
+                    FileInspection::Managed { .. }
+                ) {
+                    let _ = fs::remove_file(&companion_path);
+                }
+            }
             cleanup_windows_user_path(install_path);
             Ok(())
         }
@@ -1138,6 +1371,10 @@ fn run_macos_admin_shell(shell_cmd: &str) -> Result<(), CliError> {
 
 #[cfg(windows)]
 fn ensure_windows_user_path(install_path: &Path) -> Result<PathUpdate, CliError> {
+    use std::os::windows::process::CommandExt as _;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     let Some(dir) = install_path.parent() else {
         return Ok(PathUpdate::Unchanged);
     };
@@ -1160,6 +1397,7 @@ if (-not $exists) { \
     let output = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
         .env("REVIEWABLE_CLI_DIR", dir_str)
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|source| CliError::Io {
             action: "could not update User PATH via PowerShell".to_owned(),
@@ -1181,6 +1419,10 @@ if (-not $exists) { \
 
 #[cfg(windows)]
 fn cleanup_windows_user_path(install_path: &Path) {
+    use std::os::windows::process::CommandExt as _;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     let Some(dir) = install_path.parent() else {
         return;
     };
@@ -1200,6 +1442,7 @@ $parts = $cur -split ';' | Where-Object { $_ -ne '' -and -not $_.TrimEnd('\\').E
     let _ = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
         .env("REVIEWABLE_CLI_DIR", dir_str)
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
     let _ = fs::remove_dir(dir);
 }
@@ -1227,6 +1470,7 @@ mod tests {
     use super::parse_managed_target;
     use super::parse_startup_args;
     use super::render_unix_script;
+    use super::render_windows_posix_script;
     use super::render_windows_script;
     use super::shell_single_quote;
     use super::uninstall_at_path;
@@ -1250,6 +1494,18 @@ mod tests {
         assert_eq!(
             parse_startup_args(["--", "-weird-dir"]),
             StartupAction::LaunchGui {
+                path: Some("-weird-dir".to_owned()),
+            }
+        );
+        assert_eq!(
+            parse_startup_args(["--open-detached", "/tmp/repo"]),
+            StartupAction::LaunchDetached {
+                path: Some("/tmp/repo".to_owned()),
+            }
+        );
+        assert_eq!(
+            parse_startup_args(["--open-detached", "--", "-weird-dir"]),
+            StartupAction::LaunchDetached {
                 path: Some("-weird-dir".to_owned()),
             }
         );
@@ -1319,6 +1575,14 @@ mod tests {
         );
         assert!(script.contains("100%%dev"));
         assert!(script.contains("if not defined TARGET_ARG set \"TARGET_ARG=%CD%\""));
+        assert!(
+            script.contains("\"%TARGET_BIN%\" --open-detached -- \"%TARGET_ARG%\""),
+            "Windows launcher must detach natively without spawning a console via `start`"
+        );
+        assert!(
+            !script.contains("start \"\""),
+            "Windows launcher must not use cmd `start` which attaches a console window"
+        );
 
         let relative_script =
             "@echo off\r\n:: reviewable-cli-managed\r\n:: target: %~dp0..\\reviewable.exe\r\n";
@@ -1581,6 +1845,157 @@ mod tests {
                 ..
             }
         ));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    fn write_wsl_stubs(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let stub_bin = root.join("stub-bin");
+        let fake_app_dir = root.join("app");
+        let fake_app_bin = fake_app_dir.join("bin");
+        fs::create_dir_all(&stub_bin).unwrap();
+        fs::create_dir_all(&fake_app_bin).unwrap();
+
+        let args_log = root.join("args.txt");
+        let fake_exe = fake_app_dir.join("reviewable.exe");
+        fs::write(
+            &fake_exe,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n",
+                shell_single_quote(&args_log.display().to_string())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_exe, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let wslpath_stub = stub_bin.join("wslpath");
+        fs::write(
+            &wslpath_stub,
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"-u\" ]; then\n\
+                   printf '%s\\n' {}\n\
+                 elif [ \"$1\" = \"-w\" ]; then\n\
+                   win=$(printf '%s' \"$2\" | tr '/' '\\\\')\n\
+                   printf '\\\\\\\\wsl.localhost\\\\Ubuntu%s\\n' \"$win\"\n\
+                 fi\n",
+                shell_single_quote(&fake_exe.display().to_string())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wslpath_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        (stub_bin, fake_app_bin, args_log)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_posix_companion_translates_paths_via_wslpath() {
+        use std::os::unix::fs::PermissionsExt as _;
+        use std::process::Command;
+
+        let root = std::env::temp_dir().join(format!("reviewable-cli-wsl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let work_dir = root.join("my repo");
+        let sub_dir = work_dir.join("sub");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let (stub_bin, fake_app_bin, args_log) = write_wsl_stubs(&root);
+
+        let target = LaunchTarget::from_executable(PathBuf::from(
+            r"C:\Users\ada\AppData\Local\Programs\Reviewable\reviewable.exe",
+        ));
+        let script = render_windows_posix_script(&target, "0.0.3").unwrap();
+        assert!(!script.contains('\r'), "WSL shim must use LF line endings");
+        assert_eq!(
+            parse_managed_target(Path::new("/mnt/c/Reviewable/bin/revw"), &script),
+            Some(PathBuf::from(
+                r"C:\Users\ada\AppData\Local\Programs\Reviewable\reviewable.exe"
+            ))
+        );
+
+        let revw_path = root.join("revw");
+        fs::write(&revw_path, &script).unwrap();
+        fs::set_permissions(&revw_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let test_path = format!(
+            "{}:{}",
+            stub_bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let out = Command::new(&revw_path)
+            .arg("--wait")
+            .env("PATH", &test_path)
+            .current_dir(&work_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expected_cwd = format!(
+            r"\\wsl.localhost\Ubuntu{}",
+            fs::canonicalize(&work_dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('/', "\\")
+        );
+        assert_eq!(
+            fs::read_to_string(&args_log).unwrap().trim(),
+            format!("--\n{expected_cwd}")
+        );
+
+        let out = Command::new(&revw_path)
+            .args([r"C:\work\repo"])
+            .env("PATH", &test_path)
+            .current_dir(&work_dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert_eq!(
+            fs::read_to_string(&args_log).unwrap().trim(),
+            "--open-detached\n--\nC:\\work\\repo"
+        );
+
+        let packaged_src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("packaging")
+            .join("windows")
+            .join("revw");
+        let packaged_text = fs::read_to_string(&packaged_src).unwrap();
+        assert!(
+            !packaged_text.contains('\r'),
+            "packaging/windows/revw must use LF line endings for WSL"
+        );
+        let packaged_copy = fake_app_bin.join("revw");
+        fs::write(&packaged_copy, &packaged_text).unwrap();
+        fs::set_permissions(&packaged_copy, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let out = Command::new(&packaged_copy)
+            .args(["--wait", "sub"])
+            .env("PATH", &test_path)
+            .current_dir(&work_dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let expected_sub = format!(
+            r"\\wsl.localhost\Ubuntu{}",
+            fs::canonicalize(&sub_dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('/', "\\")
+        );
+        assert_eq!(
+            fs::read_to_string(&args_log).unwrap().trim(),
+            format!("--\n{expected_sub}")
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -13,6 +13,7 @@ use reviewable::cli::StartupAction;
 fn main() -> ExitCode {
     match cli::parse_startup_args(std::env::args().skip(1)) {
         StartupAction::LaunchGui { path } => run_gui(path),
+        StartupAction::LaunchDetached { path } => run_detached_gui(path.as_deref()),
         StartupAction::InstallCli => run_install_cli(),
         StartupAction::UninstallCli => run_uninstall_cli(),
         StartupAction::CliStatus => run_cli_status(),
@@ -48,6 +49,16 @@ fn run_gui(path: Option<String>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             write_stderr(&format!("Reviewable failed to start: {err}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_detached_gui(path: Option<&str>) -> ExitCode {
+    match cli::spawn_detached_gui(path) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            write_stderr(&format!("Reviewable failed to launch: {err}"));
             ExitCode::FAILURE
         }
     }

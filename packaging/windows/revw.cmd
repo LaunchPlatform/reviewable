@@ -49,17 +49,18 @@ goto parse_args
 
 :done_args
 if not defined TARGET_ARG set "TARGET_ARG=%CD%"
+if "%TARGET_ARG:~-1%"=="\" set "TARGET_ARG=%TARGET_ARG%."
 if not exist "%TARGET_BIN%" (
   echo revw: Reviewable executable not found at "%TARGET_BIN%" 1>&2
   echo Open Reviewable and reinstall the revw CLI command. 1>&2
   exit /b 1
 )
 if "%WAIT_MODE%"=="1" (
-  "%TARGET_BIN%" "%TARGET_ARG%"
+  "%TARGET_BIN%" -- "%TARGET_ARG%"
   exit /b %ERRORLEVEL%
 )
-start "" "%TARGET_BIN%" "%TARGET_ARG%"
-exit /b 0
+"%TARGET_BIN%" --open-detached -- "%TARGET_ARG%"
+exit /b %ERRORLEVEL%
 
 :show_help
 echo Usage: revw [OPTIONS] [PATH]
