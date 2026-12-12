@@ -68,7 +68,7 @@ GitHub Actions builds installers for macOS (Apple Silicon and Intel `.dmg`), Win
 
 - **Pull request build**: Comment `/build-app` at the start of a comment on an open pull request (requires write access to the repository). On fork pull requests, pin the reviewed commit SHA with `/build-app <sha-prefix>` (at least 7 hex characters). The workflow builds installers for that exact commit and replies to the PR with direct artifact download links.
 - **Branch build**: Run the **Build Installers** workflow from the Actions tab on any branch (or run `gh workflow run build-installers.yml --ref <branch>`).
-- **Tagged release**: Push a version tag such as `0.1.0` (`git tag 0.1.0 && git push origin 0.1.0`) or create a GitHub Release with a new version tag. The Release workflow builds clean installers for every platform, generates `SHA256SUMS.txt`, and attaches them to the GitHub Release (and can also be re-run manually for an existing tag via `workflow_dispatch`).
+- **Tagged release**: Push a GPG-signed annotated version tag (`git tag -s 0.1.0 -m "Release 0.1.0" && git push origin 0.1.0`) signed by the pinned release key (`A57616E62A499B512EDA662E0FC8D7008588874B`, `.github/keys/release-signing-key.asc`). The Release workflow verifies the GPG signature before building clean installers for every platform, generates `SHA256SUMS.txt`, and attaches them to the GitHub Release (and can also be re-run manually for an existing signed tag via `workflow_dispatch`).
 
 macOS `.dmg` bundles are ad-hoc signed and Windows `.exe` installers are unsigned, so macOS Gatekeeper or Windows SmartScreen may prompt before first launch.
 

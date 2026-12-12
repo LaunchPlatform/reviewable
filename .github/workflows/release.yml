@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to build and attach to its GitHub Release (e.g. 0.0.1)
+        description: Existing GPG-signed version tag to build and attach to its GitHub Release (e.g. 0.1.0)
         required: true
         type: string
 
@@ -21,15 +21,20 @@ concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
+env:
+  # Primary key fingerprint for https://fangpenlin.com/0FC8D7008588874B.asc
+  ALLOWED_GPG_PRIMARY_FPR: "A57616E62A499B512EDA662E0FC8D7008588874B"
+
 jobs:
   resolve-tag:
-    name: Resolve release tag
+    name: Verify GPG-signed release tag
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      commit_sha: ${{ steps.verify.outputs.commit_sha }}
     steps:
-      - name: Validate release tag
+      - name: Validate release tag format
         id: tag
         shell: bash
         env:
@@ -46,10 +51,68 @@ jobs:
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
 
-      - name: Checkout tag to check Cargo.toml version
+      - name: Checkout tag
         uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+      - name: Verify annotated GPG tag signature
+        id: verify
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          ALLOWED_FPR: ${{ env.ALLOWED_GPG_PRIMARY_FPR }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+
+          obj_type="$(git cat-file -t "refs/tags/${TAG}")"
+          if [ "$obj_type" != "tag" ]; then
+            echo "Release tag '${TAG}' must be a GPG-signed annotated tag (found '${obj_type}')." >&2
+            exit 1
+          fi
+
+          # Prevent tag-renaming replay of an older signed tag object under a different ref name.
+          tag_header="$(git cat-file tag "refs/tags/${TAG}" | awk '/^tag /{print $2; exit}')"
+          if [ "$tag_header" != "$TAG" ]; then
+            echo "Signed tag object name '${tag_header}' does not match ref '${TAG}'." >&2
+            exit 1
+          fi
+
+          gnupg_home="$(mktemp -d)"
+          trap 'rm -rf "$gnupg_home"' EXIT
+          chmod 700 "$gnupg_home"
+          export GNUPGHOME="$gnupg_home"
+
+          gpg --batch --quiet --import .github/keys/release-signing-key.asc
+
+          imported_fprs="$(gpg --batch --with-colons --list-keys | awk -F: '$1=="pub"{want=1; next} want && $1=="fpr"{print $10; want=0}')"
+          if [ "$imported_fprs" != "$ALLOWED_FPR" ]; then
+            echo "Imported GPG key fingerprint(s) '${imported_fprs}' do not match pinned '${ALLOWED_FPR}'." >&2
+            exit 1
+          fi
+
+          printf '%s:6:\n' "$ALLOWED_FPR" | gpg --batch --quiet --import-ownertrust
+
+          raw_status="$(git -c gpg.format=openpgp verify-tag --raw "refs/tags/${TAG}" 2>&1)"
+          printf '%s\n' "$raw_status"
+
+          if ! printf '%s\n' "$raw_status" | awk -v fpr="$ALLOWED_FPR" '
+            $1 == "[GNUPG:]" && $2 == "GOODSIG" { good = 1 }
+            $1 == "[GNUPG:]" && $2 == "TRUST_ULTIMATE" { trusted = 1 }
+            $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
+              primary = (NF >= 12 ? $12 : $3)
+              if (primary == fpr) valid = 1
+            }
+            END { exit !(good && trusted && valid) }
+          '; then
+            echo "Tag '${TAG}' does not carry a valid, trusted GPG signature from primary key ${ALLOWED_FPR}." >&2
+            exit 1
+          fi
+
+          commit_sha="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          echo "Verified GPG-signed tag ${TAG} -> ${commit_sha}"
+          echo "commit_sha=${commit_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Warn if tag differs from Cargo.toml version
         shell: bash
@@ -78,6 +141,7 @@ jobs:
     uses: ./.github/workflows/build-installers.yml
     with:
       ref: refs/tags/${{ needs.resolve-tag.outputs.tag }}
+      expected_sha: ${{ needs.resolve-tag.outputs.commit_sha }}
       version: ${{ needs.resolve-tag.outputs.version }}
       use_cache: false
       artifact_retention_days: 30
@@ -88,6 +152,7 @@ jobs:
     name: Publish release installers
     needs: [resolve-tag, build]
     runs-on: ubuntu-24.04
+    environment: release
     permissions:
       contents: write
     steps:
