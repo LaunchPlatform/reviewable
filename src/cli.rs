@@ -1916,6 +1916,23 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Retries `Command::output` on transient Linux `ETXTBSY` ("Text file busy")
+    /// errors that occur when another parallel test thread forks while a freshly
+    /// written test script file descriptor is still closing.
+    #[cfg(unix)]
+    fn run_output_retry_etxtbsy(cmd: &mut std::process::Command) -> std::process::Output {
+        for attempt in 0..10 {
+            match cmd.output() {
+                Ok(output) => return output,
+                Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 9 => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(err) => panic!("failed to run test script: {err}"),
+            }
+        }
+        unreachable!("loop returns or panics on final attempt")
+    }
+
     #[cfg(unix)]
     #[test]
     fn generated_unix_script_launches_cwd_and_explicit_paths() {
@@ -1947,15 +1964,12 @@ mod tests {
         install_to_path(&target, &install_path, None).unwrap();
 
         // --version and --help exit cleanly without launching the GUI.
-        let version_out = Command::new(&install_path)
-            .arg("--version")
-            .output()
-            .unwrap();
+        let version_out = run_output_retry_etxtbsy(Command::new(&install_path).arg("--version"));
         assert!(version_out.status.success());
         assert!(
             String::from_utf8_lossy(&version_out.stdout).starts_with(&format!("{COMMAND_NAME} "))
         );
-        let help_out = Command::new(&install_path).arg("--help").output().unwrap();
+        let help_out = run_output_retry_etxtbsy(Command::new(&install_path).arg("--help"));
         assert!(help_out.status.success());
         assert!(
             String::from_utf8_lossy(&help_out.stdout)
@@ -1963,11 +1977,11 @@ mod tests {
         );
 
         // Bare `revw --wait` passes the current working directory.
-        let out = Command::new(&install_path)
-            .arg("--wait")
-            .current_dir(&work_dir)
-            .output()
-            .unwrap();
+        let out = run_output_retry_etxtbsy(
+            Command::new(&install_path)
+                .arg("--wait")
+                .current_dir(&work_dir),
+        );
         assert!(
             out.status.success(),
             "stderr: {}",
@@ -1982,11 +1996,11 @@ mod tests {
         );
 
         // Relative path argument resolves against current working directory.
-        let out = Command::new(&install_path)
-            .args(["--wait", "sub dir"])
-            .current_dir(&work_dir)
-            .output()
-            .unwrap();
+        let out = run_output_retry_etxtbsy(
+            Command::new(&install_path)
+                .args(["--wait", "sub dir"])
+                .current_dir(&work_dir),
+        );
         assert!(out.status.success());
         let recorded = fs::read_to_string(&args_log).unwrap();
         let lines: Vec<&str> = recorded.lines().collect();
@@ -1997,11 +2011,11 @@ mod tests {
         );
 
         // Dash-prefixed directory after `--` resolves safely.
-        let out = Command::new(&install_path)
-            .args(["--wait", "--", "-dash"])
-            .current_dir(&work_dir)
-            .output()
-            .unwrap();
+        let out = run_output_retry_etxtbsy(
+            Command::new(&install_path)
+                .args(["--wait", "--", "-dash"])
+                .current_dir(&work_dir),
+        );
         assert!(out.status.success());
         let recorded = fs::read_to_string(&args_log).unwrap();
         let lines: Vec<&str> = recorded.lines().collect();
@@ -2012,10 +2026,7 @@ mod tests {
         );
 
         // Unknown flag exits non-zero.
-        let bad = Command::new(&install_path)
-            .arg("--not-a-flag")
-            .output()
-            .unwrap();
+        let bad = run_output_retry_etxtbsy(Command::new(&install_path).arg("--not-a-flag"));
         assert!(!bad.status.success());
 
         let _ = fs::remove_dir_all(&root);
@@ -2049,10 +2060,8 @@ mod tests {
         let target = LaunchTarget::from_executable(fake_bin);
         install_to_path(&target, &install_path, None).unwrap();
 
-        let detached = Command::new(&install_path)
-            .current_dir(&work_dir)
-            .status()
-            .unwrap();
+        let detached =
+            run_output_retry_etxtbsy(Command::new(&install_path).current_dir(&work_dir)).status;
         assert!(detached.success());
         let mut got = None;
         for _ in 0..40 {
@@ -2162,12 +2171,12 @@ mod tests {
             std::env::var("PATH").unwrap_or_default()
         );
 
-        let out = Command::new(&revw_path)
-            .arg("--wait")
-            .env("PATH", &test_path)
-            .current_dir(&work_dir)
-            .output()
-            .unwrap();
+        let out = run_output_retry_etxtbsy(
+            Command::new(&revw_path)
+                .arg("--wait")
+                .env("PATH", &test_path)
+                .current_dir(&work_dir),
+        );
         assert!(
             out.status.success(),
             "stderr: {}",
@@ -2185,12 +2194,12 @@ mod tests {
             format!("--\n{expected_cwd}")
         );
 
-        let out = Command::new(&revw_path)
-            .args([r"C:\work\repo"])
-            .env("PATH", &test_path)
-            .current_dir(&work_dir)
-            .output()
-            .unwrap();
+        let out = run_output_retry_etxtbsy(
+            Command::new(&revw_path)
+                .args([r"C:\work\repo"])
+                .env("PATH", &test_path)
+                .current_dir(&work_dir),
+        );
         assert!(out.status.success());
         assert_eq!(
             fs::read_to_string(&args_log).unwrap().trim(),
@@ -2210,12 +2219,12 @@ mod tests {
         fs::write(&packaged_copy, &packaged_text).unwrap();
         fs::set_permissions(&packaged_copy, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let out = Command::new(&packaged_copy)
-            .args(["--wait", "sub"])
-            .env("PATH", &test_path)
-            .current_dir(&work_dir)
-            .output()
-            .unwrap();
+        let out = run_output_retry_etxtbsy(
+            Command::new(&packaged_copy)
+                .args(["--wait", "sub"])
+                .env("PATH", &test_path)
+                .current_dir(&work_dir),
+        );
         assert!(
             out.status.success(),
             "stderr: {}",
