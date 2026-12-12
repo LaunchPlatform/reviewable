@@ -231,13 +231,16 @@ if [ "$current_branch" = "master" ]; then
   fi
 fi
 
-if git rev-parse -q --verify "refs/tags/${version}" >/dev/null || git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
-  echo "Tag '${version}' (or 'v${version}') already exists locally." >&2
+if git ls-remote --exit-code --tags origin "refs/tags/${version}" "refs/tags/v${version}" >/dev/null 2>&1; then
+  echo "Tag '${version}' (or 'v${version}') already exists on origin." >&2
+  echo "  Actions: https://github.com/LaunchPlatform/reviewable/actions/workflows/release.yml" >&2
+  echo "  Release: https://github.com/LaunchPlatform/reviewable/releases/tag/${version}" >&2
+  echo "If the release is already published, run: sign-release ${version}" >&2
   exit 1
 fi
 
-if git ls-remote --exit-code --tags origin "refs/tags/${version}" "refs/tags/v${version}" >/dev/null 2>&1; then
-  echo "Tag '${version}' (or 'v${version}') already exists on origin." >&2
+if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
+  echo "Tag 'v${version}' already exists locally (release tags omit the 'v' prefix)." >&2
   exit 1
 fi
 
@@ -249,12 +252,6 @@ fi
 
 if [ ! -f "$repo_root/.github/keys/release-signing-key.asc" ]; then
   echo "Missing vendored release public key at .github/keys/release-signing-key.asc" >&2
-  exit 1
-fi
-
-if ! gpg --batch --with-colons --list-secret-keys "$allowed_fpr" >/dev/null 2>&1; then
-  echo "GPG secret key ${allowed_fpr} was not found in your local keyring." >&2
-  echo "Make sure your signing key (or YubiKey) is available; check with 'gpg --list-secret-keys' or 'gpg --card-status'." >&2
   exit 1
 fi
 
@@ -274,22 +271,56 @@ if [ "$cargo_version" != "$version" ]; then
   fi
 fi
 
+# Reuse an existing local tag on retry if it already points to HEAD and passes
+# GPG verification against the pinned release key.
+reuse_local_tag="false"
+if git rev-parse -q --verify "refs/tags/${version}" >/dev/null; then
+  head_full="$(git rev-parse HEAD)"
+  tag_commit="$(git rev-parse "refs/tags/${version}^{commit}")"
+  if [ "$tag_commit" != "$head_full" ]; then
+    echo "Local tag '${version}' already exists and points to ${tag_commit:0:7}, not HEAD (${head_full:0:7})." >&2
+    echo "Delete it with 'git tag -d ${version}' if you want to recreate it at HEAD." >&2
+    exit 1
+  fi
+  if [ "$do_bump" = "true" ]; then
+    echo "Local tag '${version}' already exists at HEAD, so cannot bump Cargo.toml to a new commit." >&2
+    echo "Pass --no-bump to push the existing tag, or run 'git tag -d ${version}' first." >&2
+    exit 1
+  fi
+  echo "Found existing local tag '${version}' at HEAD; verifying signature..."
+  if ! verify_signed_tag "$version" "$allowed_fpr"; then
+    echo "Existing local tag '${version}' failed GPG verification against ${allowed_fpr}." >&2
+    echo "Delete it with 'git tag -d ${version}' and re-run." >&2
+    exit 1
+  fi
+  reuse_local_tag="true"
+fi
+
+if [ "$reuse_local_tag" != "true" ]; then
+  if ! gpg --batch --with-colons --list-secret-keys "$allowed_fpr" >/dev/null 2>&1; then
+    echo "GPG secret key ${allowed_fpr} was not found in your local keyring." >&2
+    echo "Make sure your signing key (or YubiKey) is available; check with 'gpg --list-secret-keys' or 'gpg --card-status'." >&2
+    exit 1
+  fi
+fi
+
 # 4. Show release summary
 head_sha="$(git rev-parse --short=7 HEAD)"
 head_subject="$(git log -1 --pretty=%s HEAD)"
+prev_tag="$(git describe --tags --abbrev=0 --exclude="$version" 2>/dev/null || true)"
 echo ""
 echo "Release plan:"
-echo "  Tag:          ${version}"
+echo "  Tag:          ${version}$([ "$reuse_local_tag" = "true" ] && printf ' (reusing verified local tag)')"
 echo "  Branch:       ${current_branch:-detached}"
 echo "  Commit:       ${head_sha} (${head_subject})"
 echo "  Cargo.toml:   ${cargo_version}$([ "$do_bump" = "true" ] && printf ' -> %s (will commit & push)' "$version")"
 echo "  Signing key:  ${allowed_fpr}"
 echo ""
 echo "Recent commits:"
-if [ -n "$latest_tag" ]; then
-  git log --oneline "${latest_tag}..HEAD" | head -n 20
+if [ -n "$prev_tag" ]; then
+  git --no-pager log --oneline "${prev_tag}..HEAD" | head -n 20
 else
-  git log --oneline -n 10
+  git --no-pager log --oneline -n 10
 fi
 echo ""
 
@@ -299,7 +330,12 @@ if [ "$dry_run" = "true" ]; then
 fi
 
 if [ -t 0 ]; then
-  read -r -p "Sign and push release tag '${version}'? [y/N]: " confirm
+  if [ "$reuse_local_tag" = "true" ]; then
+    prompt_msg="Push existing signed release tag '${version}'? [y/N]: "
+  else
+    prompt_msg="Sign and push release tag '${version}'? [y/N]: "
+  fi
+  read -r -p "$prompt_msg" confirm
   if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
     echo "Aborted."
     exit 1
@@ -307,32 +343,43 @@ if [ -t 0 ]; then
 fi
 
 if [ "$do_bump" = "true" ]; then
+  bump_ok="false"
+  rollback_bump() {
+    if [ "$bump_ok" != "true" ]; then
+      git checkout -- Cargo.toml reviewable-model/Cargo.toml Cargo.lock >/dev/null 2>&1 || true
+    fi
+  }
+  trap rollback_bump EXIT
   bump_manifest_version Cargo.toml "$version"
   bump_manifest_version reviewable-model/Cargo.toml "$version"
   cargo update --workspace
   echo ""
-  git diff -- Cargo.toml reviewable-model/Cargo.toml Cargo.lock
+  git --no-pager diff -- Cargo.toml reviewable-model/Cargo.toml Cargo.lock
   echo ""
   git add Cargo.toml reviewable-model/Cargo.toml Cargo.lock
   git commit -m "Bump version to ${version}"
+  bump_ok="true"
+  trap - EXIT
   git push origin "HEAD:${current_branch}"
 fi
 
-if [ -z "${GPG_TTY:-}" ] && tty -s; then
-  GPG_TTY="$(tty)"
-  export GPG_TTY
-fi
+if [ "$reuse_local_tag" != "true" ]; then
+  if [ -z "${GPG_TTY:-}" ] && tty -s; then
+    GPG_TTY="$(tty)"
+    export GPG_TTY
+  fi
 
-echo "Creating GPG-signed annotated tag '${version}'..."
-git -c gpg.format=openpgp -c "user.signingkey=${allowed_fpr}" tag -s "$version" -m "Release ${version}"
+  echo "Creating GPG-signed annotated tag '${version}'..."
+  git -c gpg.format=openpgp -c "user.signingkey=${allowed_fpr}" tag -s "$version" -m "Release ${version}"
 
-echo "Verifying tag signature against pinned release key..."
-if ! verify_signed_tag "$version" "$allowed_fpr"; then
-  git tag -d "$version" >/dev/null 2>&1 || true
-  echo "Removed unverified local tag '${version}'." >&2
-  exit 1
+  echo "Verifying tag signature against pinned release key..."
+  if ! verify_signed_tag "$version" "$allowed_fpr"; then
+    git tag -d "$version" >/dev/null 2>&1 || true
+    echo "Removed unverified local tag '${version}'." >&2
+    exit 1
+  fi
+  echo "Tag signature verified."
 fi
-echo "Tag signature verified."
 
 echo "Pushing tag '${version}' to origin..."
 git push origin "refs/tags/${version}"
