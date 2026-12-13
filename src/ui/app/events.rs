@@ -57,42 +57,46 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::ui::tab_bar::TabBarEvent;
 use crate::ui::tab_bar::TabBarLabels;
 
-/// Draws the hunk bar for cached `marks` and queues the reveal it asks for.
+/// Which hunk and pane the hunk bar should reveal.
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct HunkBarFocus {
+    pub(in crate::ui) current: u32,
+    pub(in crate::ui) index: Option<usize>,
+    pub(in crate::ui) layout: crate::diff::DiffLayout,
+    pub(in crate::ui) split_focus: Option<u8>,
+}
+
+/// Draws the hunk bar for a cached diff and queues the reveal it asks for.
 pub(in crate::ui) fn hunk_bar(
     ui: &mut egui::Ui,
     parsed: &ParsedDiff,
-    marks: &[HunkMark],
-    unified: Option<&UnifiedModel>,
-    current: u32,
-    current_index: Option<usize>,
-    layout: crate::diff::DiffLayout,
-    split_focus: Option<u8>,
+    cache: &crate::ui::DiffCache,
+    focus: HunkBarFocus,
     cmds: &mut Vec<Cmd>,
 ) {
-    let Some(props) = HunkBarProps::new_at(marks, current_index, current) else {
+    let marks = cache.hunk_marks.as_slice();
+    let Some(props) = HunkBarProps::new_at(marks, focus.index, focus.current) else {
         return;
     };
     let Some(event) = crate::ui::hunk_bar::show(ui, &props) else {
         return;
     };
-    if let Some((index, mark)) = event.target_at(marks, current_index, current) {
-        let mut file_view = match (layout, split_focus) {
+    if let Some((index, mark)) = event.target_at(marks, focus.index, focus.current) {
+        let mut file_view = match (focus.layout, focus.split_focus) {
             (crate::diff::DiffLayout::Unified, _) => FileView::Unified,
             (crate::diff::DiffLayout::Split, Some(0)) => FileView::SplitLeft,
             (crate::diff::DiffLayout::Split, _) => FileView::SplitRight,
         };
         // Outside Zen mode (`split_focus == None`), clicking a hunk on a deletion-only section
         // (such as a fully deleted file) in Split view falls back to highlighting the left pane.
-        if layout == crate::diff::DiffLayout::Split
-            && split_focus.is_none()
+        if focus.layout == crate::diff::DiffLayout::Split
+            && focus.split_focus.is_none()
             && hunk_line_for_view(parsed, mark, file_view, None).is_none()
             && hunk_line_for_view(parsed, mark, FileView::SplitLeft, None).is_some()
         {
             file_view = FileView::SplitLeft;
         }
-        let unified = (file_view == FileView::Unified)
-            .then_some(unified)
-            .flatten();
+        let unified = (file_view == FileView::Unified).then_some(&cache.unified);
         cmds.push(hunk_reveal(parsed, mark, Some(index), file_view, unified));
     }
 }

@@ -256,17 +256,16 @@ fn paint_center_body(
             } else {
                 crate::diff::DiffLayout::Unified
             };
-            let unified_for_hunk =
-                (diff_layout == crate::diff::DiffLayout::Unified).then_some(&cache.unified);
             crate::ui::app::events::hunk_bar(
                 ui,
                 parsed,
-                &cache.hunk_marks,
-                unified_for_hunk,
-                hunk_at,
-                hunk_index,
-                diff_layout,
-                env.nav_split_focus,
+                cache,
+                crate::ui::app::events::HunkBarFocus {
+                    current: hunk_at,
+                    index: hunk_index,
+                    layout: diff_layout,
+                    split_focus: env.nav_split_focus,
+                },
                 cmds,
             );
             show_diff(
