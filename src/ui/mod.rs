@@ -7,6 +7,7 @@ mod app;
 mod branch_picker;
 mod call_path;
 mod cli_install;
+mod commit_graph;
 mod commits;
 mod drop_overlay;
 mod explain;

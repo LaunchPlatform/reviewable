@@ -1,5 +1,6 @@
 //! Git sidebar view: searchable branch switcher, virtualized commit history,
-//! branch-diff and commit-pair range highlighting, and adjustable changed-files split.
+//! a three-lane commit graph, branch-diff and commit-pair range highlighting,
+//! and an adjustable changed-files split.
 
 use std::collections::HashMap;
 
@@ -717,16 +718,30 @@ impl<'a> ActiveRange<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct RailLinks {
-    up: RailLink,
-    down: RailLink,
+struct RailAccent {
+    up: RailTone,
+    down: RailTone,
+    below: TailStroke,
 }
 
-#[derive(Clone, Copy)]
-enum RailLink {
-    None,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RailTone {
     Muted,
     Active,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TailStroke {
+    Continue,
+    End,
+}
+
+struct RowPaint<'a> {
+    graph_row: &'a super::commit_graph::GraphRow,
+    accent: RailAccent,
+    text_inset: f32,
+    row_width: f32,
+    metrics: &'a CommitRowMetrics,
 }
 
 struct CommitRowMetrics {
@@ -799,27 +814,28 @@ fn row_role(
     }
 }
 
-fn rail_links(
+fn rail_accent(
+    range: Option<ActiveRange<'_>>,
     index: usize,
     total: usize,
-    range: Option<ActiveRange<'_>>,
     tail: HistoryTail,
-) -> RailLinks {
-    let up = if index == 0 {
-        RailLink::None
-    } else if range.is_some_and(|active| active.has_active_up(index)) {
-        RailLink::Active
+) -> RailAccent {
+    let up = if range.is_some_and(|active| active.has_active_up(index)) {
+        RailTone::Active
     } else {
-        RailLink::Muted
+        RailTone::Muted
     };
     let down = if range.is_some_and(|active| active.has_active_down(index, total, tail)) {
-        RailLink::Active
-    } else if index + 1 < total || tail != HistoryTail::Complete {
-        RailLink::Muted
+        RailTone::Active
     } else {
-        RailLink::None
+        RailTone::Muted
     };
-    RailLinks { up, down }
+    let below = if index + 1 < total || tail != HistoryTail::Complete {
+        TailStroke::Continue
+    } else {
+        TailStroke::End
+    };
+    RailAccent { up, down, below }
 }
 
 fn commit_click_mode(ui: &egui::Ui) -> CommitClick {
@@ -853,25 +869,32 @@ fn show_commit_list(ui: &mut egui::Ui, props: &CommitsProps<'_>, event: &mut Opt
     let commit_count = props.commits.len();
     let has_footer = props.tail != HistoryTail::Complete;
     let total_rows = commit_count + usize::from(has_footer);
+    let graph = super::commit_graph::layout(props.commits);
+    let text_inset = super::commit_graph::text_inset(graph.width);
 
     egui::ScrollArea::vertical()
         .id_salt("sidebar-commits")
         .auto_shrink([false, false])
         .show_rows(ui, metrics.row_h, total_rows, |ui, row_range| {
-            // Keep zero inter-row gap inside `show_rows` so the rail connects seamlessly
+            // Keep zero inter-row gap inside `show_rows` so lane strokes meet
             // and the row height matches `metrics.row_h` exactly.
             ui.spacing_mut().item_spacing.y = 0.0;
             let row_width = ui.available_width().max(0.0);
             for index in row_range.clone() {
                 if let Some(commit) = props.commits.get(index) {
                     let role = row_role(index, &commit.oid, props.selection, range);
-                    let links = rail_links(index, commit_count, range, props.tail);
-                    let response =
-                        show_commit_row(ui, index, commit, role, links, row_width, &metrics)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_ui(|ui| {
-                                ui.label(commit_tooltip(commit, props.selection, role));
-                            });
+                    let paint = RowPaint {
+                        graph_row: &graph.rows[index],
+                        accent: rail_accent(range, index, commit_count, props.tail),
+                        text_inset,
+                        row_width,
+                        metrics: &metrics,
+                    };
+                    let response = show_commit_row(ui, index, commit, role, &paint)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_ui(|ui| {
+                            ui.label(commit_tooltip(commit, props.selection, role));
+                        });
                     if response.clicked() {
                         *event = Some(CommitsEvent::ClickCommit {
                             oid: commit.oid.clone(),
@@ -879,7 +902,7 @@ fn show_commit_list(ui: &mut egui::Ui, props: &CommitsProps<'_>, event: &mut Opt
                         });
                     }
                 } else {
-                    show_tail_row(ui, props.tail, row_width, metrics.row_h, event);
+                    show_tail_row(ui, props.tail, row_width, metrics.row_h, text_inset, event);
                 }
             }
             if props.tail == HistoryTail::HasMore
@@ -897,13 +920,14 @@ fn show_tail_row(
     tail: HistoryTail,
     row_width: f32,
     row_h: f32,
+    text_inset: f32,
     event: &mut Option<CommitsEvent>,
 ) {
     ui.allocate_ui_with_layout(
         egui::vec2(row_width, row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
-            ui.add_space(20.0);
+            ui.add_space(text_inset);
             match tail {
                 HistoryTail::HasMore => {
                     if ui
@@ -987,12 +1011,10 @@ fn show_commit_row(
     index: usize,
     commit: &CommitSummary,
     role: CommitRowRole,
-    links: RailLinks,
-    row_width: f32,
-    metrics: &CommitRowMetrics,
+    paint: &RowPaint<'_>,
 ) -> egui::Response {
-    let width = row_width.min(ui.available_width()).max(0.0);
-    let (_, rect) = ui.allocate_space(egui::vec2(width, metrics.row_h));
+    let width = paint.row_width.min(ui.available_width()).max(0.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, paint.metrics.row_h));
     let response = ui.interact(
         rect,
         ui.make_persistent_id(("commit", index, commit.oid.as_str())),
@@ -1003,12 +1025,12 @@ fn show_commit_row(
     }
 
     paint_row_bg(ui, rect, &response, role);
-    let dot_y = rect.top() + 4.0 + metrics.title_h * 0.5;
-    paint_rail(ui, rect, dot_y, role, links, commit.parents.len());
+    let dot_y = rect.top() + 4.0 + paint.metrics.title_h * 0.5;
+    paint_graph(ui, rect, dot_y, role, paint.graph_row, paint.accent);
 
     let clip = rect.intersect(ui.clip_rect());
     let painter = ui.painter_at(clip);
-    let text_left = rect.left() + 20.0;
+    let text_left = rect.left() + paint.text_inset;
     let text_right = (rect.right() - 6.0).max(text_left);
     let text_budget = (text_right - text_left).max(0.0);
 
@@ -1020,15 +1042,15 @@ fn show_commit_row(
         commit,
         role,
         &response,
-        metrics,
+        paint.metrics,
     );
     paint_meta_line(
         ui,
         &painter,
-        egui::pos2(text_left, rect.top() + 4.0 + metrics.title_h + 2.0),
+        egui::pos2(text_left, rect.top() + 4.0 + paint.metrics.title_h + 2.0),
         text_budget,
         commit,
-        metrics,
+        paint.metrics,
     );
     response
 }
@@ -1066,49 +1088,52 @@ fn paint_row_bg(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, role
     }
 }
 
-fn paint_rail(
+fn paint_graph(
     ui: &egui::Ui,
     rect: egui::Rect,
     dot_y: f32,
     role: CommitRowRole,
-    links: RailLinks,
-    parent_count: usize,
+    row: &super::commit_graph::GraphRow,
+    accent: RailAccent,
 ) {
-    let rail_x = rect.left() + 10.0;
-    let muted = ui.visuals().weak_text_color().gamma_multiply(0.5);
+    let muted = ui.visuals().weak_text_color().gamma_multiply(0.65);
     let active = range_accent_color(ui);
     let painter = ui.painter();
-    match links.up {
-        RailLink::None => {}
-        RailLink::Muted => {
+    let x_of = |lane: usize| super::commit_graph::lane_center_x(rect.left(), lane);
+    for lane in 0..row.line_above.len() {
+        let x = x_of(lane);
+        if row.line_above.get(lane).copied().unwrap_or(false) {
             painter.line_segment(
-                [egui::pos2(rail_x, rect.top()), egui::pos2(rail_x, dot_y)],
-                egui::Stroke::new(1.5, muted),
+                [egui::pos2(x, rect.top()), egui::pos2(x, dot_y)],
+                lane_stroke(column_tone(row, lane, accent.up), muted, active),
             );
         }
-        RailLink::Active => {
+        if accent.below == TailStroke::Continue
+            && row.stroke_below.get(lane).copied().unwrap_or(false)
+        {
+            let tone = column_tone(row, lane, accent.down);
             painter.line_segment(
-                [egui::pos2(rail_x, rect.top()), egui::pos2(rail_x, dot_y)],
-                egui::Stroke::new(2.0, active),
-            );
-        }
-    }
-    match links.down {
-        RailLink::None => {}
-        RailLink::Muted => {
-            painter.line_segment(
-                [egui::pos2(rail_x, dot_y), egui::pos2(rail_x, rect.bottom())],
-                egui::Stroke::new(1.5, muted),
-            );
-        }
-        RailLink::Active => {
-            painter.line_segment(
-                [egui::pos2(rail_x, dot_y), egui::pos2(rail_x, rect.bottom())],
-                egui::Stroke::new(2.0, active),
+                [egui::pos2(x, dot_y), egui::pos2(x, rect.bottom())],
+                lane_stroke(tone, muted, active),
             );
         }
     }
-    let center = egui::pos2(rail_x, dot_y);
+    for edge in &row.edges {
+        let from = egui::pos2(x_of(edge.from_lane), dot_y);
+        let end_y = if edge.stops {
+            dot_y + (rect.bottom() - dot_y) * 0.55
+        } else {
+            rect.bottom()
+        };
+        painter.add(egui::Shape::line(
+            curve_points(from, egui::pos2(x_of(edge.to_lane), end_y)),
+            egui::Stroke::new(1.5, muted),
+        ));
+    }
+    if row.overlaid {
+        return;
+    }
+    let center = egui::pos2(x_of(row.lane), dot_y);
     match role {
         CommitRowRole::Base => {
             painter.circle_filled(center, 4.0, base_badge_color(ui));
@@ -1119,7 +1144,7 @@ fn paint_rail(
         CommitRowRole::InRange => {
             painter.circle_filled(center, 3.0, active);
         }
-        CommitRowRole::Idle if parent_count > 1 => {
+        CommitRowRole::Idle if row.is_merge => {
             painter.circle(
                 center,
                 3.2,
@@ -1131,6 +1156,57 @@ fn paint_rail(
             painter.circle_filled(center, 2.8, muted);
         }
     }
+}
+
+fn column_tone(row: &super::commit_graph::GraphRow, lane: usize, own: RailTone) -> RailTone {
+    // An overlaid commit is assigned the last lane, which already belongs
+    // to another commit. Coloring it would paint the range onto that rail.
+    if row.overlaid || lane != row.lane {
+        RailTone::Muted
+    } else {
+        own
+    }
+}
+
+fn lane_stroke(tone: RailTone, muted: egui::Color32, active: egui::Color32) -> egui::Stroke {
+    match tone {
+        RailTone::Active => egui::Stroke::new(2.0, active),
+        RailTone::Muted => egui::Stroke::new(1.5, muted),
+    }
+}
+
+fn curve_points(from: egui::Pos2, to: egui::Pos2) -> Vec<egui::Pos2> {
+    let mid_y = f32::midpoint(from.y, to.y);
+    let control_1 = egui::pos2(from.x, mid_y);
+    let control_2 = egui::pos2(to.x, mid_y);
+    let mut points = Vec::with_capacity(9);
+    points.push(from);
+    for step in 1u8..=8 {
+        points.push(cubic_point(
+            from,
+            control_1,
+            control_2,
+            to,
+            f32::from(step) / 8.0,
+        ));
+    }
+    points
+}
+
+fn cubic_point(
+    from: egui::Pos2,
+    control_1: egui::Pos2,
+    control_2: egui::Pos2,
+    to: egui::Pos2,
+    t: f32,
+) -> egui::Pos2 {
+    let u = 1.0 - t;
+    let uu = u * u;
+    let tt = t * t;
+    egui::pos2(
+        uu * u * from.x + 3.0 * uu * t * control_1.x + 3.0 * u * tt * control_2.x + tt * t * to.x,
+        uu * u * from.y + 3.0 * uu * t * control_1.y + 3.0 * u * tt * control_2.y + tt * t * to.y,
+    )
 }
 
 #[expect(
@@ -1906,5 +1982,106 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn loaded_history_draws_a_merge_stub_in_two_lanes() {
+        let commits = sample_commits();
+        let graph = super::super::commit_graph::layout(&commits);
+        assert_eq!(
+            graph.width, 2,
+            "the unloaded second parent is a stub, not a third lane"
+        );
+        let merge = &graph.rows[2];
+        assert!(merge.is_merge, "the merge commit is marked as a merge");
+        assert!(
+            merge.edges.iter().any(|edge| edge.stops),
+            "the unloaded parent ends inside the row"
+        );
+        assert!(!merge.overlaid, "the merge still gets its own dot");
+    }
+
+    #[test]
+    fn merge_row_paints_a_curve_off_the_main_lane() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let commits = sample_commits();
+        let branches = vec!["feature/commits".to_owned(), "main".to_owned()];
+        let changes = crate::ui::fixtures::changes();
+        let selection = CommitSelection::None;
+        let props = CommitsProps {
+            branches: &branches,
+            current_branch: "feature/commits",
+            base_branch: "main",
+            checked_out: Some("feature/commits"),
+            commits: &commits,
+            commit_index: None,
+            branch_diff_range: None,
+            tail: HistoryTail::Complete,
+            selection: &selection,
+            changes: &changes,
+            selected_path: None,
+            split_ratio: 0.5,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, &props);
+            },
+        );
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|clipped| path_leaves_its_lane(&clipped.shape)),
+            "the unloaded merge parent should paint a curve"
+        );
+        output.drop_without_applying_deltas();
+    }
+
+    fn path_leaves_its_lane(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().any(path_leaves_its_lane),
+            egui::Shape::Path(path) => path
+                .points
+                .windows(2)
+                .any(|pair| (pair[0].x - pair[1].x).abs() > 2.0),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn overlaid_commit_does_not_color_the_live_rail() {
+        let overlaid = super::super::commit_graph::GraphRow {
+            lane: 2,
+            is_merge: false,
+            line_above: vec![true, true, true],
+            line_below: vec![true, true, true],
+            stroke_below: vec![true, true, true],
+            edges: Vec::new(),
+            hidden_parents: 1,
+            overlaid: true,
+        };
+        assert_eq!(
+            super::column_tone(&overlaid, 2, super::RailTone::Active),
+            super::RailTone::Muted
+        );
+        let placed = super::super::commit_graph::GraphRow {
+            overlaid: false,
+            ..overlaid
+        };
+        assert_eq!(
+            super::column_tone(&placed, 2, super::RailTone::Active),
+            super::RailTone::Active
+        );
+        assert_eq!(
+            super::column_tone(&placed, 0, super::RailTone::Active),
+            super::RailTone::Muted
+        );
     }
 }
