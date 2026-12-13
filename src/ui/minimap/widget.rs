@@ -37,10 +37,10 @@ const COLOR_DELETE_HOVER: egui::Color32 = egui::Color32::from_rgb(252, 118, 124)
 const COLOR_CONTEXT_HUNK: egui::Color32 = egui::Color32::from_rgb(104, 134, 186);
 const COLOR_CONTEXT_HUNK_HOVER: egui::Color32 = egui::Color32::from_rgb(144, 178, 232);
 const COLOR_RAIL_BORDER: egui::Color32 = egui::Color32::from_rgb(44, 48, 58);
-/// Glanceable unified deletion mark. No digits: the rail is for scanning, not reading.
-const DELETION_DOT: f32 = 6.0;
-/// Keeps the dot on the anchor row when the added-line band is taller than one mark.
-const DELETION_DOT_SLOT: f32 = 12.0;
+/// Glanceable unified deletion mark, drawn beside the green bar rather than on it.
+const DELETION_SQUARE: f32 = 4.0;
+/// Gap so the square sits outside the green bar.
+const DELETION_SQUARE_GAP: f32 = 1.0;
 
 fn color_add_wash() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(56, 186, 98, 40)
@@ -457,15 +457,17 @@ fn paint_bar(
     hovered_hunk_index: Option<usize>,
     arrival: HunkArrival,
 ) {
+    let gutter = deletion_gutter(&bar.hunks);
     let stripe_w = if bar.hunks.is_empty() {
         0.0
     } else {
         HUNK_STRIPE_WIDTH.min((bar_rect.width() * 0.35).max(2.0))
     };
+    let stripe_left = (bar_rect.left() + gutter).min(bar_rect.right());
     let code_left = if bar.hunks.is_empty() {
         bar_rect.left()
     } else {
-        (bar_rect.left() + stripe_w + HUNK_STRIPE_GAP).min(bar_rect.right())
+        (stripe_left + stripe_w + HUNK_STRIPE_GAP).min(bar_rect.right())
     };
     let code_rect = egui::Rect::from_min_max(
         egui::pos2(code_left, bar_rect.top()),
@@ -488,13 +490,13 @@ fn paint_bar(
         let Some(hunk) = bar.hunks.get(item.hunk_index) else {
             continue;
         };
-        let hunk_rect = egui::Rect::from_min_max(
-            egui::pos2(bar_rect.left(), item.top),
+        let band_rect = egui::Rect::from_min_max(
+            egui::pos2(stripe_left, item.top),
             egui::pos2(bar_rect.right(), item.bottom),
         );
         let stripe_rect = egui::Rect::from_min_max(
-            egui::pos2(bar_rect.left(), item.top),
-            egui::pos2(bar_rect.left() + stripe_w, item.bottom),
+            egui::pos2(stripe_left, item.top),
+            egui::pos2(stripe_left + stripe_w, item.bottom),
         );
         let state = if hovered_hunk_index == Some(hunk.index) {
             HunkVisualState::Hovered
@@ -505,25 +507,24 @@ fn paint_bar(
         };
         match unified_margin_deletion(hunk) {
             Some(MarginDeletion::Pure) => {
-                let dot = paint_deletion_dot(painter, hunk_rect, state);
-                paint_hunk_emphasis(painter, dot, dot, state);
+                let square = paint_deletion_square(painter, stripe_left, item.top, state);
+                paint_hunk_emphasis(painter, square, square, state);
             }
             Some(MarginDeletion::Replacement) => {
-                paint_hunk_band(painter, hunk_rect, stripe_rect, hunk.kind, state);
-                let slot = deletion_dot_slot(hunk_rect);
-                paint_deletion_dot(painter, slot, state);
+                paint_hunk_band(painter, band_rect, stripe_rect, hunk.kind, state);
+                paint_deletion_square(painter, stripe_left, item.top, state);
             }
-            None => paint_hunk_band(painter, hunk_rect, stripe_rect, hunk.kind, state),
+            None => paint_hunk_band(painter, band_rect, stripe_rect, hunk.kind, state),
         }
     }
 }
 
-/// Unified deletion drawn as a left-margin dot rather than as removed rows.
+/// Unified deletion drawn as a square beside the green bar, not as removed rows.
 #[derive(Clone, Copy)]
 enum MarginDeletion {
-    /// Dot on the first added row. The band is those additions.
+    /// Square at the top-left of the added-line bar, outside that bar.
     Replacement,
-    /// No added rows. The dot sits on the review line that follows the gap.
+    /// No added rows. The square sits on the review line that follows the gap.
     Pure,
 }
 
@@ -540,28 +541,37 @@ fn unified_margin_deletion(hunk: &MinimapHunk) -> Option<MarginDeletion> {
     }
 }
 
-fn deletion_dot_slot(hunk_rect: egui::Rect) -> egui::Rect {
-    let height = hunk_rect.height().min(DELETION_DOT_SLOT);
-    egui::Rect::from_min_size(hunk_rect.left_top(), egui::vec2(hunk_rect.width(), height))
+fn deletion_gutter(hunks: &[MinimapHunk]) -> f32 {
+    let needs_mark = hunks
+        .iter()
+        .any(|hunk| unified_margin_deletion(hunk).is_some());
+    if needs_mark {
+        DELETION_SQUARE + DELETION_SQUARE_GAP
+    } else {
+        0.0
+    }
 }
 
-fn paint_deletion_dot(
+fn paint_deletion_square(
     painter: &egui::Painter,
-    slot: egui::Rect,
+    green_left: f32,
+    green_top: f32,
     state: HunkVisualState,
 ) -> egui::Rect {
-    let diameter = DELETION_DOT.min(slot.height()).min(slot.width());
-    if diameter < 2.0 {
-        return slot;
-    }
-    let center = egui::pos2(slot.left() + 1.0 + diameter * 0.5, slot.center().y);
+    let square = egui::Rect::from_min_size(
+        egui::pos2(
+            green_left - DELETION_SQUARE_GAP - DELETION_SQUARE,
+            green_top,
+        ),
+        egui::vec2(DELETION_SQUARE, DELETION_SQUARE),
+    );
     let color = if matches!(state, HunkVisualState::Hovered) {
         COLOR_DELETE_HOVER
     } else {
         COLOR_DELETE
     };
-    painter.circle_filled(center, diameter * 0.5, color);
-    egui::Rect::from_center_size(center, egui::vec2(diameter, diameter))
+    painter.rect_filled(square, 0.0, color);
+    square
 }
 
 #[derive(Clone, Copy)]

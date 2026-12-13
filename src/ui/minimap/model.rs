@@ -70,10 +70,10 @@ pub(in crate::ui) enum HunkColorKind {
     /// Pure addition hunk (green).
     Add,
     /// Pure deletion. Split mode paints this as removed rows on the left bar.
-    /// Unified mode keeps `row_span` at 0 and paints a margin dot instead.
+    /// Unified mode keeps `row_span` at 0 and paints a margin square instead.
     Delete,
     /// Unified replacement. The band covers the added rows the review column shows.
-    /// `removed` is a dot in the left margin, not rows stacked above the additions.
+    /// `removed` is a square just outside the top-left of that bar.
     Modified { added: usize, removed: usize },
     /// Context-only `@@` section with no added or removed lines.
     Context,
@@ -703,7 +703,7 @@ pub(super) fn minimap_content_height(total_rows: usize, track_height: f32) -> f3
 }
 
 fn natural_hunk_height(hunk: &MinimapHunk, row_px: f32, effective_min: f32) -> f32 {
-    // Unified deletions are a margin dot on one review row, not a block of omitted lines.
+    // Unified deletions are a margin square on one review row, not a block of omitted lines.
     if matches!(hunk.kind, HunkColorKind::Delete) && hunk.row_span == 0 {
         return effective_min;
     }
@@ -1151,7 +1151,7 @@ mod tests {
 
         let content_h = minimap_content_height(data.total_rows, 300.0);
         let laid = layout_hunk_rects(hunks, data.total_rows, 0.0, content_h, MIN_HUNK_HEIGHT);
-        // A large omitted deletion is one margin dot, so it stays at the clickable
+        // A large omitted deletion is one margin square, so it stays at the clickable
         // minimum instead of growing into a block over the following context lines.
         assert!((laid[0].height() - MIN_HUNK_HEIGHT).abs() < 0.01);
         // Following hunk stays aligned with its actual row near the bottom of the file.
@@ -1291,7 +1291,7 @@ mod tests {
         assert_eq!(hunks[0].row_span, 0);
         let img = &data.bars[0].image;
         let width = img.size[0];
-        // The review line that carries the deletion dot stays a context row.
+        // The review line that carries the deletion square stays a context row.
         assert_eq!(img.pixels[width - 1], BG_SURFACE);
         assert_ne!(img.pixels[0], BG_REMOVED);
     }
