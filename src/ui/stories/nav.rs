@@ -3,6 +3,7 @@
 use super::Story;
 use super::StoryState;
 use crate::git::FileStat;
+use crate::ui::nav::BranchItem;
 use crate::ui::nav::CommitItem;
 use crate::ui::nav::DEFAULT_PAGE_LINES;
 use crate::ui::nav::FileItem;
@@ -19,6 +20,30 @@ use crate::ui::nav::NavState;
 use crate::ui::nav::SelectionAction;
 use crate::ui::nav::TargetView;
 use crate::ui::nav::show;
+
+const STORY_BRANCHES: [BranchItem<'static>; 3] = [
+    BranchItem {
+        name: "add-vim-like-nav",
+        stat: FileStat::Lines {
+            added: 312,
+            removed: 64,
+        },
+    },
+    BranchItem {
+        name: "feat/floating-map",
+        stat: FileStat::Lines {
+            added: 88,
+            removed: 19,
+        },
+    },
+    BranchItem {
+        name: "master",
+        stat: FileStat::Lines {
+            added: 0,
+            removed: 0,
+        },
+    },
+];
 
 const STORY_HUNKS: [HunkItem<'static>; 3] = [
     HunkItem {
@@ -120,7 +145,7 @@ pub(super) fn stories() -> Vec<Story> {
 
 struct Fixture {
     nav: NavState,
-    branches: Vec<String>,
+    branches: Vec<BranchItem<'static>>,
     active_branch: usize,
     commits: Vec<(String, String, String)>,
     active_commit: usize,
@@ -143,11 +168,7 @@ impl Fixture {
         nav.configure_for_story(level, target_view, file_view, selection_action);
         Self {
             nav,
-            branches: vec![
-                "add-vim-like-nav".to_owned(),
-                "feat/floating-map".to_owned(),
-                "master".to_owned(),
-            ],
+            branches: STORY_BRANCHES.to_vec(),
             active_branch: 0,
             commits: vec![
                 (
@@ -251,7 +272,7 @@ impl Fixture {
         let ctx = NavContext {
             project_name: "Reviewable",
             branches: &self.branches,
-            active_branch: &self.branches[self.active_branch],
+            active_branch: self.branches[self.active_branch].name,
             commits: &commits,
             active_commit_oid: self.commits.get(self.active_commit).map(|c| c.0.as_str()),
             files: &self.files,
@@ -268,7 +289,7 @@ impl Fixture {
     fn apply_effect(&mut self, effect: NavEffect) {
         match effect {
             NavEffect::SelectBranch(branch) => {
-                if let Some(idx) = self.branches.iter().position(|b| b == &branch) {
+                if let Some(idx) = self.branches.iter().position(|b| b.name == branch) {
                     self.active_branch = idx;
                 }
             }
@@ -386,7 +407,7 @@ impl StoryState for Fixture {
         let ctx = NavContext {
             project_name: "Reviewable",
             branches: &self.branches,
-            active_branch: &self.branches[self.active_branch],
+            active_branch: self.branches[self.active_branch].name,
             commits: &commits,
             active_commit_oid: self.commits.get(self.active_commit).map(|c| c.0.as_str()),
             files: &self.files,

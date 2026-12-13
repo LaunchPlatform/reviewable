@@ -145,6 +145,8 @@ impl super::ReviewApp {
             #[cfg(test)]
             trust_dir_override: None,
             progress_show_delay: PROGRESS_SHOW_DELAY,
+            branch_stats_wait: None,
+            branch_stats_generation: 0,
             repaint_ctx: repaint_lock,
             nav_mode: super::NavMode::Off,
             zen_fullscreen: super::ZenFullscreen::Off,
@@ -1056,6 +1058,7 @@ impl super::ReviewApp {
         self.poll_highlight(ctx);
         self.poll_cli(ctx);
         self.poll_commits(ctx);
+        self.poll_branch_stats(ctx);
     }
 
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {

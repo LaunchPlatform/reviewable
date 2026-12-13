@@ -225,9 +225,21 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
             Err(err) => diff_error = Some(err),
         }
     }
+    let mut branch_stats = std::collections::HashMap::new();
+    branch_stats.insert(
+        base.clone(),
+        crate::git::FileStat::Lines {
+            added: 0,
+            removed: 0,
+        },
+    );
+    if compare_error.is_none() {
+        branch_stats.insert(review.clone(), crate::git::sum_file_stats(&changes));
+    }
     let session = Session {
         root: repo.root,
         branches: repo.branches,
+        branch_stats,
         checked_out_branch: repo.checked_out_branch,
         default_branch: repo.default_branch,
         review_branch: review.clone(),
@@ -375,6 +387,7 @@ impl crate::ui::ReviewApp {
             self.note_split_file(&path);
             self.start_highlight();
         }
+        self.start_branch_stats();
         self.sync_tab();
     }
 
@@ -556,6 +569,12 @@ impl crate::ui::ReviewApp {
                         let (br, mb) = branch_diff_endpoints(&root, &diff_base, &diff_review);
                         session.branch_review_oid = br;
                         session.branch_merge_base_oid = mb;
+                        if diff_base == session.base_branch {
+                            session.branch_stats.insert(
+                                diff_review.clone(),
+                                crate::git::sum_file_stats(&session.changes),
+                            );
+                        }
                     }
                 }
                 self.error = None;

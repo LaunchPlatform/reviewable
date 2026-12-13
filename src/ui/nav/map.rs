@@ -1836,6 +1836,7 @@ fn layout_stat_mark(
 mod tests {
     use super::show;
     use crate::git::FileStat;
+    use crate::ui::nav::BranchItem;
     use crate::ui::nav::FileItem;
     use crate::ui::nav::HunkItem;
     use crate::ui::nav::NavContext;
@@ -1844,7 +1845,22 @@ mod tests {
 
     #[test]
     fn floating_map_paints_near_bottom_center_of_anchor() {
-        let branches = vec!["add-vim-like-nav".to_owned(), "master".to_owned()];
+        let branches = [
+            BranchItem {
+                name: "add-vim-like-nav",
+                stat: FileStat::Lines {
+                    added: 139,
+                    removed: 49,
+                },
+            },
+            BranchItem {
+                name: "master",
+                stat: FileStat::Lines {
+                    added: 0,
+                    removed: 0,
+                },
+            },
+        ];
         let files = [
             FileItem {
                 path: "src/a.rs",

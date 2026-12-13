@@ -10,6 +10,7 @@ use crate::ui::OsFullscreenSync;
 use crate::ui::ZenFullscreen;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
+use crate::ui::nav::BranchItem;
 use crate::ui::nav::CommitItem;
 use crate::ui::nav::DEFAULT_PAGE_LINES;
 use crate::ui::nav::FileItem;
@@ -32,7 +33,7 @@ const VIEW_SWITCH_PULSE_HOLD: f64 = 0.16;
 
 struct OwnedNavSnapshot {
     project_name: String,
-    branches: Vec<String>,
+    branches: Vec<(String, FileStat)>,
     active_branch: String,
     commits: Vec<(String, String, String)>,
     active_commit_oid: Option<String>,
@@ -90,6 +91,18 @@ impl OwnedNavSnapshot {
                 }
             }
         };
+        let branches = session
+            .branches
+            .iter()
+            .map(|branch| {
+                let stat = session
+                    .branch_stats
+                    .get(branch)
+                    .copied()
+                    .unwrap_or(FileStat::Unknown);
+                (branch.clone(), stat)
+            })
+            .collect();
         let files = session
             .changes
             .iter()
@@ -99,7 +112,7 @@ impl OwnedNavSnapshot {
             .unwrap_or(DEFAULT_PAGE_LINES);
         Some(Self {
             project_name,
-            branches: session.branches.clone(),
+            branches,
             active_branch: session.review_branch.clone(),
             commits,
             active_commit_oid,
@@ -114,6 +127,14 @@ impl OwnedNavSnapshot {
     }
 
     fn with_ctx<R>(&self, f: impl FnOnce(&NavContext<'_>) -> R) -> R {
+        let branch_items: Vec<BranchItem<'_>> = self
+            .branches
+            .iter()
+            .map(|(name, stat)| BranchItem {
+                name: name.as_str(),
+                stat: *stat,
+            })
+            .collect();
         let commit_items: Vec<CommitItem<'_>> = self
             .commits
             .iter()
@@ -141,7 +162,7 @@ impl OwnedNavSnapshot {
             .collect();
         let ctx = NavContext {
             project_name: &self.project_name,
-            branches: &self.branches,
+            branches: &branch_items,
             active_branch: &self.active_branch,
             commits: &commit_items,
             active_commit_oid: self.active_commit_oid.as_deref(),
@@ -175,20 +196,28 @@ fn center_metrics(
             };
             let hunks = marks
                 .iter()
-                .map(|mark| (mark.line, hunk_header_context(&mark.label)))
-                .collect();
-            let max_line = parsed
-                .lines
-                .iter()
-                .filter_map(|line| {
-                    if file_view == FileView::SplitLeft {
-                        line.old_no.or(line.new_no)
-                    } else {
-                        line.new_no.or(line.old_no)
-                    }
+                .map(|mark| {
+                    let display_line = split_mark_line(parsed, mark, file_view);
+                    (display_line, hunk_header_context(&mark.label))
                 })
-                .max()
-                .unwrap_or(1);
+                .collect();
+            let max_line = if file_view == FileView::SplitLeft {
+                parsed
+                    .lines
+                    .iter()
+                    .filter_map(|line| line.old_no)
+                    .max()
+                    .or_else(|| parsed.lines.iter().filter_map(|line| line.new_no).max())
+                    .unwrap_or(1)
+            } else {
+                parsed
+                    .lines
+                    .iter()
+                    .filter_map(|line| line.new_no)
+                    .max()
+                    .or_else(|| parsed.lines.iter().filter_map(|line| line.old_no).max())
+                    .unwrap_or(1)
+            };
             (hunks, active_hunk, max_line)
         }
         Center::File { lines, .. } => {
@@ -196,6 +225,32 @@ fn center_metrics(
             (Vec::new(), None, count)
         }
         Center::None => (Vec::new(), None, 1),
+    }
+}
+
+fn split_mark_line(
+    parsed: &crate::diff::ParsedDiff,
+    mark: &crate::diff::HunkMark,
+    view: FileView,
+) -> u32 {
+    let row = parsed.rows.get(mark.split_row);
+    match view {
+        FileView::SplitRight => row.and_then(|r| r.right_no).unwrap_or(mark.line),
+        FileView::SplitLeft => row.and_then(|r| r.left_no).unwrap_or(mark.line),
+        FileView::Unified => mark.line,
+    }
+}
+
+fn split_mark_nav_line(
+    parsed: &crate::diff::ParsedDiff,
+    mark: &crate::diff::HunkMark,
+    view: FileView,
+) -> Option<u32> {
+    let row = parsed.rows.get(mark.split_row)?;
+    match view {
+        FileView::SplitRight => row.right_no,
+        FileView::SplitLeft => row.left_no,
+        FileView::Unified => Some(mark.line),
     }
 }
 
@@ -954,6 +1009,7 @@ impl crate::ui::ReviewApp {
         } else {
             DiffLayout::Unified
         };
+        let file_view = self.nav.file_view();
         let reveal = self.session.as_ref().and_then(|session| {
             let Center::Diff { parsed, .. } = &session.center else {
                 return None;
@@ -962,7 +1018,13 @@ impl crate::ui::ReviewApp {
             let mark = marks.get(index)?;
             let unified =
                 (layout == DiffLayout::Unified).then(|| crate::diff::unified_model(&parsed.lines));
-            Some(super::events::hunk_reveal(mark, layout, unified.as_ref()))
+            let mut cmd = super::events::hunk_reveal(mark, layout, unified.as_ref());
+            if layout == DiffLayout::Split
+                && let Cmd::RevealHunk { ref mut nav, .. } = cmd
+            {
+                *nav = split_mark_nav_line(parsed, mark, file_view);
+            }
+            Some(cmd)
         });
         if let Some(Cmd::RevealHunk { line, row, nav }) = reveal {
             self.apply_reveal_hunk(line, row, nav);
@@ -1787,9 +1849,27 @@ mod tests {
         assert_eq!(app.hunk_at, first_hunk_line);
     }
 
-    #[test]
-    fn ctrl_f_pages_forward_first_in_zen_mode_and_opens_find_otherwise() {
-        let ctx = egui::Context::default();
+    fn run_sized_frame(
+        ctx: &egui::Context,
+        app: &mut ReviewApp,
+        height: f32,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, height),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+    }
+
+    fn line_nav_app() -> ReviewApp {
         let mut app = test_app();
         let lines: Vec<String> = (1..=120).map(|n| format!("let line_{n} = {n};")).collect();
         app.session.as_mut().expect("session").center = Center::File {
@@ -1797,35 +1877,26 @@ mod tests {
             lines,
             truncated: false,
         };
-        // Step into Line level (File -> Line directly since Center::File has no hunks).
         app.apply_nav_key(NavKey::L, 1.0);
         assert_eq!(app.nav.level(), NavLevel::Line);
+        app
+    }
 
-        // Paint a frame so code.viewport is populated with a known window height.
-        let run_sized =
-            |app: &mut crate::ui::ReviewApp, height: f32, events: Vec<egui::Event>, time: f64| {
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1280.0, height),
-                    )),
-                    time: Some(time),
-                    events,
-                    ..Default::default()
-                };
-                let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
-                output.textures_delta.clear();
-            };
+    #[test]
+    fn ctrl_f_and_ctrl_b_page_lines_by_viewport_height() {
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
 
         // Start at line 1 and measure the code viewport at 500px window height.
         app.apply_nav_key(NavKey::Top, 1.2);
-        run_sized(&mut app, 500.0, Vec::new(), 1.3);
+        run_sized_frame(&ctx, &mut app, 500.0, Vec::new(), 1.3);
         let short_page =
             crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport measured");
         assert!(short_page > 4, "short window fits multiple lines");
 
         // Ctrl+F in Zen Line view pages forward by (short_page - 2) and does NOT open Find.
-        run_sized(
+        run_sized_frame(
+            &ctx,
             &mut app,
             500.0,
             vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
@@ -1843,7 +1914,8 @@ mod tests {
         assert_eq!(after_short_fwd, 1 + (short_page - 2));
 
         // Ctrl+B in Zen Line view pages back to line 1.
-        run_sized(
+        run_sized_frame(
+            &ctx,
             &mut app,
             500.0,
             vec![key_event(egui::Key::B, egui::Modifiers::CTRL)],
@@ -1852,14 +1924,15 @@ mod tests {
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
 
         // Resize to a taller window (1100px): Ctrl+F now steps further based on the larger viewport.
-        run_sized(&mut app, 1100.0, Vec::new(), 2.0);
+        run_sized_frame(&ctx, &mut app, 1100.0, Vec::new(), 2.0);
         let tall_page =
             crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport measured");
         assert!(
             tall_page > short_page,
             "taller window fits more lines ({tall_page} > {short_page})"
         );
-        run_sized(
+        run_sized_frame(
+            &ctx,
             &mut app,
             1100.0,
             vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
@@ -1875,6 +1948,12 @@ mod tests {
             after_tall_fwd > after_short_fwd,
             "taller window advances further on Ctrl+F ({after_tall_fwd} > {after_short_fwd})"
         );
+    }
+
+    #[test]
+    fn ctrl_f_opens_find_outside_zen_list_context_and_via_cmd_f() {
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
 
         // Cmd+F (macOS COMMAND without CTRL) still opens Find even in Zen Line view.
         let mac_cmd = egui::Modifiers {
@@ -1882,26 +1961,28 @@ mod tests {
             command: true,
             ..Default::default()
         };
-        run_sized(
+        run_sized_frame(
+            &ctx,
             &mut app,
             1100.0,
             vec![key_event(egui::Key::F, mac_cmd)],
-            2.2,
+            1.2,
         );
         assert!(app.find.is_open(), "Cmd+F opens Find even in Zen mode");
 
         // Close Find, step up to Project level: Ctrl+F falls through to Find there too.
         app.find = crate::ui::find::FindState::default();
         assert!(!app.find.is_open());
-        app.apply_nav_key(NavKey::H, 2.3); // Line -> File (no hunks)
-        app.apply_nav_key(NavKey::H, 2.4); // File -> Target
-        app.apply_nav_key(NavKey::H, 2.5); // Target -> Project
+        app.apply_nav_key(NavKey::H, 1.3); // Line -> File (no hunks)
+        app.apply_nav_key(NavKey::H, 1.4); // File -> Target
+        app.apply_nav_key(NavKey::H, 1.5); // Target -> Project
         assert_eq!(app.nav.level(), NavLevel::Project);
-        run_sized(
+        run_sized_frame(
+            &ctx,
             &mut app,
             1100.0,
             vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
-            2.7,
+            1.7,
         );
         assert!(
             app.find.is_open(),
@@ -1911,12 +1992,228 @@ mod tests {
         // Outside Zen mode, Ctrl+F always opens Find.
         app.find = crate::ui::find::FindState::default();
         app.nav_mode = NavMode::Off;
-        run_sized(
+        run_sized_frame(
+            &ctx,
             &mut app,
             1100.0,
             vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
-            2.8,
+            1.8,
         );
         assert!(app.find.is_open(), "Ctrl+F outside Zen mode opens Find");
+    }
+
+    #[test]
+    fn branch_list_loads_line_change_stats_in_background_for_zen_nav() {
+        let temp = crate::test_support::TempDir::with_files(
+            "branch-stats",
+            &[("lib.rs", "fn base_a() {}\nfn base_b() {}\n")],
+        );
+        crate::test_support::git(&temp, &["init", "-q", "-b", "main"]);
+        crate::test_support::git(&temp, &["config", "user.email", "test@example.com"]);
+        crate::test_support::git(&temp, &["config", "user.name", "Test"]);
+        crate::test_support::git(&temp, &["add", "."]);
+        crate::test_support::git(&temp, &["commit", "-qm", "base"]);
+
+        // Second branch with +2 / -0 lines relative to main.
+        crate::test_support::git(&temp, &["switch", "-qc", "feature-b"]);
+        temp.write("extra.rs", "fn b1() {}\nfn b2() {}\n");
+        crate::test_support::git(&temp, &["add", "extra.rs"]);
+        crate::test_support::git(&temp, &["commit", "-qm", "feature-b"]);
+
+        // Checked-out branch with +3 / -1 lines relative to main.
+        crate::test_support::git(&temp, &["switch", "-q", "main"]);
+        crate::test_support::git(&temp, &["switch", "-qc", "feature-a"]);
+        temp.write(
+            "lib.rs",
+            "fn base_a() {}\nfn replaced() {}\nfn added_1() {}\nfn added_2() {}\n",
+        );
+        crate::test_support::git(&temp, &["commit", "-qam", "feature-a"]);
+
+        let mut app = ReviewApp::new(Some(temp.display().to_string()));
+        let ctx = egui::Context::default();
+
+        // Active branch and base branch stats are seeded immediately on open.
+        let session = app.session.as_ref().expect("session opened");
+        assert_eq!(session.review_branch, "feature-a");
+        assert_eq!(
+            session.branch_stats.get("feature-a").copied(),
+            Some(crate::git::FileStat::Lines {
+                added: 3,
+                removed: 1,
+            })
+        );
+        assert_eq!(
+            session.branch_stats.get("main").copied(),
+            Some(crate::git::FileStat::Lines {
+                added: 0,
+                removed: 0,
+            })
+        );
+
+        // Background worker populates remaining local branches without blocking the UI thread.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.branch_stats_wait.is_some() && std::time::Instant::now() < deadline {
+            app.poll_branch_stats(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.poll_branch_stats(&ctx);
+        assert!(
+            app.branch_stats_wait.is_none(),
+            "background worker finished"
+        );
+
+        let snap = super::OwnedNavSnapshot::from_app(&app).expect("snapshot");
+        let stat_of = |name: &str| {
+            snap.branches
+                .iter()
+                .find(|(b, _)| b == name)
+                .map(|(_, stat)| *stat)
+        };
+        assert_eq!(
+            stat_of("feature-a"),
+            Some(crate::git::FileStat::Lines {
+                added: 3,
+                removed: 1,
+            })
+        );
+        assert_eq!(
+            stat_of("feature-b"),
+            Some(crate::git::FileStat::Lines {
+                added: 2,
+                removed: 0,
+            })
+        );
+        assert_eq!(
+            stat_of("main"),
+            Some(crate::git::FileStat::Lines {
+                added: 0,
+                removed: 0,
+            })
+        );
+    }
+
+    fn collect_active_line_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+        let base_active = egui::Color32::from_rgb(36, 64, 112);
+        match shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == base_active
+                    || (rect.fill.r() >= 36
+                        && rect.fill.r() <= 84
+                        && rect.fill.g() >= 64
+                        && rect.fill.g() <= 88
+                        && rect.fill.b() >= 112
+                        && rect.fill.b() <= 148
+                        && rect.fill.a() == 255) =>
+            {
+                out.push(rect.rect);
+            }
+            egui::Shape::Vec(list) => {
+                for item in list {
+                    collect_active_line_rects(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn split_right_jk_highlights_only_the_right_pane_even_when_line_numbers_diverge() {
+        let diff = "\
+@@ -1,4 +1,7 @@
+ context_1
++added_2
++added_3
++added_4
+ context_2
+-old_modified
++new_modified
+ context_3
+";
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: crate::diff::parse_unified(diff),
+            fallback: false,
+        };
+
+        // Tab -> Split right, L -> Hunk, J -> second hunk (old_modified / new_modified).
+        app.apply_nav_key(NavKey::Tab, 1.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav_split_focus(), Some(1));
+        app.apply_nav_key(NavKey::L, 1.1);
+        app.apply_nav_key(NavKey::J, 1.2);
+        assert_eq!(
+            app.session.as_ref().and_then(|s| s.highlight_line),
+            Some(6),
+            "Split right hunk uses right-side line 6 (new_modified), not left-side line 3 (old_modified)"
+        );
+
+        let paint_and_find_highlights = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+            let mut rects = Vec::new();
+            for clipped in &output.shapes {
+                collect_active_line_rects(&clipped.shape, &mut rects);
+            }
+            rects
+        };
+
+        let right_hunk_rects = paint_and_find_highlights(&mut app, 2.5);
+        let viewport = app.code.viewport.expect("code viewport measured");
+        let left_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 0);
+        let right_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 1);
+        assert!(
+            !right_hunk_rects.is_empty(),
+            "active line highlight painted in Split right"
+        );
+        assert!(
+            right_hunk_rects
+                .iter()
+                .all(|r| r.center().x >= right_pane.left() && r.center().x <= right_pane.right()),
+            "Split right hunk J/K must highlight only the right pane, got {right_hunk_rects:?} (left={left_pane:?}, right={right_pane:?})"
+        );
+
+        // Drill into Line level and step with J/K: still highlights only the right pane.
+        app.apply_nav_key(NavKey::L, 3.0);
+        app.apply_nav_key(NavKey::K, 3.1);
+        let right_line_rects = paint_and_find_highlights(&mut app, 4.5);
+        assert_ne!(
+            right_line_rects.len(),
+            0,
+            "active line highlight painted in Split right line view"
+        );
+        assert!(
+            right_line_rects
+                .iter()
+                .all(|r| r.center().x >= right_pane.left() && r.center().x <= right_pane.right()),
+            "Split right line J/K must highlight only the right pane, got {right_line_rects:?}"
+        );
+
+        // Switch to Split left (Tab) and step with J/K: highlights only the left pane.
+        app.apply_nav_key(NavKey::Tab, 5.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav_split_focus(), Some(0));
+        app.apply_nav_key(NavKey::K, 5.1);
+        let left_line_rects = paint_and_find_highlights(&mut app, 6.5);
+        assert_ne!(
+            left_line_rects.len(),
+            0,
+            "active line highlight painted in Split left line view"
+        );
+        assert!(
+            left_line_rects
+                .iter()
+                .all(|r| r.center().x >= left_pane.left() && r.center().x <= left_pane.right()),
+            "Split left line J/K must highlight only the left pane, got {left_line_rects:?}"
+        );
     }
 }

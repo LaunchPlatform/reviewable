@@ -1536,6 +1536,100 @@ impl crate::ui::ReviewApp {
             Center::None | Center::Diff { .. } | Center::File { .. } => None,
         }
     }
+
+    /// Computes total `+added −removed` diff stats for local branches against `base_branch`
+    /// on a background worker thread so the UI thread never blocks on Git I/O.
+    pub(super) fn start_branch_stats(&mut self) {
+        if let Some(previous) = self.branch_stats_wait.take() {
+            previous
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.branch_stats_generation = self.branch_stats_generation.saturating_add(1);
+        let generation = self.branch_stats_generation;
+
+        let Some(session) = &self.session else {
+            return;
+        };
+        let pending: Vec<String> = session
+            .branches
+            .iter()
+            .filter(|branch| !session.branch_stats.contains_key(branch.as_str()))
+            .cloned()
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let root = session.root.clone();
+        let base = session.base_branch.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let notify = Arc::clone(&self.repaint_ctx);
+        let (tx, rx) = mpsc::channel();
+        if std::thread::Builder::new()
+            .name("reviewable-branch-stats".to_owned())
+            .spawn(move || {
+                for branch in pending {
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let stat = crate::git::branch_diff_stat(&root, &base, &branch);
+                    if worker_cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if tx.send((branch, stat)).is_err() {
+                        return;
+                    }
+                    wake_ui(&notify);
+                }
+            })
+            .is_ok()
+        {
+            self.branch_stats_wait = Some(crate::ui::BranchStatsWait {
+                generation,
+                cancel,
+                rx,
+            });
+        }
+    }
+
+    /// Drains completed background branch diff stats without blocking.
+    pub(super) fn poll_branch_stats(&mut self, ctx: &egui::Context) {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
+            let Some(wait) = &self.branch_stats_wait else {
+                return;
+            };
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(item) => updates.push(item),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            wait.generation
+        };
+        if generation != self.branch_stats_generation {
+            self.branch_stats_wait = None;
+            return;
+        }
+        let changed = !updates.is_empty();
+        if let Some(session) = &mut self.session {
+            for (branch, stat) in updates {
+                session.branch_stats.insert(branch, stat);
+            }
+        }
+        if disconnected {
+            self.branch_stats_wait = None;
+        }
+        if changed {
+            ctx.request_repaint();
+        }
+    }
 }
 
 #[cfg(test)]

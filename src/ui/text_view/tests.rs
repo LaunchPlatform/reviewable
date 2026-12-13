@@ -871,6 +871,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
     app.session = Some(crate::ui::Session {
         root: std::path::PathBuf::from("/tmp/reviewable-gesture"),
         branches: vec!["main".to_owned()],
+        branch_stats: std::collections::HashMap::new(),
         checked_out_branch: Some("main".to_owned()),
         default_branch: "main".to_owned(),
         review_branch: "main".to_owned(),

@@ -4,7 +4,7 @@ use crate::git::FileStat;
 use crate::ui::kit::narrow_f32;
 
 /// How long the floating map stays at full opacity after the last navigation key.
-const AUTO_HIDE_HOLD_SECS: f64 = 3.2;
+const AUTO_HIDE_HOLD_SECS: f64 = 2.0;
 /// How long the fade-out animation lasts once the hold window elapses.
 const AUTO_HIDE_FADE_OUT_SECS: f64 = 0.65;
 /// How long the fade-in animation lasts when the map wakes from hidden.
@@ -277,6 +277,14 @@ pub(in crate::ui) enum NavEffect {
     },
 }
 
+/// Borrowed branch entry passed to [`NavContext`] so the floating map shows
+/// branch names alongside their total `+added −removed` diff counts against the base branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct BranchItem<'a> {
+    pub(in crate::ui) name: &'a str,
+    pub(in crate::ui) stat: FileStat,
+}
+
 /// Borrowed commit entry passed to [`NavContext`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct CommitItem<'a> {
@@ -305,7 +313,7 @@ pub(in crate::ui) struct HunkItem<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) project_name: &'a str,
-    pub(in crate::ui) branches: &'a [String],
+    pub(in crate::ui) branches: &'a [BranchItem<'a>],
     pub(in crate::ui) active_branch: &'a str,
     pub(in crate::ui) commits: &'a [CommitItem<'a>],
     pub(in crate::ui) active_commit_oid: Option<&'a str>,
@@ -921,9 +929,9 @@ impl NavState {
             NavLevel::Project => None,
             NavLevel::Target => match self.target_view {
                 TargetView::Branches => {
-                    let next = step_slice(ctx.branches, |b| b == ctx.active_branch, dir)?;
+                    let next = step_slice(ctx.branches, |b| b.name == ctx.active_branch, dir)?;
                     self.start_transition(tr, now);
-                    Some(NavEffect::SelectBranch(next.clone()))
+                    Some(NavEffect::SelectBranch(next.name.to_owned()))
                 }
                 TargetView::Commits => {
                     let current_oid = ctx.active_commit_oid.unwrap_or("");
@@ -1164,11 +1172,16 @@ impl NavState {
             NavLevel::Project => None,
             NavLevel::Target => match self.target_view {
                 TargetView::Branches => {
-                    let current = ctx.branches.iter().position(|b| b == ctx.active_branch);
+                    let current = ctx
+                        .branches
+                        .iter()
+                        .position(|b| b.name == ctx.active_branch);
                     let target = jump_index(ctx.branches.len(), current, jump)?;
                     let tr = target.transition?;
                     self.start_transition(tr, now);
-                    Some(NavEffect::SelectBranch(ctx.branches[target.index].clone()))
+                    Some(NavEffect::SelectBranch(
+                        ctx.branches[target.index].name.to_owned(),
+                    ))
                 }
                 TargetView::Commits => {
                     let current = ctx
@@ -1409,12 +1422,12 @@ impl NavState {
                         let items: Vec<WindowItem> = ctx
                             .branches
                             .iter()
-                            .map(|b| WindowItem::plain(format!("PR {b}"), None))
+                            .map(|b| WindowItem::with_stat(format!("PR {}", b.name), None, b.stat))
                             .collect();
                         let active = ctx
                             .branches
                             .iter()
-                            .position(|b| b == ctx.active_branch)
+                            .position(|b| b.name == ctx.active_branch)
                             .unwrap_or(0);
                         slice_window(&items, active, "No branches")
                     }
@@ -2053,6 +2066,7 @@ mod tests {
     use super::AUTO_HIDE_FADE_IN_SECS;
     use super::AUTO_HIDE_FADE_OUT_SECS;
     use super::AUTO_HIDE_HOLD_SECS;
+    use super::BranchItem;
     use super::CommitItem;
     use super::DEFAULT_PAGE_LINES;
     use super::FileItem;
@@ -2081,6 +2095,16 @@ mod tests {
         },
     ];
 
+    fn plain_branches<'a>(names: &[&'a str]) -> Vec<BranchItem<'a>> {
+        names
+            .iter()
+            .map(|name| BranchItem {
+                name,
+                stat: FileStat::Unknown,
+            })
+            .collect()
+    }
+
     fn plain_files<'a>(paths: &[&'a str]) -> Vec<FileItem<'a>> {
         paths
             .iter()
@@ -2092,7 +2116,7 @@ mod tests {
     }
 
     fn sample_ctx<'a>(
-        branches: &'a [String],
+        branches: &'a [BranchItem<'a>],
         commits: &'a [CommitItem<'a>],
         files: &'a [FileItem<'a>],
     ) -> NavContext<'a> {
@@ -2114,7 +2138,7 @@ mod tests {
 
     #[test]
     fn levels_move_horizontally_and_siblings_move_vertically() {
-        let branches = vec!["add-vim-like-nav".to_owned(), "master".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav", "master"]);
         let commits = vec![CommitItem {
             oid: "abcdef1234567",
             short_oid: "abcdef1",
@@ -2166,7 +2190,7 @@ mod tests {
 
     #[test]
     fn hunk_view_crosses_file_boundaries_on_j_and_k() {
-        let branches = vec!["add-vim-like-nav".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav"]);
         let files = plain_files(&["src/a.rs", "src/main.rs", "src/z.rs"]);
         let mut ctx = sample_ctx(&branches, &[], &files);
         ctx.active_hunk = Some(1);
@@ -2196,7 +2220,7 @@ mod tests {
 
     #[test]
     fn tab_switches_branches_commits_and_three_layout_views() {
-        let branches = vec!["add-vim-like-nav".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav"]);
         let commits = vec![CommitItem {
             oid: "abcdef1234567",
             short_oid: "abcdef1",
@@ -2278,7 +2302,7 @@ mod tests {
 
     #[test]
     fn visual_commit_range_selection_in_commits_view() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let commits = vec![
             CommitItem {
                 oid: "c3",
@@ -2338,7 +2362,7 @@ mod tests {
 
     #[test]
     fn visual_line_selection_enters_selection_node_and_cycles_actions() {
-        let branches = vec!["add-vim-like-nav".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav"]);
         let files = plain_files(&["src/main.rs"]);
         let ctx = sample_ctx(&branches, &[], &files);
         let mut nav = NavState::new();
@@ -2393,7 +2417,7 @@ mod tests {
 
     #[test]
     fn key_flash_and_auto_hide_decay_smoothly_and_pause_on_hover() {
-        let branches = vec!["add-vim-like-nav".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav"]);
         let files = plain_files(&["src/a.rs", "src/main.rs"]);
         let ctx = sample_ctx(&branches, &[], &files);
         let mut nav = NavState::new();
@@ -2441,7 +2465,7 @@ mod tests {
 
     #[test]
     fn large_file_list_is_bounded_with_edge_overflow_flags() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let files = plain_files(&[
             "src/0.rs", "src/1.rs", "src/2.rs", "src/3.rs", "src/4.rs", "src/5.rs", "src/6.rs",
             "src/7.rs", "src/8.rs",
@@ -2468,7 +2492,7 @@ mod tests {
 
     #[test]
     fn hunk_wheel_marks_cross_file_boundaries_with_compact_paths_and_rolling_slots() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let files = plain_files(&[
             "src/ui/nav/prev.rs",
             "src/ui/nav/main.rs",
@@ -2546,7 +2570,7 @@ mod tests {
 
     #[test]
     fn changed_files_wheel_carries_line_change_stats() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let files = [
             FileItem {
                 path: "src/a.rs",
@@ -2591,8 +2615,73 @@ mod tests {
     }
 
     #[test]
+    fn branches_wheel_carries_line_change_stats() {
+        let branches = [
+            BranchItem {
+                name: "feat/a",
+                stat: FileStat::Lines {
+                    added: 123,
+                    removed: 456,
+                },
+            },
+            BranchItem {
+                name: "feat/b",
+                stat: FileStat::Lines {
+                    added: 42,
+                    removed: 7,
+                },
+            },
+            BranchItem {
+                name: "main",
+                stat: FileStat::Lines {
+                    added: 0,
+                    removed: 0,
+                },
+            },
+        ];
+        let files = plain_files(&["src/main.rs"]);
+        let mut ctx = sample_ctx(&branches, &[], &files);
+        ctx.active_branch = "feat/b";
+        let mut nav = NavState::new();
+        nav.on_key(NavKey::H, &ctx, 1.0);
+        assert_eq!(nav.level(), NavLevel::Target);
+        assert_eq!(nav.target_view(), TargetView::Branches);
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let model = nav.model(&ctx, 1.05, anchor, None).expect("hud visible");
+
+        assert_eq!(
+            model.siblings_above[0].stat,
+            Some(FileStat::Lines {
+                added: 123,
+                removed: 456,
+            })
+        );
+        assert_eq!(
+            model.current.stat,
+            Some(FileStat::Lines {
+                added: 42,
+                removed: 7,
+            })
+        );
+        assert_eq!(
+            model.siblings_below[0].stat,
+            Some(FileStat::Lines {
+                added: 0,
+                removed: 0,
+            })
+        );
+    }
+
+    #[test]
     fn list_jump_keys_work_on_branches_and_files() {
-        let branches: Vec<String> = (0..8).map(|i| format!("branch-{i}")).collect();
+        let branch_names: Vec<String> = (0..8).map(|i| format!("branch-{i}")).collect();
+        let branches: Vec<BranchItem<'_>> = branch_names
+            .iter()
+            .map(|name| BranchItem {
+                name: name.as_str(),
+                stat: FileStat::Unknown,
+            })
+            .collect();
         let files = plain_files(&[
             "src/0.rs", "src/1.rs", "src/2.rs", "src/3.rs", "src/4.rs", "src/5.rs", "src/6.rs",
             "src/7.rs",
@@ -2687,7 +2776,7 @@ mod tests {
 
     #[test]
     fn list_jump_keys_work_on_hunks_lines_and_selection() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let files = plain_files(&["src/main.rs"]);
         let hunks = [
             HunkItem {
@@ -2792,7 +2881,7 @@ mod tests {
 
     #[test]
     fn list_jump_keys_work_on_commits_and_extend_visual_commit_range() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let commits = vec![
             CommitItem {
                 oid: "c6",
@@ -2892,7 +2981,7 @@ mod tests {
 
     #[test]
     fn full_and_half_page_line_jumps_scale_with_window_page_lines() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let files = plain_files(&["src/main.rs"]);
         let mut ctx = NavContext {
             project_name: "reviewable",
@@ -2985,7 +3074,14 @@ mod tests {
 
     #[test]
     fn full_page_keys_step_non_line_lists_by_full_page_items() {
-        let branches: Vec<String> = (0..15).map(|i| format!("b-{i}")).collect();
+        let branch_names: Vec<String> = (0..15).map(|i| format!("b-{i}")).collect();
+        let branches: Vec<BranchItem<'_>> = branch_names
+            .iter()
+            .map(|name| BranchItem {
+                name: name.as_str(),
+                stat: FileStat::Unknown,
+            })
+            .collect();
         let files: Vec<String> = (0..15).map(|i| format!("src/f{i}.rs")).collect();
         let file_items: Vec<FileItem<'_>> = files
             .iter()

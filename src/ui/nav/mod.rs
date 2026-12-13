@@ -10,6 +10,7 @@ mod state;
 
 pub(in crate::ui) use map::NavMapEvent;
 pub(in crate::ui) use map::show;
+pub(in crate::ui) use state::BranchItem;
 pub(in crate::ui) use state::CommitItem;
 pub(in crate::ui) use state::DEFAULT_PAGE_LINES;
 pub(in crate::ui) use state::EdgeOverflow;

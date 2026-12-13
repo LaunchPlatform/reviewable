@@ -346,6 +346,7 @@ pub(in crate::ui) fn file_session(
     crate::ui::Session {
         root,
         branches: Vec::new(),
+        branch_stats: std::collections::HashMap::new(),
         checked_out_branch: None,
         default_branch: String::new(),
         review_branch: String::new(),

@@ -126,6 +126,8 @@ pub struct ReviewApp {
     #[cfg(test)]
     trust_dir_override: Option<PathBuf>,
     progress_show_delay: std::time::Duration,
+    branch_stats_wait: Option<BranchStatsWait>,
+    branch_stats_generation: u64,
     repaint_ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
     nav_mode: NavMode,
     zen_fullscreen: ZenFullscreen,
@@ -185,6 +187,12 @@ struct HoverProbeWait {
     generation: u64,
     path: PathBuf,
     rx: mpsc::Receiver<bool>,
+}
+
+struct BranchStatsWait {
+    generation: u64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<(String, crate::git::FileStat)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -507,6 +515,8 @@ impl CommitHistory {
 struct Session {
     root: PathBuf,
     branches: Vec<String>,
+    /// Total `+added −removed` diff stats per local branch against `base_branch`.
+    branch_stats: std::collections::HashMap<String, crate::git::FileStat>,
     checked_out_branch: Option<String>,
     default_branch: String,
     review_branch: String,
