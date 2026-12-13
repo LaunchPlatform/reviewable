@@ -77,9 +77,26 @@ impl TypeCatalog {
         fn_name: &str,
         arg_index: usize,
     ) -> Option<&[Option<String>]> {
-        self.callbacks
-            .get(&(owner.map(str::to_owned), fn_name.to_owned(), arg_index))
-            .and_then(Option::as_deref)
+        if let Some(params) =
+            self.callbacks
+                .get(&(owner.map(str::to_owned), fn_name.to_owned(), arg_index))
+        {
+            return params.as_deref();
+        }
+        // Module-qualified free-function calls (`helpers::with_nav(...)`, `crate::with_nav(...)`)
+        // have a lowercase path segment rather than a type owner.
+        if let Some(path) = owner
+            && path
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_lowercase())
+        {
+            return self
+                .callbacks
+                .get(&(None, fn_name.to_owned(), arg_index))
+                .and_then(Option::as_deref);
+        }
+        None
     }
 }
 
@@ -203,7 +220,7 @@ fn collect_catalog(node: Node<'_>, src: &str, impl_owner: Option<&str>, catalog:
                     let Some(ty_node) = child.child_by_field_name("type") else {
                         continue;
                     };
-                    if let Some(ty) = base_type_name(ty_node, src) {
+                    if let Some(ty) = base_type_name(ty_node, src, Some(name)) {
                         catalog.insert_field(name.to_owned(), field.to_owned(), ty);
                     }
                 }
@@ -214,6 +231,16 @@ fn collect_catalog(node: Node<'_>, src: &str, impl_owner: Option<&str>, catalog:
             let owner = impl_owner_name(node, src);
             if let Some(body) = node.child_by_field_name("body") {
                 collect_catalog(body, src, owner.as_deref(), catalog);
+            }
+            return;
+        }
+        "trait_item" => {
+            let owner = node
+                .child_by_field_name("name")
+                .map(|n| text(src, n))
+                .filter(|name| !name.is_empty());
+            if let Some(body) = node.child_by_field_name("body") {
+                collect_catalog(body, src, owner, catalog);
             }
             return;
         }
@@ -243,18 +270,19 @@ fn collect_fn_callbacks(
     let Some(params_node) = fn_node.child_by_field_name("parameters") else {
         return;
     };
-    let generic_bounds = collect_generic_fn_bounds(fn_node, src);
+    let generic_bounds = collect_generic_fn_bounds(fn_node, src, impl_owner);
     let mut arg_index = 0usize;
     let mut cursor = params_node.walk();
     for child in params_node.named_children(&mut cursor) {
-        if child.kind() == "self_parameter" {
+        if child.kind() == "self_parameter" || is_comment_kind(child.kind()) {
             continue;
         }
         if child.kind() != "parameter" {
             continue;
         }
         if let Some(ty_node) = child.child_by_field_name("type")
-            && let Some(param_types) = extract_callback_param_types(ty_node, &generic_bounds, src)
+            && let Some(param_types) =
+                extract_callback_param_types(ty_node, &generic_bounds, src, impl_owner)
         {
             catalog.insert_callback(
                 impl_owner.map(str::to_owned),
@@ -267,21 +295,32 @@ fn collect_fn_callbacks(
     }
 }
 
-fn collect_generic_fn_bounds(fn_node: Node<'_>, src: &str) -> HashMap<String, Vec<Option<String>>> {
+fn collect_generic_fn_bounds(
+    fn_node: Node<'_>,
+    src: &str,
+    impl_owner: Option<&str>,
+) -> HashMap<String, Vec<Option<String>>> {
     let mut bounds = HashMap::new();
     if let Some(type_params) = fn_node.child_by_field_name("type_parameters") {
         let mut cursor = type_params.walk();
         for child in type_params.named_children(&mut cursor) {
-            if child.kind() != "constrained_type_parameter" {
+            if !matches!(
+                child.kind(),
+                "type_parameter" | "constrained_type_parameter"
+            ) {
                 continue;
             }
-            let Some(left) = child.child_by_field_name("left").map(|n| text(src, n)) else {
+            let Some(name) = child
+                .child_by_field_name("name")
+                .or_else(|| child.child_by_field_name("left"))
+                .map(|n| text(src, n))
+            else {
                 continue;
             };
             if let Some(bound_node) = child.child_by_field_name("bounds")
-                && let Some(types) = fn_trait_param_types(bound_node, src)
+                && let Some(types) = fn_trait_param_types(bound_node, src, impl_owner)
             {
-                bounds.insert(left.to_owned(), types);
+                bounds.insert(name.to_owned(), types);
             }
         }
     }
@@ -299,7 +338,7 @@ fn collect_generic_fn_bounds(fn_node: Node<'_>, src: &str) -> HashMap<String, Ve
                 continue;
             };
             if let Some(bound_node) = pred.child_by_field_name("bounds")
-                && let Some(types) = fn_trait_param_types(bound_node, src)
+                && let Some(types) = fn_trait_param_types(bound_node, src, impl_owner)
             {
                 bounds.insert(left.to_owned(), types);
             }
@@ -312,8 +351,9 @@ fn extract_callback_param_types(
     ty_node: Node<'_>,
     generic_bounds: &HashMap<String, Vec<Option<String>>>,
     src: &str,
+    impl_owner: Option<&str>,
 ) -> Option<Vec<Option<String>>> {
-    if let Some(types) = fn_trait_param_types(ty_node, src) {
+    if let Some(types) = fn_trait_param_types(ty_node, src, impl_owner) {
         return Some(types);
     }
     if ty_node.kind() == "type_identifier" {
@@ -322,37 +362,41 @@ fn extract_callback_param_types(
     if ty_node.kind() == "reference_type"
         && let Some(inner) = ty_node.child_by_field_name("type")
     {
-        return extract_callback_param_types(inner, generic_bounds, src);
+        return extract_callback_param_types(inner, generic_bounds, src, impl_owner);
     }
     None
 }
 
-fn fn_trait_param_types(node: Node<'_>, src: &str) -> Option<Vec<Option<String>>> {
+fn fn_trait_param_types(
+    node: Node<'_>,
+    src: &str,
+    impl_owner: Option<&str>,
+) -> Option<Vec<Option<String>>> {
     match node.kind() {
         "function_type" => {
             if let Some(trait_node) = node.child_by_field_name("trait") {
-                let trait_name = base_type_name(trait_node, src)?;
+                let trait_name = base_type_name(trait_node, src, impl_owner)?;
                 if !matches!(trait_name.as_str(), "Fn" | "FnMut" | "FnOnce") {
                     return None;
                 }
             }
             let params = node.child_by_field_name("parameters")?;
-            Some(collect_param_node_types(params, src))
+            Some(collect_param_node_types(params, src, impl_owner))
         }
         "abstract_type" | "dynamic_type" => {
             let inner = node.child_by_field_name("trait")?;
-            fn_trait_param_types(inner, src)
+            fn_trait_param_types(inner, src, impl_owner)
         }
         "reference_type" | "parenthesized_type" => {
             let inner = node
                 .child_by_field_name("type")
                 .or_else(|| first_named_child(node))?;
-            fn_trait_param_types(inner, src)
+            fn_trait_param_types(inner, src, impl_owner)
         }
         "higher_ranked_trait_bound" | "trait_bounds" | "bounded_type" => {
             let mut cursor = node.walk();
             for child in node.named_children(&mut cursor) {
-                if let Some(found) = fn_trait_param_types(child, src) {
+                if let Some(found) = fn_trait_param_types(child, src, impl_owner) {
                     return Some(found);
                 }
             }
@@ -362,16 +406,23 @@ fn fn_trait_param_types(node: Node<'_>, src: &str) -> Option<Vec<Option<String>>
     }
 }
 
-fn collect_param_node_types(params: Node<'_>, src: &str) -> Vec<Option<String>> {
+fn collect_param_node_types(
+    params: Node<'_>,
+    src: &str,
+    impl_owner: Option<&str>,
+) -> Vec<Option<String>> {
     let mut out = Vec::new();
     let mut cursor = params.walk();
     for child in params.named_children(&mut cursor) {
+        if is_comment_kind(child.kind()) {
+            continue;
+        }
         let ty_node = if child.kind() == "parameter" {
             child.child_by_field_name("type").unwrap_or(child)
         } else {
             child
         };
-        out.push(base_type_name(ty_node, src));
+        out.push(base_type_name(ty_node, src, impl_owner));
     }
     out
 }
@@ -400,14 +451,14 @@ impl FileWalker<'_> {
                 return;
             }
             "function_item" => {
-                self.scopes.push(HashMap::new());
+                let saved_scopes = std::mem::replace(&mut self.scopes, vec![HashMap::new()]);
                 if let Some(params) = node.child_by_field_name("parameters") {
                     self.bind_fn_params(params);
                 }
                 if let Some(body) = node.child_by_field_name("body") {
                     self.walk(body);
                 }
-                self.scopes.pop();
+                self.scopes = saved_scopes;
                 return;
             }
             "block" => {
@@ -417,19 +468,23 @@ impl FileWalker<'_> {
                 return;
             }
             "let_declaration" => {
-                if let Some(value) = node.child_by_field_name("value") {
-                    self.walk(value);
-                }
-                let ty = node
-                    .child_by_field_name("type")
-                    .and_then(|ty| base_type_name(ty, self.src))
-                    .or_else(|| {
-                        node.child_by_field_name("value")
-                            .and_then(|value| self.infer_expr_type(value))
-                    });
-                if let Some(pat) = node.child_by_field_name("pattern") {
-                    self.bind_pattern(pat, ty);
-                }
+                self.walk_let_declaration(node);
+                return;
+            }
+            "for_expression" => {
+                self.walk_for_expression(node);
+                return;
+            }
+            "if_expression" => {
+                self.walk_if_expression(node);
+                return;
+            }
+            "while_expression" => {
+                self.walk_while_expression(node);
+                return;
+            }
+            "match_arm" | "last_match_arm" => {
+                self.walk_match_arm(node);
                 return;
             }
             "closure_expression" => {
@@ -443,6 +498,105 @@ impl FileWalker<'_> {
             _ => {}
         }
         self.walk_children(node);
+    }
+
+    fn walk_let_declaration(&mut self, node: Node<'_>) {
+        if let Some(value) = node.child_by_field_name("value") {
+            self.walk(value);
+        }
+        if let Some(alt) = node.child_by_field_name("alternative") {
+            self.walk(alt);
+        }
+        let ty = if let Some(ty_node) = node.child_by_field_name("type") {
+            base_type_name(ty_node, self.src, self.impl_owner.as_deref())
+        } else {
+            node.child_by_field_name("value")
+                .and_then(|value| self.infer_expr_type(value))
+        };
+        if let Some(pat) = node.child_by_field_name("pattern") {
+            self.bind_pattern(pat, ty);
+        }
+    }
+
+    fn walk_for_expression(&mut self, node: Node<'_>) {
+        if let Some(value) = node.child_by_field_name("value") {
+            self.walk(value);
+        }
+        self.scopes.push(HashMap::new());
+        if let Some(pat) = node.child_by_field_name("pattern") {
+            self.shadow_pattern_idents(pat);
+        }
+        if let Some(body) = node.child_by_field_name("body") {
+            self.walk(body);
+        }
+        self.scopes.pop();
+    }
+
+    fn walk_if_expression(&mut self, node: Node<'_>) {
+        self.scopes.push(HashMap::new());
+        if let Some(cond) = node.child_by_field_name("condition") {
+            self.walk_condition(cond);
+        }
+        if let Some(cons) = node.child_by_field_name("consequence") {
+            self.walk(cons);
+        }
+        self.scopes.pop();
+        if let Some(alt) = node.child_by_field_name("alternative") {
+            self.walk(alt);
+        }
+    }
+
+    fn walk_while_expression(&mut self, node: Node<'_>) {
+        self.scopes.push(HashMap::new());
+        if let Some(cond) = node.child_by_field_name("condition") {
+            self.walk_condition(cond);
+        }
+        if let Some(body) = node.child_by_field_name("body") {
+            self.walk(body);
+        }
+        self.scopes.pop();
+    }
+
+    fn walk_condition(&mut self, cond: Node<'_>) {
+        match cond.kind() {
+            "let_condition" => {
+                if let Some(value) = cond.child_by_field_name("value") {
+                    self.walk(value);
+                }
+                if let Some(pat) = cond.child_by_field_name("pattern") {
+                    self.shadow_pattern_idents(pat);
+                }
+            }
+            "let_chain" => {
+                let mut cursor = cond.walk();
+                for child in cond.named_children(&mut cursor) {
+                    self.walk_condition(child);
+                }
+            }
+            _ => self.walk(cond),
+        }
+    }
+
+    fn walk_match_arm(&mut self, node: Node<'_>) {
+        self.scopes.push(HashMap::new());
+        if let Some(pat) = node.child_by_field_name("pattern") {
+            let guard = pat.child_by_field_name("condition");
+            let guard_id = guard.map(|g| g.id());
+            let mut cursor = pat.walk();
+            for child in pat.named_children(&mut cursor) {
+                if Some(child.id()) == guard_id {
+                    continue;
+                }
+                self.shadow_pattern_idents(child);
+            }
+            if let Some(guard) = guard {
+                self.walk_condition(guard);
+            }
+        }
+        if let Some(value) = node.child_by_field_name("value") {
+            self.walk(value);
+        }
+        self.scopes.pop();
     }
 
     fn walk_children(&mut self, node: Node<'_>) {
@@ -460,7 +614,7 @@ impl FileWalker<'_> {
             }
             let ty = child
                 .child_by_field_name("type")
-                .and_then(|ty| base_type_name(ty, self.src));
+                .and_then(|ty| base_type_name(ty, self.src, self.impl_owner.as_deref()));
             if let Some(pat) = child.child_by_field_name("pattern") {
                 self.bind_pattern(pat, ty);
             }
@@ -480,7 +634,50 @@ impl FileWalker<'_> {
                     self.bind_pattern(inner, ty);
                 }
             }
-            _ => {}
+            _ => self.shadow_pattern_idents(pat),
+        }
+    }
+
+    fn shadow_pattern_idents(&mut self, pat: Node<'_>) {
+        match pat.kind() {
+            "identifier" | "shorthand_field_identifier" => {
+                let name = text(self.src, pat);
+                if !name.is_empty() && name != "_" {
+                    self.insert_binding(name.to_owned(), None);
+                }
+            }
+            "scoped_identifier" | "type_identifier" | "scoped_type_identifier" => {}
+            "field_pattern" => {
+                if let Some(inner) = pat.child_by_field_name("pattern") {
+                    self.shadow_pattern_idents(inner);
+                } else if let Some(name) = pat.child_by_field_name("name") {
+                    self.shadow_pattern_idents(name);
+                }
+            }
+            "captured_pattern" => {
+                if let Some(name) = pat.child_by_field_name("name") {
+                    self.shadow_pattern_idents(name);
+                }
+                if let Some(inner) = pat.child_by_field_name("pattern") {
+                    self.shadow_pattern_idents(inner);
+                }
+            }
+            "struct_pattern" | "tuple_struct_pattern" => {
+                let type_id = pat.child_by_field_name("type").map(|n| n.id());
+                let mut cursor = pat.walk();
+                for child in pat.named_children(&mut cursor) {
+                    if Some(child.id()) == type_id {
+                        continue;
+                    }
+                    self.shadow_pattern_idents(child);
+                }
+            }
+            _ => {
+                let mut cursor = pat.walk();
+                for child in pat.named_children(&mut cursor) {
+                    self.shadow_pattern_idents(child);
+                }
+            }
         }
     }
 
@@ -505,24 +702,30 @@ impl FileWalker<'_> {
             return;
         };
         let (callee_owner, callee_name) = self.callee_signature_key(func);
-        if func.kind() == "field_expression" {
-            self.try_resolve_method_call(func);
+        let unwrapped = unwrap_generic_function(func);
+        if unwrapped.kind() == "field_expression" {
+            self.try_resolve_method_call(unwrapped);
         }
         self.walk(func);
         let Some(args) = call.child_by_field_name("arguments") else {
             return;
         };
+        let mut arg_index = 0usize;
         let mut cursor = args.walk();
-        for (arg_index, arg) in args.named_children(&mut cursor).enumerate() {
-            if arg.kind() == "closure_expression" {
+        for arg in args.named_children(&mut cursor) {
+            if is_comment_kind(arg.kind()) {
+                continue;
+            }
+            if let Some(closure) = unwrap_closure_arg(arg) {
                 let inferred = callee_name.as_deref().and_then(|name| {
                     self.catalog
                         .callback_params(callee_owner.as_deref(), name, arg_index)
                 });
-                self.walk_closure(arg, inferred);
+                self.walk_closure(closure, inferred);
             } else {
                 self.walk(arg);
             }
+            arg_index += 1;
         }
     }
 
@@ -558,15 +761,19 @@ impl FileWalker<'_> {
     fn walk_closure(&mut self, closure: Node<'_>, inferred_params: Option<&[Option<String>]>) {
         self.scopes.push(HashMap::new());
         if let Some(params) = closure.child_by_field_name("parameters") {
+            let mut index = 0usize;
             let mut cursor = params.walk();
-            for (index, child) in params.named_children(&mut cursor).enumerate() {
+            for child in params.named_children(&mut cursor) {
+                if is_comment_kind(child.kind()) {
+                    continue;
+                }
                 let inferred = inferred_params
                     .and_then(|list| list.get(index))
                     .and_then(Clone::clone);
                 if child.kind() == "parameter" {
                     let ty = child
                         .child_by_field_name("type")
-                        .and_then(|ty| base_type_name(ty, self.src))
+                        .and_then(|ty| base_type_name(ty, self.src, self.impl_owner.as_deref()))
                         .or(inferred);
                     if let Some(pat) = child.child_by_field_name("pattern") {
                         self.bind_pattern(pat, ty);
@@ -574,6 +781,7 @@ impl FileWalker<'_> {
                 } else {
                     self.bind_pattern(child, inferred);
                 }
+                index += 1;
             }
         }
         if let Some(body) = closure.child_by_field_name("body") {
@@ -632,20 +840,49 @@ impl FileWalker<'_> {
     fn caller_at(&self, start: u32) -> Option<usize> {
         let file_index = *self.index.file_at.get(self.path)?;
         let file = self.index.files.get(file_index)?;
-        let site =
-            file.model.sites.iter().find(|site| {
-                site.ref_kind == REF_CALL && site.start <= start && start < site.end
-            })?;
-        if site.origin == NONE {
-            return None;
-        }
         let file_id = u32::try_from(file_index).ok()?;
-        let caller = self.index.symbol_position(file_id, site.origin)?;
-        self.index
-            .symbols
-            .get(caller)?
-            .is_function()
-            .then_some(caller)
+        if let Some(site) = file
+            .model
+            .sites
+            .iter()
+            .find(|site| site.ref_kind == REF_CALL && site.start <= start && start < site.end)
+            && site.origin != NONE
+            && let Some(caller) = self.index.symbol_position(file_id, site.origin)
+            && self
+                .index
+                .symbols
+                .get(caller)
+                .is_some_and(Symbol::is_function)
+        {
+            return Some(caller);
+        }
+        // Fallback for call forms (such as turbofish `x.f::<T>()`) that `reviewable-model`
+        // does not classify as a `REF_CALL` site: locate the tightest enclosing function symbol.
+        let mut best: Option<(u32, usize)> = None;
+        for (packed_idx, packed) in file.model.symbols.iter().enumerate() {
+            if start < packed.span_start || start >= packed.span_end {
+                continue;
+            }
+            let Ok(packed_id) = u32::try_from(packed_idx) else {
+                continue;
+            };
+            let Some(caller) = self.index.symbol_position(file_id, packed_id) else {
+                continue;
+            };
+            if !self
+                .index
+                .symbols
+                .get(caller)
+                .is_some_and(Symbol::is_function)
+            {
+                continue;
+            }
+            let width = packed.span_end.saturating_sub(packed.span_start);
+            if best.is_none_or(|(best_width, _)| width < best_width) {
+                best = Some((width, caller));
+            }
+        }
+        best.map(|(_, caller)| caller)
     }
 
     fn infer_expr_type(&self, expr: Node<'_>) -> Option<String> {
@@ -661,37 +898,68 @@ impl FileWalker<'_> {
             "parenthesized_expression" => self.infer_expr_type(first_named_child(expr)?),
             "struct_expression" => {
                 let name = expr.child_by_field_name("name")?;
-                base_type_name(name, self.src)
+                base_type_name(name, self.src, self.impl_owner.as_deref())
             }
             _ => None,
         }
     }
 }
 
-fn impl_owner_name(impl_node: Node<'_>, src: &str) -> Option<String> {
-    let ty = impl_node.child_by_field_name("type")?;
-    base_type_name(ty, src)
+fn unwrap_generic_function(mut node: Node<'_>) -> Node<'_> {
+    while node.kind() == "generic_function" {
+        let Some(inner) = node.child_by_field_name("function") else {
+            break;
+        };
+        node = inner;
+    }
+    node
 }
 
-fn base_type_name(node: Node<'_>, src: &str) -> Option<String> {
+fn unwrap_closure_arg(mut arg: Node<'_>) -> Option<Node<'_>> {
+    loop {
+        match arg.kind() {
+            "closure_expression" => return Some(arg),
+            "reference_expression" => arg = arg.child_by_field_name("value")?,
+            "parenthesized_expression" => arg = first_named_child(arg)?,
+            _ => return None,
+        }
+    }
+}
+
+fn impl_owner_name(impl_node: Node<'_>, src: &str) -> Option<String> {
+    let ty = impl_node.child_by_field_name("type")?;
+    base_type_name(ty, src, None)
+}
+
+fn base_type_name(node: Node<'_>, src: &str, impl_owner: Option<&str>) -> Option<String> {
     match node.kind() {
         "type_identifier" => {
             let name = text(src, node);
+            if name == "Self" {
+                return impl_owner.map(str::to_owned);
+            }
             (!name.is_empty()).then(|| name.to_owned())
         }
         "scoped_type_identifier" => {
             let name = node.child_by_field_name("name").map(|n| text(src, n))?;
             (!name.is_empty()).then(|| name.to_owned())
         }
-        "generic_type" | "reference_type" => base_type_name(node.child_by_field_name("type")?, src),
-        "parenthesized_type" => base_type_name(first_named_child(node)?, src),
+        "generic_type" | "generic_type_with_turbofish" | "reference_type" => {
+            base_type_name(node.child_by_field_name("type")?, src, impl_owner)
+        }
+        "parenthesized_type" => base_type_name(first_named_child(node)?, src, impl_owner),
         _ => None,
     }
 }
 
+fn is_comment_kind(kind: &str) -> bool {
+    matches!(kind, "line_comment" | "block_comment")
+}
+
 fn first_named_child(node: Node<'_>) -> Option<Node<'_>> {
     let mut cursor = node.walk();
-    node.named_children(&mut cursor).next()
+    node.named_children(&mut cursor)
+        .find(|child| !is_comment_kind(child.kind()))
 }
 
 fn text<'a>(src: &'a str, node: Node<'_>) -> &'a str {
@@ -752,4 +1020,78 @@ fn parent_type_key(address: &str) -> Option<String> {
     }
     let key = type_key(&parent.name);
     (!key.is_empty()).then(|| key.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TypeCatalog;
+    use super::parent_type_key;
+    use super::type_key;
+
+    #[test]
+    fn type_catalog_rejects_conflicting_fields_and_callbacks() {
+        let mut catalog = TypeCatalog::default();
+        catalog.insert_field(
+            "Holder".to_owned(),
+            "item".to_owned(),
+            "NavState".to_owned(),
+        );
+        // Duplicate identical entry stays unique.
+        catalog.insert_field(
+            "Holder".to_owned(),
+            "item".to_owned(),
+            "NavState".to_owned(),
+        );
+        assert_eq!(catalog.field_type("Holder", "item"), Some("NavState"));
+        // Conflicting type marks the field ambiguous.
+        catalog.insert_field("Holder".to_owned(), "item".to_owned(), "Other".to_owned());
+        assert_eq!(catalog.field_type("Holder", "item"), None);
+
+        let nav_param = vec![Some("NavState".to_owned())];
+        let other_param = vec![Some("Other".to_owned())];
+        catalog.insert_callback(None, "with_nav".to_owned(), 0, nav_param.clone());
+        catalog.insert_callback(None, "with_nav".to_owned(), 0, nav_param.clone());
+        assert_eq!(
+            catalog.callback_params(None, "with_nav", 0),
+            Some(nav_param.as_slice())
+        );
+        // Module-qualified lowercase path falls back to free function.
+        assert_eq!(
+            catalog.callback_params(Some("helpers"), "with_nav", 0),
+            Some(nav_param.as_slice())
+        );
+        // Uppercase type owner does NOT fall back to an unrelated free function.
+        assert_eq!(
+            catalog.callback_params(Some("UnrelatedType"), "with_nav", 0),
+            None
+        );
+
+        // Conflicting signature marks the callback ambiguous.
+        catalog.insert_callback(None, "with_nav".to_owned(), 0, other_param);
+        assert_eq!(catalog.callback_params(None, "with_nav", 0), None);
+        assert_eq!(
+            catalog.callback_params(Some("helpers"), "with_nav", 0),
+            None
+        );
+    }
+
+    #[test]
+    fn type_key_and_parent_type_key_strip_traits_refs_lifetimes_and_generics() {
+        assert_eq!(
+            type_key("Trait for &'a mut crate::ui::NavState<'_>"),
+            "NavState"
+        );
+        assert_eq!(type_key("*const dyn super::Runner<T>"), "Runner");
+        assert_eq!(
+            parent_type_key(
+                "reviewable://worktree/src/a.rs#sym/impl:Display%20for%20crate::NavState@b10/fn:fmt@b30"
+            )
+            .as_deref(),
+            Some("NavState")
+        );
+        assert_eq!(
+            parent_type_key("reviewable://worktree/src/a.rs#sym/fn:free_fn@b0"),
+            None
+        );
+    }
 }

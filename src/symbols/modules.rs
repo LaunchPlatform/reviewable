@@ -239,9 +239,15 @@ impl super::SymbolIndex {
         let mut out: Vec<&ResolvedCall> = self.modules.semantic_calls.iter().collect();
         let semantic_sites: HashSet<(&str, u32)> = self
             .modules
-            .semantic_calls
+            .semantic_spans
             .iter()
-            .map(|call| (call.path.as_str(), call.start))
+            .map(|span| (span.file.as_str(), span.start))
+            .chain(
+                self.modules
+                    .semantic_calls
+                    .iter()
+                    .map(|call| (call.path.as_str(), call.start)),
+            )
             .collect();
         for call in &self.modules.syntax_calls {
             if !semantic_sites.contains(&(call.path.as_str(), call.start)) {
