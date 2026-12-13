@@ -60,6 +60,7 @@ impl crate::ui::ReviewApp {
             Cmd::ClearCommitSelection => self.apply_clear_commit_selection(),
             Cmd::LoadMoreCommits => self.load_more_commits(),
             Cmd::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
+            Cmd::SetSplitRatio(ratio) => self.split_ratio = ratio.clamp(0.15, 0.85),
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
             Cmd::SelectEarlier(index) => self.select_earlier_visit(index),
@@ -274,7 +275,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_hunk_click(&mut self, line: u32, row: u32, nav: Option<u32>) {
-        self.apply_reveal_hunk(line, row, nav);
+        self.apply_reveal_hunk(line, row, nav, crate::ui::ScrollPolicy::IfOffscreen);
         self.nav_sync_hunk();
     }
 
@@ -466,13 +467,20 @@ impl crate::ui::ReviewApp {
         self.explain_ui.expanded = expanded;
     }
 
-    pub(super) fn apply_reveal_hunk(&mut self, line: u32, row: u32, nav: Option<u32>) {
+    pub(super) fn apply_reveal_hunk(
+        &mut self,
+        line: u32,
+        row: u32,
+        nav: Option<u32>,
+        policy: crate::ui::ScrollPolicy,
+    ) {
         self.hunk_at = line;
         self.jump_span = None;
         if let Some(session) = &mut self.session {
             session.highlight_line = nav;
             session.scroll_row = Some(row);
             session.scroll_line = None;
+            session.scroll_policy = policy;
             session.scroll_name.clear();
             session.land_name.clear();
         }

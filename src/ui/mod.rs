@@ -544,9 +544,27 @@ struct Session {
     /// 1-based viewport row. Set by hunk navigation so a source line is not
     /// scrolled as a row. Jumps leave this empty and use `scroll_line`.
     scroll_row: Option<u32>,
+    /// Whether the next programmatic scroll skips rows already on screen or centers them.
+    scroll_policy: ScrollPolicy,
     scroll_name: String,
     /// Name to land on after a jump. `scroll_name` is taken when the motion starts.
     land_name: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::ui) enum ScrollPolicy {
+    #[default]
+    IfOffscreen,
+    /// Always animate the target row to vertical center, even when already visible.
+    Center,
+    /// Animate to vertical center when outside the viewport or covered by the bottom HUD.
+    AvoidBottom(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::ui) struct ScrollRequest {
+    pub(in crate::ui) line: u32,
+    pub(in crate::ui) policy: ScrollPolicy,
 }
 
 enum Center {
@@ -949,6 +967,7 @@ enum Cmd {
     ClearCommitSelection,
     LoadMoreCommits,
     GitSplitRatio(f32),
+    SetSplitRatio(f32),
     /// Scroll to a hunk's viewport row. `line` selects the hunk button.
     /// `row` is the 1-based row in the open diff view. `nav` pulses that row.
     RevealHunk {

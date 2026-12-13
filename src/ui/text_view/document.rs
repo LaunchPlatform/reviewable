@@ -125,7 +125,7 @@ pub(super) fn scroll_document(
     ui: &mut egui::Ui,
     salt: &str,
     layout: &crate::ui::viewer::ViewerLayout,
-    scroll_line: Option<u32>,
+    scroll: Option<crate::ui::ScrollRequest>,
     scroll_target: Option<(f32, f32)>,
     wheel: CodeWheel,
     mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip) -> Option<IdentHit>,
@@ -165,9 +165,9 @@ pub(super) fn scroll_document(
             ui.skip_ahead_auto_ids(range.start);
             let origin = ui.max_rect().top() - first.y;
             if let Some((y, height)) = scroll_target {
-                ease_to_y(ui, origin, y, height);
-            } else if let Some(line) = scroll_line {
-                ease_to_code_row(ui, layout, line, origin);
+                ease_to_y(ui, origin, y, height, crate::ui::ScrollPolicy::IfOffscreen);
+            } else if let Some(req) = scroll {
+                ease_to_code_row(ui, layout, req.line, origin, req.policy);
             }
             for placed in &layout.strips[range] {
                 if let Some(next) = draw(ui, placed) {
@@ -217,6 +217,7 @@ fn ease_to_code_row(
     layout: &crate::ui::viewer::ViewerLayout,
     line: u32,
     origin: f32,
+    policy: crate::ui::ScrollPolicy,
 ) {
     let row = crate::idx(line.saturating_sub(1));
     let placed = layout
@@ -229,21 +230,29 @@ fn ease_to_code_row(
             })
         });
     if let Some(placed) = placed {
-        ease_to_y(ui, origin, placed.y, placed.height);
+        ease_to_y(ui, origin, placed.y, placed.height, policy);
     }
 }
 
-/// Scroll toward a document y over [`JUMP_SECS`] when it is outside the viewport.
-/// A block already on screen is left where it is.
-fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32) {
+/// Scroll toward a document y over [`JUMP_SECS`], respecting [`crate::ui::ScrollPolicy`].
+fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32, policy: crate::ui::ScrollPolicy) {
     let top = origin + y;
     let clip = ui.clip_rect();
     let rect = egui::Rect::from_min_max(
         egui::pos2(clip.left(), top),
         egui::pos2(clip.right(), top + height),
     );
-    let in_view = rect.top() >= clip.top() - 1.0 && rect.bottom() <= clip.bottom() + 1.0;
-    if in_view {
+    let keep_position = match policy {
+        crate::ui::ScrollPolicy::IfOffscreen => {
+            rect.top() >= clip.top() - 1.0 && rect.bottom() <= clip.bottom() + 1.0
+        }
+        crate::ui::ScrollPolicy::Center => false,
+        crate::ui::ScrollPolicy::AvoidBottom(clearance) => {
+            let safe_bottom = (clip.bottom() - clearance).max(clip.center().y);
+            rect.top() >= clip.top() - 1.0 && rect.bottom() <= safe_bottom + 1.0
+        }
+    };
+    if keep_position {
         return;
     }
     ui.scroll_to_rect_animation(

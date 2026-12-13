@@ -95,23 +95,30 @@ impl crate::ui::ReviewApp {
 
     fn update_split_divider_drag(&mut self, input: PointerFrame) {
         // The bars sit on top of a code row. That press is the toolbar or find control, not a drag.
+        let over_toolbar = pointer_over_toolbar(self.hover.as_ref(), input.pos);
         let over_find = input.pos.is_some_and(|pos| self.find.covers_pointer(pos));
-        self.code.frame.suppress_press =
-            pointer_over_toolbar(self.hover.as_ref(), input.pos) || over_find;
+        self.code.frame.suppress_press = over_toolbar || over_find;
         if let Some(pos) = input.pos {
             let near_left =
                 self.left_handle_x.is_finite() && (pos.x - self.left_handle_x).abs() <= 4.0;
             let near_explain = self
                 .explain_handle_x
                 .is_some_and(|handle| (pos.x - handle).abs() <= 4.0);
-            let on_divider = self
-                .split_divider
-                .is_some_and(|divider| divider.contains(pos));
+            let on_divider = !over_toolbar
+                && !over_find
+                && self
+                    .split_divider
+                    .is_some_and(|divider| divider.contains(pos));
             if near_left || near_explain || on_divider {
                 self.code.frame.suppress_press = true;
             }
             if input.button.pressed && on_divider {
-                self.divider_drag = true;
+                if input.click == ClickKind::Double {
+                    self.split_ratio = 0.5;
+                    self.divider_drag = false;
+                } else {
+                    self.divider_drag = true;
+                }
             }
         }
         if self.divider_drag {

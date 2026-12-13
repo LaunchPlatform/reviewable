@@ -376,6 +376,7 @@ pub(in crate::ui) fn file_session(
         highlight_line: None,
         scroll_line: None,
         scroll_row: None,
+        scroll_policy: crate::ui::ScrollPolicy::IfOffscreen,
         scroll_name: String::new(),
         land_name: String::new(),
     }

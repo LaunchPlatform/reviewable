@@ -105,8 +105,9 @@ pub(super) struct PaintEnv<'a> {
     /// Optional active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) whose border
     /// is highlighted during Zen split navigation.
     nav_split_focus: Option<u8>,
-    scroll_line: Option<u32>,
+    scroll: Option<crate::ui::ScrollRequest>,
     split_ratio: f32,
+    divider_drag: SplitDividerState,
     divider: &'a mut Option<egui::Rect>,
     track: &'a mut Option<egui::Rect>,
     find_hits: &'a [super::find::TextHit],
@@ -123,15 +124,22 @@ pub(super) struct PaintEnv<'a> {
     prior_viewport: Option<egui::Rect>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SplitDividerState {
+    Idle,
+    Dragging,
+}
+
 pub(super) struct CenterPaint<'a> {
     pub(super) session: Option<&'a Session>,
     pub(super) mode: &'a mut DiffMode,
-    pub(super) scroll_line: Option<u32>,
+    pub(super) scroll: Option<crate::ui::ScrollRequest>,
     pub(super) pulse: f32,
     pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     pub(super) nav_split_focus: Option<u8>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
+    pub(super) divider_drag: SplitDividerState,
     pub(super) divider: &'a mut Option<egui::Rect>,
     pub(super) track: &'a mut Option<egui::Rect>,
     pub(super) cmds: &'a mut Vec<Cmd>,
@@ -263,12 +271,13 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     let CenterPaint {
         session,
         mode,
-        scroll_line,
+        scroll,
         pulse,
         nav_line_pulse,
         nav_split_focus,
         code,
         split_ratio,
+        divider_drag,
         divider,
         track,
         cmds,
@@ -320,8 +329,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         pulse,
         nav_line_pulse,
         nav_split_focus,
-        scroll_line,
+        scroll,
         split_ratio,
+        divider_drag,
         divider,
         track,
         tab_id,
@@ -361,20 +371,56 @@ fn update_diff_viewport(
         return;
     };
     if diff_layout == crate::diff::DiffLayout::Split {
+        const SPLIT_DIVIDER_HALF_W: f32 = 6.0;
         let inner = (viewport.width() - SPLIT_GAP).max(1.0);
         let left_w = split_left_width(inner, env.split_ratio);
         *env.find_frame = Some(PaneFrame::split(viewport, left_w));
         let x = viewport.left() + left_w + SPLIT_GAP * 0.5;
+        let divider_rect = egui::Rect::from_min_max(
+            egui::pos2(x - SPLIT_DIVIDER_HALF_W, viewport.top()),
+            egui::pos2(x + SPLIT_DIVIDER_HALF_W, viewport.bottom()),
+        )
+        .intersect(viewport);
         *env.track = Some(viewport);
-        *env.divider = Some(egui::Rect::from_min_max(
-            egui::pos2(x - 3.0, viewport.top()),
-            egui::pos2(x + 3.0, viewport.bottom()),
-        ));
+        *env.divider = Some(divider_rect);
+        let dragging = env.divider_drag == SplitDividerState::Dragging;
+        let hovered = !dragging
+            && env.pointer.pos.is_some_and(|pos| {
+                divider_rect.contains(pos) && env.hover_bar.is_none_or(|bar| !bar.contains(pos))
+            });
+        if dragging || hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        let (line_width, line_color, grip_color) = if dragging {
+            (
+                2.5,
+                egui::Color32::from_rgb(110, 175, 255),
+                egui::Color32::from_rgb(150, 205, 255),
+            )
+        } else if hovered {
+            (
+                2.0,
+                egui::Color32::from_gray(175),
+                egui::Color32::from_gray(215),
+            )
+        } else {
+            (
+                1.0,
+                egui::Color32::from_gray(96),
+                egui::Color32::from_gray(135),
+            )
+        };
         ui.painter().vline(
             x,
             viewport.y_range(),
-            egui::Stroke::new(1.0, egui::Color32::from_gray(96)),
+            egui::Stroke::new(line_width, line_color),
         );
+        let grip =
+            egui::Rect::from_center_size(egui::pos2(x, viewport.center().y), egui::vec2(4.0, 28.0));
+        if viewport.height() >= 48.0 {
+            ui.painter()
+                .rect_filled(grip, egui::CornerRadius::same(2), grip_color);
+        }
         if let Some(side) = env.nav_split_focus {
             let pane_rect = split_pane_rect(viewport, env.split_ratio, side);
             ui.painter().rect_stroke(
@@ -451,14 +497,14 @@ pub(super) fn show_diff(
         super::viewer::map_unified(&parsed.lines)
     };
     let layout = note_layout(path, &mapped, env);
-    let scroll_line = env.scroll_line;
+    let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let (hit, viewport, offset) = scroll_document(
         ui,
         &salt,
         &layout,
-        scroll_line,
+        scroll,
         scroll_target,
         CodeWheel {
             hover_bar: env.hover_bar,
@@ -528,14 +574,14 @@ pub(super) fn show_file(
 ) -> Option<IdentHit> {
     let mapped = super::viewer::map_file(lines.len());
     let layout = note_layout(path, &mapped, env);
-    let scroll_line = env.scroll_line;
+    let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
     let salt = format!("file:{}:{path}", env.tab_id);
     let (hit, viewport, offset) = scroll_document(
         ui,
         &salt,
         &layout,
-        scroll_line,
+        scroll,
         scroll_target,
         CodeWheel {
             hover_bar: env.hover_bar,

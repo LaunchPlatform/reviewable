@@ -265,6 +265,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         highlight_line: None,
         scroll_line: None,
         scroll_row: None,
+        scroll_policy: crate::ui::ScrollPolicy::IfOffscreen,
         scroll_name: String::new(),
         land_name: String::new(),
     };
@@ -678,7 +679,6 @@ impl crate::ui::ReviewApp {
         if self.split_path != path {
             path.clone_into(&mut self.split_path);
             if !self.restoring {
-                self.split_ratio = 0.5;
                 self.divider_drag = false;
                 self.split_divider = None;
                 self.split_track = None;
