@@ -6,10 +6,13 @@ use crate::diff::HunkMark;
 use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
 use crate::ui::Center;
+use crate::ui::CliDialog;
 use crate::ui::Cmd;
 use crate::ui::Hover;
 use crate::ui::Session;
 use crate::ui::app::FolderBrowse;
+use crate::ui::cli_install::CliInstallEvent;
+use crate::ui::cli_install::CliInstallProps;
 use crate::ui::explain::ExplainEvent;
 use crate::ui::explain::ExplainProps;
 use crate::ui::explain::ExplainRepo;
@@ -96,6 +99,40 @@ pub(in crate::ui) fn folder_picker(
         FolderPickerEvent::Choose => Cmd::PickerChoose,
         FolderPickerEvent::Close => Cmd::PickerClose,
     });
+}
+
+/// Draws the optional `revw` CLI command installer window.
+pub(in crate::ui) fn cli_install(ui: &egui::Ui, dialog: Option<&CliDialog>, cmds: &mut Vec<Cmd>) {
+    let Some(dialog) = dialog else {
+        return;
+    };
+    let path_hint = dialog
+        .status
+        .as_ref()
+        .and_then(|res| res.as_ref().ok())
+        .and_then(|status| match status {
+            crate::cli::CliStatus::NotInstalled { install_path, .. }
+            | crate::cli::CliStatus::Installed { install_path, .. }
+            | crate::cli::CliStatus::Outdated { install_path, .. } => {
+                crate::cli::path_export_hint(install_path)
+            }
+            _ => None,
+        });
+    let props = CliInstallProps {
+        status: dialog.status.as_ref(),
+        feedback: dialog.feedback.as_ref(),
+        path_hint: path_hint.as_deref(),
+        busy: dialog.busy,
+    };
+    let Some(event) = crate::ui::cli_install::show(ui, &props) else {
+        return;
+    };
+    cmds.push(Cmd::Cli(match event {
+        CliInstallEvent::Install => crate::ui::CliAction::Install,
+        CliInstallEvent::Uninstall => crate::ui::CliAction::Uninstall,
+        CliInstallEvent::Refresh => crate::ui::CliAction::Refresh,
+        CliInstallEvent::Close => crate::ui::CliAction::Close,
+    }));
 }
 
 /// Draws the history buttons and tabs. The strip itself decides where each step goes.

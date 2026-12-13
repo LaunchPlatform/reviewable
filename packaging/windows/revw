@@ -1,0 +1,136 @@
+#!/bin/sh
+# reviewable-cli-managed
+# schema: 2
+# target: %~dp0..\reviewable.exe
+set -eu
+
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+TARGET_BIN="$script_dir/../reviewable.exe"
+
+usage() {
+  cat <<'EOF'
+Usage: revw [OPTIONS] [PATH]
+
+Open Reviewable in the current folder, or at PATH.
+
+Options:
+  -w, --wait       Wait for the Reviewable window to close
+  -h, --help       Show this help message
+  -V, --version    Show version information
+EOF
+}
+
+resolve_unix_path() {
+  p="$1"
+  if [ -d "$p" ]; then
+    (cd -- "$p" && pwd)
+  elif [ -e "$p" ]; then
+    d=$(dirname -- "$p")
+    b=$(basename -- "$p")
+    printf '%s/%s\n' "$(cd -- "$d" && pwd)" "$b"
+  else
+    case "$p" in
+      /*) printf '%s\n' "$p" ;;
+      *)
+        if [ "$PWD" = "/" ]; then
+          printf '/%s\n' "$p"
+        else
+          printf '%s/%s\n' "$PWD" "$p"
+        fi
+        ;;
+    esac
+  fi
+}
+
+to_windows_path() {
+  p="$1"
+  case "$p" in
+    [A-Za-z]:\\*|[A-Za-z]:/*|\\\\*)
+      printf '%s\n' "$p"
+      return 0
+      ;;
+  esac
+  unix_path=$(resolve_unix_path "$p")
+  if command -v wslpath >/dev/null 2>&1; then
+    if out=$(wslpath -w "$unix_path" 2>/dev/null); then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    d=$(dirname -- "$unix_path")
+    b=$(basename -- "$unix_path")
+    if parent=$(wslpath -w "$d" 2>/dev/null); then
+      printf '%s\\%s\n' "$parent" "$b"
+      return 0
+    fi
+  elif command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$unix_path"
+    return 0
+  fi
+  printf '%s\n' "$unix_path"
+}
+
+wait_mode=0
+target_arg=""
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -V|--version)
+      printf 'revw (Reviewable)\n'
+      exit 0
+      ;;
+    -w|--wait)
+      wait_mode=1
+      shift
+      ;;
+    --)
+      shift
+      if [ "$#" -gt 0 ]; then
+        if [ -n "$target_arg" ]; then
+          printf 'revw: expected at most one path argument\n' >&2
+          exit 2
+        fi
+        target_arg="$1"
+        shift
+      fi
+      if [ "$#" -gt 0 ]; then
+        printf 'revw: expected at most one path argument\n' >&2
+        exit 2
+      fi
+      ;;
+    -*)
+      printf 'revw: unknown option: %s\n' "$1" >&2
+      printf "Run 'revw --help' for usage.\n" >&2
+      exit 2
+      ;;
+    *)
+      if [ -n "$target_arg" ]; then
+        printf 'revw: expected at most one path argument\n' >&2
+        exit 2
+      fi
+      target_arg="$1"
+      shift
+      ;;
+  esac
+done
+
+if [ -z "$target_arg" ]; then
+  win_path=$(to_windows_path "$PWD")
+else
+  win_path=$(to_windows_path "$target_arg")
+fi
+
+if [ ! -e "$TARGET_BIN" ]; then
+  printf 'revw: Reviewable executable not found at %s\n' "$TARGET_BIN" >&2
+  printf 'Open Reviewable and reinstall the revw CLI command.\n' >&2
+  exit 1
+fi
+
+if [ "$wait_mode" -eq 1 ]; then
+  MSYS_NO_PATHCONV=1 exec "$TARGET_BIN" -- "$win_path"
+else
+  MSYS_NO_PATHCONV=1 exec "$TARGET_BIN" --open-detached -- "$win_path"
+fi

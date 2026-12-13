@@ -101,6 +101,7 @@ impl crate::ui::ReviewApp {
             Cmd::PickerEnter(path) => self.picker = Some(FolderBrowse::at(path)),
             Cmd::PickerChoose => self.picker_choose(),
             Cmd::PickerClose => self.picker = None,
+            Cmd::Cli(action) => self.apply_cli(action),
             Cmd::SideTab(tab) => self.side_tab = tab,
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
@@ -141,6 +142,40 @@ impl crate::ui::ReviewApp {
 
     fn open_picker(&mut self) {
         self.picker = Some(FolderBrowse::at(browse_start(&self.path_input)));
+    }
+
+    fn apply_cli(&mut self, action: crate::ui::CliAction) {
+        match action {
+            crate::ui::CliAction::Open => {
+                if let Some(wait) = &self.cli_wait {
+                    let dialog = self.cli_dialog.get_or_insert(crate::ui::CliDialog {
+                        status: None,
+                        feedback: None,
+                        busy: None,
+                    });
+                    dialog.busy = Some(wait.busy_label);
+                    return;
+                }
+                if self.cli_dialog.is_none() {
+                    self.cli_dialog = Some(crate::ui::CliDialog {
+                        status: None,
+                        feedback: None,
+                        busy: None,
+                    });
+                }
+                self.start_cli_job(super::jobs::CliOp::Inspect);
+            }
+            crate::ui::CliAction::Install => self.start_cli_job(super::jobs::CliOp::Install),
+            crate::ui::CliAction::Uninstall => self.start_cli_job(super::jobs::CliOp::Uninstall),
+            crate::ui::CliAction::Refresh => self.start_cli_job(super::jobs::CliOp::Inspect),
+            crate::ui::CliAction::Close => self.close_cli_install(),
+        }
+    }
+
+    fn close_cli_install(&mut self) {
+        // Keep `cli_wait` running so re-opening the dialog cannot spawn a second
+        // concurrent install/uninstall worker racing on files or User PATH.
+        self.cli_dialog = None;
     }
 
     fn refresh_if_open(&mut self) {
