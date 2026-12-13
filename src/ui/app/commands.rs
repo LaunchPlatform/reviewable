@@ -24,6 +24,7 @@ impl crate::ui::ReviewApp {
             Cmd::Drop(outcome) => self.apply_drop(outcome),
             Cmd::CancelOpen => self.cancel_open_repo(),
             Cmd::CancelAnalysis => self.cancel_analysis(),
+            Cmd::CancelViewLoad => self.cancel_view_load(),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
             Cmd::SelectBranch(branch) => self.apply_select_branch(branch),
@@ -235,14 +236,14 @@ impl crate::ui::ReviewApp {
                     start,
                 });
                 let dest = self.jumped_view(&path, line, "", JumpSource::File);
+                let span = Some((start, end));
                 if new_tab {
-                    self.navigate(&dest, TabTarget::NewTab);
+                    self.navigate_with_span(&dest, TabTarget::NewTab, span);
                 } else if self.tabs.active().view.same_place(&dest) {
-                    self.show_file(&path, Some(line), "");
+                    self.show_file_with_span(&path, Some(line), "", span);
                 } else {
-                    self.navigate(&dest, TabTarget::Current);
+                    self.navigate_with_span(&dest, TabTarget::Current, span);
                 }
-                self.jump_span = Some((start, end));
             }
         }
     }

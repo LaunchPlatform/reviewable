@@ -449,6 +449,8 @@ pub(in crate::ui) enum ProgressCancel {
     None,
     /// Abort an in-flight repository open and keep the previous session.
     Open,
+    /// Abort an in-flight branch/commit compare or view restore and keep the previous view.
+    View,
     /// Abort in-flight `rust-analyzer` name resolution without demoting trust.
     Analysis,
     /// Abort an in-flight `revw` CLI installer operation.
@@ -459,7 +461,7 @@ impl ProgressCancel {
     fn label(self) -> Option<&'static str> {
         match self {
             Self::None => None,
-            Self::Open | Self::Analysis | Self::Cli => Some("Cancel"),
+            Self::Open | Self::View | Self::Analysis | Self::Cli => Some("Cancel"),
         }
     }
 
@@ -467,6 +469,7 @@ impl ProgressCancel {
         match self {
             Self::None => None,
             Self::Open => Some(Cmd::CancelOpen),
+            Self::View => Some(Cmd::CancelViewLoad),
             Self::Analysis => Some(Cmd::CancelAnalysis),
             Self::Cli => Some(Cmd::Cli(crate::ui::CliAction::Cancel)),
         }

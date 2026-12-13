@@ -29,8 +29,14 @@ mod nav;
 mod picker;
 mod session;
 
+pub(super) use jobs::ViewLoadMode;
 pub(super) use picker::FolderBrowse;
-pub(super) use session::branch_diff_endpoints;
+pub(super) use session::ReloadCommits;
+pub(super) use session::RestoreCompareRequest;
+pub(super) use session::RestoreJobRequest;
+pub(super) use session::RestoreTarget;
+pub(super) use session::ViewJob;
+pub(super) use session::path_title;
 pub(super) use session::selected_path;
 
 /// Wait briefly after the last keystroke before starting a project search.
@@ -146,6 +152,9 @@ impl super::ReviewApp {
             hover_probe_generation: 0,
             open_wait: None,
             open_generation: 0,
+            view_wait: None,
+            view_generation: 0,
+            pending_tabs_rollback: None,
             trust_worker: None,
             trust_generation: 0,
             trust_pending: None,
@@ -239,6 +248,20 @@ impl super::ReviewApp {
                 cancel: events::ProgressCancel::Open,
             });
         }
+        if let Some(wait) = &self.view_wait
+            && wait.progress_visible(delay)
+        {
+            let cancel = match wait.cancel_ui {
+                super::ViewCancelUi::ShowCancel => events::ProgressCancel::View,
+                super::ViewCancelUi::AutoSuperseded => events::ProgressCancel::None,
+            };
+            return Some(events::BackgroundProgress {
+                title: &wait.title,
+                detail: wait.stage,
+                fraction: wait.fraction,
+                cancel,
+            });
+        }
         if self.cli_dialog.is_none()
             && let Some(wait) = &self.cli_wait
             && wait.progress_visible(delay)
@@ -277,6 +300,7 @@ impl super::ReviewApp {
         let delay = self.progress_show_delay();
         let started_times = [
             self.open_wait.as_ref().map(|wait| wait.started_at),
+            self.view_wait.as_ref().map(|wait| wait.started_at),
             self.cli_dialog
                 .is_none()
                 .then(|| self.cli_wait.as_ref().map(|wait| wait.started_at))
@@ -1080,6 +1104,7 @@ impl super::ReviewApp {
         self.poll_open(ctx);
         self.poll_picker(ctx);
         self.poll_trust(ctx);
+        self.poll_view(ctx);
         self.poll_search(ctx);
         self.poll_hover_probe(ctx);
         self.poll_index(ctx);
@@ -2262,6 +2287,18 @@ mod global_search_tests {
         }
     }
 
+    fn wait_for_view(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.view_wait.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for background view load"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn ctrl_shift_f_and_cmd_shift_f_open_sidebar_search_without_opening_in_file_find() {
         let repo = make_repo("global-shortcut");
@@ -2453,7 +2490,7 @@ mod global_search_tests {
             "summary should display match and file counts, got {rendered:?}"
         );
 
-        // Clicking a search hit opens that file, scrolls to its line, and selects the span.
+        // Clicking a search hit opens that file asynchronously, scrolls to its line, and selects the span.
         let beta_hit = &app.global_search.results.files[2].matches[0];
         let hit_line = beta_hit.line;
         let hit_start = beta_hit.start;
@@ -2465,6 +2502,11 @@ mod global_search_tests {
             end: hit_end,
             new_tab: false,
         }));
+        assert!(
+            app.view_wait.is_some(),
+            "opening a search hit must run on the background view worker"
+        );
+        wait_for_view(&mut app, &ctx);
         let session = app.session.as_ref().expect("session open");
         assert!(
             matches!(&session.center, Center::File { path, .. } if path == "src/beta.rs"),
@@ -2474,7 +2516,7 @@ mod global_search_tests {
         assert_eq!(session.highlight_line, Some(2));
         assert_eq!(app.jump_span, Some((hit_start, hit_end)));
 
-        // Ctrl/Cmd+click opens the hit in a new tab.
+        // Ctrl/Cmd+click opens the hit in a new tab asynchronously.
         let tab_count_before = app.tabs.tabs().len();
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::OpenHit {
             path: "src/alpha.rs".to_owned(),
@@ -2483,9 +2525,206 @@ mod global_search_tests {
             end: 19,
             new_tab: true,
         }));
+        wait_for_view(&mut app, &ctx);
         assert_eq!(app.tabs.tabs().len(), tab_count_before + 1);
         let session = app.session.as_ref().expect("session open");
         assert!(matches!(&session.center, Center::File { path, .. } if path == "src/alpha.rs"));
+    }
+
+    fn inject_view_wait(
+        app: &mut ReviewApp,
+        title: &str,
+        stage: &'static str,
+        cancel_ui: crate::ui::ViewCancelUi,
+        started_at: std::time::Instant,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.view_generation = app.view_generation.saturating_add(1);
+        app.view_wait = Some(crate::ui::ViewWait {
+            generation: app.view_generation,
+            started_at,
+            title: title.to_owned(),
+            stage,
+            fraction: Some(0.5),
+            cancel_ui,
+            cancel: std::sync::Arc::clone(&cancel),
+            rx,
+            pending_selection: None,
+            pending_file_landing: None,
+        });
+        cancel
+    }
+
+    #[test]
+    fn view_progress_waits_for_grace_period_and_stays_in_fixed_status_bar_without_reflow() {
+        let repo = make_repo("view-progress-normal");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
+        wait_for_index(&mut app, &ctx);
+        app.show_file("src/alpha.rs", None, "");
+        wait_for_view(&mut app, &ctx);
+
+        let _ = run_frame(&mut app, &ctx, 0.1, Vec::new());
+        let baseline_viewport = app.code.viewport.expect("code viewport painted");
+
+        // Inside PROGRESS_SHOW_DELAY: fast file load must not flash progress or shift viewport.
+        let _ = inject_view_wait(
+            &mut app,
+            "Loading src/beta.rs",
+            "Reading file…",
+            crate::ui::ViewCancelUi::AutoSuperseded,
+            std::time::Instant::now(),
+        );
+        let early_texts = run_frame(&mut app, &ctx, 0.2, Vec::new());
+        assert_eq!(
+            app.code.viewport,
+            Some(baseline_viewport),
+            "starting a view load must not shift the center viewport"
+        );
+        assert!(
+            !early_texts.iter().any(|text| text == "Loading src/beta.rs"),
+            "fast view loads must not flash progress before the grace period"
+        );
+
+        // Past PROGRESS_SHOW_DELAY (auto-superseded): shows in fixed status bar without Cancel.
+        let past_grace = std::time::Instant::now()
+            .checked_sub(super::PROGRESS_SHOW_DELAY + std::time::Duration::from_millis(50))
+            .expect("instant subtraction");
+        app.view_wait.as_mut().expect("wait").started_at = past_grace;
+        let auto_texts = run_frame(&mut app, &ctx, 0.4, Vec::new());
+        assert_eq!(
+            app.code.viewport,
+            Some(baseline_viewport),
+            "showing status-bar view progress must not shift the center viewport"
+        );
+        assert!(
+            auto_texts.iter().any(|text| text == "Loading src/beta.rs"),
+            "status bar should show view title after grace period, got {auto_texts:?}"
+        );
+        assert!(
+            auto_texts.iter().any(|text| text == "Reading file…"),
+            "status bar should show view stage after grace period, got {auto_texts:?}"
+        );
+        assert!(
+            !auto_texts.iter().any(|text| text == "Cancel"),
+            "auto-superseded file/diff loads must omit the Cancel button"
+        );
+
+        // Past PROGRESS_SHOW_DELAY (heavier compare): shows inline Cancel without shifting viewport.
+        let cancel = inject_view_wait(
+            &mut app,
+            "Comparing main vs feature",
+            "Comparing branches…",
+            crate::ui::ViewCancelUi::ShowCancel,
+            past_grace,
+        );
+        let compare_texts = run_frame(&mut app, &ctx, 0.6, Vec::new());
+        assert_eq!(
+            app.code.viewport,
+            Some(baseline_viewport),
+            "showing Cancel in the fixed-height status bar must not shift the center viewport"
+        );
+        assert!(
+            compare_texts
+                .iter()
+                .any(|text| text == "Comparing main vs feature"),
+            "status bar should show compare title, got {compare_texts:?}"
+        );
+        assert!(
+            compare_texts.iter().any(|text| text == "Cancel"),
+            "compare loads should expose an inline Cancel button, got {compare_texts:?}"
+        );
+
+        app.apply(Cmd::CancelViewLoad);
+        assert!(app.view_wait.is_none());
+        assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+        let after_texts = run_frame(&mut app, &ctx, 0.8, Vec::new());
+        assert_eq!(
+            app.code.viewport,
+            Some(baseline_viewport),
+            "cancelling view progress must not shift the center viewport"
+        );
+        assert!(
+            !after_texts
+                .iter()
+                .any(|text| text == "Comparing main vs feature"),
+            "progress must disappear immediately after cancel"
+        );
+    }
+
+    #[test]
+    fn zen_fullscreen_view_progress_uses_non_reflowing_overlay_after_grace_period() {
+        let repo = make_repo("view-progress-zen");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
+        wait_for_index(&mut app, &ctx);
+        app.show_file("src/alpha.rs", None, "");
+        wait_for_view(&mut app, &ctx);
+        app.nav_mode = crate::ui::NavMode::Zen;
+        app.zen_fullscreen = crate::ui::ZenFullscreen::Active;
+
+        let _ = run_frame(&mut app, &ctx, 0.1, Vec::new());
+        let zen_viewport = app.code.viewport.expect("zen code viewport painted");
+
+        // Inside grace period: no overlay text and zero viewport movement.
+        let _ = inject_view_wait(
+            &mut app,
+            "Loading src/beta.rs",
+            "Reading file…",
+            crate::ui::ViewCancelUi::AutoSuperseded,
+            std::time::Instant::now(),
+        );
+        let early_texts = run_frame(&mut app, &ctx, 0.2, Vec::new());
+        assert_eq!(app.code.viewport, Some(zen_viewport));
+        assert!(
+            !early_texts.iter().any(|text| text == "Loading src/beta.rs"),
+            "Zen overlay must stay hidden during grace period"
+        );
+
+        // Past grace period (auto-superseded): floating pill appears via progress::show_overlay.
+        let past_grace = std::time::Instant::now()
+            .checked_sub(super::PROGRESS_SHOW_DELAY + std::time::Duration::from_millis(50))
+            .expect("instant subtraction");
+        app.view_wait.as_mut().expect("wait").started_at = past_grace;
+        let _ = run_frame(&mut app, &ctx, 0.4, Vec::new());
+        let auto_texts = run_frame(&mut app, &ctx, 0.45, Vec::new());
+        assert_eq!(
+            app.code.viewport,
+            Some(zen_viewport),
+            "Zen floating progress pill must never shift the center viewport"
+        );
+        assert!(
+            auto_texts.iter().any(|text| text == "Loading src/beta.rs"),
+            "Zen overlay should render progress title after grace period, got {auto_texts:?}"
+        );
+        assert!(
+            auto_texts.iter().any(|text| text == "Reading file…"),
+            "Zen overlay should render progress detail after grace period, got {auto_texts:?}"
+        );
+        assert!(!auto_texts.iter().any(|text| text == "Cancel"));
+
+        // Past grace period (compare): floating pill includes Cancel, still with zero reflow.
+        let _ = inject_view_wait(
+            &mut app,
+            "Comparing main vs feature",
+            "Comparing branches…",
+            crate::ui::ViewCancelUi::ShowCancel,
+            past_grace,
+        );
+        let _ = run_frame(&mut app, &ctx, 0.6, Vec::new());
+        let compare_texts = run_frame(&mut app, &ctx, 0.65, Vec::new());
+        assert_eq!(app.code.viewport, Some(zen_viewport));
+        assert!(compare_texts.iter().any(|text| text == "Cancel"));
+
+        app.apply(Cmd::CancelViewLoad);
+        let after_texts = run_frame(&mut app, &ctx, 0.8, Vec::new());
+        assert_eq!(app.code.viewport, Some(zen_viewport));
+        assert!(
+            !after_texts
+                .iter()
+                .any(|text| text == "Comparing main vs feature")
+        );
     }
 
     #[test]

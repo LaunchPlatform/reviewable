@@ -997,14 +997,12 @@ impl crate::ui::ReviewApp {
                 // otherwise land on Split right.
                 let kept_side = self.nav.file_view().pulse_side();
                 self.open_nav_target(&path, JumpSource::Diff, TabTarget::Current);
-                self.nav
-                    .sync_diff_layout_for_side(self.diff_mode, kept_side);
-                if let Some(session) = &mut self.session
-                    && matches!(session.center, Center::Diff { .. })
-                {
-                    session.highlight_side = kept_side;
+                let pending = crate::ui::PendingFileLanding { landing, kept_side };
+                if let Some(wait) = &mut self.view_wait {
+                    wait.pending_file_landing = Some(pending);
+                } else {
+                    self.apply_pending_file_landing(pending);
                 }
-                self.apply_file_landing(landing);
             }
             NavEffect::SetFileView {
                 view,
@@ -1190,7 +1188,18 @@ impl crate::ui::ReviewApp {
         Some(actual)
     }
 
-    fn apply_file_landing(&mut self, landing: FileLanding) {
+    pub(super) fn apply_pending_file_landing(&mut self, pending: crate::ui::PendingFileLanding) {
+        self.nav
+            .sync_diff_layout_for_side(self.diff_mode, pending.kept_side);
+        if let Some(session) = &mut self.session
+            && matches!(session.center, Center::Diff { .. })
+        {
+            session.highlight_side = pending.kept_side;
+        }
+        self.apply_file_landing(pending.landing);
+    }
+
+    pub(super) fn apply_file_landing(&mut self, landing: FileLanding) {
         match landing {
             FileLanding::Keep => {
                 self.nav.clear_file_cursor();

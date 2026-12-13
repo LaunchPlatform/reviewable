@@ -329,40 +329,127 @@ pub(crate) fn compare_commits(root: &Path, base: &str, review: &str) -> Result<C
 ///
 /// Holds a single `gix` revision walker across pages so subsequent pages run in
 /// `O(page_size)` without re-walking from HEAD. Falls back to `git log` when
-/// `gix` cannot open the repository. Dropping the stream stops its worker thread.
+/// `gix` cannot open the repository. Dropping the stream cooperatively cancels
+/// its worker thread.
 pub(crate) struct CommitStream {
     req_tx: std::sync::mpsc::Sender<usize>,
     page_rx: std::sync::mpsc::Receiver<Result<CommitPage, GitError>>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for CommitStream {
+    fn drop(&mut self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl CommitStream {
-    /// Opens a commit stream for `rev`, loads the first `initial_limit` commits,
-    /// and keeps the background walker alive only when more commits remain.
+    /// Starts a background commit stream for `rev` without blocking the caller.
+    ///
+    /// Page 1 (up to `initial_limit` commits) arrives asynchronously through
+    /// [`Self::try_recv`], and `on_page` is invoked after each page or error is
+    /// queued so the UI can request a repaint.
     pub(crate) fn open(
         root: &Path,
         rev: &str,
         initial_limit: usize,
-    ) -> Result<(CommitPage, Option<Self>), GitError> {
+        on_page: impl Fn() + Send + 'static,
+    ) -> Result<Self, GitError> {
         check_rev_name(rev)?;
         let (req_tx, req_rx) = std::sync::mpsc::channel();
         let (page_tx, page_rx) = std::sync::mpsc::channel();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = std::sync::Arc::clone(&cancel);
         let root_owned = root.to_path_buf();
         let rev_owned = rev.to_owned();
         std::thread::Builder::new()
             .name("reviewable-commits".to_owned())
             .spawn(move || {
-                if oxide::stream_commits(&root_owned, &rev_owned, initial_limit, &req_rx, &page_tx)
-                    .is_err()
+                if oxide::stream_commits(
+                    &root_owned,
+                    &rev_owned,
+                    initial_limit,
+                    &req_rx,
+                    &page_tx,
+                    &worker_cancel,
+                    &on_page,
+                )
+                .is_err()
+                    && !worker_cancel.load(std::sync::atomic::Ordering::Relaxed)
                 {
-                    cli::stream_commits(&root_owned, &rev_owned, initial_limit, &req_rx, &page_tx);
+                    cli::stream_commits(
+                        &root_owned,
+                        &rev_owned,
+                        initial_limit,
+                        &req_rx,
+                        &page_tx,
+                        &worker_cancel,
+                        &on_page,
+                    );
                 }
+                drop(page_tx);
+                on_page();
             })
             .map_err(|err| GitError::Message(format!("Could not start commit reader: {err}")))?;
-        let first = page_rx.recv().map_err(|_| {
-            GitError::Message("Commit reader stopped before returning history.".to_owned())
-        })??;
-        let stream = first.has_more.then_some(Self { req_tx, page_rx });
-        Ok((first, stream))
+        Ok(Self {
+            req_tx,
+            page_rx,
+            cancel,
+        })
+    }
+
+    /// Opens a commit stream and blocks until page 1 arrives or `cancel` is set.
+    ///
+    /// For background worker threads only; never call on the UI thread.
+    /// Returns `Ok(None)` when `cancel` fires before page 1 completes.
+    pub(crate) fn open_blocking(
+        root: &Path,
+        rev: &str,
+        initial_limit: usize,
+        cancel: &std::sync::atomic::AtomicBool,
+        on_page: impl Fn() + Send + 'static,
+    ) -> Result<Option<(CommitPage, Option<Self>)>, GitError> {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let stream = Self::open(root, rev, initial_limit, on_page)?;
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                stream.cancel();
+                return Ok(None);
+            }
+            match stream
+                .page_rx
+                .recv_timeout(std::time::Duration::from_millis(20))
+            {
+                Ok(Ok(first)) => {
+                    let kept = first.has_more.then_some(stream);
+                    return Ok(Some((first, kept)));
+                }
+                Ok(Err(err)) => return Err(err),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Ok(None);
+                    }
+                    return Err(GitError::Message(
+                        "Commit reader stopped before returning history.".to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Signal the background commit walker to stop cooperatively.
+    pub(crate) fn cancel(&self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cancel_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        std::sync::Arc::clone(&self.cancel)
     }
 
     /// Ask the worker thread for the next `limit` commits.

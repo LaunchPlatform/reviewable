@@ -127,6 +127,9 @@ pub struct ReviewApp {
     hover_probe_generation: u64,
     open_wait: Option<OpenWait>,
     open_generation: u64,
+    view_wait: Option<ViewWait>,
+    view_generation: u64,
+    pending_tabs_rollback: Option<TabsRollback>,
     trust_worker: Option<TrustPersistWorker>,
     trust_generation: u64,
     trust_pending: Option<u64>,
@@ -246,6 +249,135 @@ struct OpenWait {
 }
 
 impl OpenWait {
+    fn progress_visible(&self, delay: std::time::Duration) -> bool {
+        self.started_at.elapsed() >= delay
+    }
+}
+
+struct TabsRollback {
+    tabs: crate::shell::TabStrip,
+    selections: Vec<Option<CodeSelection>>,
+}
+
+struct LoadedDiffView {
+    path: String,
+    parsed: ParsedDiff,
+    fallback: bool,
+    scroll_to: Option<u32>,
+    highlight_only: Option<u32>,
+    name: String,
+    jump_span: Option<(usize, usize)>,
+}
+
+struct LoadedFileView {
+    path: String,
+    loaded: crate::worktree::LoadedFile,
+    scroll_to: Option<u32>,
+    highlight_only: Option<u32>,
+    name: String,
+    jump_span: Option<(usize, usize)>,
+}
+
+enum CompareCenterResult {
+    Keep,
+    ClearIfDiff,
+    Diff(Result<LoadedDiffView, String>),
+}
+
+struct PreparedCompareData {
+    diff_base: String,
+    diff_review: String,
+    compare_kind: crate::git::CompareKind,
+    review_branch: String,
+    base_branch: String,
+    selection: commits::CommitSelection,
+    changes: Vec<ChangedFile>,
+    three_dot: bool,
+    compare_note: String,
+    review_oid: String,
+    base_oid: String,
+    branch_endpoints: Option<(Option<String>, Option<String>)>,
+    commit_stream: Option<Result<crate::git::CommitStream, String>>,
+}
+
+struct PreparedCompare {
+    root: PathBuf,
+    compare: PreparedCompareData,
+    center: CompareCenterResult,
+}
+
+struct RestoreLayout {
+    diff_mode: DiffMode,
+    line: u32,
+    highlight_side: Option<u8>,
+    split_ratio: f32,
+    split_path: String,
+    hunk_at: u32,
+    hunk_index: Option<usize>,
+    selection: Option<CodeSelection>,
+}
+
+#[derive(Clone, Copy)]
+struct PendingFileLanding {
+    landing: nav::FileLanding,
+    kept_side: Option<u8>,
+}
+
+enum RestoredCenter {
+    None,
+    Diff(LoadedDiffView),
+    File(LoadedFileView),
+}
+
+struct PreparedRestore {
+    root: PathBuf,
+    compare: Option<PreparedCompareData>,
+    center: RestoredCenter,
+    layout: RestoreLayout,
+}
+
+enum PreparedView {
+    Compare(PreparedCompare),
+    #[cfg(test)]
+    Diff {
+        root: PathBuf,
+        diff: LoadedDiffView,
+    },
+    File {
+        root: PathBuf,
+        file: LoadedFileView,
+    },
+    Restore(PreparedRestore),
+}
+
+enum ViewUpdate {
+    Progress { stage: &'static str, fraction: f32 },
+    Done(Result<Box<PreparedView>, String>),
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewCancelUi {
+    /// Heavier branch/commit comparisons expose an inline Cancel button after the grace period.
+    ShowCancel,
+    /// Fast file/diff/tab loads auto-supersede on the next key/click and omit a Cancel button.
+    AutoSuperseded,
+}
+
+struct ViewWait {
+    generation: u64,
+    started_at: std::time::Instant,
+    title: String,
+    stage: &'static str,
+    fraction: Option<f32>,
+    cancel_ui: ViewCancelUi,
+    pending_selection: Option<commits::CommitSelection>,
+    pending_file_landing: Option<PendingFileLanding>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<ViewUpdate>,
+}
+
+impl ViewWait {
     fn progress_visible(&self, delay: std::time::Duration) -> bool {
         self.started_at.elapsed() >= delay
     }
@@ -485,6 +617,16 @@ struct CommitHistory {
 }
 
 impl CommitHistory {
+    fn loading(stream: crate::git::CommitStream, selection: commits::CommitSelection) -> Self {
+        Self {
+            commits: Vec::new(),
+            index_by_oid: std::collections::HashMap::new(),
+            tail: commits::HistoryTail::Loading,
+            selection,
+            stream: Some(stream),
+        }
+    }
+
     fn from_page(page: crate::git::CommitPage, stream: Option<crate::git::CommitStream>) -> Self {
         let mut index_by_oid = std::collections::HashMap::with_capacity(page.commits.len());
         for (idx, commit) in page.commits.iter().enumerate() {
@@ -1069,6 +1211,7 @@ enum Cmd {
     Drop(drop_overlay::DropOutcome),
     CancelOpen,
     CancelAnalysis,
+    CancelViewLoad,
     Browse,
     Refresh,
     SelectBranch(String),
