@@ -20,14 +20,17 @@ Levels represent nested scopes in a review, from coarse to fine (for example: Pr
 - `H` (left) steps back out to the parent level.
 - `J` (down) and `K` (up) move between sibling items at the current level (for example, moving between changed files, or between hunks).
 
-### Views (same level, different modes: `Tab`)
+### Views (same level, different modes: `Tab` / `Shift+Tab`)
 
-A single level can expose multiple **views** (modes) for the same item. `Tab` cycles through the views available at the current level without changing depth.
+A single level can expose multiple **views** (modes) for the same item. `Tab` cycles forward through the views available at the current level without changing depth, and `Shift+Tab` cycles backward (wrapping around at both ends).
 
-For example, when a file such as `main.rs` is selected:
+For example, when a file such as `main.rs` is selected, views cycle in this order:
 
-- **Hunk view** (default): `J` and `K` jump from hunk to hunk. Moving past the last hunk of a file steps to the first hunk of the next changed file; moving before the first hunk steps to the last hunk of the previous changed file.
-- **Line / whole-file view** (`Tab`): movement behaves like Vim inside a file, stepping line by line, page by page, and using standard file motions while keeping full file context.
+1. **Unified hunks** (default): unified diff view where `J` and `K` jump from hunk to hunk. Moving past the last hunk of a file steps to the first hunk of the next changed file; moving before the first hunk steps to the last hunk of the previous changed file.
+2. **Split hunks** (`Tab`): side-by-side split diff view with the same hunk-to-hunk `J` / `K` navigation across files.
+3. **Lines** (`Tab`): whole-file / line-by-line view where movement behaves like Vim inside a file (line by line, page by page, and visual line selection with `V`).
+
+Because cycling wraps around, pressing `Shift+Tab` from **Unified hunks** jumps straight back to **Lines**.
 
 ## Initial level hierarchy
 
@@ -38,9 +41,11 @@ Project (current root)
 ├── PR(s) / Branches  <--[Tab]-->  Commits
 │   └── Changed files  (J / K between files)
 │       └── File  (e.g. main.rs)
-│           ├── Hunk view (default)
+│           ├── Unified hunks (default)
 │           │   └── Hunks  (J / K between hunks, crossing file boundaries)
-│           └── Line / whole-file view  [Tab]
+│           ├── Split hunks  [Tab]
+│           │   └── Hunks  (J / K between hunks, side-by-side)
+│           └── Lines  [Tab]  (Shift+Tab from Unified hunks)
 │               └── Lines  (Vim-like line / page motion; V to select)
 │                   └── Selection node  (V -> J/K -> L)
 │                       └── Comment  <--[Tab]-->  Ask AI  <--[Tab]-->  Wait what  <--[Tab]-->  Custom skills
@@ -53,8 +58,8 @@ Project (current root)
 | `H` | Move left to the parent level. |
 | `L` | Move right into the child level (or into the selection node after selecting). |
 | `J` / `K` | Move down / up between siblings at the current level, or extend a selection in selection mode. |
-| `Tab` | Switch views (modes) at the current level. |
-| `V` | View-specific selection mode where supported (for example, line selection in line view). |
+| `Tab` / `Shift+Tab` | Cycle forward / backward through views (modes) at the current level, wrapping at both ends. |
+| `V` | View-specific selection mode where supported (for example, line selection in Lines view). |
 
 In whole-file / line view, additional Vim-style motions (line-by-line, page-by-page, etc.) apply while staying consistent with the level/view model.
 
@@ -91,7 +96,7 @@ Conceptual path example (showing the general tree, including an optional future 
 - Projects (H)
   - Reviewable (H)
     - PR add-vim-like-nav (H)
-      - main.rs (current, hunk view)  |  line view (TAB)
+      - main.rs (current, Unified hunks)  |  Split hunks (Tab)  |  Lines (Shift+Tab)
         - hunk (0) (current)
         - hunk (1) (J)
 ```
@@ -104,7 +109,7 @@ Rather than rendering as a flat text breadcrumb, the floating map is laid out sp
                                          [ K: prev sibling ]
                                                   |
   ...  [ H: parent (level + view) ] -- [ Current (active view) ] -- [ L: child ]  ...
-                                       ( Tab: next / prev view )
+                                    ( Shift+Tab: prev | Tab: next )
                                                   |
                                          [ J: next sibling ]
 ```
@@ -112,21 +117,21 @@ Rather than rendering as a flat text breadcrumb, the floating map is laid out sp
 Using the `main.rs` example above, when focused on `hunk (0)` inside `main.rs`:
 
 ```text
-                                                                                    [ K: prev hunk ]
-                                                                                           |
-... [ H: PR add-vim-like-nav ] -- [ H: main.rs (hunk view | TAB: line view) ] -- [ hunk (0) (current) ]
-                                                                                           |
-                                                                                    [ J: hunk (1) ]
+                                                                                                       [ K: prev hunk ]
+                                                                                                              |
+... [ H: PR add-vim-like-nav ] -- [ H: main.rs (Shift+Tab: Lines | Unified hunks | Tab: Split hunks) ] -- [ hunk (0) (current) ]
+                                                                                                              |
+                                                                                                       [ J: hunk (1) ]
 ```
 
 And one level to the left (`H`), when focused on `main.rs` itself:
 
 ```text
-                                          [ K: prev changed file ]
-                                                     |
-... [ H: PR add-vim-like-nav ] -- [ main.rs (hunk view | TAB: line view) ] -- [ L: hunk (0) ]
-                                                     |
-                                          [ J: next changed file ]
+                                                      [ K: prev changed file ]
+                                                                 |
+... [ H: PR add-vim-like-nav ] -- [ main.rs (Shift+Tab: Lines | Unified hunks | Tab: Split hunks) ] -- [ L: hunk (0) ]
+                                                                 |
+                                                      [ J: next changed file ]
 ```
 
 (Exact grouping between the current node, its active view toggle, and adjacent columns will be refined during UI prototyping, keeping the left=`H`, right=`L`, up=`K`, down=`J`, center=`Tab` correspondence unambiguous.)
@@ -150,7 +155,7 @@ Moving between views, sibling nodes, or levels should animate smoothly rather th
 ## Open questions
 
 - **Multi-project root**: whether and when to add a `Projects` level above the current project if a single window ever hosts multiple repositories.
-- **View-switch visual treatment**: 3D perspective peek/rotation vs. simpler stacked cards or inline pills in egui, plus whether `Shift+Tab` cycles backward.
+- **View-switch visual treatment**: 3D perspective peek/rotation vs. simpler stacked cards or inline pills in egui.
 - **Selection node confirmation and cancellation**: exact keys to confirm an action (`Enter` or `L`), exit visual selection (`Esc` or `V`), and avoid conflicts when typing inside a comment draft, find bar, or other text input.
 - **Whole-file Vim motions**: which extra motions beyond `H`/`J`/`K`/`L` and `V` to support in line view (for example `Ctrl+D`/`Ctrl+U`, `gg`/`G`, `/`) and how they coexist with existing shortcuts (`Ctrl/Cmd+F`, browser-style Back/Forward tab history).
 - **Auto-hide timing and sizing**: exact fade-out delay, fade-in animation, maximum visible neighbor count, and truncation/blur behavior on narrow windows.
