@@ -55,11 +55,12 @@ Project (current root)
 | `L` | Move right into the child level (File -> Hunk -> Line -> Selection). |
 | `J` / `K` | Move down / up between siblings at the current level, or extend a selection in visual mode. |
 | `gg` / `G` (`Home` / `End`) | Jump to the first / last item in the current list (branches, commits, files, hunks, lines, or selection actions), extending visual range when active. |
-| `Ctrl+D` / `Ctrl+U` (`PageDown` / `PageUp`) | Jump half a page down / up in the current list, extending visual range when active. |
+| `Ctrl+F` / `Ctrl+B` (`PageDown` / `PageUp`) | Jump a full page forward / backward in the current list (visible window lines minus 2 lines of overlap at Line level, matching Vim), extending visual range when active. In Zen mode on a list level while the Find bar is closed, `Ctrl+F` pages forward first (use `Cmd+F` on macOS, or exit Zen / step to Project level, for Find). |
+| `Ctrl+D` / `Ctrl+U` | Jump half a page down / up in the current list (half the visible window lines at Line level), extending visual range when active. |
 | `Tab` / `Shift+Tab` | Cycle forward / backward through views at the current level, wrapping at both ends. |
 | `V` | Toggle visual range selection where supported (commit range in Commits view; line range at Line level). |
 
-All list motions (`J` / `K`, `Ctrl+D` / `Ctrl+U`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp`) apply consistently to every list level while staying aligned with the level/view model.
+All list motions (`J` / `K`, `Ctrl+F` / `Ctrl+B`, `Ctrl+D` / `Ctrl+U`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp`) apply consistently to every list level while staying aligned with the level/view model.
 
 ## Per-view extra keys and selection actions
 

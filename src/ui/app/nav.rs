@@ -11,6 +11,7 @@ use crate::ui::ZenFullscreen;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 use crate::ui::nav::CommitItem;
+use crate::ui::nav::DEFAULT_PAGE_LINES;
 use crate::ui::nav::FileItem;
 use crate::ui::nav::FileLanding;
 use crate::ui::nav::FileView;
@@ -41,6 +42,7 @@ struct OwnedNavSnapshot {
     active_hunk: Option<usize>,
     line_count: u32,
     active_line: u32,
+    page_lines: u32,
 }
 
 impl OwnedNavSnapshot {
@@ -93,6 +95,8 @@ impl OwnedNavSnapshot {
             .iter()
             .map(|file| (file.path.clone(), file.stat))
             .collect();
+        let page_lines = crate::ui::text_view::visible_line_count(app.code.viewport)
+            .unwrap_or(DEFAULT_PAGE_LINES);
         Some(Self {
             project_name,
             branches: session.branches.clone(),
@@ -105,6 +109,7 @@ impl OwnedNavSnapshot {
             active_hunk,
             line_count,
             active_line,
+            page_lines,
         })
     }
 
@@ -146,6 +151,7 @@ impl OwnedNavSnapshot {
             active_hunk: self.active_hunk,
             line_count: self.line_count,
             active_line: self.active_line,
+            page_lines: self.page_lines,
         };
         f(&ctx)
     }
@@ -569,6 +575,7 @@ impl crate::ui::ReviewApp {
 
         let now = ctx.input(|input| input.time);
         let hud_active = self.nav.opacity(now) > 0.01;
+        let in_list = self.nav.level() != NavLevel::Project;
         let in_selection = self.nav.level() == NavLevel::Selection;
         let has_visual =
             self.nav.visual_line_range().is_some() || self.nav.visual_commit_anchor().is_some();
@@ -603,6 +610,10 @@ impl crate::ui::ReviewApp {
                     egui::Key::L if plain => Some(Cmd::NavKey(NavKey::L)),
                     egui::Key::V if plain => Some(Cmd::NavKey(NavKey::V)),
                     egui::Key::F if plain => Some(Cmd::ToggleZenFullscreen),
+                    egui::Key::F if ctrl_only && in_list && !find_open => {
+                        Some(Cmd::NavKey(NavKey::PageDown))
+                    }
+                    egui::Key::B if ctrl_only && in_list => Some(Cmd::NavKey(NavKey::PageUp)),
                     egui::Key::Tab if plain => Some(Cmd::NavKey(NavKey::Tab)),
                     egui::Key::Tab if shift_only => Some(Cmd::NavKey(NavKey::ShiftTab)),
                     egui::Key::G if shift_only => Some(Cmd::NavKey(NavKey::Bottom)),
@@ -611,8 +622,8 @@ impl crate::ui::ReviewApp {
                     egui::Key::End if plain => Some(Cmd::NavKey(NavKey::Bottom)),
                     egui::Key::D if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageDown)),
                     egui::Key::U if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageUp)),
-                    egui::Key::PageDown if plain => Some(Cmd::NavKey(NavKey::HalfPageDown)),
-                    egui::Key::PageUp if plain => Some(Cmd::NavKey(NavKey::HalfPageUp)),
+                    egui::Key::PageDown if plain => Some(Cmd::NavKey(NavKey::PageDown)),
+                    egui::Key::PageUp if plain => Some(Cmd::NavKey(NavKey::PageUp)),
                     egui::Key::Enter if plain && (in_selection || hud_active) => {
                         Some(Cmd::NavKey(NavKey::Enter))
                     }
@@ -1322,7 +1333,7 @@ mod tests {
         assert!(cmds.is_empty());
         assert!(!app.is_zen_fullscreen());
 
-        // Plain F inside Zen mode emits ToggleZenFullscreen; Ctrl+F does not.
+        // Plain F inside Zen mode emits ToggleZenFullscreen; Ctrl+F emits PageDown (not fullscreen).
         app.nav_mode = NavMode::Zen;
         let ctrl_f_input = egui::RawInput {
             events: vec![egui::Event::Key {
@@ -1338,7 +1349,12 @@ mod tests {
             app.take_nav_shortcuts(ui.ctx(), &mut cmds);
         });
         output.textures_delta.clear();
-        assert!(cmds.is_empty(), "Ctrl+F stays reserved for Find");
+        assert_eq!(cmds.len(), 1);
+        assert!(
+            matches!(cmds[0], Cmd::NavKey(NavKey::PageDown)),
+            "Ctrl+F in Zen list context pages forward instead of toggling fullscreen"
+        );
+        cmds.clear();
 
         let mut output = ctx.run_ui(f_input, |ui| {
             app.take_nav_shortcuts(ui.ctx(), &mut cmds);
@@ -1769,5 +1785,138 @@ mod tests {
             1.7,
         );
         assert_eq!(app.hunk_at, first_hunk_line);
+    }
+
+    #[test]
+    fn ctrl_f_pages_forward_first_in_zen_mode_and_opens_find_otherwise() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let lines: Vec<String> = (1..=120).map(|n| format!("let line_{n} = {n};")).collect();
+        app.session.as_mut().expect("session").center = Center::File {
+            path: "src/lib.rs".to_owned(),
+            lines,
+            truncated: false,
+        };
+        // Step into Line level (File -> Line directly since Center::File has no hunks).
+        app.apply_nav_key(NavKey::L, 1.0);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+
+        // Paint a frame so code.viewport is populated with a known window height.
+        let run_sized =
+            |app: &mut crate::ui::ReviewApp, height: f32, events: Vec<egui::Event>, time: f64| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, height),
+                    )),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+                output.textures_delta.clear();
+            };
+
+        // Start at line 1 and measure the code viewport at 500px window height.
+        app.apply_nav_key(NavKey::Top, 1.2);
+        run_sized(&mut app, 500.0, Vec::new(), 1.3);
+        let short_page =
+            crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport measured");
+        assert!(short_page > 4, "short window fits multiple lines");
+
+        // Ctrl+F in Zen Line view pages forward by (short_page - 2) and does NOT open Find.
+        run_sized(
+            &mut app,
+            500.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            1.4,
+        );
+        assert!(
+            !app.find.is_open(),
+            "Ctrl+F in Zen mode should page, not open Find"
+        );
+        let after_short_fwd = app
+            .session
+            .as_ref()
+            .and_then(|s| s.highlight_line)
+            .expect("line highlighted");
+        assert_eq!(after_short_fwd, 1 + (short_page - 2));
+
+        // Ctrl+B in Zen Line view pages back to line 1.
+        run_sized(
+            &mut app,
+            500.0,
+            vec![key_event(egui::Key::B, egui::Modifiers::CTRL)],
+            1.5,
+        );
+        assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
+
+        // Resize to a taller window (1100px): Ctrl+F now steps further based on the larger viewport.
+        run_sized(&mut app, 1100.0, Vec::new(), 2.0);
+        let tall_page =
+            crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport measured");
+        assert!(
+            tall_page > short_page,
+            "taller window fits more lines ({tall_page} > {short_page})"
+        );
+        run_sized(
+            &mut app,
+            1100.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            2.1,
+        );
+        let after_tall_fwd = app
+            .session
+            .as_ref()
+            .and_then(|s| s.highlight_line)
+            .expect("line highlighted");
+        assert_eq!(after_tall_fwd, 1 + (tall_page - 2));
+        assert!(
+            after_tall_fwd > after_short_fwd,
+            "taller window advances further on Ctrl+F ({after_tall_fwd} > {after_short_fwd})"
+        );
+
+        // Cmd+F (macOS COMMAND without CTRL) still opens Find even in Zen Line view.
+        let mac_cmd = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Default::default()
+        };
+        run_sized(
+            &mut app,
+            1100.0,
+            vec![key_event(egui::Key::F, mac_cmd)],
+            2.2,
+        );
+        assert!(app.find.is_open(), "Cmd+F opens Find even in Zen mode");
+
+        // Close Find, step up to Project level: Ctrl+F falls through to Find there too.
+        app.find = crate::ui::find::FindState::default();
+        assert!(!app.find.is_open());
+        app.apply_nav_key(NavKey::H, 2.3); // Line -> File (no hunks)
+        app.apply_nav_key(NavKey::H, 2.4); // File -> Target
+        app.apply_nav_key(NavKey::H, 2.5); // Target -> Project
+        assert_eq!(app.nav.level(), NavLevel::Project);
+        run_sized(
+            &mut app,
+            1100.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            2.7,
+        );
+        assert!(
+            app.find.is_open(),
+            "Ctrl+F at Project level falls through to Find"
+        );
+
+        // Outside Zen mode, Ctrl+F always opens Find.
+        app.find = crate::ui::find::FindState::default();
+        app.nav_mode = NavMode::Off;
+        run_sized(
+            &mut app,
+            1100.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            2.8,
+        );
+        assert!(app.find.is_open(), "Ctrl+F outside Zen mode opens Find");
     }
 }

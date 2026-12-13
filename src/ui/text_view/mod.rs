@@ -77,6 +77,13 @@ pub(super) const CODE_SIZE: f32 = 13.0;
 pub(super) const SPLIT_GAP: f32 = 6.0;
 pub(super) const HOVER_PAD: f32 = 6.0;
 
+/// Whole code rows fitting inside `viewport`, or `None` when not yet measured.
+pub(in crate::ui) fn visible_line_count(viewport: Option<egui::Rect>) -> Option<u32> {
+    let rect = viewport?;
+    let lines = super::kit::floor_u32(rect.height() / ROW_H);
+    (lines > 0).then_some(lines)
+}
+
 pub(super) struct PaintEnv<'a> {
     code: &'a mut CodeState,
     pointer: PointerFrame,

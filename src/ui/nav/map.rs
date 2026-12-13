@@ -688,7 +688,9 @@ fn paint_rolling_wheel(
         .max(flash_strength(model.key_flash, NavKey::Top))
         .max(flash_strength(model.key_flash, NavKey::Bottom))
         .max(flash_strength(model.key_flash, NavKey::HalfPageUp))
-        .max(flash_strength(model.key_flash, NavKey::HalfPageDown));
+        .max(flash_strength(model.key_flash, NavKey::HalfPageDown))
+        .max(flash_strength(model.key_flash, NavKey::PageUp))
+        .max(flash_strength(model.key_flash, NavKey::PageDown));
     let reticle_fill = lerp_color(
         palette.reticle_bg,
         Palette::faded(palette.accent, 0.36),
@@ -1892,6 +1894,7 @@ mod tests {
             active_hunk: Some(1),
             line_count: 180,
             active_line: 74,
+            page_lines: super::super::DEFAULT_PAGE_LINES,
         };
         let mut nav = NavState::new();
         nav.on_key(NavKey::L, &ctx, 1.0);

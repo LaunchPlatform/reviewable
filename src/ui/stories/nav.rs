@@ -4,6 +4,7 @@ use super::Story;
 use super::StoryState;
 use crate::git::FileStat;
 use crate::ui::nav::CommitItem;
+use crate::ui::nav::DEFAULT_PAGE_LINES;
 use crate::ui::nav::FileItem;
 use crate::ui::nav::FileLanding;
 use crate::ui::nav::FileView;
@@ -259,6 +260,7 @@ impl Fixture {
             active_hunk: Some(self.active_hunk),
             line_count: 140,
             active_line: self.active_line,
+            page_lines: DEFAULT_PAGE_LINES,
         };
         f(&mut self.nav, &ctx)
     }
@@ -330,15 +332,17 @@ impl StoryState for Fixture {
             self.nav.reveal_at(now);
             self.initialized = true;
         }
-        ui.label("Press H / J / K / L / gg / G / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below.");
+        ui.label("Press H / J / K / L / gg / G / Ctrl+B / Ctrl+F / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below.");
         ui.horizontal_wrapped(|ui| {
             for key in [
                 NavKey::H,
                 NavKey::Top,
+                NavKey::PageUp,
                 NavKey::HalfPageUp,
                 NavKey::K,
                 NavKey::J,
                 NavKey::HalfPageDown,
+                NavKey::PageDown,
                 NavKey::Bottom,
                 NavKey::L,
                 NavKey::ShiftTab,
@@ -391,6 +395,7 @@ impl StoryState for Fixture {
             active_hunk: Some(self.active_hunk),
             line_count: 140,
             active_line: self.active_line,
+            page_lines: DEFAULT_PAGE_LINES,
         };
         let mut clicked_keys = Vec::new();
         let mut hovered = NavHover::Away;
@@ -451,13 +456,17 @@ fn read_story_input(ctx: &egui::Context) -> Option<StoryNavInput> {
             Some(StoryNavInput::Key(NavKey::Top))
         } else if input.key_pressed(egui::Key::End) {
             Some(StoryNavInput::Key(NavKey::Bottom))
-        } else if input.modifiers.ctrl && input.key_pressed(egui::Key::D)
+        } else if input.modifiers.ctrl && input.key_pressed(egui::Key::F)
             || input.key_pressed(egui::Key::PageDown)
         {
-            Some(StoryNavInput::Key(NavKey::HalfPageDown))
-        } else if input.modifiers.ctrl && input.key_pressed(egui::Key::U)
+            Some(StoryNavInput::Key(NavKey::PageDown))
+        } else if input.modifiers.ctrl && input.key_pressed(egui::Key::B)
             || input.key_pressed(egui::Key::PageUp)
         {
+            Some(StoryNavInput::Key(NavKey::PageUp))
+        } else if input.modifiers.ctrl && input.key_pressed(egui::Key::D) {
+            Some(StoryNavInput::Key(NavKey::HalfPageDown))
+        } else if input.modifiers.ctrl && input.key_pressed(egui::Key::U) {
             Some(StoryNavInput::Key(NavKey::HalfPageUp))
         } else if input.key_pressed(egui::Key::Enter) {
             Some(StoryNavInput::Key(NavKey::Enter))

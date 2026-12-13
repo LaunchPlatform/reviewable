@@ -19,11 +19,15 @@ const LEVEL_TRANSITION_SECS: f64 = 0.32;
 const VIEW_TRANSITION_SECS: f64 = 0.36;
 /// Maximum delay between two `g` presses to trigger `gg` (jump to top).
 const GG_CHORD_SECS: f64 = 0.55;
-/// Half-page step size for `Ctrl+D` / `Ctrl+U` / `PageDown` / `PageUp` in line view.
-const HALF_PAGE_LINES: u32 = 20;
-/// Half-page step size for `Ctrl+D` / `Ctrl+U` / `PageDown` / `PageUp` on item lists
+/// Fallback visible line count when the code viewport has not been measured yet.
+pub(in crate::ui) const DEFAULT_PAGE_LINES: u32 = 40;
+/// Lines of overlap preserved on full-page (`Ctrl+F` / `Ctrl+B`) jumps, matching Vim.
+const FULL_PAGE_OVERLAP_LINES: u32 = 2;
+/// Half-page step size for `Ctrl+D` / `Ctrl+U` on non-line item lists
 /// (branches, commits, files, hunks, and selection actions).
 const HALF_PAGE_ITEMS: usize = 5;
+/// Full-page step size for `Ctrl+F` / `Ctrl+B` / `PageDown` / `PageUp` on non-line item lists.
+const FULL_PAGE_ITEMS: usize = 10;
 /// Maximum ancestors shown to the left of the current column.
 const MAX_LEFT_ANCESTORS: usize = 2;
 /// Maximum sibling rows retained above and below the current node (2 visible at rest,
@@ -195,6 +199,8 @@ pub(in crate::ui) enum NavKey {
     Escape,
     HalfPageDown,
     HalfPageUp,
+    PageDown,
+    PageUp,
     Top,
     Bottom,
 }
@@ -214,6 +220,8 @@ impl NavKey {
             Self::Escape => "ESC",
             Self::HalfPageDown => "C-D",
             Self::HalfPageUp => "C-U",
+            Self::PageDown => "C-F",
+            Self::PageUp => "C-B",
             Self::Top => "gg",
             Self::Bottom => "G",
         }
@@ -307,6 +315,8 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_hunk: Option<usize>,
     pub(in crate::ui) line_count: u32,
     pub(in crate::ui) active_line: u32,
+    /// Visible line count of the active code viewport (used to size page and half-page jumps).
+    pub(in crate::ui) page_lines: u32,
 }
 
 /// Kind of animated spatial transition currently playing on the floating map.
@@ -650,8 +660,10 @@ impl NavState {
             NavKey::V => self.toggle_visual(ctx),
             NavKey::Enter => self.confirm(ctx, now),
             NavKey::Escape => self.cancel(ctx, now),
-            NavKey::HalfPageDown => self.jump_list(ListJump::PageDown, ctx, now),
-            NavKey::HalfPageUp => self.jump_list(ListJump::PageUp, ctx, now),
+            NavKey::HalfPageDown => self.jump_list(ListJump::HalfPageDown, ctx, now),
+            NavKey::HalfPageUp => self.jump_list(ListJump::HalfPageUp, ctx, now),
+            NavKey::PageDown => self.jump_list(ListJump::PageDown, ctx, now),
+            NavKey::PageUp => self.jump_list(ListJump::PageUp, ctx, now),
             NavKey::Top => self.jump_list(ListJump::Top, ctx, now),
             NavKey::Bottom => self.jump_list(ListJump::Bottom, ctx, now),
         }
@@ -1198,8 +1210,18 @@ impl NavState {
             NavLevel::Line => match jump {
                 ListJump::Top => self.move_to_line(1, ctx, now),
                 ListJump::Bottom => self.move_to_line(ctx.line_count.max(1), ctx, now),
-                ListJump::PageDown => self.move_lines_by(i64::from(HALF_PAGE_LINES), ctx, now),
-                ListJump::PageUp => self.move_lines_by(-i64::from(HALF_PAGE_LINES), ctx, now),
+                ListJump::HalfPageDown => {
+                    self.move_lines_by(line_half_page_step(ctx.page_lines), ctx, now)
+                }
+                ListJump::HalfPageUp => {
+                    self.move_lines_by(-line_half_page_step(ctx.page_lines), ctx, now)
+                }
+                ListJump::PageDown => {
+                    self.move_lines_by(line_full_page_step(ctx.page_lines), ctx, now)
+                }
+                ListJump::PageUp => {
+                    self.move_lines_by(-line_full_page_step(ctx.page_lines), ctx, now)
+                }
             },
             NavLevel::Selection => {
                 let current = SelectionAction::ALL
@@ -1815,8 +1837,33 @@ enum SiblingDir {
 enum ListJump {
     Top,
     Bottom,
+    HalfPageDown,
+    HalfPageUp,
     PageDown,
     PageUp,
+}
+
+fn line_half_page_step(page_lines: u32) -> i64 {
+    let visible = if page_lines == 0 {
+        DEFAULT_PAGE_LINES
+    } else {
+        page_lines
+    };
+    i64::from((visible / 2).max(1))
+}
+
+fn line_full_page_step(page_lines: u32) -> i64 {
+    let visible = if page_lines == 0 {
+        DEFAULT_PAGE_LINES
+    } else {
+        page_lines
+    };
+    let step = if visible > FULL_PAGE_OVERLAP_LINES {
+        visible - FULL_PAGE_OVERLAP_LINES
+    } else {
+        visible.max(1)
+    };
+    i64::from(step)
 }
 
 #[derive(Clone, Copy)]
@@ -1834,16 +1881,22 @@ fn jump_index(len: usize, current: Option<usize>, jump: ListJump) -> Option<Jump
     let target = match jump {
         ListJump::Top => 0,
         ListJump::Bottom => last,
-        ListJump::PageDown => cur.map_or(0, |idx| idx.saturating_add(HALF_PAGE_ITEMS).min(last)),
-        ListJump::PageUp => cur.map_or(last, |idx| idx.saturating_sub(HALF_PAGE_ITEMS)),
+        ListJump::HalfPageDown => {
+            cur.map_or(0, |idx| idx.saturating_add(HALF_PAGE_ITEMS).min(last))
+        }
+        ListJump::HalfPageUp => cur.map_or(last, |idx| idx.saturating_sub(HALF_PAGE_ITEMS)),
+        ListJump::PageDown => cur.map_or(0, |idx| idx.saturating_add(FULL_PAGE_ITEMS).min(last)),
+        ListJump::PageUp => cur.map_or(last, |idx| idx.saturating_sub(FULL_PAGE_ITEMS)),
     };
     let transition = match cur {
         Some(idx) if target > idx => Some(TransitionKind::SiblingNext),
         Some(idx) if target < idx => Some(TransitionKind::SiblingPrev),
         Some(_) => None,
         None => Some(match jump {
-            ListJump::Top | ListJump::PageUp => TransitionKind::SiblingPrev,
-            ListJump::Bottom | ListJump::PageDown => TransitionKind::SiblingNext,
+            ListJump::Top | ListJump::HalfPageUp | ListJump::PageUp => TransitionKind::SiblingPrev,
+            ListJump::Bottom | ListJump::HalfPageDown | ListJump::PageDown => {
+                TransitionKind::SiblingNext
+            }
         }),
     };
     Some(JumpTarget {
@@ -2001,6 +2054,7 @@ mod tests {
     use super::AUTO_HIDE_FADE_OUT_SECS;
     use super::AUTO_HIDE_HOLD_SECS;
     use super::CommitItem;
+    use super::DEFAULT_PAGE_LINES;
     use super::FileItem;
     use super::FileLanding;
     use super::FileStat;
@@ -2054,6 +2108,7 @@ mod tests {
             active_hunk: Some(0),
             line_count: 120,
             active_line: 10,
+            page_lines: DEFAULT_PAGE_LINES,
         }
     }
 
@@ -2441,6 +2496,7 @@ mod tests {
             active_hunk: Some(0),
             line_count: 100,
             active_line: 12,
+            page_lines: DEFAULT_PAGE_LINES,
         };
         let mut nav = NavState::new();
         nav.on_key(NavKey::L, &ctx_first, 1.0);
@@ -2553,6 +2609,7 @@ mod tests {
             active_hunk: Some(0),
             line_count: 100,
             active_line: 20,
+            page_lines: DEFAULT_PAGE_LINES,
         };
         let mut nav = NavState::new();
 
@@ -2674,6 +2731,7 @@ mod tests {
             active_hunk: Some(1),
             line_count: 100,
             active_line: 20,
+            page_lines: DEFAULT_PAGE_LINES,
         };
         let mut nav = NavState::new();
 
@@ -2829,6 +2887,158 @@ mod tests {
             nav.on_g_press(&ctx, 2.2),
             None,
             "first g after level switch arms a fresh chord instead of firing gg"
+        );
+    }
+
+    #[test]
+    fn full_and_half_page_line_jumps_scale_with_window_page_lines() {
+        let branches = vec!["main".to_owned()];
+        let files = plain_files(&["src/main.rs"]);
+        let mut ctx = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "main",
+            commits: &[],
+            active_commit_oid: None,
+            files: &files,
+            active_file: Some("src/main.rs"),
+            hunks: &[],
+            active_hunk: None,
+            line_count: 200,
+            active_line: 1,
+            page_lines: 30,
+        };
+        let mut nav = NavState::new();
+        // Enter Line level (no hunks -> skips Hunk level directly to Line).
+        assert_eq!(
+            nav.on_key(NavKey::L, &ctx, 1.0),
+            Some(NavEffect::FocusLine(1))
+        );
+        assert_eq!(nav.level(), NavLevel::Line);
+
+        // Full page forward (Ctrl+F / PageDown) steps by page_lines - 2 (Vim overlap): 1 -> 29.
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 1.1),
+            Some(NavEffect::FocusLine(29))
+        );
+        // Half page forward (Ctrl+D) steps by page_lines / 2: 29 -> 44.
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 1.2),
+            Some(NavEffect::FocusLine(44))
+        );
+        // Full page backward (Ctrl+B / PageUp) steps back by 28: 44 -> 16.
+        assert_eq!(
+            nav.on_key(NavKey::PageUp, &ctx, 1.3),
+            Some(NavEffect::FocusLine(16))
+        );
+        // Half page backward (Ctrl+U) steps back by 15: 16 -> 1.
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 1.4),
+            Some(NavEffect::FocusLine(1))
+        );
+
+        // Resizing to a taller window grows full-page and half-page steps proportionally.
+        ctx.page_lines = 50;
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 2.0),
+            Some(NavEffect::FocusLine(49))
+        );
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 2.1),
+            Some(NavEffect::FocusLine(74))
+        );
+
+        // Visual selection extends across full-page jumps too.
+        nav.on_key(NavKey::V, &ctx, 2.2);
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 2.3),
+            Some(NavEffect::FocusLine(122))
+        );
+        assert_eq!(nav.visual_line_range(), Some((74, 122)));
+        assert_eq!(
+            nav.on_key(NavKey::PageUp, &ctx, 2.4),
+            Some(NavEffect::FocusLine(74))
+        );
+        assert_eq!(nav.visual_line_range(), Some((74, 74)));
+        nav.on_key(NavKey::Escape, &ctx, 2.5);
+
+        // Tiny window heights never stall at zero step.
+        ctx.page_lines = 2;
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 3.0),
+            Some(NavEffect::FocusLine(76))
+        );
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 3.1),
+            Some(NavEffect::FocusLine(77))
+        );
+        ctx.page_lines = 1;
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 3.2),
+            Some(NavEffect::FocusLine(78))
+        );
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 3.3),
+            Some(NavEffect::FocusLine(77))
+        );
+    }
+
+    #[test]
+    fn full_page_keys_step_non_line_lists_by_full_page_items() {
+        let branches: Vec<String> = (0..15).map(|i| format!("b-{i}")).collect();
+        let files: Vec<String> = (0..15).map(|i| format!("src/f{i}.rs")).collect();
+        let file_items: Vec<FileItem<'_>> = files
+            .iter()
+            .map(|p| FileItem {
+                path: p.as_str(),
+                stat: FileStat::Unknown,
+            })
+            .collect();
+        let mut ctx = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "b-1",
+            commits: &[],
+            active_commit_oid: None,
+            files: &file_items,
+            active_file: Some("src/f2.rs"),
+            hunks: &SAMPLE_HUNKS,
+            active_hunk: Some(0),
+            line_count: 100,
+            active_line: 1,
+            page_lines: DEFAULT_PAGE_LINES,
+        };
+        let mut nav = NavState::new();
+        assert_eq!(nav.level(), NavLevel::File);
+
+        // Full page down steps by FULL_PAGE_ITEMS (10): 2 -> 12.
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 1.0),
+            Some(NavEffect::OpenFile {
+                path: "src/f12.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        ctx.active_file = Some("src/f12.rs");
+        assert_eq!(
+            nav.on_key(NavKey::PageUp, &ctx, 1.1),
+            Some(NavEffect::OpenFile {
+                path: "src/f2.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+
+        // Target / Branches also steps by 10 on PageDown / PageUp.
+        nav.on_key(NavKey::H, &ctx, 2.0);
+        assert_eq!(nav.level(), NavLevel::Target);
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 2.1),
+            Some(NavEffect::SelectBranch("b-11".to_owned()))
+        );
+        ctx.active_branch = "b-11";
+        assert_eq!(
+            nav.on_key(NavKey::PageUp, &ctx, 2.2),
+            Some(NavEffect::SelectBranch("b-1".to_owned()))
         );
     }
 }

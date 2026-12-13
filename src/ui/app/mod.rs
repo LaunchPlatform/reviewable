@@ -1069,12 +1069,13 @@ impl super::ReviewApp {
         self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
         self.take_global_search_shortcut(ui.ctx());
+        let mut cmds = Vec::new();
+        // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
+        // before in-file Find and before any widget paints so egui's Tab focus traversal
+        // never moves focus into inputs while Zen mode is active.
+        self.take_nav_shortcuts(ui.ctx(), &mut cmds);
         self.take_find_shortcut(ui.ctx());
         let (scroll_line, pulse) = self.prepare_frame_jump(ui.ctx());
-        let mut cmds = Vec::new();
-        // Capture Zen navigation keys (including Tab/Shift+Tab) before any widget paints so
-        // egui's Tab focus traversal never moves focus into inputs while Zen mode is active.
-        self.take_nav_shortcuts(ui.ctx(), &mut cmds);
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen {
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
