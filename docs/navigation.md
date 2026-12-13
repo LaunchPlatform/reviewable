@@ -143,6 +143,10 @@ The floating map stays out of the way when reading code. Once no navigation key 
 
 The center (current) node can have multiple views cycled with `Tab`. The map should give a clear visual cue that other views exist and hint at the next (and/or previous) view. One idea to explore is a 3D perspective carousel / rotation effect where the active view faces forward and a small slice of the previous and next views peeks out behind or beside it.
 
+### Transitions and keystroke feedback
+
+Moving between views, sibling nodes, or levels should animate smoothly rather than snapping, so the reviewer can visually track the directional shift (`H`/`L` across levels, `J`/`K` between nodes, and `Tab` between views). When a navigation key is pressed, its keystroke indicator should briefly highlight and then fade back to its resting state to confirm the input.
+
 ## Open questions
 
 - **Multi-project root**: whether and when to add a `Projects` level above the current project if a single window ever hosts multiple repositories.
