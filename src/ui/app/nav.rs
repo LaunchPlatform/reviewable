@@ -951,7 +951,18 @@ impl crate::ui::ReviewApp {
                 self.clear_commit_selection();
             }
             NavEffect::OpenFile { path, landing } => {
+                // J/K across a file boundary reopens the diff. Keep the pane the
+                // user already chose; a fresh jump snapshot has no side and would
+                // otherwise land on Split right.
+                let kept_side = self.nav.file_view().pulse_side();
                 self.open_nav_target(&path, JumpSource::Diff, TabTarget::Current);
+                self.nav
+                    .sync_diff_layout_for_side(self.diff_mode, kept_side);
+                if let Some(session) = &mut self.session
+                    && matches!(session.center, Center::Diff { .. })
+                {
+                    session.highlight_side = kept_side;
+                }
                 self.apply_file_landing(landing);
             }
             NavEffect::SetFileView {
@@ -3180,6 +3191,52 @@ mod tests {
         assert_eq!(
             app2.session.as_ref().and_then(|s| s.highlight_line),
             Some(3)
+        );
+    }
+
+    #[test]
+    fn hunk_j_across_a_file_keeps_split_left() {
+        let diff = "\
+@@ -1,1 +1,2 @@
+ kept
++added
+";
+        let mut app = diff_test_app(diff);
+        if let Some(session) = &mut app.session {
+            session.changes = vec![
+                crate::git::ChangedFile {
+                    status: "M".to_owned(),
+                    path: "src/lib.rs".to_owned(),
+                    old_path: None,
+                    stat: crate::git::FileStat::Lines {
+                        added: 1,
+                        removed: 0,
+                    },
+                },
+                crate::git::ChangedFile {
+                    status: "M".to_owned(),
+                    path: "src/next.rs".to_owned(),
+                    old_path: None,
+                    stat: crate::git::FileStat::Lines {
+                        added: 1,
+                        removed: 0,
+                    },
+                },
+            ];
+        }
+        app.apply_nav_key(NavKey::Tab, 1.0);
+        app.apply_nav_key(NavKey::Tab, 1.1);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        app.apply_nav_key(NavKey::L, 1.2);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        app.apply_nav_key(NavKey::J, 1.3);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav_split_focus(), Some(0));
+        assert_eq!(
+            app.session
+                .as_ref()
+                .and_then(|session| session.highlight_side),
+            Some(0)
         );
     }
 }
