@@ -639,10 +639,12 @@ fn shown_hover_line<'a>(
 impl super::ReviewApp {
     fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<super::ScrollRequest>, f32) {
         let mode_now = self.diff_mode;
+        let mut motion = super::ScrollMotion::Ease;
         let jump_request = self.session.as_mut().and_then(|session| {
             let preferred_side = session.highlight_side;
             let name = std::mem::take(&mut session.scroll_name);
             let policy = std::mem::take(&mut session.scroll_policy);
+            motion = std::mem::take(&mut session.scroll_motion);
             if let Some((row, end_row)) = session.scroll_row.take() {
                 session.scroll_line = None;
                 return Some((row, end_row, name, policy));
@@ -666,7 +668,11 @@ impl super::ReviewApp {
             .as_ref()
             .map(|session| super::text_view::view_key(session, self.diff_mode));
         self.begin_frame_selection(ctx);
-        if let Some((line, _, name, _)) = jump_request.clone() {
+        // A view switch is already on the line. Do not ease, and do not flash
+        // the jump highlight that rides along with an eased scroll.
+        if motion.instant() {
+            self.jump = None;
+        } else if let Some((line, _, name, _)) = jump_request.clone() {
             let now = ctx.input(|input| input.time);
             self.jump = Some(JumpMotion {
                 view_key: jump_key.unwrap_or_default(),
@@ -680,12 +686,19 @@ impl super::ReviewApp {
         }
         self.settle_jump(ctx);
         let now = ctx.input(|input| input.time);
-        (
-            jump_request.map(|(line, end_line, _, policy)| {
-                super::ScrollRequest::range(line, end_line, policy)
-            }),
-            jump_pulse(self.jump.as_ref(), now),
-        )
+        // A switch that has no row still has to wipe a leftover ease. `Hold`
+        // keeps the offset on screen instead of easing toward a dummy row.
+        let request = if let Some((line, end_line, _, policy)) = jump_request {
+            Some(super::ScrollRequest::range(line, end_line, policy).with_motion(motion))
+        } else if motion.instant() {
+            Some(
+                super::ScrollRequest::range(1, 1, super::ScrollPolicy::IfOffscreen)
+                    .with_motion(super::ScrollMotion::Hold),
+            )
+        } else {
+            None
+        };
+        (request, jump_pulse(self.jump.as_ref(), now))
     }
 
     fn gutter_span_for(&self, open_path: Option<&str>) -> Option<(u8, u32, u32)> {

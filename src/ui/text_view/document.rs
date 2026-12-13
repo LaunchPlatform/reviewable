@@ -178,7 +178,18 @@ pub(super) fn scroll_document(
     let mut area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
-    if let Some(crate::ui::PendingMinimapScroll::Fraction(fraction)) = scroll.minimap {
+    let instant = scroll.jump.is_some_and(|req| req.motion.instant());
+    if instant && let Some(req) = scroll.jump {
+        // Drop a leftover ease on this scroll area, then open at the row.
+        let offset = land_scroll_offset(ui, scroll_id, layout, req);
+        ui.ctx().data_mut(|data| {
+            data.remove::<egui::scroll_area::State>(scroll_id);
+        });
+        area = area.scroll_offset(offset);
+        ui.ctx().input_mut(|input| {
+            input.smooth_scroll_delta = egui::Vec2::ZERO;
+        });
+    } else if let Some(crate::ui::PendingMinimapScroll::Fraction(fraction)) = scroll.minimap {
         let viewport_h = wheel
             .prior_viewport
             .map_or_else(|| ui.available_height(), |rect| rect.height())
@@ -218,10 +229,12 @@ pub(super) fn scroll_document(
             let origin = ui.max_rect().top() - first.y;
             if let Some((y, height)) = scroll.draft {
                 ease_to_y(ui, origin, y, height, crate::ui::ScrollPolicy::IfOffscreen);
-            } else if let Some(crate::ui::PendingMinimapScroll::Row(row)) = scroll.minimap {
-                center_code_row(ui, layout, row, origin);
-            } else if let Some(req) = scroll.jump {
-                ease_to_code_range(ui, layout, req, origin);
+            } else if !instant {
+                if let Some(crate::ui::PendingMinimapScroll::Row(row)) = scroll.minimap {
+                    center_code_row(ui, layout, row, origin);
+                } else if let Some(req) = scroll.jump {
+                    ease_to_code_range(ui, layout, req, origin);
+                }
             }
             for placed in &layout.strips[range] {
                 if let Some(next) = draw(ui, placed) {
@@ -382,22 +395,33 @@ fn ease_to_code_range(
     req: crate::ui::ScrollRequest,
     origin: f32,
 ) {
+    let Some((top_y, height)) = code_span(layout, req) else {
+        return;
+    };
+    ease_to_y(ui, origin, top_y, height, req.policy);
+}
+
+/// Document y and height of the requested code span.
+fn code_span(
+    layout: &crate::ui::viewer::ViewerLayout,
+    req: crate::ui::ScrollRequest,
+) -> Option<(f32, f32)> {
     let start_row = crate::idx(req.line.saturating_sub(1));
     let end_row = crate::idx(req.end_line.max(req.line).saturating_sub(1));
     let find_row = |target: usize| {
         layout
             .strips
             .iter()
-            .find(|placed| matches!(placed.strip, crate::ui::viewer::Strip::Code { row, .. } if row == target))
+            .find(|placed| {
+                matches!(placed.strip, crate::ui::viewer::Strip::Code { row, .. } if row == target)
+            })
             .or_else(|| {
                 layout.strips.iter().rev().find(|placed| {
                     matches!(placed.strip, crate::ui::viewer::Strip::Code { .. })
                 })
             })
     };
-    let Some(first) = find_row(start_row) else {
-        return;
-    };
+    let first = find_row(start_row)?;
     let last = if end_row > start_row {
         find_row(end_row).unwrap_or(first)
     } else {
@@ -405,7 +429,76 @@ fn ease_to_code_range(
     };
     let top_y = first.y;
     let height = (last.y + last.height - top_y).max(first.height);
-    ease_to_y(ui, origin, top_y, height, req.policy);
+    Some((top_y, height))
+}
+
+/// Scroll offset that shows `req` on this frame.
+///
+/// `Land::from_top` keeps the row where it sat in the previous layout. Without
+/// that measurement, the same rules as [`ease_to_y`] choose the offset, and
+/// the caller applies it immediately instead of easing.
+fn land_scroll_offset(
+    ui: &egui::Ui,
+    scroll_id: egui::Id,
+    layout: &crate::ui::viewer::ViewerLayout,
+    req: crate::ui::ScrollRequest,
+) -> egui::Vec2 {
+    let current = egui::scroll_area::State::load(ui.ctx(), scroll_id)
+        .map_or(egui::Vec2::ZERO, |state| state.unclamped_offset());
+    let from_top = match req.motion {
+        crate::ui::ScrollMotion::Hold => return current,
+        crate::ui::ScrollMotion::Land { from_top } => from_top,
+        crate::ui::ScrollMotion::Ease => None,
+    };
+    let Some((y, height)) = code_span(layout, req) else {
+        return current;
+    };
+    let viewport_h = ui.available_height().max(1.0);
+    let max_offset = (layout.height - viewport_h).max(0.0);
+    let target_y = if let Some(from_top) = from_top {
+        (y - from_top).clamp(0.0, max_offset)
+    } else if span_already_placed(current.y, viewport_h, y, height, req.policy) {
+        current.y
+    } else {
+        placed_offset(y, height, viewport_h, max_offset)
+    };
+    egui::vec2(current.x, target_y)
+}
+
+fn span_already_placed(
+    scroll_y: f32,
+    viewport_h: f32,
+    y: f32,
+    height: f32,
+    policy: crate::ui::ScrollPolicy,
+) -> bool {
+    let top = scroll_y;
+    let bottom = scroll_y + viewport_h;
+    let span_bottom = y + height;
+    let taller_than_view = height >= viewport_h;
+    match policy {
+        crate::ui::ScrollPolicy::IfOffscreen => {
+            if taller_than_view {
+                y >= top - 1.0 && y < bottom
+            } else {
+                y >= top - 1.0 && span_bottom <= bottom + 1.0
+            }
+        }
+        crate::ui::ScrollPolicy::Center => false,
+        crate::ui::ScrollPolicy::AvoidBottom(clearance) => {
+            let safe_bottom = (bottom - clearance).max(top + viewport_h * 0.5);
+            y >= top - 1.0 && span_bottom <= safe_bottom + 1.0
+        }
+    }
+}
+
+fn placed_offset(y: f32, height: f32, viewport_h: f32, max_offset: f32) -> f32 {
+    if height >= viewport_h {
+        let pad = (viewport_h * 0.08).min(32.0);
+        (y - pad).clamp(0.0, max_offset)
+    } else {
+        (y + height * 0.5 - viewport_h * 0.5).clamp(0.0, max_offset)
+    }
 }
 
 fn center_code_row(
