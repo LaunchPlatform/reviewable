@@ -104,7 +104,7 @@ pub(super) struct PaintEnv<'a> {
     gutter_span: Option<(u8, u32, u32)>,
     /// 0..1 brightness added to the jump target while the scroll eases in.
     pulse: f32,
-    /// Optional `(side, line, intensity)` wash that flashes and fades out after switching layouts.
+    /// Optional `(side, line, intensity)` border that flashes and fades out after switching layouts.
     nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     /// Optional active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) whose border
     /// is highlighted during Zen split navigation.

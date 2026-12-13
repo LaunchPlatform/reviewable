@@ -3150,17 +3150,15 @@ mod tests {
     }
 
     fn collect_active_line_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
-        let base_active = egui::Color32::from_rgb(36, 64, 112);
         match shape {
             egui::Shape::Rect(rect)
-                if rect.fill == base_active
-                    || (rect.fill.r() >= 36
-                        && rect.fill.r() <= 84
-                        && rect.fill.g() >= 64
-                        && rect.fill.g() <= 88
-                        && rect.fill.b() >= 112
-                        && rect.fill.b() <= 148
-                        && rect.fill.a() == 255) =>
+                if rect.stroke.width >= 1.5
+                    && (rect.rect.height() - crate::ui::text_view::ROW_H).abs() < 1.5
+                    && rect.stroke.color.r() >= 60
+                    && rect.stroke.color.r() <= 160
+                    && rect.stroke.color.g() >= 130
+                    && rect.stroke.color.g() <= 220
+                    && rect.stroke.color.b() >= 210 =>
             {
                 out.push(rect.rect);
             }
