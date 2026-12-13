@@ -537,8 +537,8 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// True while optional Zen Fullscreen is active (native monitor fullscreen hiding top bar,
-    /// left sidebar, and right sidebar).
+    /// True while optional Zen Fullscreen is active (native monitor fullscreen hiding the top
+    /// bar, sidebars, file tabs, history buttons, and the hunk bar, leaving the code).
     pub(super) fn is_zen_fullscreen(&self) -> bool {
         self.session.is_some()
             && self.nav_mode == NavMode::Zen
@@ -908,8 +908,8 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Paints a compact floating exit pill in the upper-right corner while Zen Fullscreen hides
-    /// the top bar and sidebars.
+    /// Paints a compact floating exit pill in the upper-right corner while Zen Fullscreen
+    /// shows only the code.
     pub(super) fn paint_zen_fullscreen_chip(
         ui: &mut egui::Ui,
         area: egui::Rect,
@@ -1813,6 +1813,90 @@ mod tests {
         output.textures_delta.clear();
         assert!(app.left_handle_x > 100.0);
         assert!(app.explain_handle_x.is_some());
+    }
+
+    fn painted_text(output: &egui::FullOutput) -> Vec<String> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        visit(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            visit(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn paint_texts(ctx: &egui::Context, app: &mut ReviewApp, time: f64) -> Vec<String> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        let texts = painted_text(&output);
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    #[test]
+    fn zen_fullscreen_shows_only_the_code() {
+        let mut app = test_app();
+        app.diff_mode = DiffMode::Split;
+        let ctx = egui::Context::default();
+        // First frame syncs the tab label onto the open diff.
+        let _ = paint_texts(&ctx, &mut app, 1.0);
+        let normal = paint_texts(&ctx, &mut app, 1.1);
+        let chrome = [
+            "lib.rs diff",
+            "Next hunk",
+            "Previous hunk",
+            "Unified",
+            "Split",
+            "Note on this file",
+            "Notes (0)",
+            "Base on the left. Change on the right.",
+        ];
+        for label in chrome {
+            assert!(
+                normal.iter().any(|text| text == label),
+                "windowed Zen should show {label}, got {normal:?}"
+            );
+        }
+        let normal_top = app
+            .code
+            .viewport
+            .expect("windowed Zen paints the code")
+            .top();
+
+        app.toggle_zen_fullscreen();
+        let full = paint_texts(&ctx, &mut app, 1.2);
+        assert!(app.is_zen_fullscreen());
+        for label in chrome {
+            assert!(
+                !full.iter().any(|text| text == label),
+                "Zen Fullscreen should hide {label}, got {full:?}"
+            );
+        }
+        assert!(
+            full.iter().any(|text| text == "region 1"),
+            "Zen Fullscreen should keep the diff rows, got {full:?}"
+        );
+        let full_viewport = app.code.viewport.expect("Zen Fullscreen paints the code");
+        assert!(
+            full_viewport.top() + 24.0 < normal_top,
+            "code should start higher without the tab and hunk bar: {} vs {normal_top}",
+            full_viewport.top()
+        );
+        assert!(full_viewport.height() > 100.0);
     }
 
     #[derive(Clone, Copy)]

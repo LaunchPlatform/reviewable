@@ -235,7 +235,7 @@ impl super::ReviewApp {
                     && ui
                         .button("Fullscreen")
                         .on_hover_text(
-                            "Enter Zen Fullscreen — fullscreen window without top bar or sidebars (F)",
+                            "Enter Zen Fullscreen — the window shows only the code (F)",
                         )
                         .clicked()
                 {
@@ -843,8 +843,11 @@ impl super::ReviewApp {
             .as_ref()
             .map_or(&[][..], |cached| cached.matches.hits.as_slice());
         let minimap_load_state = self.minimap_load_state();
+        let chrome = self.center_chrome();
         column_ui(ui, rect, "col-center", |ui| {
-            events::tab_bar(ui, &self.tabs, cmds);
+            if chrome == super::text_view::CenterChrome::Full {
+                events::tab_bar(ui, &self.tabs, cmds);
+            }
             hit = super::text_view::paint_center(
                 ui,
                 super::text_view::CenterPaint {
@@ -886,6 +889,7 @@ impl super::ReviewApp {
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
                     minimap_load_state,
+                    chrome,
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
@@ -902,6 +906,15 @@ impl super::ReviewApp {
             self.split_track = None;
         }
         (hit, editor_symbol)
+    }
+
+    /// Zen Fullscreen is the code rows alone. Every other layout keeps the tab and hunk bar.
+    fn center_chrome(&self) -> super::text_view::CenterChrome {
+        if self.is_zen_fullscreen() {
+            super::text_view::CenterChrome::Code
+        } else {
+            super::text_view::CenterChrome::Full
+        }
     }
 
     fn paint_column_dividers(
@@ -1637,6 +1650,7 @@ fn paint_washes(
                 minimap_load_state: super::minimap::MinimapLoadState::Idle,
                 hunk_flash: 0.0,
                 minimap_flash_line: 0,
+                chrome: super::text_view::CenterChrome::Full,
             },
         );
         app.diff_mode = mode;
