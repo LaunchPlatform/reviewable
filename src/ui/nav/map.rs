@@ -608,13 +608,7 @@ fn paint_center_wheel_card(
             rect.min,
             egui::pos2(rect.right(), rect.top() + CENTER_HEADER_HEIGHT),
         );
-        paint_center_view_header(
-            painter,
-            header_rect,
-            &stack.current,
-            tab_flash,
-            &card_palette,
-        );
+        paint_center_view_header(painter, header_rect, stack, tab_flash, &card_palette);
         header_rect.bottom() + 2.0
     } else {
         rect.top() + 8.0
@@ -630,29 +624,54 @@ fn paint_center_wheel_card(
 fn paint_center_view_header(
     painter: &egui::Painter,
     header_rect: egui::Rect,
-    active_view: &str,
+    stack: &ViewStack,
     tab_flash: f32,
     palette: &Palette,
 ) {
     let dot_center = egui::pos2(header_rect.left() + 16.0, header_rect.center().y);
     painter.circle_filled(dot_center, 3.5 + tab_flash * 1.0, palette.accent);
     let label_color = lerp_color(palette.accent, palette.text_strong, tab_flash * 0.5);
-    let max_w = (header_rect.width() - 38.0).max(40.0);
+    let title_left = header_rect.left() + 26.0;
+    let max_title_w = if stack.context.is_some() {
+        (header_rect.width() * 0.42).max(76.0)
+    } else {
+        (header_rect.width() - 38.0).max(40.0)
+    };
     let galley = layout_single_line(
         painter,
-        active_view,
+        &stack.current,
         egui::FontId::proportional(12.0),
         label_color,
-        max_w,
+        max_title_w,
     );
+    let title_right = title_left + galley.size().x;
     painter.galley(
-        egui::pos2(
-            header_rect.left() + 26.0,
-            header_rect.center().y - galley.size().y * 0.5,
-        ),
+        egui::pos2(title_left, header_rect.center().y - galley.size().y * 0.5),
         galley,
         label_color,
     );
+    if let Some(context) = stack.context.as_deref() {
+        let context_right = header_rect.right() - 12.0;
+        let available = context_right - (title_right + 12.0);
+        if available >= 32.0 {
+            let ctx_color = Palette::faded(palette.text_muted, 0.95);
+            let ctx_galley = layout_single_line(
+                painter,
+                context,
+                egui::FontId::proportional(11.0),
+                ctx_color,
+                available,
+            );
+            painter.galley(
+                egui::pos2(
+                    context_right - ctx_galley.size().x,
+                    header_rect.center().y - ctx_galley.size().y * 0.5,
+                ),
+                ctx_galley,
+                ctx_color,
+            );
+        }
+    }
     painter.line_segment(
         [
             egui::pos2(header_rect.left() + 10.0, header_rect.bottom()),

@@ -378,6 +378,8 @@ pub(in crate::ui) struct StackedViewTab {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct ViewStack {
     pub(in crate::ui) current: String,
+    /// Contextual metadata shown beside the active view title (such as active file and branch).
+    pub(in crate::ui) context: Option<String>,
     pub(in crate::ui) behind: Vec<StackedViewTab>,
 }
 
@@ -744,7 +746,7 @@ impl NavState {
             has_more_below,
             wheel_boundaries,
         ) = self.center_column(ctx);
-        let view_stack = self.view_stack();
+        let view_stack = self.view_stack(ctx);
         let (child, has_more_right) = self.child_preview(ctx);
         let extra_hint = self.extra_hint();
         let visual_banner = self.visual_banner();
@@ -1623,11 +1625,13 @@ impl NavState {
         (above, start_above > 1, cur, below, end_below < max_line)
     }
 
-    fn view_stack(&self) -> Option<ViewStack> {
+    fn view_stack(&self, ctx: &NavContext<'_>) -> Option<ViewStack> {
+        let context = self.view_stack_context(ctx);
         match self.level {
             NavLevel::Project => None,
             NavLevel::Target => Some(ViewStack {
                 current: self.target_view.label().to_owned(),
+                context,
                 behind: vec![StackedViewTab {
                     label: self.target_view.toggle().label().to_owned(),
                     key: NavKey::Tab,
@@ -1635,6 +1639,7 @@ impl NavState {
             }),
             NavLevel::File | NavLevel::Hunk | NavLevel::Line => Some(ViewStack {
                 current: self.file_view.label().to_owned(),
+                context,
                 behind: vec![
                     StackedViewTab {
                         label: self.file_view.step(ViewStep::Next).label().to_owned(),
@@ -1648,6 +1653,7 @@ impl NavState {
             }),
             NavLevel::Selection => Some(ViewStack {
                 current: self.selection_action.label().to_owned(),
+                context,
                 behind: vec![
                     StackedViewTab {
                         label: self
@@ -1668,6 +1674,50 @@ impl NavState {
                 ],
             }),
         }
+    }
+
+    fn view_stack_context(&self, ctx: &NavContext<'_>) -> Option<String> {
+        match self.level {
+            NavLevel::Project => None,
+            NavLevel::Target => match self.target_view {
+                TargetView::Branches => {
+                    (!ctx.project_name.is_empty()).then(|| ctx.project_name.to_owned())
+                }
+                TargetView::Commits => {
+                    if !ctx.active_branch.is_empty() {
+                        Some(ctx.active_branch.to_owned())
+                    } else if !ctx.project_name.is_empty() {
+                        Some(ctx.project_name.to_owned())
+                    } else {
+                        None
+                    }
+                }
+            },
+            NavLevel::File | NavLevel::Hunk | NavLevel::Line | NavLevel::Selection => {
+                let file_part = ctx
+                    .active_file
+                    .filter(|path| !path.is_empty())
+                    .map(compact_context_path);
+                let target_part = self.short_target_context(ctx);
+                match (file_part, target_part) {
+                    (Some(file), Some(target)) => Some(format!("{file} · {target}")),
+                    (Some(file), None) => Some(file),
+                    (None, Some(target)) => Some(target),
+                    (None, None) => None,
+                }
+            }
+        }
+    }
+
+    fn short_target_context(&self, ctx: &NavContext<'_>) -> Option<String> {
+        if self.target_view == TargetView::Commits
+            && let Some(oid) = ctx.active_commit_oid
+            && let Some(commit) = ctx.commits.iter().find(|c| c.oid == oid)
+            && !commit.short_oid.is_empty()
+        {
+            return Some(commit.short_oid.to_owned());
+        }
+        (!ctx.active_branch.is_empty()).then(|| ctx.active_branch.to_owned())
     }
 
     fn child_preview(&self, ctx: &NavContext<'_>) -> (Option<NavNodeLabel>, bool) {
@@ -2015,6 +2065,19 @@ fn slice_window(
 
 fn short_file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Keeps at most the last two path segments (for example `nav/state.rs` or `src/main.rs`)
+/// so the view-stack header disambiguates files like `mod.rs` while leaving room for the branch.
+fn compact_context_path(path: &str) -> String {
+    let mut parts = path.rsplit('/');
+    let Some(file) = parts.next() else {
+        return path.to_owned();
+    };
+    match parts.next() {
+        Some(parent) if !parent.is_empty() => format!("{parent}/{file}"),
+        _ => file.to_owned(),
+    }
 }
 
 /// Formats a cross-file wheel boundary path on the left side of the divider line:
@@ -3135,6 +3198,85 @@ mod tests {
         assert_eq!(
             nav.on_key(NavKey::PageUp, &ctx, 2.2),
             Some(NavEffect::SelectBranch("b-1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn view_stack_carries_file_and_branch_context_across_levels() {
+        let branches = plain_branches(&["feature/hunk-center"]);
+        let commits = vec![CommitItem {
+            oid: "1234567890abcdef",
+            short_oid: "1234567",
+            subject: "Center hunks",
+        }];
+        let files = plain_files(&["src/ui/nav/state.rs"]);
+        let mut ctx = sample_ctx(&branches, &commits, &files);
+        ctx.active_branch = "feature/hunk-center";
+        ctx.active_file = Some("src/ui/nav/state.rs");
+        ctx.active_commit_oid = Some("1234567890abcdef");
+
+        let mut nav = NavState::new();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+
+        // File level (Unified): shows parent/file · branch.
+        nav.reveal_at(0.5);
+        let file_stack = nav
+            .model(&ctx, 1.0, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(file_stack.current, "Unified");
+        assert_eq!(
+            file_stack.context.as_deref(),
+            Some("nav/state.rs · feature/hunk-center")
+        );
+
+        // Hunk level keeps the same file · branch context beside the layout title.
+        nav.on_key(NavKey::L, &ctx, 1.1);
+        let hunk_stack = nav
+            .model(&ctx, 1.1, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(hunk_stack.current, "Unified");
+        assert_eq!(
+            hunk_stack.context.as_deref(),
+            Some("nav/state.rs · feature/hunk-center")
+        );
+
+        // Target level: Branches shows project name, Commits shows active branch.
+        nav.on_key(NavKey::H, &ctx, 1.2);
+        nav.on_key(NavKey::H, &ctx, 1.3);
+        let branches_stack = nav
+            .model(&ctx, 1.3, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(branches_stack.current, "Branches");
+        assert_eq!(branches_stack.context.as_deref(), Some("reviewable"));
+
+        nav.on_key(NavKey::Tab, &ctx, 1.4);
+        let commits_stack = nav
+            .model(&ctx, 1.4, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(commits_stack.current, "Commits");
+        assert_eq!(
+            commits_stack.context.as_deref(),
+            Some("feature/hunk-center")
+        );
+
+        // Drilling into File under Commits view uses the active commit's short oid.
+        nav.on_key(NavKey::L, &ctx, 1.5);
+        let commit_file_stack = nav
+            .model(&ctx, 1.5, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(
+            commit_file_stack.context.as_deref(),
+            Some("nav/state.rs · 1234567")
         );
     }
 }
