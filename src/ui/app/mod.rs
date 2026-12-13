@@ -89,9 +89,14 @@ impl super::ReviewApp {
             analysis_note: String::new(),
             pins: Vec::new(),
             hover_drop: None,
+            hover_probe: None,
+            hover_probe_generation: 0,
+            open_wait: None,
+            open_generation: 0,
+            repaint_ctx: None,
         };
         if !app.path_input.is_empty() {
-            app.open_input();
+            app.open_input_sync();
         }
         app
     }
@@ -133,7 +138,9 @@ impl super::ReviewApp {
             ui,
             |ui| {
                 let mut cmd = None;
-                if let Some(error) = &self.error {
+                if let Some(opening) = &self.open_wait {
+                    resolving_status(ui, &opening.label, AnalysisActivity::Running);
+                } else if let Some(error) = &self.error {
                     ui.label(
                         egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)),
                     );
@@ -761,6 +768,8 @@ impl super::ReviewApp {
             || self.jump.is_some()
             || self.highlight_wait.is_some()
             || self.index_wait.is_some()
+            || self.open_wait.is_some()
+            || self.hover_probe.is_some()
             || !cmds.is_empty()
         {
             ui.ctx().request_repaint();
@@ -847,12 +856,14 @@ impl super::ReviewApp {
 
         if !dropped_paths.is_empty() {
             self.hover_drop = None;
+            self.hover_probe = None;
             events::dropped_files(&dropped_paths, cmds);
             return;
         }
 
         if hovered_files.is_empty() {
             self.hover_drop = None;
+            self.hover_probe = None;
             return;
         }
 
@@ -863,16 +874,46 @@ impl super::ReviewApp {
             .as_ref()
             .is_none_or(|cache| cache.raw_paths != raw_paths);
         if needs_refresh {
+            self.hover_probe = None;
             self.hover_drop =
-                super::drop_overlay::classify_hovered(&hovered_files, std::path::Path::is_dir)
-                    .map(|preview| super::HoverDropCache { raw_paths, preview });
+                super::drop_overlay::classify_hovered_paths(&hovered_files).map(|candidate| {
+                    let preview = match candidate {
+                        super::drop_overlay::HoveredCandidate::Single(path) => {
+                            self.start_hover_probe(path.clone());
+                            super::drop_overlay::DropPreview::Folder(path)
+                        }
+                        super::drop_overlay::HoveredCandidate::Unknown => {
+                            super::drop_overlay::DropPreview::Unknown
+                        }
+                        super::drop_overlay::HoveredCandidate::Multiple(count) => {
+                            super::drop_overlay::DropPreview::Multiple(count)
+                        }
+                    };
+                    super::HoverDropCache { raw_paths, preview }
+                });
         }
         if let Some(cache) = &self.hover_drop {
             events::drop_overlay(ui, ui.ctx().viewport_rect(), &cache.preview);
         }
     }
 
+    pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
+        if self.repaint_ctx.is_none() {
+            self.repaint_ctx = Some(ctx.clone());
+        }
+        self.poll_open(ctx);
+        self.poll_hover_probe(ctx);
+        self.poll_index(ctx);
+        self.poll_analysis(ctx);
+        self.poll_highlight(ctx);
+        self.poll_cli(ctx);
+        self.poll_commits(ctx);
+    }
+
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
+        if self.repaint_ctx.is_none() {
+            self.repaint_ctx = Some(ui.ctx().clone());
+        }
         if !self.styled {
             ui.ctx().set_visuals(egui::Visuals::dark());
             super::kit::install_fonts(ui.ctx());
@@ -919,11 +960,7 @@ impl super::ReviewApp {
 
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_index(ctx);
-        self.poll_analysis(ctx);
-        self.poll_highlight(ctx);
-        self.poll_cli(ctx);
-        self.poll_commits(ctx);
+        self.poll_background(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1724,8 +1761,32 @@ mod drag_and_drop_tests {
         path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     }
 
+    fn wait_for_open(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.open_wait.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for background repository open"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    fn wait_for_hover_probe(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.hover_probe.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for background hover probe"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
-    fn hovering_a_folder_shows_drop_overlay_and_cancelling_clears_it() {
+    fn hovering_a_folder_or_file_updates_drop_overlay_without_blocking_and_cancelling_clears_it() {
         let repo = make_repo("dnd-hover");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
@@ -1734,8 +1795,8 @@ mod drag_and_drop_tests {
             path: Some(repo.to_path_buf()),
             ..Default::default()
         }];
-        // Frame 0 measures the new overlay Area and requests a repaint; frame 1 paints it.
         let _ = run_frame(&mut app, &ctx, hovered.clone(), Vec::new());
+        wait_for_hover_probe(&mut app, &ctx);
         let texts = run_frame(&mut app, &ctx, hovered, Vec::new());
         assert!(
             texts
@@ -1746,6 +1807,21 @@ mod drag_and_drop_tests {
         assert!(app.session.is_none(), "hovering alone must not open a repo");
         assert!(app.hover_drop.is_some());
 
+        // Hovering a regular file classifies it off the UI thread and updates the overlay.
+        let hovered_file = vec![egui::HoveredFile {
+            path: Some(repo.join("src/lib.rs")),
+            ..Default::default()
+        }];
+        let _ = run_frame(&mut app, &ctx, hovered_file.clone(), Vec::new());
+        wait_for_hover_probe(&mut app, &ctx);
+        let file_texts = run_frame(&mut app, &ctx, hovered_file, Vec::new());
+        assert!(
+            file_texts
+                .iter()
+                .any(|text| text.contains("is not a folder")),
+            "hovering a regular file should show the not-a-folder overlay, got {file_texts:?}"
+        );
+
         let after_cancel = run_frame(&mut app, &ctx, Vec::new(), Vec::new());
         assert!(
             !after_cancel
@@ -1754,23 +1830,39 @@ mod drag_and_drop_tests {
             "clearing hovered_files must hide the drop overlay"
         );
         assert!(app.hover_drop.is_none());
+        assert!(app.hover_probe.is_none());
         assert!(app.session.is_none());
     }
 
     #[test]
-    fn dropping_a_repo_folder_or_subfolder_opens_the_repository_for_review() {
+    fn dropping_a_repo_folder_or_subfolder_opens_asynchronously_without_blocking_ui() {
         let repo = make_repo("dnd-open");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
         app.picker = Some(FolderBrowse::at(repo.to_path_buf()));
 
         let _ = run_frame(&mut app, &ctx, Vec::new(), vec![repo.to_path_buf()]);
+        assert!(
+            app.open_wait.is_some(),
+            "dropping a folder must defer repo loading to a background thread"
+        );
+        assert!(
+            app.session.is_none(),
+            "the UI frame must return before the background open completes"
+        );
+        assert!(app.picker.is_none(), "drop should close the folder picker");
+        let loading_texts = run_frame(&mut app, &ctx, Vec::new(), Vec::new());
+        assert!(
+            loading_texts.iter().any(|text| text.contains("Opening ")),
+            "status bar should show loading feedback while opening, got {loading_texts:?}"
+        );
+
+        wait_for_open(&mut app, &ctx);
         let expected_root = canonical(&repo);
         let session = app.session.as_ref().expect("dropped repo should open");
         assert_eq!(session.root, expected_root);
         assert_eq!(app.path_input, expected_root.display().to_string());
         assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
-        assert!(app.picker.is_none(), "drop should close the folder picker");
         assert!(
             matches!(&session.center, Center::Diff { path, .. } if path == "src/lib.rs"),
             "first changed file diff should open automatically"
@@ -1780,11 +1872,34 @@ mod drag_and_drop_tests {
         let repo_two = make_repo("dnd-subfolder");
         let subfolder = repo_two.join("src");
         let _ = run_frame(&mut app, &ctx, Vec::new(), vec![subfolder]);
+        wait_for_open(&mut app, &ctx);
         let expected_two = canonical(&repo_two);
         let session = app.session.as_ref().expect("second repo should open");
         assert_eq!(session.root, expected_two);
         assert_eq!(app.path_input, expected_two.display().to_string());
         assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
+    }
+
+    #[test]
+    fn dropping_a_second_folder_supersedes_an_in_flight_open() {
+        let repo_one = make_repo("dnd-first");
+        let repo_two = make_repo("dnd-second-wins");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+
+        let _ = run_frame(&mut app, &ctx, Vec::new(), vec![repo_one.to_path_buf()]);
+        let first_gen = app.open_generation;
+        let _ = run_frame(&mut app, &ctx, Vec::new(), vec![repo_two.to_path_buf()]);
+        assert!(app.open_generation > first_gen);
+        wait_for_open(&mut app, &ctx);
+
+        let expected_two = canonical(&repo_two);
+        let session = app
+            .session
+            .as_ref()
+            .expect("second dropped repo should win");
+        assert_eq!(session.root, expected_two);
+        assert_eq!(app.path_input, expected_two.display().to_string());
     }
 
     #[test]
@@ -1798,9 +1913,10 @@ mod drag_and_drop_tests {
         let expected_root = canonical(&repo);
         assert_eq!(app.session.as_ref().expect("open").root, expected_root);
 
-        // Regular file drop is rejected.
+        // Regular file drop is validated off the UI thread and rejected.
         let file_path = repo.join("src/lib.rs");
         let _ = run_frame(&mut app, &ctx, Vec::new(), vec![file_path]);
+        wait_for_open(&mut app, &ctx);
         assert!(
             app.error
                 .as_deref()
@@ -1814,13 +1930,14 @@ mod drag_and_drop_tests {
         );
         assert_eq!(app.path_input, expected_root.display().to_string());
 
-        // Multiple folder drop is rejected.
+        // Multiple folder drop is rejected immediately without disk I/O.
         let _ = run_frame(
             &mut app,
             &ctx,
             Vec::new(),
             vec![repo.to_path_buf(), second_repo.to_path_buf()],
         );
+        assert!(app.open_wait.is_none());
         assert!(
             app.error
                 .as_deref()
@@ -1835,6 +1952,7 @@ mod drag_and_drop_tests {
 
         // Non-Git folder drop surfaces git error and keeps existing repo open.
         let _ = run_frame(&mut app, &ctx, Vec::new(), vec![non_repo.to_path_buf()]);
+        wait_for_open(&mut app, &ctx);
         assert!(
             app.error
                 .as_deref()

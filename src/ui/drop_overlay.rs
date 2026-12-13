@@ -41,18 +41,32 @@ pub(in crate::ui) struct DropOverlayProps<'a> {
     pub preview: &'a DropPreview,
 }
 
-/// Classifies `files` currently hovered over the window.
+/// Pure path-level classification of hovered items with no filesystem I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum HoveredCandidate {
+    /// One concrete path whose directory status should be probed off the UI thread.
+    Single(PathBuf),
+    /// One dragged item whose filesystem path the OS did not expose yet.
+    Unknown,
+    /// More than one distinct item dragged at once.
+    Multiple(usize),
+}
+
+/// Pure path-level classification of dropped items with no filesystem I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum DroppedCandidate {
+    /// One concrete path to validate and open on a background thread.
+    Single(PathBuf),
+    /// Drop can be rejected immediately without touching disk.
+    Rejected(String),
+}
+
+/// Classifies `files` currently hovered over the window without performing disk I/O.
 ///
-/// Deduplicates repeated identical paths (which some windowing backends emit
-/// while dragging across the window) and delegates directory checks to `is_dir`
-/// so tests do not depend on disk state.
-pub(in crate::ui) fn classify_hovered<F>(
+/// Deduplicates repeated identical paths that some windowing backends emit while dragging.
+pub(in crate::ui) fn classify_hovered_paths(
     files: &[egui::HoveredFile],
-    mut is_dir: F,
-) -> Option<DropPreview>
-where
-    F: FnMut(&Path) -> bool,
-{
+) -> Option<HoveredCandidate> {
     if files.is_empty() {
         return None;
     }
@@ -75,26 +89,34 @@ where
 
     let total = distinct_paths.len() + unknown_count;
     if total > 1 {
-        return Some(DropPreview::Multiple(total));
+        return Some(HoveredCandidate::Multiple(total));
     }
 
     match distinct_paths.first().copied() {
-        Some(path) if is_dir(path) => Some(DropPreview::Folder(path.to_path_buf())),
-        Some(path) => Some(DropPreview::NotAFolder(path.to_path_buf())),
-        None => Some(DropPreview::Unknown),
+        Some(path) => Some(HoveredCandidate::Single(path.to_path_buf())),
+        None => Some(HoveredCandidate::Unknown),
     }
 }
 
-/// Resolves paths released onto the window into either a folder to open or a rejection message.
-pub(in crate::ui) fn resolve_dropped<E, D>(
-    paths: &[PathBuf],
-    mut exists: E,
-    mut is_dir: D,
-) -> Option<DropOutcome>
+/// Classifies `files` currently hovered over the window using `is_dir`.
+#[cfg(test)]
+pub(in crate::ui) fn classify_hovered<F>(
+    files: &[egui::HoveredFile],
+    mut is_dir: F,
+) -> Option<DropPreview>
 where
-    E: FnMut(&Path) -> bool,
-    D: FnMut(&Path) -> bool,
+    F: FnMut(&Path) -> bool,
 {
+    match classify_hovered_paths(files)? {
+        HoveredCandidate::Multiple(count) => Some(DropPreview::Multiple(count)),
+        HoveredCandidate::Unknown => Some(DropPreview::Unknown),
+        HoveredCandidate::Single(path) if is_dir(&path) => Some(DropPreview::Folder(path)),
+        HoveredCandidate::Single(path) => Some(DropPreview::NotAFolder(path)),
+    }
+}
+
+/// Classifies paths released onto the window without performing disk I/O.
+pub(in crate::ui) fn resolve_dropped_paths(paths: &[PathBuf]) -> Option<DroppedCandidate> {
     if paths.is_empty() {
         return None;
     }
@@ -111,29 +133,64 @@ where
     }
 
     if distinct.len() + empty_count > 1 {
-        return Some(DropOutcome::Rejected(
+        return Some(DroppedCandidate::Rejected(
             "Drop one folder at a time to open for review.".to_owned(),
         ));
     }
 
     let Some(path) = distinct.first().copied() else {
-        return Some(DropOutcome::Rejected(
+        return Some(DroppedCandidate::Rejected(
             "Dropped item has no local folder path.".to_owned(),
         ));
     };
 
+    Some(DroppedCandidate::Single(path.to_path_buf()))
+}
+
+/// Validates on a worker thread that a dropped path exists and is a folder.
+pub(in crate::ui) fn validate_dropped_folder(path: &Path) -> Result<(), String> {
+    validate_dropped_folder_with(path, Path::exists, Path::is_dir)
+}
+
+fn validate_dropped_folder_with<E, D>(
+    path: &Path,
+    mut exists: E,
+    mut is_dir: D,
+) -> Result<(), String>
+where
+    E: FnMut(&Path) -> bool,
+    D: FnMut(&Path) -> bool,
+{
     if is_dir(path) {
-        Some(DropOutcome::OpenFolder(path.to_path_buf()))
+        Ok(())
     } else if !exists(path) {
-        Some(DropOutcome::Rejected(format!(
-            "Dropped folder does not exist: {}",
-            path.display()
-        )))
+        Err(format!("Dropped folder does not exist: {}", path.display()))
     } else {
-        Some(DropOutcome::Rejected(format!(
+        Err(format!(
             "Drop a folder to open for review ({} is not a folder).",
             item_name(path)
-        )))
+        ))
+    }
+}
+
+/// Resolves paths released onto the window into either a folder to open or a rejection message.
+#[cfg(test)]
+pub(in crate::ui) fn resolve_dropped<E, D>(
+    paths: &[PathBuf],
+    exists: E,
+    is_dir: D,
+) -> Option<DropOutcome>
+where
+    E: FnMut(&Path) -> bool,
+    D: FnMut(&Path) -> bool,
+{
+    match resolve_dropped_paths(paths)? {
+        DroppedCandidate::Rejected(message) => Some(DropOutcome::Rejected(message)),
+        DroppedCandidate::Single(path) => match validate_dropped_folder_with(&path, exists, is_dir)
+        {
+            Ok(()) => Some(DropOutcome::OpenFolder(path)),
+            Err(message) => Some(DropOutcome::Rejected(message)),
+        },
     }
 }
 

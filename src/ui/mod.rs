@@ -106,11 +106,55 @@ pub struct ReviewApp {
     pins: Vec<SymbolPin>,
     /// Cached classification for OS-dragged items currently hovering over the window.
     hover_drop: Option<HoverDropCache>,
+    hover_probe: Option<HoverProbeWait>,
+    hover_probe_generation: u64,
+    open_wait: Option<OpenWait>,
+    open_generation: u64,
+    repaint_ctx: Option<egui::Context>,
 }
 
 struct HoverDropCache {
     raw_paths: Vec<Option<PathBuf>>,
     preview: drop_overlay::DropPreview,
+}
+
+struct HoverProbeWait {
+    generation: u64,
+    path: PathBuf,
+    rx: mpsc::Receiver<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenKind {
+    AnyPath,
+    DroppedFolder,
+}
+
+struct InitialDiff {
+    path: String,
+    parsed: ParsedDiff,
+    fallback: bool,
+}
+
+struct PreparedRepo {
+    repo: crate::git::Repo,
+    changes: Vec<ChangedFile>,
+    three_dot: bool,
+    compare_note: String,
+    compare_error: Option<String>,
+    history: CommitHistory,
+    review_oid: String,
+    base_oid: String,
+    branch_review_oid: Option<String>,
+    branch_merge_base_oid: Option<String>,
+    trust: crate::analysis::TrustChoice,
+    initial_diff: Option<Result<InitialDiff, String>>,
+}
+
+struct OpenWait {
+    generation: u64,
+    label: String,
+    rx: mpsc::Receiver<Result<PreparedRepo, String>>,
 }
 
 impl std::fmt::Debug for ReviewApp {

@@ -122,7 +122,9 @@ impl crate::ui::ReviewApp {
 
     fn apply_drop(&mut self, outcome: crate::ui::drop_overlay::DropOutcome) {
         match outcome {
-            crate::ui::drop_overlay::DropOutcome::OpenFolder(path) => self.open_folder(&path),
+            crate::ui::drop_overlay::DropOutcome::OpenFolder(path) => {
+                self.start_open_repo(path, crate::ui::OpenKind::DroppedFolder);
+            }
             crate::ui::drop_overlay::DropOutcome::Rejected(message) => self.error = Some(message),
         }
     }

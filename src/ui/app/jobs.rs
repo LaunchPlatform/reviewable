@@ -186,7 +186,145 @@ pub(super) fn run_highlight(job: HighlightJob) -> HighlightDone {
     }
 }
 
+fn open_status_label(path: &std::path::Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| path.display().to_string(), str::to_owned);
+    format!("Opening {name}…")
+}
+
 impl crate::ui::ReviewApp {
+    pub(super) fn start_open_repo(&mut self, path: std::path::PathBuf, kind: crate::ui::OpenKind) {
+        self.open_generation = self.open_generation.saturating_add(1);
+        let generation = self.open_generation;
+        let label = open_status_label(&path);
+        self.picker = None;
+        self.error = None;
+        let (tx, rx) = mpsc::channel();
+        let notify = self.repaint_ctx.clone();
+        match std::thread::Builder::new()
+            .name("reviewable-open".to_owned())
+            .spawn(move || {
+                let result = super::session::load_repo_bundle(&path, kind);
+                let _ = tx.send(result);
+                if let Some(ctx) = notify {
+                    ctx.request_repaint();
+                }
+            }) {
+            Ok(_) => {
+                self.open_wait = Some(crate::ui::OpenWait {
+                    generation,
+                    label,
+                    rx,
+                });
+            }
+            Err(err) => {
+                self.open_wait = None;
+                self.error = Some(format!("Could not start repository loader: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn poll_open(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(wait) = &self.open_wait else {
+                return;
+            };
+            (wait.generation, wait.rx.try_recv())
+        };
+        match received {
+            (generation, Ok(result)) => {
+                self.open_wait = None;
+                if generation != self.open_generation {
+                    return;
+                }
+                match result {
+                    Ok(prepared) => self.install_prepared(prepared),
+                    Err(err) => self.error = Some(err),
+                }
+                ctx.request_repaint();
+            }
+            (_, Err(mpsc::TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(40));
+            }
+            (_, Err(mpsc::TryRecvError::Disconnected)) => {
+                self.open_wait = None;
+                self.error = Some("Repository loader stopped unexpectedly.".to_owned());
+            }
+        }
+    }
+
+    pub(super) fn start_hover_probe(&mut self, path: std::path::PathBuf) {
+        self.hover_probe_generation = self.hover_probe_generation.saturating_add(1);
+        let generation = self.hover_probe_generation;
+        let probe_path = path.clone();
+        let (tx, rx) = mpsc::channel();
+        let notify = self.repaint_ctx.clone();
+        match std::thread::Builder::new()
+            .name("reviewable-drop-probe".to_owned())
+            .spawn(move || {
+                let is_dir = probe_path.is_dir();
+                let _ = tx.send(is_dir);
+                if let Some(ctx) = notify {
+                    ctx.request_repaint();
+                }
+            }) {
+            Ok(_) => {
+                self.hover_probe = Some(crate::ui::HoverProbeWait {
+                    generation,
+                    path,
+                    rx,
+                });
+            }
+            Err(_) => {
+                self.hover_probe = None;
+            }
+        }
+    }
+
+    pub(super) fn poll_hover_probe(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(wait) = &self.hover_probe else {
+                return;
+            };
+            (wait.generation, wait.rx.try_recv())
+        };
+        match received {
+            (generation, Ok(is_dir)) => {
+                let Some(wait) = self.hover_probe.take() else {
+                    return;
+                };
+                if generation != self.hover_probe_generation {
+                    return;
+                }
+                if let Some(cache) = &mut self.hover_drop {
+                    let matches_path = matches!(
+                        &cache.preview,
+                        crate::ui::drop_overlay::DropPreview::Folder(cached)
+                            | crate::ui::drop_overlay::DropPreview::NotAFolder(cached)
+                            if cached == &wait.path
+                    );
+                    if matches_path {
+                        cache.preview = if is_dir {
+                            crate::ui::drop_overlay::DropPreview::Folder(wait.path)
+                        } else {
+                            crate::ui::drop_overlay::DropPreview::NotAFolder(wait.path)
+                        };
+                    }
+                }
+                ctx.request_repaint();
+            }
+            (_, Err(mpsc::TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(20));
+            }
+            (_, Err(mpsc::TryRecvError::Disconnected)) => {
+                self.hover_probe = None;
+            }
+        }
+    }
+
     pub(super) fn choose_trust(&mut self, choice: crate::analysis::TrustChoice) {
         let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
             return;

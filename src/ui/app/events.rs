@@ -1,7 +1,6 @@
 //! Component events to `Cmd`. Components report what the user did; this is the
 //! only place that turns those reports into review-window commands.
 
-use std::path::Path;
 use std::path::PathBuf;
 
 use crate::diff::DiffLine;
@@ -301,13 +300,21 @@ pub(in crate::ui) fn drop_overlay(ui: &egui::Ui, rect: egui::Rect, preview: &Dro
     crate::ui::drop_overlay::show(ui, &DropOverlayProps { rect, preview });
 }
 
-/// Maps paths released onto the window into the matching open or error command.
+/// Maps paths released onto the window into the matching open or error command
+/// without performing filesystem I/O on the UI thread.
 pub(in crate::ui) fn dropped_files(paths: &[PathBuf], cmds: &mut Vec<Cmd>) {
-    if let Some(outcome) =
-        crate::ui::drop_overlay::resolve_dropped(paths, Path::exists, Path::is_dir)
-    {
-        cmds.push(Cmd::Drop(outcome));
-    }
+    let Some(candidate) = crate::ui::drop_overlay::resolve_dropped_paths(paths) else {
+        return;
+    };
+    let outcome = match candidate {
+        crate::ui::drop_overlay::DroppedCandidate::Single(path) => {
+            crate::ui::drop_overlay::DropOutcome::OpenFolder(path)
+        }
+        crate::ui::drop_overlay::DroppedCandidate::Rejected(message) => {
+            crate::ui::drop_overlay::DropOutcome::Rejected(message)
+        }
+    };
+    cmds.push(Cmd::Drop(outcome));
 }
 
 /// Draws the open notes list.

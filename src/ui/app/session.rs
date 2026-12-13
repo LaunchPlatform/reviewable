@@ -80,64 +80,188 @@ pub(super) fn ensure_jump_diff(root: &Path, review: &str, path: &str, raw: &str)
     raw.to_owned()
 }
 
+/// Loads repository metadata, initial comparison, first page of commits, trust state,
+/// and the first changed file's diff. Intended to run on a background worker thread.
+pub(super) fn load_repo_bundle(
+    path: &Path,
+    kind: crate::ui::OpenKind,
+) -> Result<crate::ui::PreparedRepo, String> {
+    if kind == crate::ui::OpenKind::DroppedFolder {
+        crate::ui::drop_overlay::validate_dropped_folder(path)?;
+    }
+    let repo = crate::git::open_repo(path).map_err(|err| err.to_string())?;
+    let root = repo.root.clone();
+    let base = repo.default_branch.clone();
+    let review = repo.review_branch.clone();
+    let (changes, three_dot, compare_note, compare_error) =
+        match crate::git::compare(&root, &base, &review) {
+            Ok(compared) => (compared.files, compared.three_dot, compared.note, None),
+            Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
+        };
+    let history = match crate::git::CommitStream::open(&root, &review, INITIAL_COMMITS_LIMIT) {
+        Ok((page, stream)) => crate::ui::CommitHistory::from_page(page, stream),
+        Err(_) => crate::ui::CommitHistory::default(),
+    };
+    let review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
+    let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
+    let (branch_review_oid, branch_merge_base_oid) = branch_diff_endpoints(&root, &base, &review);
+    let trust = crate::analysis::load_trust(&root);
+    let initial_diff = changes.first().map(|first| {
+        let range = if three_dot {
+            crate::git::DiffRange::ThreeDot
+        } else {
+            crate::git::DiffRange::TwoDot
+        };
+        crate::git::file_diff(&root, &base, &review, &first.path, range)
+            .map(|loaded| crate::ui::InitialDiff {
+                path: first.path.clone(),
+                parsed: crate::diff::parse_unified(&loaded.text),
+                fallback: loaded.used_binary,
+            })
+            .map_err(|err| err.to_string())
+    });
+    Ok(crate::ui::PreparedRepo {
+        repo,
+        changes,
+        three_dot,
+        compare_note,
+        compare_error,
+        history,
+        review_oid,
+        base_oid,
+        branch_review_oid,
+        branch_merge_base_oid,
+        trust,
+        initial_diff,
+    })
+}
+
+fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>, Option<String>) {
+    let crate::ui::PreparedRepo {
+        repo,
+        changes,
+        three_dot,
+        compare_note,
+        compare_error,
+        history,
+        review_oid,
+        base_oid,
+        branch_review_oid,
+        branch_merge_base_oid,
+        trust,
+        initial_diff,
+    } = prepared;
+    let review = repo.review_branch;
+    let base = repo.default_branch.clone();
+    let mut diff_error = None;
+    let mut center = Center::None;
+    let mut split_file = None;
+    if let Some(loaded) = initial_diff {
+        match loaded {
+            Ok(diff) => {
+                split_file = Some(diff.path.clone());
+                center = Center::Diff {
+                    path: diff.path,
+                    parsed: diff.parsed,
+                    fallback: diff.fallback,
+                };
+            }
+            Err(err) => diff_error = Some(err),
+        }
+    }
+    let session = Session {
+        root: repo.root,
+        branches: repo.branches,
+        checked_out_branch: repo.checked_out_branch,
+        default_branch: repo.default_branch,
+        review_branch: review.clone(),
+        base_branch: base.clone(),
+        diff_review: review,
+        diff_base: base,
+        review_oid,
+        base_oid,
+        branch_review_oid,
+        branch_merge_base_oid,
+        three_dot,
+        compare_note,
+        changes,
+        history,
+        tree: repo.tree,
+        tree_truncated: repo.tree_truncated,
+        index: SymbolIndex::default(),
+        index_ready: false,
+        trust,
+        center,
+        explain: crate::ui::explain::ExplainPanes::default(),
+        highlights: None,
+        highlight_line: None,
+        scroll_line: None,
+        scroll_row: None,
+        scroll_name: String::new(),
+        land_name: String::new(),
+    };
+    (session, split_file, compare_error.or(diff_error))
+}
+
 impl crate::ui::ReviewApp {
+    pub(super) fn open_input_sync(&mut self) {
+        let text = self.path_input.trim().to_owned();
+        if text.is_empty() {
+            self.error = Some("Enter a path to a repository.".to_owned());
+            return;
+        }
+        match load_repo_bundle(Path::new(&text), crate::ui::OpenKind::AnyPath) {
+            Ok(prepared) => self.install_prepared(prepared),
+            Err(err) => self.error = Some(err),
+        }
+    }
+
     pub(super) fn open_input(&mut self) {
         let text = self.path_input.trim().to_owned();
         if text.is_empty() {
             self.error = Some("Enter a path to a repository.".to_owned());
             return;
         }
-        self.open_folder(Path::new(&text));
+        self.start_open_repo(std::path::PathBuf::from(text), crate::ui::OpenKind::AnyPath);
     }
 
-    pub(super) fn open_folder(&mut self, path: &Path) {
-        match crate::git::open_repo(path) {
-            Ok(repo) => self.install_repo(repo),
-            Err(err) => self.error = Some(err.to_string()),
-        }
-    }
-
-    pub(super) fn install_repo(&mut self, repo: crate::git::Repo) {
-        self.cancel_analysis();
-        let root = repo.root.clone();
-        let review = repo.review_branch.clone();
-        let base = repo.default_branch.clone();
-        self.path_input = root.display().to_string();
-        self.picker = None;
+    fn start_indexer(&mut self, root: &Path) -> Option<String> {
         self.generation = self.generation.saturating_add(1);
         let generation = self.generation;
         let (tx, rx) = mpsc::channel();
-        let index_root = root.clone();
+        let index_root = root.to_path_buf();
+        let notify = self.repaint_ctx.clone();
         match std::thread::Builder::new()
             .name("reviewable-index".to_owned())
             .spawn(move || {
                 let index = crate::symbols::index_repo(&index_root);
                 let _ = tx.send((generation, index));
+                if let Some(ctx) = notify {
+                    ctx.request_repaint();
+                }
             }) {
-            Ok(_) => self.index_wait = Some(IndexWait { generation, rx }),
+            Ok(_) => {
+                self.index_wait = Some(IndexWait { generation, rx });
+                None
+            }
             Err(err) => {
                 self.index_wait = None;
-                self.error = Some(format!("Could not start the indexer: {err}"));
+                Some(format!("Could not start the indexer: {err}"))
             }
         }
-        let (changes, three_dot, note, compare_error) =
-            match crate::git::compare(&root, &base, &review) {
-                Ok(compared) => (compared.files, compared.three_dot, compared.note, None),
-                Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
-            };
-        let history = match crate::git::CommitStream::open(&root, &review, INITIAL_COMMITS_LIMIT) {
-            Ok((page, stream)) => crate::ui::CommitHistory::from_page(page, stream),
-            Err(_) => crate::ui::CommitHistory::default(),
-        };
-        let review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
-        let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
-        let (branch_review_oid, branch_merge_base_oid) =
-            branch_diff_endpoints(&root, &base, &review);
-        let first_change = changes.first().map(|file| file.path.clone());
+    }
+
+    pub(super) fn install_prepared(&mut self, prepared: crate::ui::PreparedRepo) {
+        self.cancel_analysis();
+        let (session, split_file, load_error) = build_session(prepared);
+        let root = session.root.clone();
+        self.path_input = root.display().to_string();
+        self.picker = None;
+        let index_error = self.start_indexer(&root);
         let same_root = self
             .session
             .as_ref()
-            .is_some_and(|session| session.root == root);
+            .is_some_and(|existing| existing.root == root);
         if !same_root {
             self.notes.clear();
             self.note_flags.open = false;
@@ -146,49 +270,23 @@ impl crate::ui::ReviewApp {
             self.open_deletion = None;
             self.deletion_popup = None;
         }
-        self.session = Some(Session {
-            root: root.clone(),
-            branches: repo.branches,
-            checked_out_branch: repo.checked_out_branch,
-            default_branch: repo.default_branch,
-            review_branch: review.clone(),
-            base_branch: base.clone(),
-            diff_review: review,
-            diff_base: base,
-            review_oid,
-            base_oid,
-            branch_review_oid,
-            branch_merge_base_oid,
-            three_dot,
-            compare_note: note,
-            changes,
-            history,
-            tree: repo.tree,
-            tree_truncated: repo.tree_truncated,
-            index: SymbolIndex::default(),
-            index_ready: false,
-            trust: crate::analysis::load_trust(&root),
-            center: Center::None,
-            explain: crate::ui::explain::ExplainPanes::default(),
-            highlights: None,
-            highlight_line: None,
-            scroll_line: None,
-            scroll_row: None,
-            scroll_name: String::new(),
-            land_name: String::new(),
-        });
+        self.session = Some(session);
         self.tabs = crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank());
         self.selections = vec![None];
         self.gutter = None;
         self.occurrence = None;
         self.hunk_at = 0;
+        self.jump = None;
+        self.jump_span = None;
         self.draft = None;
         self.note_flags.draft_scroll = false;
         self.note_flags.draft_focus = false;
-        self.error = compare_error;
-        if let Some(path) = first_change {
-            self.show_diff(&path);
+        self.error = load_error.or(index_error);
+        if let Some(path) = split_file {
+            self.note_split_file(&path);
+            self.start_highlight();
         }
+        self.sync_tab();
     }
 
     pub(super) fn select_branch(&mut self, branch: String) {
