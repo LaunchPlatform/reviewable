@@ -205,11 +205,7 @@ struct CallGraphIndex {
 }
 
 impl CallGraphIndex {
-    fn build(
-        symbols: &[Symbol],
-        tree: &TreeModel,
-        extra_calls: &[&modules::ResolvedCall],
-    ) -> Self {
+    fn build(symbols: &[Symbol], tree: &TreeModel, extra_calls: &[&modules::ResolvedCall]) -> Self {
         let mut out = Self::default();
         if symbols.is_empty() {
             return out;
@@ -247,27 +243,14 @@ impl CallGraphIndex {
                         continue;
                     };
                     if origin_path != target_path {
-                        let callers = out.extra_callers.entry(target_index).or_default();
-                        if !callers.contains(&origin_index) {
-                            callers.push(origin_index);
-                        }
+                        out.push_caller(target_index, origin_index);
                     }
-                    if target_index != origin_index {
-                        let callees = out.extra_callees.entry(origin_index).or_default();
-                        if !callees.contains(&target_index) {
-                            callees.push(target_index);
-                        }
-                    }
-                    let edge = (origin_index, target_index);
-                    out.edge_spans
-                        .entry(edge)
-                        .or_default()
-                        .push((call.start, call.end));
-                    if call.value {
-                        out.edge_kinds.entry(edge).or_insert(CallEdgeKind::Value);
+                    let kind = if call.value {
+                        CallEdgeKind::Value
                     } else {
-                        out.edge_kinds.insert(edge, CallEdgeKind::Direct);
-                    }
+                        CallEdgeKind::Direct
+                    };
+                    out.record_edge(origin_index, target_index, (call.start, call.end), kind);
                 }
             }
         }
@@ -276,28 +259,52 @@ impl CallGraphIndex {
             {
                 continue;
             }
-            let callers = out.extra_callers.entry(call.target_index).or_default();
-            if !callers.contains(&call.caller_index) {
-                callers.push(call.caller_index);
-            }
-            if call.target_index != call.caller_index {
-                let callees = out.extra_callees.entry(call.caller_index).or_default();
-                if !callees.contains(&call.target_index) {
-                    callees.push(call.target_index);
-                }
-            }
-            let edge = (call.caller_index, call.target_index);
-            out.edge_spans
-                .entry(edge)
-                .or_default()
-                .push((call.start, call.end));
-            if call.value {
-                out.edge_kinds.entry(edge).or_insert(CallEdgeKind::Value);
+            out.push_caller(call.target_index, call.caller_index);
+            let kind = if call.value {
+                CallEdgeKind::Value
             } else {
-                out.edge_kinds.insert(edge, CallEdgeKind::Direct);
-            }
+                CallEdgeKind::Direct
+            };
+            out.record_edge(
+                call.caller_index,
+                call.target_index,
+                (call.start, call.end),
+                kind,
+            );
         }
         out
+    }
+
+    fn push_caller(&mut self, target_index: usize, caller_index: usize) {
+        let entries = self.extra_callers.entry(target_index).or_default();
+        if !entries.contains(&caller_index) {
+            entries.push(caller_index);
+        }
+    }
+
+    fn record_edge(
+        &mut self,
+        caller_index: usize,
+        target_index: usize,
+        span: (u32, u32),
+        kind: CallEdgeKind,
+    ) {
+        if target_index != caller_index {
+            let entries = self.extra_callees.entry(caller_index).or_default();
+            if !entries.contains(&target_index) {
+                entries.push(target_index);
+            }
+        }
+        let edge = (caller_index, target_index);
+        self.edge_spans.entry(edge).or_default().push(span);
+        match kind {
+            CallEdgeKind::Value => {
+                self.edge_kinds.entry(edge).or_insert(CallEdgeKind::Value);
+            }
+            CallEdgeKind::Direct => {
+                self.edge_kinds.insert(edge, CallEdgeKind::Direct);
+            }
+        }
     }
 }
 
