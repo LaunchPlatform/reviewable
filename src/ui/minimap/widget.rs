@@ -37,12 +37,10 @@ const COLOR_DELETE_HOVER: egui::Color32 = egui::Color32::from_rgb(252, 118, 124)
 const COLOR_CONTEXT_HUNK: egui::Color32 = egui::Color32::from_rgb(104, 134, 186);
 const COLOR_CONTEXT_HUNK_HOVER: egui::Color32 = egui::Color32::from_rgb(144, 178, 232);
 const COLOR_RAIL_BORDER: egui::Color32 = egui::Color32::from_rgb(44, 48, 58);
-/// Unified gutter chip, matching the `−N` mark beside a review line.
-const COLOR_DELETION_CHIP: egui::Color32 = egui::Color32::from_rgb(92, 34, 40);
-const COLOR_DELETION_CHIP_HOVER: egui::Color32 = egui::Color32::from_rgb(128, 46, 54);
-const COLOR_DELETION_CHIP_TEXT: egui::Color32 = egui::Color32::from_rgb(255, 206, 206);
-/// Tallest `−N` chip. Taller hunks keep the chip on the anchor row instead of stretching it.
-const DELETION_CHIP_MAX_HEIGHT: f32 = 12.0;
+/// Glanceable unified deletion mark. No digits: the rail is for scanning, not reading.
+const DELETION_DOT: f32 = 6.0;
+/// Keeps the dot on the anchor row when the added-line band is taller than one mark.
+const DELETION_DOT_SLOT: f32 = 12.0;
 
 fn color_add_wash() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(56, 186, 98, 40)
@@ -506,38 +504,34 @@ fn paint_bar(
             HunkVisualState::Normal
         };
         match unified_margin_deletion(hunk) {
-            Some(MarginDeletion::Pure { removed }) => {
-                let chip_rect = paint_deletion_chip(painter, hunk_rect, removed, state);
-                paint_hunk_emphasis(painter, chip_rect, chip_rect, state);
+            Some(MarginDeletion::Pure) => {
+                let dot = paint_deletion_dot(painter, hunk_rect, state);
+                paint_hunk_emphasis(painter, dot, dot, state);
             }
-            Some(MarginDeletion::Replacement { removed }) => {
+            Some(MarginDeletion::Replacement) => {
                 paint_hunk_band(painter, hunk_rect, stripe_rect, hunk.kind, state);
-                let slot = deletion_chip_slot(hunk_rect);
-                paint_deletion_chip(painter, slot, removed, state);
+                let slot = deletion_dot_slot(hunk_rect);
+                paint_deletion_dot(painter, slot, state);
             }
             None => paint_hunk_band(painter, hunk_rect, stripe_rect, hunk.kind, state),
         }
     }
 }
 
-/// Unified deletion drawn as a `−N` gutter chip rather than as removed rows.
+/// Unified deletion drawn as a left-margin dot rather than as removed rows.
 #[derive(Clone, Copy)]
 enum MarginDeletion {
-    /// Chip on the first added row. The band below it is those additions.
-    Replacement { removed: usize },
-    /// No added rows. The chip is the whole mark, on the review line that follows the gap.
-    Pure { removed: usize },
+    /// Dot on the first added row. The band is those additions.
+    Replacement,
+    /// No added rows. The dot sits on the review line that follows the gap.
+    Pure,
 }
 
 fn unified_margin_deletion(hunk: &MinimapHunk) -> Option<MarginDeletion> {
     match hunk.kind {
-        HunkColorKind::Modified { removed, .. } if removed > 0 => {
-            Some(MarginDeletion::Replacement { removed })
-        }
+        HunkColorKind::Modified { removed, .. } if removed > 0 => Some(MarginDeletion::Replacement),
         HunkColorKind::Delete if hunk.row_span == 0 && hunk.removed_lines > 0 => {
-            Some(MarginDeletion::Pure {
-                removed: hunk.removed_lines,
-            })
+            Some(MarginDeletion::Pure)
         }
         HunkColorKind::Add
         | HunkColorKind::Delete
@@ -546,40 +540,28 @@ fn unified_margin_deletion(hunk: &MinimapHunk) -> Option<MarginDeletion> {
     }
 }
 
-fn deletion_chip_slot(hunk_rect: egui::Rect) -> egui::Rect {
-    let height = hunk_rect.height().min(DELETION_CHIP_MAX_HEIGHT);
+fn deletion_dot_slot(hunk_rect: egui::Rect) -> egui::Rect {
+    let height = hunk_rect.height().min(DELETION_DOT_SLOT);
     egui::Rect::from_min_size(hunk_rect.left_top(), egui::vec2(hunk_rect.width(), height))
 }
 
-fn paint_deletion_chip(
+fn paint_deletion_dot(
     painter: &egui::Painter,
     slot: egui::Rect,
-    count: usize,
     state: HunkVisualState,
 ) -> egui::Rect {
-    let font_size = (slot.height() - 2.0).clamp(6.0, 8.0);
-    let galley = painter.layout(
-        format!("\u{2212}{count}"),
-        egui::FontId::monospace(font_size),
-        COLOR_DELETION_CHIP_TEXT,
-        slot.width(),
-    );
-    let chip_w = (galley.rect.width() + 6.0).min(slot.width());
-    let chip = egui::Rect::from_min_size(slot.left_top(), egui::vec2(chip_w, slot.height()));
-    let bg = if matches!(state, HunkVisualState::Hovered) {
-        COLOR_DELETION_CHIP_HOVER
+    let diameter = DELETION_DOT.min(slot.height()).min(slot.width());
+    if diameter < 2.0 {
+        return slot;
+    }
+    let center = egui::pos2(slot.left() + 1.0 + diameter * 0.5, slot.center().y);
+    let color = if matches!(state, HunkVisualState::Hovered) {
+        COLOR_DELETE_HOVER
     } else {
-        COLOR_DELETION_CHIP
+        COLOR_DELETE
     };
-    painter.rect_filled(chip, 3.0, bg);
-    let text_pos = egui::pos2(
-        chip.left() + 3.0,
-        chip.center().y - galley.rect.height() * 0.5,
-    );
-    painter
-        .with_clip_rect(chip)
-        .galley(text_pos, galley, COLOR_DELETION_CHIP_TEXT);
-    chip
+    painter.circle_filled(center, diameter * 0.5, color);
+    egui::Rect::from_center_size(center, egui::vec2(diameter, diameter))
 }
 
 #[derive(Clone, Copy)]
