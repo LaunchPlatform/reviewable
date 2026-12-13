@@ -9,7 +9,7 @@
         {
           "at_s": 0.1,
           "kind": "click",
-          "x": 1104,
+          "x": 1101,
           "y": 55
         }
       ],
@@ -28,14 +28,14 @@
         {
           "at_s": 1.2,
           "kind": "move",
-          "x": 434,
-          "y": 131
+          "x": 383,
+          "y": 580
         },
         {
           "at_s": 1.7,
           "kind": "click",
-          "x": 463,
-          "y": 106
+          "x": 433,
+          "y": 555
         }
       ],
       "caption": "Call path to here draws every caller of this function.",
@@ -53,26 +53,26 @@
         {
           "at_s": 3.2,
           "kind": "move",
-          "x": 1740,
-          "y": 285
+          "x": 1662,
+          "y": 284
         },
         {
           "at_s": 3.6,
           "kind": "click",
-          "x": 1740,
-          "y": 285
+          "x": 1662,
+          "y": 284
         },
         {
           "at_s": 4.45,
           "kind": "move",
-          "x": 1834,
-          "y": 321
+          "x": 1755,
+          "y": 344
         },
         {
           "at_s": 5.2,
           "kind": "click",
-          "x": 1834,
-          "y": 321
+          "x": 1755,
+          "y": 344
         }
       ],
       "caption": "Click an edge to land on the next call site.",
@@ -146,8 +146,8 @@
         {
           "at_s": 12.2,
           "kind": "move",
-          "x": 500,
-          "y": 131
+          "x": 570,
+          "y": 580
         }
       ],
       "caption": "Hover a name. Every use of that symbol lights up.",
@@ -165,26 +165,26 @@
         {
           "at_s": 13.7,
           "kind": "right_click",
-          "x": 500,
-          "y": 131
+          "x": 570,
+          "y": 580
         },
         {
           "at_s": 14.5,
           "kind": "click",
-          "x": 614,
-          "y": 242
+          "x": 684,
+          "y": 691
         },
         {
           "at_s": 15.35,
           "kind": "right_click",
-          "x": 598,
-          "y": 130
+          "x": 668,
+          "y": 580
         },
         {
           "at_s": 16.1,
           "kind": "click",
-          "x": 732,
-          "y": 241
+          "x": 802,
+          "y": 691
         }
       ],
       "caption": "Keep highlight pins a color on that symbol.",

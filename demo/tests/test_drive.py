@@ -53,7 +53,7 @@ def test_a_url_is_not_a_reviewable_binary(monkeypatch, capsys):
     assert "no web app" in err
 
 
-def test_example_repo_checks_out_review_with_the_discount(tmp_path):
+def test_example_repo_checks_out_review_with_the_second_row(tmp_path):
     repo = prepare_example(tmp_path / "repo")
     branch = subprocess.check_output(
         ["git", "branch", "--show-current"],
@@ -74,5 +74,5 @@ def test_example_repo_checks_out_review_with_the_discount(tmp_path):
         cwd=repo,
         text=True,
     )
-    assert "apply_discount" in diff
-    assert "tax_cents(" in diff
+    assert "ui.button" in diff
+    assert diff.count("row(") >= 2

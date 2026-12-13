@@ -24,11 +24,11 @@ def prepare_example(dest: Path) -> Path:
     _git(dest, ["config", "user.name", AUTHOR])
     _git(dest, ["config", "user.email", EMAIL])
     _git(dest, ["add", "."])
-    _commit(dest, "Base lane total", DATE_BASE)
+    _commit(dest, "Base window", DATE_BASE)
     _git(dest, ["switch", "-c", "review"])
     _copy_tree(EXAMPLE_REVIEW, dest)
     _git(dest, ["add", "-A"])
-    _commit(dest, "Discount and a second tax call", DATE_REVIEW)
+    _commit(dest, "Second row and a button", DATE_REVIEW)
     return dest
 
 

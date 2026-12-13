@@ -79,4 +79,4 @@ Pixel-identical output across machines is not required. Font hinting, egui anima
 
 ## Example
 
-`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a tiny egui app named Lane. It is not part of the Reviewable Cargo workspace, and the producer does not compile it. `price_order` calls `tax_cents` twice. `place_order` and `preview_total` call `price_order`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.
+`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a tiny egui app. It is not part of the Reviewable Cargo workspace, and the producer does not compile it. `show` calls `header` and `body`. `body` calls `row` from two sites, and `header` calls `row` as well. The lines on screen are `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.

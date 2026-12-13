@@ -2,13 +2,13 @@
 
 This is the source of truth for the demo video and the stills. The producer reads each timeline fence. It refuses to record when `timeline.json` does not match those fences. Edit a fence, then run `uv run python -m reviewable_demo --write-timeline` before a video run.
 
-The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Names only closes the trust banner. The example is a small Rust egui app, not a Python sample. `tax_cents` is the first line of `src/main.rs`. The explain column starts at x = 1560.
+The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Names only closes the trust banner. The example is a small Rust egui app. The diff opens on `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. The explain column starts at x = 1560.
 
 Reviewable is a desktop app. There is no page to open. The producer starts the `reviewable` binary on the example repo it builds under `demo/work/repo`.
 
 The structural Explain panel is in the product. Call path fills it from the Tree-sitter index. It does not call a language model. Ask AI, Wait what, and Custom skill are labels on the Zen selection node. Choosing one only posts a notice that LLM skills are not wired. This video does not select them. The last scene is a card the producer draws. It is not a control in the app.
 
-The example calls are plain function names in one file: `price_order` calls `tax_cents` twice, and `place_order` and `preview_total` call `price_order`. Names only keeps the textual index, and that index draws this path. The video does not start rust-analyzer.
+The example calls are plain function names in one file: `show` calls `header` and `body`, and `body` calls `row` from two sites. `header` also calls `row`, so `show` and `header` both reach `row`. Names only keeps the textual index, and that index draws this path. The video does not start rust-analyzer.
 
 `docs/navigation.md` still says the keyboard design is not implemented. The window implements Zen, the nav map, and the H J K L keys. The scenes follow the window.
 
@@ -38,16 +38,16 @@ feature: open-diff
 screenshot: 01-open-the-diff.png
 still_at: 0.65
 caption: Open a local repository. The review branch diff is already on screen.
-click: 0.1 1104 55
+click: 0.1 1101 55
 ```
 
 ## Scene call-path
 
-The viewer sees the pointer on the function name `tax_cents` at the top of `main.rs`. The hover toolbar shows the button Call path to here. The producer clicks that button.
+The viewer sees the pointer on the function name `row` in `fn row`. The hover toolbar shows the button Call path to here. The producer clicks that button.
 
-Explain then shows the heading How code reaches tax_cents, with a box diagram. `price_order` calls `tax_cents` twice. `place_order` and `preview_total` call `price_order`, so those paths reach `tax_cents` too. `update` calls `preview_total` and `place_order`.
+Explain then shows the heading How code reaches row, with a box diagram. `show` calls `header` and `body`. `body` calls `row` from two sites. `header` calls `row` as well, so both `show` and `header` reach `row`.
 
-The feature is call path to here. No keys are pressed. The click target for the name is the center of `tax_cents` on line 1. The button sits just above that name.
+The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name.
 
 Caption: Call path to here draws every caller of this function.
 
@@ -58,13 +58,13 @@ feature: call-path
 screenshot: 02-call-path.png
 still_at: 1.4
 caption: Call path to here draws every caller of this function.
-move: 0.2 434 131
-click: 0.7 463 106
+move: 0.2 383 580
+click: 0.7 433 555
 ```
 
 ## Scene call-sites
 
-The viewer sees the pointer move onto an edge in the call diagram, in the explain column on the right. The edge brightens, and so does every path that uses it. The producer clicks the edge. Reviewable jumps to the next call site of `tax_cents` inside `price_order`, then wraps on a later click.
+The viewer sees the pointer move onto the edge under `body` in the call diagram, in the explain column on the right. The edge brightens, and so does every path that uses it. The producer clicks the edge. Reviewable jumps to `row(ui, "Files", hint)` inside `body`. The arrow on the `show → body → row` path then jumps to the other site, `row(ui, "Diff", hint)`.
 
 The pointer then moves to the arrow on a path row. That arrow continues the same call-site cycle. The producer clicks it. The scene ends about 0.8 seconds after that highlight lands.
 
@@ -79,10 +79,10 @@ feature: call-sites
 screenshot: 03-call-sites.png
 still_at: 2.6
 caption: Click an edge to land on the next call site.
-move: 0.2 1740 285
-click: 0.6 1740 285
-move: 1.45 1834 321
-click: 2.2 1834 321
+move: 0.2 1662 284
+click: 0.6 1662 284
+move: 1.45 1755 344
+click: 2.2 1755 344
 ```
 
 ## Scene zen-nav
@@ -133,7 +133,7 @@ key: 1.15 Alt+Right
 
 ## Scene variable-hover
 
-The viewer sees the pointer on the parameter `amount` in `fn tax_cents(amount: i64, rate: i64)`. That binding is also used on the next line, `let taxable = amount`. Both uses light up. A different `amount` in `apply_discount` is another binding, so it stays dark. The parameter does not open the call-path toolbar.
+The viewer sees the pointer on the parameter `title` in `fn row`. That binding is also used in `ui.label(title)` and `ui.button(title)`. Those uses light up. A different `title` in `header` is another binding, so it stays dark. The parameter does not open the call-path toolbar.
 
 The feature is variable highlight on hover. No keys are pressed. The still is this hover.
 
@@ -146,14 +146,14 @@ feature: variable-highlight
 screenshot: 06-variable-hover.png
 still_at: 0.8
 caption: Hover a name. Every use of that symbol lights up.
-move: 0.2 500 131
+move: 0.2 570 580
 ```
 
 ## Scene color-labels
 
-The viewer sees a right-click on that same `amount`. The menu says Keep highlight and shows nine color boxes. The producer clicks teal. The uses of that binding keep a teal wash after the pointer leaves.
+The viewer sees a right-click on that same `title`. The menu says Keep highlight and shows nine color boxes. The producer clicks teal. The uses of that binding keep a teal wash after the pointer leaves.
 
-The pointer then right-clicks `rate` on the same line. The producer clicks violet. `amount` stays teal and `rate` is violet. The menu still is taken while the first menu is open. The scene still is taken after both colors are pinned.
+The pointer then right-clicks `hint` on the same line. The producer clicks violet. `title` stays teal and `hint` is violet. The menu still is taken while the first menu is open. The scene still is taken after both colors are pinned.
 
 The feature is color labeling. The product calls the control Keep highlight. No keys are pressed.
 
@@ -166,11 +166,11 @@ feature: color-labels
 screenshot: 07-color-labels.png
 still_at: 3.2
 caption: Keep highlight pins a color on that symbol.
-right_click: 0.2 500 131
+right_click: 0.2 570 580
 extra: 07-keep-highlight-menu.png 0.7
-click: 1.0 614 242
-right_click: 1.85 598 130
-click: 2.6 732 241
+click: 1.0 684 691
+right_click: 1.85 668 580
+click: 2.6 802 691
 ```
 
 ## Scene coming-soon

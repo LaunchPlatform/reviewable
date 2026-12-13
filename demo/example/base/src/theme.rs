@@ -1,1 +1,1 @@
-pub const WINDOW: &str = "Lane";
+pub const WINDOW: &str = "Demo";
