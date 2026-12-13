@@ -204,8 +204,8 @@ impl Columns {
         let mut hidden = 0;
         let is_merge = split.below.len() + split.off_page + split.above > 1;
         let extra_off = self.place_parents(lane, fit, split, &mut edges, &mut hidden);
-        let mut line_below = self.occupied();
-        let extra_off = stub_first_missing(lane, fit, split, &mut line_below, extra_off);
+        let line_below = self.occupied();
+        let extra_off = stub_first_missing(lane, fit, split, &mut edges, extra_off);
         let extra_off = stub_extra_missing(self, lane, fit, &mut edges, extra_off);
         hidden += extra_off;
         Draft {
@@ -286,14 +286,18 @@ fn stub_first_missing(
     lane: usize,
     fit: RowFit,
     split: &ParentSplit,
-    line_below: &mut Vec<bool>,
+    edges: &mut Vec<GraphEdge>,
     extra_off: usize,
 ) -> usize {
     if split.below.is_empty() && split.off_page > 0 && matches!(fit, RowFit::Placed) {
-        while line_below.len() <= lane {
-            line_below.push(false);
-        }
-        line_below[lane] = true;
+        // A stopping edge, not `line_below`. `line_below` is the stroke the
+        // last row of a finished history leaves unpainted, which would hide
+        // this stub. `remember` drops a same-lane edge, so push it directly.
+        edges.push(GraphEdge {
+            from_lane: lane,
+            to_lane: lane,
+            stops: true,
+        });
         return split.off_page.saturating_sub(1);
     }
     extra_off
@@ -432,9 +436,9 @@ mod tests {
     fn off_page_parent_does_not_open_a_lane_or_continue() {
         let graph = lay(&[("tip", &["missing"]), ("older", &[])]);
         assert_eq!(graph.width, 1);
-        assert!(graph.rows[0].line_below[0]);
+        assert!(!graph.rows[0].line_below[0]);
         assert!(!graph.rows[1].line_above[0]);
-        assert_eq!(graph.rows[0].edges, []);
+        assert_eq!(graph.rows[0].edges, vec![stub(0, 0)]);
         assert!(!graph.rows[0].is_merge);
     }
 
@@ -527,7 +531,7 @@ mod tests {
             graph
                 .rows
                 .iter()
-                .all(|row| { row.edges.len() == 1 && row.edges[0] == stub(0, 1) })
+                .all(|row| { row.edges == [stub(0, 0), stub(0, 1)] })
         );
         assert!(graph.rows.iter().all(|row| row.hidden_parents == 0));
     }

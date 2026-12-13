@@ -724,7 +724,7 @@ struct RailAccent {
     below: TailStroke,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RailTone {
     Muted,
     Active,
@@ -1102,22 +1102,16 @@ fn paint_graph(
     let x_of = |lane: usize| super::commit_graph::lane_center_x(rect.left(), lane);
     for lane in 0..row.line_above.len() {
         let x = x_of(lane);
-        let own_lane = lane == row.lane;
         if row.line_above.get(lane).copied().unwrap_or(false) {
-            let tone = if own_lane { accent.up } else { RailTone::Muted };
             painter.line_segment(
                 [egui::pos2(x, rect.top()), egui::pos2(x, dot_y)],
-                lane_stroke(tone, muted, active),
+                lane_stroke(column_tone(row, lane, accent.up), muted, active),
             );
         }
         if accent.below == TailStroke::Continue
             && row.stroke_below.get(lane).copied().unwrap_or(false)
         {
-            let tone = if own_lane {
-                accent.down
-            } else {
-                RailTone::Muted
-            };
+            let tone = column_tone(row, lane, accent.down);
             painter.line_segment(
                 [egui::pos2(x, dot_y), egui::pos2(x, rect.bottom())],
                 lane_stroke(tone, muted, active),
@@ -1161,6 +1155,16 @@ fn paint_graph(
         CommitRowRole::Idle => {
             painter.circle_filled(center, 2.8, muted);
         }
+    }
+}
+
+fn column_tone(row: &super::commit_graph::GraphRow, lane: usize, own: RailTone) -> RailTone {
+    // An overlaid commit is assigned the last lane, which already belongs
+    // to another commit. Coloring it would paint the range onto that rail.
+    if row.overlaid || lane != row.lane {
+        RailTone::Muted
+    } else {
+        own
     }
 }
 
@@ -2049,5 +2053,35 @@ mod tests {
                 .any(|pair| (pair[0].x - pair[1].x).abs() > 2.0),
             _ => false,
         }
+    }
+
+    #[test]
+    fn overlaid_commit_does_not_color_the_live_rail() {
+        let overlaid = super::super::commit_graph::GraphRow {
+            lane: 2,
+            is_merge: false,
+            line_above: vec![true, true, true],
+            line_below: vec![true, true, true],
+            stroke_below: vec![true, true, true],
+            edges: Vec::new(),
+            hidden_parents: 1,
+            overlaid: true,
+        };
+        assert_eq!(
+            super::column_tone(&overlaid, 2, super::RailTone::Active),
+            super::RailTone::Muted
+        );
+        let placed = super::super::commit_graph::GraphRow {
+            overlaid: false,
+            ..overlaid
+        };
+        assert_eq!(
+            super::column_tone(&placed, 2, super::RailTone::Active),
+            super::RailTone::Active
+        );
+        assert_eq!(
+            super::column_tone(&placed, 0, super::RailTone::Active),
+            super::RailTone::Muted
+        );
     }
 }
