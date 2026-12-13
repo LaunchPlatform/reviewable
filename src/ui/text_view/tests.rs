@@ -2097,3 +2097,90 @@ fn push_fills(shape: &egui::Shape, out: &mut Vec<(egui::Color32, f32)>) {
         _ => {}
     }
 }
+
+#[test]
+fn split_left_context_lines_use_old_side_after_line_shift() {
+    let old = "\
+use std::path::Path;
+
+/// Read a file.
+pub fn read_file(path: &Path) -> bool {
+    let old_val = 1;
+    old_val > 0
+}
+";
+    let new = "\
+use std::path::Path;
+use std::sync::Arc;
+
+/// Read a file.
+pub fn read_file(path: &Path) -> bool {
+    let new_val = 2;
+    new_val > 0
+}
+";
+    let diff = "\
+@@ -1,7 +1,8 @@
+ use std::path::Path;
++use std::sync::Arc;
+ 
+ /// Read a file.
+ pub fn read_file(path: &Path) -> bool {
+-    let old_val = 1;
+-    old_val > 0
++    let new_val = 2;
++    new_val > 0
+ }
+";
+    let old_hl = crate::highlight::highlight_source("src/lib.rs", old).expect("old rust highlight");
+    let new_hl = crate::highlight::highlight_source("src/lib.rs", new).expect("new rust highlight");
+    let parsed = crate::diff::parse_unified(diff);
+
+    // Line 4 on the left (`pub fn read_file(...)`) sits at line 5 on the right.
+    // Line 4 on the right is `/// Read a file.`, so indexing `new_side` with
+    // `left_no = 4` would color the function signature as a comment.
+    let fn_row = parsed
+        .rows
+        .iter()
+        .find(|row| {
+            row.left_text
+                .as_deref()
+                .is_some_and(|text| text.starts_with("pub fn read_file"))
+        })
+        .expect("context row for read_file");
+    assert_eq!(fn_row.left_no, Some(4));
+    assert_eq!(fn_row.right_no, Some(5));
+
+    let [left, right] = super::split_spans(fn_row, Some(&new_hl), Some(&old_hl));
+    assert_eq!(left.tokens, super::line_tokens(Some(&old_hl), Some(4)));
+    assert_eq!(right.tokens, super::line_tokens(Some(&new_hl), Some(5)));
+    assert_eq!(left.tokens, right.tokens);
+    assert!(
+        left.tokens
+            .iter()
+            .any(|span| span.kind == crate::highlight::TokenKind::Function),
+        "left context row should highlight `read_file` as a function, got {:?}",
+        left.tokens
+    );
+
+    // When old_side is unavailable (for example, a renamed file), a left context
+    // row still falls back to new_side at right_no rather than left_no.
+    let [left_fallback, right_fallback] = super::split_spans(fn_row, Some(&new_hl), None);
+    assert_eq!(left_fallback.tokens, right_fallback.tokens);
+
+    // Removed and added lines keep their respective sides.
+    let changed_row = parsed
+        .rows
+        .iter()
+        .find(|row| row.left_kind == Some(crate::diff::LineKind::Removed))
+        .expect("removed/added row");
+    let [removed, added] = super::split_spans(changed_row, Some(&new_hl), Some(&old_hl));
+    assert_eq!(
+        removed.tokens,
+        super::line_tokens(Some(&old_hl), changed_row.left_no)
+    );
+    assert_eq!(
+        added.tokens,
+        super::line_tokens(Some(&new_hl), changed_row.right_no)
+    );
+}
