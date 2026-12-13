@@ -19,8 +19,11 @@ const LEVEL_TRANSITION_SECS: f64 = 0.32;
 const VIEW_TRANSITION_SECS: f64 = 0.36;
 /// Maximum delay between two `g` presses to trigger `gg` (jump to top).
 const GG_CHORD_SECS: f64 = 0.55;
-/// Half-page step size for `Ctrl+D` / `Ctrl+U` in whole-file line view.
+/// Half-page step size for `Ctrl+D` / `Ctrl+U` / `PageDown` / `PageUp` in line view.
 const HALF_PAGE_LINES: u32 = 20;
+/// Half-page step size for `Ctrl+D` / `Ctrl+U` / `PageDown` / `PageUp` on item lists
+/// (branches, commits, files, hunks, and selection actions).
+const HALF_PAGE_ITEMS: usize = 5;
 /// Maximum ancestors shown to the left of the current column.
 const MAX_LEFT_ANCESTORS: usize = 2;
 /// Maximum sibling rows retained above and below the current node (2 visible at rest,
@@ -597,13 +600,14 @@ impl NavState {
         self.line_cursor = head.max(1);
     }
 
-    /// Handles a standalone `g` key at Line level: first press arms the chord, second triggers `Top`.
+    /// Handles a standalone `g` key on any list level: first press arms the chord,
+    /// second triggers `Top` (`gg`).
     pub(in crate::ui) fn on_g_press(
         &mut self,
         ctx: &NavContext<'_>,
         now: f64,
     ) -> Option<NavEffect> {
-        if self.level != NavLevel::Line {
+        if self.level == NavLevel::Project {
             self.pending_g_at = None;
             return None;
         }
@@ -646,10 +650,10 @@ impl NavState {
             NavKey::V => self.toggle_visual(ctx),
             NavKey::Enter => self.confirm(ctx, now),
             NavKey::Escape => self.cancel(ctx, now),
-            NavKey::HalfPageDown => self.move_lines_by(i64::from(HALF_PAGE_LINES), ctx, now),
-            NavKey::HalfPageUp => self.move_lines_by(-i64::from(HALF_PAGE_LINES), ctx, now),
-            NavKey::Top => self.move_to_line(1, ctx, now),
-            NavKey::Bottom => self.move_to_line(ctx.line_count.max(1), ctx, now),
+            NavKey::HalfPageDown => self.jump_list(ListJump::PageDown, ctx, now),
+            NavKey::HalfPageUp => self.jump_list(ListJump::PageUp, ctx, now),
+            NavKey::Top => self.jump_list(ListJump::Top, ctx, now),
+            NavKey::Bottom => self.jump_list(ListJump::Bottom, ctx, now),
         }
     }
 
@@ -1138,6 +1142,74 @@ impl NavState {
             _ => {
                 // Dismiss HUD quickly on Escape when nothing modal is active.
                 self.last_input_at = Some(now - AUTO_HIDE_HOLD_SECS - AUTO_HIDE_FADE_OUT_SECS);
+                None
+            }
+        }
+    }
+
+    fn jump_list(&mut self, jump: ListJump, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
+        match self.level {
+            NavLevel::Project => None,
+            NavLevel::Target => match self.target_view {
+                TargetView::Branches => {
+                    let current = ctx.branches.iter().position(|b| b == ctx.active_branch);
+                    let target = jump_index(ctx.branches.len(), current, jump)?;
+                    let tr = target.transition?;
+                    self.start_transition(tr, now);
+                    Some(NavEffect::SelectBranch(ctx.branches[target.index].clone()))
+                }
+                TargetView::Commits => {
+                    let current = ctx
+                        .active_commit_oid
+                        .and_then(|oid| ctx.commits.iter().position(|c| c.oid == oid));
+                    let target = jump_index(ctx.commits.len(), current, jump)?;
+                    let tr = target.transition?;
+                    self.start_transition(tr, now);
+                    let oid = ctx.commits[target.index].oid.to_owned();
+                    if let Some(anchor_oid) = self.visual_commit_anchor.clone() {
+                        Some(NavEffect::SelectCommitRange {
+                            anchor_oid,
+                            target_oid: oid,
+                        })
+                    } else {
+                        Some(NavEffect::SelectCommit(oid))
+                    }
+                }
+            },
+            NavLevel::File => {
+                let current = ctx
+                    .active_file
+                    .and_then(|path| ctx.files.iter().position(|f| f.path == path));
+                let target = jump_index(ctx.files.len(), current, jump)?;
+                let tr = target.transition?;
+                self.start_transition(tr, now);
+                Some(NavEffect::OpenFile {
+                    path: ctx.files[target.index].path.to_owned(),
+                    landing: FileLanding::Keep,
+                })
+            }
+            NavLevel::Hunk => {
+                let target = jump_index(ctx.hunks.len(), ctx.active_hunk, jump)?;
+                if let Some(tr) = target.transition {
+                    self.start_transition(tr, now);
+                }
+                Some(NavEffect::RevealHunk(target.index))
+            }
+            NavLevel::Line => match jump {
+                ListJump::Top => self.move_to_line(1, ctx, now),
+                ListJump::Bottom => self.move_to_line(ctx.line_count.max(1), ctx, now),
+                ListJump::PageDown => self.move_lines_by(i64::from(HALF_PAGE_LINES), ctx, now),
+                ListJump::PageUp => self.move_lines_by(-i64::from(HALF_PAGE_LINES), ctx, now),
+            },
+            NavLevel::Selection => {
+                let current = SelectionAction::ALL
+                    .iter()
+                    .position(|a| *a == self.selection_action);
+                let target = jump_index(SelectionAction::ALL.len(), current, jump)?;
+                if let Some(tr) = target.transition {
+                    self.start_transition(tr, now);
+                }
+                self.selection_action = SelectionAction::ALL[target.index];
                 None
             }
         }
@@ -1737,6 +1809,47 @@ impl NavState {
 enum SiblingDir {
     Next,
     Prev,
+}
+
+#[derive(Clone, Copy)]
+enum ListJump {
+    Top,
+    Bottom,
+    PageDown,
+    PageUp,
+}
+
+#[derive(Clone, Copy)]
+struct JumpTarget {
+    index: usize,
+    transition: Option<TransitionKind>,
+}
+
+fn jump_index(len: usize, current: Option<usize>, jump: ListJump) -> Option<JumpTarget> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    let cur = current.map(|idx| idx.min(last));
+    let target = match jump {
+        ListJump::Top => 0,
+        ListJump::Bottom => last,
+        ListJump::PageDown => cur.map_or(0, |idx| idx.saturating_add(HALF_PAGE_ITEMS).min(last)),
+        ListJump::PageUp => cur.map_or(last, |idx| idx.saturating_sub(HALF_PAGE_ITEMS)),
+    };
+    let transition = match cur {
+        Some(idx) if target > idx => Some(TransitionKind::SiblingNext),
+        Some(idx) if target < idx => Some(TransitionKind::SiblingPrev),
+        Some(_) => None,
+        None => Some(match jump {
+            ListJump::Top | ListJump::PageUp => TransitionKind::SiblingPrev,
+            ListJump::Bottom | ListJump::PageDown => TransitionKind::SiblingNext,
+        }),
+    };
+    Some(JumpTarget {
+        index: target,
+        transition,
+    })
 }
 
 fn step_slice<T>(items: &[T], is_current: impl Fn(&T) -> bool, dir: SiblingDir) -> Option<&T> {
@@ -2419,5 +2532,303 @@ mod tests {
             })
         );
         assert_eq!(model.siblings_below[0].stat, Some(FileStat::Binary));
+    }
+
+    #[test]
+    fn list_jump_keys_work_on_branches_and_files() {
+        let branches: Vec<String> = (0..8).map(|i| format!("branch-{i}")).collect();
+        let files = plain_files(&[
+            "src/0.rs", "src/1.rs", "src/2.rs", "src/3.rs", "src/4.rs", "src/5.rs", "src/6.rs",
+            "src/7.rs",
+        ]);
+        let mut ctx = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "branch-3",
+            commits: &[],
+            active_commit_oid: None,
+            files: &files,
+            active_file: Some("src/2.rs"),
+            hunks: &SAMPLE_HUNKS,
+            active_hunk: Some(0),
+            line_count: 100,
+            active_line: 20,
+        };
+        let mut nav = NavState::new();
+
+        // File level: G jumps to last file, gg jumps to first file, C-D / C-U jump by half-page.
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.0),
+            Some(NavEffect::OpenFile {
+                path: "src/7.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        ctx.active_file = Some("src/7.rs");
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.1),
+            None,
+            "already at last file"
+        );
+        assert_eq!(nav.on_g_press(&ctx, 1.2), None, "first g arms chord");
+        assert_eq!(
+            nav.on_g_press(&ctx, 1.3),
+            Some(NavEffect::OpenFile {
+                path: "src/0.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        ctx.active_file = Some("src/0.rs");
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 1.4),
+            Some(NavEffect::OpenFile {
+                path: "src/5.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        ctx.active_file = Some("src/5.rs");
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 1.5),
+            Some(NavEffect::OpenFile {
+                path: "src/0.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+
+        // Branches level: G / gg / C-D / C-U work on branches; Project root ignores them.
+        nav.on_key(NavKey::H, &ctx, 2.0);
+        assert_eq!(nav.level(), NavLevel::Target);
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 2.1),
+            Some(NavEffect::SelectBranch("branch-7".to_owned()))
+        );
+        ctx.active_branch = "branch-7";
+        assert_eq!(nav.on_g_press(&ctx, 2.2), None);
+        assert_eq!(
+            nav.on_g_press(&ctx, 2.3),
+            Some(NavEffect::SelectBranch("branch-0".to_owned()))
+        );
+        ctx.active_branch = "branch-0";
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 2.4),
+            Some(NavEffect::SelectBranch("branch-5".to_owned()))
+        );
+        ctx.active_branch = "branch-5";
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 2.5),
+            Some(NavEffect::SelectBranch("branch-0".to_owned()))
+        );
+
+        // Project root is not a list.
+        nav.on_key(NavKey::H, &ctx, 2.6);
+        assert_eq!(nav.level(), NavLevel::Project);
+        assert_eq!(nav.on_g_press(&ctx, 2.7), None);
+        assert_eq!(nav.on_g_press(&ctx, 2.8), None);
+        assert_eq!(nav.on_key(NavKey::Bottom, &ctx, 2.9), None);
+        assert_eq!(nav.on_key(NavKey::HalfPageDown, &ctx, 3.0), None);
+    }
+
+    #[test]
+    fn list_jump_keys_work_on_hunks_lines_and_selection() {
+        let branches = vec!["main".to_owned()];
+        let files = plain_files(&["src/main.rs"]);
+        let hunks = [
+            HunkItem {
+                line: 10,
+                summary: "fn h0()",
+            },
+            HunkItem {
+                line: 20,
+                summary: "fn h1()",
+            },
+            HunkItem {
+                line: 30,
+                summary: "fn h2()",
+            },
+            HunkItem {
+                line: 40,
+                summary: "fn h3()",
+            },
+            HunkItem {
+                line: 50,
+                summary: "fn h4()",
+            },
+            HunkItem {
+                line: 60,
+                summary: "fn h5()",
+            },
+            HunkItem {
+                line: 70,
+                summary: "fn h6()",
+            },
+        ];
+        let mut ctx = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "main",
+            commits: &[],
+            active_commit_oid: None,
+            files: &files,
+            active_file: Some("src/main.rs"),
+            hunks: &hunks,
+            active_hunk: Some(1),
+            line_count: 100,
+            active_line: 20,
+        };
+        let mut nav = NavState::new();
+
+        // Hunk level: G / gg / C-D / C-U jump within the file's hunks.
+        nav.on_key(NavKey::L, &ctx, 1.0);
+        assert_eq!(nav.level(), NavLevel::Hunk);
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.1),
+            Some(NavEffect::RevealHunk(6))
+        );
+        ctx.active_hunk = Some(6);
+        assert_eq!(nav.on_g_press(&ctx, 1.2), None);
+        assert_eq!(nav.on_g_press(&ctx, 1.3), Some(NavEffect::RevealHunk(0)));
+        ctx.active_hunk = Some(0);
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 1.4),
+            Some(NavEffect::RevealHunk(5))
+        );
+        ctx.active_hunk = Some(5);
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 1.5),
+            Some(NavEffect::RevealHunk(0))
+        );
+
+        // Line level: G / gg / C-D / C-U continue to jump lines.
+        nav.on_key(NavKey::L, &ctx, 2.0);
+        assert_eq!(nav.level(), NavLevel::Line);
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 2.1),
+            Some(NavEffect::FocusLine(100))
+        );
+        assert_eq!(nav.on_g_press(&ctx, 2.2), None);
+        assert_eq!(nav.on_g_press(&ctx, 2.3), Some(NavEffect::FocusLine(1)));
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 2.4),
+            Some(NavEffect::FocusLine(21))
+        );
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 2.5),
+            Some(NavEffect::FocusLine(1))
+        );
+
+        // Selection level: G / gg / C-D / C-U jump between selection actions.
+        nav.on_key(NavKey::V, &ctx, 3.0);
+        nav.on_key(NavKey::L, &ctx, 3.1);
+        assert_eq!(nav.level(), NavLevel::Selection);
+        assert_eq!(nav.selection_action(), SelectionAction::Comment);
+        assert_eq!(nav.on_key(NavKey::Bottom, &ctx, 3.2), None);
+        assert_eq!(nav.selection_action(), SelectionAction::CustomSkill);
+        assert_eq!(nav.on_g_press(&ctx, 3.3), None);
+        assert_eq!(nav.on_g_press(&ctx, 3.4), None);
+        assert_eq!(nav.selection_action(), SelectionAction::Comment);
+        assert_eq!(nav.on_key(NavKey::HalfPageDown, &ctx, 3.5), None);
+        assert_eq!(nav.selection_action(), SelectionAction::CustomSkill);
+        assert_eq!(nav.on_key(NavKey::HalfPageUp, &ctx, 3.6), None);
+        assert_eq!(nav.selection_action(), SelectionAction::Comment);
+    }
+
+    #[test]
+    fn list_jump_keys_work_on_commits_and_extend_visual_commit_range() {
+        let branches = vec!["main".to_owned()];
+        let commits = vec![
+            CommitItem {
+                oid: "c6",
+                short_oid: "c6",
+                subject: "Six",
+            },
+            CommitItem {
+                oid: "c5",
+                short_oid: "c5",
+                subject: "Five",
+            },
+            CommitItem {
+                oid: "c4",
+                short_oid: "c4",
+                subject: "Four",
+            },
+            CommitItem {
+                oid: "c3",
+                short_oid: "c3",
+                subject: "Three",
+            },
+            CommitItem {
+                oid: "c2",
+                short_oid: "c2",
+                subject: "Two",
+            },
+            CommitItem {
+                oid: "c1",
+                short_oid: "c1",
+                subject: "One",
+            },
+            CommitItem {
+                oid: "c0",
+                short_oid: "c0",
+                subject: "Zero",
+            },
+        ];
+        let files = plain_files(&["src/main.rs"]);
+        let mut ctx = sample_ctx(&branches, &commits, &files);
+        ctx.active_commit_oid = Some("c5");
+        let mut nav = NavState::new();
+
+        nav.on_key(NavKey::H, &ctx, 1.0);
+        nav.on_key(NavKey::Tab, &ctx, 1.1);
+        assert_eq!(nav.target_view(), TargetView::Commits);
+
+        // Plain jump without visual mode selects the target commit directly.
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.2),
+            Some(NavEffect::SelectCommit("c0".to_owned()))
+        );
+        ctx.active_commit_oid = Some("c0");
+        assert_eq!(nav.on_g_press(&ctx, 1.3), None);
+        assert_eq!(
+            nav.on_g_press(&ctx, 1.4),
+            Some(NavEffect::SelectCommit("c6".to_owned()))
+        );
+        ctx.active_commit_oid = Some("c6");
+
+        // With V visual mode anchored at c6, C-D / G / gg extend the commit range.
+        nav.on_key(NavKey::V, &ctx, 1.5);
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 1.6),
+            Some(NavEffect::SelectCommitRange {
+                anchor_oid: "c6".to_owned(),
+                target_oid: "c1".to_owned(),
+            })
+        );
+        ctx.active_commit_oid = Some("c1");
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.7),
+            Some(NavEffect::SelectCommitRange {
+                anchor_oid: "c6".to_owned(),
+                target_oid: "c0".to_owned(),
+            })
+        );
+        ctx.active_commit_oid = Some("c0");
+        assert_eq!(nav.on_g_press(&ctx, 1.8), None);
+        assert_eq!(
+            nav.on_g_press(&ctx, 1.9),
+            Some(NavEffect::SelectCommitRange {
+                anchor_oid: "c6".to_owned(),
+                target_oid: "c6".to_owned(),
+            })
+        );
+
+        // Switching levels clears a pending single g press so it does not leak across levels.
+        assert_eq!(nav.on_g_press(&ctx, 2.0), None);
+        nav.on_key(NavKey::L, &ctx, 2.1);
+        assert_eq!(nav.level(), NavLevel::File);
+        assert_eq!(
+            nav.on_g_press(&ctx, 2.2),
+            None,
+            "first g after level switch arms a fresh chord instead of firing gg"
+        );
     }
 }

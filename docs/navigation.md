@@ -54,10 +54,12 @@ Project (current root)
 | `H` | Move left to the parent level. |
 | `L` | Move right into the child level (File -> Hunk -> Line -> Selection). |
 | `J` / `K` | Move down / up between siblings at the current level, or extend a selection in visual mode. |
+| `gg` / `G` (`Home` / `End`) | Jump to the first / last item in the current list (branches, commits, files, hunks, lines, or selection actions), extending visual range when active. |
+| `Ctrl+D` / `Ctrl+U` (`PageDown` / `PageUp`) | Jump half a page down / up in the current list, extending visual range when active. |
 | `Tab` / `Shift+Tab` | Cycle forward / backward through views at the current level, wrapping at both ends. |
 | `V` | Toggle visual range selection where supported (commit range in Commits view; line range at Line level). |
 
-At the **Line** level, additional Vim-style motions (`Ctrl+D` / `Ctrl+U`, `gg` / `G`) apply while staying consistent with the level/view model.
+All list motions (`J` / `K`, `Ctrl+D` / `Ctrl+U`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp`) apply consistently to every list level while staying aligned with the level/view model.
 
 ## Per-view extra keys and selection actions
 

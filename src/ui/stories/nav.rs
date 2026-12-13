@@ -224,6 +224,20 @@ impl Fixture {
     }
 
     fn apply_key(&mut self, key: NavKey, now: f64) {
+        let effect = self.with_ctx(|nav, ctx| nav.on_key(key, ctx, now));
+        if let Some(effect) = effect {
+            self.apply_effect(effect);
+        }
+    }
+
+    fn apply_g(&mut self, now: f64) {
+        let effect = self.with_ctx(|nav, ctx| nav.on_g_press(ctx, now));
+        if let Some(effect) = effect {
+            self.apply_effect(effect);
+        }
+    }
+
+    fn with_ctx<R>(&mut self, f: impl FnOnce(&mut NavState, &NavContext<'_>) -> R) -> R {
         let commits: Vec<CommitItem<'_>> = self
             .commits
             .iter()
@@ -246,63 +260,64 @@ impl Fixture {
             line_count: 140,
             active_line: self.active_line,
         };
-        if let Some(effect) = self.nav.on_key(key, &ctx, now) {
-            match effect {
-                NavEffect::SelectBranch(branch) => {
-                    if let Some(idx) = self.branches.iter().position(|b| b == &branch) {
-                        self.active_branch = idx;
-                    }
+        f(&mut self.nav, &ctx)
+    }
+
+    fn apply_effect(&mut self, effect: NavEffect) {
+        match effect {
+            NavEffect::SelectBranch(branch) => {
+                if let Some(idx) = self.branches.iter().position(|b| b == &branch) {
+                    self.active_branch = idx;
                 }
-                NavEffect::SelectCommit(oid) => {
-                    if let Some(idx) = self.commits.iter().position(|c| c.0 == oid) {
-                        self.active_commit = idx;
-                    }
+            }
+            NavEffect::SelectCommit(oid) => {
+                if let Some(idx) = self.commits.iter().position(|c| c.0 == oid) {
+                    self.active_commit = idx;
                 }
-                NavEffect::SelectCommitRange { target_oid, .. } => {
-                    if let Some(idx) = self.commits.iter().position(|c| c.0 == target_oid) {
-                        self.active_commit = idx;
-                    }
+            }
+            NavEffect::SelectCommitRange { target_oid, .. } => {
+                if let Some(idx) = self.commits.iter().position(|c| c.0 == target_oid) {
+                    self.active_commit = idx;
                 }
-                NavEffect::RestoreBranchCompare => {}
-                NavEffect::OpenFile { path, landing } => {
-                    if let Some(idx) = self.files.iter().position(|f| f.path == path) {
-                        self.active_file = idx;
-                    }
-                    match landing {
-                        FileLanding::FirstHunk => self.active_hunk = 0,
-                        FileLanding::LastHunk => self.active_hunk = 2,
-                        FileLanding::Keep => {}
-                    }
+            }
+            NavEffect::RestoreBranchCompare => {}
+            NavEffect::OpenFile { path, landing } => {
+                if let Some(idx) = self.files.iter().position(|f| f.path == path) {
+                    self.active_file = idx;
                 }
-                NavEffect::SetFileView {
-                    anchor_line,
-                    focus_hunk,
-                    ..
-                } => {
-                    if let Some(idx) = focus_hunk {
-                        self.active_hunk = idx;
-                    }
-                    self.active_line = anchor_line;
+                match landing {
+                    FileLanding::FirstHunk => self.active_hunk = 0,
+                    FileLanding::LastHunk => self.active_hunk = 2,
+                    FileLanding::Keep => {}
                 }
-                NavEffect::RevealHunk(idx) => self.active_hunk = idx,
-                NavEffect::FocusLine(line) => self.active_line = line,
-                NavEffect::OpenComment {
-                    start_line,
-                    end_line,
-                } => {
-                    self.notice =
-                        Some(format!("Comment draft opened on L{start_line}-L{end_line}"));
+            }
+            NavEffect::SetFileView {
+                anchor_line,
+                focus_hunk,
+                ..
+            } => {
+                if let Some(idx) = focus_hunk {
+                    self.active_hunk = idx;
                 }
-                NavEffect::InvokeSkill {
-                    action,
-                    start_line,
-                    end_line,
-                } => {
-                    self.notice = Some(format!(
-                        "{} triggered on L{start_line}-L{end_line}",
-                        action.label()
-                    ));
-                }
+                self.active_line = anchor_line;
+            }
+            NavEffect::RevealHunk(idx) => self.active_hunk = idx,
+            NavEffect::FocusLine(line) => self.active_line = line,
+            NavEffect::OpenComment {
+                start_line,
+                end_line,
+            } => {
+                self.notice = Some(format!("Comment draft opened on L{start_line}-L{end_line}"));
+            }
+            NavEffect::InvokeSkill {
+                action,
+                start_line,
+                end_line,
+            } => {
+                self.notice = Some(format!(
+                    "{} triggered on L{start_line}-L{end_line}",
+                    action.label()
+                ));
             }
         }
     }
@@ -315,12 +330,16 @@ impl StoryState for Fixture {
             self.nav.reveal_at(now);
             self.initialized = true;
         }
-        ui.label("Press H / J / K / L / Tab / V / Enter / Esc or click buttons below.");
+        ui.label("Press H / J / K / L / gg / G / Ctrl+U / Ctrl+D / Tab / V / Enter / Esc or click buttons below.");
         ui.horizontal_wrapped(|ui| {
             for key in [
                 NavKey::H,
+                NavKey::Top,
+                NavKey::HalfPageUp,
                 NavKey::K,
                 NavKey::J,
+                NavKey::HalfPageDown,
+                NavKey::Bottom,
                 NavKey::L,
                 NavKey::ShiftTab,
                 NavKey::Tab,
@@ -333,8 +352,10 @@ impl StoryState for Fixture {
                 }
             }
         });
-        if let Some(key) = read_story_key(ui.ctx()) {
-            self.apply_key(key, now);
+        match read_story_input(ui.ctx()) {
+            Some(StoryNavInput::Key(key)) => self.apply_key(key, now),
+            Some(StoryNavInput::G) => self.apply_g(now),
+            None => {}
         }
 
         let width = ui.available_width().max(620.0);
@@ -397,34 +418,60 @@ impl StoryState for Fixture {
     }
 }
 
-fn read_story_key(ctx: &egui::Context) -> Option<NavKey> {
-    let key = ctx.input(|input| {
+enum StoryNavInput {
+    Key(NavKey),
+    G,
+}
+
+fn read_story_input(ctx: &egui::Context) -> Option<StoryNavInput> {
+    let captured = ctx.input(|input| {
         if input.key_pressed(egui::Key::H) {
-            Some(NavKey::H)
+            Some(StoryNavInput::Key(NavKey::H))
         } else if input.key_pressed(egui::Key::J) {
-            Some(NavKey::J)
+            Some(StoryNavInput::Key(NavKey::J))
         } else if input.key_pressed(egui::Key::K) {
-            Some(NavKey::K)
+            Some(StoryNavInput::Key(NavKey::K))
         } else if input.key_pressed(egui::Key::L) {
-            Some(NavKey::L)
+            Some(StoryNavInput::Key(NavKey::L))
         } else if input.key_pressed(egui::Key::Tab) {
-            Some(if input.modifiers.shift {
+            Some(StoryNavInput::Key(if input.modifiers.shift {
                 NavKey::ShiftTab
             } else {
                 NavKey::Tab
-            })
+            }))
         } else if input.key_pressed(egui::Key::V) {
-            Some(NavKey::V)
+            Some(StoryNavInput::Key(NavKey::V))
+        } else if input.key_pressed(egui::Key::G) {
+            Some(if input.modifiers.shift {
+                StoryNavInput::Key(NavKey::Bottom)
+            } else {
+                StoryNavInput::G
+            })
+        } else if input.key_pressed(egui::Key::Home) {
+            Some(StoryNavInput::Key(NavKey::Top))
+        } else if input.key_pressed(egui::Key::End) {
+            Some(StoryNavInput::Key(NavKey::Bottom))
+        } else if input.modifiers.ctrl && input.key_pressed(egui::Key::D)
+            || input.key_pressed(egui::Key::PageDown)
+        {
+            Some(StoryNavInput::Key(NavKey::HalfPageDown))
+        } else if input.modifiers.ctrl && input.key_pressed(egui::Key::U)
+            || input.key_pressed(egui::Key::PageUp)
+        {
+            Some(StoryNavInput::Key(NavKey::HalfPageUp))
         } else if input.key_pressed(egui::Key::Enter) {
-            Some(NavKey::Enter)
+            Some(StoryNavInput::Key(NavKey::Enter))
         } else if input.key_pressed(egui::Key::Escape) {
-            Some(NavKey::Escape)
+            Some(StoryNavInput::Key(NavKey::Escape))
         } else {
             None
         }
     });
-    if matches!(key, Some(NavKey::Tab | NavKey::ShiftTab)) {
+    if matches!(
+        captured,
+        Some(StoryNavInput::Key(NavKey::Tab | NavKey::ShiftTab))
+    ) {
         ctx.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
     }
-    key
+    captured
 }

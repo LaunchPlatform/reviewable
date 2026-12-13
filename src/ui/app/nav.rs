@@ -607,6 +607,8 @@ impl crate::ui::ReviewApp {
                     egui::Key::Tab if shift_only => Some(Cmd::NavKey(NavKey::ShiftTab)),
                     egui::Key::G if shift_only => Some(Cmd::NavKey(NavKey::Bottom)),
                     egui::Key::G if plain => Some(Cmd::NavG),
+                    egui::Key::Home if plain => Some(Cmd::NavKey(NavKey::Top)),
+                    egui::Key::End if plain => Some(Cmd::NavKey(NavKey::Bottom)),
                     egui::Key::D if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageDown)),
                     egui::Key::U if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageUp)),
                     egui::Key::PageDown if plain => Some(Cmd::NavKey(NavKey::HalfPageDown)),
@@ -1696,5 +1698,76 @@ mod tests {
             vec![egui::ViewportCommand::Fullscreen(true)],
             "re-entering while exiting OS fullscreen must send Fullscreen(true) instead of assuming PreExisting"
         );
+    }
+
+    #[test]
+    fn gg_shift_g_home_end_and_page_keys_navigate_non_line_lists() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        // Enter Hunk level (3 hunks from `regions_diff(3)`).
+        app.apply_nav_key(NavKey::L, 1.0);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        let first_hunk_line = app.hunk_at;
+
+        // Shift+G jumps to the last hunk in the file.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::G, egui::Modifiers::SHIFT)],
+            1.1,
+        );
+        let last_hunk_line = app.hunk_at;
+        assert!(
+            last_hunk_line > first_hunk_line,
+            "Shift+G moved to last hunk: {first_hunk_line} -> {last_hunk_line}"
+        );
+
+        // Two plain `g` presses jump back to the first hunk.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::G, egui::Modifiers::NONE)],
+            1.2,
+        );
+        assert_eq!(app.hunk_at, last_hunk_line, "first g only arms the chord");
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::G, egui::Modifiers::NONE)],
+            1.3,
+        );
+        assert_eq!(app.hunk_at, first_hunk_line, "gg moved back to first hunk");
+
+        // End / Home also jump to bottom / top of the hunk list.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::End, egui::Modifiers::NONE)],
+            1.4,
+        );
+        assert_eq!(app.hunk_at, last_hunk_line);
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Home, egui::Modifiers::NONE)],
+            1.5,
+        );
+        assert_eq!(app.hunk_at, first_hunk_line);
+
+        // PageDown / PageUp jump down / up in the hunk list.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::PageDown, egui::Modifiers::NONE)],
+            1.6,
+        );
+        assert_eq!(app.hunk_at, last_hunk_line);
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::PageUp, egui::Modifiers::NONE)],
+            1.7,
+        );
+        assert_eq!(app.hunk_at, first_hunk_line);
     }
 }

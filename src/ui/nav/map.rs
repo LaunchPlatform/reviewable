@@ -683,8 +683,12 @@ fn paint_rolling_wheel(
         wheel_rect.center(),
         egui::vec2(wheel_rect.width() - 4.0, reticle_h),
     );
-    let step_flash =
-        flash_strength(model.key_flash, NavKey::J).max(flash_strength(model.key_flash, NavKey::K));
+    let step_flash = flash_strength(model.key_flash, NavKey::J)
+        .max(flash_strength(model.key_flash, NavKey::K))
+        .max(flash_strength(model.key_flash, NavKey::Top))
+        .max(flash_strength(model.key_flash, NavKey::Bottom))
+        .max(flash_strength(model.key_flash, NavKey::HalfPageUp))
+        .max(flash_strength(model.key_flash, NavKey::HalfPageDown));
     let reticle_fill = lerp_color(
         palette.reticle_bg,
         Palette::faded(palette.accent, 0.36),
