@@ -237,10 +237,12 @@ pub(in crate::ui) fn sidebar(
                     line: hit.line,
                     start: hit.start,
                 }),
-                searching: search_wait.map(|wait| SearchProgressView {
-                    detail: &wait.detail,
-                    fraction: wait.fraction,
-                }),
+                searching: search_wait
+                    .filter(|wait| wait.progress_visible())
+                    .map(|wait| SearchProgressView {
+                        detail: &wait.detail,
+                        fraction: wait.fraction,
+                    }),
                 focus: search.focus,
             }),
         },
@@ -403,25 +405,6 @@ pub(in crate::ui) fn open_progress_banner(
     };
     if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
         cmds.push(Cmd::CancelOpen);
-    }
-}
-
-/// Draws the background project-search progress banner and queues cancellation when requested.
-pub(in crate::ui) fn search_progress_banner(
-    ui: &mut egui::Ui,
-    title: &str,
-    detail: &str,
-    fraction: Option<f32>,
-    cmds: &mut Vec<Cmd>,
-) {
-    let props = crate::ui::progress::ProgressProps {
-        title,
-        detail,
-        fraction,
-        cancel_label: Some("Cancel"),
-    };
-    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
-        cmds.push(Cmd::GlobalSearch(GlobalSearchCmd::Cancel));
     }
 }
 

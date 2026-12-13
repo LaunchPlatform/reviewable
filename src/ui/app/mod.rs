@@ -32,6 +32,14 @@ pub(super) use picker::FolderBrowse;
 pub(super) use session::branch_diff_endpoints;
 pub(super) use session::selected_path;
 
+/// Wait briefly after the last keystroke before starting a project search.
+pub(in crate::ui) const SEARCH_DEBOUNCE: std::time::Duration =
+    std::time::Duration::from_millis(200);
+
+/// Only show inline search progress if a scan takes longer than this threshold.
+pub(in crate::ui) const SEARCH_PROGRESS_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(150);
+
 impl super::ReviewApp {
     /// Creates a new [`Self`], immediately opening `path` if provided.
     pub fn new(path: Option<String>) -> Self {
@@ -85,6 +93,7 @@ impl super::ReviewApp {
             find: super::find::FindState::default(),
             find_frame: None,
             global_search: super::GlobalSearchState::default(),
+            search_debounce: None,
             search_wait: None,
             search_generation: 0,
             analysis_wait: None,
@@ -780,7 +789,10 @@ impl super::ReviewApp {
             || self.highlight_wait.is_some()
             || self.index_wait.is_some()
             || self.open_wait.is_some()
-            || self.search_wait.is_some()
+            || self
+                .search_wait
+                .as_ref()
+                .is_some_and(super::SearchWait::progress_visible)
             || self.hover_probe.is_some()
             || !cmds.is_empty()
         {
@@ -948,17 +960,6 @@ impl super::ReviewApp {
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     events::open_progress_banner(ui, &title, stage, fraction, &mut cmds);
-                });
-        }
-        if let Some((title, detail, fraction)) = self
-            .search_wait
-            .as_ref()
-            .map(|wait| (wait.title.clone(), wait.detail.clone(), wait.fraction))
-        {
-            egui::Panel::top("search-progress")
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| {
-                    events::search_progress_banner(ui, &title, &detail, fraction, &mut cmds);
                 });
         }
         let ask = self
@@ -2204,7 +2205,102 @@ mod global_search_tests {
     }
 
     #[test]
-    fn project_search_runs_asynchronously_lists_grouped_results_and_opens_clicked_match() {
+    fn typing_debounces_search_and_delays_inline_progress_without_top_banner() {
+        let repo = make_repo("global-search-debounce");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        app.side_tab = SideTab::Search;
+
+        // Rapid typing schedules a debounced search instead of spawning a worker per keystroke.
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+            "s".to_owned(),
+        )));
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+            "sh".to_owned(),
+        )));
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+            "shared_token".to_owned(),
+        )));
+        assert!(
+            app.search_wait.is_none(),
+            "typing must debounce before starting a background search"
+        );
+        assert!(
+            app.search_debounce.is_some(),
+            "typing should schedule a debounce deadline"
+        );
+
+        let typing_texts = run_frame(&mut app, &ctx, 0.0, Vec::new());
+        assert!(
+            !typing_texts.iter().any(|text| text == "Searching project"),
+            "typing must never pop up a top-level progress banner"
+        );
+        assert!(
+            !typing_texts.iter().any(|text| text == "Cancel"),
+            "no progress UI should flash during typing debounce"
+        );
+
+        // Once the debounce deadline elapses, one background search runs and populates results.
+        app.search_debounce = Some(
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_millis(1))
+                .expect("instant subtraction"),
+        );
+        app.poll_background(&ctx);
+        assert!(
+            app.search_debounce.is_none(),
+            "debounce deadline should clear when search starts"
+        );
+        wait_for_search(&mut app, &ctx);
+        assert_eq!(app.global_search.results.total_matches, 3);
+
+        // Hold an in-flight channel deterministically to verify fast-vs-slow progress visibility.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.search_wait = Some(crate::ui::SearchWait {
+            generation: app.search_generation.saturating_add(1),
+            started_at: std::time::Instant::now(),
+            detail: "42 / 200 files · 5 matches".to_owned(),
+            fraction: Some(0.21),
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rx,
+        });
+
+        // Below SEARCH_PROGRESS_DELAY, fast searches do not flash any progress indicator.
+        let fast_texts = run_frame(&mut app, &ctx, 0.05, Vec::new());
+        assert!(
+            !fast_texts.iter().any(|text| text == "Searching project"),
+            "must never show a top-level Searching project banner"
+        );
+        assert!(
+            !fast_texts.iter().any(|text| text == "Cancel"),
+            "fast searches must not flash inline progress before the visibility delay"
+        );
+
+        // Past SEARCH_PROGRESS_DELAY, inline sidebar progress + Cancel appear (still no top banner).
+        if let Some(wait) = &mut app.search_wait {
+            wait.started_at = std::time::Instant::now()
+                .checked_sub(super::SEARCH_PROGRESS_DELAY + std::time::Duration::from_millis(50))
+                .expect("instant subtraction");
+        }
+        let slow_texts = run_frame(&mut app, &ctx, 0.25, Vec::new());
+        assert!(
+            !slow_texts.iter().any(|text| text == "Searching project"),
+            "slow search progress stays inline in the sidebar instead of a top banner"
+        );
+        assert!(
+            slow_texts
+                .iter()
+                .any(|text| text == "42 / 200 files · 5 matches"),
+            "slow search should show inline progress detail, got {slow_texts:?}"
+        );
+        assert!(
+            slow_texts.iter().any(|text| text == "Cancel"),
+            "slow search should show an inline Cancel button, got {slow_texts:?}"
+        );
+    }
+
+    #[test]
+    fn completed_search_lists_grouped_results_and_opens_clicked_match() {
         let repo = make_repo("global-search-e2e");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(Some(repo.display().to_string()));
@@ -2213,25 +2309,9 @@ mod global_search_tests {
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
             "shared_token".to_owned(),
         )));
-        assert!(
-            app.search_wait.is_some(),
-            "project search must run on a background worker thread"
-        );
-
-        // While running, the progress banner with Cancel is rendered.
-        let progress_texts = run_frame(&mut app, &ctx, 0.0, Vec::new());
-        assert!(
-            progress_texts
-                .iter()
-                .any(|text| text == "Searching project"),
-            "progress banner should show while searching, got {progress_texts:?}"
-        );
-        assert!(
-            progress_texts.iter().any(|text| text == "Cancel"),
-            "progress banner should offer Cancel while searching, got {progress_texts:?}"
-        );
-
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
         wait_for_search(&mut app, &ctx);
+
         assert_eq!(app.global_search.results.total_matches, 3);
         let paths: Vec<&str> = app
             .global_search
@@ -2242,7 +2322,7 @@ mod global_search_tests {
             .collect();
         assert_eq!(paths, ["README.md", "src/alpha.rs", "src/beta.rs"]);
 
-        let rendered = run_frame(&mut app, &ctx, 0.1, Vec::new());
+        let rendered = run_frame(&mut app, &ctx, 0.3, Vec::new());
         assert!(
             rendered
                 .iter()
@@ -2292,17 +2372,28 @@ mod global_search_tests {
         let mut app = ReviewApp::new(Some(repo.display().to_string()));
         app.side_tab = SideTab::Search;
 
-        // First search completes and populates results.
+        // First search completes via explicit Submit (runs immediately without debounce).
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
             "shared_token".to_owned(),
         )));
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
+        assert!(
+            app.search_wait.is_some(),
+            "explicit submit should bypass debounce and start immediately"
+        );
         wait_for_search(&mut app, &ctx);
         assert_eq!(app.global_search.results.total_matches, 3);
 
-        // Start a second search, then immediately cancel it.
+        // Start a second search, advance past the progress delay, then cancel it.
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
             "helper".to_owned(),
         )));
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
+        if let Some(wait) = &mut app.search_wait {
+            wait.started_at = std::time::Instant::now()
+                .checked_sub(super::SEARCH_PROGRESS_DELAY + std::time::Duration::from_millis(50))
+                .expect("instant subtraction");
+        }
         let cancel_flag = std::sync::Arc::clone(
             &app.search_wait
                 .as_ref()
@@ -2318,11 +2409,15 @@ mod global_search_tests {
             app.search_wait.is_none(),
             "cancel must dismiss the progress UI immediately"
         );
+        assert!(
+            app.search_debounce.is_none(),
+            "cancel must clear any pending debounce timer"
+        );
 
         let after_cancel = run_frame(&mut app, &ctx, 0.2, Vec::new());
         assert!(
-            !after_cancel.iter().any(|text| text == "Searching project"),
-            "progress banner must not paint after cancel"
+            !after_cancel.iter().any(|text| text == "Cancel"),
+            "inline progress Cancel button must not paint after cancel"
         );
         assert_eq!(
             app.global_search.results.total_matches, 3,

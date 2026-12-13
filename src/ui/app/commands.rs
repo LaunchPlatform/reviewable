@@ -137,7 +137,7 @@ impl crate::ui::ReviewApp {
                     self.cancel_global_search();
                     self.global_search.clear_results();
                 } else {
-                    self.start_global_search();
+                    self.schedule_global_search();
                 }
             }
             crate::ui::GlobalSearchCmd::ToggleCase => {
@@ -158,13 +158,13 @@ impl crate::ui::ReviewApp {
             crate::ui::GlobalSearchCmd::IncludeChanged(include) => {
                 self.global_search.include = include;
                 if !self.global_search.query.is_empty() {
-                    self.start_global_search();
+                    self.schedule_global_search();
                 }
             }
             crate::ui::GlobalSearchCmd::ExcludeChanged(exclude) => {
                 self.global_search.exclude = exclude;
                 if !self.global_search.query.is_empty() {
-                    self.start_global_search();
+                    self.schedule_global_search();
                 }
             }
             crate::ui::GlobalSearchCmd::Submit => {

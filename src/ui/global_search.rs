@@ -8,8 +8,8 @@ use std::collections::HashSet;
 use super::file_icons::EntryKind;
 use super::file_icons::SETI_FAMILY;
 use super::file_icons::file_icon;
-use super::kit::narrow_f32;
 use super::kit::phosphor_icon;
+use super::progress;
 use crate::search::FileSearchResults;
 use crate::search::MatchCase;
 use crate::search::MatchWord;
@@ -144,7 +144,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &GlobalSearchProps<'_>) -> G
 
     ui.add_space(4.0);
     paint_summary_row(ui, repo, &mut report);
-    ui.separator();
+    paint_progress_divider(ui, repo.searching);
     paint_results(ui, repo, &mut report);
 
     report
@@ -358,48 +358,77 @@ fn paint_summary_row(
     repo: &GlobalSearchRepo<'_>,
     report: &mut GlobalSearchReport,
 ) {
-    if let Some(progress) = repo.searching {
-        egui::Sides::new().shrink_left().show(
-            ui,
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                paint_inline_spinner(ui);
-                let label = if progress.detail.is_empty() {
-                    "Searching…"
-                } else {
-                    progress.detail
-                };
-                ui.label(egui::RichText::new(label).small().weak());
-            },
-            |ui| {
-                if ui
-                    .small_button("Cancel")
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    report.events.push(GlobalSearchEvent::Cancel);
-                }
-            },
-        );
+    const SUMMARY_ROW_HEIGHT: f32 = 22.0;
+    let width = ui.available_width().max(0.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, SUMMARY_ROW_HEIGHT),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_height(SUMMARY_ROW_HEIGHT);
+            if let Some(progress) = repo.searching {
+                egui::Sides::new().shrink_left().show(
+                    ui,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        progress::paint_spinner(ui, 11.0);
+                        let label = if progress.detail.is_empty() {
+                            "Searching…"
+                        } else {
+                            progress.detail
+                        };
+                        ui.label(egui::RichText::new(label).small().weak());
+                    },
+                    |ui| {
+                        if ui
+                            .small_button("Cancel")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            report.events.push(GlobalSearchEvent::Cancel);
+                        }
+                    },
+                );
+                return;
+            }
+
+            if repo.query.is_empty() {
+                ui.label(
+                    egui::RichText::new("Type to search across all project files.")
+                        .small()
+                        .weak(),
+                );
+                return;
+            }
+
+            if repo.searched_query.is_empty() {
+                return;
+            }
+
+            let summary = format_summary(repo.results);
+            ui.label(egui::RichText::new(summary).small().weak());
+        },
+    );
+}
+
+/// Fixed-height divider between the search summary and results.
+///
+/// While a slow search is running, paints a thin progress bar in the exact same
+/// slot so showing or hiding progress never shifts the layout.
+fn paint_progress_divider(ui: &mut egui::Ui, searching: Option<SearchProgressView<'_>>) {
+    const STRIP_HEIGHT: f32 = 6.0;
+    const BAR_HEIGHT: f32 = 2.5;
+    let width = ui.available_width().max(0.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, STRIP_HEIGHT), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
         return;
     }
-
-    if repo.query.is_empty() {
-        ui.label(
-            egui::RichText::new("Type to search across all project files.")
-                .small()
-                .weak(),
-        );
-        return;
+    if let Some(view) = searching {
+        let bar_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(width, BAR_HEIGHT));
+        progress::paint_bar_in_rect(ui, bar_rect, view.fraction);
+    } else {
+        let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        ui.painter().hline(rect.x_range(), rect.center().y, stroke);
     }
-
-    if repo.searched_query.is_empty() {
-        ui.label(egui::RichText::new("Press Enter to search.").small().weak());
-        return;
-    }
-
-    let summary = format_summary(repo.results);
-    ui.label(egui::RichText::new(summary).small().weak());
 }
 
 fn format_summary(results: &ProjectSearchResults) -> String {
@@ -871,30 +900,6 @@ fn selectable_icon_button(
     response
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-fn paint_inline_spinner(ui: &mut egui::Ui) {
-    const SIZE: f32 = 11.0;
-    const POINTS: u32 = 10;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let time = ui.input(|input| input.time);
-    let radius = (SIZE * 0.5) - 1.5;
-    let start = time * std::f64::consts::TAU;
-    let sweep = 240f64.to_radians();
-    let points: Vec<egui::Pos2> = (0..POINTS)
-        .map(|index| {
-            let angle = start + sweep * (f64::from(index) / f64::from(POINTS));
-            let (sin, cos) = angle.sin_cos();
-            rect.center() + radius * egui::vec2(narrow_f32(cos), narrow_f32(sin))
-        })
-        .collect();
-    ui.painter().add(egui::Shape::line(
-        points,
-        egui::Stroke::new(1.5, ui.visuals().weak_text_color()),
-    ));
 }
 
 #[cfg(test)]

@@ -102,6 +102,7 @@ pub struct ReviewApp {
     /// Code viewport from the last paint, so the find bar can float on it.
     find_frame: Option<text_view::PaneFrame>,
     global_search: GlobalSearchState,
+    search_debounce: Option<std::time::Instant>,
     search_wait: Option<SearchWait>,
     search_generation: u64,
     analysis_wait: Option<AnalysisWait>,
@@ -224,11 +225,17 @@ enum SearchUpdate {
 
 struct SearchWait {
     generation: u64,
-    title: String,
+    started_at: std::time::Instant,
     detail: String,
     fraction: Option<f32>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<SearchUpdate>,
+}
+
+impl SearchWait {
+    fn progress_visible(&self) -> bool {
+        self.started_at.elapsed() >= app::SEARCH_PROGRESS_DELAY
+    }
 }
 
 impl std::fmt::Debug for ReviewApp {

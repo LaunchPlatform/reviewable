@@ -226,6 +226,7 @@ fn format_search_progress(progress: crate::search::SearchProgress) -> (String, O
 
 impl crate::ui::ReviewApp {
     pub(super) fn cancel_global_search(&mut self) {
+        self.search_debounce = None;
         if let Some(wait) = self.search_wait.take() {
             wait.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -233,7 +234,24 @@ impl crate::ui::ReviewApp {
         self.search_generation = self.search_generation.saturating_add(1);
     }
 
+    /// Schedules a project search after a short debounce window while the user types.
+    pub(super) fn schedule_global_search(&mut self) {
+        self.cancel_global_search();
+        if self.session.is_none() {
+            return;
+        }
+        if self.global_search.query.is_empty() {
+            self.global_search.clear_results();
+            return;
+        }
+        self.search_debounce = Some(std::time::Instant::now() + super::SEARCH_DEBOUNCE);
+        if let Some(ctx) = &self.repaint_ctx {
+            ctx.request_repaint_after(super::SEARCH_DEBOUNCE);
+        }
+    }
+
     pub(super) fn start_global_search(&mut self) {
+        self.search_debounce = None;
         if let Some(previous) = self.search_wait.take() {
             previous
                 .cancel
@@ -285,7 +303,7 @@ impl crate::ui::ReviewApp {
             Ok(_) => {
                 self.search_wait = Some(crate::ui::SearchWait {
                     generation,
-                    title: "Searching project".to_owned(),
+                    started_at: std::time::Instant::now(),
                     detail: "Collecting files…".to_owned(),
                     fraction: None,
                     cancel,
@@ -300,6 +318,16 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn poll_search(&mut self, ctx: &egui::Context) {
+        if let Some(deadline) = self.search_debounce {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                self.search_debounce = None;
+                self.start_global_search();
+            } else {
+                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+            }
+        }
+
         let mut updates = Vec::new();
         let mut disconnected = false;
         let generation = {
@@ -354,8 +382,14 @@ impl crate::ui::ReviewApp {
             return;
         }
 
-        if self.search_wait.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(40));
+        if let Some(wait) = &self.search_wait {
+            let remaining = super::SEARCH_PROGRESS_DELAY.saturating_sub(wait.started_at.elapsed());
+            let delay = if remaining.is_zero() {
+                Duration::from_millis(40)
+            } else {
+                remaining.min(Duration::from_millis(40))
+            };
+            ctx.request_repaint_after(delay);
         }
     }
 
