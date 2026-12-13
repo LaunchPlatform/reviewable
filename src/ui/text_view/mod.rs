@@ -129,6 +129,8 @@ pub(super) struct PaintEnv<'a> {
     minimap: Option<&'a super::minimap::MinimapData>,
     minimap_load_state: super::minimap::MinimapLoadState,
     active_hunk_line: u32,
+    /// `0.0..=1.0` arrival highlight on `active_hunk_line`. Zero means the flash has faded.
+    hunk_flash: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +170,9 @@ pub(super) struct CenterPaint<'a> {
     /// Hover toolbar rect. The wheel over it belongs to the code scroll.
     pub(super) hover_bar: Option<egui::Rect>,
     pub(super) minimap_load_state: super::minimap::MinimapLoadState,
+    pub(super) hunk_flash: f32,
+    /// Hunk source line the mini-map flash is lighting. Ignored when `hunk_flash` is zero.
+    pub(super) minimap_flash_line: u32,
 }
 
 pub(super) struct Span<'a> {
@@ -339,6 +344,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         notes,
         hover_bar,
         minimap_load_state,
+        hunk_flash,
+        minimap_flash_line,
     } = view;
     let prior_viewport = code.viewport;
     *notes.edit_id = None;
@@ -396,7 +403,12 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         prior_viewport,
         minimap: session.minimap.as_ref(),
         minimap_load_state,
-        active_hunk_line: hunk_at,
+        active_hunk_line: if hunk_flash > 0.0 {
+            minimap_flash_line
+        } else {
+            0
+        },
+        hunk_flash,
     };
     paint_center_body(ui, session, *mode, hunk_at, hunk_index, cmds, &mut env)
 }
@@ -831,6 +843,7 @@ fn paint_minimap_rail(
         load_state: env.minimap_load_state,
         viewport: minimap_vp,
         active_hunk_line: env.active_hunk_line,
+        hunk_flash: env.hunk_flash,
     };
     let mut rail_ui = ui.new_child(
         egui::UiBuilder::new()

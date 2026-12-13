@@ -166,6 +166,7 @@ impl StoryState for Fixture {
                     bottom_frac,
                 }),
                 active_hunk_line: self.active_hunk_line,
+                hunk_flash: 0.0,
             };
             if let Some(event) = crate::ui::minimap::show(&mut rail_ui, &props, &mut self.cache) {
                 match event {

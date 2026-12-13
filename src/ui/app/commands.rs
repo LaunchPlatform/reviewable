@@ -504,6 +504,7 @@ impl crate::ui::ReviewApp {
     ) {
         self.hunk_at = line;
         self.hunk_index = index;
+        self.start_minimap_hunk_flash(line, self.frame_time);
         self.jump_span = None;
         self.code.pending_minimap_scroll = None;
         if let Some(session) = &mut self.session {

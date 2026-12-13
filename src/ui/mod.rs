@@ -152,6 +152,8 @@ pub struct ReviewApp {
     nav_notice: Option<(String, f64)>,
     /// Brief highlight-and-fade pulse on the current line after switching file views.
     nav_line_pulse: Option<NavLinePulse>,
+    /// Brief highlight on the mini-map stripe for the hunk just jumped to.
+    minimap_hunk_flash: Option<MinimapHunkFlash>,
     /// egui frame timestamp captured at the start of `ui()`.
     frame_time: f64,
 }
@@ -1317,6 +1319,14 @@ enum OsFullscreenSync {
 struct NavLinePulse {
     /// `None` highlights the full unified row; `Some(0)` left split pane; `Some(1)` right split pane.
     side: Option<u8>,
+    line: u32,
+    started: f64,
+    duration: f64,
+}
+
+/// Brief highlight on the mini-map hunk just navigated to. It holds, then fades out.
+#[derive(Clone, Copy, Debug)]
+struct MinimapHunkFlash {
     line: u32,
     started: f64,
     duration: f64,

@@ -985,6 +985,8 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
             minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
+            hunk_flash: 0.0,
+            minimap_flash_line: 0,
         },
     );
     app.diff_mode = mode;
@@ -1971,6 +1973,7 @@ fn paint_marked_row(
         minimap: None,
         minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
         active_hunk_line: 0,
+        hunk_flash: 0.0,
     };
     super::row::paint_row(ui, "src/marks.rs", 0, spans, &mut env);
 }
@@ -2443,6 +2446,8 @@ fn paint_center_cmds(
                     },
                     hover_bar: None,
                     minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
+                    hunk_flash: 0.0,
+                    minimap_flash_line: 0,
                 },
             );
         },

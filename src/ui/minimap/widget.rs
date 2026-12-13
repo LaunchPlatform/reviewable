@@ -105,6 +105,8 @@ pub(in crate::ui) struct MinimapProps<'a> {
     pub(in crate::ui) load_state: MinimapLoadState,
     pub(in crate::ui) viewport: Option<MinimapViewport>,
     pub(in crate::ui) active_hunk_line: u32,
+    /// Arrival brightness (`0.0..=1.0`) for `active_hunk_line`. Zero leaves the stripe at rest.
+    pub(in crate::ui) hunk_flash: f32,
 }
 
 /// User actions emitted by [`show`].
@@ -288,11 +290,14 @@ fn paint_minimap_content(
             hovered_hunk
                 .filter(|(idx, _)| *idx == bar_index)
                 .map(|(_, hunk)| hunk.index),
-            props.active_hunk_line,
+            HunkArrival {
+                line: props.active_hunk_line,
+                flash: props.hunk_flash,
+            },
         );
     }
 
-    paint_viewport_lens(painter, content_rect, props.viewport);
+    paint_viewport_lens(painter, content_rect, props.viewport, props.hunk_flash);
 
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -357,6 +362,7 @@ fn paint_viewport_lens(
     painter: &egui::Painter,
     content_rect: egui::Rect,
     viewport: Option<MinimapViewport>,
+    flash: f32,
 ) {
     let Some(vp) = viewport else {
         return;
@@ -373,11 +379,32 @@ fn paint_viewport_lens(
         egui::pos2(content_rect.left(), lens_top),
         egui::pos2(content_rect.right(), lens_bottom),
     );
-    painter.rect_filled(lens_rect, 2.0, color_viewport_fill());
+    let flash = flash.clamp(0.0, 1.0);
+    let fill = if flash <= 0.0 {
+        color_viewport_fill()
+    } else {
+        egui::Color32::from_rgba_unmultiplied(
+            255,
+            255,
+            255,
+            crate::ui::kit::clamped_u8(20.0 + flash * 46.0),
+        )
+    };
+    let stroke = if flash <= 0.0 {
+        color_viewport_stroke()
+    } else {
+        egui::Color32::from_rgba_unmultiplied(
+            255,
+            244,
+            214,
+            crate::ui::kit::clamped_u8(62.0 + flash * 150.0),
+        )
+    };
+    painter.rect_filled(lens_rect, 2.0, fill);
     painter.rect_stroke(
         lens_rect,
         2.0,
-        egui::Stroke::new(1.0, color_viewport_stroke()),
+        egui::Stroke::new(1.0 + flash, stroke),
         egui::StrokeKind::Inside,
     );
 }
@@ -412,6 +439,12 @@ fn hunk_at_y<'a>(
         .and_then(|item| hunks.get(item.hunk_index))
 }
 
+#[derive(Clone, Copy)]
+struct HunkArrival {
+    line: u32,
+    flash: f32,
+}
+
 fn paint_bar(
     painter: &egui::Painter,
     bar_rect: egui::Rect,
@@ -419,7 +452,7 @@ fn paint_bar(
     texture: Option<&egui::TextureHandle>,
     laid: &[LaidOutHunk],
     hovered_hunk_index: Option<usize>,
-    active_hunk_line: u32,
+    arrival: HunkArrival,
 ) {
     let stripe_w = if bar.hunks.is_empty() {
         0.0
@@ -462,8 +495,8 @@ fn paint_bar(
         );
         let state = if hovered_hunk_index == Some(hunk.index) {
             HunkVisualState::Hovered
-        } else if active_hunk_line > 0 && active_hunk_line == hunk.target_line {
-            HunkVisualState::Active
+        } else if arrival.flash > 0.01 && arrival.line > 0 && arrival.line == hunk.target_line {
+            HunkVisualState::Arrived(arrival.flash)
         } else {
             HunkVisualState::Normal
         };
@@ -471,10 +504,10 @@ fn paint_bar(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum HunkVisualState {
     Normal,
-    Active,
+    Arrived(f32),
     Hovered,
 }
 
@@ -485,7 +518,7 @@ fn paint_hunk_band(
     kind: HunkColorKind,
     state: HunkVisualState,
 ) {
-    let highlighted = state == HunkVisualState::Hovered;
+    let highlighted = matches!(state, HunkVisualState::Hovered);
     match kind {
         HunkColorKind::Add => {
             let stripe = if highlighted {
@@ -574,14 +607,63 @@ fn paint_hunk_band(
             painter.rect_filled(stripe_rect, 1.5, stripe);
         }
     }
-    if state == HunkVisualState::Active || state == HunkVisualState::Hovered {
-        painter.rect_stroke(
-            full_rect,
-            1.5,
-            egui::Stroke::new(1.0, color_active_stroke()),
-            egui::StrokeKind::Inside,
-        );
+    paint_hunk_emphasis(painter, full_rect, stripe_rect, state);
+}
+
+fn paint_hunk_emphasis(
+    painter: &egui::Painter,
+    full_rect: egui::Rect,
+    stripe_rect: egui::Rect,
+    state: HunkVisualState,
+) {
+    match state {
+        HunkVisualState::Hovered => {
+            painter.rect_stroke(
+                full_rect,
+                1.5,
+                egui::Stroke::new(1.0, color_active_stroke()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        HunkVisualState::Arrived(level) => {
+            paint_hunk_arrival(painter, full_rect, stripe_rect, level);
+        }
+        HunkVisualState::Normal => {}
     }
+}
+
+fn paint_hunk_arrival(
+    painter: &egui::Painter,
+    full_rect: egui::Rect,
+    stripe_rect: egui::Rect,
+    level: f32,
+) {
+    let level = level.clamp(0.0, 1.0);
+    if level <= 0.0 {
+        return;
+    }
+    let wash_a = crate::ui::kit::clamped_u8(level * 110.0);
+    painter.rect_filled(
+        full_rect,
+        1.5,
+        egui::Color32::from_rgba_unmultiplied(255, 236, 186, wash_a),
+    );
+    let stripe_a = crate::ui::kit::clamped_u8(level * 170.0);
+    painter.rect_filled(
+        stripe_rect,
+        1.5,
+        egui::Color32::from_rgba_unmultiplied(255, 255, 255, stripe_a),
+    );
+    let stroke_a = crate::ui::kit::clamped_u8(level * 230.0);
+    painter.rect_stroke(
+        full_rect,
+        1.5,
+        egui::Stroke::new(
+            1.0 + level,
+            egui::Color32::from_rgba_unmultiplied(255, 244, 210, stroke_a),
+        ),
+        egui::StrokeKind::Inside,
+    );
 }
 
 fn paint_loading_slot(ui: &mut egui::Ui, rect: egui::Rect) -> bool {
@@ -770,6 +852,7 @@ mod tests {
                 bottom_frac: 0.03,
             }),
             active_hunk_line: 0,
+            hunk_flash: 0.0,
         };
         let event = run_click(&props, screen, click_pos);
         assert_eq!(
@@ -836,6 +919,7 @@ mod tests {
             load_state: MinimapLoadState::Idle,
             viewport: None,
             active_hunk_line: 0,
+            hunk_flash: 0.0,
         };
 
         let left_x = OUTER_PAD_X + SPLIT_BAR_WIDTH * 0.5;
@@ -894,6 +978,7 @@ mod tests {
             load_state: MinimapLoadState::Idle,
             viewport: None,
             active_hunk_line: 0,
+            hunk_flash: 0.0,
         };
         let content_h = minimap_content_height(data.total_rows, 500.0 - 4.0);
         let click_pos = egui::pos2(screen.center().x, 2.0 + content_h * 0.8);
@@ -914,6 +999,7 @@ mod tests {
             load_state: MinimapLoadState::Loading,
             viewport: None,
             active_hunk_line: 0,
+            hunk_flash: 0.0,
         };
         // Cancel icon sits immediately to the right of the 10px spinner inside the 18px top slot.
         let event = run_click(&props, screen, egui::pos2(24.0, 9.0));

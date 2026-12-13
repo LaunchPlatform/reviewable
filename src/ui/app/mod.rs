@@ -178,6 +178,7 @@ impl super::ReviewApp {
             nav: super::nav::NavState::new(),
             nav_notice: None,
             nav_line_pulse: None,
+            minimap_hunk_flash: None,
             frame_time: 0.0,
         };
         if !app.path_input.is_empty() {
@@ -819,6 +820,7 @@ impl super::ReviewApp {
                 .map(|line| super::ScrollRequest::row(line, super::ScrollPolicy::IfOffscreen))
         });
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
+        let (minimap_flash_line, hunk_flash) = self.active_minimap_hunk_flash(ui.ctx());
         let nav_split_focus = self.nav_split_focus();
         let find_hits = self
             .find_cache
@@ -843,6 +845,8 @@ impl super::ReviewApp {
                     scroll,
                     pulse,
                     nav_line_pulse,
+                    hunk_flash,
+                    minimap_flash_line,
                     nav_split_focus,
                     code: &mut self.code,
                     split_ratio: ratio,
@@ -1623,6 +1627,8 @@ fn paint_washes(
                 },
                 hover_bar: None,
                 minimap_load_state: super::minimap::MinimapLoadState::Idle,
+                hunk_flash: 0.0,
+                minimap_flash_line: 0,
             },
         );
         app.diff_mode = mode;
