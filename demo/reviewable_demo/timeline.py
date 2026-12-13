@@ -89,4 +89,6 @@ def _action(start: float, action) -> dict:
     else:
         row["x"] = action.x
         row["y"] = action.y
+    if action.kind == "scroll":
+        row["direction"] = action.direction
     return row

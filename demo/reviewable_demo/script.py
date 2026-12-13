@@ -36,6 +36,7 @@ class Action:
     x: int | None = None
     y: int | None = None
     key: str | None = None
+    direction: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,7 @@ def _parse_header(block: str) -> Header:
 
 
 def _parse_scene(heading_id: str, block: str) -> Scene:
-    known = set(_SCENE_KEYS) | {"card", "click", "move", "right_click", "key", "extra"}
+    known = set(_SCENE_KEYS) | {"card", "click", "move", "right_click", "key", "scroll", "extra"}
     values: dict[str, str] = {}
     actions: list[Action] = []
     extras: list[Still] = []
@@ -189,6 +190,18 @@ def _parse_action(kind: str, value: str, scene_id: str) -> Action:
         if token not in KEY_TO_XDOTOOL:
             raise ScriptError(f"Scene {scene_id} uses unknown key {token}")
         return Action(at=float(parts[0]), kind="key", key=token)
+    if kind == "scroll":
+        if len(parts) != 4 or parts[1] not in {"down", "up"}:
+            raise ScriptError(
+                f"Scene {scene_id} scroll line needs a time, down or up, x, and y"
+            )
+        return Action(
+            at=float(parts[0]),
+            kind="scroll",
+            direction=parts[1],
+            x=int(parts[2]),
+            y=int(parts[3]),
+        )
     if len(parts) != 3:
         raise ScriptError(f"Scene {scene_id} {kind} line needs a time, x, and y")
     return Action(at=float(parts[0]), kind=kind, x=int(parts[1]), y=int(parts[2]))

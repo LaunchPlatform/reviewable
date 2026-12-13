@@ -22,7 +22,7 @@ def test_committed_script_stays_inside_the_target_and_under_the_cap():
     total = duration_s(script)
     assert TARGET_MIN_S <= total <= TARGET_MAX_S
     assert total <= HARD_CAP_S
-    assert total == 20.5
+    assert total == 28.5
 
 
 def test_timeline_file_matches_the_scene_script():
@@ -47,6 +47,7 @@ def test_every_scene_has_a_still_and_the_coming_soon_card_is_included():
         "07-color-labels.png",
         "07-keep-highlight-menu.png",
         "08-coming-soon.png",
+        "09-minimap.png",
     }
     coming = next(scene for scene in timeline["scenes"] if scene["id"] == "coming-soon")
     assert coming["card"] is True

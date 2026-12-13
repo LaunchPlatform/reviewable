@@ -1,5 +1,5 @@
 {
-  "duration_s": 20.5,
+  "duration_s": 28.5,
   "fps": 30,
   "height": 1080,
   "key_hold_s": 0.5,
@@ -28,14 +28,14 @@
         {
           "at_s": 1.2,
           "kind": "move",
-          "x": 383,
+          "x": 412,
           "y": 580
         },
         {
           "at_s": 1.7,
           "kind": "click",
-          "x": 433,
-          "y": 555
+          "x": 461,
+          "y": 553
         }
       ],
       "caption": "Call path to here draws every caller of this function.",
@@ -146,7 +146,7 @@
         {
           "at_s": 12.2,
           "kind": "move",
-          "x": 570,
+          "x": 602,
           "y": 580
         }
       ],
@@ -165,31 +165,93 @@
         {
           "at_s": 13.7,
           "kind": "right_click",
-          "x": 570,
+          "x": 602,
           "y": 580
         },
         {
           "at_s": 14.5,
           "kind": "click",
-          "x": 684,
+          "x": 716,
           "y": 691
         },
         {
           "at_s": 15.35,
           "kind": "right_click",
-          "x": 668,
+          "x": 700,
           "y": 580
         },
         {
           "at_s": 16.1,
           "kind": "click",
-          "x": 802,
+          "x": 834,
           "y": 691
+        },
+        {
+          "at_s": 16.4,
+          "kind": "move",
+          "x": 320,
+          "y": 460
+        },
+        {
+          "at_s": 18.1,
+          "direction": "down",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 18.4,
+          "direction": "down",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 18.7,
+          "direction": "down",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 19.0,
+          "direction": "down",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 19.2,
+          "direction": "up",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 19.5,
+          "direction": "up",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 19.8,
+          "direction": "up",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 20.1,
+          "direction": "up",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
         }
       ],
       "caption": "Keep highlight pins a color on that symbol.",
       "card": false,
-      "duration_s": 3.5,
+      "duration_s": 7.5,
       "extras": [
         {
           "at_s": 14.2,
@@ -200,7 +262,32 @@
       "id": "color-labels",
       "screenshot": "07-color-labels.png",
       "start_s": 13.5,
-      "still_at_s": 16.7
+      "still_at_s": 20.7
+    },
+    {
+      "actions": [
+        {
+          "at_s": 22.0,
+          "kind": "move",
+          "x": 1512,
+          "y": 357
+        },
+        {
+          "at_s": 22.4,
+          "kind": "click",
+          "x": 1512,
+          "y": 357
+        }
+      ],
+      "caption": "Click a mini-map mark to jump to that hunk.",
+      "card": false,
+      "duration_s": 4.0,
+      "extras": [],
+      "feature": "minimap",
+      "id": "minimap",
+      "screenshot": "09-minimap.png",
+      "start_s": 21.0,
+      "still_at_s": 23.8
     },
     {
       "actions": [],
@@ -211,8 +298,8 @@
       "feature": "coming-soon",
       "id": "coming-soon",
       "screenshot": "08-coming-soon.png",
-      "start_s": 17.0,
-      "still_at_s": 18.2
+      "start_s": 25.0,
+      "still_at_s": 26.2
     }
   ],
   "source": "scenes.md",

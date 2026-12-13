@@ -68,6 +68,14 @@ def action_commands(action: Action, window: str | None = None) -> list[list[str]
     move = ["xdotool", "mousemove", str(action.x), str(action.y)]
     if action.kind == "move":
         return [move]
+    if action.kind == "scroll":
+        if action.direction == "down":
+            button = "5"
+        elif action.direction == "up":
+            button = "4"
+        else:
+            raise AppNotReady(f"A scroll action has no direction: {action.direction}")
+        return [move, ["xdotool", "click", "--clearmodifiers", button]]
     button = "3" if action.kind == "right_click" else "1"
     return [move, ["xdotool", "click", "--clearmodifiers", button]]
 
@@ -234,7 +242,13 @@ def _run_clock(
 def _action_from_row(row: dict) -> Action:
     if row["kind"] == "key":
         return Action(at=float(row["at_s"]), kind="key", key=row["key"])
-    return Action(at=float(row["at_s"]), kind=row["kind"], x=int(row["x"]), y=int(row["y"]))
+    return Action(
+        at=float(row["at_s"]),
+        kind=row["kind"],
+        x=int(row["x"]),
+        y=int(row["y"]),
+        direction=row.get("direction"),
+    )
 
 
 def _sleep_until(start: float, at: float):

@@ -58,8 +58,8 @@ feature: call-path
 screenshot: 02-call-path.png
 still_at: 1.4
 caption: Call path to here draws every caller of this function.
-move: 0.2 383 580
-click: 0.7 433 555
+move: 0.2 412 580
+click: 0.7 461 553
 ```
 
 ## Scene call-sites
@@ -146,14 +146,16 @@ feature: variable-highlight
 screenshot: 06-variable-hover.png
 still_at: 0.8
 caption: Hover a name. Every use of that symbol lights up.
-move: 0.2 570 580
+move: 0.2 602 580
 ```
 
 ## Scene color-labels
 
 The viewer sees a right-click on that same `title`. The menu says Keep highlight and shows nine color boxes. The producer clicks teal. The uses of that binding keep a teal wash after the pointer leaves.
 
-The pointer then right-clicks `hint` on the same line. The producer clicks violet. `title` stays teal and `hint` is violet. The menu still is taken while the first menu is open. The scene still is taken after both colors are pinned.
+The pointer then right-clicks `hint` on the same line. The producer clicks violet. `title` stays teal and `hint` is violet. The pointer then leaves the menu, and the wash sits on screen long enough to read which symbol has which color.
+
+The code then scrolls down and back up, about one second each way. The colored names travel with the text and are still colored when the view returns. The menu still is taken while the first menu is open. The scene still is taken after the scroll returns, with the menu closed.
 
 The feature is color labeling. The product calls the control Keep highlight. No keys are pressed.
 
@@ -161,16 +163,44 @@ Caption: Keep highlight pins a color on that symbol.
 
 ```timeline
 id: color-labels
-duration_s: 3.5
+duration_s: 7.5
 feature: color-labels
 screenshot: 07-color-labels.png
-still_at: 3.2
+still_at: 7.2
 caption: Keep highlight pins a color on that symbol.
-right_click: 0.2 570 580
+right_click: 0.2 602 580
 extra: 07-keep-highlight-menu.png 0.7
-click: 1.0 684 691
-right_click: 1.85 668 580
-click: 2.6 802 691
+click: 1.0 716 691
+right_click: 1.85 700 580
+click: 2.6 834 691
+move: 2.9 320 460
+scroll: 4.6 down 700 420
+scroll: 4.9 down 700 420
+scroll: 5.2 down 700 420
+scroll: 5.5 down 700 420
+scroll: 5.7 up 700 420
+scroll: 6.0 up 700 420
+scroll: 6.3 up 700 420
+scroll: 6.6 up 700 420
+```
+
+## Scene minimap
+
+The code mini-map is the rail on the right edge of the code. Each hunk is a colored mark on that rail, at least a few pixels tall, and a click on a mark jumps the view to that hunk. The producer waits until the marks are readable, then clicks the lower mark. The view moves to the changed lines at the bottom of `notes`. One click is the whole interaction.
+
+The feature is the mini-map jump. No keys are pressed. The still is taken after the view has moved.
+
+Caption: Click a mini-map mark to jump to that hunk.
+
+```timeline
+id: minimap
+duration_s: 4.0
+feature: minimap
+screenshot: 09-minimap.png
+still_at: 2.8
+caption: Click a mini-map mark to jump to that hunk.
+move: 1.0 1512 357
+click: 1.4 1512 357
 ```
 
 ## Scene coming-soon

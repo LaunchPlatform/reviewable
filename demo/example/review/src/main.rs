@@ -41,3 +41,42 @@ fn main() {
 
 mod summary;
 mod theme;
+
+fn notes(ui: &mut egui::Ui) {
+    ui.label("Saved");
+    ui.label("Draft");
+    ui.label("Reply");
+    ui.label("Quote");
+    ui.label("Link");
+    ui.label("Code");
+    ui.label("List");
+    ui.label("Task");
+    ui.label("Fold");
+    ui.label("Rule");
+    ui.label("Mark");
+    ui.label("Star");
+    ui.label("Flag");
+    ui.label("Pin");
+    ui.label("Clip");
+    ui.label("Note");
+    ui.label("Line");
+    ui.label("Span");
+    ui.label("Word");
+    ui.label("Name");
+    ui.label("Kind");
+    ui.label("Path");
+    ui.label("Blob");
+    ui.label("Tree");
+    ui.label("Commit");
+    ui.label("Parent");
+    ui.label("Author");
+    ui.label("Date");
+    ui.label("Subject");
+    ui.label("Body");
+    ui.label("Rail");
+    ui.label("Lens");
+    ui.label("Jump");
+    ui.label("Mark");
+    ui.label("Band");
+    ui.label("Tail");
+}

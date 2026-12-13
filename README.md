@@ -1,3 +1,5 @@
+![Call path to here, pinned highlight colors, and the nav map.](docs/readme-hero.png)
+
 # Reviewable
 
 A small desktop app for reading a local Git diff. It is a prototype of the stack in [docs/design.md](docs/design.md): Rust, egui, and Tree-sitter. It does not talk to GitHub, GitLab, or the Amendable API, and it does not call a language model.

@@ -62,10 +62,11 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 | zen-nav | 4.0 | Zen mode, the nav map, and Alt+Z, J, K, L |
 | jump-history | 2.0 | Alt+Left and Alt+Right |
 | variable-hover | 1.5 | Hover highlight for one symbol |
-| color-labels | 3.5 | Keep highlight color boxes |
+| color-labels | 7.5 | Keep highlight, a hold on the two colors, then scroll down and back |
+| minimap | 4.0 | Click a mini-map hunk mark to jump the view |
 | coming-soon | 3.5 | Explain code and deeper LLM help, coming soon |
 
-The total is 20.5 seconds. The hard cap in the producer is 60 seconds. A pressed key stays on screen for 0.5 seconds. The next key follows about one second later, so the nav map or the view can move and the chords do not stack.
+The total is 28.5 seconds. The hard cap in the producer is 60 seconds. A pressed key stays on screen for 0.5 seconds. The next key follows about one second later, so the nav map or the view can move and the chords do not stack. The color scene is the exception: after both colors are pinned, the wash holds for about 1.7 seconds, then the code scrolls for about one second down and one second back.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 
@@ -79,4 +80,8 @@ Pixel-identical output across machines is not required. Font hinting, egui anima
 
 ## Example
 
-`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a tiny egui app. It is not part of the Reviewable Cargo workspace, and the producer does not compile it. `show` calls `header` and `body`. `body` calls `row` from two sites, and `header` calls `row` as well. The lines on screen are `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.
+`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a tiny egui app. It is not part of the Reviewable Cargo workspace, and the producer does not compile it. `show` calls `header` and `body`. `body` calls `row` from two sites, and `header` calls `row` as well. The lines on screen are `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. `notes` is a long run of `ui.label` calls below that, so the code can scroll and the mini-map has a hunk to click. It does not call `row`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.
+
+## README hero
+
+`docs/readme-hero.png` is not a scene still. The nav map fades a couple of seconds after the last Zen key, which is before the colors are pinned, so the video never has the call-path diagram, the pinned colors, and the nav map in one frame. After the timeline clock ends, and before the app quits, the producer presses Home. Zen is still on, so Home returns to the top of the file and opens the nav map again. The Explain panel stays open. The producer then grabs that one frame. A re-run of the producer refreshes the file.

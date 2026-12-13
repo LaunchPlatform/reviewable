@@ -85,6 +85,7 @@ def produce(binary: Path, font: Path, timeline: dict):
         grab = _open_grab(display, timeline, raw, progress)
         trim_s = _lead_in_s(progress, int(timeline["fps"]), grab)
         run_clock(display, timeline, app, paths.WORK / "reviewable.log", window)
+        _capture_readme_hero(display, window)
         grab_code = grab.wait()
         if grab_code != 0:
             raise AppNotReady(
@@ -198,6 +199,47 @@ def _latest_frame(progress: Path) -> int:
         if value.isdigit():
             latest = max(latest, int(value))
     return latest
+
+
+def _capture_readme_hero(display: str, window: str):
+    """Grab the README frame after the timeline.
+
+    The nav map fades before the colors are pinned, so no timestamp in the
+    video holds the diagram, the pinned colors, and the nav map together.
+    Home, while Zen is still on, returns to the top of the file and opens
+    the map again. Explain stays where call path left it.
+    """
+    env = {**os.environ, "DISPLAY": display}
+    subprocess.run(["xdotool", "mousemove", "80", "500"], env=env, check=True)
+    subprocess.run(["xdotool", "windowfocus", window], env=env, check=True)
+    time.sleep(0.25)
+    subprocess.run(
+        ["xdotool", "key", "--clearmodifiers", "--delay", "50", "Home"],
+        env=env,
+        check=True,
+    )
+    time.sleep(0.8)
+    dest = paths.ROOT.parent / "docs" / "readme-hero.png"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "x11grab",
+            "-video_size",
+            "1920x1080",
+            "-i",
+            display,
+            "-frames:v",
+            "1",
+            str(dest),
+        ],
+        check=True,
+    )
+    print(f"Wrote {dest}")
 
 
 def _extract_stills(video: Path, timeline: dict):

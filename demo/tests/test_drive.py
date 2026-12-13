@@ -23,6 +23,13 @@ def test_alt_z_and_clicks_become_fixed_xdotool_commands():
     ]
     right = action_commands(Action(at=1.2, kind="right_click", x=466, y=129))
     assert right[-1] == ["xdotool", "click", "--clearmodifiers", "3"]
+    down = action_commands(Action(at=4.6, kind="scroll", direction="down", x=700, y=420))
+    assert down == [
+        ["xdotool", "mousemove", "700", "420"],
+        ["xdotool", "click", "--clearmodifiers", "5"],
+    ]
+    up = action_commands(Action(at=5.7, kind="scroll", direction="up", x=700, y=420))
+    assert up[-1] == ["xdotool", "click", "--clearmodifiers", "4"]
 
 
 def test_screen_grab_stays_on_the_action_clock(tmp_path):
