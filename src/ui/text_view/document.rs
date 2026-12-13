@@ -10,18 +10,36 @@ use crate::ui::IdentHit;
 use crate::ui::JUMP_SECS;
 
 pub(super) fn note_layout(
+    center_id: u64,
+    kind: crate::ui::LayoutKind,
     path: &str,
     mapped: &crate::ui::viewer::MappedRows,
-    env: &PaintEnv<'_>,
-) -> crate::ui::viewer::ViewerLayout {
+    env: &mut PaintEnv<'_>,
+) -> std::sync::Arc<crate::ui::viewer::ViewerLayout> {
     let attachments =
         crate::ui::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
-    crate::ui::viewer::layout_document(
+    let key = crate::ui::ViewerLayoutKey {
+        center_id,
+        kind,
+        row_height_bits: ROW_H.to_bits(),
+        attachments,
+    };
+    if let Some(cached) = &env.code.viewer_layout
+        && cached.key == key
+    {
+        return std::sync::Arc::clone(&cached.layout);
+    }
+    let layout = std::sync::Arc::new(crate::ui::viewer::layout_document(
         mapped,
-        &attachments,
+        &key.attachments,
         ROW_H,
         crate::ui::viewer::review_block_height,
-    )
+    ));
+    env.code.viewer_layout = Some(crate::ui::CachedViewerLayout {
+        key,
+        layout: std::sync::Arc::clone(&layout),
+    });
+    layout
 }
 
 pub(super) fn draft_target(
@@ -40,9 +58,20 @@ pub(super) fn draft_target(
     found
 }
 
-pub(super) fn paint_loose_notes(ui: &mut egui::Ui, path: &str, env: &mut PaintEnv<'_>) {
+pub(super) fn paint_loose_notes(
+    ui: &mut egui::Ui,
+    center_id: u64,
+    path: &str,
+    env: &mut PaintEnv<'_>,
+) {
     let mapped = crate::ui::viewer::map_file(0);
-    let layout = note_layout(path, &mapped, env);
+    let layout = note_layout(
+        center_id,
+        crate::ui::LayoutKind::LooseNotes,
+        path,
+        &mapped,
+        env,
+    );
     if layout.strips.is_empty() {
         return;
     }

@@ -216,11 +216,12 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         match loaded {
             Ok(diff) => {
                 split_file = Some(diff.path.clone());
-                center = Center::Diff {
-                    path: diff.path,
-                    parsed: diff.parsed,
-                    fallback: diff.fallback,
+                let origin = if diff.fallback {
+                    crate::ui::DiffOrigin::GitBinary
+                } else {
+                    crate::ui::DiffOrigin::Gitoxide
                 };
+                center = Center::diff(diff.path, diff.parsed, origin);
             }
             Err(err) => diff_error = Some(err),
         }
@@ -643,11 +644,12 @@ impl crate::ui::ReviewApp {
                 let parsed = crate::diff::parse_unified(&raw);
                 self.note_split_file(path);
                 if let Some(session) = &mut self.session {
-                    session.center = Center::Diff {
-                        path: path.to_owned(),
-                        parsed,
-                        fallback: loaded.used_binary,
+                    let origin = if loaded.used_binary {
+                        crate::ui::DiffOrigin::GitBinary
+                    } else {
+                        crate::ui::DiffOrigin::Gitoxide
                     };
+                    session.center = Center::diff(path.to_owned(), parsed, origin);
                     session.highlight_line = scroll_to;
                     session.scroll_line = scroll_to;
                     session.scroll_row = None;
@@ -694,11 +696,12 @@ impl crate::ui::ReviewApp {
             Ok(loaded) => {
                 self.note_split_file(rel);
                 if let Some(session) = &mut self.session {
-                    session.center = Center::File {
-                        path: rel.to_owned(),
-                        lines: loaded.lines,
-                        truncated: loaded.truncated,
+                    let extent = if loaded.truncated {
+                        crate::ui::FileExtent::Truncated
+                    } else {
+                        crate::ui::FileExtent::Full
                     };
+                    session.center = Center::file(rel.to_owned(), loaded.lines, extent);
                     session.highlight_line = scroll_to;
                     session.scroll_line = scroll_to;
                     session.scroll_row = None;

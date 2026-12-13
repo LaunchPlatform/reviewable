@@ -188,8 +188,8 @@ fn center_metrics(
     file_view: FileView,
 ) -> (Vec<(u32, String)>, Option<usize>, u32) {
     match center {
-        Center::Diff { parsed, .. } => {
-            let marks = crate::diff::hunk_marks(&parsed.lines);
+        Center::Diff { parsed, cache, .. } => {
+            let marks = &cache.hunk_marks;
             let active_hunk = if marks.is_empty() {
                 None
             } else {
@@ -655,11 +655,10 @@ impl crate::ui::ReviewApp {
             .or_else(|| (self.hunk_at > 0).then_some(self.hunk_at))
             .unwrap_or(1);
         let focus_hunk = self.session.as_ref().and_then(|session| {
-            let Center::Diff { parsed, .. } = &session.center else {
+            let Center::Diff { cache, .. } = &session.center else {
                 return None;
             };
-            let marks = crate::diff::hunk_marks(&parsed.lines);
-            nearest_mark_index(&marks, anchor_line)
+            nearest_mark_index(&cache.hunk_marks, anchor_line)
         });
         self.preserve_position_after_view_switch(
             from_view,
@@ -970,15 +969,19 @@ impl crate::ui::ReviewApp {
                 .as_ref()
                 .map_or((anchor_line.max(1), None), |session| {
                     match &session.center {
-                        Center::Diff { parsed, .. } => {
-                            let marks = crate::diff::hunk_marks(&parsed.lines);
+                        Center::Diff { parsed, cache, .. } => {
+                            let marks = &cache.hunk_marks;
                             let hunk_line = focus_hunk
                                 .and_then(|idx| marks.get(idx))
                                 .map(|mark| mark.line);
                             let mapped =
                                 map_line_between_views(parsed, from_view, to_view, anchor_line);
                             let resolved = if super::super::text_view::diff_row_for_side_line(
-                                parsed, mapped, mode, pulse_side,
+                                parsed,
+                                &cache.unified,
+                                mapped,
+                                mode,
+                                pulse_side,
                             )
                             .is_some()
                             {
@@ -1037,7 +1040,7 @@ impl crate::ui::ReviewApp {
                     .session
                     .as_ref()
                     .map_or(0, |session| match &session.center {
-                        Center::Diff { parsed, .. } => crate::diff::hunk_marks(&parsed.lines).len(),
+                        Center::Diff { cache, .. } => cache.hunk_marks.len(),
                         _ => 0,
                     });
                 if count > 0 {
@@ -1055,14 +1058,12 @@ impl crate::ui::ReviewApp {
         };
         let file_view = self.nav.file_view();
         let reveal = self.session.as_ref().and_then(|session| {
-            let Center::Diff { parsed, .. } = &session.center else {
+            let Center::Diff { parsed, cache, .. } = &session.center else {
                 return None;
             };
-            let marks = crate::diff::hunk_marks(&parsed.lines);
-            let mark = marks.get(index)?;
-            let unified =
-                (layout == DiffLayout::Unified).then(|| crate::diff::unified_model(&parsed.lines));
-            let mut cmd = super::events::hunk_reveal(mark, layout, unified.as_ref());
+            let mark = cache.hunk_marks.get(index)?;
+            let unified = (layout == DiffLayout::Unified).then_some(&cache.unified);
+            let mut cmd = super::events::hunk_reveal(mark, layout, unified);
             if layout == DiffLayout::Split
                 && let Cmd::RevealHunk { ref mut nav, .. } = cmd
             {
@@ -1136,11 +1137,11 @@ mod tests {
             "src/lib.rs",
             "fn a() {}\nfn b() {}\nfn c() {}\n",
         );
-        session.center = Center::Diff {
-            path: "src/lib.rs".to_owned(),
-            parsed: regions_diff(3),
-            fallback: false,
-        };
+        session.center = Center::diff(
+            "src/lib.rs".to_owned(),
+            regions_diff(3),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
         app.session = Some(session);
         app.nav_mode = NavMode::Zen;
         app

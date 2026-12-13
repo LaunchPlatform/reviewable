@@ -1528,6 +1528,7 @@ impl crate::ui::ReviewApp {
                 path,
                 lines,
                 truncated,
+                ..
             } if !truncated && crate::highlight::can_highlight(path) => Some(HighlightJob {
                 generation: 0,
                 root: session.root.clone(),
@@ -1791,11 +1792,11 @@ mod tests {
         // Replacing Center::File with a fresh Arc (same path/content) rejects the old Arc.
         let session = app.session.as_mut().expect("session");
         session.highlights = None;
-        session.center = Center::File {
-            path: "src/lib.rs".to_owned(),
-            lines: Arc::from(["fn a() {}".to_owned()]),
-            truncated: false,
-        };
+        session.center = Center::file(
+            "src/lib.rs".to_owned(),
+            Arc::from(["fn a() {}".to_owned()]),
+            crate::ui::FileExtent::Full,
+        );
         app.store_highlight(HighlightDone {
             generation: 4,
             path: "src/lib.rs".to_owned(),

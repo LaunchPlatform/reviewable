@@ -3,7 +3,6 @@
 
 use std::path::PathBuf;
 
-use crate::diff::DiffLine;
 use crate::diff::HunkMark;
 use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
@@ -54,25 +53,23 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::ui::tab_bar::TabBarEvent;
 use crate::ui::tab_bar::TabBarLabels;
 
-/// Draws the hunk bar for `lines` and queues the reveal it asks for.
+/// Draws the hunk bar for `marks` and queues the reveal it asks for.
 pub(in crate::ui) fn hunk_bar(
     ui: &mut egui::Ui,
-    lines: &[DiffLine],
+    marks: &[HunkMark],
+    unified: Option<&UnifiedModel>,
     current: u32,
     layout: crate::diff::DiffLayout,
     cmds: &mut Vec<Cmd>,
 ) {
-    let marks = crate::diff::hunk_marks(lines);
-    let Some(props) = HunkBarProps::new(&marks, current) else {
+    let Some(props) = HunkBarProps::new(marks, current) else {
         return;
     };
     let Some(event) = crate::ui::hunk_bar::show(ui, &props) else {
         return;
     };
-    if let Some(mark) = event.target(&marks, current) {
-        let unified =
-            (layout == crate::diff::DiffLayout::Unified).then(|| crate::diff::unified_model(lines));
-        cmds.push(hunk_reveal(mark, layout, unified.as_ref()));
+    if let Some(mark) = event.target(marks, current) {
+        cmds.push(hunk_reveal(mark, layout, unified));
     }
 }
 
@@ -559,7 +556,7 @@ pub(in crate::ui) fn nav_map(
 pub(in crate::ui) fn hunk_reveal(
     mark: &HunkMark,
     layout: crate::diff::DiffLayout,
-    unified: Option<&UnifiedModel<'_>>,
+    unified: Option<&UnifiedModel>,
 ) -> Cmd {
     let nav = if layout == crate::diff::DiffLayout::Split {
         Some(mark.line)

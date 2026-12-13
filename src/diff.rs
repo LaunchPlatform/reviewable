@@ -555,38 +555,42 @@ fn visible_rows(lines: &[DiffLine]) -> VisibleRows {
 }
 
 /// One removed line carried by a gutter mark. It is not a row in the unified column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DeletedLine<'a> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeletedLine {
     pub(crate) old_no: Option<u32>,
-    pub(crate) text: &'a str,
+    pub(crate) text: String,
 }
 
 /// A run of deletions drawn beside one review-side line.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct DeletionMark<'a> {
+pub(crate) struct DeletionMark {
     /// Index into [`UnifiedModel::rows`].
     pub(crate) row: usize,
     /// New-side line number of that row, when it has one.
     pub(crate) anchor: Option<u32>,
-    pub(crate) lines: Vec<DeletedLine<'a>>,
+    pub(crate) lines: Vec<DeletedLine>,
 }
 
 /// One row of the unified column: context, an addition, or a hunk header.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UnifiedRow<'a> {
+pub(crate) struct UnifiedRow {
     pub(crate) kind: LineKind,
     pub(crate) old_no: Option<u32>,
     pub(crate) new_no: Option<u32>,
-    pub(crate) text: &'a str,
+    pub(crate) text: String,
     /// Indexes into [`UnifiedModel::marks`] drawn in this row's gutter.
     pub(crate) marks: Vec<usize>,
 }
 
 /// Review-side rows plus the deletion marks that sit in the gutter.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UnifiedModel<'a> {
-    pub(crate) rows: Vec<UnifiedRow<'a>>,
-    pub(crate) marks: Vec<DeletionMark<'a>>,
+pub(crate) struct UnifiedModel {
+    pub(crate) rows: Vec<UnifiedRow>,
+    pub(crate) marks: Vec<DeletionMark>,
+    /// Maximum number of deletion marks attached to a single row.
+    pub(crate) max_row_marks: usize,
+    /// Longest run of deleted lines in any mark.
+    pub(crate) max_deleted_run: usize,
 }
 
 /// Where a pointer press landed relative to the open deletion frame.
@@ -603,7 +607,7 @@ pub(crate) enum DeletionClick {
 /// Unified column for `lines`. Deleted lines are omitted. Each contiguous run
 /// becomes one gutter mark on the review line after the gap, or on the previous
 /// review line when the run ends the file.
-pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
+pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel {
     let mut rows = Vec::new();
     let mut marks = Vec::new();
     let mut pending = Vec::new();
@@ -611,7 +615,7 @@ pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
         match line.kind {
             LineKind::Removed => pending.push(DeletedLine {
                 old_no: line.old_no,
-                text: line.text.as_str(),
+                text: line.text.clone(),
             }),
             LineKind::Hunk => {
                 place_pending(&mut pending, &mut rows, &mut marks, None);
@@ -619,7 +623,7 @@ pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
                     kind: LineKind::Hunk,
                     old_no: None,
                     new_no: None,
-                    text: line.text.as_str(),
+                    text: line.text.clone(),
                     marks: Vec::new(),
                 });
             }
@@ -629,7 +633,7 @@ pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
                     kind: line.kind,
                     old_no: line.old_no,
                     new_no: line.new_no,
-                    text: line.text.as_str(),
+                    text: line.text.clone(),
                     marks: Vec::new(),
                 });
                 place_pending(&mut pending, &mut rows, &mut marks, Some(row));
@@ -644,7 +648,7 @@ pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
             kind: LineKind::Context,
             old_no: None,
             new_no: None,
-            text: "",
+            text: String::new(),
             marks: vec![index],
         });
         marks.push(DeletionMark {
@@ -653,11 +657,18 @@ pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel<'_> {
             lines: pending,
         });
     }
-    UnifiedModel { rows, marks }
+    let max_row_marks = rows.iter().map(|row| row.marks.len()).max().unwrap_or(0);
+    let max_deleted_run = marks.iter().map(|mark| mark.lines.len()).max().unwrap_or(0);
+    UnifiedModel {
+        rows,
+        marks,
+        max_row_marks,
+        max_deleted_run,
+    }
 }
 
 /// Row to reveal for a review line, or for a deleted line's old number.
-pub(crate) fn unified_row_for_line(model: &UnifiedModel<'_>, line: u32) -> Option<usize> {
+pub(crate) fn unified_row_for_line(model: &UnifiedModel, line: u32) -> Option<usize> {
     if let Some(index) = model.rows.iter().position(|row| row.new_no == Some(line)) {
         return Some(index);
     }
@@ -694,10 +705,10 @@ pub(crate) fn deletion_click(open: &mut Option<usize>, target: DeletionClick) {
     }
 }
 
-fn place_pending<'a>(
-    pending: &mut Vec<DeletedLine<'a>>,
-    rows: &mut [UnifiedRow<'a>],
-    marks: &mut Vec<DeletionMark<'a>>,
+fn place_pending(
+    pending: &mut Vec<DeletedLine>,
+    rows: &mut [UnifiedRow],
+    marks: &mut Vec<DeletionMark>,
     explicit: Option<usize>,
 ) {
     if pending.is_empty() {
@@ -719,7 +730,7 @@ fn place_pending<'a>(
     });
 }
 
-fn previous_deletion_anchor(rows: &[UnifiedRow<'_>]) -> Option<usize> {
+fn previous_deletion_anchor(rows: &[UnifiedRow]) -> Option<usize> {
     rows.iter()
         .rposition(|row| matches!(row.kind, LineKind::Context | LineKind::Added))
         .or_else(|| rows.iter().rposition(|row| row.kind == LineKind::Hunk))
@@ -895,7 +906,11 @@ diff --git a/a.rs b/a.rs
         let model = unified_model(&parsed.lines);
         assert!(model.rows.iter().all(|row| row.kind != LineKind::Removed));
         assert_eq!(
-            model.rows.iter().map(|row| row.text).collect::<Vec<_>>(),
+            model
+                .rows
+                .iter()
+                .map(|row| row.text.as_str())
+                .collect::<Vec<_>>(),
             vec!["new line"]
         );
         assert_eq!(model.rows[0].kind, LineKind::Added);
@@ -906,7 +921,7 @@ diff --git a/a.rs b/a.rs
             model.marks[0]
                 .lines
                 .iter()
-                .map(|line| line.text)
+                .map(|line| line.text.as_str())
                 .collect::<Vec<_>>(),
             vec!["old one", "old two"]
         );

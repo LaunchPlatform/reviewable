@@ -6,7 +6,6 @@
 use super::super::Center;
 use super::super::DiffMode;
 use super::SPLIT_GAP;
-use crate::diff::DiffLine;
 use crate::diff::LineKind;
 
 /// Code viewport from the previous frame. Split view stores each pane.
@@ -66,7 +65,7 @@ pub(in crate::ui) fn painted_cells(
         _ => None,
     };
     let diff = match center {
-        Center::Diff { parsed, .. } => Some(parsed),
+        Center::Diff { parsed, cache, .. } => Some((parsed, cache)),
         _ => None,
     };
     let split = diff.filter(|_| mode == DiffMode::Split);
@@ -77,7 +76,7 @@ pub(in crate::ui) fn painted_cells(
             .enumerate()
             .map(|(row, line)| (row, 0, line.as_str()))
     });
-    let split_cells = split.into_iter().flat_map(|parsed| {
+    let split_cells = split.into_iter().flat_map(|(parsed, _)| {
         parsed.rows.iter().enumerate().flat_map(|(row, split)| {
             let hunk = matches!(split.left_kind, Some(LineKind::Hunk));
             let left = split.left_text.as_deref().map(|text| (row, 0, text));
@@ -89,20 +88,24 @@ pub(in crate::ui) fn painted_cells(
             left.into_iter().chain(right)
         })
     });
-    let unified_cells = unified.into_iter().flat_map(|parsed| {
-        painted_unified_lines(&parsed.lines)
+    let unified_cells = unified.into_iter().flat_map(|(_, cache)| {
+        cache
+            .unified
+            .rows
+            .iter()
             .enumerate()
-            .map(|(row, text)| (row, 0, text))
+            .map(|(row, line)| (row, 0, line.text.as_str()))
     });
     file_cells.chain(split_cells).chain(unified_cells)
 }
 
-/// Text of one painted cell. Borrows the center. Does not copy the file.
+/// Text of one painted cell. Borrows the center in O(1) without copying.
+#[cfg(test)]
 pub(in crate::ui) fn line_at(center: &Center, mode: DiffMode, row: usize, side: u8) -> &str {
     match center {
         Center::None => "",
         Center::File { lines, .. } => lines.get(row).map_or("", String::as_str),
-        Center::Diff { parsed, .. } => {
+        Center::Diff { parsed, cache, .. } => {
             if mode == DiffMode::Split {
                 let Some(split) = parsed.rows.get(row) else {
                     return "";
@@ -113,18 +116,14 @@ pub(in crate::ui) fn line_at(center: &Center, mode: DiffMode, row: usize, side: 
                     split.left_text.as_deref().unwrap_or("")
                 }
             } else {
-                painted_unified_lines(&parsed.lines).nth(row).unwrap_or("")
+                cache
+                    .unified
+                    .rows
+                    .get(row)
+                    .map_or("", |line| line.text.as_str())
             }
         }
     }
-}
-
-/// Review lines the unified column paints, in that order. Deleted lines are gutter marks.
-fn painted_unified_lines(lines: &[DiffLine]) -> impl Iterator<Item = &str> {
-    lines
-        .iter()
-        .filter(|line| line.kind != LineKind::Removed)
-        .map(|line| line.text.as_str())
 }
 
 #[cfg(test)]
@@ -159,11 +158,11 @@ mod tests {
 @@ -20,2 +20,2 @@ fn later
  tail
 ";
-        let center = Center::Diff {
-            path: "src/a.rs".to_owned(),
-            parsed: crate::diff::parse_unified(diff),
-            fallback: false,
-        };
+        let center = Center::diff(
+            "src/a.rs".to_owned(),
+            crate::diff::parse_unified(diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
         let cells: Vec<_> = painted_cells(&center, DiffMode::Split).collect();
         let hunk: Vec<_> = cells
             .iter()
@@ -187,11 +186,11 @@ mod tests {
  pre alpha mid
  tail alpha end
 ";
-        let center = Center::Diff {
-            path: "src/a.rs".to_owned(),
-            parsed: crate::diff::parse_unified(diff),
-            fallback: false,
-        };
+        let center = Center::diff(
+            "src/a.rs".to_owned(),
+            crate::diff::parse_unified(diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
         let cells: Vec<_> = painted_cells(&center, DiffMode::Unified).collect();
         assert!(cells.iter().all(|(_, _, text)| *text != "removed alpha"));
         for (row, side, text) in &cells {

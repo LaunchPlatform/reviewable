@@ -74,7 +74,7 @@ pub(super) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<Str
     match center {
         Center::None => Vec::new(),
         Center::File { lines, .. } => lines.to_vec(),
-        Center::Diff { parsed, .. } => {
+        Center::Diff { parsed, cache, .. } => {
             if mode == DiffMode::Split {
                 parsed
                     .rows
@@ -88,10 +88,11 @@ pub(super) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<Str
                     })
                     .collect()
             } else {
-                crate::diff::unified_model(&parsed.lines)
+                cache
+                    .unified
                     .rows
-                    .into_iter()
-                    .map(|row| row.text.to_owned())
+                    .iter()
+                    .map(|row| row.text.clone())
                     .collect()
             }
         }
@@ -287,6 +288,7 @@ pub(super) fn word_selection(
 
 pub(super) fn jump_caret(
     parsed: &ParsedDiff,
+    unified: &crate::diff::UnifiedModel,
     mode: DiffMode,
     row: usize,
     name: &str,
@@ -306,8 +308,7 @@ pub(super) fn jump_caret(
             place(left, 0)
         }
     } else {
-        let model = crate::diff::unified_model(&parsed.lines);
-        let text = model.rows.get(row).map_or("", |line| line.text);
+        let text = unified.rows.get(row).map_or("", |line| line.text.as_str());
         place(text, 0)
     }
 }

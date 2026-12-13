@@ -9,8 +9,11 @@
 //! bookmarks. It records the empty slots so those can attach to a line without
 //! a second layout.
 
+#[cfg(test)]
 use crate::diff::DiffLine;
 use crate::diff::SplitRow;
+use crate::diff::UnifiedModel;
+#[cfg(test)]
 use crate::diff::unified_model;
 
 /// Widget id for the note that is still being written.
@@ -39,7 +42,7 @@ pub(super) struct MappedRows {
 }
 
 /// A review note to place. The block sits under `end_line`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct LineAttachment {
     pub(super) side: u8,
     pub(super) end_line: u32,
@@ -120,8 +123,7 @@ impl ViewerLayout {
 
 /// Unified column. Deleted lines are not rows. Their old numbers stay in
 /// [`MappedRows::omitted`], on the row the deletion mark already uses.
-pub(super) fn map_unified(lines: &[DiffLine]) -> MappedRows {
-    let model = unified_model(lines);
+pub(super) fn map_unified_model(model: &UnifiedModel) -> MappedRows {
     let mut omitted = Vec::new();
     for mark in &model.marks {
         for line in &mark.lines {
@@ -144,6 +146,11 @@ pub(super) fn map_unified(lines: &[DiffLine]) -> MappedRows {
         omitted,
         columns: 1,
     }
+}
+
+#[cfg(test)]
+pub(super) fn map_unified(lines: &[DiffLine]) -> MappedRows {
+    map_unified_model(&unified_model(lines))
 }
 
 pub(super) fn map_split(rows: &[SplitRow]) -> MappedRows {
