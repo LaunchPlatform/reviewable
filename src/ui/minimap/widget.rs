@@ -12,7 +12,6 @@ use super::model::fraction_for_y;
 use super::model::layout_hunk_rects;
 use super::model::minimap_content_height;
 use super::model::row_for_y;
-use super::model::rows_f32;
 use super::model::viewport_band;
 
 /// Width of one bar in single-bar mode (unified diff / read-only file).
@@ -38,6 +37,12 @@ const COLOR_DELETE_HOVER: egui::Color32 = egui::Color32::from_rgb(252, 118, 124)
 const COLOR_CONTEXT_HUNK: egui::Color32 = egui::Color32::from_rgb(104, 134, 186);
 const COLOR_CONTEXT_HUNK_HOVER: egui::Color32 = egui::Color32::from_rgb(144, 178, 232);
 const COLOR_RAIL_BORDER: egui::Color32 = egui::Color32::from_rgb(44, 48, 58);
+/// Unified gutter chip, matching the `−N` mark beside a review line.
+const COLOR_DELETION_CHIP: egui::Color32 = egui::Color32::from_rgb(92, 34, 40);
+const COLOR_DELETION_CHIP_HOVER: egui::Color32 = egui::Color32::from_rgb(128, 46, 54);
+const COLOR_DELETION_CHIP_TEXT: egui::Color32 = egui::Color32::from_rgb(255, 206, 206);
+/// Tallest `−N` chip. Taller hunks keep the chip on the anchor row instead of stretching it.
+const DELETION_CHIP_MAX_HEIGHT: f32 = 12.0;
 
 fn color_add_wash() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(56, 186, 98, 40)
@@ -500,8 +505,81 @@ fn paint_bar(
         } else {
             HunkVisualState::Normal
         };
-        paint_hunk_band(painter, hunk_rect, stripe_rect, hunk.kind, state);
+        match unified_margin_deletion(hunk) {
+            Some(MarginDeletion::Pure { removed }) => {
+                let chip_rect = paint_deletion_chip(painter, hunk_rect, removed, state);
+                paint_hunk_emphasis(painter, chip_rect, chip_rect, state);
+            }
+            Some(MarginDeletion::Replacement { removed }) => {
+                paint_hunk_band(painter, hunk_rect, stripe_rect, hunk.kind, state);
+                let slot = deletion_chip_slot(hunk_rect);
+                paint_deletion_chip(painter, slot, removed, state);
+            }
+            None => paint_hunk_band(painter, hunk_rect, stripe_rect, hunk.kind, state),
+        }
     }
+}
+
+/// Unified deletion drawn as a `−N` gutter chip rather than as removed rows.
+#[derive(Clone, Copy)]
+enum MarginDeletion {
+    /// Chip on the first added row. The band below it is those additions.
+    Replacement { removed: usize },
+    /// No added rows. The chip is the whole mark, on the review line that follows the gap.
+    Pure { removed: usize },
+}
+
+fn unified_margin_deletion(hunk: &MinimapHunk) -> Option<MarginDeletion> {
+    match hunk.kind {
+        HunkColorKind::Modified { removed, .. } if removed > 0 => {
+            Some(MarginDeletion::Replacement { removed })
+        }
+        HunkColorKind::Delete if hunk.row_span == 0 && hunk.removed_lines > 0 => {
+            Some(MarginDeletion::Pure {
+                removed: hunk.removed_lines,
+            })
+        }
+        HunkColorKind::Add
+        | HunkColorKind::Delete
+        | HunkColorKind::Context
+        | HunkColorKind::Modified { .. } => None,
+    }
+}
+
+fn deletion_chip_slot(hunk_rect: egui::Rect) -> egui::Rect {
+    let height = hunk_rect.height().min(DELETION_CHIP_MAX_HEIGHT);
+    egui::Rect::from_min_size(hunk_rect.left_top(), egui::vec2(hunk_rect.width(), height))
+}
+
+fn paint_deletion_chip(
+    painter: &egui::Painter,
+    slot: egui::Rect,
+    count: usize,
+    state: HunkVisualState,
+) -> egui::Rect {
+    let font_size = (slot.height() - 2.0).clamp(6.0, 8.0);
+    let galley = painter.layout(
+        format!("\u{2212}{count}"),
+        egui::FontId::monospace(font_size),
+        COLOR_DELETION_CHIP_TEXT,
+        slot.width(),
+    );
+    let chip_w = (galley.rect.width() + 6.0).min(slot.width());
+    let chip = egui::Rect::from_min_size(slot.left_top(), egui::vec2(chip_w, slot.height()));
+    let bg = if matches!(state, HunkVisualState::Hovered) {
+        COLOR_DELETION_CHIP_HOVER
+    } else {
+        COLOR_DELETION_CHIP
+    };
+    painter.rect_filled(chip, 3.0, bg);
+    let text_pos = egui::pos2(
+        chip.left() + 3.0,
+        chip.center().y - galley.rect.height() * 0.5,
+    );
+    painter
+        .with_clip_rect(chip)
+        .galley(text_pos, galley, COLOR_DELETION_CHIP_TEXT);
+    chip
 }
 
 #[derive(Clone, Copy)]
@@ -520,7 +598,7 @@ fn paint_hunk_band(
 ) {
     let highlighted = matches!(state, HunkVisualState::Hovered);
     match kind {
-        HunkColorKind::Add => {
+        HunkColorKind::Add | HunkColorKind::Modified { .. } => {
             let stripe = if highlighted {
                 COLOR_ADD_HOVER
             } else {
@@ -547,50 +625,6 @@ fn paint_hunk_band(
             };
             painter.rect_filled(full_rect, 1.5, wash);
             painter.rect_filled(stripe_rect, 1.5, stripe);
-        }
-        HunkColorKind::Modified { added, removed } => {
-            let total = rows_f32(added.saturating_add(removed)).max(1.0);
-            let del_share = (rows_f32(removed) / total).clamp(0.0, 1.0);
-            let h = full_rect.height();
-            let min_part = 2.0f32.min(h * 0.5);
-            let del_h = (h * del_share).clamp(min_part, (h - min_part).max(min_part));
-            let split_y = full_rect.top() + del_h;
-
-            let top_full = egui::Rect::from_min_max(
-                full_rect.left_top(),
-                egui::pos2(full_rect.right(), split_y),
-            );
-            let bottom_full = egui::Rect::from_min_max(
-                egui::pos2(full_rect.left(), split_y),
-                full_rect.right_bottom(),
-            );
-            let top_stripe = egui::Rect::from_min_max(
-                stripe_rect.left_top(),
-                egui::pos2(stripe_rect.right(), split_y),
-            );
-            let bottom_stripe = egui::Rect::from_min_max(
-                egui::pos2(stripe_rect.left(), split_y),
-                stripe_rect.right_bottom(),
-            );
-            let (del_stripe, del_wash, add_stripe, add_wash) = if highlighted {
-                (
-                    COLOR_DELETE_HOVER,
-                    color_delete_wash_hover(),
-                    COLOR_ADD_HOVER,
-                    color_add_wash_hover(),
-                )
-            } else {
-                (
-                    COLOR_DELETE,
-                    color_delete_wash(),
-                    COLOR_ADD,
-                    color_add_wash(),
-                )
-            };
-            painter.rect_filled(top_full, 1.0, del_wash);
-            painter.rect_filled(bottom_full, 1.0, add_wash);
-            painter.rect_filled(top_stripe, 1.0, del_stripe);
-            painter.rect_filled(bottom_stripe, 1.0, add_stripe);
         }
         HunkColorKind::Context => {
             let stripe = if highlighted {

@@ -30,9 +30,6 @@ const DOUBLE_HEIGHT_ROW_LIMIT: usize = 512;
 pub(super) const MAX_MINI_ROW_HEIGHT: f32 = 3.0;
 /// Minimum clickable screen height (in points) for every hunk marker.
 pub(super) const MIN_HUNK_HEIGHT: f32 = 8.0;
-/// Upper bound (in points) for unified-mode omitted-deletion markers so large pure
-/// deletions scale with line count without swallowing unrelated context rows.
-const MAX_OMITTED_DELETE_HEIGHT: f32 = 20.0;
 /// Check the cooperative cancel flag every N rows during rasterization.
 const CANCEL_STRIDE: usize = 64;
 
@@ -57,8 +54,6 @@ const FG_CONTEXT: egui::Color32 = egui::Color32::from_rgb(142, 150, 164);
 const FG_ADDED: egui::Color32 = egui::Color32::from_rgb(156, 214, 170);
 const FG_REMOVED: egui::Color32 = egui::Color32::from_rgb(224, 156, 160);
 const FG_HUNK_HEADER: egui::Color32 = egui::Color32::from_rgb(142, 164, 198);
-/// Subtle red tick on unified rows carrying a collapsed deletion mark.
-const UNIFIED_DELETION_TICK: egui::Color32 = egui::Color32::from_rgb(212, 74, 84);
 
 /// Number of vertical bars painted by the mini-map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,9 +69,11 @@ pub(in crate::ui) enum MinimapMode {
 pub(in crate::ui) enum HunkColorKind {
     /// Pure addition hunk (green).
     Add,
-    /// Pure deletion hunk (red).
+    /// Pure deletion. Split mode paints this as removed rows on the left bar.
+    /// Unified mode keeps `row_span` at 0 and paints a `−N` margin chip instead.
     Delete,
-    /// Unified-mode edit region containing both deletions and additions (red + green).
+    /// Unified replacement. The band covers the added rows the review column shows.
+    /// `removed` is drawn as a `−N` chip in the left margin, not as rows above the additions.
     Modified { added: usize, removed: usize },
     /// Context-only `@@` section with no added or removed lines.
     Context,
@@ -244,11 +241,6 @@ fn build_unified<T: FnMut()>(
                 kind: Some(row.kind),
                 text: &row.text,
                 tokens,
-                marker: if row.marks.is_empty() {
-                    RowMarker::None
-                } else {
-                    RowMarker::DeletionAnchor
-                },
             }
         },
         |row_idx| {
@@ -285,7 +277,6 @@ fn build_split<T: FnMut()>(
                 kind: row.left_kind,
                 text: row.left_text.as_deref().unwrap_or(""),
                 tokens: left_split_tokens(row, new_side, old_side),
-                marker: RowMarker::None,
             }
         },
         |row_idx| parsed.rows[row_idx].left_kind == Some(LineKind::Removed),
@@ -318,7 +309,6 @@ fn build_split<T: FnMut()>(
                 } else {
                     right_split_tokens(row, new_side)
                 },
-                marker: RowMarker::None,
             }
         },
         |row_idx| parsed.rows[row_idx].right_kind == Some(LineKind::Added),
@@ -358,7 +348,6 @@ fn build_file<T: FnMut()>(
                 kind: Some(LineKind::Context),
                 text: lines[row_idx].as_str(),
                 tokens: line_tokens(colored, line_no),
-                marker: RowMarker::None,
             }
         },
         |_| false,
@@ -483,17 +472,10 @@ fn split_hunks(regions: &[HunkRegion]) -> (Vec<MinimapHunk>, Vec<MinimapHunk>) {
     (left, right)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RowMarker {
-    None,
-    DeletionAnchor,
-}
-
 struct RowVisual<'a> {
     kind: Option<LineKind>,
     text: &'a str,
     tokens: &'a [TokenSpan],
-    marker: RowMarker,
 }
 
 fn rasterize_rows<'a, F, C, T>(
@@ -628,11 +610,6 @@ fn paint_pixel_row(dest: &mut [egui::Color32], visual: &RowVisual<'_>, chars_per
         }
         visual_col = visual_col.saturating_add(1);
     }
-
-    if visual.marker == RowMarker::DeletionAnchor {
-        let tick = width.min(2);
-        dest[..tick].fill(UNIFIED_DELETION_TICK);
-    }
 }
 
 fn row_bg_color(kind: Option<LineKind>) -> egui::Color32 {
@@ -725,25 +702,12 @@ pub(super) fn minimap_content_height(total_rows: usize, track_height: f32) -> f3
     natural.max(MIN_HUNK_HEIGHT).min(track_height)
 }
 
-fn omitted_delete_height(removed_lines: usize, effective_min: f32) -> f32 {
-    if removed_lines <= 1 {
+fn natural_hunk_height(hunk: &MinimapHunk, row_px: f32, effective_min: f32) -> f32 {
+    // Unified deletions are a margin chip on one review row, not a block of omitted lines.
+    if matches!(hunk.kind, HunkColorKind::Delete) && hunk.row_span == 0 {
         return effective_min;
     }
-    let bonus = 3.0 * rows_f32(removed_lines).ln();
-    (effective_min + bonus).min(MAX_OMITTED_DELETE_HEIGHT.max(effective_min))
-}
-
-fn natural_hunk_height(hunk: &MinimapHunk, row_px: f32, effective_min: f32) -> f32 {
-    let surviving_h = rows_f32(hunk.row_span) * row_px;
-    match hunk.kind {
-        HunkColorKind::Delete if hunk.row_span == 0 => {
-            omitted_delete_height(hunk.removed_lines, effective_min)
-        }
-        HunkColorKind::Modified { removed, .. } => {
-            surviving_h.max(omitted_delete_height(removed, effective_min))
-        }
-        _ => surviving_h,
-    }
+    rows_f32(hunk.row_span) * row_px
 }
 
 /// Lays out every hunk on one mini-map bar with proportional height, a clickable minimum,
@@ -1187,10 +1151,9 @@ mod tests {
 
         let content_h = minimap_content_height(data.total_rows, 300.0);
         let laid = layout_hunk_rects(hunks, data.total_rows, 0.0, content_h, MIN_HUNK_HEIGHT);
-        // Large omitted deletion scales above MIN_HUNK_HEIGHT but stays bounded so it does
-        // not paint solid red over unrelated unchanged context lines.
-        assert!(laid[0].height() > MIN_HUNK_HEIGHT);
-        assert!(laid[0].height() <= super::MAX_OMITTED_DELETE_HEIGHT + 0.01);
+        // A large omitted deletion is one margin chip, so it stays at the clickable
+        // minimum instead of growing into a block over the following context lines.
+        assert!((laid[0].height() - MIN_HUNK_HEIGHT).abs() < 0.01);
         // Following hunk stays aligned with its actual row near the bottom of the file.
         let row_px = content_h / super::rows_f32(data.total_rows);
         let expected_tail_top = super::rows_f32(hunks[1].start_row) * row_px;
@@ -1277,11 +1240,36 @@ mod tests {
     }
 
     #[test]
-    fn unified_deletion_anchor_tick_stays_visible_on_unindented_lines() {
+    fn unified_replacement_hunk_stays_the_height_of_the_added_rows() {
+        let hunks = [MinimapHunk {
+            index: 0,
+            total_hunks: 1,
+            start_row: 20,
+            row_span: 4,
+            line_count: 44,
+            added_lines: 4,
+            removed_lines: 40,
+            kind: HunkColorKind::Modified {
+                added: 4,
+                removed: 40,
+            },
+            target_line: 21,
+            display_line: 21,
+            target_row: 21,
+            target_nav: Some(21),
+        }];
+        let laid = layout_hunk_rects(&hunks, 200, 0.0, 600.0, MIN_HUNK_HEIGHT);
+        assert_eq!(laid.len(), 1);
+        // 4 / 200 * 600 = 12. The 40 deleted lines do not add height above the additions.
+        assert!((laid[0].height() - 12.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn unified_deletion_stays_a_context_row_with_a_margin_chip() {
         let diff = "\
 @@ -1,2 +1,1 @@
 -deleted line
-unindented_code();
+ unindented_code();
 ";
         let parsed = Arc::new(parse_unified(diff));
         let cancel = AtomicBool::new(false);
@@ -1296,9 +1284,16 @@ unindented_code();
             &cancel,
         )
         .expect("minimap builds");
+        let hunks = &data.bars[0].hunks;
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].kind, HunkColorKind::Delete);
+        assert_eq!(hunks[0].removed_lines, 1);
+        assert_eq!(hunks[0].row_span, 0);
         let img = &data.bars[0].image;
-        assert_eq!(img.pixels[0], super::UNIFIED_DELETION_TICK);
-        assert_eq!(img.pixels[1], super::UNIFIED_DELETION_TICK);
+        let width = img.size[0];
+        // The review line that carries the `−1` chip stays a context row.
+        assert_eq!(img.pixels[width - 1], BG_SURFACE);
+        assert_ne!(img.pixels[0], BG_REMOVED);
     }
 
     #[test]
