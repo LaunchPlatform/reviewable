@@ -4,6 +4,7 @@
 //! `storybook` binary lists and the test below paints. Add a story by writing a
 //! [`StoryState`] next to the component's other stories and listing it in [`all`].
 
+mod about;
 mod call_path;
 mod cli_install;
 mod explain;
@@ -55,6 +56,7 @@ pub fn all() -> Vec<Story> {
         notes::stories(),
         folder_picker::stories(),
         cli_install::stories(),
+        about::stories(),
         trust::stories(),
     ]
     .concat()

@@ -10,6 +10,9 @@ use crate::ui::CliDialog;
 use crate::ui::Cmd;
 use crate::ui::Hover;
 use crate::ui::Session;
+use crate::ui::about::AboutEvent;
+use crate::ui::about::AboutProps;
+use crate::ui::about::VersionBadgeEvent;
 use crate::ui::app::FolderBrowse;
 use crate::ui::cli_install::CliInstallEvent;
 use crate::ui::cli_install::CliInstallProps;
@@ -99,6 +102,21 @@ pub(in crate::ui) fn folder_picker(
         FolderPickerEvent::Choose => Cmd::PickerChoose,
         FolderPickerEvent::Close => Cmd::PickerClose,
     });
+}
+
+/// Draws the bottom-bar version button and returns [`Cmd::ToggleAbout`] when clicked.
+pub(in crate::ui) fn version_badge(ui: &mut egui::Ui) -> Option<Cmd> {
+    let props = AboutProps::current();
+    (crate::ui::about::show_version_button(ui, props.version) == Some(VersionBadgeEvent::Clicked))
+        .then_some(Cmd::ToggleAbout)
+}
+
+/// Draws the "About Reviewable" dialog window.
+pub(in crate::ui) fn about_window(ui: &egui::Ui, cmds: &mut Vec<Cmd>) {
+    let props = AboutProps::current();
+    if crate::ui::about::show(ui, &props) == Some(AboutEvent::Close) {
+        cmds.push(Cmd::CloseAbout);
+    }
 }
 
 /// Draws the optional `revw` CLI command installer window.

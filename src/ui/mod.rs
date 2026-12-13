@@ -2,6 +2,7 @@
 //!
 //! Drawing lives in the submodules. Shared state stays here.
 
+mod about;
 mod app;
 mod call_path;
 mod cli_install;
@@ -49,6 +50,7 @@ pub struct ReviewApp {
     path_edit_id: Option<egui::Id>,
     jump: Option<JumpMotion>,
     picker: Option<app::FolderBrowse>,
+    about: AboutState,
     cli_dialog: Option<CliDialog>,
     cli_wait: Option<CliWait>,
     cli_added_path_dir: Option<PathBuf>,
@@ -140,6 +142,12 @@ enum CliPathDirUpdate {
 struct CliWait {
     busy_label: &'static str,
     rx: mpsc::Receiver<CliJobDone>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AboutState {
+    Closed,
+    Open,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -534,6 +542,8 @@ enum Cmd {
     PickerEnter(PathBuf),
     PickerChoose,
     PickerClose,
+    ToggleAbout,
+    CloseAbout,
     Cli(CliAction),
     CycleEdge {
         from: String,
