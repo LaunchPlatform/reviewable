@@ -1,13 +1,23 @@
 //! Sidebar stories: the Git view (branch switcher, commit history, changed files)
 //! and the working-tree file browser.
 
+use std::collections::HashSet;
+
 use super::Story;
 use super::StoryState;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
+use crate::search::MatchCase;
+use crate::search::MatchWord;
+use crate::search::ProjectSearchResults;
 use crate::ui::commits::CommitSelection;
 use crate::ui::commits::HistoryTail;
 use crate::ui::fixtures;
+use crate::ui::global_search::FilterVisibility;
+use crate::ui::global_search::FocusRequest;
+use crate::ui::global_search::GlobalSearchEvent;
+use crate::ui::global_search::GlobalSearchProps;
+use crate::ui::global_search::GlobalSearchRepo;
 use crate::ui::sidebar::SideTab;
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
@@ -43,6 +53,11 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Deep file tree",
             make: || Box::new(Fixture::open(SideTab::Files, fixtures::changes(), 320.0)),
         },
+        Story {
+            group: GROUP,
+            name: "Search tab",
+            make: || Box::new(Fixture::open(SideTab::Search, fixtures::changes(), 320.0)),
+        },
     ]
 }
 
@@ -55,6 +70,9 @@ struct Fixture {
     commit_selection: CommitSelection,
     repo: Option<(Vec<ChangedFile>, TreeNode)>,
     selected: Option<String>,
+    search_query: String,
+    search_results: ProjectSearchResults,
+    search_collapsed: HashSet<String>,
     width: f32,
     last: String,
 }
@@ -70,6 +88,9 @@ impl Fixture {
             commit_selection: CommitSelection::None,
             repo: None,
             selected: None,
+            search_query: String::new(),
+            search_results: ProjectSearchResults::default(),
+            search_collapsed: HashSet::new(),
             width: 320.0,
             last: "none".to_owned(),
         }
@@ -91,6 +112,9 @@ impl Fixture {
             commit_selection: CommitSelection::None,
             selected: changes.first().map(|file| file.path.clone()),
             repo: Some((changes, fixtures::tree(&refs))),
+            search_query: "SideTab".to_owned(),
+            search_results: fixtures::search_results(),
+            search_collapsed: HashSet::new(),
             width,
             last: "none".to_owned(),
         }
@@ -123,41 +147,69 @@ impl StoryState for Fixture {
                 commit_selection: &self.commit_selection,
                 selected: self.selected.as_deref(),
             }),
+            search: GlobalSearchProps {
+                repo: self.repo.as_ref().map(|_| GlobalSearchRepo {
+                    query: &self.search_query,
+                    case: MatchCase::Insensitive,
+                    word: MatchWord::Any,
+                    filters: FilterVisibility::Hidden,
+                    include: "",
+                    exclude: "",
+                    results: &self.search_results,
+                    searched_query: &self.search_query,
+                    collapsed: &self.search_collapsed,
+                    active_hit: None,
+                    searching: None,
+                    focus: FocusRequest::None,
+                }),
+            },
         };
-        let event = ui
+        let report = ui
             .allocate_ui(egui::vec2(self.width, ui.available_height()), |ui| {
                 crate::ui::sidebar::show(ui, &props)
             })
             .inner;
-        let Some(event) = event else {
-            return;
-        };
-        self.last = format!("{event:?}");
-        match event {
-            SidebarEvent::Tab(tab) => self.tab = tab,
-            SidebarEvent::Change { path, .. } | SidebarEvent::File { path, .. } => {
-                self.selected = Some(path);
+        if let Some(event) = report.event {
+            self.last = format!("{event:?}");
+            match event {
+                SidebarEvent::Tab(tab) => self.tab = tab,
+                SidebarEvent::Change { path, .. } | SidebarEvent::File { path, .. } => {
+                    self.selected = Some(path);
+                }
+                SidebarEvent::SelectBranch(branch) => {
+                    self.review = branch;
+                    self.commit_selection = CommitSelection::None;
+                }
+                SidebarEvent::Refresh | SidebarEvent::LoadMoreCommits => {}
+                SidebarEvent::ClickCommit { oid, click } => {
+                    self.commit_selection = std::mem::take(&mut self.commit_selection).select(
+                        &oid,
+                        click,
+                        &self.commits,
+                        None,
+                    );
+                }
+                SidebarEvent::SwapCommitSelection => {
+                    self.commit_selection = std::mem::take(&mut self.commit_selection).swap();
+                }
+                SidebarEvent::ClearCommitSelection => {
+                    self.commit_selection = CommitSelection::None;
+                }
+                SidebarEvent::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
             }
-            SidebarEvent::SelectBranch(branch) => {
-                self.review = branch;
-                self.commit_selection = CommitSelection::None;
+        }
+        for event in report.search.events {
+            self.last = format!("{event:?}");
+            match event {
+                GlobalSearchEvent::QueryChanged(query) => self.search_query = query,
+                GlobalSearchEvent::ToggleFileCollapsed(path) => {
+                    if !self.search_collapsed.remove(&path) {
+                        self.search_collapsed.insert(path);
+                    }
+                }
+                GlobalSearchEvent::OpenHit { path, .. } => self.selected = Some(path),
+                _ => {}
             }
-            SidebarEvent::Refresh | SidebarEvent::LoadMoreCommits => {}
-            SidebarEvent::ClickCommit { oid, click } => {
-                self.commit_selection = std::mem::take(&mut self.commit_selection).select(
-                    &oid,
-                    click,
-                    &self.commits,
-                    None,
-                );
-            }
-            SidebarEvent::SwapCommitSelection => {
-                self.commit_selection = std::mem::take(&mut self.commit_selection).swap();
-            }
-            SidebarEvent::ClearCommitSelection => {
-                self.commit_selection = CommitSelection::None;
-            }
-            SidebarEvent::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
         }
     }
 }

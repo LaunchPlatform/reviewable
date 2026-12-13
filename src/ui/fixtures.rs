@@ -395,3 +395,56 @@ pub(in crate::ui) fn note(path: &str, start: u32, end: u32, body: &str) -> crate
         lines: crate::shell::LineOrigin::Review,
     }
 }
+
+/// Sample project-wide search results grouped across multiple files.
+pub(in crate::ui) fn search_results() -> crate::search::ProjectSearchResults {
+    use crate::search::FileSearchResults;
+    use crate::search::ProjectSearchResults;
+    use crate::search::SearchMatch;
+
+    let files = vec![
+        FileSearchResults {
+            path: "src/ui/sidebar.rs".to_owned(),
+            matches: vec![
+                SearchMatch::from_line(19, "pub(in crate::ui) enum SideTab {", 23, 30),
+                SearchMatch::from_line(
+                    70,
+                    "    ui.selectable_value(&mut tab, SideTab::Files, \"Files\");",
+                    34,
+                    41,
+                ),
+                SearchMatch::from_line(
+                    71,
+                    "    ui.selectable_value(&mut tab, SideTab::Search, \"Search\");",
+                    34,
+                    41,
+                ),
+            ],
+        },
+        FileSearchResults {
+            path: "src/ui/app/mod.rs".to_owned(),
+            matches: vec![SearchMatch::from_line(
+                43,
+                "            side_tab: SideTab::Git,",
+                22,
+                29,
+            )],
+        },
+        FileSearchResults {
+            path: "src/ui/app/commands.rs".to_owned(),
+            matches: vec![SearchMatch::from_line(
+                104,
+                "                if tab == crate::ui::sidebar::SideTab::Search {",
+                46,
+                53,
+            )],
+        },
+    ];
+    let total_matches = files.iter().map(|file| file.matches.len()).sum();
+    ProjectSearchResults {
+        files,
+        total_matches,
+        files_scanned: 42,
+        truncated: false,
+    }
+}

@@ -99,7 +99,7 @@ impl crate::ui::ReviewApp {
             Cmd::ToggleAbout => self.toggle_about(),
             Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
             Cmd::Cli(action) => self.apply_cli(action),
-            Cmd::SideTab(tab) => self.side_tab = tab,
+            Cmd::SideTab(tab) => self.select_side_tab(tab),
             Cmd::ClickCommit { oid, click } => self.click_commit(&oid, click),
             Cmd::SwapCommitSelection => self.swap_commit_selection(),
             Cmd::ClearCommitSelection => self.clear_commit_selection(),
@@ -118,6 +118,104 @@ impl crate::ui::ReviewApp {
             Cmd::MarkSubmitted(index) => self.mark_note_submitted(index),
             Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
+            Cmd::GlobalSearch(action) => self.apply_global_search(action),
+        }
+    }
+
+    fn select_side_tab(&mut self, tab: crate::ui::sidebar::SideTab) {
+        self.side_tab = tab;
+        if tab == crate::ui::sidebar::SideTab::Search {
+            self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
+        }
+    }
+
+    fn apply_global_search(&mut self, action: crate::ui::GlobalSearchCmd) {
+        match action {
+            crate::ui::GlobalSearchCmd::QueryChanged(query) => {
+                self.global_search.query = query;
+                if self.global_search.query.is_empty() {
+                    self.cancel_global_search();
+                    self.global_search.clear_results();
+                } else {
+                    self.schedule_global_search();
+                }
+            }
+            crate::ui::GlobalSearchCmd::ToggleCase => {
+                self.global_search.case = self.global_search.case.toggled();
+                if !self.global_search.query.is_empty() {
+                    self.start_global_search();
+                }
+            }
+            crate::ui::GlobalSearchCmd::ToggleWord => {
+                self.global_search.word = self.global_search.word.toggled();
+                if !self.global_search.query.is_empty() {
+                    self.start_global_search();
+                }
+            }
+            crate::ui::GlobalSearchCmd::ToggleFilters => {
+                self.global_search.filters = self.global_search.filters.toggled();
+            }
+            crate::ui::GlobalSearchCmd::IncludeChanged(include) => {
+                self.global_search.include = include;
+                if !self.global_search.query.is_empty() {
+                    self.schedule_global_search();
+                }
+            }
+            crate::ui::GlobalSearchCmd::ExcludeChanged(exclude) => {
+                self.global_search.exclude = exclude;
+                if !self.global_search.query.is_empty() {
+                    self.schedule_global_search();
+                }
+            }
+            crate::ui::GlobalSearchCmd::Submit => {
+                if !self.global_search.query.is_empty() {
+                    self.start_global_search();
+                }
+            }
+            crate::ui::GlobalSearchCmd::Clear => {
+                self.cancel_global_search();
+                self.global_search.query.clear();
+                self.global_search.clear_results();
+                self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
+            }
+            crate::ui::GlobalSearchCmd::Cancel => {
+                self.cancel_global_search();
+            }
+            crate::ui::GlobalSearchCmd::ToggleFileCollapsed(path) => {
+                if !self.global_search.collapsed.remove(&path) {
+                    self.global_search.collapsed.insert(path);
+                }
+            }
+            crate::ui::GlobalSearchCmd::CollapseAll => {
+                for file in &self.global_search.results.files {
+                    self.global_search.collapsed.insert(file.path.clone());
+                }
+            }
+            crate::ui::GlobalSearchCmd::ExpandAll => {
+                self.global_search.collapsed.clear();
+            }
+            crate::ui::GlobalSearchCmd::OpenHit {
+                path,
+                line,
+                start,
+                end,
+                new_tab,
+            } => {
+                self.global_search.active_hit = Some(crate::ui::ActiveSearchHit {
+                    path: path.clone(),
+                    line,
+                    start,
+                });
+                let dest = self.jumped_view(&path, line, "", JumpSource::File);
+                if new_tab {
+                    self.navigate(&dest, TabTarget::NewTab);
+                } else if self.tabs.active().view.same_place(&dest) {
+                    self.show_file(&path, Some(line), "");
+                } else {
+                    self.navigate(&dest, TabTarget::Current);
+                }
+                self.jump_span = Some((start, end));
+            }
         }
     }
 

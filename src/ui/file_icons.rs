@@ -156,24 +156,30 @@ pub(super) fn install_file_icon_font(definitions: &mut egui::FontDefinitions) {
     }
 }
 
-/// One line: the type glyph, then the row label, at the sidebar's button size.
-pub(super) fn icon_label(ui: &egui::Ui, icon: FileIcon, name: &str) -> egui::text::LayoutJob {
-    let name_font = egui::TextStyle::Button.resolve(ui.style());
-    let row_height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&name_font));
-    let icon_font = egui::FontId::new(name_font.size, egui::FontFamily::Name(SETI_FAMILY.into()));
-    let mark = icon.glyph().to_string();
+/// Glyph and theme-aware color for `icon`.
+pub(super) fn icon_glyph_and_color(ui: &egui::Ui, icon: FileIcon) -> (char, egui::Color32) {
     let theme = if ui.visuals().dark_mode {
         ThemeTone::Dark
     } else {
         ThemeTone::Light
     };
+    (icon.glyph(), icon.color(theme))
+}
+
+/// One line: the type glyph, then the row label, at the sidebar's button size.
+pub(super) fn icon_label(ui: &egui::Ui, icon: FileIcon, name: &str) -> egui::text::LayoutJob {
+    let name_font = egui::TextStyle::Button.resolve(ui.style());
+    let row_height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&name_font));
+    let icon_font = egui::FontId::new(name_font.size, egui::FontFamily::Name(SETI_FAMILY.into()));
+    let (glyph, color) = icon_glyph_and_color(ui, icon);
+    let mark = glyph.to_string();
     let mut job = egui::text::LayoutJob::default();
     job.append(
         &mark,
         0.0,
         egui::TextFormat {
             font_id: icon_font,
-            color: icon.color(theme),
+            color,
             valign: egui::Align::Center,
             line_height: Some(row_height),
             ..Default::default()

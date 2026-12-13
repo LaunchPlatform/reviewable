@@ -308,6 +308,7 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn install_prepared(&mut self, prepared: crate::ui::PreparedRepo) {
         self.cancel_analysis();
+        self.cancel_global_search();
         let (session, split_file, load_error) = build_session(prepared);
         let root = session.root.clone();
         self.path_input = root.display().to_string();
@@ -324,8 +325,12 @@ impl crate::ui::ReviewApp {
             self.hover = None;
             self.open_deletion = None;
             self.deletion_popup = None;
+            self.global_search.clear_results();
         }
         self.session = Some(session);
+        if same_root && !self.global_search.query.is_empty() {
+            self.start_global_search();
+        }
         self.tabs = crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank());
         self.selections = vec![None];
         self.gutter = None;

@@ -15,6 +15,7 @@ pub mod find;
 #[cfg(any(test, feature = "storybook"))]
 mod fixtures;
 mod folder_picker;
+mod global_search;
 mod hover_toolbar;
 mod hunk_bar;
 pub mod kit;
@@ -100,6 +101,10 @@ pub struct ReviewApp {
     find: find::FindState,
     /// Code viewport from the last paint, so the find bar can float on it.
     find_frame: Option<text_view::PaneFrame>,
+    global_search: GlobalSearchState,
+    search_debounce: Option<std::time::Instant>,
+    search_wait: Option<SearchWait>,
+    search_generation: u64,
     analysis_wait: Option<AnalysisWait>,
     analysis_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     analysis_note: String,
@@ -165,6 +170,72 @@ struct OpenWait {
     fraction: Option<f32>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<OpenUpdate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveSearchHit {
+    path: String,
+    line: u32,
+    start: usize,
+}
+
+#[derive(Default)]
+struct GlobalSearchState {
+    query: String,
+    case: crate::search::MatchCase,
+    word: crate::search::MatchWord,
+    filters: global_search::FilterVisibility,
+    include: String,
+    exclude: String,
+    results: crate::search::ProjectSearchResults,
+    searched_query: String,
+    collapsed: std::collections::HashSet<String>,
+    active_hit: Option<ActiveSearchHit>,
+    focus: global_search::FocusRequest,
+    input_focused: bool,
+}
+
+impl GlobalSearchState {
+    fn search_query(&self) -> crate::search::SearchQuery {
+        crate::search::SearchQuery {
+            text: self.query.clone(),
+            case: self.case,
+            word: self.word,
+            include: self.include.clone(),
+            exclude: self.exclude.clone(),
+        }
+    }
+
+    fn clear_results(&mut self) {
+        self.results = crate::search::ProjectSearchResults::default();
+        self.searched_query.clear();
+        self.collapsed.clear();
+        self.active_hit = None;
+    }
+}
+
+enum SearchUpdate {
+    Progress(crate::search::SearchProgress),
+    Done {
+        query: String,
+        results: crate::search::ProjectSearchResults,
+    },
+    Cancelled,
+}
+
+struct SearchWait {
+    generation: u64,
+    started_at: std::time::Instant,
+    detail: String,
+    fraction: Option<f32>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<SearchUpdate>,
+}
+
+impl SearchWait {
+    fn progress_visible(&self) -> bool {
+        self.started_at.elapsed() >= app::SEARCH_PROGRESS_DELAY
+    }
 }
 
 impl std::fmt::Debug for ReviewApp {
@@ -612,6 +683,28 @@ enum DiffMode {
     Split,
 }
 
+enum GlobalSearchCmd {
+    QueryChanged(String),
+    ToggleCase,
+    ToggleWord,
+    ToggleFilters,
+    IncludeChanged(String),
+    ExcludeChanged(String),
+    Submit,
+    Clear,
+    Cancel,
+    ToggleFileCollapsed(String),
+    CollapseAll,
+    ExpandAll,
+    OpenHit {
+        path: String,
+        line: u32,
+        start: usize,
+        end: usize,
+        new_tab: bool,
+    },
+}
+
 enum Cmd {
     OpenPath,
     Drop(drop_overlay::DropOutcome),
@@ -702,6 +795,7 @@ enum Cmd {
     MarkSubmitted(usize),
     TrustProject,
     SyntaxOnly,
+    GlobalSearch(GlobalSearchCmd),
 }
 
 enum JumpLoad {

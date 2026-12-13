@@ -383,7 +383,12 @@ impl crate::ui::ReviewApp {
         let path_focused = self
             .path_edit_id
             .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)));
-        if !from_menu && (!copy_keys || path_focused || self.find_has_focus(ctx)) {
+        if !from_menu
+            && (!copy_keys
+                || path_focused
+                || self.global_search.input_focused
+                || self.find_has_focus(ctx))
+        {
             return;
         }
         let Some(session) = &self.session else {

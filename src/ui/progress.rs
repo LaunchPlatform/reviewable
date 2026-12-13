@@ -37,7 +37,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ProgressProps<'_>) -> Optio
             let ((), right_event) = egui::Sides::new().shrink_left().show(
                 ui,
                 |ui| {
-                    paint_spinner(ui);
+                    paint_spinner(ui, 12.0);
                     ui.label(egui::RichText::new(props.title).strong());
                     if !props.detail.is_empty() {
                         ui.label(
@@ -71,17 +71,23 @@ fn paint_bar(ui: &mut egui::Ui, fraction: Option<f32>) {
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let rounding = HEIGHT * 0.5;
+    paint_bar_in_rect(ui, rect, fraction);
+}
+
+/// Paints a determinate or animated indeterminate progress bar inside `rect`.
+pub(in crate::ui) fn paint_bar_in_rect(ui: &egui::Ui, rect: egui::Rect, fraction: Option<f32>) {
+    let height = rect.height();
+    let rounding = height * 0.5;
     let painter = ui.painter();
     painter.rect_filled(rect, rounding, ui.visuals().widgets.inactive.bg_fill);
     let accent = ui.visuals().selection.bg_fill;
     if let Some(value) = fraction {
         let clamped = value.clamp(0.0, 1.0);
-        let fill_width = (rect.width() * clamped).max(if clamped > 0.0 { HEIGHT } else { 0.0 });
+        let fill_width = (rect.width() * clamped).max(if clamped > 0.0 { height } else { 0.0 });
         if fill_width > 0.0 {
             let filled = egui::Rect::from_min_size(
                 rect.min,
-                egui::vec2(fill_width.min(rect.width()), rect.height()),
+                egui::vec2(fill_width.min(rect.width()), height),
             );
             painter.rect_filled(filled, rounding, accent);
         }
@@ -104,15 +110,15 @@ fn paint_bar(ui: &mut egui::Ui, fraction: Option<f32>) {
     }
 }
 
-fn paint_spinner(ui: &mut egui::Ui) {
-    const SIZE: f32 = 12.0;
+/// Paints a rotating arc spinner of `size` points.
+pub(in crate::ui) fn paint_spinner(ui: &mut egui::Ui, size: f32) {
     const POINTS: u32 = 10;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
     let time = ui.input(|input| input.time);
-    let radius = (SIZE * 0.5) - 1.5;
+    let radius = (size * 0.5) - 1.5;
     let start = time * std::f64::consts::TAU;
     let sweep = 240f64.to_radians();
     let points: Vec<egui::Pos2> = (0..POINTS)
