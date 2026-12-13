@@ -61,7 +61,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { folder, pending_label, loading }` | `FolderPickerEvent::{Up, Enter, Choose, Cancel, Close}` | Home folder; Empty folder; Unreadable folder; Long listing; Loading folder |
 | Drop overlay (`drop_overlay::show`) | `DropOverlayProps { rect, preview }` | none (overlay only) | Folder; Unknown path; Not a folder; Multiple items |
 | Progress banner (`progress::show`) | `ProgressProps { title, detail, fraction, cancel_label }` | `ProgressEvent::Cancel` | Determinate with cancel; Indeterminate with cancel; Non-cancellable |
-| CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint, busy }` | `CliInstallEvent::{Install, Uninstall, Refresh, Close}` | Not installed; Installing; Installed; Not on PATH; Outdated target; Conflict on PATH |
+| CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint, busy: Option<CliProgressView> }` | `CliInstallEvent::{Install, Uninstall, Refresh, Cancel, Close}` | Not installed; Installing; Installed; Not on PATH; Outdated target; Conflict on PATH |
 | About (`about::show`, `about::show_version_button`) | `AboutProps` | `AboutEvent::Close`, `VersionBadgeEvent::Clicked` | About dialog; Status bar version |
 
 The storybook lists the groups in that order, top to bottom of the review window.

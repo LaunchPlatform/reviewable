@@ -16,13 +16,21 @@ pub(in crate::ui) enum CliFeedback {
     Error(String),
 }
 
+/// Borrowed live progress for an in-flight CLI installer operation.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::ui) struct CliProgressView<'a> {
+    pub title: &'a str,
+    pub detail: &'a str,
+    pub fraction: Option<f32>,
+}
+
 pub(in crate::ui) struct CliInstallProps<'a> {
     /// Current `revw` status, or `None` while the initial check is still running.
     pub status: Option<&'a Result<CliStatus, String>>,
     /// Optional outcome message from the last action in this window.
     pub feedback: Option<&'a CliFeedback>,
-    /// Active background operation label (disables action buttons while running).
-    pub busy: Option<&'a str>,
+    /// Active background operation progress (disables action buttons while running).
+    pub busy: Option<CliProgressView<'a>>,
     /// Shell snippet to add the install folder to `PATH`, when missing.
     pub path_hint: Option<&'a str>,
 }
@@ -32,6 +40,7 @@ pub(in crate::ui) enum CliInstallEvent {
     Install,
     Uninstall,
     Refresh,
+    Cancel,
     Close,
 }
 
@@ -95,12 +104,18 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &CliInstallProps<'_>) -> Option<
                 None => {}
             }
 
-            if let Some(busy) = props.busy {
+            if let Some(progress) = props.busy {
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(busy);
-                });
+                let banner = super::progress::ProgressProps {
+                    title: progress.title,
+                    detail: progress.detail,
+                    fraction: progress.fraction,
+                    cancel_label: Some("Cancel"),
+                };
+                if super::progress::show(ui, &banner) == Some(super::progress::ProgressEvent::Cancel)
+                {
+                    event = Some(CliInstallEvent::Cancel);
+                }
             }
 
             if let Some(feedback) = props.feedback {

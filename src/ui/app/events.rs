@@ -9,6 +9,7 @@ use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
 use crate::ui::Center;
 use crate::ui::CliDialog;
+use crate::ui::CliWait;
 use crate::ui::Cmd;
 use crate::ui::GlobalSearchCmd;
 use crate::ui::GlobalSearchState;
@@ -22,6 +23,7 @@ use crate::ui::about::AboutProps;
 use crate::ui::about::VersionBadgeEvent;
 use crate::ui::cli_install::CliInstallEvent;
 use crate::ui::cli_install::CliInstallProps;
+use crate::ui::cli_install::CliProgressView;
 use crate::ui::drop_overlay::DropOverlayProps;
 use crate::ui::drop_overlay::DropPreview;
 use crate::ui::explain::ExplainEvent;
@@ -146,7 +148,12 @@ pub(in crate::ui) fn about_window(ui: &egui::Ui, cmds: &mut Vec<Cmd>) {
 }
 
 /// Draws the optional `revw` CLI command installer window.
-pub(in crate::ui) fn cli_install(ui: &egui::Ui, dialog: Option<&CliDialog>, cmds: &mut Vec<Cmd>) {
+pub(in crate::ui) fn cli_install(
+    ui: &egui::Ui,
+    dialog: Option<&CliDialog>,
+    wait: Option<&CliWait>,
+    cmds: &mut Vec<Cmd>,
+) {
     let Some(dialog) = dialog else {
         return;
     };
@@ -166,7 +173,11 @@ pub(in crate::ui) fn cli_install(ui: &egui::Ui, dialog: Option<&CliDialog>, cmds
         status: dialog.status.as_ref(),
         feedback: dialog.feedback.as_ref(),
         path_hint: path_hint.as_deref(),
-        busy: dialog.busy,
+        busy: wait.map(|active| CliProgressView {
+            title: active.title,
+            detail: active.detail,
+            fraction: active.fraction,
+        }),
     };
     let Some(event) = crate::ui::cli_install::show(ui, &props) else {
         return;
@@ -175,6 +186,7 @@ pub(in crate::ui) fn cli_install(ui: &egui::Ui, dialog: Option<&CliDialog>, cmds
         CliInstallEvent::Install => crate::ui::CliAction::Install,
         CliInstallEvent::Uninstall => crate::ui::CliAction::Uninstall,
         CliInstallEvent::Refresh => crate::ui::CliAction::Refresh,
+        CliInstallEvent::Cancel => crate::ui::CliAction::Cancel,
         CliInstallEvent::Close => crate::ui::CliAction::Close,
     }));
 }
@@ -421,6 +433,61 @@ pub(in crate::ui) fn open_progress_banner(
     };
     if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
         cmds.push(Cmd::CancelOpen);
+    }
+}
+
+/// Draws the background symbol-indexing progress banner and queues cancellation when requested.
+pub(in crate::ui) fn index_progress_banner(
+    ui: &mut egui::Ui,
+    detail: &str,
+    fraction: Option<f32>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let props = crate::ui::progress::ProgressProps {
+        title: "Indexing symbols",
+        detail,
+        fraction,
+        cancel_label: Some("Cancel"),
+    };
+    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
+        cmds.push(Cmd::CancelIndex);
+    }
+}
+
+/// Draws the background `rust-analyzer` progress banner and queues non-destructive cancellation.
+pub(in crate::ui) fn analysis_progress_banner(
+    ui: &mut egui::Ui,
+    detail: &str,
+    fraction: Option<f32>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let props = crate::ui::progress::ProgressProps {
+        title: "Resolving names",
+        detail,
+        fraction,
+        cancel_label: Some("Cancel"),
+    };
+    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
+        cmds.push(Cmd::CancelAnalysis);
+    }
+}
+
+/// Draws a top-level progress banner for a background CLI operation when its dialog is closed.
+pub(in crate::ui) fn cli_progress_banner(
+    ui: &mut egui::Ui,
+    title: &str,
+    detail: &str,
+    fraction: Option<f32>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let props = crate::ui::progress::ProgressProps {
+        title,
+        detail,
+        fraction,
+        cancel_label: Some("Cancel"),
+    };
+    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
+        cmds.push(Cmd::Cli(crate::ui::CliAction::Cancel));
     }
 }
 

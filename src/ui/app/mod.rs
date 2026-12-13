@@ -63,6 +63,10 @@ impl super::ReviewApp {
 
     fn build(path: Option<String>, repaint_ctx: Option<egui::Context>) -> Self {
         let path_input = path.unwrap_or_default();
+        let repaint_lock = std::sync::Arc::new(std::sync::OnceLock::new());
+        if let Some(ctx) = repaint_ctx {
+            let _ = repaint_lock.set(ctx);
+        }
         let mut app = Self {
             path_input,
             session: None,
@@ -78,12 +82,14 @@ impl super::ReviewApp {
             about: super::AboutState::Closed,
             cli_dialog: None,
             cli_wait: None,
+            cli_generation: 0,
             cli_added_path_dir: None,
             hover: None,
             code: CodeState::default(),
             index_wait: None,
             highlight_wait: None,
-            generation: 0,
+            index_generation: 0,
+            analysis_generation: 0,
             highlight_generation: 0,
             styled: false,
             sidebar_width: 280.0,
@@ -118,7 +124,6 @@ impl super::ReviewApp {
             search_wait: None,
             search_generation: 0,
             analysis_wait: None,
-            analysis_cancel: None,
             analysis_note: String::new(),
             pins: Vec::new(),
             hover_drop: None,
@@ -131,7 +136,7 @@ impl super::ReviewApp {
             trust_pending: None,
             #[cfg(test)]
             trust_dir_override: None,
-            repaint_ctx,
+            repaint_ctx: repaint_lock,
             nav_mode: super::NavMode::Off,
             zen_fullscreen: super::ZenFullscreen::Off,
             os_fullscreen: super::OsFullscreenSync::Idle,
@@ -202,7 +207,7 @@ impl super::ReviewApp {
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let analysis_note = self.analysis_note.clone();
-        let analysis_running = self.analysis_wait.is_some();
+        let analysis_detail = self.analysis_wait.as_ref().map(|wait| wait.detail.clone());
         let (left_cmd, right_cmd) = egui::Sides::new().shrink_left().show(
             ui,
             |ui| {
@@ -232,13 +237,10 @@ impl super::ReviewApp {
                             }
                         }
                         crate::analysis::TrustChoice::Trusted => {
-                            if !analysis_note.is_empty() {
-                                let activity = if analysis_running {
-                                    AnalysisActivity::Running
-                                } else {
-                                    AnalysisActivity::Idle
-                                };
-                                resolving_status(ui, &analysis_note, activity);
+                            if let Some(detail) = &analysis_detail {
+                                resolving_status(ui, detail, AnalysisActivity::Running);
+                            } else if !analysis_note.is_empty() {
+                                resolving_status(ui, &analysis_note, AnalysisActivity::Idle);
                             }
                             if ui.button("Names only").clicked() {
                                 cmd = Some(Cmd::SyntaxOnly);
@@ -851,7 +853,7 @@ impl super::ReviewApp {
         };
         self.update_hover_toolbar(ui, pointer, hit, drag, cmds);
         events::folder_picker(ui, self.picker.as_ref(), self.picker_wait.as_ref(), cmds);
-        events::cli_install(ui, self.cli_dialog.as_ref(), cmds);
+        events::cli_install(ui, self.cli_dialog.as_ref(), self.cli_wait.as_ref(), cmds);
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
         }
@@ -862,19 +864,7 @@ impl super::ReviewApp {
         self.apply_menu(cmds);
         self.handle_history_shortcuts(ui.ctx(), cmds);
         self.copy_selection(ui.ctx());
-        if dragging
-            || self.jump.is_some()
-            || self.highlight_wait.is_some()
-            || self.index_wait.is_some()
-            || self.open_wait.is_some()
-            || self.picker_wait.is_some()
-            || self
-                .search_wait
-                .as_ref()
-                .is_some_and(super::SearchWait::progress_visible)
-            || self.hover_probe.is_some()
-            || !cmds.is_empty()
-        {
+        if dragging || self.jump.is_some() || !cmds.is_empty() {
             ui.ctx().request_repaint();
         }
     }
@@ -1002,9 +992,7 @@ impl super::ReviewApp {
     }
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
-        if self.repaint_ctx.is_none() {
-            self.repaint_ctx = Some(ctx.clone());
-        }
+        let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_open(ctx);
         self.poll_picker(ctx);
         self.poll_trust(ctx);
@@ -1017,10 +1005,56 @@ impl super::ReviewApp {
         self.poll_commits(ctx);
     }
 
-    pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
-        if self.repaint_ctx.is_none() {
-            self.repaint_ctx = Some(ui.ctx().clone());
+    fn paint_progress_banners(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        if let Some((title, stage, fraction)) = self
+            .open_wait
+            .as_ref()
+            .map(|wait| (wait.title.clone(), wait.stage, wait.fraction))
+        {
+            egui::Panel::top("open-progress")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    events::open_progress_banner(ui, &title, stage, fraction, cmds);
+                });
         }
+        if let Some((detail, fraction)) = self
+            .index_wait
+            .as_ref()
+            .map(|wait| (wait.detail.clone(), wait.fraction))
+        {
+            egui::Panel::top("index-progress")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    events::index_progress_banner(ui, &detail, fraction, cmds);
+                });
+        }
+        if let Some((detail, fraction)) = self
+            .analysis_wait
+            .as_ref()
+            .map(|wait| (wait.detail.clone(), wait.fraction))
+        {
+            egui::Panel::top("analysis-progress")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    events::analysis_progress_banner(ui, &detail, fraction, cmds);
+                });
+        }
+        if self.cli_dialog.is_none()
+            && let Some((title, detail, fraction)) = self
+                .cli_wait
+                .as_ref()
+                .map(|wait| (wait.title, wait.detail, wait.fraction))
+        {
+            egui::Panel::top("cli-progress")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    events::cli_progress_banner(ui, title, detail, fraction, cmds);
+                });
+        }
+    }
+
+    pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
+        let _ = self.repaint_ctx.set(ui.ctx().clone());
         if !self.styled {
             ui.ctx().set_visuals(egui::Visuals::dark());
             super::kit::install_fonts(ui.ctx());
@@ -1040,17 +1074,7 @@ impl super::ReviewApp {
         if !zen_fullscreen {
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         }
-        if let Some((title, stage, fraction)) = self
-            .open_wait
-            .as_ref()
-            .map(|wait| (wait.title.clone(), wait.stage, wait.fraction))
-        {
-            egui::Panel::top("open-progress")
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| {
-                    events::open_progress_banner(ui, &title, stage, fraction, &mut cmds);
-                });
-        }
+        self.paint_progress_banners(ui, &mut cmds);
         let ask = self
             .session
             .as_ref()
@@ -1923,6 +1947,18 @@ mod drag_and_drop_tests {
         }
     }
 
+    fn wait_for_index(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.index_wait.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for background symbol index"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn hovering_a_folder_or_file_updates_drop_overlay_without_blocking_and_cancelling_clears_it() {
         let repo = make_repo("dnd-hover");
@@ -2053,6 +2089,7 @@ mod drag_and_drop_tests {
         let repo_two = make_repo("dnd-cancel-target");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo_one.display().to_string());
+        wait_for_index(&mut app, &ctx);
         let expected_one = canonical(&repo_one);
 
         let _ = run_frame(&mut app, &ctx, Vec::new(), vec![repo_two.to_path_buf()]);
@@ -2243,6 +2280,18 @@ mod global_search_tests {
         }
     }
 
+    fn wait_for_index(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.index_wait.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for background symbol index"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn ctrl_shift_f_and_cmd_shift_f_open_sidebar_search_without_opening_in_file_find() {
         let repo = make_repo("global-shortcut");
@@ -2312,6 +2361,7 @@ mod global_search_tests {
         let repo = make_repo("global-search-debounce");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
+        wait_for_index(&mut app, &ctx);
         app.side_tab = SideTab::Search;
 
         // Rapid typing schedules a debounced search instead of spawning a worker per keystroke.
@@ -2473,6 +2523,7 @@ mod global_search_tests {
         let repo = make_repo("global-search-cancel-ui");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
+        wait_for_index(&mut app, &ctx);
         app.side_tab = SideTab::Search;
 
         // First search completes via explicit Submit (runs immediately without debounce).
@@ -2915,7 +2966,7 @@ mod non_blocking_startup_tests {
         let mut app = ReviewApp::new_with_context(Some(repo.display().to_string()), ctx.clone());
 
         assert!(
-            app.repaint_ctx.is_some(),
+            app.repaint_ctx.get().is_some(),
             "new_with_context must store egui::Context before spawning the startup worker"
         );
         assert!(
@@ -3103,5 +3154,286 @@ mod background_trust_persistence_tests {
         app.poll_background(&ctx);
         assert!(app.trust_pending.is_none());
         assert!(app.error.is_none());
+    }
+}
+
+#[cfg(test)]
+mod worker_progress_and_repaint_tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::analysis::TrustChoice;
+    use crate::cli::CliStatus;
+    use crate::cli::PathMembership;
+    use crate::symbols::SymbolIndex;
+    use crate::test_support::TempDir;
+    use crate::ui::AnalysisWait;
+    use crate::ui::CliAction;
+    use crate::ui::CliDialog;
+    use crate::ui::CliWait;
+    use crate::ui::HighlightWait;
+    use crate::ui::HoverProbeWait;
+    use crate::ui::IndexWait;
+    use crate::ui::ReviewApp;
+    use crate::ui::cli_install::CliFeedback;
+
+    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                egui::Shape::Vec(items) => {
+                    for item in items {
+                        visit(item, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            visit(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn run_frame_with_output(
+        app: &mut ReviewApp,
+        ctx: &egui::Context,
+        time: f64,
+    ) -> (Vec<String>, Duration) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            app.paint_ui(ui);
+        });
+        output.textures_delta.clear();
+        let repaint_delay = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
+        (collect_texts(&output.shapes), repaint_delay)
+    }
+
+    fn app_with_file_session(tag: &str) -> (TempDir, ReviewApp) {
+        let dir = TempDir::with_files(tag, &[("src/lib.rs", "pub fn alpha() -> i32 { 1 }\n")]);
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            SymbolIndex::default(),
+            "src/lib.rs",
+            "pub fn alpha() -> i32 { 1 }\n",
+        ));
+        (dir, app)
+    }
+
+    #[test]
+    fn index_progress_banner_paints_and_cancel_dismisses_without_closing_session() {
+        let (_dir, mut app) = app_with_file_session("ui-index-progress");
+        let ctx = egui::Context::default();
+        let (_tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.index_wait = Some(IndexWait {
+            generation: 1,
+            detail: "12 / 40 files".to_owned(),
+            fraction: Some(0.3),
+            cancel: Arc::clone(&cancel),
+            rx,
+        });
+
+        // Run a few frames so egui finishes initial layout sizing.
+        for step in 0..3 {
+            let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
+        }
+        let (texts, repaint_delay) = run_frame_with_output(&mut app, &ctx, 0.4);
+        assert!(
+            texts.iter().any(|t| t == "Indexing symbols"),
+            "index progress banner title must paint, got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "12 / 40 files"),
+            "index progress banner detail must paint, got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Cancel"),
+            "index progress banner must paint a Cancel button, got {texts:?}"
+        );
+        assert!(
+            repaint_delay > Duration::ZERO,
+            "visible index progress banner must not tight-loop at 0ms, got {repaint_delay:?}"
+        );
+
+        app.apply(Cmd::CancelIndex);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.index_wait.is_none());
+        assert!(app.session.is_some());
+
+        let (after, _) = run_frame_with_output(&mut app, &ctx, 0.5);
+        assert!(
+            !after.iter().any(|t| t == "Indexing symbols"),
+            "index progress banner must dismiss immediately after Cancel"
+        );
+    }
+
+    #[test]
+    fn analysis_progress_banner_cancel_is_non_destructive_and_preserves_trust() {
+        let (_dir, mut app) = app_with_file_session("ui-ra-progress");
+        app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
+        let ctx = egui::Context::default();
+        let (_tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.analysis_wait = Some(AnalysisWait {
+            generation: 1,
+            detail: "Loading workspace…".to_owned(),
+            fraction: None,
+            cancel: Arc::clone(&cancel),
+            rx,
+        });
+
+        for step in 0..3 {
+            let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
+        }
+        let (texts, repaint_delay) = run_frame_with_output(&mut app, &ctx, 0.4);
+        assert!(
+            texts.iter().any(|t| t == "Resolving names"),
+            "analysis progress banner title must paint, got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Loading workspace…"),
+            "analysis progress banner detail must paint, got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Cancel"),
+            "analysis progress banner must paint a Cancel button, got {texts:?}"
+        );
+        assert!(
+            repaint_delay > Duration::ZERO,
+            "visible analysis progress banner must not tight-loop at 0ms, got {repaint_delay:?}"
+        );
+
+        app.apply(Cmd::CancelAnalysis);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.analysis_wait.is_none());
+        assert_eq!(
+            app.session.as_ref().expect("session").trust,
+            TrustChoice::Trusted,
+            "cancelling rust-analyzer must not overwrite TrustChoice::Trusted"
+        );
+
+        let (after, _) = run_frame_with_output(&mut app, &ctx, 0.5);
+        assert!(
+            !after.iter().any(|t| t == "Resolving names"),
+            "analysis progress banner must dismiss immediately after Cancel"
+        );
+    }
+
+    #[test]
+    fn cli_progress_paints_in_dialog_or_fallback_banner_and_cancel_preserves_state() {
+        let (_dir, mut app) = app_with_file_session("ui-cli-progress");
+        let ctx = egui::Context::default();
+        let original_status = CliStatus::NotInstalled {
+            install_path: PathBuf::from("/usr/local/bin/revw"),
+            path_membership: PathMembership::OnPath,
+        };
+        let original_feedback = CliFeedback::Success("Ready".to_owned());
+        app.cli_dialog = Some(CliDialog {
+            status: Some(Ok(original_status.clone())),
+            feedback: Some(original_feedback.clone()),
+        });
+        let (_tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.cli_wait = Some(CliWait {
+            generation: 1,
+            title: "Installing 'revw'",
+            detail: "Writing launcher…",
+            fraction: Some(0.25),
+            cancel: Arc::clone(&cancel),
+            rx,
+        });
+
+        // While the dialog is open, progress renders inside it (with Cancel) rather than duplicating a top banner.
+        for step in 0..3 {
+            let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
+        }
+        let (dialog_texts, _) = run_frame_with_output(&mut app, &ctx, 0.4);
+        assert_eq!(
+            dialog_texts
+                .iter()
+                .filter(|t| t.as_str() == "Installing 'revw'")
+                .count(),
+            1,
+            "CLI progress should appear once inside the open dialog, got {dialog_texts:?}"
+        );
+        assert!(
+            dialog_texts.iter().any(|t| t == "Cancel"),
+            "CLI dialog progress must expose Cancel"
+        );
+
+        // If the dialog closes while the job is still running, the top fallback banner paints.
+        app.cli_dialog = None;
+        let _ = run_frame_with_output(&mut app, &ctx, 0.5);
+        let (banner_texts, _) = run_frame_with_output(&mut app, &ctx, 0.6);
+        assert!(
+            banner_texts.iter().any(|t| t == "Installing 'revw'"),
+            "top fallback CLI banner must paint when dialog is closed, got {banner_texts:?}"
+        );
+        assert!(
+            banner_texts.iter().any(|t| t == "Cancel"),
+            "top fallback CLI banner must expose Cancel"
+        );
+
+        // Reopen dialog with previous state and cancel via CliAction::Cancel.
+        app.cli_dialog = Some(CliDialog {
+            status: Some(Ok(original_status.clone())),
+            feedback: Some(original_feedback.clone()),
+        });
+        app.apply(Cmd::Cli(CliAction::Cancel));
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.cli_wait.is_none());
+        let dialog = app.cli_dialog.as_ref().expect("dialog remains open");
+        assert_eq!(dialog.status, Some(Ok(original_status)));
+        assert_eq!(dialog.feedback, Some(original_feedback));
+    }
+
+    #[test]
+    fn invisible_background_waits_do_not_spin_the_ui_repaint_loop() {
+        let (_dir, mut app) = app_with_file_session("ui-no-spin");
+        let ctx = egui::Context::default();
+
+        // Warm up initial frames so one-time layout/font repaints settle.
+        for step in 0..4 {
+            let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
+        }
+
+        // Attach invisible highlight_wait, hover_probe, and trust_pending states that have not completed yet.
+        let (_hl_tx, hl_rx) = mpsc::channel();
+        app.highlight_wait = Some(HighlightWait {
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: hl_rx,
+        });
+        let (_probe_tx, probe_rx) = mpsc::channel();
+        app.hover_probe = Some(HoverProbeWait {
+            generation: 1,
+            path: PathBuf::from("/tmp/example"),
+            rx: probe_rx,
+        });
+        app.trust_pending = Some(1);
+
+        let (_texts, repaint_delay) = run_frame_with_output(&mut app, &ctx, 1.0);
+        assert_eq!(
+            repaint_delay,
+            Duration::MAX,
+            "invisible background waits must not spin the UI loop, got {repaint_delay:?}"
+        );
     }
 }

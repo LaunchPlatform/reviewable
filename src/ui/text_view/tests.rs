@@ -865,7 +865,7 @@ fn split_block_column_does_not_cross_the_divider() {
 
 fn open_file_app() -> crate::ui::ReviewApp {
     let mut app = crate::ui::ReviewApp::new(None);
-    let lines = (0..48)
+    let lines: Vec<String> = (0..48)
         .map(|index| format!("abcdefghijklmnopqrstuvwxyz 0123456789 line {index}"))
         .collect();
     app.session = Some(crate::ui::Session {
@@ -897,7 +897,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         trust: crate::analysis::TrustChoice::Syntax,
         center: crate::ui::Center::File {
             path: "src/demo.rs".to_owned(),
-            lines,
+            lines: std::sync::Arc::from(lines),
             truncated: false,
         },
         explain: crate::ui::explain::ExplainPanes::default(),

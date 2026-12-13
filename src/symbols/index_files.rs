@@ -6,6 +6,9 @@
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use tree_sitter::Parser;
 
@@ -29,6 +32,7 @@ use crate::worktree::rel_slash;
 use crate::worktree::skip_dir;
 
 const MAX_FILES: usize = 1_500;
+const PROGRESS_FILE_STRIDE: usize = 16;
 
 #[derive(Debug)]
 pub(super) struct IndexedSource {
@@ -46,44 +50,98 @@ pub(super) struct WorktreeIndex {
     pub(super) truncated: bool,
 }
 
-pub(super) fn index_worktree(root: &Path, cache: Option<&Cache>) -> WorktreeIndex {
+pub(super) fn index_worktree_with_progress<F>(
+    root: &Path,
+    cache: Option<&Cache>,
+    cancel: &AtomicBool,
+    report: &mut F,
+) -> Option<WorktreeIndex>
+where
+    F: FnMut(super::IndexProgress),
+{
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    report(super::IndexProgress {
+        stage: super::IndexStage::Collecting,
+        indexed: 0,
+        total: None,
+    });
     let hash = repo_hash(root);
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let mut paths = Vec::new();
     let mut truncated = false;
     let mut files_skipped = 0usize;
-    collect(root, &mut paths, &mut truncated);
+    if !collect(root, &mut paths, &mut truncated, cancel) {
+        return None;
+    }
     paths.sort();
+    let total = paths.len();
+    report(super::IndexProgress {
+        stage: super::IndexStage::Indexing,
+        indexed: 0,
+        total: Some(total),
+    });
     let mut files = Vec::new();
     let mut parser: Option<(String, Parser)> = None;
+    let mut processed = 0usize;
+    let mut last_report = Instant::now();
     for path in paths {
-        let Some(lang) = for_path(&path) else {
-            continue;
-        };
-        let Some(source) = read_source(&path) else {
-            files_skipped += 1;
-            continue;
-        };
-        let id = blob_id(source.as_bytes(), hash);
-        let grammar = lang.id();
-        let Some(model) = load_model(cache, &mut parser, lang, grammar, &id, &source) else {
-            files_skipped += 1;
-            continue;
-        };
-        files.push(IndexedSource {
-            path: rel_slash(root, &path).unwrap_or_else(|| path.display().to_string()),
-            blob_id: id,
-            grammar: grammar.to_owned(),
-            model,
-            source,
-        });
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        processed += 1;
+        if let Some(lang) = for_path(&path) {
+            if let Some(source) = read_source(&path) {
+                let id = blob_id(source.as_bytes(), hash);
+                let grammar = lang.id();
+                if let Some(model) = load_model(cache, &mut parser, lang, grammar, &id, &source) {
+                    files.push(IndexedSource {
+                        path: rel_slash(root, &path).unwrap_or_else(|| path.display().to_string()),
+                        blob_id: id,
+                        grammar: grammar.to_owned(),
+                        model,
+                        source,
+                    });
+                } else {
+                    files_skipped += 1;
+                }
+            } else {
+                files_skipped += 1;
+            }
+        }
+        if processed.is_multiple_of(PROGRESS_FILE_STRIDE)
+            || processed == total
+            || last_report.elapsed().as_millis() >= 50
+        {
+            last_report = Instant::now();
+            report(super::IndexProgress {
+                stage: super::IndexStage::Indexing,
+                indexed: processed,
+                total: Some(total),
+            });
+        }
     }
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    report(super::IndexProgress {
+        stage: super::IndexStage::BuildingTree,
+        indexed: total,
+        total: Some(total),
+    });
     let tree = load_tree(cache, &files);
-    WorktreeIndex {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(WorktreeIndex {
         files,
         tree,
         files_skipped,
         truncated,
-    }
+    })
 }
 
 fn load_model(
@@ -157,18 +215,29 @@ fn repo_hash(root: &Path) -> ObjectHash {
     crate::git::object_hash(root).unwrap_or(ObjectHash::Sha1)
 }
 
-fn collect(dir: &Path, files: &mut Vec<PathBuf>, truncated: &mut bool) {
+fn collect(
+    dir: &Path,
+    files: &mut Vec<PathBuf>,
+    truncated: &mut bool,
+    cancel: &AtomicBool,
+) -> bool {
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
     if files.len() >= MAX_FILES {
         *truncated = true;
-        return;
+        return true;
     }
     let Ok(entries) = fs::read_dir(dir) else {
-        return;
+        return true;
     };
     for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         if files.len() >= MAX_FILES {
             *truncated = true;
-            return;
+            return true;
         }
         let Ok(entry) = entry else {
             continue;
@@ -184,13 +253,14 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>, truncated: &mut bool) {
             continue;
         };
         if meta.is_dir() {
-            if !skip_dir(&name) {
-                collect(&path, files, truncated);
+            if !skip_dir(&name) && !collect(&path, files, truncated, cancel) {
+                return false;
             }
         } else if meta.is_file() && for_path(&path).is_some() {
             files.push(path);
         }
     }
+    true
 }
 
 /// Text of an indexable source file. `None` when it is unreadable, binary,

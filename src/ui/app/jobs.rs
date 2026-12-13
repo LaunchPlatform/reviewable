@@ -1,5 +1,9 @@
-//! Background symbol index and syntax highlight threads.
+//! Background symbol index, rust-analyzer, CLI installer, and syntax highlight threads.
 
+use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -9,6 +13,12 @@ use crate::ui::HighlightDone;
 use crate::ui::HighlightJob;
 use crate::ui::HighlightWait;
 
+pub(super) fn wake_ui(notify: &OnceLock<egui::Context>) {
+    if let Some(ctx) = notify.get() {
+        ctx.request_repaint();
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum CliOp {
     Inspect,
@@ -17,11 +27,19 @@ pub(super) enum CliOp {
 }
 
 impl CliOp {
-    fn busy_label(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
-            Self::Inspect => "Checking 'revw' status…",
-            Self::Install => "Installing 'revw'…",
-            Self::Uninstall => "Removing 'revw'…",
+            Self::Inspect => "Checking 'revw'",
+            Self::Install => "Installing 'revw'",
+            Self::Uninstall => "Removing 'revw'",
+        }
+    }
+
+    fn initial_detail(self) -> &'static str {
+        match self {
+            Self::Inspect => "Checking status…",
+            Self::Install => "Writing launcher…",
+            Self::Uninstall => "Removing launcher…",
         }
     }
 }
@@ -52,26 +70,50 @@ fn apply_known_path_dir(status: &mut crate::cli::CliStatus, known_dir: Option<&s
     }
 }
 
-fn run_cli_op(op: CliOp, known_on_path_dir: Option<std::path::PathBuf>) -> crate::ui::CliJobDone {
+fn inspect_cli_status(
+    known_on_path_dir: Option<&std::path::Path>,
+    cancel: &AtomicBool,
+) -> Option<Result<crate::cli::CliStatus, String>> {
+    match crate::cli::inspect_cancellable(cancel) {
+        crate::cli::CliOutcome::Ready(res) if !cancel.load(Ordering::Relaxed) => Some(
+            res.map(|mut status| {
+                apply_known_path_dir(&mut status, known_on_path_dir);
+                status
+            })
+            .map_err(|err| err.to_string()),
+        ),
+        _ => None,
+    }
+}
+
+fn run_cli_op_with_progress<F>(
+    op: CliOp,
+    known_on_path_dir: Option<std::path::PathBuf>,
+    cancel: &AtomicBool,
+    mut report: F,
+) -> Option<crate::ui::CliJobDone>
+where
+    F: FnMut(&'static str, Option<f32>),
+{
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     match op {
         CliOp::Inspect => {
-            let status = crate::cli::inspect()
-                .map(|mut status| {
-                    apply_known_path_dir(&mut status, known_on_path_dir.as_deref());
-                    status
-                })
-                .map_err(|err| err.to_string());
-            crate::ui::CliJobDone {
+            report("Checking status…", None);
+            let status = inspect_cli_status(known_on_path_dir.as_deref(), cancel)?;
+            Some(crate::ui::CliJobDone {
                 status,
                 feedback: None,
                 path_dir_update: crate::ui::CliPathDirUpdate::Keep,
-            }
+            })
         }
         CliOp::Install => {
+            report("Writing launcher…", Some(0.25));
             let mut path_dir_update = crate::ui::CliPathDirUpdate::Keep;
             let mut effective_dir = known_on_path_dir;
-            let feedback = match crate::cli::install() {
-                Ok(outcome) => {
+            let feedback = match crate::cli::install_cancellable(cancel) {
+                crate::cli::CliOutcome::Ready(Ok(outcome)) => {
                     let mut msg = format!(
                         "Installed '{}' at {}.",
                         crate::cli::COMMAND_NAME,
@@ -87,25 +129,28 @@ fn run_cli_op(op: CliOp, known_on_path_dir: Option<std::path::PathBuf>) -> crate
                     }
                     crate::ui::cli_install::CliFeedback::Success(msg)
                 }
-                Err(err) => crate::ui::cli_install::CliFeedback::Error(err.to_string()),
+                crate::cli::CliOutcome::Ready(Err(err)) => {
+                    crate::ui::cli_install::CliFeedback::Error(err.to_string())
+                }
+                crate::cli::CliOutcome::Cancelled => return None,
             };
-            let status = crate::cli::inspect()
-                .map(|mut status| {
-                    apply_known_path_dir(&mut status, effective_dir.as_deref());
-                    status
-                })
-                .map_err(|err| err.to_string());
-            crate::ui::CliJobDone {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            report("Refreshing status…", Some(0.75));
+            let status = inspect_cli_status(effective_dir.as_deref(), cancel)?;
+            Some(crate::ui::CliJobDone {
                 status,
                 feedback: Some(feedback),
                 path_dir_update,
-            }
+            })
         }
         CliOp::Uninstall => {
+            report("Removing launcher…", Some(0.25));
             let mut path_dir_update = crate::ui::CliPathDirUpdate::Keep;
             let mut effective_dir = known_on_path_dir;
-            let feedback = match crate::cli::uninstall() {
-                Ok(removed) => {
+            let feedback = match crate::cli::uninstall_cancellable(cancel) {
+                crate::cli::CliOutcome::Ready(Ok(removed)) => {
                     path_dir_update = crate::ui::CliPathDirUpdate::Cleared;
                     effective_dir = None;
                     crate::ui::cli_install::CliFeedback::Success(format!(
@@ -114,19 +159,21 @@ fn run_cli_op(op: CliOp, known_on_path_dir: Option<std::path::PathBuf>) -> crate
                         removed.display()
                     ))
                 }
-                Err(err) => crate::ui::cli_install::CliFeedback::Error(err.to_string()),
+                crate::cli::CliOutcome::Ready(Err(err)) => {
+                    crate::ui::cli_install::CliFeedback::Error(err.to_string())
+                }
+                crate::cli::CliOutcome::Cancelled => return None,
             };
-            let status = crate::cli::inspect()
-                .map(|mut status| {
-                    apply_known_path_dir(&mut status, effective_dir.as_deref());
-                    status
-                })
-                .map_err(|err| err.to_string());
-            crate::ui::CliJobDone {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            report("Refreshing status…", Some(0.75));
+            let status = inspect_cli_status(effective_dir.as_deref(), cancel)?;
+            Some(crate::ui::CliJobDone {
                 status,
                 feedback: Some(feedback),
                 path_dir_update,
-            }
+            })
         }
     }
 }
@@ -142,48 +189,59 @@ pub(super) fn join_lines(lines: &[String]) -> String {
     out
 }
 
-pub(super) fn content_hash(text: &str) -> u64 {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::Hash;
-    use std::hash::Hasher;
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
-
-pub(super) fn run_highlight(job: HighlightJob) -> HighlightDone {
-    if let Some(text) = &job.file_text {
-        let file_hash = content_hash(text);
-        let new_side = crate::highlight::highlight_source(&job.path, text);
-        return HighlightDone {
+pub(super) fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<HighlightDone> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    if let Some(lines) = job.file_lines {
+        let text = join_lines(&lines);
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let new_side = crate::highlight::highlight_source(&job.path, &text);
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        return Some(HighlightDone {
             generation: job.generation,
             path: job.path,
             base: job.base,
             review: job.review,
-            file_hash: Some(file_hash),
+            file_lines: Some(lines),
             new_side,
             old_side: None,
-        };
+        });
     }
     let new_side = crate::git::show_blob(&job.root, &job.review, &job.path)
+        .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|text| crate::highlight::highlight_source(&job.path, &text));
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let old_rev = if job.three_dot {
         crate::git::merge_base_commit(&job.root, &job.base, &job.review)
             .unwrap_or_else(|| job.base.clone())
     } else {
         job.base.clone()
     };
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let old_side = crate::git::show_blob(&job.root, &old_rev, &job.path)
+        .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|text| crate::highlight::highlight_source(&job.path, &text));
-    HighlightDone {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(HighlightDone {
         generation: job.generation,
         path: job.path,
         base: job.base,
         review: job.review,
-        file_hash: None,
+        file_lines: None,
         new_side,
         old_side,
-    }
+    })
 }
 
 fn open_progress_title(path: &std::path::Path) -> String {
@@ -193,6 +251,49 @@ fn open_progress_title(path: &std::path::Path) -> String {
         .filter(|name| !name.is_empty())
         .map_or_else(|| path.display().to_string(), str::to_owned);
     format!("Opening {name}")
+}
+
+fn format_index_progress(progress: crate::symbols::IndexProgress) -> (String, Option<f32>) {
+    match progress.stage {
+        crate::symbols::IndexStage::Collecting => ("Scanning files…".to_owned(), None),
+        crate::symbols::IndexStage::Indexing => {
+            let total = progress.total.unwrap_or(0);
+            if total > 0 {
+                let ratio = (crate::count_f32(progress.indexed) / crate::count_f32(total) * 0.90)
+                    .clamp(0.0, 0.90);
+                (format!("{} / {total} files", progress.indexed), Some(ratio))
+            } else {
+                ("Indexing files…".to_owned(), None)
+            }
+        }
+        crate::symbols::IndexStage::BuildingTree => {
+            ("Building symbol tree…".to_owned(), Some(0.95))
+        }
+        crate::symbols::IndexStage::ResolvingModules => {
+            ("Resolving modules…".to_owned(), Some(0.98))
+        }
+    }
+}
+
+fn format_analysis_progress(progress: crate::analysis::AnalysisProgress) -> (String, Option<f32>) {
+    match progress.stage {
+        crate::analysis::AnalysisStage::Locating => ("Finding rust-analyzer…".to_owned(), None),
+        crate::analysis::AnalysisStage::Starting => ("Starting rust-analyzer…".to_owned(), None),
+        crate::analysis::AnalysisStage::LoadingWorkspace => ("Loading workspace…".to_owned(), None),
+        crate::analysis::AnalysisStage::Querying => {
+            let total = progress.total.unwrap_or(0);
+            if total > 0 {
+                let ratio = (crate::count_f32(progress.completed) / crate::count_f32(total))
+                    .clamp(0.0, 1.0);
+                (
+                    format!("Resolving references ({} / {total})…", progress.completed),
+                    Some(ratio),
+                )
+            } else {
+                ("Resolving references…".to_owned(), None)
+            }
+        }
+    }
 }
 
 fn format_search_progress(progress: crate::search::SearchProgress) -> (String, Option<f32>) {
@@ -255,9 +356,7 @@ fn run_trust_persist_worker(
             generation: current.generation,
             result,
         });
-        if let Some(ctx) = current.notify {
-            ctx.request_repaint();
-        }
+        wake_ui(&current.notify);
     }
 }
 
@@ -282,7 +381,7 @@ impl crate::ui::ReviewApp {
             return;
         }
         self.search_debounce = Some(std::time::Instant::now() + super::SEARCH_DEBOUNCE);
-        if let Some(ctx) = &self.repaint_ctx {
+        if let Some(ctx) = self.repaint_ctx.get() {
             ctx.request_repaint_after(super::SEARCH_DEBOUNCE);
         }
     }
@@ -290,9 +389,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn start_global_search(&mut self) {
         self.search_debounce = None;
         if let Some(previous) = self.search_wait.take() {
-            previous
-                .cancel
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+            previous.cancel.store(true, Ordering::Relaxed);
         }
         self.search_generation = self.search_generation.saturating_add(1);
         let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
@@ -305,24 +402,22 @@ impl crate::ui::ReviewApp {
         }
         let generation = self.search_generation;
         let query_text = query.text.clone();
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let worker_cancel = std::sync::Arc::clone(&cancel);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
-        let notify = self.repaint_ctx.clone();
+        let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-search".to_owned())
             .spawn(move || {
                 let progress_tx = tx.clone();
-                let progress_notify = notify.clone();
+                let progress_notify = Arc::clone(&notify);
                 let outcome = crate::search::search_project_with_progress(
                     &root,
                     &query,
                     &worker_cancel,
                     |progress| {
                         let _ = progress_tx.send(crate::ui::SearchUpdate::Progress(progress));
-                        if let Some(ctx) = &progress_notify {
-                            ctx.request_repaint();
-                        }
+                        wake_ui(&progress_notify);
                     },
                 );
                 let final_msg = match outcome {
@@ -333,9 +428,7 @@ impl crate::ui::ReviewApp {
                     crate::search::SearchOutcome::Cancelled => crate::ui::SearchUpdate::Cancelled,
                 };
                 let _ = tx.send(final_msg);
-                if let Some(ctx) = notify {
-                    ctx.request_repaint();
-                }
+                wake_ui(&notify);
             }) {
             Ok(_) => {
                 self.search_wait = Some(crate::ui::SearchWait {
@@ -421,43 +514,37 @@ impl crate::ui::ReviewApp {
 
         if let Some(wait) = &self.search_wait {
             let remaining = super::SEARCH_PROGRESS_DELAY.saturating_sub(wait.started_at.elapsed());
-            let delay = if remaining.is_zero() {
-                Duration::from_millis(40)
-            } else {
-                remaining.min(Duration::from_millis(40))
-            };
-            ctx.request_repaint_after(delay);
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+            }
         }
     }
 
     pub(super) fn cancel_open_repo(&mut self) {
         if let Some(wait) = self.open_wait.take() {
-            wait.cancel
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+            wait.cancel.store(true, Ordering::Relaxed);
         }
         self.open_generation = self.open_generation.saturating_add(1);
     }
 
     pub(super) fn start_open_repo(&mut self, path: std::path::PathBuf, kind: crate::ui::OpenKind) {
         if let Some(previous) = self.open_wait.take() {
-            previous
-                .cancel
-                .store(true, std::sync::atomic::Ordering::Relaxed);
+            previous.cancel.store(true, Ordering::Relaxed);
         }
         self.open_generation = self.open_generation.saturating_add(1);
         let generation = self.open_generation;
         let title = open_progress_title(&path);
         self.close_picker();
         self.error = None;
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let worker_cancel = std::sync::Arc::clone(&cancel);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
-        let notify = self.repaint_ctx.clone();
+        let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-open".to_owned())
             .spawn(move || {
                 let progress_tx = tx.clone();
-                let progress_notify = notify.clone();
+                let progress_notify = Arc::clone(&notify);
                 let outcome = super::session::load_repo_bundle_with_progress(
                     &path,
                     kind,
@@ -465,9 +552,7 @@ impl crate::ui::ReviewApp {
                     |stage, fraction| {
                         let _ =
                             progress_tx.send(crate::ui::OpenUpdate::Progress { stage, fraction });
-                        if let Some(ctx) = &progress_notify {
-                            ctx.request_repaint();
-                        }
+                        wake_ui(&progress_notify);
                     },
                 );
                 let final_msg = match outcome {
@@ -480,9 +565,7 @@ impl crate::ui::ReviewApp {
                     super::session::LoadRepoOutcome::Cancelled => crate::ui::OpenUpdate::Cancelled,
                 };
                 let _ = tx.send(final_msg);
-                if let Some(ctx) = notify {
-                    ctx.request_repaint();
-                }
+                wake_ui(&notify);
             }) {
             Ok(_) => {
                 self.open_wait = Some(crate::ui::OpenWait {
@@ -556,11 +639,6 @@ impl crate::ui::ReviewApp {
                 self.error = Some("Repository loader stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();
-            return;
-        }
-
-        if self.open_wait.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
 
@@ -569,15 +647,13 @@ impl crate::ui::ReviewApp {
         let generation = self.hover_probe_generation;
         let probe_path = path.clone();
         let (tx, rx) = mpsc::channel();
-        let notify = self.repaint_ctx.clone();
+        let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-drop-probe".to_owned())
             .spawn(move || {
                 let is_dir = probe_path.is_dir();
                 let _ = tx.send(is_dir);
-                if let Some(ctx) = notify {
-                    ctx.request_repaint();
-                }
+                wake_ui(&notify);
             }) {
             Ok(_) => {
                 self.hover_probe = Some(crate::ui::HoverProbeWait {
@@ -624,9 +700,7 @@ impl crate::ui::ReviewApp {
                 }
                 ctx.request_repaint();
             }
-            (_, Err(mpsc::TryRecvError::Empty)) => {
-                ctx.request_repaint_after(Duration::from_millis(20));
-            }
+            (_, Err(mpsc::TryRecvError::Empty)) => {}
             (_, Err(mpsc::TryRecvError::Disconnected)) => {
                 self.hover_probe = None;
             }
@@ -676,20 +750,18 @@ impl crate::ui::ReviewApp {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = std::sync::Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
-        let notify = self.repaint_ctx.clone();
+        let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-picker".to_owned())
             .spawn(move || {
                 let progress_tx = tx.clone();
-                let progress_notify = notify.clone();
+                let progress_notify = Arc::clone(&notify);
                 let outcome = super::picker::load_folder_listing_with_progress(
                     &target,
                     &worker_cancel,
                     |detail| {
                         let _ = progress_tx.send(crate::ui::PickerUpdate::Progress(detail));
-                        if let Some(ctx) = &progress_notify {
-                            ctx.request_repaint();
-                        }
+                        wake_ui(&progress_notify);
                     },
                 );
                 let final_msg = match outcome {
@@ -699,9 +771,7 @@ impl crate::ui::ReviewApp {
                     super::picker::PickerOutcome::Cancelled => crate::ui::PickerUpdate::Cancelled,
                 };
                 let _ = tx.send(final_msg);
-                if let Some(ctx) = notify {
-                    ctx.request_repaint();
-                }
+                wake_ui(&notify);
             }) {
             Ok(_) => {
                 self.picker_wait = Some(crate::ui::PickerWait {
@@ -786,11 +856,6 @@ impl crate::ui::ReviewApp {
                 self.error = Some("Folder browser stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();
-            return;
-        }
-
-        if self.picker_wait.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
 
@@ -856,7 +921,7 @@ impl crate::ui::ReviewApp {
     ) {
         self.trust_generation = self.trust_generation.saturating_add(1);
         let generation = self.trust_generation;
-        let notify = self.repaint_ctx.clone();
+        let notify = Arc::clone(&self.repaint_ctx);
         let request = crate::ui::TrustPersistRequest {
             generation,
             dir,
@@ -935,16 +1000,20 @@ impl crate::ui::ReviewApp {
         if had_updates {
             ctx.request_repaint();
         }
-        if self.trust_pending.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(40));
+    }
+
+    pub(super) fn cancel_index(&mut self) {
+        if let Some(wait) = self.index_wait.take() {
+            wait.cancel.store(true, Ordering::Relaxed);
         }
+        self.index_generation = self.index_generation.saturating_add(1);
     }
 
     pub(super) fn cancel_analysis(&mut self) {
-        if let Some(flag) = self.analysis_cancel.take() {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(wait) = self.analysis_wait.take() {
+            wait.cancel.store(true, Ordering::Relaxed);
         }
-        self.analysis_wait = None;
+        self.analysis_generation = self.analysis_generation.saturating_add(1);
         self.analysis_note.clear();
     }
 
@@ -961,20 +1030,39 @@ impl crate::ui::ReviewApp {
         let queries = session.index.semantic_queries().to_vec();
         let files = session.index.rust_sources();
         let root = session.root.clone();
-        let generation = self.generation;
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        self.analysis_cancel = Some(std::sync::Arc::clone(&cancel));
-        "Resolving names…".clone_into(&mut self.analysis_note);
-        let (tx, rx) = std::sync::mpsc::channel();
+        self.analysis_generation = self.analysis_generation.saturating_add(1);
+        let generation = self.analysis_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        "Finding rust-analyzer…".clone_into(&mut self.analysis_note);
+        let (tx, rx) = mpsc::channel();
+        let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-rust-analyzer".to_owned())
             .spawn(move || {
-                let outcome =
-                    crate::analysis::index_with_rust_analyzer(&root, &files, &queries, &cancel);
-                let _ = tx.send(outcome);
+                let progress_tx = tx.clone();
+                let progress_notify = Arc::clone(&notify);
+                let outcome = crate::analysis::index_with_rust_analyzer_with_progress(
+                    &root,
+                    &files,
+                    &queries,
+                    &worker_cancel,
+                    |progress| {
+                        let _ = progress_tx.send(crate::ui::AnalysisUpdate::Progress(progress));
+                        wake_ui(&progress_notify);
+                    },
+                );
+                let _ = tx.send(crate::ui::AnalysisUpdate::Done(outcome));
+                wake_ui(&notify);
             }) {
             Ok(_) => {
-                self.analysis_wait = Some(crate::ui::AnalysisWait { generation, rx });
+                self.analysis_wait = Some(crate::ui::AnalysisWait {
+                    generation,
+                    detail: "Finding rust-analyzer…".to_owned(),
+                    fraction: None,
+                    cancel,
+                    rx,
+                });
             }
             Err(err) => {
                 self.analysis_note = format!("Could not resolve names: {err}");
@@ -983,107 +1071,203 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn poll_analysis(&mut self, ctx: &egui::Context) {
-        let received = {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
             let Some(wait) = &self.analysis_wait else {
                 return;
             };
-            (wait.generation, wait.rx.try_recv())
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(update) => updates.push(update),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            wait.generation
         };
-        match received {
-            (generation, Ok(outcome)) => {
-                self.analysis_wait = None;
-                if generation != self.generation {
-                    self.analysis_note.clear();
+
+        for update in updates {
+            match update {
+                crate::ui::AnalysisUpdate::Progress(progress) => {
+                    if let Some(wait) = &mut self.analysis_wait
+                        && wait.generation == generation
+                    {
+                        let (detail, fraction) = format_analysis_progress(progress);
+                        self.analysis_note.clone_from(&detail);
+                        wait.detail = detail;
+                        wait.fraction = fraction;
+                    }
+                }
+                crate::ui::AnalysisUpdate::Done(outcome) => {
+                    self.analysis_wait = None;
+                    if generation != self.analysis_generation {
+                        return;
+                    }
+                    match outcome {
+                        crate::analysis::AnalysisOutcome::Ready(links) => {
+                            if let Some(session) = &mut self.session {
+                                session.index.set_semantic(links);
+                            }
+                            self.analysis_note.clear();
+                        }
+                        crate::analysis::AnalysisOutcome::Cancelled => {
+                            self.analysis_note.clear();
+                        }
+                        crate::analysis::AnalysisOutcome::Failed(message) => {
+                            self.analysis_note = message;
+                        }
+                    }
+                    ctx.request_repaint();
                     return;
                 }
-                match outcome {
-                    crate::analysis::AnalysisOutcome::Ready(links) => {
-                        if let Some(session) = &mut self.session {
-                            session.index.set_semantic(links);
-                        }
-                        self.analysis_note.clear();
-                    }
-                    crate::analysis::AnalysisOutcome::Failed(message) => {
-                        self.analysis_note = message;
-                    }
-                }
             }
-            (_, Err(std::sync::mpsc::TryRecvError::Empty)) => {
-                ctx.request_repaint_after(Duration::from_millis(120));
-            }
-            (_, Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
-                self.analysis_wait = None;
+        }
+
+        if disconnected {
+            self.analysis_wait = None;
+            if generation == self.analysis_generation {
                 "Name resolution stopped.".clone_into(&mut self.analysis_note);
             }
+            ctx.request_repaint();
         }
     }
 
     pub(super) fn poll_index(&mut self, ctx: &egui::Context) {
-        let received = {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
             let Some(wait) = &self.index_wait else {
                 return;
             };
-            (wait.generation, wait.rx.try_recv())
-        };
-        match received {
-            (generation, Ok((ticket, index))) => {
-                self.index_wait = None;
-                if ticket == generation && self.session.is_some() {
-                    if let Some(session) = &mut self.session {
-                        session.index = index;
-                        session.index_ready = true;
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(update) => updates.push(update),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
                     }
-                    self.maybe_start_analysis();
                 }
             }
-            (_, Err(mpsc::TryRecvError::Empty)) => {
-                ctx.request_repaint_after(Duration::from_millis(120));
+            wait.generation
+        };
+
+        for update in updates {
+            match update {
+                crate::ui::IndexUpdate::Progress(progress) => {
+                    if let Some(wait) = &mut self.index_wait
+                        && wait.generation == generation
+                    {
+                        let (detail, fraction) = format_index_progress(progress);
+                        wait.detail = detail;
+                        wait.fraction = fraction;
+                    }
+                }
+                crate::ui::IndexUpdate::Done(index) => {
+                    self.index_wait = None;
+                    if generation == self.index_generation && self.session.is_some() {
+                        if let Some(session) = &mut self.session {
+                            session.index = *index;
+                            session.index_ready = true;
+                        }
+                        self.maybe_start_analysis();
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+                crate::ui::IndexUpdate::Cancelled => {
+                    self.index_wait = None;
+                    ctx.request_repaint();
+                    return;
+                }
             }
-            (_, Err(mpsc::TryRecvError::Disconnected)) => {
-                self.index_wait = None;
-            }
+        }
+
+        if disconnected {
+            self.index_wait = None;
+            ctx.request_repaint();
         }
     }
 
+    pub(super) fn cancel_cli_job(&mut self) {
+        if let Some(wait) = self.cli_wait.take() {
+            wait.cancel.store(true, Ordering::Relaxed);
+        }
+        self.cli_generation = self.cli_generation.saturating_add(1);
+    }
+
     pub(super) fn poll_cli(&mut self, ctx: &egui::Context) {
-        let received = {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
             let Some(wait) = &self.cli_wait else {
                 return;
             };
-            wait.rx.try_recv()
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(update) => updates.push(update),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            wait.generation
         };
-        match received {
-            Ok(done) => {
-                self.cli_wait = None;
-                match done.path_dir_update {
-                    crate::ui::CliPathDirUpdate::Keep => {}
-                    crate::ui::CliPathDirUpdate::Added(dir) => {
-                        self.cli_added_path_dir = Some(dir);
+
+        for update in updates {
+            match update {
+                crate::ui::CliUpdate::Progress { detail, fraction } => {
+                    if let Some(wait) = &mut self.cli_wait
+                        && wait.generation == generation
+                    {
+                        wait.detail = detail;
+                        wait.fraction = fraction;
                     }
-                    crate::ui::CliPathDirUpdate::Cleared => {
-                        self.cli_added_path_dir = None;
+                }
+                crate::ui::CliUpdate::Done(done) => {
+                    self.cli_wait = None;
+                    if generation == self.cli_generation {
+                        match done.path_dir_update {
+                            crate::ui::CliPathDirUpdate::Keep => {}
+                            crate::ui::CliPathDirUpdate::Added(dir) => {
+                                self.cli_added_path_dir = Some(dir);
+                            }
+                            crate::ui::CliPathDirUpdate::Cleared => {
+                                self.cli_added_path_dir = None;
+                            }
+                        }
+                        if let Some(dialog) = &mut self.cli_dialog {
+                            dialog.status = Some(done.status);
+                            dialog.feedback = done.feedback;
+                        }
                     }
+                    ctx.request_repaint();
+                    return;
                 }
-                if let Some(dialog) = &mut self.cli_dialog {
-                    dialog.status = Some(done.status);
-                    dialog.feedback = done.feedback;
-                    dialog.busy = None;
+                crate::ui::CliUpdate::Cancelled => {
+                    self.cli_wait = None;
+                    ctx.request_repaint();
+                    return;
                 }
-                ctx.request_repaint();
             }
-            Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(50));
+        }
+
+        if disconnected {
+            self.cli_wait = None;
+            if generation == self.cli_generation
+                && let Some(dialog) = &mut self.cli_dialog
+            {
+                dialog.feedback = Some(crate::ui::cli_install::CliFeedback::Error(
+                    "CLI installer worker stopped unexpectedly.".to_owned(),
+                ));
             }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.cli_wait = None;
-                if let Some(dialog) = &mut self.cli_dialog {
-                    dialog.busy = None;
-                    dialog.feedback = Some(crate::ui::cli_install::CliFeedback::Error(
-                        "CLI installer worker stopped unexpectedly.".to_owned(),
-                    ));
-                }
-                ctx.request_repaint();
-            }
+            ctx.request_repaint();
         }
     }
 
@@ -1091,29 +1275,52 @@ impl crate::ui::ReviewApp {
         if self.cli_wait.is_some() {
             return;
         }
-        let busy_label = op.busy_label();
+        self.cli_generation = self.cli_generation.saturating_add(1);
+        let generation = self.cli_generation;
+        let title = op.title();
+        let detail = op.initial_detail();
         let known_dir = self.cli_added_path_dir.clone();
         let dialog = self.cli_dialog.get_or_insert(crate::ui::CliDialog {
             status: None,
             feedback: None,
-            busy: None,
         });
-        dialog.busy = Some(busy_label);
         if matches!(op, CliOp::Inspect) {
             dialog.feedback = None;
         }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
+        let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-cli".to_owned())
             .spawn(move || {
-                let _ = tx.send(run_cli_op(op, known_dir));
+                let progress_tx = tx.clone();
+                let progress_notify = Arc::clone(&notify);
+                let outcome =
+                    run_cli_op_with_progress(op, known_dir, &worker_cancel, |detail, fraction| {
+                        let _ =
+                            progress_tx.send(crate::ui::CliUpdate::Progress { detail, fraction });
+                        wake_ui(&progress_notify);
+                    });
+                let final_msg = match outcome {
+                    Some(done) => crate::ui::CliUpdate::Done(done),
+                    None => crate::ui::CliUpdate::Cancelled,
+                };
+                let _ = tx.send(final_msg);
+                wake_ui(&notify);
             }) {
             Ok(_) => {
-                self.cli_wait = Some(crate::ui::CliWait { busy_label, rx });
+                self.cli_wait = Some(crate::ui::CliWait {
+                    generation,
+                    title,
+                    detail,
+                    fraction: None,
+                    cancel,
+                    rx,
+                });
             }
             Err(err) => {
                 if let Some(dialog) = &mut self.cli_dialog {
-                    dialog.busy = None;
                     dialog.feedback = Some(crate::ui::cli_install::CliFeedback::Error(format!(
                         "Could not start CLI installer thread: {err}"
                     )));
@@ -1135,9 +1342,7 @@ impl crate::ui::ReviewApp {
                 self.store_highlight(done);
                 ctx.request_repaint();
             }
-            Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(50));
-            }
+            Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.highlight_wait = None;
             }
@@ -1183,6 +1388,13 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    pub(super) fn cancel_highlight(&mut self) {
+        if let Some(wait) = self.highlight_wait.take() {
+            wait.cancel.store(true, Ordering::Relaxed);
+        }
+        self.highlight_generation = self.highlight_generation.saturating_add(1);
+    }
+
     pub(super) fn store_highlight(&mut self, done: HighlightDone) {
         if done.generation != self.highlight_generation {
             return;
@@ -1190,17 +1402,18 @@ impl crate::ui::ReviewApp {
         let Some(session) = &self.session else {
             return;
         };
-        let path_matches = match &session.center {
-            Center::Diff { path, .. } | Center::File { path, .. } => path == &done.path,
-            Center::None => false,
+        let target_matches = match (&done.file_lines, &session.center) {
+            (Some(expected_lines), Center::File { path, lines, .. }) => {
+                path == &done.path && Arc::ptr_eq(lines, expected_lines)
+            }
+            (None, Center::Diff { path, .. }) => {
+                path == &done.path
+                    && session.diff_base == done.base
+                    && session.diff_review == done.review
+            }
+            _ => false,
         };
-        if !path_matches || session.diff_base != done.base || session.diff_review != done.review {
-            return;
-        }
-        if let Some(expected) = done.file_hash
-            && let Center::File { lines, .. } = &session.center
-            && content_hash(&join_lines(lines)) != expected
-        {
+        if !target_matches {
             return;
         }
         if let Some(session) = &mut self.session {
@@ -1213,27 +1426,32 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn start_highlight(&mut self) {
+        self.cancel_highlight();
         let prepared = self.prepare_highlight();
         let Some(mut job) = prepared else {
             if let Some(session) = &mut self.session {
                 session.highlights = None;
             }
-            self.highlight_wait = None;
             return;
         };
         if let Some(session) = &mut self.session {
             session.highlights = None;
         }
-        self.highlight_generation = self.highlight_generation.saturating_add(1);
         job.generation = self.highlight_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
+        let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-highlight".to_owned())
             .spawn(move || {
-                let _ = tx.send(run_highlight(job));
+                if let Some(done) = run_highlight(job, &worker_cancel) {
+                    let _ = tx.send(done);
+                }
+                wake_ui(&notify);
             }) {
             Ok(_) => {
-                self.highlight_wait = Some(HighlightWait { rx });
+                self.highlight_wait = Some(HighlightWait { cancel, rx });
             }
             Err(err) => {
                 self.highlight_wait = None;
@@ -1253,7 +1471,7 @@ impl crate::ui::ReviewApp {
                     base: session.diff_base.clone(),
                     review: session.diff_review.clone(),
                     three_dot: session.three_dot,
-                    file_text: None,
+                    file_lines: None,
                 })
             }
             Center::File {
@@ -1267,7 +1485,7 @@ impl crate::ui::ReviewApp {
                 base: session.diff_base.clone(),
                 review: session.diff_review.clone(),
                 three_dot: session.three_dot,
-                file_text: Some(join_lines(lines)),
+                file_lines: Some(Arc::clone(lines)),
             }),
             Center::None | Center::Diff { .. } | Center::File { .. } => None,
         }
@@ -1277,6 +1495,8 @@ impl crate::ui::ReviewApp {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
     use crate::git::DiffRange;
     use crate::test_support::TempDir;
@@ -1289,7 +1509,7 @@ mod tests {
     const MAIN_TIP: &str = "fn shared() {}\nfn main_only() {}\nfn more() {}\n";
     const FEATURE: &str = "fn shared() {}\nfn feature() {}\n";
 
-    fn job(root: &Path, range: DiffRange, file_text: Option<String>) -> HighlightJob {
+    fn job(root: &Path, range: DiffRange, file_lines: Option<Arc<[String]>>) -> HighlightJob {
         HighlightJob {
             generation: 7,
             root: root.to_path_buf(),
@@ -1297,7 +1517,7 @@ mod tests {
             base: "main".to_owned(),
             review: "feature".to_owned(),
             three_dot: matches!(range, DiffRange::ThreeDot),
-            file_text,
+            file_lines,
         }
     }
 
@@ -1321,27 +1541,48 @@ mod tests {
     #[test]
     fn a_three_dot_diff_colors_the_old_side_from_the_merge_base() {
         let temp = diverged();
+        let cancel = AtomicBool::new(false);
         let highlight = |text| crate::highlight::highlight_source("lib.rs", text);
-        let done = run_highlight(job(&temp, DiffRange::ThreeDot, None));
+        let done = run_highlight(job(&temp, DiffRange::ThreeDot, None), &cancel)
+            .expect("un-cancelled highlight completes");
         assert_eq!(done.generation, 7);
-        assert_eq!(done.file_hash, None);
+        assert!(done.file_lines.is_none());
         assert_eq!(done.new_side, highlight(FEATURE));
         assert_eq!(done.old_side, highlight(BASE));
-        let two_dot = run_highlight(job(&temp, DiffRange::TwoDot, None));
+        let two_dot = run_highlight(job(&temp, DiffRange::TwoDot, None), &cancel)
+            .expect("un-cancelled highlight completes");
         assert_eq!(two_dot.old_side, highlight(MAIN_TIP));
     }
 
     #[test]
-    fn a_plain_file_is_colored_from_the_loaded_text_alone() {
+    fn a_plain_file_is_colored_from_the_loaded_lines_alone() {
         let temp = diverged();
-        let text = "fn unsaved() {}\n".to_owned();
-        let done = run_highlight(job(&temp, DiffRange::ThreeDot, Some(text.clone())));
+        let cancel = AtomicBool::new(false);
+        let lines: Arc<[String]> = Arc::from(["fn unsaved() {}".to_owned()]);
+        let done = run_highlight(
+            job(&temp, DiffRange::ThreeDot, Some(Arc::clone(&lines))),
+            &cancel,
+        )
+        .expect("un-cancelled highlight completes");
         assert_eq!(done.old_side, None);
-        assert_eq!(done.file_hash, Some(super::content_hash(&text)));
+        assert!(
+            done.file_lines
+                .as_ref()
+                .is_some_and(|returned| Arc::ptr_eq(returned, &lines))
+        );
         assert_eq!(
             done.new_side,
-            crate::highlight::highlight_source("lib.rs", &text)
+            crate::highlight::highlight_source("lib.rs", "fn unsaved() {}")
         );
+    }
+
+    #[test]
+    fn cancelled_highlight_returns_none() {
+        let temp = diverged();
+        let cancel = AtomicBool::new(true);
+        let lines: Arc<[String]> = Arc::from(["fn unsaved() {}".to_owned()]);
+        assert!(run_highlight(job(&temp, DiffRange::ThreeDot, Some(lines)), &cancel).is_none());
+        assert!(run_highlight(job(&temp, DiffRange::ThreeDot, None), &cancel).is_none());
     }
 
     #[test]
@@ -1349,5 +1590,282 @@ mod tests {
         let lines = ["a".to_owned(), String::new(), "c".to_owned()];
         assert_eq!(super::join_lines(&lines), "a\n\nc");
         assert_eq!(super::join_lines(&[]), "");
+    }
+
+    #[test]
+    fn store_highlight_matches_arc_identity_and_drops_stale_generations() {
+        use crate::symbols::SymbolIndex;
+        use crate::ui::Center;
+        use crate::ui::HighlightDone;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files("hl-match", &[("src/lib.rs", "fn a() {}\n")]);
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            SymbolIndex::default(),
+            "src/lib.rs",
+            "fn a() {}\n",
+        ));
+        let lines_v1 = match &app.session.as_ref().expect("session").center {
+            Center::File { lines, .. } => Arc::clone(lines),
+            _ => panic!("expected file center"),
+        };
+        app.highlight_generation = 4;
+        let highlighted = crate::highlight::highlight_source("src/lib.rs", "fn a() {}");
+
+        // Stale generation is dropped even if path and lines match.
+        app.store_highlight(HighlightDone {
+            generation: 3,
+            path: "src/lib.rs".to_owned(),
+            base: String::new(),
+            review: String::new(),
+            file_lines: Some(Arc::clone(&lines_v1)),
+            new_side: highlighted.clone(),
+            old_side: None,
+        });
+        assert!(
+            app.session.as_ref().expect("session").highlights.is_none(),
+            "stale highlight generation must be dropped"
+        );
+
+        // Matching generation and Arc identity stores the highlight without re-hashing.
+        app.store_highlight(HighlightDone {
+            generation: 4,
+            path: "src/lib.rs".to_owned(),
+            base: String::new(),
+            review: String::new(),
+            file_lines: Some(Arc::clone(&lines_v1)),
+            new_side: highlighted.clone(),
+            old_side: None,
+        });
+        assert!(
+            app.session.as_ref().expect("session").highlights.is_some(),
+            "matching highlight generation and Arc<[String]> must be stored"
+        );
+
+        // Replacing Center::File with a fresh Arc (same path/content) rejects the old Arc.
+        let session = app.session.as_mut().expect("session");
+        session.highlights = None;
+        session.center = Center::File {
+            path: "src/lib.rs".to_owned(),
+            lines: Arc::from(["fn a() {}".to_owned()]),
+            truncated: false,
+        };
+        app.store_highlight(HighlightDone {
+            generation: 4,
+            path: "src/lib.rs".to_owned(),
+            base: String::new(),
+            review: String::new(),
+            file_lines: Some(lines_v1),
+            new_side: highlighted,
+            old_side: None,
+        });
+        assert!(
+            app.session.as_ref().expect("session").highlights.is_none(),
+            "mismatched Arc<[String]> identity must be dropped"
+        );
+    }
+
+    #[test]
+    fn poll_index_drops_stale_generation_and_cancel_leaves_session_usable() {
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc;
+
+        use crate::symbols::SymbolIndex;
+        use crate::ui::IndexUpdate;
+        use crate::ui::IndexWait;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files("idx-gen", &[("src/lib.rs", "pub fn alpha() {}\n")]);
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            SymbolIndex::default(),
+            "src/lib.rs",
+            "pub fn alpha() {}\n",
+        ));
+        app.session.as_mut().expect("session").index_ready = false;
+
+        // Stale generation result is ignored.
+        app.index_generation = 5;
+        let (tx, rx) = mpsc::channel();
+        app.index_wait = Some(IndexWait {
+            generation: 4,
+            detail: "Scanning files…".to_owned(),
+            fraction: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        let fresh_index = crate::symbols::index_repo(&dir);
+        tx.send(IndexUpdate::Done(Box::new(fresh_index))).unwrap();
+        app.poll_index(&ctx);
+        assert!(app.index_wait.is_none());
+        assert!(
+            !app.session.as_ref().expect("session").index_ready,
+            "stale index generation must not overwrite session index"
+        );
+
+        // Cancelling sets the flag, bumps generation, clears index_wait, and keeps session open.
+        let (_tx2, rx2) = mpsc::channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        app.index_wait = Some(IndexWait {
+            generation: app.index_generation,
+            detail: "1 / 10 files".to_owned(),
+            fraction: Some(0.1),
+            cancel: Arc::clone(&cancel_flag),
+            rx: rx2,
+        });
+        let before_gen = app.index_generation;
+        app.cancel_index();
+        assert!(cancel_flag.load(Ordering::Relaxed));
+        assert!(app.index_wait.is_none());
+        assert!(app.index_generation > before_gen);
+        assert!(app.session.is_some());
+    }
+
+    #[test]
+    fn poll_cli_drops_stale_generation_and_cancel_preserves_prior_state() {
+        use std::path::PathBuf;
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc;
+
+        use crate::cli::CliStatus;
+        use crate::cli::PathMembership;
+        use crate::ui::CliDialog;
+        use crate::ui::CliJobDone;
+        use crate::ui::CliPathDirUpdate;
+        use crate::ui::CliUpdate;
+        use crate::ui::CliWait;
+        use crate::ui::ReviewApp;
+        use crate::ui::cli_install::CliFeedback;
+
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let original_status = CliStatus::NotInstalled {
+            install_path: PathBuf::from("/usr/local/bin/revw"),
+            path_membership: PathMembership::OnPath,
+        };
+        let original_feedback = CliFeedback::Success("Previous message".to_owned());
+        app.cli_dialog = Some(CliDialog {
+            status: Some(Ok(original_status.clone())),
+            feedback: Some(original_feedback.clone()),
+        });
+        app.cli_added_path_dir = Some(PathBuf::from("/keep/me"));
+
+        // Stale CLI generation is dropped.
+        app.cli_generation = 3;
+        let (tx, rx) = mpsc::channel();
+        app.cli_wait = Some(CliWait {
+            generation: 2,
+            title: "Installing 'revw'",
+            detail: "Writing launcher…",
+            fraction: Some(0.25),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        tx.send(CliUpdate::Done(CliJobDone {
+            status: Err("stale error".to_owned()),
+            feedback: Some(CliFeedback::Error("stale feedback".to_owned())),
+            path_dir_update: CliPathDirUpdate::Cleared,
+        }))
+        .unwrap();
+        app.poll_cli(&ctx);
+        assert!(app.cli_wait.is_none());
+        assert_eq!(app.cli_added_path_dir, Some(PathBuf::from("/keep/me")));
+        let dialog = app.cli_dialog.as_ref().expect("dialog");
+        assert_eq!(dialog.status, Some(Ok(original_status.clone())));
+        assert_eq!(dialog.feedback, Some(original_feedback.clone()));
+
+        // Cancelling sets cancel flag, clears cli_wait, bumps generation, and keeps prior state.
+        let (_tx2, rx2) = mpsc::channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        app.cli_wait = Some(CliWait {
+            generation: app.cli_generation,
+            title: "Installing 'revw'",
+            detail: "Writing launcher…",
+            fraction: Some(0.25),
+            cancel: Arc::clone(&cancel_flag),
+            rx: rx2,
+        });
+        let before_gen = app.cli_generation;
+        app.cancel_cli_job();
+        assert!(cancel_flag.load(Ordering::Relaxed));
+        assert!(app.cli_wait.is_none());
+        assert!(app.cli_generation > before_gen);
+        assert_eq!(app.cli_added_path_dir, Some(PathBuf::from("/keep/me")));
+        let dialog = app.cli_dialog.as_ref().expect("dialog");
+        assert_eq!(dialog.status, Some(Ok(original_status)));
+        assert_eq!(dialog.feedback, Some(original_feedback));
+    }
+
+    #[test]
+    fn poll_analysis_drops_stale_generation_and_cancel_preserves_trust() {
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc;
+
+        use crate::analysis::AnalysisOutcome;
+        use crate::analysis::TrustChoice;
+        use crate::symbols::SymbolIndex;
+        use crate::ui::AnalysisUpdate;
+        use crate::ui::AnalysisWait;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files("ra-gen", &[("src/lib.rs", "pub fn alpha() {}\n")]);
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            SymbolIndex::default(),
+            "src/lib.rs",
+            "pub fn alpha() {}\n",
+        );
+        session.trust = TrustChoice::Trusted;
+        app.session = Some(session);
+
+        // Stale analysis generation is ignored.
+        app.analysis_generation = 4;
+        let (tx, rx) = mpsc::channel();
+        app.analysis_wait = Some(AnalysisWait {
+            generation: 3,
+            detail: "Loading workspace…".to_owned(),
+            fraction: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        tx.send(AnalysisUpdate::Done(AnalysisOutcome::Failed(
+            "stale failure".to_owned(),
+        )))
+        .unwrap();
+        app.poll_analysis(&ctx);
+        assert!(app.analysis_wait.is_none());
+        assert!(
+            app.analysis_note.is_empty(),
+            "stale analysis error must not overwrite analysis_note"
+        );
+
+        // Non-destructive cancel stops worker, clears progress, and preserves TrustChoice::Trusted.
+        let (_tx2, rx2) = mpsc::channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        app.analysis_wait = Some(AnalysisWait {
+            generation: app.analysis_generation,
+            detail: "Resolving references (2 / 10)…".to_owned(),
+            fraction: Some(0.2),
+            cancel: Arc::clone(&cancel_flag),
+            rx: rx2,
+        });
+        "Resolving references (2 / 10)…".clone_into(&mut app.analysis_note);
+        let before_gen = app.analysis_generation;
+        app.cancel_analysis();
+        assert!(cancel_flag.load(Ordering::Relaxed));
+        assert!(app.analysis_wait.is_none());
+        assert!(app.analysis_generation > before_gen);
+        assert_eq!(app.analysis_note, "");
+        assert_eq!(
+            app.session.as_ref().expect("session").trust,
+            TrustChoice::Trusted,
+            "cancelling in-flight analysis must not forcibly demote TrustChoice to Syntax"
+        );
     }
 }

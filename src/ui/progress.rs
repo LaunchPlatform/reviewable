@@ -3,7 +3,12 @@
 //! Draws from borrowed props and reports [`ProgressEvent::Cancel`] when the user
 //! asks to stop the running task.
 
+use std::time::Duration;
+
 use super::kit::narrow_f32;
+
+/// Gentle animation tick for visible spinners and indeterminate bars (~16 fps).
+const PROGRESS_ANIMATION_INTERVAL: Duration = Duration::from_millis(60);
 
 /// User actions emitted by [`show`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +112,7 @@ pub(in crate::ui) fn paint_bar_in_rect(ui: &egui::Ui, rect: egui::Rect, fraction
             );
             painter.rect_filled(segment, rounding, accent);
         }
+        ui.ctx().request_repaint_after(PROGRESS_ANIMATION_INTERVAL);
     }
 }
 
@@ -132,6 +138,7 @@ pub(in crate::ui) fn paint_spinner(ui: &mut egui::Ui, size: f32) {
         points,
         egui::Stroke::new(1.5, ui.visuals().weak_text_color()),
     ));
+    ui.ctx().request_repaint_after(PROGRESS_ANIMATION_INTERVAL);
 }
 
 #[cfg(test)]

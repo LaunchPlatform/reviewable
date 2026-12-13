@@ -11,6 +11,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use thiserror::Error;
 
@@ -378,30 +380,39 @@ pub fn path_export_hint(install_path: &Path) -> Option<String> {
     }
 }
 
+/// Outcome of a cancellable CLI operation run on a background worker.
+pub(crate) enum CliOutcome<T> {
+    Ready(Result<T, CliError>),
+    Cancelled,
+}
+
 /// Inspects the current installation status of `revw` on this machine.
 ///
 /// # Errors
 /// Returns an error if the current executable or default install directory cannot be determined.
 pub fn inspect() -> Result<CliStatus, CliError> {
-    let target = LaunchTarget::current()?;
-    let default_path = default_install_path()?;
-    let path_env = std::env::var_os("PATH");
-    let extra_candidates = platform_extra_managed_candidates(&target);
-    Ok(inspect_with(
-        &target,
-        &default_path,
-        &extra_candidates,
-        path_env.as_deref(),
-    ))
+    let cancel = AtomicBool::new(false);
+    match inspect_cancellable(&cancel) {
+        CliOutcome::Ready(result) => result,
+        CliOutcome::Cancelled => Err(CliError::Command("CLI check cancelled.".to_owned())),
+    }
 }
 
-/// Installs or updates the optional `revw` shell command for the current Reviewable installation.
-///
-/// # Errors
-/// Returns [`CliError::Conflict`] if an unmanaged `revw` command exists, or an I/O / elevation error.
-pub fn install() -> Result<InstallOutcome, CliError> {
-    let target = LaunchTarget::current()?;
-    let default_path = default_install_path()?;
+pub(crate) fn inspect_cancellable(cancel: &AtomicBool) -> CliOutcome<CliStatus> {
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
+    let target = match LaunchTarget::current() {
+        Ok(target) => target,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    let default_path = match default_install_path() {
+        Ok(path) => path,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
     let path_env = std::env::var_os("PATH");
     let extra_candidates = platform_extra_managed_candidates(&target);
     let status = inspect_with(
@@ -410,17 +421,61 @@ pub fn install() -> Result<InstallOutcome, CliError> {
         &extra_candidates,
         path_env.as_deref(),
     );
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
+    CliOutcome::Ready(Ok(status))
+}
+
+/// Installs or updates the optional `revw` shell command for the current Reviewable installation.
+///
+/// # Errors
+/// Returns [`CliError::Conflict`] if an unmanaged `revw` command exists, or an I/O / elevation error.
+pub fn install() -> Result<InstallOutcome, CliError> {
+    let cancel = AtomicBool::new(false);
+    match install_cancellable(&cancel) {
+        CliOutcome::Ready(result) => result,
+        CliOutcome::Cancelled => Err(CliError::Command("CLI installation cancelled.".to_owned())),
+    }
+}
+
+pub(crate) fn install_cancellable(cancel: &AtomicBool) -> CliOutcome<InstallOutcome> {
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
+    let target = match LaunchTarget::current() {
+        Ok(target) => target,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    let default_path = match default_install_path() {
+        Ok(path) => path,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
+    let path_env = std::env::var_os("PATH");
+    let extra_candidates = platform_extra_managed_candidates(&target);
+    let status = inspect_with(
+        &target,
+        &default_path,
+        &extra_candidates,
+        path_env.as_deref(),
+    );
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
 
     let install_path = match status {
         CliStatus::Conflict { existing_path, .. } => {
-            return Err(CliError::Conflict(existing_path));
+            return CliOutcome::Ready(Err(CliError::Conflict(existing_path)));
         }
         CliStatus::NotInstalled { install_path, .. }
         | CliStatus::Installed { install_path, .. }
         | CliStatus::Outdated { install_path, .. } => install_path,
     };
 
-    install_to_path(&target, &install_path, path_env.as_deref())
+    install_to_path_cancellable(&target, &install_path, path_env.as_deref(), cancel)
 }
 
 /// Removes the managed `revw` shell command, refusing to delete any unmanaged file.
@@ -428,8 +483,28 @@ pub fn install() -> Result<InstallOutcome, CliError> {
 /// # Errors
 /// Returns [`CliError::NotInstalled`], [`CliError::Conflict`], or an I/O / elevation error.
 pub fn uninstall() -> Result<PathBuf, CliError> {
-    let target = LaunchTarget::current()?;
-    let default_path = default_install_path()?;
+    let cancel = AtomicBool::new(false);
+    match uninstall_cancellable(&cancel) {
+        CliOutcome::Ready(result) => result,
+        CliOutcome::Cancelled => Err(CliError::Command("CLI removal cancelled.".to_owned())),
+    }
+}
+
+pub(crate) fn uninstall_cancellable(cancel: &AtomicBool) -> CliOutcome<PathBuf> {
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
+    let target = match LaunchTarget::current() {
+        Ok(target) => target,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    let default_path = match default_install_path() {
+        Ok(path) => path,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
     let path_env = std::env::var_os("PATH");
     let extra_candidates = platform_extra_managed_candidates(&target);
 
@@ -439,11 +514,16 @@ pub fn uninstall() -> Result<PathBuf, CliError> {
         &extra_candidates,
         path_env.as_deref(),
     ) {
-        CliStatus::NotInstalled { .. } => Err(CliError::NotInstalled),
-        CliStatus::Conflict { existing_path, .. } => Err(CliError::Conflict(existing_path)),
+        CliStatus::NotInstalled { .. } => CliOutcome::Ready(Err(CliError::NotInstalled)),
+        CliStatus::Conflict { existing_path, .. } => {
+            CliOutcome::Ready(Err(CliError::Conflict(existing_path)))
+        }
         CliStatus::Installed { install_path, .. } | CliStatus::Outdated { install_path, .. } => {
-            uninstall_at_path(&install_path)?;
-            Ok(install_path)
+            match uninstall_at_path_cancellable(&install_path, cancel) {
+                CliOutcome::Ready(Ok(())) => CliOutcome::Ready(Ok(install_path)),
+                CliOutcome::Ready(Err(err)) => CliOutcome::Ready(Err(err)),
+                CliOutcome::Cancelled => CliOutcome::Cancelled,
+            }
         }
     }
 }
@@ -1294,32 +1374,78 @@ fn shell_single_quote(value: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn install_to_path(
     target: &LaunchTarget,
     install_path: &Path,
     path_env: Option<&OsStr>,
 ) -> Result<InstallOutcome, CliError> {
+    let cancel = AtomicBool::new(false);
+    match install_to_path_cancellable(target, install_path, path_env, &cancel) {
+        CliOutcome::Ready(res) => res,
+        CliOutcome::Cancelled => Err(CliError::Command("cancelled".to_owned())),
+    }
+}
+
+fn install_to_path_cancellable(
+    target: &LaunchTarget,
+    install_path: &Path,
+    path_env: Option<&OsStr>,
+    cancel: &AtomicBool,
+) -> CliOutcome<InstallOutcome> {
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
     let version = env!("CARGO_PKG_VERSION");
 
     #[cfg(windows)]
     {
         let companion_path = install_path.with_file_name(COMMAND_NAME);
         if matches!(inspect_file(&companion_path), FileInspection::Unmanaged) {
-            return Err(CliError::Conflict(companion_path));
+            return CliOutcome::Ready(Err(CliError::Conflict(companion_path)));
         }
-        let cmd_script = render_windows_script(target, version)?;
-        let posix_script = render_windows_posix_script(target, version)?;
-        write_launcher(install_path, &cmd_script)?;
-        write_launcher(&companion_path, &posix_script)?;
+        let cmd_script = match render_windows_script(target, version) {
+            Ok(script) => script,
+            Err(err) => return CliOutcome::Ready(Err(err)),
+        };
+        let posix_script = match render_windows_posix_script(target, version) {
+            Ok(script) => script,
+            Err(err) => return CliOutcome::Ready(Err(err)),
+        };
+        match write_launcher_cancellable(install_path, &cmd_script, cancel) {
+            CliOutcome::Ready(Ok(())) => {}
+            CliOutcome::Ready(Err(err)) => return CliOutcome::Ready(Err(err)),
+            CliOutcome::Cancelled => return CliOutcome::Cancelled,
+        }
+        match write_launcher_cancellable(&companion_path, &posix_script, cancel) {
+            CliOutcome::Ready(Ok(())) => {}
+            CliOutcome::Ready(Err(err)) => return CliOutcome::Ready(Err(err)),
+            CliOutcome::Cancelled => return CliOutcome::Cancelled,
+        }
     }
     #[cfg(not(windows))]
     {
-        let script = render_unix_script(target, version)?;
-        write_launcher(install_path, &script)?;
+        let script = match render_unix_script(target, version) {
+            Ok(script) => script,
+            Err(err) => return CliOutcome::Ready(Err(err)),
+        };
+        match write_launcher_cancellable(install_path, &script, cancel) {
+            CliOutcome::Ready(Ok(())) => {}
+            CliOutcome::Ready(Err(err)) => return CliOutcome::Ready(Err(err)),
+            CliOutcome::Cancelled => return CliOutcome::Cancelled,
+        }
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
     }
 
     #[cfg(windows)]
-    let updated_user_path = ensure_windows_user_path(install_path)?;
+    let updated_user_path = match ensure_windows_user_path(install_path, cancel) {
+        CliOutcome::Ready(Ok(update)) => update,
+        CliOutcome::Ready(Err(err)) => return CliOutcome::Ready(Err(err)),
+        CliOutcome::Cancelled => return CliOutcome::Cancelled,
+    };
     #[cfg(not(windows))]
     let updated_user_path = PathUpdate::Unchanged;
 
@@ -1329,27 +1455,36 @@ fn install_to_path(
         dir_path_membership(install_path, path_env)
     };
 
-    Ok(InstallOutcome {
+    CliOutcome::Ready(Ok(InstallOutcome {
         install_path: install_path.to_path_buf(),
         target: target.display_target().to_path_buf(),
         path_membership,
         updated_user_path,
-    })
+    }))
 }
 
-fn write_launcher(install_path: &Path, script: &str) -> Result<(), CliError> {
-    let parent = install_path.parent().ok_or(CliError::NoInstallDir)?;
+fn write_launcher_cancellable(
+    install_path: &Path,
+    script: &str,
+    cancel: &AtomicBool,
+) -> CliOutcome<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
+    let Some(parent) = install_path.parent() else {
+        return CliOutcome::Ready(Err(CliError::NoInstallDir));
+    };
 
     match write_launcher_direct(parent, install_path, script) {
-        Ok(()) => Ok(()),
+        Ok(()) => CliOutcome::Ready(Ok(())),
         #[cfg(target_os = "macos")]
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-            install_launcher_macos_elevated(parent, install_path, script)
+            install_launcher_macos_elevated(parent, install_path, script, cancel)
         }
-        Err(source) => Err(CliError::Io {
+        Err(source) => CliOutcome::Ready(Err(CliError::Io {
             action: format!("could not write {}", install_path.display()),
             source,
-        }),
+        })),
     }
 }
 
@@ -1374,10 +1509,24 @@ fn write_launcher_direct(parent: &Path, install_path: &Path, script: &str) -> io
     Ok(())
 }
 
+#[cfg(test)]
 fn uninstall_at_path(install_path: &Path) -> Result<(), CliError> {
+    let cancel = AtomicBool::new(false);
+    match uninstall_at_path_cancellable(install_path, &cancel) {
+        CliOutcome::Ready(res) => res,
+        CliOutcome::Cancelled => Err(CliError::Command("cancelled".to_owned())),
+    }
+}
+
+fn uninstall_at_path_cancellable(install_path: &Path, cancel: &AtomicBool) -> CliOutcome<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return CliOutcome::Cancelled;
+    }
     match inspect_file(install_path) {
-        FileInspection::Missing => return Err(CliError::NotInstalled),
-        FileInspection::Unmanaged => return Err(CliError::Conflict(install_path.to_path_buf())),
+        FileInspection::Missing => return CliOutcome::Ready(Err(CliError::NotInstalled)),
+        FileInspection::Unmanaged => {
+            return CliOutcome::Ready(Err(CliError::Conflict(install_path.to_path_buf())));
+        }
         FileInspection::Managed { .. } => {}
     }
 
@@ -1393,17 +1542,81 @@ fn uninstall_at_path(install_path: &Path) -> Result<(), CliError> {
                     let _ = fs::remove_file(&companion_path);
                 }
             }
-            cleanup_windows_user_path(install_path);
-            Ok(())
+            cleanup_windows_user_path(install_path, cancel);
+            CliOutcome::Ready(Ok(()))
         }
         #[cfg(target_os = "macos")]
         Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
-            uninstall_launcher_macos_elevated(install_path)
+            uninstall_launcher_macos_elevated(install_path, cancel)
         }
-        Err(source) => Err(CliError::Io {
+        Err(source) => CliOutcome::Ready(Err(CliError::Io {
             action: format!("could not remove {}", install_path.display()),
             source,
-        }),
+        })),
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+enum CommandRun {
+    Completed(std::process::Output),
+    Cancelled,
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn run_command_cancellable(
+    cmd: &mut std::process::Command,
+    cancel: &AtomicBool,
+) -> io::Result<CommandRun> {
+    use std::process::Stdio;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(CommandRun::Cancelled);
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout_handle = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = io::Read::read_to_end(&mut out, &mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = io::Read::read_to_end(&mut err, &mut buf);
+            buf
+        })
+    });
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(handle) = stdout_handle {
+                let _ = handle.join();
+            }
+            if let Some(handle) = stderr_handle {
+                let _ = handle.join();
+            }
+            return Ok(CommandRun::Cancelled);
+        }
+        if let Some(status) = child.try_wait()? {
+            let stdout = stdout_handle
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_handle
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            return Ok(CommandRun::Completed(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
 }
 
@@ -1477,11 +1690,27 @@ fn install_launcher_macos_elevated(
     parent: &Path,
     install_path: &Path,
     script: &str,
-) -> Result<(), CliError> {
-    let parent_str = validated_path_str(parent)?;
-    let install_str = validated_path_str(install_path)?;
-    let tmp_path = create_staging_script(script)?;
-    let tmp_str = validated_path_str(&tmp_path)?.to_owned();
+    cancel: &AtomicBool,
+) -> CliOutcome<()> {
+    let parent_str = match validated_path_str(parent) {
+        Ok(text) => text,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    let install_str = match validated_path_str(install_path) {
+        Ok(text) => text,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    let tmp_path = match create_staging_script(script) {
+        Ok(path) => path,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
+    let tmp_str = match validated_path_str(&tmp_path) {
+        Ok(text) => text.to_owned(),
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return CliOutcome::Ready(Err(err));
+        }
+    };
 
     let shell_cmd = format!(
         "mkdir -p {} && install -m 0755 {} {}",
@@ -1489,56 +1718,66 @@ fn install_launcher_macos_elevated(
         shell_single_quote(&tmp_str),
         shell_single_quote(install_str),
     );
-    let result = run_macos_admin_shell(&shell_cmd);
+    let result = run_macos_admin_shell(&shell_cmd, cancel);
     let _ = fs::remove_file(&tmp_path);
     result
 }
 
 #[cfg(target_os = "macos")]
-fn uninstall_launcher_macos_elevated(install_path: &Path) -> Result<(), CliError> {
-    let install_str = validated_path_str(install_path)?;
+fn uninstall_launcher_macos_elevated(install_path: &Path, cancel: &AtomicBool) -> CliOutcome<()> {
+    let install_str = match validated_path_str(install_path) {
+        Ok(text) => text,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
     let shell_cmd = format!("rm -f {}", shell_single_quote(install_str));
-    run_macos_admin_shell(&shell_cmd)
+    run_macos_admin_shell(&shell_cmd, cancel)
 }
 
 #[cfg(target_os = "macos")]
-fn run_macos_admin_shell(shell_cmd: &str) -> Result<(), CliError> {
+fn run_macos_admin_shell(shell_cmd: &str, cancel: &AtomicBool) -> CliOutcome<()> {
     let escaped = applescript_string_escape(shell_cmd);
     let script = format!("do shell script \"{escaped}\" with administrator privileges");
-    let output = std::process::Command::new("osascript")
-        .arg("-e")
-        .arg(&script)
-        .output()
-        .map_err(|source| CliError::Io {
-            action: "could not run osascript for administrator authorization".to_owned(),
-            source,
-        })?;
+    let mut cmd = std::process::Command::new("osascript");
+    cmd.arg("-e").arg(&script);
+    let output = match run_command_cancellable(&mut cmd, cancel) {
+        Ok(CommandRun::Completed(output)) => output,
+        Ok(CommandRun::Cancelled) => return CliOutcome::Cancelled,
+        Err(source) => {
+            return CliOutcome::Ready(Err(CliError::Io {
+                action: "could not run osascript for administrator authorization".to_owned(),
+                source,
+            }));
+        }
+    };
     if output.status.success() {
-        Ok(())
+        CliOutcome::Ready(Ok(()))
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         if stderr.is_empty() {
-            Err(CliError::Command(
+            CliOutcome::Ready(Err(CliError::Command(
                 "Administrator authorization was canceled or failed.".to_owned(),
-            ))
-        } else {
-            Err(CliError::Command(format!(
-                "Administrator authorization failed: {stderr}"
             )))
+        } else {
+            CliOutcome::Ready(Err(CliError::Command(format!(
+                "Administrator authorization failed: {stderr}"
+            ))))
         }
     }
 }
 
 #[cfg(windows)]
-fn ensure_windows_user_path(install_path: &Path) -> Result<PathUpdate, CliError> {
+fn ensure_windows_user_path(install_path: &Path, cancel: &AtomicBool) -> CliOutcome<PathUpdate> {
     use std::os::windows::process::CommandExt as _;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let Some(dir) = install_path.parent() else {
-        return Ok(PathUpdate::Unchanged);
+        return CliOutcome::Ready(Ok(PathUpdate::Unchanged));
     };
-    let dir_str = validated_path_str(dir)?;
+    let dir_str = match validated_path_str(dir) {
+        Ok(text) => text,
+        Err(err) => return CliOutcome::Ready(Err(err)),
+    };
     let ps_script = "\
 $dir = $env:REVIEWABLE_CLI_DIR.TrimEnd('\\'); \
 $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); \
@@ -1554,31 +1793,36 @@ if (-not $exists) { \
   Write-Output 'UNCHANGED' \
 }";
 
-    let output = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
         .env("REVIEWABLE_CLI_DIR", dir_str)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|source| CliError::Io {
-            action: "could not update User PATH via PowerShell".to_owned(),
-            source,
-        })?;
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = match run_command_cancellable(&mut cmd, cancel) {
+        Ok(CommandRun::Completed(output)) => output,
+        Ok(CommandRun::Cancelled) => return CliOutcome::Cancelled,
+        Err(source) => {
+            return CliOutcome::Ready(Err(CliError::Io {
+                action: "could not update User PATH via PowerShell".to_owned(),
+                source,
+            }));
+        }
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(CliError::Command(format!(
+        return CliOutcome::Ready(Err(CliError::Command(format!(
             "Failed to update User PATH: {stderr}"
-        )));
+        ))));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     if stdout.trim() == "ADDED" {
-        Ok(PathUpdate::AddedToUserPath)
+        CliOutcome::Ready(Ok(PathUpdate::AddedToUserPath))
     } else {
-        Ok(PathUpdate::Unchanged)
+        CliOutcome::Ready(Ok(PathUpdate::Unchanged))
     }
 }
 
 #[cfg(windows)]
-fn cleanup_windows_user_path(install_path: &Path) {
+fn cleanup_windows_user_path(install_path: &Path, cancel: &AtomicBool) {
     use std::os::windows::process::CommandExt as _;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1599,16 +1843,16 @@ $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); \
 if (-not $cur) { exit 0 }; \
 $parts = $cur -split ';' | Where-Object { $_ -ne '' -and -not $_.TrimEnd('\\').Equals($dir, [System.StringComparison]::OrdinalIgnoreCase) }; \
 [Environment]::SetEnvironmentVariable('Path', ($parts -join ';'), 'User')";
-    let _ = std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
         .env("REVIEWABLE_CLI_DIR", dir_str)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
+        .creation_flags(CREATE_NO_WINDOW);
+    let _ = run_command_cancellable(&mut cmd, cancel);
     let _ = fs::remove_dir(dir);
 }
 
 #[cfg(not(windows))]
-fn cleanup_windows_user_path(_install_path: &Path) {}
+fn cleanup_windows_user_path(_install_path: &Path, _cancel: &AtomicBool) {}
 
 #[cfg(test)]
 mod tests {
@@ -2243,5 +2487,45 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellable_command_completes_or_terminates_child_when_cancelled() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::Ordering;
+
+        let no_cancel = AtomicBool::new(false);
+        let mut echo_cmd = std::process::Command::new("sh");
+        echo_cmd.args(["-c", "printf hello"]);
+        match super::run_command_cancellable(&mut echo_cmd, &no_cancel).unwrap() {
+            super::CommandRun::Completed(output) => {
+                assert!(output.status.success());
+                assert_eq!(output.stdout, b"hello");
+            }
+            super::CommandRun::Cancelled => panic!("un-cancelled command must complete"),
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&cancel);
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            trigger.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let outcome = super::run_command_cancellable(&mut cmd, &cancel).unwrap();
+        let elapsed = started.elapsed();
+        killer.join().unwrap();
+        assert!(
+            matches!(outcome, super::CommandRun::Cancelled),
+            "cancelled child process should report Cancelled"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "cancelled child should terminate promptly, took {elapsed:?}"
+        );
     }
 }
