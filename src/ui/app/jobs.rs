@@ -361,6 +361,26 @@ fn run_trust_persist_worker(
 }
 
 impl crate::ui::ReviewApp {
+    pub(super) fn schedule_initial_progress_reveal(&self) {
+        let delay = self.progress_show_delay();
+        if let Some(ctx) = self.repaint_ctx.get() {
+            if delay.is_zero() {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(delay);
+            }
+        }
+    }
+
+    fn schedule_progress_reveal(&self, ctx: &egui::Context, started_at: std::time::Instant) {
+        let remaining = self
+            .progress_show_delay()
+            .saturating_sub(started_at.elapsed());
+        if !remaining.is_zero() {
+            ctx.request_repaint_after(remaining);
+        }
+    }
+
     pub(super) fn cancel_global_search(&mut self) {
         self.search_debounce = None;
         if let Some(wait) = self.search_wait.take() {
@@ -570,12 +590,14 @@ impl crate::ui::ReviewApp {
             Ok(_) => {
                 self.open_wait = Some(crate::ui::OpenWait {
                     generation,
+                    started_at: std::time::Instant::now(),
                     title,
                     stage: "Starting…",
                     fraction: Some(0.05),
                     cancel,
                     rx,
                 });
+                self.schedule_initial_progress_reveal();
             }
             Err(err) => {
                 self.open_wait = None;
@@ -639,6 +661,11 @@ impl crate::ui::ReviewApp {
                 self.error = Some("Repository loader stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();
+            return;
+        }
+
+        if let Some(wait) = &self.open_wait {
+            self.schedule_progress_reveal(ctx, wait.started_at);
         }
     }
 
@@ -1058,11 +1085,13 @@ impl crate::ui::ReviewApp {
             Ok(_) => {
                 self.analysis_wait = Some(crate::ui::AnalysisWait {
                     generation,
+                    started_at: std::time::Instant::now(),
                     detail: "Finding rust-analyzer…".to_owned(),
                     fraction: None,
                     cancel,
                     rx,
                 });
+                self.schedule_initial_progress_reveal();
             }
             Err(err) => {
                 self.analysis_note = format!("Could not resolve names: {err}");
@@ -1133,6 +1162,11 @@ impl crate::ui::ReviewApp {
                 "Name resolution stopped.".clone_into(&mut self.analysis_note);
             }
             ctx.request_repaint();
+            return;
+        }
+
+        if let Some(wait) = &self.analysis_wait {
+            self.schedule_progress_reveal(ctx, wait.started_at);
         }
     }
 
@@ -1190,6 +1224,11 @@ impl crate::ui::ReviewApp {
         if disconnected {
             self.index_wait = None;
             ctx.request_repaint();
+            return;
+        }
+
+        if let Some(wait) = &self.index_wait {
+            self.schedule_progress_reveal(ctx, wait.started_at);
         }
     }
 
@@ -1268,6 +1307,11 @@ impl crate::ui::ReviewApp {
                 ));
             }
             ctx.request_repaint();
+            return;
+        }
+
+        if let Some(wait) = &self.cli_wait {
+            self.schedule_progress_reveal(ctx, wait.started_at);
         }
     }
 
@@ -1312,12 +1356,14 @@ impl crate::ui::ReviewApp {
             Ok(_) => {
                 self.cli_wait = Some(crate::ui::CliWait {
                     generation,
+                    started_at: std::time::Instant::now(),
                     title,
                     detail,
                     fraction: None,
                     cancel,
                     rx,
                 });
+                self.schedule_initial_progress_reveal();
             }
             Err(err) => {
                 if let Some(dialog) = &mut self.cli_dialog {
@@ -1693,6 +1739,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         app.index_wait = Some(IndexWait {
             generation: 4,
+            started_at: std::time::Instant::now(),
             detail: "Scanning files…".to_owned(),
             fraction: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1712,6 +1759,7 @@ mod tests {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.index_wait = Some(IndexWait {
             generation: app.index_generation,
+            started_at: std::time::Instant::now(),
             detail: "1 / 10 files".to_owned(),
             fraction: Some(0.1),
             cancel: Arc::clone(&cancel_flag),
@@ -1759,6 +1807,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         app.cli_wait = Some(CliWait {
             generation: 2,
+            started_at: std::time::Instant::now(),
             title: "Installing 'revw'",
             detail: "Writing launcher…",
             fraction: Some(0.25),
@@ -1783,6 +1832,7 @@ mod tests {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.cli_wait = Some(CliWait {
             generation: app.cli_generation,
+            started_at: std::time::Instant::now(),
             title: "Installing 'revw'",
             detail: "Writing launcher…",
             fraction: Some(0.25),
@@ -1829,6 +1879,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         app.analysis_wait = Some(AnalysisWait {
             generation: 3,
+            started_at: std::time::Instant::now(),
             detail: "Loading workspace…".to_owned(),
             fraction: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -1850,6 +1901,7 @@ mod tests {
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
             generation: app.analysis_generation,
+            started_at: std::time::Instant::now(),
             detail: "Resolving references (2 / 10)…".to_owned(),
             fraction: Some(0.2),
             cancel: Arc::clone(&cancel_flag),

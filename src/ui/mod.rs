@@ -125,6 +125,7 @@ pub struct ReviewApp {
     trust_pending: Option<u64>,
     #[cfg(test)]
     trust_dir_override: Option<PathBuf>,
+    progress_show_delay: std::time::Duration,
     repaint_ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
     nav_mode: NavMode,
     zen_fullscreen: ZenFullscreen,
@@ -221,11 +222,18 @@ enum OpenUpdate {
 
 struct OpenWait {
     generation: u64,
+    started_at: std::time::Instant,
     title: String,
     stage: &'static str,
     fraction: Option<f32>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<OpenUpdate>,
+}
+
+impl OpenWait {
+    fn progress_visible(&self, delay: std::time::Duration) -> bool {
+        self.started_at.elapsed() >= delay
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,11 +349,18 @@ enum CliUpdate {
 
 struct CliWait {
     generation: u64,
+    started_at: std::time::Instant,
     title: &'static str,
     detail: &'static str,
     fraction: Option<f32>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<CliUpdate>,
+}
+
+impl CliWait {
+    fn progress_visible(&self, delay: std::time::Duration) -> bool {
+        self.started_at.elapsed() >= delay
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,10 +396,17 @@ enum IndexUpdate {
 
 struct IndexWait {
     generation: u64,
+    started_at: std::time::Instant,
     detail: String,
     fraction: Option<f32>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<IndexUpdate>,
+}
+
+impl IndexWait {
+    fn progress_visible(&self, delay: std::time::Duration) -> bool {
+        self.started_at.elapsed() >= delay
+    }
 }
 
 enum AnalysisUpdate {
@@ -394,10 +416,17 @@ enum AnalysisUpdate {
 
 struct AnalysisWait {
     generation: u64,
+    started_at: std::time::Instant,
     detail: String,
     fraction: Option<f32>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<AnalysisUpdate>,
+}
+
+impl AnalysisWait {
+    fn progress_visible(&self, delay: std::time::Duration) -> bool {
+        self.started_at.elapsed() >= delay
+    }
 }
 
 struct HighlightWait {
@@ -839,7 +868,6 @@ enum Cmd {
     OpenPath,
     Drop(drop_overlay::DropOutcome),
     CancelOpen,
-    CancelIndex,
     CancelAnalysis,
     Browse,
     Refresh,

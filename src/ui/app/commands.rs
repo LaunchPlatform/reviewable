@@ -23,7 +23,6 @@ impl crate::ui::ReviewApp {
             Cmd::OpenPath => self.open_input(),
             Cmd::Drop(outcome) => self.apply_drop(outcome),
             Cmd::CancelOpen => self.cancel_open_repo(),
-            Cmd::CancelIndex => self.cancel_index(),
             Cmd::CancelAnalysis => self.cancel_analysis(),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
