@@ -1,14 +1,16 @@
-//! Glue between the keyboard navigation state machine, the floating map, and `ReviewApp`.
+//! Glue between the Zen keyboard navigation state machine, the floating minimap, and `ReviewApp`.
 
 use crate::diff::DiffLayout;
 use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::DiffMode;
+use crate::ui::NavMode;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 use crate::ui::nav::CommitItem;
 use crate::ui::nav::FileLanding;
 use crate::ui::nav::FileView;
+use crate::ui::nav::HunkItem;
 use crate::ui::nav::NavContext;
 use crate::ui::nav::NavEffect;
 use crate::ui::nav::NavKey;
@@ -27,7 +29,7 @@ struct OwnedNavSnapshot {
     active_commit_oid: Option<String>,
     files: Vec<String>,
     active_file: Option<String>,
-    hunk_count: usize,
+    hunks: Vec<(u32, String)>,
     active_hunk: Option<usize>,
     line_count: u32,
     active_line: u32,
@@ -44,7 +46,7 @@ impl OwnedNavSnapshot {
             .unwrap_or("Project")
             .to_owned();
         let active_file = super::session::selected_path(session).map(str::to_owned);
-        let (hunk_count, active_hunk, line_count) = center_metrics(&session.center, app.hunk_at);
+        let (hunks, active_hunk, line_count) = center_metrics(&session.center, app.hunk_at);
         let active_line = session
             .highlight_line
             .or_else(|| (app.hunk_at > 0).then_some(app.hunk_at))
@@ -74,7 +76,7 @@ impl OwnedNavSnapshot {
             active_commit_oid,
             files,
             active_file,
-            hunk_count,
+            hunks,
             active_hunk,
             line_count,
             active_line,
@@ -91,6 +93,14 @@ impl OwnedNavSnapshot {
                 subject: subject.as_str(),
             })
             .collect();
+        let hunk_items: Vec<HunkItem<'_>> = self
+            .hunks
+            .iter()
+            .map(|(line, summary)| HunkItem {
+                line: *line,
+                summary: summary.as_str(),
+            })
+            .collect();
         let file_refs: Vec<&str> = self.files.iter().map(String::as_str).collect();
         let ctx = NavContext {
             project_name: &self.project_name,
@@ -100,7 +110,7 @@ impl OwnedNavSnapshot {
             active_commit_oid: self.active_commit_oid.as_deref(),
             files: &file_refs,
             active_file: self.active_file.as_deref(),
-            hunk_count: self.hunk_count,
+            hunks: &hunk_items,
             active_hunk: self.active_hunk,
             line_count: self.line_count,
             active_line: self.active_line,
@@ -109,7 +119,7 @@ impl OwnedNavSnapshot {
     }
 }
 
-fn center_metrics(center: &Center, hunk_at: u32) -> (usize, Option<usize>, u32) {
+fn center_metrics(center: &Center, hunk_at: u32) -> (Vec<(u32, String)>, Option<usize>, u32) {
     match center {
         Center::Diff { parsed, .. } => {
             let marks = crate::diff::hunk_marks(&parsed.lines);
@@ -121,24 +131,139 @@ fn center_metrics(center: &Center, hunk_at: u32) -> (usize, Option<usize>, u32) 
                     .position(|mark| mark.line == hunk_at)
                     .or(Some(0))
             };
+            let hunks = marks
+                .iter()
+                .map(|mark| (mark.line, hunk_header_context(&mark.label)))
+                .collect();
             let max_line = parsed
                 .lines
                 .iter()
                 .filter_map(|line| line.new_no.or(line.old_no))
                 .max()
                 .unwrap_or(1);
-            (marks.len(), active_hunk, max_line)
+            (hunks, active_hunk, max_line)
         }
         Center::File { lines, .. } => {
             let count = u32::try_from(lines.len()).unwrap_or(u32::MAX).max(1);
-            (0, None, count)
+            (Vec::new(), None, count)
         }
-        Center::None => (0, None, 1),
+        Center::None => (Vec::new(), None, 1),
     }
 }
 
+/// Consumes `Alt+Z` or `Ctrl/Cmd+Shift+Z` to toggle Zen navigation mode.
+fn take_zen_toggle_shortcut(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|input| {
+        let mut hit = false;
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key: egui::Key::Z,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if hit {
+                return true;
+            }
+            let alt_z = modifiers.alt
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.mac_cmd
+                && !modifiers.shift;
+            let ctrl_shift_z =
+                modifiers.shift && (modifiers.ctrl || modifiers.command) && !modifiers.alt;
+            if alt_z || ctrl_shift_z {
+                hit = true;
+                false
+            } else {
+                true
+            }
+        });
+        hit
+    })
+}
+
+/// Extracts optional trailing context from a unified diff hunk header (`@@ -a,b +c,d @@ fn foo`).
+fn hunk_header_context(label: &str) -> String {
+    let Some(rest) = label.strip_prefix("@@") else {
+        return String::new();
+    };
+    let Some((_, tail)) = rest.split_once("@@") else {
+        return String::new();
+    };
+    tail.trim().to_owned()
+}
+
 impl crate::ui::ReviewApp {
-    /// Captures Vim-inspired navigation shortcuts when no text input or modal owns the keyboard.
+    /// Toggles Zen keyboard navigation mode, releasing widget focus and showing the minimap on entry.
+    pub(super) fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
+        self.toggle_zen_without_ctx();
+        if self.nav_mode == NavMode::Zen {
+            ctx.memory_mut(|mem| {
+                if let Some(focused) = mem.focused() {
+                    mem.surrender_focus(focused);
+                }
+                mem.move_focus(egui::FocusDirection::None);
+            });
+        }
+    }
+
+    pub(super) fn toggle_zen_without_ctx(&mut self) {
+        match self.nav_mode {
+            NavMode::Off => {
+                self.nav_mode = NavMode::Zen;
+                self.nav.reveal_at(self.frame_time);
+            }
+            NavMode::Zen => {
+                self.nav_mode = NavMode::Off;
+                self.nav.exit_zen();
+                self.nav_notice = None;
+            }
+        }
+    }
+
+    /// Syncs navigation position when the user picks a branch with the mouse.
+    pub(super) fn nav_sync_branch(&mut self) {
+        self.nav.sync_to_branch();
+        if self.nav_mode == NavMode::Zen {
+            self.nav.reveal_at(self.frame_time);
+        }
+    }
+
+    /// Syncs navigation position when the user clicks a commit with the mouse.
+    pub(super) fn nav_sync_commit(&mut self) {
+        self.nav.sync_to_commit();
+        if self.nav_mode == NavMode::Zen {
+            self.nav.reveal_at(self.frame_time);
+        }
+    }
+
+    /// Syncs navigation position when the user clicks a file or tab with the mouse.
+    pub(super) fn nav_sync_file(&mut self, line: Option<u32>) {
+        self.nav.sync_to_file(line);
+        if self.nav_mode == NavMode::Zen {
+            self.nav.reveal_at(self.frame_time);
+        }
+    }
+
+    /// Syncs navigation position when the user clicks a change hunk in the hunk bar.
+    pub(super) fn nav_sync_hunk(&mut self) {
+        let view = match self.diff_mode {
+            DiffMode::Unified => FileView::UnifiedHunks,
+            DiffMode::Split => FileView::SplitHunks,
+        };
+        self.nav.sync_to_hunk(view);
+        if self.nav_mode == NavMode::Zen {
+            self.nav.reveal_at(self.frame_time);
+        }
+    }
+
+    /// Captures Zen mode toggle (`Alt+Z` / `Ctrl+Shift+Z`) and, while Zen mode is active,
+    /// captures Vim-inspired navigation shortcuts before any widgets paint so `Tab` never
+    /// moves focus into inputs or toolbar buttons.
     pub(super) fn take_nav_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         if self.session.is_none()
             || self.picker.is_some()
@@ -150,6 +275,22 @@ impl crate::ui::ReviewApp {
         {
             return;
         }
+
+        if take_zen_toggle_shortcut(ctx) {
+            cmds.push(Cmd::ToggleZen);
+            return;
+        }
+
+        if self.nav_mode != NavMode::Zen {
+            return;
+        }
+
+        // Prevent egui's begin_pass Tab / Shift+Tab focus traversal from moving focus onto
+        // top-bar TextEdit or buttons while Zen mode owns keyboard navigation.
+        ctx.memory_mut(|mem| {
+            mem.move_focus(egui::FocusDirection::None);
+        });
+
         let now = ctx.input(|input| input.time);
         let hud_active = self.nav.opacity(now) > 0.01;
         let in_selection = self.nav.level() == NavLevel::Selection;
@@ -242,6 +383,9 @@ impl crate::ui::ReviewApp {
         anchor: egui::Rect,
         cmds: &mut Vec<Cmd>,
     ) {
+        if self.nav_mode != NavMode::Zen {
+            return;
+        }
         let now = ui.ctx().input(|input| input.time);
         if let Some((_, shown_at)) = &self.nav_notice
             && now - *shown_at > NOTICE_SECS
@@ -262,6 +406,9 @@ impl crate::ui::ReviewApp {
 
     /// Returns the `(side, start_line, end_line)` highlight band for active Vim visual line mode.
     pub(super) fn nav_visual_span(&self) -> Option<(u8, u32, u32)> {
+        if self.nav_mode != NavMode::Zen {
+            return None;
+        }
         let (start, end) = self.nav.visual_line_range()?;
         let side = self.nav_active_side();
         Some((side, start, end))
@@ -398,7 +545,7 @@ impl crate::ui::ReviewApp {
             Some(super::events::hunk_reveal(mark, layout, unified.as_ref()))
         });
         if let Some(Cmd::RevealHunk { line, row, nav }) = reveal {
-            self.apply(Cmd::RevealHunk { line, row, nav });
+            self.apply_reveal_hunk(line, row, nav);
         }
     }
 
@@ -437,9 +584,13 @@ impl crate::ui::ReviewApp {
 mod tests {
     use super::FileView;
     use super::NavKey;
+    use super::NavLevel;
     use crate::ui::Center;
+    use crate::ui::Cmd;
     use crate::ui::DiffMode;
+    use crate::ui::NavMode;
     use crate::ui::ReviewApp;
+    use crate::ui::commits::CommitClick;
     use crate::ui::fixtures::file_session;
     use crate::ui::fixtures::regions_diff;
 
@@ -457,30 +608,157 @@ mod tests {
             fallback: false,
         };
         app.session = Some(session);
+        app.nav_mode = NavMode::Zen;
         app
     }
 
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn run_top_bar_frame(
+        ctx: &egui::Context,
+        app: &mut ReviewApp,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960.0, 640.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            app.frame_time = time;
+            let mut cmds = Vec::new();
+            app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+            egui::Panel::top("top").show(ui, |ui| app.top_bar(ui, &mut cmds));
+            for cmd in cmds {
+                if matches!(cmd, Cmd::ToggleZen) {
+                    app.toggle_zen_mode(ui.ctx());
+                } else {
+                    app.apply(cmd);
+                }
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
+
     #[test]
-    fn tab_cycles_unified_split_lines_and_shift_tab_wraps_from_unified_to_lines() {
+    fn tab_in_zen_mode_never_focuses_top_bar_inputs_and_cycles_views() {
+        let ctx = egui::Context::default();
         let mut app = test_app();
         assert_eq!(app.diff_mode, DiffMode::Unified);
         assert_eq!(app.nav.file_view(), FileView::UnifiedHunks);
 
-        // Tab: Unified hunks -> Split hunks -> Lines -> Unified hunks.
-        app.apply_nav_key(NavKey::Tab, 1.0);
+        // Warm-up frame so top_bar widgets register in egui's focus cache.
+        run_top_bar_frame(&ctx, &mut app, Vec::new(), 1.0);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
+
+        // Tab -> Split hunks, and NO widget steals keyboard focus.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
+            1.1,
+        );
         assert_eq!(app.nav.file_view(), FileView::SplitHunks);
         assert_eq!(app.diff_mode, DiffMode::Split);
+        assert_eq!(
+            ctx.memory(egui::Memory::focused),
+            None,
+            "Tab in Zen mode must not focus top-bar TextEdit or buttons"
+        );
 
-        app.apply_nav_key(NavKey::Tab, 1.1);
+        // Tab -> Lines.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
+            1.2,
+        );
         assert_eq!(app.nav.file_view(), FileView::Lines);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
 
-        app.apply_nav_key(NavKey::Tab, 1.2);
+        // Tab -> wraps back to Unified hunks.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
+            1.3,
+        );
         assert_eq!(app.nav.file_view(), FileView::UnifiedHunks);
         assert_eq!(app.diff_mode, DiffMode::Unified);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
 
         // Shift+Tab from Unified hunks wraps straight back to Lines.
-        app.apply_nav_key(NavKey::ShiftTab, 1.3);
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::SHIFT)],
+            1.4,
+        );
         assert_eq!(app.nav.file_view(), FileView::Lines);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
+    }
+
+    #[test]
+    fn tab_outside_zen_mode_does_not_trigger_nav_switching() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+
+        run_top_bar_frame(&ctx, &mut app, Vec::new(), 1.0);
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
+            1.1,
+        );
+        assert_eq!(
+            app.nav.file_view(),
+            FileView::UnifiedHunks,
+            "Tab must not switch file views when Zen mode is off"
+        );
+    }
+
+    #[test]
+    fn mouse_actions_sync_nav_position_to_branch_commit_file_and_hunk() {
+        let mut app = test_app();
+        // Start deep inside file, then simulate mouse clicks on each UI target.
+        app.apply_nav_key(NavKey::L, 1.0);
+        assert_eq!(app.nav.level(), NavLevel::InsideFile);
+
+        app.apply(Cmd::SelectBranch("main".to_owned()));
+        assert_eq!(app.nav.level(), NavLevel::Target);
+
+        app.apply(Cmd::ClickCommit {
+            oid: "deadbeef".to_owned(),
+            click: CommitClick::Single,
+        });
+        assert_eq!(app.nav.level(), NavLevel::Target);
+
+        app.apply(Cmd::Change {
+            path: "src/lib.rs".to_owned(),
+            new_tab: false,
+        });
+        assert_eq!(app.nav.level(), NavLevel::File);
+
+        app.apply(Cmd::RevealHunk {
+            line: 2,
+            row: 2,
+            nav: Some(2),
+        });
+        assert_eq!(app.nav.level(), NavLevel::InsideFile);
     }
 
     #[test]

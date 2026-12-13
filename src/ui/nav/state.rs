@@ -238,6 +238,14 @@ pub(in crate::ui) struct CommitItem<'a> {
     pub(in crate::ui) subject: &'a str,
 }
 
+/// Borrowed change-region entry passed to [`NavContext`] so the floating map shows real
+/// `file:line` labels instead of opaque indices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct HunkItem<'a> {
+    pub(in crate::ui) line: u32,
+    pub(in crate::ui) summary: &'a str,
+}
+
 /// Borrowed snapshot of the open repository for one navigation step or paint.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct NavContext<'a> {
@@ -248,7 +256,7 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_commit_oid: Option<&'a str>,
     pub(in crate::ui) files: &'a [&'a str],
     pub(in crate::ui) active_file: Option<&'a str>,
-    pub(in crate::ui) hunk_count: usize,
+    pub(in crate::ui) hunks: &'a [HunkItem<'a>],
     pub(in crate::ui) active_hunk: Option<usize>,
     pub(in crate::ui) line_count: u32,
     pub(in crate::ui) active_line: u32,
@@ -288,12 +296,21 @@ pub(in crate::ui) struct NavNodeLabel {
     pub(in crate::ui) key_hint: Option<NavKey>,
 }
 
-/// 3D-perspective view-switcher data for the current node's `Tab` modes.
+/// One recessed view card peeking behind the active center card in vertical Z-space.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ui) struct ViewCarousel {
-    pub(in crate::ui) prev: Option<String>,
+pub(in crate::ui) struct StackedViewTab {
+    pub(in crate::ui) label: String,
+    pub(in crate::ui) key: NavKey,
+}
+
+/// Vertical Z-space stack of views available at the current level.
+///
+/// `behind` is ordered front-to-back: `behind[0]` sits immediately behind the active card
+/// (reached with `Tab`), and `behind[1]` peeks behind that (wrapping with `Shift+Tab`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct ViewStack {
     pub(in crate::ui) current: String,
-    pub(in crate::ui) next: Option<String>,
+    pub(in crate::ui) behind: Vec<StackedViewTab>,
 }
 
 /// Whether one side of the floating map has additional items beyond the visible window.
@@ -323,7 +340,7 @@ pub(in crate::ui) struct NavMapModel<'a> {
     pub(in crate::ui) siblings_above: Vec<NavNodeLabel>,
     pub(in crate::ui) current: NavNodeLabel,
     pub(in crate::ui) siblings_below: Vec<NavNodeLabel>,
-    pub(in crate::ui) view_carousel: Option<ViewCarousel>,
+    pub(in crate::ui) view_stack: Option<ViewStack>,
     pub(in crate::ui) child: Option<NavNodeLabel>,
     pub(in crate::ui) overflow: MapOverflow,
     pub(in crate::ui) extra_hint: Option<(NavKey, String)>,
@@ -427,8 +444,7 @@ impl NavState {
         }
     }
 
-    /// Forces the HUD visible at `now` (used by storybook fixtures).
-    #[cfg(feature = "storybook")]
+    /// Forces the HUD visible at `now` (used on Zen entry, mouse sync, and storybook fixtures).
     pub(in crate::ui) fn reveal_at(&mut self, now: f64) {
         self.shown_at = Some(now - AUTO_HIDE_FADE_IN_SECS);
         self.last_input_at = Some(now);
@@ -456,6 +472,54 @@ impl NavState {
             FileView::UnifiedHunks | FileView::SplitHunks
         ) {
             self.file_view = view;
+        }
+    }
+
+    /// Syncs navigation state after a mouse-driven branch selection.
+    pub(in crate::ui) fn sync_to_branch(&mut self) {
+        self.level = NavLevel::Target;
+        self.target_view = TargetView::Branches;
+        self.visual_anchor = None;
+        self.pending_g_at = None;
+    }
+
+    /// Syncs navigation state after a mouse-driven commit selection.
+    pub(in crate::ui) fn sync_to_commit(&mut self) {
+        self.level = NavLevel::Target;
+        self.target_view = TargetView::Commits;
+        self.visual_anchor = None;
+        self.pending_g_at = None;
+    }
+
+    /// Syncs navigation state after a mouse-driven file or tab selection.
+    pub(in crate::ui) fn sync_to_file(&mut self, line: Option<u32>) {
+        self.level = NavLevel::File;
+        self.visual_anchor = None;
+        self.pending_g_at = None;
+        if let Some(target_line) = line {
+            self.line_cursor = target_line.max(1);
+        }
+    }
+
+    /// Syncs navigation state after a mouse click on a diff hunk in the hunk bar.
+    pub(in crate::ui) fn sync_to_hunk(&mut self, view: FileView) {
+        self.level = NavLevel::InsideFile;
+        self.file_view = view;
+        self.visual_anchor = None;
+        self.pending_g_at = None;
+    }
+
+    /// Clears transient visual selection and hides the floating HUD when leaving Zen mode.
+    pub(in crate::ui) fn exit_zen(&mut self) {
+        self.visual_anchor = None;
+        self.pending_g_at = None;
+        self.shown_at = None;
+        self.last_input_at = None;
+        self.hovered_at = None;
+        self.transition = None;
+        self.key_flash = None;
+        if self.level == NavLevel::Selection {
+            self.level = NavLevel::InsideFile;
         }
     }
 
@@ -583,7 +647,7 @@ impl NavState {
         };
         let (siblings_above, has_more_above, current, siblings_below, has_more_below) =
             self.center_column(ctx);
-        let view_carousel = self.view_carousel();
+        let view_stack = self.view_stack();
         let (child, has_more_right) = self.child_preview(ctx);
         let extra_hint = self.extra_hint();
         let visual_banner = self.visual_banner();
@@ -595,7 +659,7 @@ impl NavState {
             siblings_above,
             current,
             siblings_below,
-            view_carousel,
+            view_stack,
             child,
             overflow: MapOverflow {
                 left: if has_more_left {
@@ -719,10 +783,10 @@ impl NavState {
                 self.start_transition(TransitionKind::LevelIn, now);
                 match self.file_view {
                     FileView::UnifiedHunks | FileView::SplitHunks => {
-                        if ctx.hunk_count > 0 {
-                            Some(NavEffect::RevealHunk(ctx.active_hunk.unwrap_or(0)))
-                        } else {
+                        if ctx.hunks.is_empty() {
                             None
+                        } else {
+                            Some(NavEffect::RevealHunk(ctx.active_hunk.unwrap_or(0)))
                         }
                     }
                     FileView::Lines => {
@@ -807,14 +871,14 @@ impl NavState {
     ) -> Option<NavEffect> {
         match dir {
             SiblingDir::Next => {
-                if ctx.hunk_count > 0 {
+                if !ctx.hunks.is_empty() {
                     let next_idx = ctx.active_hunk.map_or(0, |idx| idx + 1);
-                    if next_idx < ctx.hunk_count {
+                    if next_idx < ctx.hunks.len() {
                         self.start_transition(tr, now);
                         return Some(NavEffect::RevealHunk(next_idx));
                     }
                 }
-                // Cross to the first hunk of the next changed file.
+                // Cross to the first change of the next changed file.
                 let current = ctx.active_file.unwrap_or("");
                 let next_file = step_slice(ctx.files, |f| *f == current, SiblingDir::Next)?;
                 self.start_transition(tr, now);
@@ -824,7 +888,7 @@ impl NavState {
                 })
             }
             SiblingDir::Prev => {
-                if ctx.hunk_count > 0
+                if !ctx.hunks.is_empty()
                     && let Some(idx) = ctx.active_hunk
                     && idx > 0
                 {
@@ -862,7 +926,7 @@ impl NavState {
                 self.visual_anchor = None;
                 let (focus_hunk, focus_line) = match self.file_view {
                     FileView::UnifiedHunks | FileView::SplitHunks => (
-                        (self.level == NavLevel::InsideFile && ctx.hunk_count > 0)
+                        (self.level == NavLevel::InsideFile && !ctx.hunks.is_empty())
                             .then(|| ctx.active_hunk.unwrap_or(0)),
                         None,
                     ),
@@ -1173,19 +1237,30 @@ impl NavState {
     ) {
         match self.file_view {
             FileView::UnifiedHunks | FileView::SplitHunks => {
-                let items: Vec<(String, Option<String>)> = (0..ctx.hunk_count)
-                    .map(|idx| (format!("hunk ({idx})"), None))
+                let file_prefix = ctx.active_file.map(short_file_name);
+                let items: Vec<(String, Option<String>)> = ctx
+                    .hunks
+                    .iter()
+                    .map(|hunk| {
+                        let title = file_prefix.map_or_else(
+                            || format!("line {}", hunk.line),
+                            |name| format!("{name}:{}", hunk.line),
+                        );
+                        let detail =
+                            (!hunk.summary.is_empty()).then(|| short_text(hunk.summary, 28));
+                        (title, detail)
+                    })
                     .collect();
                 let active = ctx.active_hunk.unwrap_or(0);
                 let (mut above, more_above, cur, mut below, more_below) =
-                    slice_window(&items, active, "No hunks");
+                    slice_window(&items, active, "No changes");
                 if above.is_empty()
                     && let Some(prev) =
                         step_slice(ctx.files, |f| Some(*f) == ctx.active_file, SiblingDir::Prev)
                 {
                     above.push(NavNodeLabel {
                         title: format!("← {}", short_file_name(prev)),
-                        detail: Some("last hunk".to_owned()),
+                        detail: Some("previous file".to_owned()),
                         key_hint: Some(NavKey::K),
                     });
                 }
@@ -1195,24 +1270,29 @@ impl NavState {
                 {
                     below.push(NavNodeLabel {
                         title: format!("→ {}", short_file_name(next)),
-                        detail: Some("first hunk".to_owned()),
+                        detail: Some("next file".to_owned()),
                         key_hint: Some(NavKey::J),
                     });
                 }
                 (above, more_above, cur, below, more_below)
             }
             FileView::Lines => {
+                let file_prefix = ctx.active_file.map(short_file_name);
                 let max_line = ctx.line_count.max(1);
                 let cur_line = if self.line_cursor == 0 {
                     ctx.active_line.clamp(1, max_line)
                 } else {
                     self.line_cursor.clamp(1, max_line)
                 };
+                let line_label = |line: u32| {
+                    file_prefix
+                        .map_or_else(|| format!("line {line}"), |name| format!("{name}:{line}"))
+                };
                 let mut above = Vec::new();
                 let start_above = cur_line.saturating_sub(2).max(1);
                 for line in start_above..cur_line {
                     above.push(NavNodeLabel {
-                        title: format!("line {line}"),
+                        title: line_label(line),
                         detail: None,
                         key_hint: (line + 1 == cur_line).then_some(NavKey::K),
                     });
@@ -1221,17 +1301,17 @@ impl NavState {
                 let end_below = cur_line.saturating_add(2).min(max_line);
                 for line in (cur_line + 1)..=end_below {
                     below.push(NavNodeLabel {
-                        title: format!("line {line}"),
+                        title: line_label(line),
                         detail: None,
                         key_hint: (line == cur_line + 1).then_some(NavKey::J),
                     });
                 }
                 let detail = self.visual_line_range().map_or_else(
-                    || format!("of {max_line}"),
-                    |(s, e)| format!("selected L{s}-L{e}"),
+                    || format!("of {max_line} lines"),
+                    |(s, e)| format!("selected L{s}–L{e}"),
                 );
                 let cur = NavNodeLabel {
-                    title: format!("line {cur_line}"),
+                    title: line_label(cur_line),
                     detail: Some(detail),
                     key_hint: None,
                 };
@@ -1240,33 +1320,49 @@ impl NavState {
         }
     }
 
-    fn view_carousel(&self) -> Option<ViewCarousel> {
+    fn view_stack(&self) -> Option<ViewStack> {
         match self.level {
             NavLevel::Project => None,
-            NavLevel::Target => Some(ViewCarousel {
-                prev: Some(self.target_view.toggle().label().to_owned()),
+            NavLevel::Target => Some(ViewStack {
                 current: self.target_view.label().to_owned(),
-                next: Some(self.target_view.toggle().label().to_owned()),
+                behind: vec![StackedViewTab {
+                    label: self.target_view.toggle().label().to_owned(),
+                    key: NavKey::Tab,
+                }],
             }),
-            NavLevel::File | NavLevel::InsideFile => Some(ViewCarousel {
-                prev: Some(self.file_view.step(ViewStep::Prev).label().to_owned()),
+            NavLevel::File | NavLevel::InsideFile => Some(ViewStack {
                 current: self.file_view.label().to_owned(),
-                next: Some(self.file_view.step(ViewStep::Next).label().to_owned()),
+                behind: vec![
+                    StackedViewTab {
+                        label: self.file_view.step(ViewStep::Next).label().to_owned(),
+                        key: NavKey::Tab,
+                    },
+                    StackedViewTab {
+                        label: self.file_view.step(ViewStep::Prev).label().to_owned(),
+                        key: NavKey::ShiftTab,
+                    },
+                ],
             }),
-            NavLevel::Selection => Some(ViewCarousel {
-                prev: Some(
-                    self.selection_action
-                        .step(ViewStep::Prev)
-                        .label()
-                        .to_owned(),
-                ),
+            NavLevel::Selection => Some(ViewStack {
                 current: self.selection_action.label().to_owned(),
-                next: Some(
-                    self.selection_action
-                        .step(ViewStep::Next)
-                        .label()
-                        .to_owned(),
-                ),
+                behind: vec![
+                    StackedViewTab {
+                        label: self
+                            .selection_action
+                            .step(ViewStep::Next)
+                            .label()
+                            .to_owned(),
+                        key: NavKey::Tab,
+                    },
+                    StackedViewTab {
+                        label: self
+                            .selection_action
+                            .step(ViewStep::Prev)
+                            .label()
+                            .to_owned(),
+                        key: NavKey::ShiftTab,
+                    },
+                ],
             }),
         }
     }
@@ -1294,36 +1390,7 @@ impl NavState {
                     true,
                 )
             }
-            NavLevel::File => {
-                if ctx.active_file.is_none() && ctx.files.is_empty() {
-                    return (None, false);
-                }
-                match self.file_view {
-                    FileView::UnifiedHunks | FileView::SplitHunks => (
-                        Some(NavNodeLabel {
-                            title: format!("hunk ({})", ctx.active_hunk.unwrap_or(0)),
-                            detail: Some(format!("{} hunks", ctx.hunk_count)),
-                            key_hint: Some(NavKey::L),
-                        }),
-                        false,
-                    ),
-                    FileView::Lines => {
-                        let line = if self.line_cursor == 0 {
-                            ctx.active_line.max(1)
-                        } else {
-                            self.line_cursor
-                        };
-                        (
-                            Some(NavNodeLabel {
-                                title: format!("line {line}"),
-                                detail: Some("whole file".to_owned()),
-                                key_hint: Some(NavKey::L),
-                            }),
-                            true,
-                        )
-                    }
-                }
-            }
+            NavLevel::File => self.file_child_preview(ctx),
             NavLevel::InsideFile => {
                 if self.file_view == FileView::Lines && self.visual_anchor.is_some() {
                     (
@@ -1346,6 +1413,60 @@ impl NavState {
                 }),
                 false,
             ),
+        }
+    }
+
+    fn file_child_preview(&self, ctx: &NavContext<'_>) -> (Option<NavNodeLabel>, bool) {
+        if ctx.active_file.is_none() && ctx.files.is_empty() {
+            return (None, false);
+        }
+        let file_name = ctx
+            .active_file
+            .or_else(|| ctx.files.first().copied())
+            .map(short_file_name);
+        match self.file_view {
+            FileView::UnifiedHunks | FileView::SplitHunks => {
+                let active = ctx.active_hunk.unwrap_or(0);
+                let title = ctx.hunks.get(active).map_or_else(
+                    || "No changes".to_owned(),
+                    |hunk| {
+                        file_name.map_or_else(
+                            || format!("line {}", hunk.line),
+                            |name| format!("{name}:{}", hunk.line),
+                        )
+                    },
+                );
+                let detail = match ctx.hunks.len() {
+                    0 => None,
+                    1 => Some("1 change".to_owned()),
+                    count => Some(format!("{count} changes")),
+                };
+                (
+                    Some(NavNodeLabel {
+                        title,
+                        detail,
+                        key_hint: Some(NavKey::L),
+                    }),
+                    false,
+                )
+            }
+            FileView::Lines => {
+                let line = if self.line_cursor == 0 {
+                    ctx.active_line.max(1)
+                } else {
+                    self.line_cursor
+                };
+                let title = file_name
+                    .map_or_else(|| format!("line {line}"), |name| format!("{name}:{line}"));
+                (
+                    Some(NavNodeLabel {
+                        title,
+                        detail: Some("whole file".to_owned()),
+                        key_hint: Some(NavKey::L),
+                    }),
+                    true,
+                )
+            }
         }
     }
 
@@ -1487,6 +1608,7 @@ mod tests {
     use super::CommitItem;
     use super::FileLanding;
     use super::FileView;
+    use super::HunkItem;
     use super::KEY_FLASH_SECS;
     use super::NavContext;
     use super::NavEffect;
@@ -1496,6 +1618,17 @@ mod tests {
     use super::NavState;
     use super::SelectionAction;
     use super::TargetView;
+
+    const SAMPLE_HUNKS: [HunkItem<'static>; 2] = [
+        HunkItem {
+            line: 31,
+            summary: "fn main()",
+        },
+        HunkItem {
+            line: 84,
+            summary: "fn run()",
+        },
+    ];
 
     fn sample_ctx<'a>(
         branches: &'a [String],
@@ -1510,7 +1643,7 @@ mod tests {
             active_commit_oid: Some("abcdef1234567"),
             files,
             active_file: Some("src/main.rs"),
-            hunk_count: 2,
+            hunks: &SAMPLE_HUNKS,
             active_hunk: Some(0),
             line_count: 120,
             active_line: 10,
@@ -1623,14 +1756,15 @@ mod tests {
         nav.on_key(NavKey::L, &ctx, 1.3);
         assert_eq!(nav.file_view(), FileView::UnifiedHunks);
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let carousel = nav
-            .model(&ctx, 1.3, rect, None)
-            .unwrap()
-            .view_carousel
-            .unwrap();
-        assert_eq!(carousel.prev.as_deref(), Some("Lines"));
-        assert_eq!(carousel.current, "Unified hunks");
-        assert_eq!(carousel.next.as_deref(), Some("Split hunks"));
+        let model = nav.model(&ctx, 1.3, rect, None).unwrap();
+        assert_eq!(model.child.as_ref().unwrap().title, "main.rs:31");
+        let stack = model.view_stack.unwrap();
+        assert_eq!(stack.current, "Unified hunks");
+        assert_eq!(stack.behind.len(), 2);
+        assert_eq!(stack.behind[0].label, "Split hunks");
+        assert_eq!(stack.behind[0].key, NavKey::Tab);
+        assert_eq!(stack.behind[1].label, "Lines");
+        assert_eq!(stack.behind[1].key, NavKey::ShiftTab);
 
         assert_eq!(
             nav.on_key(NavKey::Tab, &ctx, 1.4),

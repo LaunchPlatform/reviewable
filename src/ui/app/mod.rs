@@ -107,6 +107,7 @@ impl super::ReviewApp {
             open_wait: None,
             open_generation: 0,
             repaint_ctx: None,
+            nav_mode: super::NavMode::Off,
             nav: super::nav::NavState::new(),
             nav_notice: None,
             frame_time: 0.0,
@@ -143,6 +144,20 @@ impl super::ReviewApp {
                 .clicked()
             {
                 cmds.push(Cmd::Cli(super::CliAction::Open));
+            }
+            if self.session.is_some() {
+                let zen_active = self.nav_mode == super::NavMode::Zen;
+                let zen_button = egui::Button::new(if zen_active { "Zen ●" } else { "Zen" })
+                    .selected(zen_active);
+                if ui
+                    .add(zen_button)
+                    .on_hover_text(
+                        "Toggle Zen keyboard navigation (H/J/K/L, Tab/Shift+Tab, V) — Alt+Z or Ctrl+Shift+Z",
+                    )
+                    .clicked()
+                {
+                    cmds.push(Cmd::ToggleZen);
+                }
             }
         });
     }
@@ -963,6 +978,9 @@ impl super::ReviewApp {
         self.take_find_shortcut(ui.ctx());
         let (scroll_line, pulse) = self.prepare_frame_jump(ui.ctx());
         let mut cmds = Vec::new();
+        // Capture Zen navigation keys (including Tab/Shift+Tab) before any widget paints so
+        // egui's Tab focus traversal never moves focus into inputs while Zen mode is active.
+        self.take_nav_shortcuts(ui.ctx(), &mut cmds);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         if let Some((title, stage, fraction)) = self
             .open_wait
@@ -1002,10 +1020,13 @@ impl super::ReviewApp {
             &mut cmds,
         );
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
-        self.take_nav_shortcuts(ui.ctx(), &mut cmds);
         self.paint_nav_map(ui, area, &mut cmds);
         for cmd in cmds {
-            self.apply(cmd);
+            if matches!(cmd, Cmd::ToggleZen) {
+                self.toggle_zen_mode(ui.ctx());
+            } else {
+                self.apply(cmd);
+            }
         }
         self.sync_tab();
     }

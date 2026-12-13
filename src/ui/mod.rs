@@ -118,6 +118,7 @@ pub struct ReviewApp {
     open_wait: Option<OpenWait>,
     open_generation: u64,
     repaint_ctx: Option<egui::Context>,
+    nav_mode: NavMode,
     nav: nav::NavState,
     /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
     nav_notice: Option<(String, f64)>,
@@ -711,6 +712,13 @@ enum GlobalSearchCmd {
     },
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NavMode {
+    #[default]
+    Off,
+    Zen,
+}
+
 enum Cmd {
     OpenPath,
     Drop(drop_overlay::DropOutcome),
@@ -802,6 +810,7 @@ enum Cmd {
     TrustProject,
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
+    ToggleZen,
     NavKey(nav::NavKey),
     NavG,
 }

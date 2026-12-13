@@ -5,6 +5,7 @@ use super::StoryState;
 use crate::ui::nav::CommitItem;
 use crate::ui::nav::FileLanding;
 use crate::ui::nav::FileView;
+use crate::ui::nav::HunkItem;
 use crate::ui::nav::NavContext;
 use crate::ui::nav::NavEffect;
 use crate::ui::nav::NavHover;
@@ -15,6 +16,21 @@ use crate::ui::nav::NavState;
 use crate::ui::nav::SelectionAction;
 use crate::ui::nav::TargetView;
 use crate::ui::nav::show;
+
+const STORY_HUNKS: [HunkItem<'static>; 3] = [
+    HunkItem {
+        line: 31,
+        summary: "fn paint_hud()",
+    },
+    HunkItem {
+        line: 74,
+        summary: "fn paint_center_z_stack()",
+    },
+    HunkItem {
+        line: 118,
+        summary: "fn paint_edge_fades()",
+    },
+];
 
 const GROUP: &str = "Navigation map";
 
@@ -187,7 +203,7 @@ impl Fixture {
             active_commit_oid: self.commits.get(self.active_commit).map(|c| c.0.as_str()),
             files: &self.files,
             active_file: self.files.get(self.active_file).copied(),
-            hunk_count: 3,
+            hunks: &STORY_HUNKS,
             active_hunk: Some(self.active_hunk),
             line_count: 140,
             active_line: self.active_line,
@@ -280,9 +296,9 @@ impl StoryState for Fixture {
             self.apply_key(key, now);
         }
 
-        let width = ui.available_width().max(520.0);
+        let width = ui.available_width().max(580.0);
         let (stage_rect, _) =
-            ui.allocate_exact_size(egui::vec2(width, 320.0), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(width, 360.0), egui::Sense::hover());
         ui.painter()
             .rect_filled(stage_rect, 6.0, ui.visuals().extreme_bg_color);
         ui.painter().rect_stroke(
@@ -309,7 +325,7 @@ impl StoryState for Fixture {
             active_commit_oid: self.commits.get(self.active_commit).map(|c| c.0.as_str()),
             files: &self.files,
             active_file: self.files.get(self.active_file).copied(),
-            hunk_count: 3,
+            hunks: &STORY_HUNKS,
             active_hunk: Some(self.active_hunk),
             line_count: 140,
             active_line: self.active_line,
@@ -341,7 +357,7 @@ impl StoryState for Fixture {
 }
 
 fn read_story_key(ctx: &egui::Context) -> Option<NavKey> {
-    ctx.input(|input| {
+    let key = ctx.input(|input| {
         if input.key_pressed(egui::Key::H) {
             Some(NavKey::H)
         } else if input.key_pressed(egui::Key::J) {
@@ -365,5 +381,9 @@ fn read_story_key(ctx: &egui::Context) -> Option<NavKey> {
         } else {
             None
         }
-    })
+    });
+    if matches!(key, Some(NavKey::Tab | NavKey::ShiftTab)) {
+        ctx.memory_mut(|mem| mem.move_focus(egui::FocusDirection::None));
+    }
+    key
 }

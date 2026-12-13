@@ -14,6 +14,7 @@ pub(in crate::ui) use state::CommitItem;
 pub(in crate::ui) use state::EdgeOverflow;
 pub(in crate::ui) use state::FileLanding;
 pub(in crate::ui) use state::FileView;
+pub(in crate::ui) use state::HunkItem;
 pub(in crate::ui) use state::KeyFlashView;
 pub(in crate::ui) use state::NavContext;
 pub(in crate::ui) use state::NavEffect;
@@ -25,8 +26,9 @@ pub(in crate::ui) use state::NavNodeLabel;
 pub(in crate::ui) use state::NavState;
 #[cfg(feature = "storybook")]
 pub(in crate::ui) use state::SelectionAction;
+pub(in crate::ui) use state::StackedViewTab;
 #[cfg(feature = "storybook")]
 pub(in crate::ui) use state::TargetView;
 pub(in crate::ui) use state::TransitionView;
-pub(in crate::ui) use state::ViewCarousel;
+pub(in crate::ui) use state::ViewStack;
 pub(in crate::ui) use state::ViewStep;
