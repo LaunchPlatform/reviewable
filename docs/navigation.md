@@ -30,7 +30,7 @@ For example, when a file such as `main.rs` is selected, views cycle in this orde
 2. **Split hunks** (`Tab`): side-by-side split diff view with the same hunk-to-hunk `J` / `K` navigation across files.
 3. **Lines** (`Tab`): whole-file / line-by-line view where movement behaves like Vim inside a file (line by line, page by page, and visual line selection with `V`).
 
-Because cycling wraps around, pressing `Shift+Tab` from **Unified hunks** jumps straight back to **Lines**.
+Because cycling wraps around, pressing `Shift+Tab` from **Unified hunks** jumps straight back to **Lines**. Switching between **Unified hunks**, **Split hunks**, and **Lines** preserves the exact current line position so the reviewer never loses their place, and briefly highlights the anchored line with an animation that fades smoothly away.
 
 ## Initial level hierarchy
 
@@ -84,7 +84,7 @@ Because `Tab` / `Shift+Tab` and single-letter motion keys (`H`, `J`, `K`, `L`, `
 
 - **Outside Zen mode**: normal mouse and keyboard focus traversal behave untouched, with no floating overlay.
 - **Inside Zen mode**: navigation shortcuts (including `Tab` / `Shift+Tab`) are captured before widgets paint so focus never jumps to toolbar inputs or buttons, and the floating navigation map appears on activity.
-- **Mouse synchronization**: normal mouse interactions always keep the navigation position synchronized in the background (and update the minimap if Zen mode is active). Selecting a branch moves the position to that branch, clicking a commit moves to that commit, opening a file moves to that file, and clicking a change hunk moves inside that file.
+- **Mouse synchronization**: normal mouse interactions keep the navigation position synchronized silently in the background without popping up the floating navigation map. Selecting a branch moves the position to that branch, clicking a commit moves to that commit, opening a file moves to that file, and clicking a change hunk moves inside that file.
 
 ## Floating navigation map
 
@@ -112,57 +112,41 @@ Conceptual path example (showing the general tree, including an optional future 
 
 ### Spatial layout
 
-Rather than rendering as a flat text breadcrumb, the floating map is laid out spatially along the **up/down (`K`/`J`)** and **left/right (`H`/`L`)** axes, with `Tab` / `Shift+Tab` views stacked in **vertical Z-space** behind the active center card:
+Rather than rendering as a flat text breadcrumb, the floating map lays out only its visible components directly over the code along the **up/down (`K`/`J`)** and **left/right (`H`/`L`)** axes, with `Tab` / `Shift+Tab` views stacked in **vertical Z-space** behind a large center rolling-wheel card and floating `K ▲` / `J ▼` keycaps positioned outside the card:
 
 ```text
-                                         [ K: prev sibling ]
-                                                  |
+                                               [ K ▲ ]
+
                                      ╭── ⇧Tab · Lines ─────────╮
                                    ╭─┴── Tab · Split hunks ────┴─╮
-  ...  [ H: parent (level + view) ] ─ [ ● Unified hunks / Current ] ─ [ L: child ]  ...
-                                                  |
-                                         [ J: next sibling ]
+                                   │      ● Unified hunks        │
+                                   │  ┄┄┄ prev-2 (faded) ┄┄┄     │
+                                   │     prev sibling            │
+  ...  [ H: parent (level + view) ] ─ │  [ current item (reticle) ] │ ─ [ L: child ]  ...
+                                   │     next sibling            │
+                                   │  ┄┄┄ next+2 (faded) ┄┄┄     │
+                                   ╰─────────────────────────────╯
+
+                                               [ J ▼ ]
 ```
 
-Using the `main.rs` example above, when focused on `main.rs:31` inside `main.rs`:
+Using the `main.rs` example above, when focused on `main.rs:31` inside `main.rs`, the center rolling wheel frames `main.rs:31` in its selection reticle with adjacent hunks curving toward the top and bottom edges, while `[ H: PR add-vim-like-nav ] -- [ H: main.rs ]` float to the left and `[ K ▲ ]` / `[ J ▼ ]` float above and below the card.
 
-```text
-                                                                        [ K: prev file ]
-                                                                               |
-                                                               ╭── ⇧Tab · Lines ──────╮
-                                                             ╭─┴── Tab · Split hunks ─┴─╮
-... [ H: PR add-vim-like-nav ] -- [ H: main.rs ] -- [ ● Unified hunks / main.rs:31 ]
-                                                                               |
-                                                                        [ J: main.rs:74 ]
-```
+### Component-only HUD, 3D rolling wheel, and bounded window
 
-And one level to the left (`H`), when focused on `main.rs` itself:
-
-```text
-                                              [ K: prev changed file ]
-                                                         |
-                                            ╭── ⇧Tab · Lines ──────╮
-                                          ╭─┴── Tab · Split hunks ─┴─╮
-... [ H: PR add-vim-like-nav ] -- [ ● Unified hunks / main.rs ] -- [ L: main.rs:31 ]
-                                                         |
-                                              [ J: next changed file ]
-```
-
-### Borderless HUD, bounded window, and edge fade
-
-The floating map should not sit inside a hard-edged box boundary. Instead, it floats generously over the code like a video-game minimap, with a soft feathered backdrop and blurred/faded edges that dissolve into the surrounding UI. Because a real repository can have deep hierarchies, dozens of changed files, and many changes, the map renders only a small neighborhood around the current node (nearby levels horizontally and nearby siblings vertically) and fades distant items smoothly at the edges.
+The floating map has no outer alpha backdrop, scrim box, or top uppercase title bar. Only its individual components (ancestor pills, recessed Z-space tabs, the center rolling-wheel card, child pill, and outside `K`/`J` keycaps) float directly over the code with subtle drop shadows. Inside the stationary center card, sibling items rotate smoothly on a 3D cylindrical rolling wheel (similar to an iOS calendar/date picker), scaling and fading smoothly along the curved top and bottom edges so large lists stay compact and legible without shaking the HUD on keystrokes.
 
 ### Auto-hide
 
-The floating map stays out of the way when reading code. Once no navigation key has been pressed for a short period (a few seconds), the map fades away automatically, and reappears on the next navigation input (pausing auto-hide while hovered).
+The floating map stays out of the way when reading code or interacting with the mouse. It appears only on keyboard navigation input, fades away automatically after a short idle period (a few seconds), and pauses auto-hide while hovered.
 
 ### Visual hints for `Tab` view switching (vertical Z-space stack)
 
-Views switched with `Tab` / `Shift+Tab` are orthogonal to both `H`/`L` (horizontal depth) and `J`/`K` (vertical siblings), so they are represented as a **vertical Z-space card stack** behind the current node (similar to browser tabs or stacked index cards receding in depth). Each recessed card peeks slightly above the top edge of the card in front of it, showing its key label and view name (`Tab · Split hunks`, `⇧Tab · Lines`) on the exposed upper lip. Switching views animates the incoming card smoothly forward into full size and brightness while the previous card recedes.
+Views switched with `Tab` / `Shift+Tab` are orthogonal to both `H`/`L` (horizontal depth) and `J`/`K` (vertical siblings), so they are represented as a **vertical Z-space card stack** behind the current center card (similar to browser tabs or stacked index cards receding in depth). Each recessed card peeks slightly above the top edge of the card in front of it, showing its key label and view name (`Tab · Split hunks`, `⇧Tab · Lines`) on the exposed upper lip. Switching views settles the incoming view forward cleanly while preserving the current line position and pulsing a fade-away highlight on that line in the code view.
 
 ### Transitions and keystroke feedback
 
-Moving between views, sibling nodes, or levels animates smoothly rather than snapping, so the reviewer can visually track the directional shift (`H`/`L` across levels, `J`/`K` between nodes, and `Tab` / `Shift+Tab` in Z-space between views). When a navigation key is pressed, its in-map keycap badge highlights briefly and fades back to its resting state in place, without repeating the key press in a separate corner indicator.
+The HUD frame and cards stay stationary on keystrokes so nothing shakes or jitters. Moving vertically (`J`/`K`) rotates items smoothly along the 3D rolling wheel inside the center card, switching depth (`H`/`L`) crossfades the wheel contents, and switching views (`Tab` / `Shift+Tab`) settles the Z-space tabs. When a navigation key is pressed, its in-map keycap badge highlights briefly and fades back to its resting state in place, without repeating the key press in a separate corner indicator.
 
 ## Open questions
 
