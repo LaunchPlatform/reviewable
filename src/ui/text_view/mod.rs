@@ -380,10 +380,15 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     code.deletion_marks.clear();
     code.frame.scrolled = false;
     code.viewport = None;
+    // The header can switch Unified / Split before this column returns.
+    // Painting that layout now would open it at the other view's scroll, then
+    // ease. Keep this frame on the layout already on screen. The switch is
+    // applied after paint and the next frame opens already on the same row.
+    let draw_mode = *mode;
     if chrome == CenterChrome::Full {
         paint_center_header(ui, &session.center, mode, note_count, cmds);
     }
-    reset_code_for_view(code, view_key(session, *mode), open_deletion);
+    reset_code_for_view(code, view_key(session, draw_mode), open_deletion);
     let mut env = PaintEnv {
         code,
         pointer: pointer_frame(ui.ctx()),
@@ -423,7 +428,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         hunk_flash,
         chrome,
     };
-    paint_center_body(ui, session, *mode, hunk_at, hunk_index, cmds, &mut env)
+    paint_center_body(ui, session, draw_mode, hunk_at, hunk_index, cmds, &mut env)
 }
 
 /// A new file or layout starts with a clear selection and no leftover mini-map scroll.

@@ -744,8 +744,11 @@ impl crate::ui::ReviewApp {
         (flash.line, intensity)
     }
 
-    /// Preserves the exact line position and flashes the fade-away highlight when the user
+    /// Keeps the same screen row and flashes the fade-away highlight when the user
     /// toggles Unified / Split diff via the center header button.
+    ///
+    /// The new layout is not painted on the click frame. The next frame opens
+    /// already on that row, with no scroll easing.
     pub(super) fn preserve_position_after_mode_button(&mut self, mode: DiffMode) {
         let prev_mode = self.diff_mode;
         let from_view = match (
@@ -1122,6 +1125,7 @@ impl crate::ui::ReviewApp {
         focus_hunk: Option<usize>,
         now: f64,
     ) {
+        self.arm_view_switch_land(from_view, anchor_line, focus_hunk);
         let pulse_side = to_view.pulse_side();
         if self.nav.level() == NavLevel::Hunk
             && let Some(idx) = focus_hunk
@@ -1177,6 +1181,83 @@ impl crate::ui::ReviewApp {
             }
             self.nav_line_pulse = None;
         }
+    }
+
+    /// The next scroll opens on this row instead of easing toward it.
+    ///
+    /// `from_top` is measured from the layout still on screen, so the new
+    /// view's first frame already has that row in the same place.
+    fn arm_view_switch_land(
+        &mut self,
+        from_view: FileView,
+        anchor_line: u32,
+        focus_hunk: Option<usize>,
+    ) {
+        let row = self.view_switch_row(from_view, anchor_line, focus_hunk);
+        let from_top = row.and_then(|row| self.row_viewport_offset(from_view, row));
+        if let Some(session) = &mut self.session {
+            session.scroll_motion = crate::ui::ScrollMotion::Land { from_top };
+        }
+    }
+
+    /// 1-based viewport row the switch should keep on screen, in `from_view`.
+    fn view_switch_row(
+        &self,
+        from_view: FileView,
+        anchor_line: u32,
+        focus_hunk: Option<usize>,
+    ) -> Option<u32> {
+        let session = self.session.as_ref()?;
+        let Center::Diff { parsed, cache, .. } = &session.center else {
+            return (anchor_line > 0).then_some(anchor_line);
+        };
+        if self.nav.level() == NavLevel::Hunk
+            && let Some(mark) = focus_hunk.and_then(|idx| cache.hunk_marks.get(idx))
+        {
+            let layout = if from_view == FileView::Unified {
+                crate::diff::DiffLayout::Unified
+            } else {
+                crate::diff::DiffLayout::Split
+            };
+            return Some(crate::diff::hunk_scroll_row(mark, layout));
+        }
+        let mode = if from_view == FileView::Unified {
+            DiffMode::Unified
+        } else {
+            DiffMode::Split
+        };
+        super::super::text_view::diff_row_for_side_line(
+            parsed,
+            &cache.unified,
+            anchor_line,
+            mode,
+            from_view.pulse_side(),
+        )
+    }
+
+    /// Pixels from the viewport top to `row_1based` in the layout just painted.
+    fn row_viewport_offset(&self, from_view: FileView, row_1based: u32) -> Option<f32> {
+        let cached = self.code.viewer_layout.as_ref()?;
+        let kind_matches = matches!(
+            (cached.key.kind, from_view),
+            (crate::ui::LayoutKind::Unified, FileView::Unified)
+                | (
+                    crate::ui::LayoutKind::Split,
+                    FileView::SplitLeft | FileView::SplitRight
+                )
+        );
+        if !kind_matches {
+            return None;
+        }
+        let row = crate::idx(row_1based.saturating_sub(1));
+        let strip = cached.layout.strips.iter().find(|placed| {
+            matches!(
+                placed.strip,
+                crate::ui::viewer::Strip::Code { row: found, .. } if found == row
+            )
+        })?;
+        let scroll_y = self.code.scroll_offset.map_or(0.0, |offset| offset.y);
+        Some(strip.y - scroll_y)
     }
 
     fn focus_nav_line(&mut self, line: u32) -> Option<u32> {
@@ -1615,6 +1696,13 @@ mod tests {
             app.session.as_ref().and_then(|s| s.scroll_row).is_some(),
             "hunk view switch scrolls to the hunk's viewport row"
         );
+        assert!(
+            matches!(
+                app.session.as_ref().map(|session| session.scroll_motion),
+                Some(crate::ui::ScrollMotion::Land { .. })
+            ),
+            "hunk view switch lands on the row instead of easing"
+        );
         let pulse = app.nav_line_pulse.expect("view switch starts line pulse");
         assert_eq!(pulse.side, Some(1));
         assert_eq!(pulse.line, start_line);
@@ -1647,6 +1735,105 @@ mod tests {
         });
         output.textures_delta.clear();
         assert!(app.nav_line_pulse.is_none());
+    }
+
+    /// Switching Unified to Split while a hunk is on screen must open Split
+    /// with that hunk already in the same place. A later frame must not ease.
+    #[test]
+    fn hunk_view_switch_opens_already_on_the_row() {
+        use std::fmt::Write as _;
+
+        let mut diff = String::from("@@ -1,90 +1,88 @@\n-old_a\n-old_b\n-old_c\n+new_first\n");
+        for i in 2..=40 {
+            let _ = writeln!(diff, " ctx_{i}");
+        }
+        diff.push_str("-old_second\n+new_second\n");
+        for i in 42..=90 {
+            let _ = writeln!(diff, " ctx_{i}");
+        }
+        let parsed = crate::diff::parse_unified(&diff);
+        let marks = crate::diff::hunk_marks(&parsed.lines);
+        assert!(marks.len() >= 2, "expected two hunks, got {}", marks.len());
+        let unified_row = crate::idx(
+            crate::diff::hunk_scroll_row(&marks[1], crate::diff::DiffLayout::Unified)
+                .saturating_sub(1),
+        );
+        let split_row = crate::idx(
+            crate::diff::hunk_scroll_row(&marks[1], crate::diff::DiffLayout::Split)
+                .saturating_sub(1),
+        );
+        assert_ne!(
+            unified_row, split_row,
+            "unified hides the deletions, so the second hunk's row must differ"
+        );
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            parsed,
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+        let row_on_screen = |app: &ReviewApp, row: usize| -> Option<f32> {
+            let viewport = app.code.viewport?;
+            let geom = app
+                .code
+                .geoms
+                .iter()
+                .find(|geom| geom.row == row && geom.side == 0)
+                .or_else(|| app.code.geoms.iter().find(|geom| geom.row == row))?;
+            Some(geom.rect.top() - viewport.top())
+        };
+
+        paint(&mut app, 0.5);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        for step in 0..=12 {
+            paint(&mut app, 1.1 + f64::from(step) * 0.04);
+        }
+        let before = row_on_screen(&app, unified_row).expect("unified hunk is on screen");
+
+        app.apply_nav_key(NavKey::Tab, 3.0);
+        assert!(
+            matches!(
+                app.session.as_ref().map(|session| session.scroll_motion),
+                Some(crate::ui::ScrollMotion::Land { from_top: Some(_) })
+            ),
+            "the switch records where the hunk sits before the new layout paints"
+        );
+        paint(&mut app, 3.0);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        let after = row_on_screen(&app, split_row).expect("split hunk is on screen immediately");
+        assert!(
+            (before - after).abs() < 2.0,
+            "split opened with the hunk {after}px from the top, unified had it at {before}px"
+        );
+        let landed = app.code.scroll_offset.expect("split scroll").y;
+        assert!(
+            landed > 40.0,
+            "split must not open at the top of the file, got {landed}"
+        );
+        for step in 1..=8 {
+            paint(&mut app, 3.0 + f64::from(step) * 0.05);
+        }
+        let later = app.code.scroll_offset.expect("split scroll").y;
+        assert!(
+            (later - landed).abs() < 1.0,
+            "the switch must not ease afterward, {landed} -> {later}"
+        );
     }
 
     #[test]

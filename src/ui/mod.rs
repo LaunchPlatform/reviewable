@@ -806,6 +806,9 @@ struct Session {
     scroll_row: Option<(u32, u32)>,
     /// Whether the next programmatic scroll skips rows already on screen or centers them.
     scroll_policy: ScrollPolicy,
+    /// `Ease` for jumps and hunk steps. A view switch sets `Land` so the next
+    /// frame opens on the same screen row.
+    scroll_motion: ScrollMotion,
     scroll_name: String,
     /// Name to land on after a jump. `scroll_name` is taken when the motion starts.
     land_name: String,
@@ -821,12 +824,28 @@ pub(in crate::ui) enum ScrollPolicy {
     AvoidBottom(f32),
 }
 
+/// How the next programmatic scroll moves.
+///
+/// Jumps and hunk steps ease. A Unified / Split switch lands on the same
+/// screen row in the new layout, with no follow-up scroll.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::ui) enum ScrollMotion {
+    /// Ease the target into view over `JUMP_SECS`.
+    #[default]
+    Ease,
+    /// Show the target on this frame. `from_top` is the distance from the
+    /// viewport top to that row in the view being left. `None` uses `policy`
+    /// for placement, still without easing.
+    Land { from_top: Option<f32> },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct ScrollRequest {
     pub(in crate::ui) line: u32,
     /// Inclusive 1-based end viewport row when centering a multi-row span (such as a hunk).
     pub(in crate::ui) end_line: u32,
     pub(in crate::ui) policy: ScrollPolicy,
+    pub(in crate::ui) motion: ScrollMotion,
 }
 
 impl ScrollRequest {
@@ -835,6 +854,7 @@ impl ScrollRequest {
             line,
             end_line: line,
             policy,
+            motion: ScrollMotion::Ease,
         }
     }
 
@@ -843,7 +863,13 @@ impl ScrollRequest {
             line,
             end_line: end_line.max(line),
             policy,
+            motion: ScrollMotion::Ease,
         }
+    }
+
+    pub(in crate::ui) fn with_motion(mut self, motion: ScrollMotion) -> Self {
+        self.motion = motion;
+        self
     }
 }
 

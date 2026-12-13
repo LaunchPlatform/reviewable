@@ -924,6 +924,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         scroll_line: None,
         scroll_row: None,
         scroll_policy: crate::ui::ScrollPolicy::IfOffscreen,
+        scroll_motion: crate::ui::ScrollMotion::Ease,
         scroll_name: String::new(),
         land_name: String::new(),
     });
