@@ -283,6 +283,8 @@ impl Fixture {
             active_line: self.active_line,
             page_lines: DEFAULT_PAGE_LINES,
             line_window: None,
+            split_left_oid: "d4e5f60718293",
+            split_right_oid: "a1b2c3d4e5f60",
         };
         f(&mut self.nav, &ctx)
     }
@@ -419,6 +421,8 @@ impl StoryState for Fixture {
             active_line: self.active_line,
             page_lines: DEFAULT_PAGE_LINES,
             line_window: None,
+            split_left_oid: "d4e5f60718293",
+            split_right_oid: "a1b2c3d4e5f60",
         };
         let mut clicked_keys = Vec::new();
         let mut hovered = NavHover::Away;

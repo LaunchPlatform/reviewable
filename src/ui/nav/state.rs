@@ -99,6 +99,15 @@ impl FileView {
         }
     }
 
+    /// Zen map name for this layout. Split panes name the commit whose tree they show.
+    pub(in crate::ui) fn nav_label(self, left_oid: &str, right_oid: &str) -> String {
+        match self {
+            Self::Unified => self.label().to_owned(),
+            Self::SplitLeft => split_pane_nav_label(self.label(), "Original", left_oid),
+            Self::SplitRight => split_pane_nav_label(self.label(), "Review", right_oid),
+        }
+    }
+
     pub(in crate::ui) const fn is_split(self) -> bool {
         matches!(self, Self::SplitRight | Self::SplitLeft)
     }
@@ -128,6 +137,15 @@ impl FileView {
             ViewStep::Prev => (idx + len - 1) % len,
         };
         Self::ALL[next]
+    }
+}
+
+fn split_pane_nav_label(name: &str, role: &str, oid: &str) -> String {
+    let short = crate::git::short_oid(oid);
+    if short.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name} - {role} {short}")
     }
 }
 
@@ -328,6 +346,10 @@ pub(in crate::ui) struct NavContext<'a> {
     /// Optional present-line neighbor window for partial/gapped diffs. `None` treats `1..=line_count`
     /// as contiguous (plain files and unit-test fixtures).
     pub(in crate::ui) line_window: Option<crate::diff::DiffLineWindow>,
+    /// Commit shown in the split-left pane. Empty when that pane has no commit.
+    pub(in crate::ui) split_left_oid: &'a str,
+    /// Commit shown in the split-right pane. Empty when that pane has no commit.
+    pub(in crate::ui) split_right_oid: &'a str,
 }
 
 impl NavContext<'_> {
@@ -1409,7 +1431,10 @@ impl NavState {
         let file_name = ctx.active_file.map_or("No file", short_file_name);
         let file = NavNodeLabel {
             title: file_name.to_owned(),
-            detail: Some(self.file_view.label().to_owned()),
+            detail: Some(
+                self.file_view
+                    .nav_label(ctx.split_left_oid, ctx.split_right_oid),
+            ),
             stat: None,
             key_hint: None,
         };
@@ -1737,6 +1762,17 @@ impl NavState {
         (above, more_above, cur, below, more_below)
     }
 
+    /// Layout name on the Zen map. Line level leads with `Lines` so the card no longer
+    /// reads as the file layout you stepped in from.
+    fn layout_stack_label(&self, ctx: &NavContext<'_>, view: FileView) -> String {
+        let layout = view.nav_label(ctx.split_left_oid, ctx.split_right_oid);
+        if self.level == NavLevel::Line {
+            format!("Lines · {layout}")
+        } else {
+            layout
+        }
+    }
+
     fn view_stack(&self, ctx: &NavContext<'_>) -> Option<ViewStack> {
         let context = self.view_stack_context(ctx);
         match self.level {
@@ -1750,15 +1786,15 @@ impl NavState {
                 }],
             }),
             NavLevel::File | NavLevel::Hunk | NavLevel::Line => Some(ViewStack {
-                current: self.file_view.label().to_owned(),
+                current: self.layout_stack_label(ctx, self.file_view),
                 context,
                 behind: vec![
                     StackedViewTab {
-                        label: self.file_view.step(ViewStep::Next).label().to_owned(),
+                        label: self.layout_stack_label(ctx, self.file_view.step(ViewStep::Next)),
                         key: NavKey::Tab,
                     },
                     StackedViewTab {
-                        label: self.file_view.step(ViewStep::Prev).label().to_owned(),
+                        label: self.layout_stack_label(ctx, self.file_view.step(ViewStep::Prev)),
                         key: NavKey::ShiftTab,
                     },
                 ],
@@ -2323,6 +2359,8 @@ mod tests {
             active_line: 10,
             page_lines: DEFAULT_PAGE_LINES,
             line_window: None,
+            split_left_oid: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            split_right_oid: "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbb",
         }
     }
 
@@ -2444,9 +2482,9 @@ mod tests {
         let stack = model.view_stack.unwrap();
         assert_eq!(stack.current, "Unified");
         assert_eq!(stack.behind.len(), 2);
-        assert_eq!(stack.behind[0].label, "Split right");
+        assert_eq!(stack.behind[0].label, "Split right - Review 2222222");
         assert_eq!(stack.behind[0].key, NavKey::Tab);
-        assert_eq!(stack.behind[1].label, "Split left");
+        assert_eq!(stack.behind[1].label, "Split left - Original 1111111");
         assert_eq!(stack.behind[1].key, NavKey::ShiftTab);
 
         assert_eq!(
@@ -2476,6 +2514,17 @@ mod tests {
         assert_eq!(nav.file_view(), FileView::Unified);
         nav.on_key(NavKey::ShiftTab, &ctx, 1.7);
         assert_eq!(nav.file_view(), FileView::SplitLeft);
+        let left_model = nav.model(&ctx, 1.7, rect, None).unwrap();
+        assert_eq!(
+            left_model.view_stack.unwrap().current,
+            "Split left - Original 1111111"
+        );
+        // A pane with no commit keeps the plain view name.
+        let mut bare = ctx;
+        bare.split_left_oid = "";
+        bare.split_right_oid = "";
+        let bare_model = nav.model(&bare, 1.7, rect, None).unwrap();
+        assert_eq!(bare_model.view_stack.unwrap().current, "Split left");
         // L into Hunk, L into Line under Split left.
         assert_eq!(
             nav.on_key(NavKey::L, &ctx, 1.8),
@@ -2488,6 +2537,17 @@ mod tests {
         );
         assert_eq!(nav.level(), NavLevel::Line);
         assert_eq!(nav.file_view(), FileView::SplitLeft);
+        let line_stack = nav
+            .model(&ctx, 1.9, rect, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(line_stack.current, "Lines · Split left - Original 1111111");
+        assert_eq!(line_stack.behind[0].label, "Lines · Unified");
+        assert_eq!(
+            line_stack.behind[1].label,
+            "Lines · Split right - Review 2222222"
+        );
     }
 
     #[test]
@@ -2712,6 +2772,8 @@ mod tests {
             active_line: 12,
             page_lines: DEFAULT_PAGE_LINES,
             line_window: None,
+            split_left_oid: "",
+            split_right_oid: "",
         };
         let mut nav = NavState::new();
         nav.on_key(NavKey::L, &ctx_first, 1.0);
@@ -2891,6 +2953,8 @@ mod tests {
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
             line_window: None,
+            split_left_oid: "",
+            split_right_oid: "",
         };
         let mut nav = NavState::new();
 
@@ -3014,6 +3078,8 @@ mod tests {
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
             line_window: None,
+            split_left_oid: "",
+            split_right_oid: "",
         };
         let mut nav = NavState::new();
 
@@ -3190,6 +3256,8 @@ mod tests {
             active_line: 1,
             page_lines: 30,
             line_window: None,
+            split_left_oid: "",
+            split_right_oid: "",
         };
         let mut nav = NavState::new();
         // Enter Line level (no hunks -> skips Hunk level directly to Line).
@@ -3298,6 +3366,8 @@ mod tests {
             active_line: 1,
             page_lines: DEFAULT_PAGE_LINES,
             line_window: None,
+            split_left_oid: "",
+            split_right_oid: "",
         };
         let mut nav = NavState::new();
         assert_eq!(nav.level(), NavLevel::File);
@@ -3375,6 +3445,24 @@ mod tests {
             hunk_stack.context.as_deref(),
             Some("nav/state.rs · feature/hunk-center")
         );
+
+        // Line level names the mode first. The layout you stepped in from stays after it.
+        nav.on_key(NavKey::L, &ctx, 1.15);
+        let line_stack = nav
+            .model(&ctx, 1.15, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(line_stack.current, "Lines · Unified");
+        assert_eq!(
+            line_stack.behind[0].label,
+            "Lines · Split right - Review 2222222"
+        );
+        assert_eq!(
+            line_stack.context.as_deref(),
+            Some("nav/state.rs · feature/hunk-center")
+        );
+        nav.on_key(NavKey::H, &ctx, 1.16);
 
         // Target level: Branches shows project name, Commits shows active branch.
         nav.on_key(NavKey::H, &ctx, 1.2);
