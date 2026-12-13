@@ -2,6 +2,7 @@
 
 use std::f32::consts::FRAC_PI_2;
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 use super::EdgeOverflow;
 use super::KeyFlashView;
@@ -14,7 +15,11 @@ use super::ViewStack;
 use super::ViewStep;
 use super::WheelBoundary;
 use super::state::TransitionKind;
+use crate::git::FileListMark;
+use crate::git::FileStat;
 use crate::ui::kit::clamped_u8;
+use crate::ui::sidebar::added_count_color;
+use crate::ui::sidebar::removed_count_color;
 
 /// Maximum width of the floating minimap cluster.
 const MAX_HUD_WIDTH: f32 = 1040.0;
@@ -163,17 +168,20 @@ fn paint_hud(
         egui::Sense::hover(),
     );
 
-    // Every component stays rock-steady on keystrokes (zero HUD shaking).
     let center_w = (hud_rect.width() * 0.40).clamp(290.0, 390.0);
     let center_top = hud_rect.top() + k_clearance + stack_extra;
     let center_rect = egui::Rect::from_min_size(
         egui::pos2(hud_rect.center().x - center_w * 0.5, center_top),
         egui::vec2(center_w, CENTER_CARD_HEIGHT),
     );
+    let level_anim = level_motion(model.transition);
+    let animated_center = animated_center_rect(hud_rect, center_rect, level_anim);
     let layout = SpatialLayout {
         hud_rect,
         center_rect,
+        animated_center,
         stack_extra,
+        level_anim,
     };
 
     paint_left_ancestors(ui, model, palette, &layout, events);
@@ -189,7 +197,85 @@ fn paint_hud(
 struct SpatialLayout {
     hud_rect: egui::Rect,
     center_rect: egui::Rect,
+    animated_center: egui::Rect,
     stack_extra: f32,
+    level_anim: Option<LevelMotion>,
+}
+
+const SIDE_GAP: f32 = 18.0;
+const IMMEDIATE_PILL_HEIGHT: f32 = 58.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LevelDir {
+    In,
+    Out,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LevelMotion {
+    dir: LevelDir,
+    progress: f32,
+}
+
+fn level_motion(transition: Option<TransitionView>) -> Option<LevelMotion> {
+    let tr = transition?;
+    let dir = match tr.kind {
+        TransitionKind::LevelIn => LevelDir::In,
+        TransitionKind::LevelOut => LevelDir::Out,
+        _ => return None,
+    };
+    Some(LevelMotion {
+        dir,
+        progress: tr.progress.clamp(0.0, 1.0),
+    })
+}
+
+fn lerp_rect(a: egui::Rect, b: egui::Rect, t: f32) -> egui::Rect {
+    let lerp = |u: f32, v: f32| u + (v - u) * t;
+    egui::Rect::from_min_max(
+        egui::pos2(lerp(a.left(), b.left()), lerp(a.top(), b.top())),
+        egui::pos2(lerp(a.right(), b.right()), lerp(a.bottom(), b.bottom())),
+    )
+}
+
+fn immediate_left_rect(hud_rect: egui::Rect, center_rect: egui::Rect) -> egui::Rect {
+    let available_left = (center_rect.left() - hud_rect.left() - SIDE_GAP).max(0.0);
+    let width = (available_left * 0.60).clamp(124.0, 206.0);
+    let y_center = center_rect.center().y;
+    let right = center_rect.left() - SIDE_GAP;
+    egui::Rect::from_min_max(
+        egui::pos2(right - width, y_center - IMMEDIATE_PILL_HEIGHT * 0.5),
+        egui::pos2(right, y_center + IMMEDIATE_PILL_HEIGHT * 0.5),
+    )
+}
+
+fn immediate_right_rect(hud_rect: egui::Rect, center_rect: egui::Rect) -> egui::Rect {
+    let available_right = (hud_rect.right() - center_rect.right() - SIDE_GAP).max(0.0);
+    let width = (available_right * 0.84).clamp(124.0, 214.0);
+    let y_center = center_rect.center().y;
+    let left = center_rect.right() + SIDE_GAP;
+    egui::Rect::from_min_max(
+        egui::pos2(left, y_center - IMMEDIATE_PILL_HEIGHT * 0.5),
+        egui::pos2(left + width, y_center + IMMEDIATE_PILL_HEIGHT * 0.5),
+    )
+}
+
+/// Morphs the incoming center wheel card smoothly from the right child slot (`L` / `LevelIn`)
+/// or from the left parent slot (`H` / `LevelOut`) into the resting center card rect.
+fn animated_center_rect(
+    hud_rect: egui::Rect,
+    center_rect: egui::Rect,
+    motion: Option<LevelMotion>,
+) -> egui::Rect {
+    let Some(m) = motion else {
+        return center_rect;
+    };
+    let k = ease_out_back(m.progress, 0.55);
+    let from = match m.dir {
+        LevelDir::In => immediate_right_rect(hud_rect, center_rect),
+        LevelDir::Out => immediate_left_rect(hud_rect, center_rect),
+    };
+    lerp_rect(from, center_rect, k)
 }
 
 fn stack_height(behind_count: usize) -> f32 {
@@ -215,8 +301,9 @@ fn paint_outside_k_j_keys(
     layout: &SpatialLayout,
     events: &mut Vec<NavMapEvent>,
 ) {
-    let cx = layout.center_rect.center().x;
-    let stack_top_y = layout.center_rect.top() - layout.stack_extra;
+    let key_palette = Palette::new(palette.opacity * level_crossfade(model.transition));
+    let cx = layout.animated_center.center().x;
+    let stack_top_y = layout.animated_center.top() - layout.stack_extra;
 
     let k_state = if model.siblings_above.is_empty() {
         AxisAvailability::Disabled
@@ -231,7 +318,7 @@ fn paint_outside_k_j_keys(
         "▲",
         k_state,
         flash_strength(model.key_flash, NavKey::K),
-        palette,
+        &key_palette,
         "nav-outside-k",
     ) && k_state == AxisAvailability::Available
     {
@@ -243,7 +330,7 @@ fn paint_outside_k_j_keys(
     } else {
         AxisAvailability::Available
     };
-    let j_center = egui::pos2(cx, layout.center_rect.bottom() + 18.0);
+    let j_center = egui::pos2(cx, layout.animated_center.bottom() + 18.0);
     if paint_floating_axis_key(
         ui,
         j_center,
@@ -251,7 +338,7 @@ fn paint_outside_k_j_keys(
         "▼",
         j_state,
         flash_strength(model.key_flash, NavKey::J),
-        palette,
+        &key_palette,
         "nav-outside-j",
     ) && j_state == AxisAvailability::Available
     {
@@ -338,15 +425,15 @@ fn paint_left_ancestors(
     if model.ancestors.is_empty() {
         return;
     }
-    let gap = 18.0;
-    let available_left = (layout.center_rect.left() - layout.hud_rect.left() - gap).max(0.0);
+    let available_left = (layout.center_rect.left() - layout.hud_rect.left() - SIDE_GAP).max(0.0);
     if available_left < 88.0 {
         return;
     }
 
-    let mut cursor_right = layout.center_rect.left() - gap;
+    let mut cursor_right = layout.center_rect.left() - SIDE_GAP;
     let y_center = layout.center_rect.center().y;
     let count = model.ancestors.len();
+    let mut prev_drawn_left = layout.animated_center.left();
 
     for (rev_idx, node) in model.ancestors.iter().rev().enumerate() {
         let is_immediate = rev_idx == 0;
@@ -355,11 +442,17 @@ fn paint_left_ancestors(
         } else {
             (available_left * 0.40).clamp(96.0, 152.0)
         };
-        let height = if is_immediate { 58.0 } else { 46.0 };
-        let rect = egui::Rect::from_min_max(
+        let height = if is_immediate {
+            IMMEDIATE_PILL_HEIGHT
+        } else {
+            46.0
+        };
+        let rest_rect = egui::Rect::from_min_max(
             egui::pos2(cursor_right - width, y_center - height * 0.5),
             egui::pos2(cursor_right, y_center + height * 0.5),
         );
+        let (rect, motion_alpha) =
+            animated_ancestor_rect(rest_rect, layout.center_rect, rev_idx, layout.level_anim);
         if rect.right() <= layout.hud_rect.left() + 6.0 {
             break;
         }
@@ -368,24 +461,21 @@ fn paint_left_ancestors(
         } else {
             1.0
         };
-        let fade = if is_immediate {
+        let fade = (if is_immediate {
             0.96
         } else {
             0.56 * clipped_extra
-        };
+        }) * motion_alpha;
 
-        let line_end_x = if is_immediate {
-            layout.center_rect.left()
-        } else {
-            cursor_right + gap
-        };
-        ui.painter().line_segment(
-            [
-                egui::pos2(rect.right(), y_center),
-                egui::pos2(line_end_x, y_center),
-            ],
-            egui::Stroke::new(1.2, Palette::faded(palette.connector, fade)),
-        );
+        if rect.right() + 2.0 < prev_drawn_left {
+            ui.painter().line_segment(
+                [
+                    egui::pos2(rect.right(), y_center),
+                    egui::pos2(prev_drawn_left, y_center),
+                ],
+                egui::Stroke::new(1.2, Palette::faded(palette.connector, fade)),
+            );
+        }
 
         let flash = node
             .key_hint
@@ -407,9 +497,40 @@ fn paint_left_ancestors(
             events.push(NavMapEvent::Key(NavKey::H));
         }
 
-        cursor_right = rect.left() - gap;
+        prev_drawn_left = rect.left();
+        cursor_right = rest_rect.left() - SIDE_GAP;
         if cursor_right <= layout.hud_rect.left() + 10.0 {
             break;
+        }
+    }
+}
+
+/// Morphs the immediate parent pill out of the center card on `L` (`LevelIn`), and slides the
+/// ancestor chain cleanly left or right along the horizontal depth axis on `L` / `H`.
+fn animated_ancestor_rect(
+    rest_rect: egui::Rect,
+    center_rect: egui::Rect,
+    rev_idx: usize,
+    motion: Option<LevelMotion>,
+) -> (egui::Rect, f32) {
+    let Some(m) = motion else {
+        return (rest_rect, 1.0);
+    };
+    let k = ease_out_quart(m.progress);
+    match m.dir {
+        LevelDir::In => {
+            if rev_idx == 0 {
+                // Outgoing center card shrinks and glides left into the immediate parent pill.
+                (lerp_rect(center_rect, rest_rect, k), 1.0)
+            } else {
+                let shift = (rest_rect.width() + SIDE_GAP) * (1.0 - k);
+                (rest_rect.translate(egui::vec2(shift, 0.0)), 1.0)
+            }
+        }
+        LevelDir::Out => {
+            let shift = (rest_rect.width() + SIDE_GAP) * (1.0 - k);
+            let alpha = if rev_idx == 0 { 1.0 } else { 0.35 + 0.65 * k };
+            (rest_rect.translate(egui::vec2(-shift, 0.0)), alpha)
         }
     }
 }
@@ -430,19 +551,22 @@ fn paint_center_wheel_card(
     events: &mut Vec<NavMapEvent>,
 ) {
     let z_motion = view_stack_motion(model.transition);
+    let base_rect = layout.animated_center;
+    let level_fade = level_crossfade(model.transition);
+    let z_palette = Palette::new(palette.opacity * level_fade);
     if let Some(stack) = &model.view_stack {
         paint_recessed_z_tabs(
             ui,
-            layout.center_rect,
+            base_rect,
             stack,
             model.key_flash,
             z_motion,
-            palette,
+            &z_palette,
             events,
         );
     }
 
-    let (rect, front_alpha) = animated_front_card_frame(layout.center_rect, z_motion);
+    let (rect, front_alpha) = animated_front_card_frame(base_rect, z_motion);
     let card_palette = Palette::new(palette.opacity * front_alpha);
 
     let tab_flash = flash_strength(model.key_flash, NavKey::Tab)
@@ -734,49 +858,18 @@ fn paint_wheel_slot(
     } else {
         Palette::faded(palette.text_strong, alpha * 0.88)
     };
-
-    let title_galley = layout_single_line(
+    paint_wheel_slot_text(
+        ui,
         clipped,
-        &node.title,
-        egui::FontId::proportional(font_size),
-        title_color,
+        egui::pos2(center.x, y),
         row_w,
+        font_size,
+        depth,
+        alpha,
+        title_color,
+        node,
+        palette,
     );
-    let show_detail = depth > 0.82 && node.detail.is_some();
-    if show_detail && let Some(detail) = &node.detail {
-        let detail_color = Palette::faded(palette.text_muted, alpha * 0.92);
-        let detail_galley = layout_single_line(
-            clipped,
-            detail,
-            egui::FontId::proportional(11.0),
-            detail_color,
-            row_w,
-        );
-        let block_h = title_galley.size().y + detail_galley.size().y + 1.0;
-        let top_y = y - block_h * 0.5;
-        clipped.galley(
-            egui::pos2(center.x - title_galley.size().x * 0.5, top_y),
-            title_galley,
-            title_color,
-        );
-        clipped.galley(
-            egui::pos2(
-                center.x - detail_galley.size().x * 0.5,
-                top_y + block_h - detail_galley.size().y,
-            ),
-            detail_galley,
-            detail_color,
-        );
-    } else {
-        clipped.galley(
-            egui::pos2(
-                center.x - title_galley.size().x * 0.5,
-                y - title_galley.size().y * 0.5,
-            ),
-            title_galley,
-            title_color,
-        );
-    }
 
     // Allow clicking the immediate prev (-1) or next (+1) row right inside the wheel.
     if offset == -1 || offset == 1 {
@@ -1139,31 +1232,29 @@ fn paint_right_child(
     layout: &SpatialLayout,
     events: &mut Vec<NavMapEvent>,
 ) {
-    let gap = 18.0;
-    let available_right = (layout.hud_rect.right() - layout.center_rect.right() - gap).max(0.0);
+    let available_right =
+        (layout.hud_rect.right() - layout.center_rect.right() - SIDE_GAP).max(0.0);
     if available_right < 96.0 {
         return;
     }
 
     let y_center = layout.center_rect.center().y;
-    let child_w = (available_right * 0.84).clamp(124.0, 214.0);
-    let child_h = 58.0;
+    let rest_rect = immediate_right_rect(layout.hud_rect, layout.center_rect);
+    let child_w = rest_rect.width();
 
     if let Some(child) = &model.child {
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(layout.center_rect.right() + gap, y_center - child_h * 0.5),
-            egui::pos2(
-                layout.center_rect.right() + gap + child_w,
-                y_center + child_h * 0.5,
-            ),
-        );
-        ui.painter().line_segment(
-            [
-                egui::pos2(layout.center_rect.right(), y_center),
-                egui::pos2(rect.left(), y_center),
-            ],
-            egui::Stroke::new(1.2, palette.connector),
-        );
+        let (rect, motion_alpha) =
+            animated_right_child_rect(rest_rect, layout.center_rect, layout.level_anim);
+        let fade = 0.96 * motion_alpha;
+        if layout.animated_center.right() + 2.0 < rect.left() {
+            ui.painter().line_segment(
+                [
+                    egui::pos2(layout.animated_center.right(), y_center),
+                    egui::pos2(rect.left(), y_center),
+                ],
+                egui::Stroke::new(1.2, Palette::faded(palette.connector, fade)),
+            );
+        }
         let key = child.key_hint.unwrap_or(NavKey::L);
         let flash = flash_strength(model.key_flash, key);
         let clipped = rect.intersect(layout.hud_rect);
@@ -1174,7 +1265,7 @@ fn paint_right_child(
             &NodePillProps {
                 node: child,
                 palette,
-                fade: 0.96,
+                fade,
                 flash,
                 id_salt: ("nav-child", 0_usize),
             },
@@ -1199,26 +1290,57 @@ fn paint_right_child(
             );
         }
     } else if let Some((hint_key, label)) = &model.extra_hint {
-        let hint_rect = egui::Rect::from_min_max(
-            egui::pos2(layout.center_rect.right() + gap, y_center - 16.0),
-            egui::pos2(layout.center_rect.right() + gap + child_w, y_center + 16.0),
+        let rest_hint = egui::Rect::from_min_max(
+            egui::pos2(layout.center_rect.right() + SIDE_GAP, y_center - 16.0),
+            egui::pos2(
+                layout.center_rect.right() + SIDE_GAP + child_w,
+                y_center + 16.0,
+            ),
         );
-        ui.painter().line_segment(
-            [
-                egui::pos2(layout.center_rect.right(), y_center),
-                egui::pos2(hint_rect.left(), y_center),
-            ],
-            egui::Stroke::new(1.1, Palette::faded(palette.connector, 0.78)),
-        );
+        let (hint_rect, motion_alpha) =
+            animated_right_child_rect(rest_hint, layout.center_rect, layout.level_anim);
+        let hint_palette = Palette::new(palette.opacity * motion_alpha);
+        if layout.animated_center.right() + 2.0 < hint_rect.left() {
+            ui.painter().line_segment(
+                [
+                    egui::pos2(layout.animated_center.right(), y_center),
+                    egui::pos2(hint_rect.left(), y_center),
+                ],
+                egui::Stroke::new(1.1, Palette::faded(hint_palette.connector, 0.78)),
+            );
+        }
         paint_extra_hint_chip(
             ui,
             hint_rect,
             *hint_key,
             label,
             model.key_flash,
-            palette,
+            &hint_palette,
             events,
         );
+    }
+}
+
+/// Morphs the right child pill out of the center card on `H` (`LevelOut`), or slides a freshly
+/// revealed child pill in from the right on `L` (`LevelIn`).
+fn animated_right_child_rect(
+    rest_rect: egui::Rect,
+    center_rect: egui::Rect,
+    motion: Option<LevelMotion>,
+) -> (egui::Rect, f32) {
+    let Some(m) = motion else {
+        return (rest_rect, 1.0);
+    };
+    let k = ease_out_quart(m.progress);
+    match m.dir {
+        LevelDir::Out => {
+            // Outgoing center card shrinks and glides right into the child pill slot.
+            (lerp_rect(center_rect, rest_rect, k), 1.0)
+        }
+        LevelDir::In => {
+            let slide = 76.0 * (1.0 - k);
+            (rest_rect.translate(egui::vec2(slide, 0.0)), 0.15 + 0.85 * k)
+        }
     }
 }
 
@@ -1562,9 +1684,153 @@ fn narrow_i32_f32(value: i32) -> f32 {
     i16::try_from(value).map_or(f32::from(i16::MAX), f32::from)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "lays out a wheel slot title, optional +N/-M diff stat, and optional detail subtitle"
+)]
+fn paint_wheel_slot_text(
+    ui: &egui::Ui,
+    clipped: &egui::Painter,
+    row_center: egui::Pos2,
+    row_w: f32,
+    font_size: f32,
+    depth: f32,
+    alpha: f32,
+    title_color: egui::Color32,
+    node: &NavNodeLabel,
+    palette: &Palette,
+) {
+    let stat_gap = 8.0;
+    let stat_galley = node.stat.and_then(|stat| {
+        layout_stat_mark(
+            ui,
+            clipped,
+            stat,
+            (font_size * 0.78).max(9.5),
+            alpha,
+            palette.text_muted,
+        )
+    });
+    let stat_w = stat_galley
+        .as_ref()
+        .map_or(0.0, |galley| galley.size().x + stat_gap);
+    let title_max_w = (row_w - stat_w).max(48.0);
+
+    let title_galley = layout_single_line(
+        clipped,
+        &node.title,
+        egui::FontId::proportional(font_size),
+        title_color,
+        title_max_w,
+    );
+    let title_w = title_galley.size().x;
+    let title_h = title_galley.size().y;
+    let combined_w = title_w + stat_w;
+    let title_x = row_center.x - combined_w * 0.5;
+    let show_detail = depth > 0.82 && node.detail.is_some();
+    if show_detail && let Some(detail) = &node.detail {
+        let detail_color = Palette::faded(palette.text_muted, alpha * 0.92);
+        let detail_galley = layout_single_line(
+            clipped,
+            detail,
+            egui::FontId::proportional(11.0),
+            detail_color,
+            row_w,
+        );
+        let block_h = title_h + detail_galley.size().y + 1.0;
+        let top_y = row_center.y - block_h * 0.5;
+        clipped.galley(egui::pos2(title_x, top_y), title_galley, title_color);
+        if let Some(stat_galley) = stat_galley {
+            let stat_y = top_y + (title_h - stat_galley.size().y) * 0.5;
+            clipped.galley(
+                egui::pos2(title_x + title_w + stat_gap, stat_y),
+                stat_galley,
+                palette.text_muted,
+            );
+        }
+        clipped.galley(
+            egui::pos2(
+                row_center.x - detail_galley.size().x * 0.5,
+                top_y + block_h - detail_galley.size().y,
+            ),
+            detail_galley,
+            detail_color,
+        );
+    } else {
+        let title_y = row_center.y - title_h * 0.5;
+        clipped.galley(egui::pos2(title_x, title_y), title_galley, title_color);
+        if let Some(stat_galley) = stat_galley {
+            let stat_y = row_center.y - stat_galley.size().y * 0.5;
+            clipped.galley(
+                egui::pos2(title_x + title_w + stat_gap, stat_y),
+                stat_galley,
+                palette.text_muted,
+            );
+        }
+    }
+}
+
+/// Formats `+added −removed` line counts (or a binary/rename marker) as a compact single-line
+/// colored monospace galley for changed-file wheel rows.
+fn layout_stat_mark(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    stat: FileStat,
+    font_size: f32,
+    alpha: f32,
+    muted: egui::Color32,
+) -> Option<Arc<egui::Galley>> {
+    let font_id = egui::FontId::monospace(font_size);
+    let mut job = egui::text::LayoutJob {
+        wrap: egui::text::TextWrapping {
+            max_width: f32::INFINITY,
+            max_rows: 1,
+            break_anywhere: false,
+            overflow_character: None,
+        },
+        ..Default::default()
+    };
+    match stat.list_mark()? {
+        FileListMark::Counts { added, removed } => {
+            job.append(
+                &added,
+                0.0,
+                egui::text::TextFormat {
+                    font_id: font_id.clone(),
+                    color: Palette::faded(added_count_color(ui), alpha),
+                    ..Default::default()
+                },
+            );
+            job.append(
+                &format!(" {removed}"),
+                0.0,
+                egui::text::TextFormat {
+                    font_id,
+                    color: Palette::faded(removed_count_color(ui), alpha),
+                    ..Default::default()
+                },
+            );
+        }
+        FileListMark::Marker(marker) => {
+            job.append(
+                marker,
+                0.0,
+                egui::text::TextFormat {
+                    font_id,
+                    color: Palette::faded(muted, alpha * 0.9),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    Some(painter.layout_job(job))
+}
+
 #[cfg(test)]
 mod tests {
     use super::show;
+    use crate::git::FileStat;
+    use crate::ui::nav::FileItem;
     use crate::ui::nav::HunkItem;
     use crate::ui::nav::NavContext;
     use crate::ui::nav::NavKey;
@@ -1573,7 +1839,29 @@ mod tests {
     #[test]
     fn floating_map_paints_near_bottom_center_of_anchor() {
         let branches = vec!["add-vim-like-nav".to_owned(), "master".to_owned()];
-        let files = ["src/a.rs", "src/main.rs", "src/z.rs"];
+        let files = [
+            FileItem {
+                path: "src/a.rs",
+                stat: FileStat::Lines {
+                    added: 12,
+                    removed: 3,
+                },
+            },
+            FileItem {
+                path: "src/main.rs",
+                stat: FileStat::Lines {
+                    added: 123,
+                    removed: 45,
+                },
+            },
+            FileItem {
+                path: "src/z.rs",
+                stat: FileStat::Lines {
+                    added: 4,
+                    removed: 1,
+                },
+            },
+        ];
         let hunks = [
             HunkItem {
                 line: 31,
@@ -1697,5 +1985,47 @@ mod tests {
         );
         assert!((prev_end.top() - base.top()).abs() < 0.1);
         assert!((prev_alpha_end - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn horizontal_level_motion_morphs_boxes_across_left_center_right() {
+        let hud = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 320.0));
+        let center = egui::Rect::from_min_size(egui::pos2(320.0, 60.0), egui::vec2(360.0, 198.0));
+        let left_rest = super::immediate_left_rect(hud, center);
+        let right_rest = super::immediate_right_rect(hud, center);
+
+        // L (LevelIn): incoming center starts at right child and glides left into center;
+        // outgoing center starts at center and shrinks left into immediate parent.
+        let in_start = Some(super::LevelMotion {
+            dir: super::LevelDir::In,
+            progress: 0.0,
+        });
+        let center_in_0 = super::animated_center_rect(hud, center, in_start);
+        assert!((center_in_0.center().x - right_rest.center().x).abs() < 0.5);
+        assert!(center_in_0.height() < center.height());
+        let (anc_in_0, _) = super::animated_ancestor_rect(left_rest, center, 0, in_start);
+        assert!((anc_in_0.center().x - center.center().x).abs() < 0.5);
+        assert!((anc_in_0.height() - center.height()).abs() < 0.5);
+
+        let in_end = Some(super::LevelMotion {
+            dir: super::LevelDir::In,
+            progress: 1.0,
+        });
+        let center_in_1 = super::animated_center_rect(hud, center, in_end);
+        assert!((center_in_1.center().x - center.center().x).abs() < 0.5);
+        let (anc_in_1, _) = super::animated_ancestor_rect(left_rest, center, 0, in_end);
+        assert!((anc_in_1.center().x - left_rest.center().x).abs() < 0.5);
+
+        // H (LevelOut): incoming center starts at left parent and glides right into center;
+        // outgoing center starts at center and shrinks right into right child.
+        let out_start = Some(super::LevelMotion {
+            dir: super::LevelDir::Out,
+            progress: 0.0,
+        });
+        let center_out_0 = super::animated_center_rect(hud, center, out_start);
+        assert!((center_out_0.center().x - left_rest.center().x).abs() < 0.5);
+        let (child_out_0, _) = super::animated_right_child_rect(right_rest, center, out_start);
+        assert!((child_out_0.center().x - center.center().x).abs() < 0.5);
+        assert!((child_out_0.height() - center.height()).abs() < 0.5);
     }
 }

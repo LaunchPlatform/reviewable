@@ -1,6 +1,7 @@
 //! Glue between the Zen keyboard navigation state machine, the floating minimap, and `ReviewApp`.
 
 use crate::diff::DiffLayout;
+use crate::git::FileStat;
 use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::DiffMode;
@@ -8,6 +9,7 @@ use crate::ui::NavMode;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 use crate::ui::nav::CommitItem;
+use crate::ui::nav::FileItem;
 use crate::ui::nav::FileLanding;
 use crate::ui::nav::FileView;
 use crate::ui::nav::HunkItem;
@@ -31,7 +33,7 @@ struct OwnedNavSnapshot {
     active_branch: String,
     commits: Vec<(String, String, String)>,
     active_commit_oid: Option<String>,
-    files: Vec<String>,
+    files: Vec<(String, FileStat)>,
     active_file: Option<String>,
     hunks: Vec<(u32, String)>,
     active_hunk: Option<usize>,
@@ -87,7 +89,7 @@ impl OwnedNavSnapshot {
         let files = session
             .changes
             .iter()
-            .map(|file| file.path.clone())
+            .map(|file| (file.path.clone(), file.stat))
             .collect();
         Some(Self {
             project_name,
@@ -122,7 +124,14 @@ impl OwnedNavSnapshot {
                 summary: summary.as_str(),
             })
             .collect();
-        let file_refs: Vec<&str> = self.files.iter().map(String::as_str).collect();
+        let file_refs: Vec<FileItem<'_>> = self
+            .files
+            .iter()
+            .map(|(path, stat)| FileItem {
+                path: path.as_str(),
+                stat: *stat,
+            })
+            .collect();
         let ctx = NavContext {
             project_name: &self.project_name,
             branches: &self.branches,
@@ -566,6 +575,19 @@ impl crate::ui::ReviewApp {
         self.nav.set_hover(hovered, now);
         if self.nav.needs_repaint(now) {
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// Returns the active split-diff pane (`Some(0)` for Split left, `Some(1)` for Split right)
+    /// while Zen mode is active in split layout so its text frame border can be highlighted.
+    pub(super) fn nav_split_focus(&self) -> Option<u8> {
+        if self.nav_mode != NavMode::Zen || self.diff_mode != DiffMode::Split {
+            return None;
+        }
+        match self.nav.file_view() {
+            FileView::SplitLeft => Some(0),
+            FileView::SplitRight => Some(1),
+            FileView::Unified => None,
         }
     }
 
@@ -1101,5 +1123,29 @@ mod tests {
         let draft = app.draft.expect("comment draft opened");
         assert_eq!(draft.side, 0);
         assert_eq!(draft.lines, crate::shell::LineOrigin::Base);
+    }
+
+    #[test]
+    fn split_focus_border_tracks_split_left_and_split_right_in_zen_mode() {
+        let mut app = test_app();
+        assert_eq!(app.nav_split_focus(), None, "Unified has no split focus");
+
+        app.apply_nav_key(NavKey::Tab, 1.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav_split_focus(), Some(1), "Split right focuses right");
+
+        app.apply_nav_key(NavKey::Tab, 1.1);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav_split_focus(), Some(0), "Split left focuses left");
+
+        app.nav_mode = NavMode::Off;
+        assert_eq!(app.nav_split_focus(), None, "no split focus outside Zen");
+
+        let viewport = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 500.0));
+        let left = crate::ui::text_view::split_pane_rect(viewport, 0.5, 0);
+        let right = crate::ui::text_view::split_pane_rect(viewport, 0.5, 1);
+        assert!(left.right() < right.left(), "left and right panes disjoint");
+        assert!((left.left() - viewport.left()).abs() < 0.5);
+        assert!((right.right() - viewport.right()).abs() < 0.5);
     }
 }

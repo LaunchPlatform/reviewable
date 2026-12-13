@@ -95,6 +95,9 @@ pub(super) struct PaintEnv<'a> {
     pulse: f32,
     /// Optional `(side, line, intensity)` wash that flashes and fades out after switching layouts.
     nav_line_pulse: Option<(Option<u8>, u32, f32)>,
+    /// Optional active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) whose border
+    /// is highlighted during Zen split navigation.
+    nav_split_focus: Option<u8>,
     scroll_line: Option<u32>,
     split_ratio: f32,
     divider: &'a mut Option<egui::Rect>,
@@ -119,6 +122,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) scroll_line: Option<u32>,
     pub(super) pulse: f32,
     pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
+    pub(super) nav_split_focus: Option<u8>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
     pub(super) divider: &'a mut Option<egui::Rect>,
@@ -255,6 +259,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         scroll_line,
         pulse,
         nav_line_pulse,
+        nav_split_focus,
         code,
         split_ratio,
         divider,
@@ -307,6 +312,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         index: session.index_ready.then_some(&session.index),
         pulse,
         nav_line_pulse,
+        nav_split_focus,
         scroll_line,
         split_ratio,
         divider,
@@ -362,10 +368,51 @@ fn update_diff_viewport(
             viewport.y_range(),
             egui::Stroke::new(1.0, egui::Color32::from_gray(96)),
         );
+        if let Some(side) = env.nav_split_focus {
+            let pane_rect = split_pane_rect(viewport, env.split_ratio, side);
+            ui.painter().rect_stroke(
+                pane_rect,
+                4.0,
+                egui::Stroke::new(4.0, egui::Color32::from_rgba_unmultiplied(92, 162, 255, 42)),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().rect_stroke(
+                pane_rect,
+                3.0,
+                egui::Stroke::new(
+                    2.0,
+                    egui::Color32::from_rgba_unmultiplied(110, 175, 255, 220),
+                ),
+                egui::StrokeKind::Inside,
+            );
+        }
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
         *env.track = None;
         *env.divider = None;
+    }
+}
+
+/// Returns the screen rect for the left (`0`) or right (`1`) pane of a split diff viewport.
+pub(super) fn split_pane_rect(viewport: egui::Rect, split_ratio: f32, side: u8) -> egui::Rect {
+    let inner = (viewport.width() - SPLIT_GAP).max(1.0);
+    let left_w = split_left_width(inner, split_ratio);
+    if side == 0 {
+        egui::Rect::from_min_max(
+            viewport.left_top(),
+            egui::pos2(
+                (viewport.left() + left_w).min(viewport.right()),
+                viewport.bottom(),
+            ),
+        )
+    } else {
+        egui::Rect::from_min_max(
+            egui::pos2(
+                (viewport.left() + left_w + SPLIT_GAP).min(viewport.right()),
+                viewport.top(),
+            ),
+            viewport.right_bottom(),
+        )
     }
 }
 

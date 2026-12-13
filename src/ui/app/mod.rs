@@ -658,6 +658,7 @@ impl super::ReviewApp {
         let (find_hits, find_active, find_scroll) = self.find_scroll();
         let scroll_line = scroll_line.or(find_scroll);
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
+        let nav_split_focus = self.nav_split_focus();
         column_ui(ui, rect, "col-center", |ui| {
             events::tab_bar(ui, &self.tabs, cmds);
             hit = super::text_view::paint_center(
@@ -668,6 +669,7 @@ impl super::ReviewApp {
                     scroll_line,
                     pulse,
                     nav_line_pulse,
+                    nav_split_focus,
                     code: &mut self.code,
                     split_ratio: ratio,
                     divider: &mut divider,
@@ -1495,6 +1497,7 @@ fn paint_washes(
                 scroll_line: None,
                 pulse: 0.0,
                 nav_line_pulse: None,
+                nav_split_focus: None,
                 code: &mut app.code,
                 split_ratio: app.split_ratio,
                 divider: &mut divider,

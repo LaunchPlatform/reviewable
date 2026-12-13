@@ -2,7 +2,9 @@
 
 use super::Story;
 use super::StoryState;
+use crate::git::FileStat;
 use crate::ui::nav::CommitItem;
+use crate::ui::nav::FileItem;
 use crate::ui::nav::FileLanding;
 use crate::ui::nav::FileView;
 use crate::ui::nav::HunkItem;
@@ -121,7 +123,7 @@ struct Fixture {
     active_branch: usize,
     commits: Vec<(String, String, String)>,
     active_commit: usize,
-    files: Vec<&'static str>,
+    files: Vec<FileItem<'static>>,
     active_file: usize,
     active_hunk: usize,
     active_line: u32,
@@ -170,12 +172,48 @@ impl Fixture {
             ],
             active_commit: 0,
             files: vec![
-                "src/lib.rs",
-                "src/main.rs",
-                "src/ui/nav/state.rs",
-                "src/ui/nav/map.rs",
-                "src/ui/app/nav.rs",
-                "docs/navigation.md",
+                FileItem {
+                    path: "src/lib.rs",
+                    stat: FileStat::Lines {
+                        added: 18,
+                        removed: 4,
+                    },
+                },
+                FileItem {
+                    path: "src/main.rs",
+                    stat: FileStat::Lines {
+                        added: 123,
+                        removed: 45,
+                    },
+                },
+                FileItem {
+                    path: "src/ui/nav/state.rs",
+                    stat: FileStat::Lines {
+                        added: 342,
+                        removed: 67,
+                    },
+                },
+                FileItem {
+                    path: "src/ui/nav/map.rs",
+                    stat: FileStat::Lines {
+                        added: 289,
+                        removed: 19,
+                    },
+                },
+                FileItem {
+                    path: "src/ui/app/nav.rs",
+                    stat: FileStat::Lines {
+                        added: 96,
+                        removed: 12,
+                    },
+                },
+                FileItem {
+                    path: "docs/navigation.md",
+                    stat: FileStat::Lines {
+                        added: 214,
+                        removed: 0,
+                    },
+                },
             ],
             active_file: 1,
             active_hunk: 0,
@@ -202,7 +240,7 @@ impl Fixture {
             commits: &commits,
             active_commit_oid: self.commits.get(self.active_commit).map(|c| c.0.as_str()),
             files: &self.files,
-            active_file: self.files.get(self.active_file).copied(),
+            active_file: self.files.get(self.active_file).map(|f| f.path),
             hunks: &STORY_HUNKS,
             active_hunk: Some(self.active_hunk),
             line_count: 140,
@@ -227,7 +265,7 @@ impl Fixture {
                 }
                 NavEffect::RestoreBranchCompare => {}
                 NavEffect::OpenFile { path, landing } => {
-                    if let Some(idx) = self.files.iter().position(|f| *f == path) {
+                    if let Some(idx) = self.files.iter().position(|f| f.path == path) {
                         self.active_file = idx;
                     }
                     match landing {
@@ -327,7 +365,7 @@ impl StoryState for Fixture {
             commits: &commits,
             active_commit_oid: self.commits.get(self.active_commit).map(|c| c.0.as_str()),
             files: &self.files,
-            active_file: self.files.get(self.active_file).copied(),
+            active_file: self.files.get(self.active_file).map(|f| f.path),
             hunks: &STORY_HUNKS,
             active_hunk: Some(self.active_hunk),
             line_count: 140,

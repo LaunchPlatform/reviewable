@@ -1,5 +1,6 @@
 //! Pure navigation state machine: levels, views, visual selection, animations, and auto-hide.
 
+use crate::git::FileStat;
 use crate::ui::kit::narrow_f32;
 
 /// How long the floating map stays at full opacity after the last navigation key.
@@ -10,8 +11,10 @@ const AUTO_HIDE_FADE_OUT_SECS: f64 = 0.65;
 const AUTO_HIDE_FADE_IN_SECS: f64 = 0.14;
 /// How long a keystroke stays highlighted before fading back to rest.
 const KEY_FLASH_SECS: f64 = 0.45;
-/// Duration of a level or sibling rolling-wheel transition.
+/// Duration of a rolling-wheel sibling transition.
 const MOVE_TRANSITION_SECS: f64 = 0.28;
+/// Duration of a horizontal H/L level-morph transition between center and left/right pills.
+const LEVEL_TRANSITION_SECS: f64 = 0.32;
 /// Duration of a Tab view-switch Z-stack transition.
 const VIEW_TRANSITION_SECS: f64 = 0.36;
 /// Maximum delay between two `g` presses to trigger `gg` (jump to top).
@@ -271,6 +274,14 @@ pub(in crate::ui) struct CommitItem<'a> {
     pub(in crate::ui) subject: &'a str,
 }
 
+/// Borrowed changed-file entry passed to [`NavContext`] so the floating map shows
+/// file names alongside their `+added −removed` diff counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct FileItem<'a> {
+    pub(in crate::ui) path: &'a str,
+    pub(in crate::ui) stat: FileStat,
+}
+
 /// Borrowed change-region entry passed to [`NavContext`] so the floating map shows real
 /// `file:line` labels instead of opaque indices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,7 +298,7 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_branch: &'a str,
     pub(in crate::ui) commits: &'a [CommitItem<'a>],
     pub(in crate::ui) active_commit_oid: Option<&'a str>,
-    pub(in crate::ui) files: &'a [&'a str],
+    pub(in crate::ui) files: &'a [FileItem<'a>],
     pub(in crate::ui) active_file: Option<&'a str>,
     pub(in crate::ui) hunks: &'a [HunkItem<'a>],
     pub(in crate::ui) active_hunk: Option<usize>,
@@ -328,6 +339,7 @@ pub(in crate::ui) struct KeyFlashView {
 pub(in crate::ui) struct NavNodeLabel {
     pub(in crate::ui) title: String,
     pub(in crate::ui) detail: Option<String>,
+    pub(in crate::ui) stat: Option<FileStat>,
     pub(in crate::ui) key_hint: Option<NavKey>,
 }
 
@@ -762,7 +774,8 @@ impl NavState {
     fn start_transition(&mut self, kind: TransitionKind, now: f64) {
         let duration = match kind {
             TransitionKind::ViewSwitch(_) => VIEW_TRANSITION_SECS,
-            _ => MOVE_TRANSITION_SECS,
+            TransitionKind::LevelIn | TransitionKind::LevelOut => LEVEL_TRANSITION_SECS,
+            TransitionKind::SiblingNext | TransitionKind::SiblingPrev => MOVE_TRANSITION_SECS,
         };
         self.transition = Some(NavTransition {
             kind,
@@ -840,7 +853,7 @@ impl NavState {
                     && let Some(first) = ctx.files.first()
                 {
                     return Some(NavEffect::OpenFile {
-                        path: (*first).to_owned(),
+                        path: first.path.to_owned(),
                         landing: FileLanding::Keep,
                     });
                 }
@@ -912,10 +925,10 @@ impl NavState {
             },
             NavLevel::File => {
                 let current = ctx.active_file.unwrap_or("");
-                let next = step_slice(ctx.files, |f| *f == current, dir)?;
+                let next = step_slice(ctx.files, |f| f.path == current, dir)?;
                 self.start_transition(tr, now);
                 Some(NavEffect::OpenFile {
-                    path: (*next).to_owned(),
+                    path: next.path.to_owned(),
                     landing: FileLanding::Keep,
                 })
             }
@@ -957,10 +970,10 @@ impl NavState {
                 }
                 // Cross to the first change of the next changed file.
                 let current = ctx.active_file.unwrap_or("");
-                let next_file = step_slice(ctx.files, |f| *f == current, SiblingDir::Next)?;
+                let next_file = step_slice(ctx.files, |f| f.path == current, SiblingDir::Next)?;
                 self.start_transition(tr, now);
                 Some(NavEffect::OpenFile {
-                    path: (*next_file).to_owned(),
+                    path: next_file.path.to_owned(),
                     landing: FileLanding::FirstHunk,
                 })
             }
@@ -974,10 +987,10 @@ impl NavState {
                 }
                 // Cross to the last hunk of the previous changed file.
                 let current = ctx.active_file.unwrap_or("");
-                let prev_file = step_slice(ctx.files, |f| *f == current, SiblingDir::Prev)?;
+                let prev_file = step_slice(ctx.files, |f| f.path == current, SiblingDir::Prev)?;
                 self.start_transition(tr, now);
                 Some(NavEffect::OpenFile {
-                    path: (*prev_file).to_owned(),
+                    path: prev_file.path.to_owned(),
                     landing: FileLanding::LastHunk,
                 })
             }
@@ -1199,17 +1212,20 @@ impl NavState {
         let project = NavNodeLabel {
             title: short_text(ctx.project_name, 22),
             detail: Some("Project".to_owned()),
+            stat: None,
             key_hint: None,
         };
         let target = NavNodeLabel {
             title: short_text(&self.target_label(ctx), 26),
             detail: Some(self.target_view.label().to_owned()),
+            stat: None,
             key_hint: None,
         };
         let file_name = ctx.active_file.map_or("No file", short_file_name);
         let file = NavNodeLabel {
             title: file_name.to_owned(),
             detail: Some(self.file_view.label().to_owned()),
+            stat: None,
             key_hint: None,
         };
         let mut chain = Vec::new();
@@ -1235,6 +1251,7 @@ impl NavState {
                     chain.push(NavNodeLabel {
                         title: format!("{file_name}:{}", hunk.line),
                         detail: Some("hunk".to_owned()),
+                        stat: None,
                         key_hint: None,
                     });
                 }
@@ -1256,6 +1273,7 @@ impl NavState {
                 chain.push(NavNodeLabel {
                     title: range_text,
                     detail: Some("selection".to_owned()),
+                    stat: None,
                     key_hint: None,
                 });
             }
@@ -1284,6 +1302,7 @@ impl NavState {
                 NavNodeLabel {
                     title: short_text(ctx.project_name, 26),
                     detail: Some("root".to_owned()),
+                    stat: None,
                     key_hint: None,
                 },
                 Vec::new(),
@@ -1293,10 +1312,10 @@ impl NavState {
             NavLevel::Target => {
                 let (above, more_above, cur, below, more_below) = match self.target_view {
                     TargetView::Branches => {
-                        let items: Vec<(String, Option<String>)> = ctx
+                        let items: Vec<WindowItem> = ctx
                             .branches
                             .iter()
-                            .map(|b| (format!("PR {b}"), None))
+                            .map(|b| WindowItem::plain(format!("PR {b}"), None))
                             .collect();
                         let active = ctx
                             .branches
@@ -1306,10 +1325,15 @@ impl NavState {
                         slice_window(&items, active, "No branches")
                     }
                     TargetView::Commits => {
-                        let items: Vec<(String, Option<String>)> = ctx
+                        let items: Vec<WindowItem> = ctx
                             .commits
                             .iter()
-                            .map(|c| (c.short_oid.to_owned(), Some(short_text(c.subject, 24))))
+                            .map(|c| {
+                                WindowItem::plain(
+                                    c.short_oid.to_owned(),
+                                    Some(short_text(c.subject, 24)),
+                                )
+                            })
                             .collect();
                         let active = ctx
                             .active_commit_oid
@@ -1321,14 +1345,20 @@ impl NavState {
                 (above, more_above, cur, below, more_below, Vec::new())
             }
             NavLevel::File => {
-                let items: Vec<(String, Option<String>)> = ctx
+                let items: Vec<WindowItem> = ctx
                     .files
                     .iter()
-                    .map(|path| (short_file_name(path).to_owned(), parent_dir_hint(path)))
+                    .map(|file| {
+                        WindowItem::with_stat(
+                            short_file_name(file.path).to_owned(),
+                            parent_dir_hint(file.path),
+                            file.stat,
+                        )
+                    })
                     .collect();
                 let active = ctx
                     .active_file
-                    .and_then(|cur| ctx.files.iter().position(|f| *f == cur))
+                    .and_then(|cur| ctx.files.iter().position(|f| f.path == cur))
                     .unwrap_or(0);
                 let (above, more_above, cur, below, more_below) =
                     slice_window(&items, active, "No changed files");
@@ -1340,10 +1370,10 @@ impl NavState {
                 (above, more_above, cur, below, more_below, Vec::new())
             }
             NavLevel::Selection => {
-                let items: Vec<(String, Option<String>)> = SelectionAction::ALL
+                let items: Vec<WindowItem> = SelectionAction::ALL
                     .iter()
                     .map(|action| {
-                        (
+                        WindowItem::plain(
                             action.label().to_owned(),
                             Some(action.subtitle().to_owned()),
                         )
@@ -1371,7 +1401,7 @@ impl NavState {
         Vec<WheelBoundary>,
     ) {
         let file_prefix = ctx.active_file.map(short_file_name);
-        let items: Vec<(String, Option<String>)> = ctx
+        let items: Vec<WindowItem> = ctx
             .hunks
             .iter()
             .map(|hunk| {
@@ -1380,7 +1410,7 @@ impl NavState {
                     |name| format!("{name}:{}", hunk.line),
                 );
                 let detail = (!hunk.summary.is_empty()).then(|| short_text(hunk.summary, 28));
-                (title, detail)
+                WindowItem::plain(title, detail)
             })
             .collect();
         let active = ctx.active_hunk.unwrap_or(0);
@@ -1389,36 +1419,44 @@ impl NavState {
         let mut boundaries = Vec::new();
         if !more_above
             && above.len() < MAX_SIBLINGS_EACH_SIDE
-            && let Some(prev) =
-                step_slice(ctx.files, |f| Some(*f) == ctx.active_file, SiblingDir::Prev)
+            && let Some(prev) = step_slice(
+                ctx.files,
+                |f| Some(f.path) == ctx.active_file,
+                SiblingDir::Prev,
+            )
         {
             let prev_slot = -narrow_f32(f64::from(u32::try_from(above.len()).unwrap_or(3))) - 0.5;
             boundaries.push(WheelBoundary {
                 slot: prev_slot,
-                path_label: compact_boundary_path(prev),
+                path_label: compact_boundary_path(prev.path),
             });
             above.insert(
                 0,
                 NavNodeLabel {
-                    title: short_file_name(prev).to_owned(),
+                    title: short_file_name(prev.path).to_owned(),
                     detail: None,
+                    stat: Some(prev.stat),
                     key_hint: above.is_empty().then_some(NavKey::K),
                 },
             );
         }
         if !more_below
             && below.len() < MAX_SIBLINGS_EACH_SIDE
-            && let Some(next) =
-                step_slice(ctx.files, |f| Some(*f) == ctx.active_file, SiblingDir::Next)
+            && let Some(next) = step_slice(
+                ctx.files,
+                |f| Some(f.path) == ctx.active_file,
+                SiblingDir::Next,
+            )
         {
             let next_slot = narrow_f32(f64::from(u32::try_from(below.len()).unwrap_or(3))) + 0.5;
             boundaries.push(WheelBoundary {
                 slot: next_slot,
-                path_label: compact_boundary_path(next),
+                path_label: compact_boundary_path(next.path),
             });
             below.push(NavNodeLabel {
-                title: short_file_name(next).to_owned(),
+                title: short_file_name(next.path).to_owned(),
                 detail: None,
+                stat: Some(next.stat),
                 key_hint: below.is_empty().then_some(NavKey::J),
             });
         }
@@ -1451,6 +1489,7 @@ impl NavState {
             above.push(NavNodeLabel {
                 title: line_label(line),
                 detail: None,
+                stat: None,
                 key_hint: (line + 1 == cur_line).then_some(NavKey::K),
             });
         }
@@ -1460,6 +1499,7 @@ impl NavState {
             below.push(NavNodeLabel {
                 title: line_label(line),
                 detail: None,
+                stat: None,
                 key_hint: (line == cur_line + 1).then_some(NavKey::J),
             });
         }
@@ -1470,6 +1510,7 @@ impl NavState {
         let cur = NavNodeLabel {
             title: line_label(cur_line),
             detail: Some(detail),
+            stat: None,
             key_hint: None,
         };
         (above, start_above > 1, cur, below, end_below < max_line)
@@ -1528,18 +1569,25 @@ impl NavState {
                 Some(NavNodeLabel {
                     title: short_text(&self.target_label(ctx), 22),
                     detail: Some(self.target_view.label().to_owned()),
+                    stat: None,
                     key_hint: Some(NavKey::L),
                 }),
                 !ctx.files.is_empty(),
             ),
             NavLevel::Target => {
-                let Some(file) = ctx.active_file.or_else(|| ctx.files.first().copied()) else {
+                let active_item = ctx
+                    .active_file
+                    .and_then(|cur| ctx.files.iter().find(|f| f.path == cur))
+                    .or_else(|| ctx.files.first());
+                let Some(file_path) = ctx.active_file.or_else(|| active_item.map(|f| f.path))
+                else {
                     return (None, false);
                 };
                 (
                     Some(NavNodeLabel {
-                        title: short_file_name(file).to_owned(),
+                        title: short_file_name(file_path).to_owned(),
                         detail: Some(format!("{} files", ctx.files.len())),
+                        stat: active_item.map(|f| f.stat),
                         key_hint: Some(NavKey::L),
                     }),
                     true,
@@ -1555,6 +1603,7 @@ impl NavState {
                     Some(NavNodeLabel {
                         title,
                         detail: Some("lines".to_owned()),
+                        stat: None,
                         key_hint: Some(NavKey::L),
                     }),
                     false,
@@ -1566,6 +1615,7 @@ impl NavState {
                         Some(NavNodeLabel {
                             title: self.selection_action.label().to_owned(),
                             detail: Some("actions".to_owned()),
+                            stat: None,
                             key_hint: Some(NavKey::L),
                         }),
                         false,
@@ -1578,6 +1628,7 @@ impl NavState {
                 Some(NavNodeLabel {
                     title: format!("Run {}", self.selection_action.label()),
                     detail: Some("confirm".to_owned()),
+                    stat: None,
                     key_hint: Some(NavKey::Enter),
                 }),
                 false,
@@ -1591,7 +1642,7 @@ impl NavState {
         }
         let file_name = ctx
             .active_file
-            .or_else(|| ctx.files.first().copied())
+            .or_else(|| ctx.files.first().map(|f| f.path))
             .map(short_file_name);
         if ctx.hunks.is_empty() {
             let line = if self.line_cursor == 0 {
@@ -1605,6 +1656,7 @@ impl NavState {
                 Some(NavNodeLabel {
                     title,
                     detail: Some("lines".to_owned()),
+                    stat: None,
                     key_hint: Some(NavKey::L),
                 }),
                 false,
@@ -1628,6 +1680,7 @@ impl NavState {
                 Some(NavNodeLabel {
                     title,
                     detail,
+                    stat: None,
                     key_hint: Some(NavKey::L),
                 }),
                 true,
@@ -1700,8 +1753,32 @@ fn step_slice<T>(items: &[T], is_current: impl Fn(&T) -> bool, dir: SiblingDir) 
     }
 }
 
+struct WindowItem {
+    title: String,
+    detail: Option<String>,
+    stat: Option<FileStat>,
+}
+
+impl WindowItem {
+    fn plain(title: String, detail: Option<String>) -> Self {
+        Self {
+            title,
+            detail,
+            stat: None,
+        }
+    }
+
+    fn with_stat(title: String, detail: Option<String>, stat: FileStat) -> Self {
+        Self {
+            title,
+            detail,
+            stat: Some(stat),
+        }
+    }
+}
+
 fn slice_window(
-    items: &[(String, Option<String>)],
+    items: &[WindowItem],
     active: usize,
     empty_label: &str,
 ) -> (
@@ -1718,6 +1795,7 @@ fn slice_window(
             NavNodeLabel {
                 title: empty_label.to_owned(),
                 detail: None,
+                stat: None,
                 key_hint: None,
             },
             Vec::new(),
@@ -1728,25 +1806,28 @@ fn slice_window(
     let start = active.saturating_sub(MAX_SIBLINGS_EACH_SIDE);
     let end = (active + MAX_SIBLINGS_EACH_SIDE + 1).min(items.len());
     let mut above = Vec::new();
-    for (idx, (title, detail)) in items[start..active].iter().enumerate() {
+    for (idx, item) in items[start..active].iter().enumerate() {
         let abs = start + idx;
         above.push(NavNodeLabel {
-            title: title.clone(),
-            detail: detail.clone(),
+            title: item.title.clone(),
+            detail: item.detail.clone(),
+            stat: item.stat,
             key_hint: (abs + 1 == active).then_some(NavKey::K),
         });
     }
     let current = NavNodeLabel {
-        title: items[active].0.clone(),
-        detail: items[active].1.clone(),
+        title: items[active].title.clone(),
+        detail: items[active].detail.clone(),
+        stat: items[active].stat,
         key_hint: None,
     };
     let mut below = Vec::new();
-    for (idx, (title, detail)) in items[(active + 1)..end].iter().enumerate() {
+    for (idx, item) in items[(active + 1)..end].iter().enumerate() {
         let abs = active + 1 + idx;
         below.push(NavNodeLabel {
-            title: title.clone(),
-            detail: detail.clone(),
+            title: item.title.clone(),
+            detail: item.detail.clone(),
+            stat: item.stat,
             key_hint: (abs == active + 1).then_some(NavKey::J),
         });
     }
@@ -1807,7 +1888,9 @@ mod tests {
     use super::AUTO_HIDE_FADE_OUT_SECS;
     use super::AUTO_HIDE_HOLD_SECS;
     use super::CommitItem;
+    use super::FileItem;
     use super::FileLanding;
+    use super::FileStat;
     use super::FileView;
     use super::HunkItem;
     use super::KEY_FLASH_SECS;
@@ -1831,10 +1914,20 @@ mod tests {
         },
     ];
 
+    fn plain_files<'a>(paths: &[&'a str]) -> Vec<FileItem<'a>> {
+        paths
+            .iter()
+            .map(|path| FileItem {
+                path,
+                stat: FileStat::Unknown,
+            })
+            .collect()
+    }
+
     fn sample_ctx<'a>(
         branches: &'a [String],
         commits: &'a [CommitItem<'a>],
-        files: &'a [&'a str],
+        files: &'a [FileItem<'a>],
     ) -> NavContext<'a> {
         NavContext {
             project_name: "reviewable",
@@ -1859,7 +1952,7 @@ mod tests {
             short_oid: "abcdef1",
             subject: "Add nav",
         }];
-        let files = ["src/lib.rs", "src/main.rs", "src/nav.rs"];
+        let files = plain_files(&["src/lib.rs", "src/main.rs", "src/nav.rs"]);
         let ctx = sample_ctx(&branches, &commits, &files);
         let mut nav = NavState::new();
         assert_eq!(nav.level(), NavLevel::File, "starts at File level");
@@ -1906,7 +1999,7 @@ mod tests {
     #[test]
     fn hunk_view_crosses_file_boundaries_on_j_and_k() {
         let branches = vec!["add-vim-like-nav".to_owned()];
-        let files = ["src/a.rs", "src/main.rs", "src/z.rs"];
+        let files = plain_files(&["src/a.rs", "src/main.rs", "src/z.rs"]);
         let mut ctx = sample_ctx(&branches, &[], &files);
         ctx.active_hunk = Some(1);
         let mut nav = NavState::new();
@@ -1941,7 +2034,7 @@ mod tests {
             short_oid: "abcdef1",
             subject: "Add nav",
         }];
-        let files = ["src/main.rs"];
+        let files = plain_files(&["src/main.rs"]);
         let ctx = sample_ctx(&branches, &commits, &files);
         let mut nav = NavState::new();
 
@@ -2035,7 +2128,7 @@ mod tests {
                 subject: "Oldest",
             },
         ];
-        let files = ["src/main.rs"];
+        let files = plain_files(&["src/main.rs"]);
         let mut ctx = sample_ctx(&branches, &commits, &files);
         ctx.active_commit_oid = Some("c3");
         let mut nav = NavState::new();
@@ -2078,7 +2171,7 @@ mod tests {
     #[test]
     fn visual_line_selection_enters_selection_node_and_cycles_actions() {
         let branches = vec!["add-vim-like-nav".to_owned()];
-        let files = ["src/main.rs"];
+        let files = plain_files(&["src/main.rs"]);
         let ctx = sample_ctx(&branches, &[], &files);
         let mut nav = NavState::new();
 
@@ -2133,7 +2226,7 @@ mod tests {
     #[test]
     fn key_flash_and_auto_hide_decay_smoothly_and_pause_on_hover() {
         let branches = vec!["add-vim-like-nav".to_owned()];
-        let files = ["src/a.rs", "src/main.rs"];
+        let files = plain_files(&["src/a.rs", "src/main.rs"]);
         let ctx = sample_ctx(&branches, &[], &files);
         let mut nav = NavState::new();
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
@@ -2181,10 +2274,10 @@ mod tests {
     #[test]
     fn large_file_list_is_bounded_with_edge_overflow_flags() {
         let branches = vec!["main".to_owned()];
-        let files = [
+        let files = plain_files(&[
             "src/0.rs", "src/1.rs", "src/2.rs", "src/3.rs", "src/4.rs", "src/5.rs", "src/6.rs",
             "src/7.rs", "src/8.rs",
-        ];
+        ]);
         let mut ctx = sample_ctx(&branches, &[], &files);
         ctx.active_file = Some("src/4.rs");
         let mut nav = NavState::new();
@@ -2208,11 +2301,11 @@ mod tests {
     #[test]
     fn hunk_wheel_marks_cross_file_boundaries_with_compact_paths_and_rolling_slots() {
         let branches = vec!["main".to_owned()];
-        let files = [
+        let files = plain_files(&[
             "src/ui/nav/prev.rs",
             "src/ui/nav/main.rs",
             "src/ui/nav/next.rs",
-        ];
+        ]);
         let hunks = [
             HunkItem {
                 line: 12,
@@ -2280,5 +2373,51 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn changed_files_wheel_carries_line_change_stats() {
+        let branches = vec!["main".to_owned()];
+        let files = [
+            FileItem {
+                path: "src/a.rs",
+                stat: FileStat::Lines {
+                    added: 12,
+                    removed: 3,
+                },
+            },
+            FileItem {
+                path: "src/main.rs",
+                stat: FileStat::Lines {
+                    added: 123,
+                    removed: 456,
+                },
+            },
+            FileItem {
+                path: "assets/logo.png",
+                stat: FileStat::Binary,
+            },
+        ];
+        let ctx = sample_ctx(&branches, &[], &files);
+        let mut nav = NavState::new();
+        nav.reveal_at(1.0);
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let model = nav.model(&ctx, 1.05, anchor, None).expect("hud visible");
+
+        assert_eq!(
+            model.siblings_above[0].stat,
+            Some(FileStat::Lines {
+                added: 12,
+                removed: 3,
+            })
+        );
+        assert_eq!(
+            model.current.stat,
+            Some(FileStat::Lines {
+                added: 123,
+                removed: 456,
+            })
+        );
+        assert_eq!(model.siblings_below[0].stat, Some(FileStat::Binary));
     }
 }

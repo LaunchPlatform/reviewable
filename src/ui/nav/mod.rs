@@ -12,6 +12,7 @@ pub(in crate::ui) use map::NavMapEvent;
 pub(in crate::ui) use map::show;
 pub(in crate::ui) use state::CommitItem;
 pub(in crate::ui) use state::EdgeOverflow;
+pub(in crate::ui) use state::FileItem;
 pub(in crate::ui) use state::FileLanding;
 pub(in crate::ui) use state::FileView;
 pub(in crate::ui) use state::HunkItem;
