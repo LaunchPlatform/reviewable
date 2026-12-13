@@ -367,7 +367,7 @@ pub(in crate::ui) fn file_session(
         trust: crate::analysis::TrustChoice::Syntax,
         center: crate::ui::Center::File {
             path: path.to_owned(),
-            lines: source.lines().map(str::to_owned).collect(),
+            lines: std::sync::Arc::from(source.lines().map(str::to_owned).collect::<Vec<String>>()),
             truncated: false,
         },
         explain: crate::ui::explain::ExplainPanes::default(),

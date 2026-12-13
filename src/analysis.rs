@@ -43,8 +43,26 @@ pub(crate) enum TrustChoice {
     Trusted,
 }
 
+/// Phase of `rust-analyzer` semantic indexing reported to the progress UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnalysisStage {
+    Locating,
+    Starting,
+    LoadingWorkspace,
+    Querying,
+}
+
+/// Snapshot of progress emitted by [`index_with_rust_analyzer_with_progress`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnalysisProgress {
+    pub(crate) stage: AnalysisStage,
+    pub(crate) completed: usize,
+    pub(crate) total: Option<usize>,
+}
+
 pub(crate) enum AnalysisOutcome {
     Ready(Vec<SemanticLink>),
+    Cancelled,
     Failed(String),
 }
 
@@ -121,22 +139,124 @@ fn fnv(bytes: &[u8]) -> u64 {
 
 /// Run rust-analyzer over `queries` and return definition spans inside `root`.
 ///
-/// `cancel` stops the process between requests. A missing binary is a failure
-/// string, not a panic: syntax navigation keeps working.
-pub(crate) fn index_with_rust_analyzer(
+/// `cancel` stops subprocess lookup and LSP requests promptly. A missing binary
+/// is a failure string, not a panic: syntax navigation keeps working.
+pub(crate) fn index_with_rust_analyzer_with_progress<F>(
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
-) -> AnalysisOutcome {
-    let bin = match resolve_rust_analyzer(root) {
+    mut report: F,
+) -> AnalysisOutcome
+where
+    F: FnMut(AnalysisProgress),
+{
+    if cancel.load(Ordering::Relaxed) {
+        return AnalysisOutcome::Cancelled;
+    }
+    report(AnalysisProgress {
+        stage: AnalysisStage::Locating,
+        completed: 0,
+        total: None,
+    });
+    let bin = match resolve_rust_analyzer_cancellable(root, cancel) {
         Ok(bin) => bin,
-        Err(message) => return AnalysisOutcome::Failed(message),
+        Err(ResolveError::Cancelled) => return AnalysisOutcome::Cancelled,
+        Err(ResolveError::Failed(message)) => return AnalysisOutcome::Failed(message),
     };
+    if cancel.load(Ordering::Relaxed) {
+        return AnalysisOutcome::Cancelled;
+    }
+    report(AnalysisProgress {
+        stage: AnalysisStage::Starting,
+        completed: 0,
+        total: None,
+    });
     let root = analyzer_root(root);
-    match drive(&bin, &root, files, queries, cancel) {
+    match drive(&bin, &root, files, queries, cancel, &mut report) {
         Ok(links) => AnalysisOutcome::Ready(links),
-        Err(err) => AnalysisOutcome::Failed(err),
+        Err(DriveError::Cancelled) => AnalysisOutcome::Cancelled,
+        Err(DriveError::Failed(err)) => AnalysisOutcome::Failed(err),
+    }
+}
+
+enum ResolveError {
+    Cancelled,
+    Failed(String),
+}
+
+enum DriveError {
+    Cancelled,
+    Failed(String),
+}
+
+enum CommandRun {
+    Completed(std::process::Output),
+    Cancelled,
+}
+
+fn run_command_cancellable(
+    cmd: &mut Command,
+    cancel: &AtomicBool,
+) -> Result<CommandRun, std::io::Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(CommandRun::Cancelled);
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout_handle = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut err, &mut buf);
+            buf
+        })
+    });
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(handle) = stdout_handle {
+                let _ = handle.join();
+            }
+            if let Some(handle) = stderr_handle {
+                let _ = handle.join();
+            }
+            return Ok(CommandRun::Cancelled);
+        }
+        if let Some(status) = child.try_wait()? {
+            let stdout = stdout_handle
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_handle
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            return Ok(CommandRun::Completed(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+fn resolve_rust_analyzer(root: &Path) -> Result<PathBuf, String> {
+    let cancel = AtomicBool::new(false);
+    match resolve_rust_analyzer_cancellable(root, &cancel) {
+        Ok(bin) => Ok(bin),
+        Err(ResolveError::Failed(msg)) => Err(msg),
+        Err(ResolveError::Cancelled) => Err("cancelled".to_owned()),
     }
 }
 
@@ -147,34 +267,46 @@ pub(crate) fn index_with_rust_analyzer(
 /// If that toolchain has no rust-analyzer component, the proxy prints an error
 /// and exits. `rustup which` returns the real binary for that toolchain, so
 /// the proxy is not what we spawn.
-fn resolve_rust_analyzer(root: &Path) -> Result<PathBuf, String> {
-    if let Some(path) = which_in(root) {
+fn resolve_rust_analyzer_cancellable(
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<PathBuf, ResolveError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ResolveError::Cancelled);
+    }
+    if let Some(path) = which_in(root, cancel)? {
         return Ok(path);
     }
     for candidate in direct_candidates() {
-        if version_ok(&candidate, root) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ResolveError::Cancelled);
+        }
+        if version_ok(&candidate, root, cancel)? {
             return Ok(candidate);
         }
     }
-    Err(explain_analyzer_failure(&project_version_text(root)))
+    let text = project_version_text(root, cancel)?;
+    Err(ResolveError::Failed(explain_analyzer_failure(&text)))
 }
 
-fn which_in(root: &Path) -> Option<PathBuf> {
-    let output = Command::new("rustup")
-        .args(["which", "rust-analyzer"])
+fn which_in(root: &Path, cancel: &AtomicBool) -> Result<Option<PathBuf>, ResolveError> {
+    let mut cmd = Command::new("rustup");
+    cmd.args(["which", "rust-analyzer"])
         .current_dir(root)
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .env_remove("RUSTUP_TOOLCHAIN");
+    let output = match run_command_cancellable(&mut cmd, cancel) {
+        Ok(CommandRun::Completed(output)) => output,
+        Ok(CommandRun::Cancelled) => return Err(ResolveError::Cancelled),
+        Err(_) => return Ok(None),
+    };
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
-    let text = String::from_utf8(output.stdout).ok()?;
+    let Ok(text) = String::from_utf8(output.stdout) else {
+        return Ok(None);
+    };
     let path = PathBuf::from(text.trim());
-    path.is_file().then_some(path)
+    Ok(path.is_file().then_some(path))
 }
 
 fn direct_candidates() -> Vec<PathBuf> {
@@ -186,34 +318,32 @@ fn direct_candidates() -> Vec<PathBuf> {
     paths
 }
 
-fn version_ok(bin: &Path, root: &Path) -> bool {
-    Command::new(bin)
-        .arg("--version")
+fn version_ok(bin: &Path, root: &Path, cancel: &AtomicBool) -> Result<bool, ResolveError> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version")
         .current_dir(root)
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .env_remove("RUSTUP_TOOLCHAIN");
+    match run_command_cancellable(&mut cmd, cancel) {
+        Ok(CommandRun::Completed(output)) => Ok(output.status.success()),
+        Ok(CommandRun::Cancelled) => Err(ResolveError::Cancelled),
+        Err(_) => Ok(false),
+    }
 }
 
-fn project_version_text(root: &Path) -> String {
-    let Ok(output) = Command::new("rust-analyzer")
-        .arg("--version")
+fn project_version_text(root: &Path, cancel: &AtomicBool) -> Result<String, ResolveError> {
+    let mut cmd = Command::new("rust-analyzer");
+    cmd.arg("--version")
         .current_dir(root)
-        .env_remove("RUSTUP_TOOLCHAIN")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-    else {
-        return String::new();
+        .env_remove("RUSTUP_TOOLCHAIN");
+    let output = match run_command_cancellable(&mut cmd, cancel) {
+        Ok(CommandRun::Completed(output)) => output,
+        Ok(CommandRun::Cancelled) => return Err(ResolveError::Cancelled),
+        Err(_) => return Ok(String::new()),
     };
     let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
     text.push('\n');
     text.push_str(&String::from_utf8_lossy(&output.stdout));
-    text
+    Ok(text)
 }
 
 fn explain_analyzer_failure(text: &str) -> String {
@@ -340,13 +470,20 @@ fn strip_verbatim(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn drive(
+fn drive<F>(
     bin: &Path,
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
-) -> Result<Vec<SemanticLink>, String> {
+    report: &mut F,
+) -> Result<Vec<SemanticLink>, DriveError>
+where
+    F: FnMut(AnalysisProgress),
+{
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DriveError::Cancelled);
+    }
     let stderr_log = Arc::new(Mutex::new(String::new()));
     let mut child = Command::new(bin)
         .stdin(Stdio::piped())
@@ -356,19 +493,19 @@ fn drive(
         .env_remove("RUSTUP_TOOLCHAIN")
         .current_dir(root)
         .spawn()
-        .map_err(|err| format!("Could not start rust-analyzer: {err}"))?;
+        .map_err(|err| DriveError::Failed(format!("Could not start rust-analyzer: {err}")))?;
     let stdin = child
         .stdin
         .take()
-        .ok_or_else(|| "rust-analyzer closed stdin".to_owned())?;
+        .ok_or_else(|| DriveError::Failed("rust-analyzer closed stdin".to_owned()))?;
     let stdout = child
         .stdout
         .take()
-        .ok_or_else(|| "rust-analyzer closed stdout".to_owned())?;
+        .ok_or_else(|| DriveError::Failed("rust-analyzer closed stdout".to_owned()))?;
     let stderr = child
         .stderr
         .take()
-        .ok_or_else(|| "rust-analyzer closed stderr".to_owned())?;
+        .ok_or_else(|| DriveError::Failed("rust-analyzer closed stderr".to_owned()))?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || read_messages(stdout, &tx));
     let log = Arc::clone(&stderr_log);
@@ -381,7 +518,7 @@ fn drive(
         quiescent: false,
         stderr: stderr_log,
     };
-    let result = drive_conn(&mut conn, root, files, queries, cancel);
+    let result = drive_conn(&mut conn, root, files, queries, cancel, report);
     let _ = conn.child.kill();
     let _ = conn.child.wait();
     result
@@ -396,28 +533,40 @@ struct Conn {
     stderr: Arc<Mutex<String>>,
 }
 
-fn drive_conn(
+fn drive_conn<F>(
     conn: &mut Conn,
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
-) -> Result<Vec<SemanticLink>, String> {
+    report: &mut F,
+) -> Result<Vec<SemanticLink>, DriveError>
+where
+    F: FnMut(AnalysisProgress),
+{
     initialize_server(conn, root, cancel)?;
     let sources: std::collections::HashMap<&str, &str> = files
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect();
-    open_query_documents(conn, root, &sources, queries)?;
+    open_query_documents(conn, root, &sources, queries, cancel)?;
+    report(AnalysisProgress {
+        stage: AnalysisStage::LoadingWorkspace,
+        completed: 0,
+        total: None,
+    });
     wait_quiescent(conn, cancel)?;
-    let links = query_definitions(conn, root, &sources, queries, cancel)?;
+    let links = query_definitions(conn, root, &sources, queries, cancel, report)?;
     let _ = conn.request("shutdown", &json!(null));
     let _ = conn.notify("exit", &json!(null));
     Ok(links)
 }
 
-fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Result<(), String> {
-    let root_uri = file_uri(root)?;
+fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Result<(), DriveError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DriveError::Cancelled);
+    }
+    let root_uri = file_uri(root).map_err(DriveError::Failed)?;
     let folder_name = root
         .file_name()
         .and_then(|name| name.to_str())
@@ -446,12 +595,16 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
                 "procMacro": { "enable": false }
             }
         }),
-    )?;
+    )
+    .map_err(DriveError::Failed)?;
     let init = conn.wait_id(1, cancel, Duration::from_secs(30))?;
     if init.get("error").is_some() {
-        return Err("rust-analyzer rejected initialization.".to_owned());
+        return Err(DriveError::Failed(
+            "rust-analyzer rejected initialization.".to_owned(),
+        ));
     }
     conn.notify("initialized", &json!({}))
+        .map_err(DriveError::Failed)
 }
 
 fn open_query_documents(
@@ -459,9 +612,13 @@ fn open_query_documents(
     root: &Path,
     sources: &std::collections::HashMap<&str, &str>,
     queries: &[AnalysisQuery],
-) -> Result<(), String> {
+    cancel: &AtomicBool,
+) -> Result<(), DriveError> {
     let mut opened = std::collections::HashSet::new();
     for query in queries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DriveError::Cancelled);
+        }
         if !opened.insert(query.file.as_str()) {
             continue;
         }
@@ -469,7 +626,7 @@ fn open_query_documents(
             continue;
         };
         let path = root.join(&query.file);
-        let uri = file_uri(&path)?;
+        let uri = file_uri(&path).map_err(DriveError::Failed)?;
         conn.notify(
             "textDocument/didOpen",
             &json!({
@@ -480,64 +637,102 @@ fn open_query_documents(
                     "text": text,
                 }
             }),
-        )?;
+        )
+        .map_err(DriveError::Failed)?;
     }
     Ok(())
 }
 
-fn wait_quiescent(conn: &mut Conn, cancel: &AtomicBool) -> Result<(), String> {
+fn wait_quiescent(conn: &mut Conn, cancel: &AtomicBool) -> Result<(), DriveError> {
     // `quiescent` flips when project load finishes. The deadline covers a
     // server that never sends experimental/serverStatus.
     let deadline = Instant::now() + Duration::from_secs(45);
     while !conn.quiescent && Instant::now() < deadline {
         if cancel.load(Ordering::Relaxed) {
-            return Err("Indexing cancelled.".to_owned());
+            return Err(DriveError::Cancelled);
         }
         if !conn.drain(Duration::from_millis(200)) {
-            return Err(exited_message(&stderr_text(&conn.stderr)));
+            return Err(DriveError::Failed(exited_message(&stderr_text(
+                &conn.stderr,
+            ))));
         }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DriveError::Cancelled);
     }
     Ok(())
 }
 
-fn query_definitions(
+fn query_definitions<F>(
     conn: &mut Conn,
     root: &Path,
     sources: &std::collections::HashMap<&str, &str>,
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
-) -> Result<Vec<SemanticLink>, String> {
+    report: &mut F,
+) -> Result<Vec<SemanticLink>, DriveError>
+where
+    F: FnMut(AnalysisProgress),
+{
+    const PROGRESS_QUERY_STRIDE: usize = 16;
+    let total = queries.len();
+    report(AnalysisProgress {
+        stage: AnalysisStage::Querying,
+        completed: 0,
+        total: Some(total),
+    });
     let mut links = Vec::new();
-    for query in queries {
+    let mut last_report = Instant::now();
+    for (index, query) in queries.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
-            break;
+            return Err(DriveError::Cancelled);
         }
-        let Some(text) = sources.get(query.file.as_str()) else {
-            continue;
-        };
-        let (line, character) = lsp_position(text, query.start);
-        let uri = file_uri(&root.join(&query.file))?;
-        let id = conn.request(
-            "textDocument/definition",
-            &json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": line, "character": character }
-            }),
-        )?;
-        let Ok(message) = conn.wait_id(id, cancel, Duration::from_secs(20)) else {
-            continue;
-        };
-        let Some(target) = first_location(message.get("result"), root) else {
-            continue;
-        };
-        links.push(SemanticLink {
-            file: query.file.clone(),
-            start: query.start,
-            end: query.end,
-            target_file: target.0,
-            target_line: target.1,
-            target_name: query.name.clone(),
-        });
+        let completed = index + 1;
+        if let Some(text) = sources.get(query.file.as_str()) {
+            let (line, character) = lsp_position(text, query.start);
+            let uri = file_uri(&root.join(&query.file)).map_err(DriveError::Failed)?;
+            let id = conn
+                .request(
+                    "textDocument/definition",
+                    &json!({
+                        "textDocument": { "uri": uri },
+                        "position": { "line": line, "character": character }
+                    }),
+                )
+                .map_err(DriveError::Failed)?;
+            let message = match conn.wait_id(id, cancel, Duration::from_secs(20)) {
+                Ok(message) => Some(message),
+                Err(DriveError::Cancelled) => return Err(DriveError::Cancelled),
+                Err(DriveError::Failed(_)) => None,
+            };
+            if let Some(target) = message
+                .as_ref()
+                .and_then(|msg| first_location(msg.get("result"), root))
+            {
+                links.push(SemanticLink {
+                    file: query.file.clone(),
+                    start: query.start,
+                    end: query.end,
+                    target_file: target.0,
+                    target_line: target.1,
+                    target_name: query.name.clone(),
+                });
+            }
+        }
+        if completed.is_multiple_of(PROGRESS_QUERY_STRIDE)
+            || completed == total
+            || last_report.elapsed().as_millis() >= 50
+        {
+            last_report = Instant::now();
+            report(AnalysisProgress {
+                stage: AnalysisStage::Querying,
+                completed,
+                total: Some(total),
+            });
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DriveError::Cancelled);
     }
     Ok(links)
 }
@@ -571,11 +766,16 @@ impl Conn {
         self.stdin.flush().map_err(|err| err.to_string())
     }
 
-    fn wait_id(&mut self, id: i64, cancel: &AtomicBool, budget: Duration) -> Result<Value, String> {
+    fn wait_id(
+        &mut self,
+        id: i64,
+        cancel: &AtomicBool,
+        budget: Duration,
+    ) -> Result<Value, DriveError> {
         let deadline = Instant::now() + budget;
         while Instant::now() < deadline {
             if cancel.load(Ordering::Relaxed) {
-                return Err("Indexing cancelled.".to_owned());
+                return Err(DriveError::Cancelled);
             }
             match self.rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(message) => {
@@ -586,11 +786,13 @@ impl Conn {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(exited_message(&stderr_text(&self.stderr)));
+                    return Err(DriveError::Failed(exited_message(&stderr_text(
+                        &self.stderr,
+                    ))));
                 }
             }
         }
-        Err("rust-analyzer timed out.".to_owned())
+        Err(DriveError::Failed("rust-analyzer timed out.".to_owned()))
     }
 
     /// `false` means stdout closed. The caller must not keep polling until the deadline.
@@ -1026,5 +1228,49 @@ stack backtrace:
             "range": { "start": { "line": 3, "character": 0 }, "end": { "line": 3, "character": 1 } }
         });
         assert!(first_location(Some(&outside), &root).is_none());
+    }
+
+    #[test]
+    fn pre_cancelled_analysis_returns_cancelled_without_spawning() {
+        use std::sync::atomic::AtomicBool;
+
+        let root = crate::test_support::TempDir::new("ra-pre-cancel");
+        let cancel = AtomicBool::new(true);
+        let mut stages = Vec::new();
+        let outcome =
+            super::index_with_rust_analyzer_with_progress(&root, &[], &[], &cancel, |progress| {
+                stages.push(progress.stage);
+            });
+        assert!(matches!(outcome, super::AnalysisOutcome::Cancelled));
+        assert_eq!(stages, []);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancellable_command_terminates_child_when_cancelled() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::Ordering;
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let trigger = Arc::clone(&cancel);
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            trigger.store(true, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("30");
+        let outcome = super::run_command_cancellable(&mut cmd, &cancel).unwrap();
+        let elapsed = started.elapsed();
+        killer.join().unwrap();
+        assert!(
+            matches!(outcome, super::CommandRun::Cancelled),
+            "cancelled child process should report Cancelled"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "cancelled child should terminate promptly, took {elapsed:?}"
+        );
     }
 }

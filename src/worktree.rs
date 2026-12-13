@@ -7,6 +7,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Component;
 use std::path::Path;
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -34,7 +35,7 @@ pub(crate) struct TreeNode {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedFile {
-    pub(crate) lines: Vec<String>,
+    pub(crate) lines: Arc<[String]>,
     pub(crate) truncated: bool,
 }
 
@@ -60,7 +61,7 @@ pub(crate) fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, W
         .map_err(read_error(&canon))?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(LoadedFile {
-        lines: split_lines(&text),
+        lines: Arc::from(split_lines(&text)),
         truncated,
     })
 }
@@ -271,7 +272,7 @@ mod tests {
     fn reads_lines_without_carriage_returns() {
         let temp = TempDir::with_files("read", &[("a.txt", "one\r\ntwo\n")]);
         let loaded = read_worktree_file(&temp, "a.txt").unwrap();
-        assert_eq!(loaded.lines, ["one", "two"]);
+        assert_eq!(loaded.lines.as_ref(), ["one", "two"]);
         assert!(!loaded.truncated);
         assert_eq!(split_lines(""), [""]);
         assert_eq!(split_lines("a\n\n"), ["a", ""]);

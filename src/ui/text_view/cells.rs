@@ -62,7 +62,7 @@ pub(in crate::ui) fn painted_cells(
     mode: DiffMode,
 ) -> impl Iterator<Item = (usize, u8, &str)> {
     let file = match center {
-        Center::File { lines, .. } => Some(lines),
+        Center::File { lines, .. } => Some(lines.as_ref()),
         _ => None,
     };
     let diff = match center {

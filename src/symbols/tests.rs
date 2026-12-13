@@ -2154,3 +2154,62 @@ fn semantic_hit_overrides_the_module_walk() {
             .any(|query| query.name == "widget")
     );
 }
+
+#[test]
+fn index_repo_reports_progress_and_stops_promptly_when_cancelled() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    let mut files = Vec::new();
+    for i in 0..40 {
+        files.push((
+            format!("src/mod_{i:02}.rs"),
+            format!("pub fn func_{i}() -> usize {{ {i} }}\n"),
+        ));
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let temp = TempDir::with_files("index-cancel", &refs);
+
+    let cancel = AtomicBool::new(false);
+    let mut stages = Vec::new();
+    let outcome = super::index_repo_cached_with_progress(&temp, None, &cancel, |progress| {
+        stages.push(progress.stage);
+    });
+    match outcome {
+        super::IndexOutcome::Ready(index) => {
+            assert_eq!(index.files_indexed, 40);
+        }
+        super::IndexOutcome::Cancelled => panic!("un-cancelled index must complete"),
+    }
+    assert!(stages.contains(&super::IndexStage::Collecting));
+    assert!(stages.contains(&super::IndexStage::Indexing));
+    assert!(stages.contains(&super::IndexStage::BuildingTree));
+    assert!(stages.contains(&super::IndexStage::ResolvingModules));
+
+    // Pre-cancelled stops immediately before doing any work.
+    let pre_cancel = AtomicBool::new(true);
+    let mut pre_stages = Vec::new();
+    let pre_outcome =
+        super::index_repo_cached_with_progress(&temp, None, &pre_cancel, |progress| {
+            pre_stages.push(progress.stage);
+        });
+    assert!(matches!(pre_outcome, super::IndexOutcome::Cancelled));
+    assert_eq!(pre_stages, []);
+
+    // Cancelling mid-indexing stops promptly before BuildingTree or ResolvingModules.
+    let mid_cancel = AtomicBool::new(false);
+    let mut mid_stages = Vec::new();
+    let mid_outcome =
+        super::index_repo_cached_with_progress(&temp, None, &mid_cancel, |progress| {
+            mid_stages.push(progress.stage);
+            if progress.stage == super::IndexStage::Indexing {
+                mid_cancel.store(true, Ordering::Relaxed);
+            }
+        });
+    assert!(matches!(mid_outcome, super::IndexOutcome::Cancelled));
+    assert!(!mid_stages.contains(&super::IndexStage::BuildingTree));
+    assert!(!mid_stages.contains(&super::IndexStage::ResolvingModules));
+}

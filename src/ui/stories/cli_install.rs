@@ -9,6 +9,7 @@ use crate::cli::PathMembership;
 use crate::ui::cli_install::CliFeedback;
 use crate::ui::cli_install::CliInstallEvent;
 use crate::ui::cli_install::CliInstallProps;
+use crate::ui::cli_install::CliProgressView;
 
 const GROUP: &str = "CLI installer";
 
@@ -41,7 +42,7 @@ pub(super) fn stories() -> Vec<Story> {
                 })),
                 None,
                 None,
-                Some("Installing 'revw'…"),
+                Some(("Installing 'revw'", "Writing launcher…", Some(0.35))),
             ))
         }),
         story("Installed", || {
@@ -104,7 +105,7 @@ struct Fixture {
     status: Option<Result<CliStatus, String>>,
     feedback: Option<CliFeedback>,
     path_hint: Option<String>,
-    busy: Option<&'static str>,
+    busy: Option<(&'static str, &'static str, Option<f32>)>,
     last: String,
 }
 
@@ -113,7 +114,7 @@ impl Fixture {
         status: Option<Result<CliStatus, String>>,
         feedback: Option<CliFeedback>,
         path_hint: Option<String>,
-        busy: Option<&'static str>,
+        busy: Option<(&'static str, &'static str, Option<f32>)>,
     ) -> Self {
         Self {
             status,
@@ -132,7 +133,11 @@ impl StoryState for Fixture {
             status: self.status.as_ref(),
             feedback: self.feedback.as_ref(),
             path_hint: self.path_hint.as_deref(),
-            busy: self.busy,
+            busy: self.busy.map(|(title, detail, fraction)| CliProgressView {
+                title,
+                detail,
+                fraction,
+            }),
         };
         let Some(event) = crate::ui::cli_install::show(ui, &props) else {
             return;
@@ -156,6 +161,9 @@ impl StoryState for Fixture {
                     path_membership: PathMembership::OnPath,
                 }));
                 self.feedback = Some(CliFeedback::Success("Removed 'revw'.".to_owned()));
+            }
+            CliInstallEvent::Cancel => {
+                self.busy = None;
             }
             CliInstallEvent::Refresh | CliInstallEvent::Close => {}
         }

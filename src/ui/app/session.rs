@@ -283,22 +283,43 @@ impl crate::ui::ReviewApp {
     }
 
     fn start_indexer(&mut self, root: &Path) -> Option<String> {
-        self.generation = self.generation.saturating_add(1);
-        let generation = self.generation;
+        self.cancel_index();
+        let generation = self.index_generation;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = std::sync::Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
         let index_root = root.to_path_buf();
-        let notify = self.repaint_ctx.clone();
+        let notify = std::sync::Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-index".to_owned())
             .spawn(move || {
-                let index = crate::symbols::index_repo(&index_root);
-                let _ = tx.send((generation, index));
-                if let Some(ctx) = notify {
-                    ctx.request_repaint();
-                }
+                let progress_tx = tx.clone();
+                let progress_notify = std::sync::Arc::clone(&notify);
+                let outcome = crate::symbols::index_repo_with_progress(
+                    &index_root,
+                    &worker_cancel,
+                    |progress| {
+                        let _ = progress_tx.send(crate::ui::IndexUpdate::Progress(progress));
+                        super::jobs::wake_ui(&progress_notify);
+                    },
+                );
+                let final_msg = match outcome {
+                    crate::symbols::IndexOutcome::Ready(index) => {
+                        crate::ui::IndexUpdate::Done(index)
+                    }
+                    crate::symbols::IndexOutcome::Cancelled => crate::ui::IndexUpdate::Cancelled,
+                };
+                let _ = tx.send(final_msg);
+                super::jobs::wake_ui(&notify);
             }) {
             Ok(_) => {
-                self.index_wait = Some(IndexWait { generation, rx });
+                self.index_wait = Some(IndexWait {
+                    generation,
+                    detail: "Scanning files…".to_owned(),
+                    fraction: None,
+                    cancel,
+                    rx,
+                });
                 None
             }
             Err(err) => {
@@ -309,7 +330,9 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn install_prepared(&mut self, prepared: crate::ui::PreparedRepo) {
+        self.cancel_index();
         self.cancel_analysis();
+        self.cancel_highlight();
         self.cancel_global_search();
         let (session, split_file, load_error) = build_session(prepared);
         let root = session.root.clone();

@@ -73,7 +73,7 @@ pub(in crate::ui) fn range_text(lines: &[&str], anchor: TextLoc, head: TextLoc) 
 pub(super) fn center_lines(center: &Center, mode: DiffMode, side: u8) -> Vec<String> {
     match center {
         Center::None => Vec::new(),
-        Center::File { lines, .. } => lines.clone(),
+        Center::File { lines, .. } => lines.to_vec(),
         Center::Diff { parsed, .. } => {
             if mode == DiffMode::Split {
                 parsed

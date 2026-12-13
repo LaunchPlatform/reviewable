@@ -208,7 +208,12 @@ mod tests {
     fn file(lines: &[&str]) -> Center {
         Center::File {
             path: "src/a.rs".to_owned(),
-            lines: lines.iter().map(|line| (*line).to_owned()).collect(),
+            lines: std::sync::Arc::from(
+                lines
+                    .iter()
+                    .map(|line| (*line).to_owned())
+                    .collect::<Vec<_>>(),
+            ),
             truncated: false,
         }
     }

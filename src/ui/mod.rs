@@ -61,12 +61,14 @@ pub struct ReviewApp {
     about: AboutState,
     cli_dialog: Option<CliDialog>,
     cli_wait: Option<CliWait>,
+    cli_generation: u64,
     cli_added_path_dir: Option<PathBuf>,
     hover: Option<Hover>,
     code: CodeState,
     index_wait: Option<IndexWait>,
     highlight_wait: Option<HighlightWait>,
-    generation: u64,
+    index_generation: u64,
+    analysis_generation: u64,
     highlight_generation: u64,
     styled: bool,
     sidebar_width: f32,
@@ -109,7 +111,6 @@ pub struct ReviewApp {
     search_wait: Option<SearchWait>,
     search_generation: u64,
     analysis_wait: Option<AnalysisWait>,
-    analysis_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     analysis_note: String,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
     pins: Vec<SymbolPin>,
@@ -124,7 +125,7 @@ pub struct ReviewApp {
     trust_pending: Option<u64>,
     #[cfg(test)]
     trust_dir_override: Option<PathBuf>,
-    repaint_ctx: Option<egui::Context>,
+    repaint_ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
     nav_mode: NavMode,
     zen_fullscreen: ZenFullscreen,
     os_fullscreen: OsFullscreenSync,
@@ -161,7 +162,7 @@ struct TrustPersistRequest {
     dir: Option<PathBuf>,
     root: PathBuf,
     choice: crate::analysis::TrustChoice,
-    notify: Option<egui::Context>,
+    notify: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
 }
 
 struct TrustPersistDone {
@@ -315,7 +316,6 @@ struct NoteFlags {
 struct CliDialog {
     status: Option<Result<crate::cli::CliStatus, String>>,
     feedback: Option<cli_install::CliFeedback>,
-    busy: Option<&'static str>,
 }
 
 struct CliJobDone {
@@ -330,9 +330,22 @@ enum CliPathDirUpdate {
     Cleared,
 }
 
+enum CliUpdate {
+    Progress {
+        detail: &'static str,
+        fraction: Option<f32>,
+    },
+    Done(CliJobDone),
+    Cancelled,
+}
+
 struct CliWait {
-    busy_label: &'static str,
-    rx: mpsc::Receiver<CliJobDone>,
+    generation: u64,
+    title: &'static str,
+    detail: &'static str,
+    fraction: Option<f32>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<CliUpdate>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -356,20 +369,39 @@ enum CliAction {
     Install,
     Uninstall,
     Refresh,
+    Cancel,
     Close,
+}
+
+enum IndexUpdate {
+    Progress(crate::symbols::IndexProgress),
+    Done(Box<SymbolIndex>),
+    Cancelled,
 }
 
 struct IndexWait {
     generation: u64,
-    rx: mpsc::Receiver<(u64, SymbolIndex)>,
+    detail: String,
+    fraction: Option<f32>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<IndexUpdate>,
+}
+
+enum AnalysisUpdate {
+    Progress(crate::analysis::AnalysisProgress),
+    Done(crate::analysis::AnalysisOutcome),
 }
 
 struct AnalysisWait {
     generation: u64,
-    rx: mpsc::Receiver<crate::analysis::AnalysisOutcome>,
+    detail: String,
+    fraction: Option<f32>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<AnalysisUpdate>,
 }
 
 struct HighlightWait {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<HighlightDone>,
 }
 
@@ -380,7 +412,7 @@ struct HighlightJob {
     base: String,
     review: String,
     three_dot: bool,
-    file_text: Option<String>,
+    file_lines: Option<std::sync::Arc<[String]>>,
 }
 
 struct HighlightDone {
@@ -388,7 +420,7 @@ struct HighlightDone {
     path: String,
     base: String,
     review: String,
-    file_hash: Option<u64>,
+    file_lines: Option<std::sync::Arc<[String]>>,
     new_side: Option<Highlighted>,
     old_side: Option<Highlighted>,
 }
@@ -488,7 +520,7 @@ enum Center {
     },
     File {
         path: String,
-        lines: Vec<String>,
+        lines: std::sync::Arc<[String]>,
         truncated: bool,
     },
 }
@@ -807,6 +839,8 @@ enum Cmd {
     OpenPath,
     Drop(drop_overlay::DropOutcome),
     CancelOpen,
+    CancelIndex,
+    CancelAnalysis,
     Browse,
     Refresh,
     SelectBranch(String),

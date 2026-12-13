@@ -29,6 +29,8 @@ mod tests;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use reviewable_model::Address;
 use reviewable_model::KIND_FN;
@@ -43,7 +45,7 @@ use reviewable_model::line_span_address;
 use reviewable_model::symbol_address;
 
 use index_files::IndexedSource;
-use index_files::index_worktree;
+use index_files::index_worktree_with_progress;
 
 pub(crate) use modules::AnalysisQuery;
 pub(crate) use modules::SemanticLink;
@@ -247,13 +249,25 @@ impl SymbolIndex {
             .map_or(u32::MAX, |symbol| symbol.name_byte)
     }
 
-    fn project(&mut self, root: &Path, scanned: index_files::WorktreeIndex) {
+    fn project_cancellable<F>(
+        &mut self,
+        root: &Path,
+        scanned: index_files::WorktreeIndex,
+        cancel: &AtomicBool,
+        report: &mut F,
+    ) -> bool
+    where
+        F: FnMut(IndexProgress),
+    {
         if scanned.truncated {
             self.truncated = true;
         }
         self.files_skipped = scanned.files_skipped;
         self.tree = scanned.tree;
         for file in scanned.files {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
+            }
             if file.model.symbols.len() > MAX_SYMBOLS_PER_FILE {
                 self.truncated = true;
             }
@@ -276,9 +290,21 @@ impl SymbolIndex {
             self.file_at.insert(file.path.clone(), self.files.len());
             self.files.push(file);
         }
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         self.files_indexed = self.files.len();
+        report(IndexProgress {
+            stage: IndexStage::ResolvingModules,
+            indexed: self.files_indexed,
+            total: Some(self.files_indexed),
+        });
         self.rebuild();
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         self.attach_modules(root);
+        !cancel.load(Ordering::Relaxed)
     }
 
     fn rebuild(&mut self) {
@@ -292,18 +318,83 @@ impl SymbolIndex {
     }
 }
 
+/// Phase of worktree symbol indexing reported to the progress UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IndexStage {
+    Collecting,
+    Indexing,
+    BuildingTree,
+    ResolvingModules,
+}
+
+/// Snapshot of progress emitted by [`index_repo_with_progress`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndexProgress {
+    pub(crate) stage: IndexStage,
+    pub(crate) indexed: usize,
+    pub(crate) total: Option<usize>,
+}
+
+/// Result of a cancellable repository symbol index run.
+#[derive(Debug)]
+pub(crate) enum IndexOutcome {
+    Ready(Box<SymbolIndex>),
+    Cancelled,
+}
+
+#[cfg(test)]
 pub(crate) fn index_repo(root: &Path) -> SymbolIndex {
     let cache = reviewable_model::Cache::project();
     index_repo_cached(root, cache.as_ref())
 }
 
+#[cfg(test)]
 pub(crate) fn index_repo_cached(
     root: &Path,
     cache: Option<&reviewable_model::Cache>,
 ) -> SymbolIndex {
+    let cancel = AtomicBool::new(false);
+    match index_repo_cached_with_progress(root, cache, &cancel, |_| {}) {
+        IndexOutcome::Ready(index) => *index,
+        IndexOutcome::Cancelled => SymbolIndex::default(),
+    }
+}
+
+pub(crate) fn index_repo_with_progress<F>(
+    root: &Path,
+    cancel: &AtomicBool,
+    report: F,
+) -> IndexOutcome
+where
+    F: FnMut(IndexProgress),
+{
+    let cache = reviewable_model::Cache::project();
+    index_repo_cached_with_progress(root, cache.as_ref(), cancel, report)
+}
+
+pub(crate) fn index_repo_cached_with_progress<F>(
+    root: &Path,
+    cache: Option<&reviewable_model::Cache>,
+    cancel: &AtomicBool,
+    mut report: F,
+) -> IndexOutcome
+where
+    F: FnMut(IndexProgress),
+{
+    if cancel.load(Ordering::Relaxed) {
+        return IndexOutcome::Cancelled;
+    }
+    let Some(scanned) = index_worktree_with_progress(root, cache, cancel, &mut report) else {
+        return IndexOutcome::Cancelled;
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return IndexOutcome::Cancelled;
+    }
     let mut index = SymbolIndex::default();
-    index.project(root, index_worktree(root, cache));
-    index
+    if !index.project_cancellable(root, scanned, cancel, &mut report) {
+        return IndexOutcome::Cancelled;
+    }
+    IndexOutcome::Ready(Box::new(index))
 }
 
 fn project_symbol(file: &IndexedSource, symbol: &PackedSym, name: &str, address: String) -> Symbol {

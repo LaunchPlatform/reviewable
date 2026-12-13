@@ -23,6 +23,8 @@ impl crate::ui::ReviewApp {
             Cmd::OpenPath => self.open_input(),
             Cmd::Drop(outcome) => self.apply_drop(outcome),
             Cmd::CancelOpen => self.cancel_open_repo(),
+            Cmd::CancelIndex => self.cancel_index(),
+            Cmd::CancelAnalysis => self.cancel_analysis(),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
             Cmd::SelectBranch(branch) => self.apply_select_branch(branch),
@@ -336,27 +338,20 @@ impl crate::ui::ReviewApp {
     fn apply_cli(&mut self, action: crate::ui::CliAction) {
         match action {
             crate::ui::CliAction::Open => {
-                if let Some(wait) = &self.cli_wait {
-                    let dialog = self.cli_dialog.get_or_insert(crate::ui::CliDialog {
-                        status: None,
-                        feedback: None,
-                        busy: None,
-                    });
-                    dialog.busy = Some(wait.busy_label);
-                    return;
-                }
                 if self.cli_dialog.is_none() {
                     self.cli_dialog = Some(crate::ui::CliDialog {
                         status: None,
                         feedback: None,
-                        busy: None,
                     });
                 }
-                self.start_cli_job(super::jobs::CliOp::Inspect);
+                if self.cli_wait.is_none() {
+                    self.start_cli_job(super::jobs::CliOp::Inspect);
+                }
             }
             crate::ui::CliAction::Install => self.start_cli_job(super::jobs::CliOp::Install),
             crate::ui::CliAction::Uninstall => self.start_cli_job(super::jobs::CliOp::Uninstall),
             crate::ui::CliAction::Refresh => self.start_cli_job(super::jobs::CliOp::Inspect),
+            crate::ui::CliAction::Cancel => self.cancel_cli_job(),
             crate::ui::CliAction::Close => self.close_cli_install(),
         }
     }
