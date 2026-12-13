@@ -1,7 +1,10 @@
-//! Non-blocking progress banner for background operations with cooperative cancellation.
+//! Non-blocking progress indicators for background operations.
 //!
-//! Draws from borrowed props and reports [`ProgressEvent::Cancel`] when the user
-//! asks to stop the running task.
+//! Provides three presentations backed by the same borrowed [`ProgressProps`]:
+//! - [`show_status`] — compact single-line indicator inside the fixed-height bottom status bar.
+//! - [`show_overlay`] — non-reflowing floating corner pill (`egui::Area`) when the status bar is
+//!   hidden (such as Zen Fullscreen).
+//! - [`show`] — framed banner for dedicated modal dialogs (folder picker, CLI installer).
 
 use std::time::Duration;
 
@@ -10,14 +13,14 @@ use super::kit::narrow_f32;
 /// Gentle animation tick for visible spinners and indeterminate bars (~16 fps).
 const PROGRESS_ANIMATION_INTERVAL: Duration = Duration::from_millis(60);
 
-/// User actions emitted by [`show`].
+/// User actions emitted by progress widgets when a cancel button is present.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum ProgressEvent {
     /// The user clicked the cancel button.
     Cancel,
 }
 
-/// Borrowed inputs for [`show`].
+/// Borrowed inputs for [`show`], [`show_status`], and [`show_overlay`].
 pub(in crate::ui) struct ProgressProps<'a> {
     /// Short summary of what is running (for example, `"Opening reviewable"`).
     pub title: &'a str,
@@ -29,7 +32,8 @@ pub(in crate::ui) struct ProgressProps<'a> {
     pub cancel_label: Option<&'a str>,
 }
 
-/// Paints the progress banner and returns [`ProgressEvent::Cancel`] if Cancel was clicked.
+/// Paints a framed progress banner for modal dialogs (such as the folder picker or CLI installer)
+/// and returns [`ProgressEvent::Cancel`] if Cancel was clicked.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ProgressProps<'_>) -> Option<ProgressEvent> {
     let mut event = None;
     let fill = ui.visuals().extreme_bg_color;
@@ -60,7 +64,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ProgressProps<'_>) -> Optio
                             clicked = Some(ProgressEvent::Cancel);
                         }
                     }
-                    paint_bar(ui, props.fraction);
+                    paint_bar_sized(ui, 160.0, 6.0, props.fraction);
                     clicked
                 },
             );
@@ -69,10 +73,119 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ProgressProps<'_>) -> Optio
     event
 }
 
-fn paint_bar(ui: &mut egui::Ui, fraction: Option<f32>) {
-    const WIDTH: f32 = 160.0;
-    const HEIGHT: f32 = 6.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(WIDTH, HEIGHT), egui::Sense::hover());
+/// Paints a compact single-line progress indicator sized for the fixed-height bottom status bar.
+///
+/// Respects the parent `ui`'s horizontal flow direction so it reads left-to-right
+/// (`spinner · title · detail · bar · [Cancel]`) whether placed in a left-to-right row or inside
+/// the right-to-left side of [`egui::Sides`].
+pub(in crate::ui) fn show_status(
+    ui: &mut egui::Ui,
+    props: &ProgressProps<'_>,
+) -> Option<ProgressEvent> {
+    const SPINNER_SIZE: f32 = 11.0;
+    const BAR_WIDTH: f32 = 72.0;
+    const BAR_HEIGHT: f32 = 5.0;
+
+    let mut event = None;
+    if ui.layout().main_dir() == egui::Direction::RightToLeft {
+        if let Some(label) = props.cancel_label {
+            let response = ui
+                .small_button(label)
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                event = Some(ProgressEvent::Cancel);
+            }
+        }
+        paint_bar_sized(ui, BAR_WIDTH, BAR_HEIGHT, props.fraction);
+        if !props.detail.is_empty() {
+            ui.label(egui::RichText::new(props.detail).color(ui.visuals().weak_text_color()));
+        }
+        ui.label(egui::RichText::new(props.title).strong());
+        paint_spinner(ui, SPINNER_SIZE);
+    } else {
+        ui.horizontal(|ui| {
+            paint_spinner(ui, SPINNER_SIZE);
+            ui.label(egui::RichText::new(props.title).strong());
+            if !props.detail.is_empty() {
+                ui.label(egui::RichText::new(props.detail).color(ui.visuals().weak_text_color()));
+            }
+            paint_bar_sized(ui, BAR_WIDTH, BAR_HEIGHT, props.fraction);
+            if let Some(label) = props.cancel_label {
+                let response = ui
+                    .small_button(label)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.clicked() {
+                    event = Some(ProgressEvent::Cancel);
+                }
+            }
+        });
+    }
+    event
+}
+
+/// Paints a non-reflowing floating progress pill anchored to the bottom-right corner of `anchor`.
+///
+/// Used when the bottom status bar is hidden (such as Zen Fullscreen) so background progress
+/// remains visible without shifting the code viewport.
+pub(in crate::ui) fn show_overlay(
+    ui: &egui::Ui,
+    anchor: egui::Rect,
+    props: &ProgressProps<'_>,
+) -> Option<ProgressEvent> {
+    const MARGIN: f32 = 12.0;
+    const SPINNER_SIZE: f32 = 11.0;
+    const BAR_WIDTH: f32 = 80.0;
+    const BAR_HEIGHT: f32 = 5.0;
+
+    let mut event = None;
+    let origin = egui::pos2(anchor.right() - MARGIN, anchor.bottom() - MARGIN);
+    let area_id = ui.make_persistent_id("progress-overlay");
+    egui::Area::new(area_id)
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(origin)
+        .constrain_to(anchor)
+        .interactable(props.cancel_label.is_some())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(egui::Color32::from_rgba_unmultiplied(18, 22, 30, 225))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    egui::Color32::from_rgba_unmultiplied(110, 175, 255, 110),
+                ))
+                .corner_radius(egui::CornerRadius::same(10))
+                .inner_margin(egui::Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        paint_spinner(ui, SPINNER_SIZE);
+                        ui.label(
+                            egui::RichText::new(props.title)
+                                .strong()
+                                .color(egui::Color32::from_rgb(225, 236, 250)),
+                        );
+                        if !props.detail.is_empty() {
+                            ui.label(
+                                egui::RichText::new(props.detail)
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        }
+                        paint_bar_sized(ui, BAR_WIDTH, BAR_HEIGHT, props.fraction);
+                        if let Some(label) = props.cancel_label {
+                            let response = ui
+                                .small_button(label)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if response.clicked() {
+                                event = Some(ProgressEvent::Cancel);
+                            }
+                        }
+                    });
+                });
+        });
+    event
+}
+
+fn paint_bar_sized(ui: &mut egui::Ui, width: f32, height: f32, fraction: Option<f32>) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -143,12 +256,18 @@ pub(in crate::ui) fn paint_spinner(ui: &mut egui::Ui, size: f32) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use super::PROGRESS_ANIMATION_INTERVAL;
     use super::ProgressEvent;
     use super::ProgressProps;
 
-    fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+    fn collect_texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
-            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                out.push((text.galley.text().to_owned(), rect));
+            }
             egui::Shape::Vec(shapes) => {
                 for child in shapes {
                     collect_texts(child, out);
@@ -158,54 +277,22 @@ mod tests {
         }
     }
 
-    fn run_banner(
-        props: &ProgressProps<'_>,
-        events: Vec<egui::Event>,
-    ) -> (Vec<String>, Option<ProgressEvent>, Option<egui::Pos2>) {
-        let ctx = egui::Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(720.0, 80.0),
-            )),
-            time: Some(0.4),
-            events,
-            ..Default::default()
-        };
-        let mut emitted = None;
-        let output = ctx.run_ui(input, |ui| {
-            emitted = super::show(ui, props);
-        });
-        let mut texts = Vec::new();
-        let mut cancel_pos = None;
-        for clipped in &output.shapes {
-            collect_texts(&clipped.shape, &mut texts);
-            if let egui::Shape::Text(text) = &clipped.shape
-                && text.galley.text() == "Cancel"
-            {
-                cancel_pos = Some(text.pos + text.galley.size() * 0.5);
+    fn collect_spinner_points(shape: &egui::Shape, out: &mut Vec<egui::Pos2>) {
+        match shape {
+            egui::Shape::Path(path) if path.points.len() == 10 => {
+                out.extend(path.points.iter().copied());
             }
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    collect_spinner_points(child, out);
+                }
+            }
+            _ => {}
         }
-        output.drop_without_applying_deltas();
-        (texts, emitted, cancel_pos)
     }
 
-    #[test]
-    fn determinate_banner_shows_title_detail_and_cancel_button() {
-        let props = ProgressProps {
-            title: "Opening reviewable",
-            detail: "Comparing branches…",
-            fraction: Some(0.45),
-            cancel_label: Some("Cancel"),
-        };
-        let (texts, emitted, cancel_pos) = run_banner(&props, Vec::new());
-        assert!(emitted.is_none());
-        assert!(texts.iter().any(|text| text == "Opening reviewable"));
-        assert!(texts.iter().any(|text| text == "Comparing branches…"));
-        assert!(texts.iter().any(|text| text == "Cancel"));
-        let pos = cancel_pos.expect("Cancel button label should be painted");
-
-        let click_events = vec![
+    fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
             egui::Event::PointerMoved(pos),
             egui::Event::PointerButton {
                 pos,
@@ -219,9 +306,63 @@ mod tests {
                 pressed: false,
                 modifiers: egui::Modifiers::NONE,
             },
-        ];
+        ]
+    }
+
+    fn run_widget(
+        screen: egui::Rect,
+        time: f64,
+        events: Vec<egui::Event>,
+        paint: impl FnMut(&mut egui::Ui) -> Option<ProgressEvent>,
+    ) -> (Vec<(String, egui::Rect)>, Option<ProgressEvent>, Duration) {
         let ctx = egui::Context::default();
+        let mut paint = paint;
+        let mut emitted = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                emitted = paint(ui);
+            },
+        );
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        let delay = output
+            .viewport_output
+            .values()
+            .map(|viewport| viewport.repaint_delay)
+            .min()
+            .unwrap_or(Duration::MAX);
+        output.drop_without_applying_deltas();
+        (texts, emitted, delay)
+    }
+
+    #[test]
+    fn determinate_banner_shows_title_detail_and_cancel_button() {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 80.0));
+        let props = ProgressProps {
+            title: "Opening reviewable",
+            detail: "Comparing branches…",
+            fraction: Some(0.45),
+            cancel_label: Some("Cancel"),
+        };
+        let (texts, emitted, _) = run_widget(screen, 0.4, Vec::new(), |ui| super::show(ui, &props));
+        assert!(emitted.is_none());
+        assert!(texts.iter().any(|(text, _)| text == "Opening reviewable"));
+        assert!(texts.iter().any(|(text, _)| text == "Comparing branches…"));
+        let pos = texts
+            .iter()
+            .find(|(text, _)| text == "Cancel")
+            .map(|(_, rect)| rect.center())
+            .expect("Cancel button label should be painted");
+
+        let ctx = egui::Context::default();
         // Frame 0 lays out the button; frame 1 delivers the click.
         let out0 = ctx.run_ui(
             egui::RawInput {
@@ -239,7 +380,7 @@ mod tests {
             egui::RawInput {
                 screen_rect: Some(screen),
                 time: Some(0.2),
-                events: click_events,
+                events: click_at(pos),
                 ..Default::default()
             },
             |ui| {
@@ -252,16 +393,200 @@ mod tests {
 
     #[test]
     fn non_cancellable_indeterminate_banner_omits_cancel_button() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 80.0));
         let props = ProgressProps {
             title: "Indexing symbols",
             detail: "Scanning workspace…",
             fraction: None,
             cancel_label: None,
         };
-        let (texts, emitted, _) = run_banner(&props, Vec::new());
+        let (texts, emitted, _) = run_widget(screen, 0.4, Vec::new(), |ui| super::show(ui, &props));
         assert!(emitted.is_none());
-        assert!(texts.iter().any(|text| text == "Indexing symbols"));
-        assert!(texts.iter().any(|text| text == "Scanning workspace…"));
-        assert!(!texts.iter().any(|text| text == "Cancel"));
+        assert!(texts.iter().any(|(text, _)| text == "Indexing symbols"));
+        assert!(texts.iter().any(|(text, _)| text == "Scanning workspace…"));
+        assert!(!texts.iter().any(|(text, _)| text == "Cancel"));
+    }
+
+    #[test]
+    fn status_progress_keeps_left_to_right_visual_order_in_rtl_sides_and_clicks_cancel() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 32.0));
+        let props = ProgressProps {
+            title: "Opening reviewable",
+            detail: "Comparing branches…",
+            fraction: Some(0.45),
+            cancel_label: Some("Cancel"),
+        };
+        let ctx = egui::Context::default();
+        let paint_rtl = |events: Vec<egui::Event>, time: f64| {
+            let mut emitted = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        emitted = super::show_status(ui, &props);
+                    });
+                },
+            );
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            output.drop_without_applying_deltas();
+            (texts, emitted)
+        };
+
+        let (texts, emitted) = paint_rtl(Vec::new(), 0.1);
+        assert!(emitted.is_none());
+        let title_rect = texts
+            .iter()
+            .find(|(text, _)| text == "Opening reviewable")
+            .map(|(_, rect)| *rect)
+            .expect("title painted");
+        let detail_rect = texts
+            .iter()
+            .find(|(text, _)| text == "Comparing branches…")
+            .map(|(_, rect)| *rect)
+            .expect("detail painted");
+        let cancel_rect = texts
+            .iter()
+            .find(|(text, _)| text == "Cancel")
+            .map(|(_, rect)| *rect)
+            .expect("cancel painted");
+        assert!(
+            title_rect.right() <= detail_rect.left() + 1.0,
+            "title should sit left of detail: title={title_rect:?}, detail={detail_rect:?}"
+        );
+        assert!(
+            detail_rect.right() <= cancel_rect.left(),
+            "detail should sit left of Cancel: detail={detail_rect:?}, cancel={cancel_rect:?}"
+        );
+
+        let (_, clicked) = paint_rtl(click_at(cancel_rect.center()), 0.2);
+        assert_eq!(clicked, Some(ProgressEvent::Cancel));
+    }
+
+    #[test]
+    fn status_progress_without_cancel_omits_button() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 32.0));
+        let props = ProgressProps {
+            title: "Indexing symbols",
+            detail: "12 / 40 files",
+            fraction: Some(0.3),
+            cancel_label: None,
+        };
+        let (texts, emitted, _) =
+            run_widget(screen, 0.1, Vec::new(), |ui| super::show_status(ui, &props));
+        assert!(emitted.is_none());
+        assert!(texts.iter().any(|(text, _)| text == "Indexing symbols"));
+        assert!(texts.iter().any(|(text, _)| text == "12 / 40 files"));
+        assert!(!texts.iter().any(|(text, _)| text == "Cancel"));
+    }
+
+    #[test]
+    fn overlay_progress_anchors_to_bottom_right_and_handles_cancel() {
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0));
+        let props = ProgressProps {
+            title: "Resolving names",
+            detail: "Loading workspace…",
+            fraction: None,
+            cancel_label: Some("Cancel"),
+        };
+        let ctx = egui::Context::default();
+        let paint_overlay = |events: Vec<egui::Event>, time: f64| {
+            let mut emitted = None;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(anchor),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    emitted = super::show_overlay(ui, anchor, &props);
+                },
+            );
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            output.drop_without_applying_deltas();
+            (texts, emitted)
+        };
+
+        // Two layout frames so Area settles its intrinsic size with RIGHT_BOTTOM pivot.
+        let _ = paint_overlay(Vec::new(), 0.1);
+        let (texts, emitted) = paint_overlay(Vec::new(), 0.2);
+        assert!(emitted.is_none());
+        let cancel_rect = texts
+            .iter()
+            .find(|(text, _)| text == "Cancel")
+            .map(|(_, rect)| *rect)
+            .expect("overlay Cancel button painted");
+        assert!(
+            cancel_rect.right() > anchor.right() - 60.0 && cancel_rect.right() <= anchor.right(),
+            "overlay should sit near right edge: {cancel_rect:?}"
+        );
+        assert!(
+            cancel_rect.bottom() > anchor.bottom() - 60.0
+                && cancel_rect.bottom() <= anchor.bottom(),
+            "overlay should sit near bottom edge: {cancel_rect:?}"
+        );
+
+        let (_, clicked) = paint_overlay(click_at(cancel_rect.center()), 0.3);
+        assert_eq!(clicked, Some(ProgressEvent::Cancel));
+    }
+
+    #[test]
+    fn spinner_advances_across_frames_with_gentle_animation_interval() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0));
+        let ctx = egui::Context::default();
+        let run_spinner = |time: f64| {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    super::paint_spinner(ui, 12.0);
+                },
+            );
+            let mut points = Vec::new();
+            for clipped in &output.shapes {
+                collect_spinner_points(&clipped.shape, &mut points);
+            }
+            let delay = output
+                .viewport_output
+                .values()
+                .map(|viewport| viewport.repaint_delay)
+                .min()
+                .unwrap_or(Duration::MAX);
+            output.drop_without_applying_deltas();
+            (points, delay)
+        };
+
+        // Warm up initial layout frames so one-time 0ms sizing repaints settle.
+        for step in 0..3 {
+            let _ = run_spinner(f64::from(step) * 0.05);
+        }
+
+        let (earlier, earlier_delay) = run_spinner(0.2);
+        let (later, later_delay) = run_spinner(0.45);
+        assert_eq!(earlier.len(), 10);
+        assert_eq!(later.len(), 10);
+        assert_ne!(earlier, later, "spinner angle must advance with frame time");
+        assert!(
+            earlier_delay > Duration::ZERO && earlier_delay <= PROGRESS_ANIMATION_INTERVAL,
+            "spinner must tick at a gentle interval rather than 0ms: {earlier_delay:?}"
+        );
+        assert!(
+            later_delay > Duration::ZERO && later_delay <= PROGRESS_ANIMATION_INTERVAL,
+            "spinner must tick at a gentle interval rather than 0ms: {later_delay:?}"
+        );
     }
 }

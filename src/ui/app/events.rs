@@ -417,77 +417,83 @@ pub(in crate::ui) fn drop_overlay(ui: &egui::Ui, rect: egui::Rect, preview: &Dro
     crate::ui::drop_overlay::show(ui, &DropOverlayProps { rect, preview });
 }
 
-/// Draws the background repository-open progress banner and queues cancellation when requested.
-pub(in crate::ui) fn open_progress_banner(
-    ui: &mut egui::Ui,
-    title: &str,
-    detail: &str,
-    fraction: Option<f32>,
-    cmds: &mut Vec<Cmd>,
-) {
-    let props = crate::ui::progress::ProgressProps {
-        title,
-        detail,
-        fraction,
-        cancel_label: Some("Cancel"),
-    };
-    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
-        cmds.push(Cmd::CancelOpen);
+/// Identifies which background operation a visible Cancel control aborts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum ProgressCancel {
+    /// Quiet background enrichment (such as symbol indexing) without a Cancel button.
+    None,
+    /// Abort an in-flight repository open and keep the previous session.
+    Open,
+    /// Abort in-flight `rust-analyzer` name resolution without demoting trust.
+    Analysis,
+    /// Abort an in-flight `revw` CLI installer operation.
+    Cli,
+}
+
+impl ProgressCancel {
+    fn label(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Open | Self::Analysis | Self::Cli => Some("Cancel"),
+        }
+    }
+
+    fn cmd(self) -> Option<Cmd> {
+        match self {
+            Self::None => None,
+            Self::Open => Some(Cmd::CancelOpen),
+            Self::Analysis => Some(Cmd::CancelAnalysis),
+            Self::Cli => Some(Cmd::Cli(crate::ui::CliAction::Cancel)),
+        }
     }
 }
 
-/// Draws the background symbol-indexing progress banner and queues cancellation when requested.
-pub(in crate::ui) fn index_progress_banner(
+/// Borrowed view of the active background task rendered in the status bar or Zen overlay.
+pub(in crate::ui) struct BackgroundProgress<'a> {
+    pub title: &'a str,
+    pub detail: &'a str,
+    pub fraction: Option<f32>,
+    pub cancel: ProgressCancel,
+}
+
+/// Draws compact inline progress inside the fixed-height bottom status bar.
+pub(in crate::ui) fn status_progress(
     ui: &mut egui::Ui,
-    detail: &str,
-    fraction: Option<f32>,
+    progress: &BackgroundProgress<'_>,
     cmds: &mut Vec<Cmd>,
 ) {
     let props = crate::ui::progress::ProgressProps {
-        title: "Indexing symbols",
-        detail,
-        fraction,
-        cancel_label: Some("Cancel"),
+        title: progress.title,
+        detail: progress.detail,
+        fraction: progress.fraction,
+        cancel_label: progress.cancel.label(),
     };
-    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
-        cmds.push(Cmd::CancelIndex);
+    if crate::ui::progress::show_status(ui, &props)
+        == Some(crate::ui::progress::ProgressEvent::Cancel)
+        && let Some(cmd) = progress.cancel.cmd()
+    {
+        cmds.push(cmd);
     }
 }
 
-/// Draws the background `rust-analyzer` progress banner and queues non-destructive cancellation.
-pub(in crate::ui) fn analysis_progress_banner(
-    ui: &mut egui::Ui,
-    detail: &str,
-    fraction: Option<f32>,
+/// Draws a non-reflowing floating progress pill anchored to `anchor` when the status bar is hidden.
+pub(in crate::ui) fn overlay_progress(
+    ui: &egui::Ui,
+    anchor: egui::Rect,
+    progress: &BackgroundProgress<'_>,
     cmds: &mut Vec<Cmd>,
 ) {
     let props = crate::ui::progress::ProgressProps {
-        title: "Resolving names",
-        detail,
-        fraction,
-        cancel_label: Some("Cancel"),
+        title: progress.title,
+        detail: progress.detail,
+        fraction: progress.fraction,
+        cancel_label: progress.cancel.label(),
     };
-    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
-        cmds.push(Cmd::CancelAnalysis);
-    }
-}
-
-/// Draws a top-level progress banner for a background CLI operation when its dialog is closed.
-pub(in crate::ui) fn cli_progress_banner(
-    ui: &mut egui::Ui,
-    title: &str,
-    detail: &str,
-    fraction: Option<f32>,
-    cmds: &mut Vec<Cmd>,
-) {
-    let props = crate::ui::progress::ProgressProps {
-        title,
-        detail,
-        fraction,
-        cancel_label: Some("Cancel"),
-    };
-    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
-        cmds.push(Cmd::Cli(crate::ui::CliAction::Cancel));
+    if crate::ui::progress::show_overlay(ui, anchor, &props)
+        == Some(crate::ui::progress::ProgressEvent::Cancel)
+        && let Some(cmd) = progress.cancel.cmd()
+    {
+        cmds.push(cmd);
     }
 }
 

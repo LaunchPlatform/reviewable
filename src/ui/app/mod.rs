@@ -41,6 +41,14 @@ pub(in crate::ui) const SEARCH_DEBOUNCE: std::time::Duration =
 pub(in crate::ui) const SEARCH_PROGRESS_DELAY: std::time::Duration =
     std::time::Duration::from_millis(150);
 
+/// Grace period before surfacing background progress in the status bar or floating overlay,
+/// so fast operations finish without flashing.
+pub(in crate::ui) const PROGRESS_SHOW_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(180);
+
+/// Fixed height of the bottom status bar so showing or hiding inline progress never shifts layout.
+const STATUS_BAR_HEIGHT: f32 = 28.0;
+
 impl super::ReviewApp {
     /// Creates a new [`Self`], starting a non-blocking repository open for `path` if provided.
     pub fn new(path: Option<String>) -> Self {
@@ -136,6 +144,7 @@ impl super::ReviewApp {
             trust_pending: None,
             #[cfg(test)]
             trust_dir_override: None,
+            progress_show_delay: PROGRESS_SHOW_DELAY,
             repaint_ctx: repaint_lock,
             nav_mode: super::NavMode::Off,
             zen_fullscreen: super::ZenFullscreen::Off,
@@ -205,17 +214,94 @@ impl super::ReviewApp {
         });
     }
 
-    pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        let analysis_note = self.analysis_note.clone();
-        let analysis_detail = self.analysis_wait.as_ref().map(|wait| wait.detail.clone());
-        let (left_cmd, right_cmd) = egui::Sides::new().shrink_left().show(
+    pub(in crate::ui) fn progress_show_delay(&self) -> std::time::Duration {
+        self.progress_show_delay
+    }
+
+    fn active_background_progress(&self) -> Option<events::BackgroundProgress<'_>> {
+        let delay = self.progress_show_delay();
+        if let Some(wait) = &self.open_wait
+            && wait.progress_visible(delay)
+        {
+            return Some(events::BackgroundProgress {
+                title: &wait.title,
+                detail: wait.stage,
+                fraction: wait.fraction,
+                cancel: events::ProgressCancel::Open,
+            });
+        }
+        if self.cli_dialog.is_none()
+            && let Some(wait) = &self.cli_wait
+            && wait.progress_visible(delay)
+        {
+            return Some(events::BackgroundProgress {
+                title: wait.title,
+                detail: wait.detail,
+                fraction: wait.fraction,
+                cancel: events::ProgressCancel::Cli,
+            });
+        }
+        if let Some(wait) = &self.analysis_wait
+            && wait.progress_visible(delay)
+        {
+            return Some(events::BackgroundProgress {
+                title: "Resolving names",
+                detail: &wait.detail,
+                fraction: wait.fraction,
+                cancel: events::ProgressCancel::Analysis,
+            });
+        }
+        if let Some(wait) = &self.index_wait
+            && wait.progress_visible(delay)
+        {
+            return Some(events::BackgroundProgress {
+                title: "Indexing symbols",
+                detail: &wait.detail,
+                fraction: wait.fraction,
+                cancel: events::ProgressCancel::None,
+            });
+        }
+        None
+    }
+
+    fn schedule_pending_progress_repaints(&self, ctx: &egui::Context) {
+        let delay = self.progress_show_delay();
+        let started_times = [
+            self.open_wait.as_ref().map(|wait| wait.started_at),
+            self.cli_dialog
+                .is_none()
+                .then(|| self.cli_wait.as_ref().map(|wait| wait.started_at))
+                .flatten(),
+            self.analysis_wait.as_ref().map(|wait| wait.started_at),
+            self.index_wait.as_ref().map(|wait| wait.started_at),
+        ];
+        for started_at in started_times.into_iter().flatten() {
+            let remaining = delay.saturating_sub(started_at.elapsed());
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+            }
+        }
+    }
+
+    fn paint_status_bar(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let frame =
+            egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 3));
+        egui::Panel::bottom("status")
+            .exact_size(STATUS_BAR_HEIGHT)
+            .frame(frame)
+            .show(ui, |ui| self.status_bar(ui, cmds));
+    }
+
+    pub(super) fn status_bar(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        let active_progress = self.active_background_progress();
+        let analysis_running = self.analysis_wait.is_some();
+        let opening = self.open_wait.is_some();
+        let mut right_cmds = Vec::new();
+        let (left_cmd, ()) = egui::Sides::new().shrink_left().show(
             ui,
             |ui| {
                 let mut cmd = None;
-                if let Some(opening) = &self.open_wait {
-                    let note = format!("{} — {}", opening.title, opening.stage);
-                    resolving_status(ui, &note, AnalysisActivity::Running);
-                } else if let Some(error) = &self.error {
+                if let Some(error) = &self.error {
                     ui.label(
                         egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)),
                     );
@@ -232,34 +318,46 @@ impl super::ReviewApp {
                         }
                         crate::analysis::TrustChoice::Syntax => {
                             ui.label("Names only");
-                            if ui.button("Trust project").clicked() {
+                            if ui
+                                .small_button("Trust project")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 cmd = Some(Cmd::TrustProject);
                             }
                         }
                         crate::analysis::TrustChoice::Trusted => {
-                            if let Some(detail) = &analysis_detail {
-                                resolving_status(ui, detail, AnalysisActivity::Running);
-                            } else if !analysis_note.is_empty() {
-                                resolving_status(ui, &analysis_note, AnalysisActivity::Idle);
+                            if !analysis_running && !self.analysis_note.is_empty() {
+                                ui.label(&self.analysis_note);
                             }
-                            if ui.button("Names only").clicked() {
+                            if ui
+                                .small_button("Names only")
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
                                 cmd = Some(Cmd::SyntaxOnly);
                             }
                         }
                     }
-                } else {
+                } else if !opening {
                     ui.label("No repository open.");
                 }
                 cmd
             },
-            events::version_badge,
+            |ui| {
+                if let Some(cmd) = events::version_badge(ui) {
+                    right_cmds.push(cmd);
+                }
+                if let Some(progress) = &active_progress {
+                    ui.separator();
+                    events::status_progress(ui, progress, &mut right_cmds);
+                }
+            },
         );
         if let Some(cmd) = left_cmd {
             cmds.push(cmd);
         }
-        if let Some(cmd) = right_cmd {
-            cmds.push(cmd);
-        }
+        cmds.extend(right_cmds);
     }
 
     /// Move the hover to the symbol's current row, or drop it when that row
@@ -490,51 +588,6 @@ fn shown_hover_line<'a>(
         }
         _ => None,
     }
-}
-
-#[derive(Clone, Copy)]
-enum AnalysisActivity {
-    Idle,
-    Running,
-}
-
-/// Status text, and a mark while name resolution is still running.
-///
-/// The mark does not ask for frames. `poll_analysis` already requests one
-/// every 120ms until the thread finishes.
-fn resolving_status(ui: &mut egui::Ui, note: &str, activity: AnalysisActivity) {
-    if matches!(activity, AnalysisActivity::Running) {
-        paint_resolving_spinner(ui);
-    }
-    ui.label(note);
-}
-
-fn paint_resolving_spinner(ui: &mut egui::Ui) {
-    const SIZE: f32 = 12.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::hover());
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let time = ui.input(|input| input.time);
-    let radius = (SIZE * 0.5) - 1.5;
-    let points = resolving_spinner_points(rect.center(), radius, time);
-    ui.painter().add(egui::Shape::line(
-        points,
-        egui::Stroke::new(1.5, ui.visuals().weak_text_color()),
-    ));
-}
-
-fn resolving_spinner_points(center: egui::Pos2, radius: f32, time: f64) -> Vec<egui::Pos2> {
-    const POINTS: u32 = 10;
-    let start = time * std::f64::consts::TAU;
-    let sweep = 240f64.to_radians();
-    (0..POINTS)
-        .map(|index| {
-            let angle = start + sweep * (f64::from(index) / f64::from(POINTS));
-            let (sin, cos) = angle.sin_cos();
-            center + radius * egui::vec2(super::kit::narrow_f32(cos), super::kit::narrow_f32(sin))
-        })
-        .collect()
 }
 
 impl super::ReviewApp {
@@ -1005,54 +1058,6 @@ impl super::ReviewApp {
         self.poll_commits(ctx);
     }
 
-    fn paint_progress_banners(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        if let Some((title, stage, fraction)) = self
-            .open_wait
-            .as_ref()
-            .map(|wait| (wait.title.clone(), wait.stage, wait.fraction))
-        {
-            egui::Panel::top("open-progress")
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| {
-                    events::open_progress_banner(ui, &title, stage, fraction, cmds);
-                });
-        }
-        if let Some((detail, fraction)) = self
-            .index_wait
-            .as_ref()
-            .map(|wait| (wait.detail.clone(), wait.fraction))
-        {
-            egui::Panel::top("index-progress")
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| {
-                    events::index_progress_banner(ui, &detail, fraction, cmds);
-                });
-        }
-        if let Some((detail, fraction)) = self
-            .analysis_wait
-            .as_ref()
-            .map(|wait| (wait.detail.clone(), wait.fraction))
-        {
-            egui::Panel::top("analysis-progress")
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| {
-                    events::analysis_progress_banner(ui, &detail, fraction, cmds);
-                });
-        }
-        if self.cli_dialog.is_none()
-            && let Some((title, detail, fraction)) = self
-                .cli_wait
-                .as_ref()
-                .map(|wait| (wait.title, wait.detail, wait.fraction))
-        {
-            egui::Panel::top("cli-progress")
-                .frame(egui::Frame::NONE)
-                .show(ui, |ui| {
-                    events::cli_progress_banner(ui, title, detail, fraction, cmds);
-                });
-        }
-    }
-
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let _ = self.repaint_ctx.set(ui.ctx().clone());
         if !self.styled {
@@ -1074,19 +1079,20 @@ impl super::ReviewApp {
         if !zen_fullscreen {
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         }
-        self.paint_progress_banners(ui, &mut cmds);
         let ask = self
             .session
             .as_ref()
             .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
-        if ask {
+        if ask && !zen_fullscreen {
             egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui) {
                 super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
                 super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
                 super::trust::TrustBannerEvent::None => {}
             });
         }
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui, &mut cmds));
+        if !zen_fullscreen {
+            self.paint_status_bar(ui, &mut cmds);
+        }
         let area = ui.available_rect_before_wrap();
         let open_path = self
             .session
@@ -1104,6 +1110,9 @@ impl super::ReviewApp {
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
             Self::paint_zen_fullscreen_chip(ui, area, &mut cmds);
+            if let Some(progress) = self.active_background_progress() {
+                events::overlay_progress(ui, area, &progress, &mut cmds);
+            }
         }
         self.paint_nav_map(ui, area, &mut cmds);
         for cmd in cmds {
@@ -1113,6 +1122,7 @@ impl super::ReviewApp {
                 self.apply(cmd);
             }
         }
+        self.schedule_pending_progress_repaints(ui.ctx());
         self.sync_zen_fullscreen_viewport(ui.ctx());
         self.sync_tab();
     }
@@ -1125,77 +1135,6 @@ impl eframe::App for super::ReviewApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint_ui(ui);
-    }
-}
-
-#[cfg(test)]
-mod resolving_mark_tests {
-    use std::time::Duration;
-
-    use super::AnalysisActivity;
-
-    fn paint(activity: AnalysisActivity, note: &str, time: f64) -> (Vec<egui::Pos2>, Duration) {
-        let ctx = egui::Context::default();
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(420.0, 48.0),
-            )),
-            time: Some(time),
-            ..Default::default()
-        };
-        let output = ctx.run_ui(input, |ui| {
-            super::resolving_status(ui, note, activity);
-        });
-        let mut points = Vec::new();
-        for clipped in &output.shapes {
-            spinner_points(&clipped.shape, &mut points);
-        }
-        let delay = output
-            .viewport_output
-            .values()
-            .map(|viewport| viewport.repaint_delay)
-            .min()
-            .unwrap_or(Duration::MAX);
-        output.drop_without_applying_deltas();
-        (points, delay)
-    }
-
-    fn spinner_points(shape: &egui::Shape, out: &mut Vec<egui::Pos2>) {
-        match shape {
-            egui::Shape::Path(path) if path.points.len() == 10 => {
-                out.extend(path.points.iter().copied());
-            }
-            egui::Shape::Vec(shapes) => {
-                for shape in shapes {
-                    spinner_points(shape, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn the_spinner_is_shown_only_while_analysis_is_running() {
-        let (running, running_delay) = paint(AnalysisActivity::Running, "Resolving names…", 0.2);
-        let (idle, idle_delay) = paint(AnalysisActivity::Idle, "Resolving names…", 0.2);
-        let (failed, _) = paint(AnalysisActivity::Idle, "Name resolution stopped.", 0.2);
-        assert_eq!(running.len(), 10, "a running analysis draws the mark");
-        assert!(idle.is_empty(), "idle status text has no mark");
-        assert!(failed.is_empty(), "a failure has no mark");
-        assert_eq!(
-            running_delay, idle_delay,
-            "the mark must not schedule its own frames"
-        );
-    }
-
-    #[test]
-    fn a_later_frame_advances_the_spinner() {
-        let (earlier, _) = paint(AnalysisActivity::Running, "Resolving names…", 0.0);
-        let (later, _) = paint(AnalysisActivity::Running, "Resolving names…", 0.25);
-        assert_eq!(earlier.len(), 10);
-        assert_eq!(later.len(), 10);
-        assert_ne!(earlier, later);
     }
 }
 
@@ -2028,14 +1967,15 @@ mod drag_and_drop_tests {
             "the UI frame must return before the background open completes"
         );
         assert!(app.picker.is_none(), "drop should close the folder picker");
+        app.progress_show_delay = std::time::Duration::ZERO;
         let loading_texts = run_frame(&mut app, &ctx, Vec::new(), Vec::new());
         assert!(
             loading_texts.iter().any(|text| text.contains("Opening ")),
-            "progress banner should show loading feedback while opening, got {loading_texts:?}"
+            "status bar should show loading feedback while opening, got {loading_texts:?}"
         );
         assert!(
             loading_texts.iter().any(|text| text == "Cancel"),
-            "progress banner should show a Cancel button while opening, got {loading_texts:?}"
+            "status bar should show a Cancel button while opening, got {loading_texts:?}"
         );
 
         wait_for_open(&mut app, &ctx);
@@ -2980,12 +2920,19 @@ mod non_blocking_startup_tests {
 
         let first_frame = run_frame(&mut app, &ctx, 0.0);
         assert!(
-            first_frame.iter().any(|text| text.contains("Opening ")),
-            "first frame should show the progress banner, got {first_frame:?}"
+            !first_frame.iter().any(|text| text.contains("Opening ")),
+            "immediate frame within the grace period must not flash progress, got {first_frame:?}"
+        );
+
+        app.progress_show_delay = Duration::ZERO;
+        let revealed_frame = run_frame(&mut app, &ctx, 0.2);
+        assert!(
+            revealed_frame.iter().any(|text| text.contains("Opening ")),
+            "frame past the grace period should show status-bar progress, got {revealed_frame:?}"
         );
         assert!(
-            first_frame.iter().any(|text| text == "Cancel"),
-            "first frame should include a Cancel button, got {first_frame:?}"
+            revealed_frame.iter().any(|text| text == "Cancel"),
+            "frame past the grace period should include a Cancel button, got {revealed_frame:?}"
         );
 
         wait_for_open(&mut app, &ctx);
@@ -3165,6 +3112,7 @@ mod worker_progress_and_repaint_tests {
     use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::time::Duration;
+    use std::time::Instant;
 
     use super::*;
     use crate::analysis::TrustChoice;
@@ -3179,13 +3127,20 @@ mod worker_progress_and_repaint_tests {
     use crate::ui::HighlightWait;
     use crate::ui::HoverProbeWait;
     use crate::ui::IndexWait;
+    use crate::ui::NavMode;
+    use crate::ui::OpenWait;
     use crate::ui::ReviewApp;
+    use crate::ui::ZenFullscreen;
+    use crate::ui::about::version_label;
     use crate::ui::cli_install::CliFeedback;
 
-    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
-        fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+    fn collect_text_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match shape {
-                egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                egui::Shape::Text(text) => {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    out.push((text.galley.job.text.clone(), rect));
+                }
                 egui::Shape::Vec(items) => {
                     for item in items {
                         visit(item, out);
@@ -3201,17 +3156,19 @@ mod worker_progress_and_repaint_tests {
         out
     }
 
-    fn run_frame_with_output(
+    fn run_frame_with_events(
         app: &mut ReviewApp,
         ctx: &egui::Context,
         time: f64,
-    ) -> (Vec<String>, Duration) {
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, egui::Rect)>, Duration) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::pos2(0.0, 0.0),
                 egui::vec2(1280.0, 800.0),
             )),
             time: Some(time),
+            events,
             ..Default::default()
         };
         let mut output = ctx.run_ui(input, |ui| {
@@ -3222,7 +3179,16 @@ mod worker_progress_and_repaint_tests {
             .viewport_output
             .get(&egui::ViewportId::ROOT)
             .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
-        (collect_texts(&output.shapes), repaint_delay)
+        (collect_text_rects(&output.shapes), repaint_delay)
+    }
+
+    fn run_frame_with_output(
+        app: &mut ReviewApp,
+        ctx: &egui::Context,
+        time: f64,
+    ) -> (Vec<String>, Duration) {
+        let (items, delay) = run_frame_with_events(app, ctx, time, Vec::new());
+        (items.into_iter().map(|(text, _)| text).collect(), delay)
     }
 
     fn app_with_file_session(tag: &str) -> (TempDir, ReviewApp) {
@@ -3238,13 +3204,15 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
-    fn index_progress_banner_paints_and_cancel_dismisses_without_closing_session() {
+    fn index_progress_renders_quietly_in_status_bar_and_cooperative_cancel_keeps_session() {
         let (_dir, mut app) = app_with_file_session("ui-index-progress");
+        app.progress_show_delay = Duration::ZERO;
         let ctx = egui::Context::default();
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.index_wait = Some(IndexWait {
             generation: 1,
+            started_at: Instant::now(),
             detail: "12 / 40 files".to_owned(),
             fraction: Some(0.3),
             cancel: Arc::clone(&cancel),
@@ -3258,22 +3226,22 @@ mod worker_progress_and_repaint_tests {
         let (texts, repaint_delay) = run_frame_with_output(&mut app, &ctx, 0.4);
         assert!(
             texts.iter().any(|t| t == "Indexing symbols"),
-            "index progress banner title must paint, got {texts:?}"
+            "index progress title must paint in status bar, got {texts:?}"
         );
         assert!(
             texts.iter().any(|t| t == "12 / 40 files"),
-            "index progress banner detail must paint, got {texts:?}"
+            "index progress detail must paint in status bar, got {texts:?}"
         );
         assert!(
-            texts.iter().any(|t| t == "Cancel"),
-            "index progress banner must paint a Cancel button, got {texts:?}"
+            !texts.iter().any(|t| t == "Cancel"),
+            "quiet symbol indexing must not clutter the status bar with a Cancel button, got {texts:?}"
         );
         assert!(
             repaint_delay > Duration::ZERO,
-            "visible index progress banner must not tight-loop at 0ms, got {repaint_delay:?}"
+            "visible index progress must not tight-loop at 0ms, got {repaint_delay:?}"
         );
 
-        app.apply(Cmd::CancelIndex);
+        app.cancel_index();
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.index_wait.is_none());
         assert!(app.session.is_some());
@@ -3281,19 +3249,21 @@ mod worker_progress_and_repaint_tests {
         let (after, _) = run_frame_with_output(&mut app, &ctx, 0.5);
         assert!(
             !after.iter().any(|t| t == "Indexing symbols"),
-            "index progress banner must dismiss immediately after Cancel"
+            "index progress must dismiss immediately after cooperative cancel"
         );
     }
 
     #[test]
-    fn analysis_progress_banner_cancel_is_non_destructive_and_preserves_trust() {
+    fn analysis_progress_status_bar_cancel_is_non_destructive_and_preserves_trust() {
         let (_dir, mut app) = app_with_file_session("ui-ra-progress");
+        app.progress_show_delay = Duration::ZERO;
         app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
         let ctx = egui::Context::default();
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.analysis_wait = Some(AnalysisWait {
             generation: 1,
+            started_at: Instant::now(),
             detail: "Loading workspace…".to_owned(),
             fraction: None,
             cancel: Arc::clone(&cancel),
@@ -3306,19 +3276,19 @@ mod worker_progress_and_repaint_tests {
         let (texts, repaint_delay) = run_frame_with_output(&mut app, &ctx, 0.4);
         assert!(
             texts.iter().any(|t| t == "Resolving names"),
-            "analysis progress banner title must paint, got {texts:?}"
+            "analysis progress title must paint in status bar, got {texts:?}"
         );
         assert!(
             texts.iter().any(|t| t == "Loading workspace…"),
-            "analysis progress banner detail must paint, got {texts:?}"
+            "analysis progress detail must paint in status bar, got {texts:?}"
         );
         assert!(
             texts.iter().any(|t| t == "Cancel"),
-            "analysis progress banner must paint a Cancel button, got {texts:?}"
+            "analysis progress must expose a compact Cancel button, got {texts:?}"
         );
         assert!(
             repaint_delay > Duration::ZERO,
-            "visible analysis progress banner must not tight-loop at 0ms, got {repaint_delay:?}"
+            "visible analysis progress must not tight-loop at 0ms, got {repaint_delay:?}"
         );
 
         app.apply(Cmd::CancelAnalysis);
@@ -3333,13 +3303,14 @@ mod worker_progress_and_repaint_tests {
         let (after, _) = run_frame_with_output(&mut app, &ctx, 0.5);
         assert!(
             !after.iter().any(|t| t == "Resolving names"),
-            "analysis progress banner must dismiss immediately after Cancel"
+            "analysis progress must dismiss immediately after Cancel"
         );
     }
 
     #[test]
-    fn cli_progress_paints_in_dialog_or_fallback_banner_and_cancel_preserves_state() {
+    fn cli_progress_paints_in_dialog_or_status_bar_fallback_and_cancel_preserves_state() {
         let (_dir, mut app) = app_with_file_session("ui-cli-progress");
+        app.progress_show_delay = Duration::ZERO;
         let ctx = egui::Context::default();
         let original_status = CliStatus::NotInstalled {
             install_path: PathBuf::from("/usr/local/bin/revw"),
@@ -3354,6 +3325,7 @@ mod worker_progress_and_repaint_tests {
         let cancel = Arc::new(AtomicBool::new(false));
         app.cli_wait = Some(CliWait {
             generation: 1,
+            started_at: Instant::now(),
             title: "Installing 'revw'",
             detail: "Writing launcher…",
             fraction: Some(0.25),
@@ -3361,7 +3333,7 @@ mod worker_progress_and_repaint_tests {
             rx,
         });
 
-        // While the dialog is open, progress renders inside it (with Cancel) rather than duplicating a top banner.
+        // While the dialog is open, progress renders inside it (with Cancel) rather than duplicating in the status bar.
         for step in 0..3 {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
@@ -3379,17 +3351,17 @@ mod worker_progress_and_repaint_tests {
             "CLI dialog progress must expose Cancel"
         );
 
-        // If the dialog closes while the job is still running, the top fallback banner paints.
+        // If the dialog closes while the job is still running, the status-bar fallback paints.
         app.cli_dialog = None;
         let _ = run_frame_with_output(&mut app, &ctx, 0.5);
-        let (banner_texts, _) = run_frame_with_output(&mut app, &ctx, 0.6);
+        let (status_texts, _) = run_frame_with_output(&mut app, &ctx, 0.6);
         assert!(
-            banner_texts.iter().any(|t| t == "Installing 'revw'"),
-            "top fallback CLI banner must paint when dialog is closed, got {banner_texts:?}"
+            status_texts.iter().any(|t| t == "Installing 'revw'"),
+            "status-bar fallback CLI progress must paint when dialog is closed, got {status_texts:?}"
         );
         assert!(
-            banner_texts.iter().any(|t| t == "Cancel"),
-            "top fallback CLI banner must expose Cancel"
+            status_texts.iter().any(|t| t == "Cancel"),
+            "status-bar fallback CLI progress must expose Cancel"
         );
 
         // Reopen dialog with previous state and cancel via CliAction::Cancel.
@@ -3403,6 +3375,271 @@ mod worker_progress_and_repaint_tests {
         let dialog = app.cli_dialog.as_ref().expect("dialog remains open");
         assert_eq!(dialog.status, Some(Ok(original_status)));
         assert_eq!(dialog.feedback, Some(original_feedback));
+    }
+
+    #[test]
+    fn background_progress_never_shifts_viewport_in_normal_or_zen_mode() {
+        let (_dir, mut app) = app_with_file_session("ui-zero-jitter");
+        app.progress_show_delay = Duration::ZERO;
+        let ctx = egui::Context::default();
+
+        // Warm up layout in normal mode.
+        for step in 0..3 {
+            let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
+        }
+        let normal_idle_viewport = app
+            .code
+            .viewport
+            .expect("normal idle frame populates code viewport");
+
+        let (_open_tx, open_rx) = mpsc::channel();
+        app.open_wait = Some(OpenWait {
+            generation: 1,
+            started_at: Instant::now(),
+            title: "Opening reviewable".to_owned(),
+            stage: "Comparing branches…",
+            fraction: Some(0.45),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: open_rx,
+        });
+        let _ = run_frame_with_output(&mut app, &ctx, 0.4);
+        assert_eq!(
+            app.code.viewport,
+            Some(normal_idle_viewport),
+            "open_wait progress in status bar must not shift code viewport"
+        );
+        app.open_wait = None;
+
+        let (_idx_tx, idx_rx) = mpsc::channel();
+        app.index_wait = Some(IndexWait {
+            generation: 1,
+            started_at: Instant::now(),
+            detail: "5 / 20 files".to_owned(),
+            fraction: Some(0.25),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: idx_rx,
+        });
+        let _ = run_frame_with_output(&mut app, &ctx, 0.5);
+        assert_eq!(
+            app.code.viewport,
+            Some(normal_idle_viewport),
+            "index_wait progress in status bar must not shift code viewport"
+        );
+        app.index_wait = None;
+
+        let (_ra_tx, ra_rx) = mpsc::channel();
+        app.analysis_wait = Some(AnalysisWait {
+            generation: 1,
+            started_at: Instant::now(),
+            detail: "Loading workspace…".to_owned(),
+            fraction: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: ra_rx,
+        });
+        let _ = run_frame_with_output(&mut app, &ctx, 0.6);
+        assert_eq!(
+            app.code.viewport,
+            Some(normal_idle_viewport),
+            "analysis_wait progress in status bar must not shift code viewport"
+        );
+        app.analysis_wait = None;
+
+        let _ = run_frame_with_output(&mut app, &ctx, 0.7);
+        assert_eq!(
+            app.code.viewport,
+            Some(normal_idle_viewport),
+            "clearing progress must leave code viewport identical"
+        );
+
+        // Regular Zen mode (status bar visible): zero jitter.
+        app.nav_mode = NavMode::Zen;
+        app.zen_fullscreen = ZenFullscreen::Off;
+        let _ = run_frame_with_output(&mut app, &ctx, 0.8);
+        let zen_idle_viewport = app
+            .code
+            .viewport
+            .expect("zen idle frame populates code viewport");
+
+        let (_ra_tx2, ra_rx2) = mpsc::channel();
+        app.analysis_wait = Some(AnalysisWait {
+            generation: 2,
+            started_at: Instant::now(),
+            detail: "Resolving references…".to_owned(),
+            fraction: Some(0.5),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: ra_rx2,
+        });
+        let _ = run_frame_with_output(&mut app, &ctx, 0.9);
+        assert_eq!(
+            app.code.viewport,
+            Some(zen_idle_viewport),
+            "progress in Zen mode must not shift code viewport"
+        );
+    }
+
+    #[test]
+    fn zen_fullscreen_shows_floating_progress_overlay_without_shifting_viewport() {
+        let (_dir, mut app) = app_with_file_session("ui-zen-fs-overlay");
+        app.progress_show_delay = Duration::ZERO;
+        app.nav_mode = NavMode::Zen;
+        app.zen_fullscreen = ZenFullscreen::Active;
+        let ctx = egui::Context::default();
+
+        for step in 0..3 {
+            let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
+        }
+        let (fs_idle_texts, _) = run_frame_with_output(&mut app, &ctx, 0.4);
+        let version = version_label(env!("CARGO_PKG_VERSION"));
+        assert!(
+            !fs_idle_texts.iter().any(|t| t == &version),
+            "Zen Fullscreen hides the bottom status bar"
+        );
+        let fs_idle_viewport = app
+            .code
+            .viewport
+            .expect("Zen Fullscreen idle frame populates code viewport");
+
+        let (_ra_tx, ra_rx) = mpsc::channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        app.analysis_wait = Some(AnalysisWait {
+            generation: 1,
+            started_at: Instant::now(),
+            detail: "Loading workspace…".to_owned(),
+            fraction: None,
+            cancel: Arc::clone(&cancel_flag),
+            rx: ra_rx,
+        });
+        // Two frames so the floating Area settles its RIGHT_BOTTOM pivot rect.
+        let _ = run_frame_with_output(&mut app, &ctx, 0.5);
+        let (overlay_items, _) = run_frame_with_events(&mut app, &ctx, 0.6, Vec::new());
+        assert_eq!(
+            app.code.viewport,
+            Some(fs_idle_viewport),
+            "floating progress overlay in Zen Fullscreen must not shift code viewport"
+        );
+        assert!(
+            overlay_items
+                .iter()
+                .any(|(text, _)| text == "Resolving names"),
+            "Zen Fullscreen must render floating progress overlay, got {overlay_items:?}"
+        );
+        let cancel_rect = overlay_items
+            .iter()
+            .find(|(text, _)| text == "Cancel")
+            .map(|(_, rect)| *rect)
+            .expect("Zen Fullscreen analysis overlay must expose Cancel");
+
+        // Clicking Cancel in the floating overlay aborts analysis and keeps viewport steady.
+        let click_events = vec![
+            egui::Event::PointerMoved(cancel_rect.center()),
+            egui::Event::PointerButton {
+                pos: cancel_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: cancel_rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = run_frame_with_events(&mut app, &ctx, 0.7, click_events);
+        assert!(
+            cancel_flag.load(Ordering::Relaxed),
+            "clicking Cancel in Zen Fullscreen overlay must signal worker cancellation"
+        );
+        assert!(app.analysis_wait.is_none());
+        let (after_cancel, _) = run_frame_with_output(&mut app, &ctx, 0.8);
+        assert!(!after_cancel.iter().any(|t| t == "Resolving names"));
+        assert_eq!(
+            app.code.viewport,
+            Some(fs_idle_viewport),
+            "dismissing Zen Fullscreen overlay must not shift code viewport"
+        );
+    }
+
+    #[test]
+    fn fast_jobs_inside_grace_period_do_not_flash_and_slow_jobs_reveal_after_delay() {
+        let (_dir, mut app) = app_with_file_session("ui-grace-period");
+        assert_eq!(app.progress_show_delay, PROGRESS_SHOW_DELAY);
+        let ctx = egui::Context::default();
+
+        // Warm up initial layout frames so one-time repaints settle.
+        for step in 0..4 {
+            let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
+        }
+
+        // Fresh job started right now stays hidden inside PROGRESS_SHOW_DELAY, while polling
+        // schedules a single wake-up timer for the remaining grace period.
+        let (tx, rx) = mpsc::channel();
+        app.index_wait = Some(IndexWait {
+            generation: 1,
+            started_at: Instant::now(),
+            detail: "Scanning files…".to_owned(),
+            fraction: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        app.poll_background(&ctx);
+        let (early_texts, early_delay) = run_frame_with_output(&mut app, &ctx, 1.0);
+        assert!(
+            !early_texts.iter().any(|t| t == "Indexing symbols"),
+            "progress must not flash before PROGRESS_SHOW_DELAY elapses, got {early_texts:?}"
+        );
+        assert!(
+            early_delay > Duration::ZERO && early_delay <= PROGRESS_SHOW_DELAY,
+            "grace-period wait should schedule a repaint for the remaining delay, got {early_delay:?}"
+        );
+
+        // Fast completion before the grace period means progress is never shown at all.
+        tx.send(crate::ui::IndexUpdate::Done(Box::default()))
+            .unwrap();
+        app.poll_background(&ctx);
+        let (fast_done_texts, _) = run_frame_with_output(&mut app, &ctx, 1.05);
+        assert!(app.index_wait.is_none());
+        assert!(!fast_done_texts.iter().any(|t| t == "Indexing symbols"));
+
+        // A slow job past PROGRESS_SHOW_DELAY reveals cleanly in the status bar.
+        let (_slow_tx, slow_rx) = mpsc::channel();
+        app.analysis_wait = Some(AnalysisWait {
+            generation: 1,
+            started_at: Instant::now()
+                .checked_sub(PROGRESS_SHOW_DELAY + Duration::from_millis(25))
+                .unwrap_or_else(Instant::now),
+            detail: "Loading workspace…".to_owned(),
+            fraction: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: slow_rx,
+        });
+        // If system uptime were somehow shorter than 205ms, ensure threshold is met deterministically.
+        if !app
+            .analysis_wait
+            .as_ref()
+            .expect("analysis_wait")
+            .progress_visible(app.progress_show_delay)
+        {
+            app.progress_show_delay = Duration::ZERO;
+        }
+        app.poll_background(&ctx);
+        // Settle egui::Sides width caching after the status-bar slot appears.
+        for step in 0..3 {
+            let _ = run_frame_with_output(&mut app, &ctx, 1.2 + f64::from(step) * 0.1);
+        }
+        let (slow_texts, slow_delay) = run_frame_with_output(&mut app, &ctx, 1.5);
+        assert!(
+            slow_texts.iter().any(|t| t == "Resolving names"),
+            "slow job past grace period must reveal in status bar, got {slow_texts:?}"
+        );
+        assert!(
+            slow_texts.iter().any(|t| t == "Cancel"),
+            "slow analysis job must expose compact Cancel in status bar"
+        );
+        assert!(
+            slow_delay > Duration::ZERO,
+            "revealed progress must not tight-loop at 0ms, got {slow_delay:?}"
+        );
     }
 
     #[test]

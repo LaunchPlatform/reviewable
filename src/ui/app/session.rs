@@ -315,11 +315,13 @@ impl crate::ui::ReviewApp {
             Ok(_) => {
                 self.index_wait = Some(IndexWait {
                     generation,
+                    started_at: std::time::Instant::now(),
                     detail: "Scanning files…".to_owned(),
                     fraction: None,
                     cancel,
                     rx,
                 });
+                self.schedule_initial_progress_reveal();
                 None
             }
             Err(err) => {
