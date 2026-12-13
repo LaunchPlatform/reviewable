@@ -1859,7 +1859,9 @@ mod drag_and_drop_tests {
     }
 
     fn canonical(path: &Path) -> PathBuf {
-        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+        crate::paths::strip_verbatim_prefix(
+            &path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+        )
     }
 
     fn wait_for_open(app: &mut ReviewApp, ctx: &egui::Context) {
@@ -2854,7 +2856,9 @@ mod non_blocking_startup_tests {
     }
 
     fn canonical(path: &Path) -> PathBuf {
-        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+        crate::paths::strip_verbatim_prefix(
+            &path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+        )
     }
 
     fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {

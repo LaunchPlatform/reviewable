@@ -68,7 +68,10 @@ pub(super) fn toplevel(path: &Path) -> Result<PathBuf, GitError> {
         )));
     }
     let root = PathBuf::from(text);
-    Ok(root.canonicalize().unwrap_or(root))
+    // canonicalize on Windows is `\\?\C:\...`. The window shows a normal path.
+    Ok(crate::paths::strip_verbatim_prefix(
+        &root.canonicalize().unwrap_or(root),
+    ))
 }
 
 pub(super) fn branches(root: &Path) -> Result<Vec<String>, GitError> {

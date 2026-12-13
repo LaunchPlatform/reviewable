@@ -6,6 +6,7 @@ mod diff;
 mod git;
 mod graph;
 mod highlight;
+mod paths;
 mod search;
 mod shell;
 mod symbols;
