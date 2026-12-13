@@ -27,8 +27,10 @@ A single level can expose multiple **views** (modes) for the same item. `Tab` cy
 At the **File**, **Hunk**, and **Line** levels, views switch the diff layout and active pane:
 
 1. **Unified** (default): single-column unified diff layout.
-2. **Split right** (`Tab`): side-by-side split diff focused on the right pane (after modification / review side).
-3. **Split left** (`Tab`, or `Shift+Tab` from Unified): side-by-side split diff focused on the left pane (before modification / base side), enabling line navigation and comments on removed/base lines.
+2. **Split right** (`Tab`): side-by-side split diff focused on the right pane (after modification / review side). The Zen map labels it `Split right - Review` plus a short id of that commit.
+3. **Split left** (`Tab`, or `Shift+Tab` from Unified): side-by-side split diff focused on the left pane (before modification / base side), enabling line navigation and comments on removed/base lines. The Zen map labels it `Split left - Original` plus a short id of that pane's commit (the merge base on a three-dot branch diff, otherwise the base commit). A pane with no commit keeps the plain name.
+
+Once `L` reaches a line, the same cards lead with `Lines`, then the layout: `Lines · Unified`, `Lines · Split left - Original`, or `Lines · Split right - Review`, plus that short id. Tab still switches the layout and stays on the line.
 
 Every layout supports drilling down from **File** (`L`) -> **Hunk** (`L`) -> **Line** (`V` -> `L`) -> **Selection**. Switching between **Unified**, **Split right**, and **Split left** preserves the exact visual row/position (mapping right-side and left-side line numbers across the same split row) and flashes a side-specific arrival highlight that smoothly fades away.
 

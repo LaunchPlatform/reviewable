@@ -632,11 +632,9 @@ fn paint_center_view_header(
     painter.circle_filled(dot_center, 3.5 + tab_flash * 1.0, palette.accent);
     let label_color = lerp_color(palette.accent, palette.text_strong, tab_flash * 0.5);
     let title_left = header_rect.left() + 26.0;
-    let max_title_w = if stack.context.is_some() {
-        (header_rect.width() * 0.42).max(76.0)
-    } else {
-        (header_rect.width() - 38.0).max(40.0)
-    };
+    // The view name can include Original or Review plus a short commit id. Give it the header
+    // width first. The file and branch context uses whatever space is left.
+    let max_title_w = (header_rect.right() - 12.0 - title_left).max(40.0);
     let galley = layout_single_line(
         painter,
         &stack.current,
@@ -1931,6 +1929,8 @@ mod tests {
             active_line: 74,
             page_lines: super::super::DEFAULT_PAGE_LINES,
             line_window: None,
+            split_left_oid: "",
+            split_right_oid: "",
         };
         let mut nav = NavState::new();
         nav.on_key(NavKey::L, &ctx, 1.0);

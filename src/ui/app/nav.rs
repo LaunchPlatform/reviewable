@@ -52,6 +52,8 @@ struct OwnedNavSnapshot {
     active_line: u32,
     page_lines: u32,
     line_window: Option<DiffLineWindow>,
+    split_left_oid: String,
+    split_right_oid: String,
 }
 
 impl OwnedNavSnapshot {
@@ -126,6 +128,14 @@ impl OwnedNavSnapshot {
             .collect();
         let page_lines = crate::ui::text_view::visible_line_count(app.code.viewport)
             .unwrap_or(DEFAULT_PAGE_LINES);
+        let (split_left_oid, split_right_oid) = split_pane_oids(&SplitPaneSource {
+            showing_diff: matches!(session.center, Center::Diff { .. }),
+            commit_range: session.history.selection.is_active(),
+            three_dot: session.three_dot,
+            base_oid: &session.base_oid,
+            review_oid: &session.review_oid,
+            merge_base_oid: session.branch_merge_base_oid.as_deref(),
+        });
         Some(Self {
             project_name,
             branches,
@@ -140,6 +150,8 @@ impl OwnedNavSnapshot {
             active_line,
             page_lines,
             line_window,
+            split_left_oid,
+            split_right_oid,
         })
     }
 
@@ -191,6 +203,8 @@ impl OwnedNavSnapshot {
             active_line: self.active_line,
             page_lines: self.page_lines,
             line_window: self.line_window,
+            split_left_oid: &self.split_left_oid,
+            split_right_oid: &self.split_right_oid,
         };
         f(&ctx)
     }
@@ -239,6 +253,33 @@ fn active_line_for_view(
             session.highlight_line.unwrap_or(1).clamp(1, line_count)
         }
     }
+}
+
+struct SplitPaneSource<'a> {
+    showing_diff: bool,
+    commit_range: bool,
+    three_dot: bool,
+    base_oid: &'a str,
+    review_oid: &'a str,
+    merge_base_oid: Option<&'a str>,
+}
+
+/// Commits drawn in the split panes. A three-dot branch diff's left pane is the merge
+/// base. A commit range is two-dot, so its left pane stays `base_oid` even if a branch
+/// merge base is still stored. A file view has no split commits.
+fn split_pane_oids(source: &SplitPaneSource<'_>) -> (String, String) {
+    if !source.showing_diff {
+        return (String::new(), String::new());
+    }
+    let left = if source.three_dot && !source.commit_range {
+        source
+            .merge_base_oid
+            .filter(|oid| !oid.is_empty())
+            .unwrap_or(source.base_oid)
+    } else {
+        source.base_oid
+    };
+    (left.to_owned(), source.review_oid.to_owned())
 }
 
 fn center_metrics(
@@ -1240,6 +1281,8 @@ mod tests {
     use super::FileView;
     use super::NavKey;
     use super::NavLevel;
+    use super::SplitPaneSource;
+    use super::split_pane_oids;
     use crate::ui::Center;
     use crate::ui::Cmd;
     use crate::ui::DiffMode;
@@ -1249,6 +1292,52 @@ mod tests {
     use crate::ui::commits::CommitClick;
     use crate::ui::fixtures::file_session;
     use crate::ui::fixtures::regions_diff;
+
+    #[test]
+    fn split_pane_oids_follow_the_tree_each_pane_shows() {
+        let branch = split_pane_oids(&SplitPaneSource {
+            showing_diff: true,
+            commit_range: false,
+            three_dot: true,
+            base_oid: "base-tip",
+            review_oid: "review-tip",
+            merge_base_oid: Some("merge-base"),
+        });
+        assert_eq!(branch, ("merge-base".to_owned(), "review-tip".to_owned()));
+
+        let missing_merge_base = split_pane_oids(&SplitPaneSource {
+            showing_diff: true,
+            commit_range: false,
+            three_dot: true,
+            base_oid: "base-tip",
+            review_oid: "review-tip",
+            merge_base_oid: Some(""),
+        });
+        assert_eq!(
+            missing_merge_base,
+            ("base-tip".to_owned(), "review-tip".to_owned())
+        );
+
+        let commit_pair = split_pane_oids(&SplitPaneSource {
+            showing_diff: true,
+            commit_range: true,
+            three_dot: true,
+            base_oid: "older",
+            review_oid: "newer",
+            merge_base_oid: Some("stale-merge-base"),
+        });
+        assert_eq!(commit_pair, ("older".to_owned(), "newer".to_owned()));
+
+        let file = split_pane_oids(&SplitPaneSource {
+            showing_diff: false,
+            commit_range: false,
+            three_dot: true,
+            base_oid: "base-tip",
+            review_oid: "review-tip",
+            merge_base_oid: Some("merge-base"),
+        });
+        assert_eq!(file, (String::new(), String::new()));
+    }
 
     fn test_app() -> ReviewApp {
         let mut app = ReviewApp::new(None);
