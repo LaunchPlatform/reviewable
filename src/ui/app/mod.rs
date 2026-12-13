@@ -3484,6 +3484,15 @@ mod worker_progress_and_repaint_tests {
         (items.into_iter().map(|(text, _)| text).collect(), delay)
     }
 
+    fn settle_minimap(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.minimap_wait.is_some() && Instant::now() < deadline {
+            app.poll_minimap(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = run_frame_with_output(app, ctx, 0.45);
+    }
+
     fn app_with_file_session(tag: &str) -> (TempDir, ReviewApp) {
         let dir = TempDir::with_files(tag, &[("src/lib.rs", "pub fn alpha() -> i32 { 1 }\n")]);
         let mut app = ReviewApp::new(None);
@@ -3859,10 +3868,12 @@ mod worker_progress_and_repaint_tests {
         assert_eq!(app.progress_show_delay, PROGRESS_SHOW_DELAY);
         let ctx = egui::Context::default();
 
-        // Warm up initial layout frames so one-time repaints settle.
+        // Warm up initial layout frames so one-time repaints settle, including the
+        // file mini-map worker that a code view starts on the first paint.
         for step in 0..4 {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
+        settle_minimap(&mut app, &ctx);
 
         // Fresh job started right now stays hidden inside PROGRESS_SHOW_DELAY, while polling
         // schedules a single wake-up timer for the remaining grace period.
@@ -3940,10 +3951,12 @@ mod worker_progress_and_repaint_tests {
         let (_dir, mut app) = app_with_file_session("ui-no-spin");
         let ctx = egui::Context::default();
 
-        // Warm up initial frames so one-time layout/font repaints settle.
+        // Warm up initial frames so one-time layout/font repaints settle, including the
+        // file mini-map worker that a code view starts on the first paint.
         for step in 0..4 {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
+        settle_minimap(&mut app, &ctx);
 
         // Attach invisible highlight_wait, hover_probe, and trust_pending states that have not completed yet.
         let (_hl_tx, hl_rx) = mpsc::channel();

@@ -587,10 +587,12 @@ pub(super) fn show_diff(
         &mut code_ui,
         &salt,
         &layout,
-        scroll,
-        scroll_target,
-        minimap_scroll,
-        total_rows,
+        document::DocumentScroll {
+            jump: scroll,
+            draft: scroll_target,
+            minimap: minimap_scroll,
+            total_rows,
+        },
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
@@ -717,10 +719,12 @@ pub(super) fn show_file(
         &mut code_ui,
         &salt,
         &layout,
-        scroll,
-        scroll_target,
-        minimap_scroll,
-        total_rows,
+        document::DocumentScroll {
+            jump: scroll,
+            draft: scroll_target,
+            minimap: minimap_scroll,
+            total_rows,
+        },
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,

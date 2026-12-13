@@ -58,6 +58,14 @@ pub(super) fn draft_target(
     found
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct DocumentScroll {
+    pub(super) jump: Option<crate::ui::ScrollRequest>,
+    pub(super) draft: Option<(f32, f32)>,
+    pub(super) minimap: Option<crate::ui::PendingMinimapScroll>,
+    pub(super) total_rows: usize,
+}
+
 pub(super) fn paint_loose_notes(
     ui: &mut egui::Ui,
     center_id: u64,
@@ -81,10 +89,10 @@ pub(super) fn paint_loose_notes(
         ui,
         &salt,
         &layout,
-        None,
-        scroll_target,
-        None,
-        0,
+        DocumentScroll {
+            draft: scroll_target,
+            ..DocumentScroll::default()
+        },
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
@@ -156,10 +164,7 @@ pub(super) fn scroll_document(
     ui: &mut egui::Ui,
     salt: &str,
     layout: &crate::ui::viewer::ViewerLayout,
-    scroll: Option<crate::ui::ScrollRequest>,
-    scroll_target: Option<(f32, f32)>,
-    minimap_scroll: Option<crate::ui::PendingMinimapScroll>,
-    total_rows: usize,
+    scroll: DocumentScroll,
     wheel: CodeWheel,
     mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip) -> Option<IdentHit>,
 ) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
@@ -173,13 +178,13 @@ pub(super) fn scroll_document(
     let mut area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
-    if let Some(crate::ui::PendingMinimapScroll::Fraction(fraction)) = minimap_scroll {
+    if let Some(crate::ui::PendingMinimapScroll::Fraction(fraction)) = scroll.minimap {
         let viewport_h = wheel
             .prior_viewport
             .map_or_else(|| ui.available_height(), |rect| rect.height())
             .max(1.0);
         let max_y = (layout.height - viewport_h).max(0.0);
-        let doc_y = document_y_for_fraction(layout, total_rows, fraction);
+        let doc_y = document_y_for_fraction(layout, scroll.total_rows, fraction);
         let target_y = (doc_y - viewport_h * 0.5).clamp(0.0, max_y);
         let current_x = egui::scroll_area::State::load(ui.ctx(), scroll_id)
             .map_or(0.0, |state| state.unclamped_offset().x);
@@ -211,11 +216,11 @@ pub(super) fn scroll_document(
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.skip_ahead_auto_ids(range.start);
             let origin = ui.max_rect().top() - first.y;
-            if let Some((y, height)) = scroll_target {
+            if let Some((y, height)) = scroll.draft {
                 ease_to_y(ui, origin, y, height, crate::ui::ScrollPolicy::IfOffscreen);
-            } else if let Some(crate::ui::PendingMinimapScroll::Row(row)) = minimap_scroll {
+            } else if let Some(crate::ui::PendingMinimapScroll::Row(row)) = scroll.minimap {
                 center_code_row(ui, layout, row, origin);
-            } else if let Some(req) = scroll {
+            } else if let Some(req) = scroll.jump {
                 ease_to_code_range(ui, layout, req, origin);
             }
             for placed in &layout.strips[range] {
