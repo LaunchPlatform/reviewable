@@ -95,6 +95,7 @@ pub struct ReviewApp {
     selections: Vec<Option<CodeSelection>>,
     restoring: bool,
     hunk_at: u32,
+    hunk_index: Option<usize>,
     notes: Vec<crate::shell::Note>,
     draft: Option<crate::shell::NoteDraft>,
     note_flags: NoteFlags,
@@ -546,6 +547,9 @@ struct Session {
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
     highlight_line: Option<u32>,
+    /// Active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) for `highlight_line`.
+    /// `None` defaults to the review pane in split mode and the single pane in unified/file view.
+    highlight_side: Option<u8>,
     scroll_line: Option<u32>,
     /// 1-based inclusive viewport row span `(start, end)`. Set by hunk navigation so a
     /// source line is not scrolled as a row and the full hunk can be centered.
@@ -1137,12 +1141,15 @@ enum Cmd {
     GitSplitRatio(f32),
     SetSplitRatio(f32),
     /// Scroll to a hunk's viewport row span. `line` selects the hunk button.
-    /// `row..=end_row` is the 1-based row span in the open diff view. `nav` pulses that row.
+    /// `row..=end_row` is the 1-based row span in the open diff view.
+    /// `nav` highlights that row on `side`.
     RevealHunk {
         line: u32,
         row: u32,
         end_row: u32,
         nav: Option<u32>,
+        side: Option<u8>,
+        index: Option<usize>,
     },
     FileNote,
     ToggleNotes,

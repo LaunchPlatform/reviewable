@@ -374,6 +374,7 @@ pub(in crate::ui) fn file_session(
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
         highlight_line: None,
+        highlight_side: None,
         scroll_line: None,
         scroll_row: None,
         scroll_policy: crate::ui::ScrollPolicy::IfOffscreen,

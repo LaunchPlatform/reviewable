@@ -567,8 +567,10 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         assert_eq!(address.line(), Some(mark.line));
         assert!(mark.address.starts_with("reviewable://commit/"));
         let cmd = crate::ui::app::events::hunk_reveal(
+            &parsed,
             mark,
-            crate::diff::DiffLayout::Unified,
+            None,
+            crate::ui::nav::FileView::Unified,
             Some(&unified),
         );
         let crate::ui::Cmd::RevealHunk { line, row, nav, .. } = cmd else {
@@ -592,12 +594,18 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
         Some(beta.unified_row)
     );
 
-    let split =
-        crate::ui::app::events::hunk_reveal(&marks[1], crate::diff::DiffLayout::Split, None);
-    let crate::ui::Cmd::RevealHunk { row, nav, .. } = split else {
+    let split = crate::ui::app::events::hunk_reveal(
+        &parsed,
+        &marks[1],
+        Some(1),
+        crate::ui::nav::FileView::SplitRight,
+        None,
+    );
+    let crate::ui::Cmd::RevealHunk { row, nav, side, .. } = split else {
         panic!("split reveal");
     };
     assert_eq!(nav, Some(marks[1].line));
+    assert_eq!(side, Some(1));
     assert_eq!(
         super::document::scrolled_row(row, parsed.rows.len()),
         Some(marks[1].split_row)
@@ -632,8 +640,10 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
             break;
         };
         let cmd = crate::ui::app::events::hunk_reveal(
+            &parsed,
             mark,
-            crate::diff::DiffLayout::Unified,
+            None,
+            crate::ui::nav::FileView::Unified,
             Some(&unified),
         );
         let crate::ui::Cmd::RevealHunk { line, row, .. } = cmd else {
@@ -657,8 +667,13 @@ fn next_on_a_full_file_diff_leaves_the_first_hunk() {
         unified.rows[landed[2].1].text,
         "pub const MAX_BODY_CHECKS: usize = 100;"
     );
-    let split =
-        crate::ui::app::events::hunk_reveal(&marks[1], crate::diff::DiffLayout::Split, None);
+    let split = crate::ui::app::events::hunk_reveal(
+        &parsed,
+        &marks[1],
+        Some(1),
+        crate::ui::nav::FileView::SplitRight,
+        None,
+    );
     let crate::ui::Cmd::RevealHunk { row, .. } = split else {
         panic!("split reveal");
     };
@@ -904,6 +919,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
         highlight_line: None,
+        highlight_side: None,
         scroll_line: None,
         scroll_row: None,
         scroll_policy: crate::ui::ScrollPolicy::IfOffscreen,
@@ -1916,6 +1932,7 @@ fn paint_marked_row(
         code: &mut code,
         pointer: super::pointer::pointer_frame(ui.ctx()),
         line: None,
+        line_side: None,
         index: None,
         tab_id: 1,
         occurrence: None,
@@ -2271,4 +2288,78 @@ fn diff_cache_matches_fresh_models_and_viewer_layout_reuses_cache_across_frames(
     let file_layout =
         std::sync::Arc::clone(&app.code.viewer_layout.as_ref().expect("cached").layout);
     assert!(!std::sync::Arc::ptr_eq(&with_note, &file_layout));
+}
+
+#[test]
+fn split_highlight_matches_only_active_pane_and_unified_matches_single_pane() {
+    use super::row::line_highlight_matches;
+    use crate::diff::DiffLayout;
+
+    // Right pane active (Some(1)): highlights right line 8 only, never left line 8.
+    assert!(
+        line_highlight_matches(DiffLayout::Split, 1, Some(8), Some(1), Some(8)),
+        "right pane should highlight matching line when right side is active"
+    );
+    assert!(
+        !line_highlight_matches(DiffLayout::Split, 0, Some(8), Some(1), Some(8)),
+        "left pane must not highlight line 8 when right side is active"
+    );
+
+    // Left pane active (Some(0)): highlights left line 5 only, never right line 5.
+    assert!(
+        line_highlight_matches(DiffLayout::Split, 0, Some(5), Some(0), Some(5)),
+        "left pane should highlight matching line when left side is active"
+    );
+    assert!(
+        !line_highlight_matches(DiffLayout::Split, 1, Some(5), Some(0), Some(5)),
+        "right pane must not highlight line 5 when left side is active"
+    );
+
+    // Unspecified side defaults to the right (review) pane in split mode.
+    assert!(
+        line_highlight_matches(DiffLayout::Split, 1, Some(4), None, Some(4)),
+        "unspecified side in split mode defaults to review pane"
+    );
+    assert!(
+        !line_highlight_matches(DiffLayout::Split, 0, Some(4), None, Some(4)),
+        "unspecified side in split mode must not highlight base pane"
+    );
+
+    // Unified / single-pane views ignore split side targeting.
+    assert!(
+        line_highlight_matches(DiffLayout::Unified, 0, Some(8), Some(1), Some(8)),
+        "unified view highlights matching line regardless of side hint"
+    );
+    assert!(
+        line_highlight_matches(DiffLayout::Unified, 0, Some(8), None, Some(8)),
+        "unified view highlights matching line with no side hint"
+    );
+}
+
+#[test]
+fn diff_row_for_side_line_is_strict_per_split_pane() {
+    let diff = "\
+@@ -1,2 +1,5 @@
+ keep
++add 2
++add 3
++add 4
+ tail
+";
+    let parsed = crate::diff::parse_unified(diff);
+    let unified = crate::diff::unified_model(&parsed.lines);
+    // Line 5 exists only on the right side (left ends at line 2).
+    assert_eq!(
+        super::diff_row_for_side_line(&parsed, &unified, 5, crate::ui::DiffMode::Split, Some(1)),
+        Some(5)
+    );
+    assert_eq!(
+        super::diff_row_for_side_line(&parsed, &unified, 5, crate::ui::DiffMode::Split, Some(0)),
+        None
+    );
+    // Unspecified preferred_side retains fallback behavior.
+    assert_eq!(
+        super::diff_row_for_side_line(&parsed, &unified, 5, crate::ui::DiffMode::Split, None),
+        Some(5)
+    );
 }

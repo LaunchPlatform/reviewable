@@ -264,6 +264,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
         highlight_line: None,
+        highlight_side: None,
         scroll_line: None,
         scroll_row: None,
         scroll_policy: crate::ui::ScrollPolicy::IfOffscreen,
@@ -377,12 +378,14 @@ impl crate::ui::ReviewApp {
         self.gutter = None;
         self.occurrence = None;
         self.hunk_at = 0;
+        self.hunk_index = None;
         self.jump = None;
         self.jump_span = None;
         self.draft = None;
         self.note_flags.draft_scroll = false;
         self.note_flags.draft_focus = false;
         self.nav = crate::ui::nav::NavState::new();
+        self.nav.sync_diff_layout(self.diff_mode);
         self.nav_notice = None;
         self.error = load_error.or(index_error);
         if let Some(path) = split_file {
@@ -651,6 +654,7 @@ impl crate::ui::ReviewApp {
                     };
                     session.center = Center::diff(path.to_owned(), parsed, origin);
                     session.highlight_line = scroll_to;
+                    session.highlight_side = None;
                     session.scroll_line = scroll_to;
                     session.scroll_row = None;
                     let landed = if scroll_to.is_some() {
@@ -666,6 +670,7 @@ impl crate::ui::ReviewApp {
                     self.jump_span = None;
                     if !self.restoring {
                         self.hunk_at = 0;
+                        self.hunk_index = None;
                     }
                 }
                 self.start_highlight();
@@ -703,6 +708,7 @@ impl crate::ui::ReviewApp {
                     };
                     session.center = Center::file(rel.to_owned(), loaded.lines, extent);
                     session.highlight_line = scroll_to;
+                    session.highlight_side = None;
                     session.scroll_line = scroll_to;
                     session.scroll_row = None;
                     let landed = if scroll_to.is_some() {
@@ -716,6 +722,9 @@ impl crate::ui::ReviewApp {
                 self.jump = None;
                 if scroll_to.is_none() {
                     self.jump_span = None;
+                    if !self.restoring {
+                        self.hunk_index = None;
+                    }
                 }
                 self.error = None;
                 self.start_highlight();

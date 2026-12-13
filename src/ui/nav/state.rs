@@ -515,6 +515,21 @@ impl NavState {
         }
     }
 
+    /// Clears the line cursor when switching to an empty diff side or freshly opened file.
+    pub(in crate::ui) fn clear_file_cursor(&mut self) {
+        self.line_cursor = 0;
+        self.visual_anchor = None;
+        self.pending_g_at = None;
+        if self.level == NavLevel::Selection {
+            self.level = NavLevel::Line;
+        }
+    }
+
+    /// Updates the current line cursor without dropping an active visual selection.
+    pub(in crate::ui) fn set_line_cursor(&mut self, line: u32) {
+        self.line_cursor = line.max(1);
+    }
+
     /// Records whether the pointer is over the floating map so auto-hide pauses on hover.
     pub(in crate::ui) fn set_hover(&mut self, hover: NavHover, now: f64) {
         match hover {
@@ -584,9 +599,7 @@ impl NavState {
         self.visual_anchor = None;
         self.visual_commit_anchor = None;
         self.pending_g_at = None;
-        if let Some(target_line) = line {
-            self.line_cursor = target_line.max(1);
-        }
+        self.line_cursor = line.map_or(0, |target_line| target_line.max(1));
     }
 
     /// Syncs navigation state after a mouse click on a diff hunk in the hunk bar.
@@ -596,6 +609,7 @@ impl NavState {
         self.visual_anchor = None;
         self.visual_commit_anchor = None;
         self.pending_g_at = None;
+        self.line_cursor = 0;
     }
 
     /// Clears transient visual selection and hides the floating HUD when leaving Zen mode.
@@ -889,17 +903,24 @@ impl NavState {
                 if ctx.active_file.is_none() && ctx.files.is_empty() {
                     return None;
                 }
-                self.start_transition(TransitionKind::LevelIn, now);
                 if ctx.hunks.is_empty() {
+                    if ctx.line_count == 0 {
+                        return None;
+                    }
+                    self.start_transition(TransitionKind::LevelIn, now);
                     self.level = NavLevel::Line;
                     let line = self.sync_line_cursor(ctx);
                     Some(NavEffect::FocusLine(line))
                 } else {
+                    self.start_transition(TransitionKind::LevelIn, now);
                     self.level = NavLevel::Hunk;
                     Some(NavEffect::RevealHunk(ctx.active_hunk.unwrap_or(0)))
                 }
             }
             NavLevel::Hunk => {
+                if ctx.line_count == 0 {
+                    return None;
+                }
                 self.level = NavLevel::Line;
                 self.start_transition(TransitionKind::LevelIn, now);
                 let line = Self::active_hunk_anchor_line(ctx);
@@ -1026,16 +1047,22 @@ impl NavState {
     fn active_hunk_anchor_line(ctx: &NavContext<'_>) -> u32 {
         let active_hunk = ctx.hunks.get(ctx.active_hunk.unwrap_or(0));
         let active_inside_hunk = active_hunk.is_some_and(|hunk| {
-            ctx.active_line >= hunk.line
+            hunk.line > 0
+                && ctx.active_line >= hunk.line
                 && nearest_hunk_index(ctx.hunks, ctx.active_line) == ctx.active_hunk
         });
-        if active_inside_hunk {
+        let raw = if active_inside_hunk {
             ctx.active_line
         } else {
             active_hunk
                 .map(|hunk| hunk.line)
                 .filter(|line| *line > 0)
                 .unwrap_or_else(|| ctx.active_line.max(1))
+        };
+        if ctx.line_count > 0 {
+            raw.clamp(1, ctx.line_count)
+        } else {
+            raw
         }
     }
 
@@ -1058,18 +1085,31 @@ impl NavState {
                 let from_view = self.file_view;
                 let anchor_line = match self.level {
                     NavLevel::Line => {
-                        if self.line_cursor > 0 {
+                        if ctx.line_count == 0 {
+                            0
+                        } else if self.line_cursor > 0 {
                             self.line_cursor
                         } else {
                             ctx.active_line.max(1)
                         }
                     }
-                    _ => Self::active_hunk_anchor_line(ctx),
+                    _ => {
+                        if ctx.line_count == 0 {
+                            0
+                        } else {
+                            Self::active_hunk_anchor_line(ctx)
+                        }
+                    }
                 };
                 self.file_view = self.file_view.step(step);
                 self.visual_anchor = None;
                 self.line_cursor = anchor_line;
-                let focus_hunk = nearest_hunk_index(ctx.hunks, anchor_line);
+                let focus_hunk = match self.level {
+                    NavLevel::Hunk => ctx
+                        .active_hunk
+                        .or_else(|| (!ctx.hunks.is_empty()).then_some(0)),
+                    _ => nearest_hunk_index(ctx.hunks, anchor_line),
+                };
                 Some(NavEffect::SetFileView {
                     view: self.file_view,
                     from_view,
@@ -1102,6 +1142,8 @@ impl NavState {
             NavLevel::Line => {
                 if self.visual_anchor.is_some() {
                     self.visual_anchor = None;
+                    None
+                } else if ctx.line_count == 0 {
                     None
                 } else {
                     let line = self.sync_line_cursor(ctx);
@@ -1253,10 +1295,10 @@ impl NavState {
     }
 
     fn move_lines_by(&mut self, delta: i64, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
-        if self.level != NavLevel::Line {
+        if self.level != NavLevel::Line || ctx.line_count == 0 {
             return None;
         }
-        let max_line = ctx.line_count.max(1);
+        let max_line = ctx.line_count;
         let current = i64::from(self.sync_line_cursor(ctx));
         let clamped = (current + delta).clamp(1, i64::from(max_line));
         let target = u32::try_from(clamped).unwrap_or(max_line);
@@ -1264,10 +1306,10 @@ impl NavState {
     }
 
     fn move_to_line(&mut self, target: u32, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
-        if self.level != NavLevel::Line {
+        if self.level != NavLevel::Line || ctx.line_count == 0 {
             return None;
         }
-        let max_line = ctx.line_count.max(1);
+        let max_line = ctx.line_count;
         let clamped = target.clamp(1, max_line);
         let prev = self.sync_line_cursor(ctx);
         if clamped != prev {
@@ -1356,9 +1398,10 @@ impl NavState {
                 chain.push(project);
                 chain.push(target);
                 chain.push(file);
-                if let Some(hunk) = ctx.hunks.get(ctx.active_hunk.unwrap_or(0)) {
+                let active_idx = ctx.active_hunk.unwrap_or(0);
+                if let Some(hunk) = ctx.hunks.get(active_idx) {
                     chain.push(NavNodeLabel {
-                        title: format!("{file_name}:{}", hunk.line),
+                        title: format_hunk_title(Some(file_name), hunk.line, active_idx),
                         detail: Some("hunk".to_owned()),
                         stat: None,
                         key_hint: None,
@@ -1513,11 +1556,9 @@ impl NavState {
         let items: Vec<WindowItem> = ctx
             .hunks
             .iter()
-            .map(|hunk| {
-                let title = file_prefix.map_or_else(
-                    || format!("line {}", hunk.line),
-                    |name| format!("{name}:{}", hunk.line),
-                );
+            .enumerate()
+            .map(|(index, hunk)| {
+                let title = format_hunk_title(file_prefix, hunk.line, index);
                 let detail = (!hunk.summary.is_empty()).then(|| short_text(hunk.summary, 28));
                 WindowItem::plain(title, detail)
             })
@@ -1582,8 +1623,17 @@ impl NavState {
         Vec<NavNodeLabel>,
         bool,
     ) {
+        if ctx.line_count == 0 {
+            let cur = NavNodeLabel {
+                title: "No lines".to_owned(),
+                detail: Some("empty side".to_owned()),
+                stat: None,
+                key_hint: None,
+            };
+            return (Vec::new(), false, cur, Vec::new(), false);
+        }
         let file_prefix = ctx.active_file.map(short_file_name);
-        let max_line = ctx.line_count.max(1);
+        let max_line = ctx.line_count;
         let cur_line = if self.line_cursor == 0 {
             ctx.active_line.clamp(1, max_line)
         } else {
@@ -1752,6 +1802,9 @@ impl NavState {
             }
             NavLevel::File => self.file_child_preview(ctx),
             NavLevel::Hunk => {
+                if ctx.line_count == 0 {
+                    return (None, false);
+                }
                 let file_name = ctx.active_file.map(short_file_name);
                 let line = Self::active_hunk_anchor_line(ctx);
                 let title = file_name
@@ -1802,10 +1855,13 @@ impl NavState {
             .or_else(|| ctx.files.first().map(|f| f.path))
             .map(short_file_name);
         if ctx.hunks.is_empty() {
+            if ctx.line_count == 0 {
+                return (None, false);
+            }
             let line = if self.line_cursor == 0 {
-                ctx.active_line.max(1)
+                ctx.active_line.clamp(1, ctx.line_count)
             } else {
-                self.line_cursor
+                self.line_cursor.clamp(1, ctx.line_count)
             };
             let title =
                 file_name.map_or_else(|| format!("line {line}"), |name| format!("{name}:{line}"));
@@ -1822,12 +1878,7 @@ impl NavState {
             let active = ctx.active_hunk.unwrap_or(0);
             let title = ctx.hunks.get(active).map_or_else(
                 || "No changes".to_owned(),
-                |hunk| {
-                    file_name.map_or_else(
-                        || format!("line {}", hunk.line),
-                        |name| format!("{name}:{}", hunk.line),
-                    )
-                },
+                |hunk| format_hunk_title(file_name, hunk.line, active),
             );
             let detail = match ctx.hunks.len() {
                 1 => Some("1 hunk".to_owned()),
@@ -2111,10 +2162,21 @@ fn short_text(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn format_hunk_title(file_name: Option<&str>, line: u32, index: usize) -> String {
+    if line == 0 {
+        return format!("hunk {}", index + 1);
+    }
+    file_name.map_or_else(|| format!("line {line}"), |name| format!("{name}:{line}"))
+}
+
 fn nearest_hunk_index(hunks: &[HunkItem<'_>], target_line: u32) -> Option<usize> {
+    if target_line == 0 {
+        return None;
+    }
     hunks
         .iter()
         .enumerate()
+        .filter(|(_, hunk)| hunk.line > 0)
         .min_by_key(|(_, hunk)| hunk.line.abs_diff(target_line))
         .map(|(idx, _)| idx)
 }
@@ -3277,6 +3339,109 @@ mod tests {
         assert_eq!(
             commit_file_stack.context.as_deref(),
             Some("nav/state.rs · 1234567")
+        );
+    }
+
+    #[test]
+    fn empty_side_hides_line_entry_and_shows_no_lines_placeholder() {
+        let branches = plain_branches(&["main"]);
+        let hunks = [HunkItem {
+            line: 0,
+            summary: "fn added()",
+        }];
+        let files = [FileItem {
+            path: "src/new.rs",
+            stat: FileStat::Lines {
+                added: 4,
+                removed: 0,
+            },
+        }];
+        let mut ctx = sample_ctx(&branches, &[], &files);
+        ctx.hunks = &hunks;
+        ctx.active_file = Some("src/new.rs");
+        ctx.active_hunk = Some(0);
+        ctx.line_count = 0;
+        ctx.active_line = 0;
+
+        let mut nav = NavState::new();
+        nav.reveal_at(1.0);
+        assert_eq!(
+            nav.on_key(NavKey::L, &ctx, 1.05),
+            Some(NavEffect::RevealHunk(0))
+        );
+        assert_eq!(nav.level(), NavLevel::Hunk);
+
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let hunk_model = nav.model(&ctx, 1.1, anchor, None).expect("hud visible");
+        assert_eq!(hunk_model.current.title, "hunk 1");
+        assert!(
+            hunk_model.child.is_none(),
+            "empty side must not advertise L -> lines preview"
+        );
+        assert_eq!(
+            nav.on_key(NavKey::L, &ctx, 1.15),
+            None,
+            "pressing L at hunk on empty side must stay at hunk"
+        );
+        assert_eq!(nav.level(), NavLevel::Hunk);
+
+        // Enter Line mode on a populated side, then switch to an empty side.
+        let mut populated = ctx;
+        populated.line_count = 4;
+        populated.active_line = 1;
+        let _ = nav.on_key(NavKey::L, &populated, 1.2);
+        assert_eq!(nav.level(), NavLevel::Line);
+
+        let empty_line_model = nav.model(&ctx, 1.25, anchor, None).expect("hud visible");
+        assert_eq!(empty_line_model.current.title, "No lines");
+        assert_eq!(
+            empty_line_model.current.detail.as_deref(),
+            Some("empty side")
+        );
+        assert_eq!(nav.on_key(NavKey::J, &ctx, 1.3), None);
+        assert_eq!(nav.on_key(NavKey::K, &ctx, 1.35), None);
+        assert_eq!(nav.on_key(NavKey::V, &ctx, 1.4), None);
+    }
+
+    #[test]
+    fn cycle_view_at_hunk_preserves_active_hunk_index_even_when_lines_collide() {
+        let branches = plain_branches(&["main"]);
+        let hunks = [
+            HunkItem {
+                line: 0,
+                summary: "first",
+            },
+            HunkItem {
+                line: 0,
+                summary: "second",
+            },
+        ];
+        let files = [FileItem {
+            path: "src/new.rs",
+            stat: FileStat::Lines {
+                added: 8,
+                removed: 0,
+            },
+        }];
+        let mut ctx = sample_ctx(&branches, &[], &files);
+        ctx.hunks = &hunks;
+        ctx.active_file = Some("src/new.rs");
+        ctx.active_hunk = Some(1);
+        ctx.line_count = 0;
+        ctx.active_line = 0;
+
+        let mut nav = NavState::new();
+        let _ = nav.on_key(NavKey::L, &ctx, 1.0);
+        assert_eq!(nav.level(), NavLevel::Hunk);
+        let effect = nav.on_key(NavKey::Tab, &ctx, 1.1);
+        assert_eq!(
+            effect,
+            Some(NavEffect::SetFileView {
+                view: FileView::SplitRight,
+                from_view: FileView::Unified,
+                anchor_line: 0,
+                focus_hunk: Some(1),
+            })
         );
     }
 }

@@ -89,6 +89,7 @@ pub(super) struct PaintEnv<'a> {
     code: &'a mut CodeState,
     pointer: PointerFrame,
     line: Option<u32>,
+    line_side: Option<u8>,
     index: Option<&'a SymbolIndex>,
     tab_id: u64,
     occurrence: Option<&'a str>,
@@ -257,10 +258,12 @@ fn paint_center_body(
                 (diff_layout == crate::diff::DiffLayout::Unified).then_some(&cache.unified);
             crate::ui::app::events::hunk_bar(
                 ui,
+                parsed,
                 &cache.hunk_marks,
                 unified_for_hunk,
                 hunk_at,
                 diff_layout,
+                env.nav_split_focus,
                 cmds,
             );
             show_diff(
@@ -351,6 +354,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code,
         pointer: pointer_frame(ui.ctx()),
         line: session.highlight_line,
+        line_side: session.highlight_side,
         index: session.index_ready.then_some(&session.index),
         pulse,
         nav_line_pulse,
@@ -793,23 +797,17 @@ pub(super) fn diff_row_for_side_line(
     preferred_side: Option<u8>,
 ) -> Option<u32> {
     let index = if mode == DiffMode::Split {
-        if preferred_side == Some(0) {
-            parsed
+        match preferred_side {
+            Some(0) => parsed.rows.iter().position(|row| row.left_no == Some(line)),
+            Some(1) => parsed
                 .rows
                 .iter()
-                .position(|row| row.left_no == Some(line))
-                .or_else(|| {
-                    parsed
-                        .rows
-                        .iter()
-                        .position(|row| row.right_no == Some(line))
-                })
-        } else {
-            parsed
+                .position(|row| row.right_no == Some(line)),
+            _ => parsed
                 .rows
                 .iter()
                 .position(|row| row.right_no == Some(line))
-                .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line)))
+                .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line))),
         }
     } else {
         crate::diff::unified_row_for_line(unified, line)

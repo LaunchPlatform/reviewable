@@ -17,6 +17,23 @@ pub(crate) struct DiffLine {
     pub(crate) text: String,
 }
 
+/// Which side of a diff a line number or highlight belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffSide {
+    /// Base / before-modification side (left split pane).
+    Left,
+    /// Review / after-modification side (right split pane or unified view).
+    Right,
+}
+
+/// Direction hint when snapping a line number onto the closest line present on one diff side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineStepDir {
+    Forward,
+    Backward,
+    Nearest,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SplitRow {
     pub(crate) left_kind: Option<LineKind>,
@@ -25,6 +42,99 @@ pub(crate) struct SplitRow {
     pub(crate) right_kind: Option<LineKind>,
     pub(crate) right_no: Option<u32>,
     pub(crate) right_text: Option<String>,
+}
+
+impl SplitRow {
+    pub(crate) const fn line_no(&self, side: DiffSide) -> Option<u32> {
+        match side {
+            DiffSide::Left => self.left_no,
+            DiffSide::Right => self.right_no,
+        }
+    }
+}
+
+/// Line number on `side` at `row_index`, or on the closest neighboring split row that has one.
+/// Returns `None` when `side` has no lines anywhere in `rows` (for example, the left side of a
+/// newly added file or the right side of a deleted file).
+pub(crate) fn split_row_line_for_side(
+    rows: &[SplitRow],
+    row_index: usize,
+    side: DiffSide,
+) -> Option<u32> {
+    if let Some(exact) = rows.get(row_index).and_then(|row| row.line_no(side)) {
+        return Some(exact);
+    }
+    rows.iter()
+        .enumerate()
+        .filter_map(|(idx, row)| {
+            row.line_no(side)
+                .map(|no| (idx.abs_diff(row_index), idx, no))
+        })
+        .min_by_key(|(dist, idx, _)| (*dist, *idx < row_index))
+        .map(|(_, _, no)| no)
+}
+
+/// Highest source line number present on `side` of `parsed`, or `None` when `side` is empty.
+pub(crate) fn diff_side_max_line(parsed: &ParsedDiff, side: DiffSide) -> Option<u32> {
+    parsed
+        .lines
+        .iter()
+        .filter_map(|line| match side {
+            DiffSide::Left => line.old_no,
+            DiffSide::Right => line.new_no,
+        })
+        .max()
+}
+
+/// True when `parsed` contains a painted split row carrying `line` on `side`.
+pub(crate) fn diff_side_has_line(parsed: &ParsedDiff, line: u32, side: DiffSide) -> bool {
+    parsed
+        .rows
+        .iter()
+        .any(|row| row.line_no(side) == Some(line))
+}
+
+/// Nearest source line number present on `side` of `parsed` to `target`.
+pub(crate) fn diff_side_nearest_line(
+    parsed: &ParsedDiff,
+    target: u32,
+    side: DiffSide,
+) -> Option<u32> {
+    parsed
+        .rows
+        .iter()
+        .filter_map(|row| row.line_no(side))
+        .min_by_key(|no| no.abs_diff(target))
+}
+
+/// Resolves `target` to a line present on `side` of `parsed`, stepping across `@@` gaps in
+/// `dir` when the diff is not contiguous.
+pub(crate) fn diff_side_snap_line(
+    parsed: &ParsedDiff,
+    target: u32,
+    side: DiffSide,
+    dir: LineStepDir,
+) -> Option<u32> {
+    if diff_side_has_line(parsed, target, side) {
+        return Some(target);
+    }
+    match dir {
+        LineStepDir::Forward => parsed
+            .rows
+            .iter()
+            .filter_map(|row| row.line_no(side))
+            .filter(|no| *no >= target)
+            .min()
+            .or_else(|| diff_side_nearest_line(parsed, target, side)),
+        LineStepDir::Backward => parsed
+            .rows
+            .iter()
+            .filter_map(|row| row.line_no(side))
+            .filter(|no| *no <= target)
+            .max()
+            .or_else(|| diff_side_nearest_line(parsed, target, side)),
+        LineStepDir::Nearest => diff_side_nearest_line(parsed, target, side),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,7 +363,7 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
         last_new: None,
         last_old: None,
         pending_label: None,
-        in_change: false,
+        region: ChangeRegion::Outside,
         section_had_change: false,
         context_only: None,
     };
@@ -267,16 +377,28 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
         };
         let broken = build.number_break(line);
         if matches!(line.kind, LineKind::Added | LineKind::Removed) {
-            if !build.in_change || broken {
+            if build.region == ChangeRegion::Outside || broken {
                 build.context_only = None;
                 build.push_at(index, number);
-                build.in_change = true;
+                build.region = if line.new_no.is_some() {
+                    ChangeRegion::HasNew
+                } else {
+                    ChangeRegion::RemovedOnly
+                };
                 build.section_had_change = true;
             } else {
                 build.extend_last(index);
+                if build.region == ChangeRegion::RemovedOnly
+                    && let Some(new_no) = line.new_no
+                {
+                    if let Some(last) = build.marks.last_mut() {
+                        last.line = new_no;
+                    }
+                    build.region = ChangeRegion::HasNew;
+                }
             }
         } else if line.kind == LineKind::Context {
-            build.in_change = false;
+            build.region = ChangeRegion::Outside;
             if broken && !build.section_had_change {
                 build.flush_context_only(lines);
             }
@@ -290,13 +412,20 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
     build.marks
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChangeRegion {
+    Outside,
+    RemovedOnly,
+    HasNew,
+}
+
 struct HunkBuild {
     marks: Vec<HunkMark>,
     rows: VisibleRows,
     last_new: Option<u32>,
     last_old: Option<u32>,
     pending_label: Option<String>,
-    in_change: bool,
+    region: ChangeRegion,
     section_had_change: bool,
     /// First unchanged line of a header section that has no edits yet.
     context_only: Option<usize>,
@@ -306,7 +435,7 @@ impl HunkBuild {
     fn begin_header(&mut self, lines: &[DiffLine], label: String) {
         self.flush_context_only(lines);
         self.pending_label = Some(label);
-        self.in_change = false;
+        self.region = ChangeRegion::Outside;
         self.section_had_change = false;
         self.context_only = None;
         self.last_new = None;
@@ -1295,6 +1424,118 @@ diff --git a/a.rs b/a.rs
             hunk_scroll_end_row(&marks[1], DiffLayout::Split)
                 - hunk_scroll_row(&marks[1], DiffLayout::Split),
             2
+        );
+    }
+
+    #[test]
+    fn hunk_marks_uses_new_line_for_shifted_replacement_region() {
+        let diff = "\
+@@ -1,6 +1,9 @@
+ ctx 1
++ins 2
++ins 3
++ins 4
+ ctx 5
+-old 3
+-old 4
++new 6
++new 7
+ ctx 8
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].line, 2);
+        // Replacement hunk replaces old lines 3..=4 with new lines 6..=7.
+        // `mark.line` must point at the first new-side line (6), not old line 3.
+        assert_eq!(marks[1].line, 6);
+        assert_eq!(
+            super::split_row_line_for_side(&parsed.rows, marks[1].split_row, super::DiffSide::Left),
+            Some(3)
+        );
+        assert_eq!(
+            super::split_row_line_for_side(
+                &parsed.rows,
+                marks[1].split_row,
+                super::DiffSide::Right
+            ),
+            Some(6)
+        );
+    }
+
+    #[test]
+    fn diff_side_helpers_handle_asymmetric_empty_and_gapped_diffs() {
+        let gapped = "\
+@@ -1,3 +1,3 @@
+ a
+-b
++B
+ c
+@@ -30,3 +35,3 @@
+ x
+-y
++Y
+ z
+";
+        let parsed = parse_unified(gapped);
+        assert_eq!(
+            super::diff_side_max_line(&parsed, super::DiffSide::Left),
+            Some(32)
+        );
+        assert_eq!(
+            super::diff_side_max_line(&parsed, super::DiffSide::Right),
+            Some(37)
+        );
+        assert!(
+            !super::diff_side_has_line(&parsed, 10, super::DiffSide::Right),
+            "line inside @@ gap must not report as present"
+        );
+        assert_eq!(
+            super::diff_side_snap_line(
+                &parsed,
+                4,
+                super::DiffSide::Right,
+                super::LineStepDir::Forward
+            ),
+            Some(35)
+        );
+        assert_eq!(
+            super::diff_side_snap_line(
+                &parsed,
+                34,
+                super::DiffSide::Right,
+                super::LineStepDir::Backward
+            ),
+            Some(3)
+        );
+        assert_eq!(
+            super::diff_side_snap_line(
+                &parsed,
+                4,
+                super::DiffSide::Left,
+                super::LineStepDir::Forward
+            ),
+            Some(30)
+        );
+
+        let added_only = "\
+@@ -0,0 +1,3 @@
++one
++two
++three
+";
+        let parsed_added = parse_unified(added_only);
+        assert_eq!(
+            super::diff_side_max_line(&parsed_added, super::DiffSide::Left),
+            None
+        );
+        assert_eq!(
+            super::diff_side_max_line(&parsed_added, super::DiffSide::Right),
+            Some(3)
+        );
+        assert_eq!(
+            super::split_row_line_for_side(&parsed_added.rows, 1, super::DiffSide::Left),
+            None
         );
     }
 }

@@ -217,9 +217,11 @@ impl super::ReviewApp {
         } else {
             DiffMode::Unified
         };
+        self.nav.sync_diff_layout(self.diff_mode);
         self.split_ratio = view.split_ratio;
         self.split_path.clone_from(&view.path);
         self.hunk_at = view.hunk_at;
+        self.hunk_index = None;
         self.jump_span = None;
         if self.session.is_some() {
             self.assign_compare(&view.base, &view.review, view.compare);
@@ -229,6 +231,7 @@ impl super::ReviewApp {
                     if let Some(session) = &mut self.session {
                         session.center = Center::None;
                         session.highlight_line = None;
+                        session.highlight_side = None;
                         session.scroll_line = None;
                         session.scroll_row = None;
                         session.land_name.clear();
@@ -253,6 +256,7 @@ impl super::ReviewApp {
                             && let Some(session) = &mut self.session
                         {
                             session.highlight_line = Some(view.line);
+                            session.highlight_side = None;
                             session.land_name.clone_from(&view.name);
                         }
                     }
@@ -264,6 +268,7 @@ impl super::ReviewApp {
                         && let Some(session) = &mut self.session
                     {
                         session.highlight_line = Some(view.line);
+                        session.highlight_side = None;
                         session.land_name.clone_from(&view.name);
                     }
                 }
