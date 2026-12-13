@@ -1686,7 +1686,7 @@ impl crate::ui::ReviewApp {
                 if crate::diff::empty_diff_message(parsed).is_some() {
                     return None;
                 }
-                let layout = if self.diff_mode == crate::ui::DiffMode::Split {
+                let layout = if self.paints_split() {
                     crate::diff::DiffLayout::Split
                 } else {
                     crate::diff::DiffLayout::Unified

@@ -878,6 +878,77 @@ fn split_block_column_does_not_cross_the_divider() {
     assert!((right_x + right_w - full).abs() < 0.01);
 }
 
+#[test]
+fn lively_ease_starts_fast_and_settles_past_the_end() {
+    assert!(super::lively_ease(0.0).abs() < 1e-4);
+    assert!((super::lively_ease(1.0) - 1.0).abs() < 1e-4);
+    let early = super::lively_ease(0.15);
+    assert!(
+        early > 0.45,
+        "the pane should be well open by 15% of the time, got {early}"
+    );
+    assert!(
+        super::lively_ease(0.5) > 1.0,
+        "halfway should already be past the resting width"
+    );
+    let mut peak = 0.0_f32;
+    let mut step = 0.0_f32;
+    while step <= 1.0 {
+        peak = peak.max(super::lively_ease(step));
+        step += 0.025;
+    }
+    assert!(
+        (1.04..1.12).contains(&peak),
+        "the settle past the end should stay small, peak {peak}"
+    );
+}
+
+#[test]
+fn split_columns_collapse_match_and_overshoot() {
+    let full = 800.0;
+    let ratio = 0.4;
+    let rest = super::split_columns(full, ratio, 1.0);
+    let inner = full - super::SPLIT_GAP;
+    let left = super::split_left_width(inner, ratio);
+    assert!((rest.left - left).abs() < 0.01);
+    assert!((rest.gap - super::SPLIT_GAP).abs() < 0.01);
+    assert!((rest.left + rest.gap + rest.right - full).abs() < 0.01);
+    let closed = super::split_columns(full, ratio, 0.0);
+    assert_eq!(closed.left, 0.0);
+    assert_eq!(closed.gap, 0.0);
+    assert!((closed.right - full).abs() < 0.01);
+    let over = super::split_columns(full, ratio, 1.07);
+    assert!(over.left > rest.left + 4.0);
+    assert!(over.right > 20.0);
+    assert!((over.left + over.gap + over.right - full).abs() < 0.5);
+}
+
+#[test]
+fn split_reveal_snaps_then_retargets_from_the_current_width() {
+    let mut reveal = super::SplitReveal::default();
+    let opened = reveal.advance(1.0, 1.0);
+    assert!((opened - 1.0).abs() < 1e-4, "the first sample snaps");
+    assert!(!reveal.moving(1.2));
+    let still = reveal.advance(2.0, 0.0);
+    assert!(
+        (still - 1.0).abs() < 1e-4,
+        "a reverse starts at the width already open"
+    );
+    assert!(reveal.moving(2.0));
+    let at = 2.0 + f64::from(super::SPLIT_REVEAL_SECS) * 0.2;
+    let mid = reveal.advance(at, 0.0);
+    assert!(mid < 0.6, "the close should be underway, got {mid}");
+    assert!(mid > 0.05);
+    let back = reveal.advance(at, 1.0);
+    assert!(
+        (back - mid).abs() < 1e-3,
+        "reversing again continues from {mid}, got {back}"
+    );
+    let done = reveal.advance(4.0, 1.0);
+    assert!((done - 1.0).abs() < 1e-3);
+    assert!(!reveal.moving(4.0));
+}
+
 fn open_file_app() -> crate::ui::ReviewApp {
     let mut app = crate::ui::ReviewApp::new(None);
     let lines: Vec<String> = (0..48)
@@ -1953,6 +2024,7 @@ fn paint_marked_row(
         nav_split_focus: None,
         scroll: None,
         split_ratio: 0.5,
+        split_reveal: 1.0,
         divider_drag: super::SplitDividerState::Idle,
         divider: &mut divider,
         track: &mut track,

@@ -748,7 +748,8 @@ impl crate::ui::ReviewApp {
     /// toggles Unified / Split diff via the center header button.
     ///
     /// The new layout is not painted on the click frame. The next frame opens
-    /// already on that row, with no scroll easing.
+    /// already on that row, with no scroll easing. The left pane then eases
+    /// open or shut.
     pub(super) fn preserve_position_after_mode_button(&mut self, mode: DiffMode) {
         let prev_mode = self.diff_mode;
         let from_view = match (
@@ -1926,6 +1927,128 @@ mod tests {
         assert!(
             (later - landed).abs() < 1.0,
             "the switch must not ease afterward, {landed} -> {later}"
+        );
+    }
+
+    fn paired_pane_widths(app: &ReviewApp) -> Option<(f32, f32)> {
+        let row = app.code.geoms.iter().find_map(|geom| {
+            (geom.side == 0
+                && app
+                    .code
+                    .geoms
+                    .iter()
+                    .any(|peer| peer.row == geom.row && peer.side == 1))
+            .then_some(geom.row)
+        })?;
+        let width = |side: u8| {
+            app.code
+                .geoms
+                .iter()
+                .find(|geom| geom.row == row && geom.side == side)
+                .map(|geom| geom.rect.width())
+        };
+        Some((width(0)?, width(1)?))
+    }
+
+    /// Unified opens the left pane from nothing, with a fast start and a small
+    /// settle past the resting width. Split closes that pane until it is gone.
+    /// Switching panes does not play the same animation.
+    #[test]
+    fn left_pane_eases_open_and_shut() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+        let secs = f64::from(crate::ui::text_view::SPLIT_REVEAL_SECS);
+
+        paint(&mut app, 0.4);
+        assert!(paired_pane_widths(&app).is_none(), "unified has one column");
+
+        app.apply_nav_key(NavKey::Tab, 1.0);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        paint(&mut app, 1.0);
+        let (closed, right) = paired_pane_widths(&app).expect("split rows on the first frame");
+        assert!(closed < 2.0, "the left pane starts closed, width {closed}");
+        assert!(right > 200.0, "the right pane fills the row, width {right}");
+        let scroll_y = app.code.scroll_offset.expect("split scroll").y;
+
+        paint(&mut app, 1.0 + secs * 0.2);
+        let (early, _) = paired_pane_widths(&app).expect("opening");
+        paint(&mut app, 1.0 + secs * 0.62);
+        let (peak, _) = paired_pane_widths(&app).expect("near the settle");
+        paint(&mut app, 1.0 + secs + 0.05);
+        let (rest, _) = paired_pane_widths(&app).expect("resting split");
+        assert!(
+            early > rest * 0.5,
+            "20% of the time should be past halfway, {early} of {rest}"
+        );
+        assert!(
+            peak > rest + 4.0,
+            "the left pane should settle past the end, peak {peak}, rest {rest}"
+        );
+        let settled_scroll = app.code.scroll_offset.expect("settled scroll").y;
+        assert!(
+            (settled_scroll - scroll_y).abs() < 2.0,
+            "opening the pane moved the file, {scroll_y} -> {settled_scroll}"
+        );
+
+        app.apply_nav_key(NavKey::Tab, 2.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        paint(&mut app, 2.0);
+        paint(&mut app, 2.0 + secs * 0.5);
+        let (same, _) = paired_pane_widths(&app).expect("still split");
+        assert!(
+            (same - rest).abs() < 2.0,
+            "switching panes should not resize them, {rest} -> {same}"
+        );
+
+        let mid_at = 3.0 + secs * 0.2;
+        app.apply_nav_key(NavKey::Tab, 3.0);
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        paint(&mut app, 3.0);
+        let (full, _) = paired_pane_widths(&app).expect("still split at the start of the close");
+        assert!(
+            (full - rest).abs() < 2.0,
+            "the close starts from the open pane, {full}"
+        );
+        paint(&mut app, mid_at);
+        let (shrinking, _) = paired_pane_widths(&app).expect("closing");
+        assert!(
+            shrinking < rest * 0.55,
+            "the close should be underway, {shrinking} of {rest}"
+        );
+        app.apply_nav_key(NavKey::ShiftTab, mid_at);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        paint(&mut app, mid_at);
+        let (reversed, _) = paired_pane_widths(&app).expect("reversed");
+        assert!(
+            (reversed - shrinking).abs() < 4.0,
+            "reversing continues from {shrinking}, got {reversed}"
+        );
+        paint(&mut app, mid_at + secs + 0.05);
+        let (reopened, _) = paired_pane_widths(&app).expect("open again");
+        assert!(
+            (reopened - rest).abs() < 2.0,
+            "the pane should finish open, {reopened} vs {rest}"
+        );
+
+        app.apply_nav_key(NavKey::Tab, 5.0);
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        paint(&mut app, 5.0);
+        paint(&mut app, 5.0 + secs + 0.08);
+        assert!(
+            paired_pane_widths(&app).is_none(),
+            "the left pane is gone once the close finishes"
         );
     }
 

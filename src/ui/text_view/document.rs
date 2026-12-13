@@ -2,8 +2,7 @@
 
 use super::PaintEnv;
 use super::ROW_H;
-use super::SPLIT_GAP;
-use super::split_left_width;
+use super::split_columns;
 use super::wheel::CodeWheel;
 use super::wheel::toolbar_scroll_offset;
 use crate::ui::IdentHit;
@@ -117,7 +116,7 @@ pub(super) fn paint_block_strip(
 ) {
     let width = ui.available_width().max(1.0);
     let (_, rect) = ui.allocate_space(egui::vec2(width, placed.height));
-    let visual = block_rect(rect, span, layout, env.split_ratio);
+    let visual = block_rect(rect, span, layout, env.split_ratio, env.split_reveal);
     crate::ui::notes::paint_inline_block(ui, visual, key, &mut env.notes);
 }
 
@@ -126,6 +125,7 @@ fn block_rect(
     span: crate::ui::viewer::BlockSpan,
     layout: crate::diff::DiffLayout,
     ratio: f32,
+    reveal: f32,
 ) -> egui::Rect {
     let crate::ui::viewer::BlockSpan::Pane(side) = span else {
         return inset_block(full);
@@ -133,7 +133,7 @@ fn block_rect(
     if layout != crate::diff::DiffLayout::Split {
         return inset_block(full);
     }
-    let (x, width) = block_column(full.width(), ratio, side);
+    let (x, width) = block_column_at(full.width(), ratio, reveal, side);
     let column = egui::Rect::from_min_size(
         egui::pos2(full.left() + x, full.top()),
         egui::vec2(width, full.height()),
@@ -148,15 +148,18 @@ fn inset_block(rect: egui::Rect) -> egui::Rect {
     rect.shrink2(egui::vec2(2.0, 2.0))
 }
 
-/// Left edge and width of one pane inside a split row of `full` pixels.
+/// Left edge and width of one pane inside a resting split row of `full` pixels.
+#[cfg(test)]
 pub(super) fn block_column(full: f32, ratio: f32, side: u8) -> (f32, f32) {
-    let inner = (full - SPLIT_GAP).max(1.0);
-    let left = split_left_width(inner, ratio);
+    block_column_at(full, ratio, 1.0, side)
+}
+
+fn block_column_at(full: f32, ratio: f32, reveal: f32, side: u8) -> (f32, f32) {
+    let columns = split_columns(full, ratio, reveal);
     if side == 0 {
-        (0.0, left)
+        (0.0, columns.left)
     } else {
-        let x = left + SPLIT_GAP;
-        (x, (inner - left).max(1.0))
+        (columns.left + columns.gap, columns.right)
     }
 }
 

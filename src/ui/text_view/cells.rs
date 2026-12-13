@@ -5,6 +5,7 @@
 
 use super::super::Center;
 use super::super::DiffMode;
+#[cfg(test)]
 use super::SPLIT_GAP;
 use crate::diff::LineKind;
 
@@ -25,9 +26,16 @@ impl PaneFrame {
         }
     }
 
+    /// Resting split panes, with the standard gap.
+    #[cfg(test)]
     pub(super) fn split(viewport: egui::Rect, left_width: f32) -> Self {
+        Self::split_gap(viewport, left_width, SPLIT_GAP)
+    }
+
+    /// Split panes whose gap shrinks with the left pane.
+    pub(super) fn split_gap(viewport: egui::Rect, left_width: f32, gap: f32) -> Self {
         let left_edge = (viewport.left() + left_width.max(0.0)).min(viewport.right());
-        let right_edge = (left_edge + SPLIT_GAP).min(viewport.right());
+        let right_edge = (left_edge + gap.max(0.0)).min(viewport.right());
         Self {
             whole: viewport,
             left: Some(egui::Rect::from_min_max(

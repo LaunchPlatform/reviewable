@@ -122,6 +122,8 @@ impl super::ReviewApp {
             git_split_ratio: 0.5,
             explain_width: 360.0,
             split_ratio: 0.5,
+            split_reveal: super::text_view::SplitReveal::default(),
+            deferred_layout_scroll: None,
             split_path: String::new(),
             split_divider: None,
             split_track: None,
@@ -637,14 +639,71 @@ fn shown_hover_line<'a>(
 }
 
 impl super::ReviewApp {
+    fn paints_split(&self) -> bool {
+        self.diff_mode == DiffMode::Split || self.split_reveal.shown() > 0.0
+    }
+
+    fn advance_split_reveal(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        let target = if self.diff_mode == DiffMode::Split {
+            1.0
+        } else {
+            0.0
+        };
+        self.split_reveal.advance(now, target);
+        if self.split_reveal.moving(now) {
+            ctx.request_repaint();
+        }
+    }
+
+    /// While the left pane is shrinking, the rows on screen are still the split
+    /// rows. Hold that scroller and keep an instant land until the unified rows
+    /// replace them. An expand paints split rows on the first frame, so its land
+    /// applies immediately.
+    fn scroll_for_open_layout(
+        &mut self,
+        scroll: Option<super::ScrollRequest>,
+    ) -> Option<super::ScrollRequest> {
+        let painting_split = self.paints_split();
+        let target_split = self.diff_mode == DiffMode::Split;
+        if painting_split != target_split {
+            if scroll.is_some_and(|request| request.motion.instant()) {
+                self.deferred_layout_scroll = scroll;
+                return Some(
+                    super::ScrollRequest::range(1, 1, super::ScrollPolicy::IfOffscreen)
+                        .with_motion(super::ScrollMotion::Hold),
+                );
+            }
+            return scroll;
+        }
+        if scroll.is_some() {
+            self.deferred_layout_scroll = None;
+            scroll
+        } else {
+            self.deferred_layout_scroll.take()
+        }
+    }
+
     fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<super::ScrollRequest>, f32) {
-        let mode_now = self.diff_mode;
+        let target_mode = self.diff_mode;
+        let paint_mode = if self.paints_split() {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
         let mut motion = super::ScrollMotion::Ease;
         let jump_request = self.session.as_mut().and_then(|session| {
             let preferred_side = session.highlight_side;
             let name = std::mem::take(&mut session.scroll_name);
             let policy = std::mem::take(&mut session.scroll_policy);
             motion = std::mem::take(&mut session.scroll_motion);
+            // A land belongs to the layout being opened. An ease belongs to the
+            // panes still on screen, including while the left pane shrinks.
+            let row_mode = if motion.instant() {
+                target_mode
+            } else {
+                paint_mode
+            };
             if let Some((row, end_row)) = session.scroll_row.take() {
                 session.scroll_line = None;
                 return Some((row, end_row, name, policy));
@@ -655,7 +714,7 @@ impl super::ReviewApp {
                     parsed,
                     &cache.unified,
                     line,
-                    mode_now,
+                    row_mode,
                     preferred_side,
                 )
                 .unwrap_or(1),
@@ -666,7 +725,7 @@ impl super::ReviewApp {
         let jump_key = self
             .session
             .as_ref()
-            .map(|session| super::text_view::view_key(session, self.diff_mode));
+            .map(|session| super::text_view::view_key(session, paint_mode));
         self.begin_frame_selection(ctx);
         // A view switch is already on the line. Do not ease, and do not flash
         // the jump highlight that rides along with an eased scroll.
@@ -848,6 +907,8 @@ impl super::ReviewApp {
             find_scroll
                 .map(|line| super::ScrollRequest::row(line, super::ScrollPolicy::IfOffscreen))
         });
+        let scroll = self.scroll_for_open_layout(scroll);
+        self.code.split_reveal = Some(self.split_reveal.shown());
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let (minimap_flash_line, hunk_flash) = self.active_minimap_hunk_flash(ui.ctx());
         let nav_split_focus = self.nav_split_focus();
@@ -1183,6 +1244,7 @@ impl super::ReviewApp {
         self.frame_time = ui.ctx().input(|input| input.time);
         self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
+        self.advance_split_reveal(ui.ctx());
         self.sync_minimap();
         self.take_global_search_shortcut(ui.ctx());
         let mut cmds = Vec::new();
