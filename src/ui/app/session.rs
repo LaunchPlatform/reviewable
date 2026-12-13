@@ -80,33 +80,73 @@ pub(super) fn ensure_jump_diff(root: &Path, review: &str, path: &str, raw: &str)
     raw.to_owned()
 }
 
+pub(super) enum LoadRepoOutcome {
+    Ready(Box<crate::ui::PreparedRepo>),
+    Error(String),
+    Cancelled,
+}
+
 /// Loads repository metadata, initial comparison, first page of commits, trust state,
-/// and the first changed file's diff. Intended to run on a background worker thread.
-pub(super) fn load_repo_bundle(
+/// and the first changed file's diff while reporting stage progress and checking `cancel`.
+pub(super) fn load_repo_bundle_with_progress<F>(
     path: &Path,
     kind: crate::ui::OpenKind,
-) -> Result<crate::ui::PreparedRepo, String> {
-    if kind == crate::ui::OpenKind::DroppedFolder {
-        crate::ui::drop_overlay::validate_dropped_folder(path)?;
+    cancel: &std::sync::atomic::AtomicBool,
+    mut report: F,
+) -> LoadRepoOutcome
+where
+    F: FnMut(&'static str, f32),
+{
+    let is_cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+    if is_cancelled() {
+        return LoadRepoOutcome::Cancelled;
     }
-    let repo = crate::git::open_repo(path).map_err(|err| err.to_string())?;
+    if kind == crate::ui::OpenKind::DroppedFolder {
+        report("Checking folder…", 0.08);
+        if let Err(err) = crate::ui::drop_overlay::validate_dropped_folder(path) {
+            return LoadRepoOutcome::Error(err);
+        }
+    }
+    if is_cancelled() {
+        return LoadRepoOutcome::Cancelled;
+    }
+    report("Scanning repository…", 0.20);
+    let repo = match crate::git::open_repo(path) {
+        Ok(repo) => repo,
+        Err(err) => return LoadRepoOutcome::Error(err.to_string()),
+    };
+    if is_cancelled() {
+        return LoadRepoOutcome::Cancelled;
+    }
     let root = repo.root.clone();
     let base = repo.default_branch.clone();
     let review = repo.review_branch.clone();
+    report("Comparing branches…", 0.45);
     let (changes, three_dot, compare_note, compare_error) =
         match crate::git::compare(&root, &base, &review) {
             Ok(compared) => (compared.files, compared.three_dot, compared.note, None),
             Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
         };
+    if is_cancelled() {
+        return LoadRepoOutcome::Cancelled;
+    }
+    report("Loading commit history…", 0.70);
     let history = match crate::git::CommitStream::open(&root, &review, INITIAL_COMMITS_LIMIT) {
         Ok((page, stream)) => crate::ui::CommitHistory::from_page(page, stream),
         Err(_) => crate::ui::CommitHistory::default(),
     };
+    if is_cancelled() {
+        return LoadRepoOutcome::Cancelled;
+    }
     let review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
     let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
     let (branch_review_oid, branch_merge_base_oid) = branch_diff_endpoints(&root, &base, &review);
     let trust = crate::analysis::load_trust(&root);
+    if is_cancelled() {
+        return LoadRepoOutcome::Cancelled;
+    }
     let initial_diff = changes.first().map(|first| {
+        report("Loading initial diff…", 0.90);
         let range = if three_dot {
             crate::git::DiffRange::ThreeDot
         } else {
@@ -120,7 +160,10 @@ pub(super) fn load_repo_bundle(
             })
             .map_err(|err| err.to_string())
     });
-    Ok(crate::ui::PreparedRepo {
+    if is_cancelled() {
+        return LoadRepoOutcome::Cancelled;
+    }
+    LoadRepoOutcome::Ready(Box::new(crate::ui::PreparedRepo {
         repo,
         changes,
         three_dot,
@@ -133,7 +176,19 @@ pub(super) fn load_repo_bundle(
         branch_merge_base_oid,
         trust,
         initial_diff,
-    })
+    }))
+}
+
+pub(super) fn load_repo_bundle(
+    path: &Path,
+    kind: crate::ui::OpenKind,
+) -> Result<crate::ui::PreparedRepo, String> {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    match load_repo_bundle_with_progress(path, kind, &cancel, |_, _| {}) {
+        LoadRepoOutcome::Ready(prepared) => Ok(*prepared),
+        LoadRepoOutcome::Error(err) => Err(err),
+        LoadRepoOutcome::Cancelled => Err("Repository load cancelled.".to_owned()),
+    }
 }
 
 fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>, Option<String>) {

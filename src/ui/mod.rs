@@ -19,6 +19,7 @@ mod hover_toolbar;
 mod hunk_bar;
 pub mod kit;
 mod notes;
+mod progress;
 mod sidebar;
 #[cfg(feature = "storybook")]
 pub mod stories;
@@ -151,10 +152,19 @@ struct PreparedRepo {
     initial_diff: Option<Result<InitialDiff, String>>,
 }
 
+enum OpenUpdate {
+    Progress { stage: &'static str, fraction: f32 },
+    Done(Result<Box<PreparedRepo>, String>),
+    Cancelled,
+}
+
 struct OpenWait {
     generation: u64,
-    label: String,
-    rx: mpsc::Receiver<Result<PreparedRepo, String>>,
+    title: String,
+    stage: &'static str,
+    fraction: Option<f32>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<OpenUpdate>,
 }
 
 impl std::fmt::Debug for ReviewApp {
@@ -605,6 +615,7 @@ enum DiffMode {
 enum Cmd {
     OpenPath,
     Drop(drop_overlay::DropOutcome),
+    CancelOpen,
     Browse,
     Refresh,
     SelectBranch(String),

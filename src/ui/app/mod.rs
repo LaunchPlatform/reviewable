@@ -139,7 +139,8 @@ impl super::ReviewApp {
             |ui| {
                 let mut cmd = None;
                 if let Some(opening) = &self.open_wait {
-                    resolving_status(ui, &opening.label, AnalysisActivity::Running);
+                    let note = format!("{} — {}", opening.title, opening.stage);
+                    resolving_status(ui, &note, AnalysisActivity::Running);
                 } else if let Some(error) = &self.error {
                     ui.label(
                         egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)),
@@ -924,6 +925,17 @@ impl super::ReviewApp {
         let (scroll_line, pulse) = self.prepare_frame_jump(ui.ctx());
         let mut cmds = Vec::new();
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
+        if let Some((title, stage, fraction)) = self
+            .open_wait
+            .as_ref()
+            .map(|wait| (wait.title.clone(), wait.stage, wait.fraction))
+        {
+            egui::Panel::top("open-progress")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    events::open_progress_banner(ui, &title, stage, fraction, &mut cmds);
+                });
+        }
         let ask = self
             .session
             .as_ref()
@@ -1854,7 +1866,11 @@ mod drag_and_drop_tests {
         let loading_texts = run_frame(&mut app, &ctx, Vec::new(), Vec::new());
         assert!(
             loading_texts.iter().any(|text| text.contains("Opening ")),
-            "status bar should show loading feedback while opening, got {loading_texts:?}"
+            "progress banner should show loading feedback while opening, got {loading_texts:?}"
+        );
+        assert!(
+            loading_texts.iter().any(|text| text == "Cancel"),
+            "progress banner should show a Cancel button while opening, got {loading_texts:?}"
         );
 
         wait_for_open(&mut app, &ctx);
@@ -1900,6 +1916,45 @@ mod drag_and_drop_tests {
             .expect("second dropped repo should win");
         assert_eq!(session.root, expected_two);
         assert_eq!(app.path_input, expected_two.display().to_string());
+    }
+
+    #[test]
+    fn cancelling_an_in_flight_open_stops_the_worker_and_preserves_the_open_repo() {
+        let repo_one = make_repo("dnd-cancel-keep");
+        let repo_two = make_repo("dnd-cancel-target");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(Some(repo_one.display().to_string()));
+        let expected_one = canonical(&repo_one);
+
+        let _ = run_frame(&mut app, &ctx, Vec::new(), vec![repo_two.to_path_buf()]);
+        let cancel_flag = std::sync::Arc::clone(
+            &app.open_wait
+                .as_ref()
+                .expect("drop should start background open")
+                .cancel,
+        );
+        app.apply(super::Cmd::CancelOpen);
+        assert!(
+            cancel_flag.load(std::sync::atomic::Ordering::Relaxed),
+            "cancelling must signal cooperative cancellation to the worker"
+        );
+        assert!(
+            app.open_wait.is_none(),
+            "progress banner state must dismiss immediately on cancel"
+        );
+
+        let after_cancel = run_frame(&mut app, &ctx, Vec::new(), Vec::new());
+        assert!(
+            !after_cancel.iter().any(|text| text == "Cancel"),
+            "progress banner must no longer paint after cancel"
+        );
+        app.poll_background(&ctx);
+        assert_eq!(
+            app.session.as_ref().expect("original repo stays open").root,
+            expected_one
+        );
+        assert_eq!(app.path_input, expected_one.display().to_string());
+        assert!(app.error.is_none(), "cancel is not an error");
     }
 
     #[test]

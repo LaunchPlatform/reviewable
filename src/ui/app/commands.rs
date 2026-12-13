@@ -23,6 +23,7 @@ impl crate::ui::ReviewApp {
         match cmd {
             Cmd::OpenPath => self.open_input(),
             Cmd::Drop(outcome) => self.apply_drop(outcome),
+            Cmd::CancelOpen => self.cancel_open_repo(),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
             Cmd::SelectBranch(branch) => self.select_branch(branch),

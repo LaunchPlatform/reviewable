@@ -15,6 +15,7 @@ mod folder_picker;
 mod hover_toolbar;
 mod hunk_bar;
 mod notes;
+mod progress;
 mod sidebar;
 mod tab_bar;
 mod trust;
@@ -59,6 +60,7 @@ pub fn all() -> Vec<Story> {
         notes::stories(),
         folder_picker::stories(),
         drop_overlay::stories(),
+        progress::stories(),
         cli_install::stories(),
         about::stories(),
         trust::stories(),

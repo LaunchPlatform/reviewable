@@ -186,29 +186,66 @@ pub(super) fn run_highlight(job: HighlightJob) -> HighlightDone {
     }
 }
 
-fn open_status_label(path: &std::path::Path) -> String {
+fn open_progress_title(path: &std::path::Path) -> String {
     let name = path
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         .filter(|name| !name.is_empty())
         .map_or_else(|| path.display().to_string(), str::to_owned);
-    format!("Opening {name}…")
+    format!("Opening {name}")
 }
 
 impl crate::ui::ReviewApp {
+    pub(super) fn cancel_open_repo(&mut self) {
+        if let Some(wait) = self.open_wait.take() {
+            wait.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.open_generation = self.open_generation.saturating_add(1);
+    }
+
     pub(super) fn start_open_repo(&mut self, path: std::path::PathBuf, kind: crate::ui::OpenKind) {
+        if let Some(previous) = self.open_wait.take() {
+            previous
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         self.open_generation = self.open_generation.saturating_add(1);
         let generation = self.open_generation;
-        let label = open_status_label(&path);
+        let title = open_progress_title(&path);
         self.picker = None;
         self.error = None;
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = std::sync::Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
         let notify = self.repaint_ctx.clone();
         match std::thread::Builder::new()
             .name("reviewable-open".to_owned())
             .spawn(move || {
-                let result = super::session::load_repo_bundle(&path, kind);
-                let _ = tx.send(result);
+                let progress_tx = tx.clone();
+                let progress_notify = notify.clone();
+                let outcome = super::session::load_repo_bundle_with_progress(
+                    &path,
+                    kind,
+                    &worker_cancel,
+                    |stage, fraction| {
+                        let _ =
+                            progress_tx.send(crate::ui::OpenUpdate::Progress { stage, fraction });
+                        if let Some(ctx) = &progress_notify {
+                            ctx.request_repaint();
+                        }
+                    },
+                );
+                let final_msg = match outcome {
+                    super::session::LoadRepoOutcome::Ready(prepared) => {
+                        crate::ui::OpenUpdate::Done(Ok(prepared))
+                    }
+                    super::session::LoadRepoOutcome::Error(err) => {
+                        crate::ui::OpenUpdate::Done(Err(err))
+                    }
+                    super::session::LoadRepoOutcome::Cancelled => crate::ui::OpenUpdate::Cancelled,
+                };
+                let _ = tx.send(final_msg);
                 if let Some(ctx) = notify {
                     ctx.request_repaint();
                 }
@@ -216,7 +253,10 @@ impl crate::ui::ReviewApp {
             Ok(_) => {
                 self.open_wait = Some(crate::ui::OpenWait {
                     generation,
-                    label,
+                    title,
+                    stage: "Starting…",
+                    fraction: Some(0.05),
+                    cancel,
                     rx,
                 });
             }
@@ -228,31 +268,65 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn poll_open(&mut self, ctx: &egui::Context) {
-        let received = {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
             let Some(wait) = &self.open_wait else {
                 return;
             };
-            (wait.generation, wait.rx.try_recv())
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(update) => updates.push(update),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            wait.generation
         };
-        match received {
-            (generation, Ok(result)) => {
-                self.open_wait = None;
-                if generation != self.open_generation {
+
+        for update in updates {
+            match update {
+                crate::ui::OpenUpdate::Progress { stage, fraction } => {
+                    if let Some(wait) = &mut self.open_wait
+                        && wait.generation == generation
+                    {
+                        wait.stage = stage;
+                        wait.fraction = Some(fraction);
+                    }
+                }
+                crate::ui::OpenUpdate::Done(result) => {
+                    self.open_wait = None;
+                    if generation == self.open_generation {
+                        match result {
+                            Ok(prepared) => self.install_prepared(*prepared),
+                            Err(err) => self.error = Some(err),
+                        }
+                    }
+                    ctx.request_repaint();
                     return;
                 }
-                match result {
-                    Ok(prepared) => self.install_prepared(prepared),
-                    Err(err) => self.error = Some(err),
+                crate::ui::OpenUpdate::Cancelled => {
+                    self.open_wait = None;
+                    ctx.request_repaint();
+                    return;
                 }
-                ctx.request_repaint();
             }
-            (_, Err(mpsc::TryRecvError::Empty)) => {
-                ctx.request_repaint_after(Duration::from_millis(40));
-            }
-            (_, Err(mpsc::TryRecvError::Disconnected)) => {
-                self.open_wait = None;
+        }
+
+        if disconnected {
+            self.open_wait = None;
+            if generation == self.open_generation {
                 self.error = Some("Repository loader stopped unexpectedly.".to_owned());
             }
+            ctx.request_repaint();
+            return;
+        }
+
+        if self.open_wait.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
 

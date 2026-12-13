@@ -300,6 +300,25 @@ pub(in crate::ui) fn drop_overlay(ui: &egui::Ui, rect: egui::Rect, preview: &Dro
     crate::ui::drop_overlay::show(ui, &DropOverlayProps { rect, preview });
 }
 
+/// Draws the background repository-open progress banner and queues cancellation when requested.
+pub(in crate::ui) fn open_progress_banner(
+    ui: &mut egui::Ui,
+    title: &str,
+    detail: &str,
+    fraction: Option<f32>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let props = crate::ui::progress::ProgressProps {
+        title,
+        detail,
+        fraction,
+        cancel_label: Some("Cancel"),
+    };
+    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
+        cmds.push(Cmd::CancelOpen);
+    }
+}
+
 /// Maps paths released onto the window into the matching open or error command
 /// without performing filesystem I/O on the UI thread.
 pub(in crate::ui) fn dropped_files(paths: &[PathBuf], cmds: &mut Vec<Cmd>) {
