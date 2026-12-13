@@ -6,6 +6,7 @@ mod diff;
 mod git;
 mod graph;
 mod highlight;
+mod search;
 mod shell;
 mod symbols;
 #[cfg(test)]
