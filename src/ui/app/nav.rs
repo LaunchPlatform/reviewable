@@ -1929,11 +1929,8 @@ mod tests {
     fn line_nav_app() -> ReviewApp {
         let mut app = test_app();
         let lines: Vec<String> = (1..=120).map(|n| format!("let line_{n} = {n};")).collect();
-        app.session.as_mut().expect("session").center = Center::File {
-            path: "src/lib.rs".to_owned(),
-            lines: lines.into(),
-            truncated: false,
-        };
+        app.session.as_mut().expect("session").center =
+            Center::file("src/lib.rs".to_owned(), lines, crate::ui::FileExtent::Full);
         app.apply_nav_key(NavKey::L, 1.0);
         assert_eq!(app.nav.level(), NavLevel::Line);
         app
@@ -2194,11 +2191,11 @@ mod tests {
 ";
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::Diff {
-            path: "src/lib.rs".to_owned(),
-            parsed: crate::diff::parse_unified(diff),
-            fallback: false,
-        };
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            crate::diff::parse_unified(diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
 
         // Tab -> Split right, L -> Hunk, J -> second hunk (old_modified / new_modified).
         app.apply_nav_key(NavKey::Tab, 1.0);
@@ -2298,11 +2295,11 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::Diff {
-            path: "src/lib.rs".to_owned(),
-            parsed: crate::diff::parse_unified(&diff),
-            fallback: false,
-        };
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            crate::diff::parse_unified(&diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
 
         let paint = |app: &mut ReviewApp, time: f64| {
             let input = egui::RawInput {
@@ -2355,11 +2352,11 @@ mod tests {
  ctx_2
 ";
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::Diff {
-            path: "src/lib.rs".to_owned(),
-            parsed: crate::diff::parse_unified(diff),
-            fallback: false,
-        };
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            crate::diff::parse_unified(diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
         app.apply_nav_key(NavKey::Tab, 0.5);
         assert_eq!(app.diff_mode, DiffMode::Split);
         app
@@ -2547,11 +2544,11 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::Diff {
-            path: "src/lib.rs".to_owned(),
-            parsed: crate::diff::parse_unified(&diff),
-            fallback: false,
-        };
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            crate::diff::parse_unified(&diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
 
         let paint = |app: &mut ReviewApp, time: f64| {
             let input = egui::RawInput {
@@ -2626,11 +2623,11 @@ mod tests {
 
         let ctx = egui::Context::default();
         let mut app = test_app();
-        app.session.as_mut().expect("session").center = Center::Diff {
-            path: "src/lib.rs".to_owned(),
-            parsed: crate::diff::parse_unified(&diff),
-            fallback: false,
-        };
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            crate::diff::parse_unified(&diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
 
         let paint = |app: &mut ReviewApp, time: f64| {
             let input = egui::RawInput {
