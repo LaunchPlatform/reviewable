@@ -25,6 +25,7 @@ mod nav;
 mod notes;
 mod progress;
 mod sidebar;
+mod sticky_scope;
 #[cfg(feature = "storybook")]
 pub mod stories;
 mod tab_bar;
@@ -613,12 +614,14 @@ struct HighlightDone {
     file_lines: Option<std::sync::Arc<[String]>>,
     new_side: Option<std::sync::Arc<Highlighted>>,
     old_side: Option<std::sync::Arc<Highlighted>>,
+    scopes: crate::scope_headers::SideScopes,
 }
 
 struct FileHighlights {
     path: String,
     new_side: Option<std::sync::Arc<Highlighted>>,
     old_side: Option<std::sync::Arc<Highlighted>>,
+    scopes: crate::scope_headers::SideScopes,
 }
 
 enum MinimapUpdate {
@@ -1271,6 +1274,8 @@ struct CodeState {
     /// Animated split width for this frame. `None` follows the layout being
     /// painted, so a direct `paint_center` call draws the resting panes.
     split_reveal: Option<f32>,
+    /// Pinned scope stack from the last frame. A wheel over it still scrolls the code.
+    sticky_rect: Option<egui::Rect>,
 }
 
 struct JumpMotion {

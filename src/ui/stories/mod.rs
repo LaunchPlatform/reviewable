@@ -20,6 +20,7 @@ mod nav;
 mod notes;
 mod progress;
 mod sidebar;
+mod sticky_scope;
 mod tab_bar;
 mod trust;
 
@@ -61,6 +62,7 @@ pub fn all() -> Vec<Story> {
         find::stories(),
         nav::stories(),
         hover_toolbar::stories(),
+        sticky_scope::stories(),
         explain::stories(),
         call_path::stories(),
         notes::stories(),

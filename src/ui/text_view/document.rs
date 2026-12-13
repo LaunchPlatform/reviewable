@@ -94,6 +94,7 @@ pub(super) fn paint_loose_notes(
         },
         CodeWheel {
             hover_bar: env.hover_bar,
+            sticky: None,
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| {
@@ -182,6 +183,10 @@ pub(super) fn scroll_document(
         .id_salt(salt)
         .auto_shrink([false, false]);
     let instant = scroll.jump.is_some_and(|req| req.motion.instant());
+    let overlays: Vec<egui::Rect> = [wheel.hover_bar, wheel.sticky]
+        .into_iter()
+        .flatten()
+        .collect();
     if instant && let Some(req) = scroll.jump {
         // Drop a leftover ease on this scroll area, then open at the row.
         let offset = land_scroll_offset(ui, scroll_id, layout, req);
@@ -205,8 +210,7 @@ pub(super) fn scroll_document(
         area = area
             .animated(false)
             .scroll_offset(egui::vec2(current_x, target_y));
-    } else if let Some(next) =
-        toolbar_scroll_offset(ui, scroll_id, wheel.hover_bar, wheel.prior_viewport)
+    } else if let Some(next) = toolbar_scroll_offset(ui, scroll_id, &overlays, wheel.prior_viewport)
     {
         area = area.scroll_offset(next);
         ui.ctx().input_mut(|input| {

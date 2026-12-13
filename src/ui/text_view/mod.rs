@@ -38,6 +38,7 @@ mod input;
 mod pointer;
 mod row;
 mod selection;
+mod sticky;
 #[cfg(test)]
 mod tests;
 mod wheel;
@@ -127,6 +128,8 @@ pub(super) struct PaintEnv<'a> {
     notes: super::notes::NoteUi<'a>,
     /// Hover toolbar from the previous frame. A wheel over it still scrolls the code.
     hover_bar: Option<egui::Rect>,
+    /// Find bar painted this frame. Pins start below it.
+    find_bar: Option<egui::Rect>,
     /// Code viewport from the previous frame, used to recognize the scrollbars.
     prior_viewport: Option<egui::Rect>,
     minimap: Option<&'a super::minimap::MinimapData>,
@@ -182,6 +185,8 @@ pub(super) struct CenterPaint<'a> {
     pub(super) notes: super::notes::NoteUi<'a>,
     /// Hover toolbar rect. The wheel over it belongs to the code scroll.
     pub(super) hover_bar: Option<egui::Rect>,
+    /// Find bar painted this frame, so pins sit below it.
+    pub(super) find_bar: Option<egui::Rect>,
     pub(super) minimap_load_state: super::minimap::MinimapLoadState,
     pub(super) hunk_flash: f32,
     /// Hunk source line the mini-map flash is lighting. Ignored when `hunk_flash` is zero.
@@ -256,6 +261,7 @@ fn paint_center_body(
     match &session.center {
         Center::None => {
             env.code.viewport = None;
+            env.code.sticky_rect = None;
             ui.label("Pick a changed file, or open one from the file list.");
             None
         }
@@ -268,6 +274,7 @@ fn paint_center_body(
         } => {
             if let Some(message) = crate::diff::empty_diff_message(parsed) {
                 env.code.viewport = None;
+                env.code.sticky_rect = None;
                 ui.label(message);
                 paint_loose_notes(ui, *id, path, env);
                 return None;
@@ -296,6 +303,8 @@ fn paint_center_body(
                     cmds,
                 );
             }
+            let empty_scopes = crate::scope_headers::SideScopes::default();
+            let scopes = open_scopes(session, path, &empty_scopes);
             show_diff(
                 ui,
                 *id,
@@ -307,6 +316,7 @@ fn paint_center_body(
                     new_side: side(session.highlights.as_ref(), path, HighlightSide::New),
                     old_side: side(session.highlights.as_ref(), path, HighlightSide::Old),
                 },
+                scopes,
                 cmds,
                 env,
             )
@@ -317,16 +327,21 @@ fn paint_center_body(
             lines,
             cache,
             ..
-        } => show_file(
-            ui,
-            *id,
-            path,
-            lines,
-            cache,
-            side(session.highlights.as_ref(), path, HighlightSide::New),
-            cmds,
-            env,
-        ),
+        } => {
+            let empty_scopes = crate::scope_headers::SideScopes::default();
+            let scopes = open_scopes(session, path, &empty_scopes);
+            show_file(
+                ui,
+                *id,
+                path,
+                lines,
+                cache,
+                side(session.highlights.as_ref(), path, HighlightSide::New),
+                scopes,
+                cmds,
+                env,
+            )
+        }
     }
 }
 
@@ -360,6 +375,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         deletion_popup,
         notes,
         hover_bar,
+        find_bar,
         minimap_load_state,
         hunk_flash,
         minimap_flash_line,
@@ -373,6 +389,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code.geoms.clear();
         code.deletion_marks.clear();
         code.viewport = None;
+        code.sticky_rect = None;
         empty_state(ui);
         return None;
     };
@@ -417,6 +434,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         deletion_popup,
         notes,
         hover_bar,
+        find_bar,
         prior_viewport,
         minimap: session.minimap.as_ref(),
         minimap_load_state,
@@ -612,6 +630,52 @@ struct MinimapRailGeometry<'a> {
     total_rows: usize,
 }
 
+fn open_scopes<'a>(
+    session: &'a Session,
+    path: &str,
+    empty: &'a crate::scope_headers::SideScopes,
+) -> &'a crate::scope_headers::SideScopes {
+    session
+        .highlights
+        .as_ref()
+        .filter(|highlight| highlight.path == path)
+        .map_or(empty, |highlight| &highlight.scopes)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "threads the diff model, cached scopes, and paint environment into the pin overlay"
+)]
+fn pinned_diff_rect(
+    ui: &mut egui::Ui,
+    layout: &super::viewer::ViewerLayout,
+    offset: Option<egui::Vec2>,
+    viewport: Option<egui::Rect>,
+    unified: Option<&crate::diff::UnifiedModel>,
+    rows: &[SplitRow],
+    scopes: &crate::scope_headers::SideScopes,
+    env: &PaintEnv<'_>,
+    cmds: &mut Vec<Cmd>,
+) -> Option<egui::Rect> {
+    let body = if let Some(model) = unified {
+        sticky::DiffBody::Unified(model)
+    } else {
+        sticky::DiffBody::Split(rows)
+    };
+    sticky::paint_diff_scopes(
+        ui,
+        layout,
+        offset,
+        viewport,
+        body,
+        &scopes.old,
+        &scopes.new,
+        env.gutter_extra,
+        env.find_bar,
+        cmds,
+    )
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
@@ -624,6 +688,7 @@ pub(super) fn show_diff(
     cache: &super::DiffCache,
     diff_layout: crate::diff::DiffLayout,
     highlights: DiffHighlights<'_>,
+    scopes: &crate::scope_headers::SideScopes,
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
@@ -672,6 +737,7 @@ pub(super) fn show_diff(
         },
         CodeWheel {
             hover_bar: env.hover_bar,
+            sticky: env.code.sticky_rect,
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| {
@@ -688,6 +754,17 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
+    env.code.sticky_rect = pinned_diff_rect(
+        ui,
+        &layout,
+        offset,
+        viewport,
+        unified,
+        &parsed.rows,
+        scopes,
+        env,
+        cmds,
+    );
     update_diff_viewport(ui, viewport, diff_layout, env);
     if let Some(map_rect) = map_rect {
         paint_minimap_rail(
@@ -803,6 +880,7 @@ pub(super) fn show_file(
     lines: &[String],
     cache: &super::FileCache,
     colored: Option<&Highlighted>,
+    scopes: &crate::scope_headers::SideScopes,
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
@@ -836,6 +914,7 @@ pub(super) fn show_file(
         },
         CodeWheel {
             hover_bar: env.hover_bar,
+            sticky: env.code.sticky_rect,
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| match placed.strip {
@@ -862,6 +941,15 @@ pub(super) fn show_file(
         },
     );
     remember_scroll(env.code, viewport, offset);
+    env.code.sticky_rect = sticky::paint_file_scopes(
+        ui,
+        &layout,
+        offset,
+        viewport,
+        &scopes.file,
+        env.find_bar,
+        cmds,
+    );
     if let Some(viewport) = viewport {
         *env.find_frame = Some(PaneFrame::unified(viewport));
     }

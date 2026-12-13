@@ -281,6 +281,11 @@ impl FindState {
         self.on_action(&FindAction::Focus { place });
     }
 
+    /// Screen rect of the bar painted this frame, when it is open.
+    pub(in crate::ui) fn bar_rect(&self) -> Option<egui::Rect> {
+        self.bar_rect
+    }
+
     /// Whether `pos` is over the bar painted last frame.
     pub(in crate::ui) fn covers_pointer(&self, pos: egui::Pos2) -> bool {
         self.bar_rect

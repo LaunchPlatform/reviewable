@@ -1109,6 +1109,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
                 open_list: &mut app.note_flags.open,
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
+            find_bar: None,
             minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
             hunk_flash: 0.0,
             minimap_flash_line: 0,
@@ -1368,7 +1369,7 @@ fn wheel_over_the_toolbar_changes_code_scroll_and_a_scrollbar_does_not() {
         offset,
         delta,
         toolbar.center(),
-        toolbar,
+        &[toolbar],
         &[scrollbar],
     );
     assert_ne!(moved, offset);
@@ -1377,7 +1378,7 @@ fn wheel_over_the_toolbar_changes_code_scroll_and_a_scrollbar_does_not() {
         offset,
         delta,
         scrollbar.center(),
-        toolbar,
+        &[toolbar],
         &[scrollbar],
     );
     assert_eq!(held, offset);
@@ -2096,6 +2097,7 @@ fn paint_marked_row(
             open_list: &mut open_list,
         },
         hover_bar: None,
+        find_bar: None,
         prior_viewport: None,
         minimap: None,
         minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
@@ -2573,6 +2575,7 @@ fn paint_center_cmds(
                         open_list: &mut app.note_flags.open,
                     },
                     hover_bar: None,
+                    find_bar: None,
                     minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
                     hunk_flash: 0.0,
                     minimap_flash_line: 0,

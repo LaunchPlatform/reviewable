@@ -207,6 +207,7 @@ pub(super) fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<Hi
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
+        let file_scopes = crate::scope_headers::scan_file(&job.path, &text);
         return Some(HighlightDone {
             generation: job.generation,
             path: job.path,
@@ -215,9 +216,21 @@ pub(super) fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<Hi
             file_lines: Some(lines),
             new_side,
             old_side: None,
+            scopes: crate::scope_headers::SideScopes {
+                file: file_scopes,
+                ..crate::scope_headers::SideScopes::default()
+            },
         });
     }
-    let new_side = crate::git::show_blob(&job.root, &job.review, &job.path)
+    let new_blob = crate::git::show_blob(&job.root, &job.review, &job.path);
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let new_scopes = new_blob
+        .as_deref()
+        .map(|text| crate::scope_headers::scan_file(&job.path, text))
+        .unwrap_or_default();
+    let new_side = new_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|text| crate::highlight::highlight_source(&job.path, &text))
         .map(Arc::new);
@@ -233,7 +246,15 @@ pub(super) fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<Hi
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let old_side = crate::git::show_blob(&job.root, &old_rev, &job.path)
+    let old_blob = crate::git::show_blob(&job.root, &old_rev, &job.path);
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let old_scopes = old_blob
+        .as_deref()
+        .map(|text| crate::scope_headers::scan_file(&job.path, text))
+        .unwrap_or_default();
+    let old_side = old_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|text| crate::highlight::highlight_source(&job.path, &text))
         .map(Arc::new);
@@ -248,6 +269,11 @@ pub(super) fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<Hi
         file_lines: None,
         new_side,
         old_side,
+        scopes: crate::scope_headers::SideScopes {
+            new: new_scopes,
+            old: old_scopes,
+            ..crate::scope_headers::SideScopes::default()
+        },
     })
 }
 
@@ -1651,6 +1677,7 @@ impl crate::ui::ReviewApp {
                 path: done.path,
                 new_side: done.new_side,
                 old_side: done.old_side,
+                scopes: done.scopes,
             });
         }
         self.sync_minimap();
@@ -2102,6 +2129,24 @@ mod tests {
         assert!(done.file_lines.is_none());
         assert_eq!(done.new_side.as_deref(), highlight(FEATURE).as_ref());
         assert_eq!(done.old_side.as_deref(), highlight(BASE).as_ref());
+        assert!(
+            done.scopes
+                .new
+                .iter()
+                .any(|scope| scope.label.contains("fn feature"))
+        );
+        assert!(
+            done.scopes
+                .old
+                .iter()
+                .any(|scope| scope.label.contains("fn shared"))
+        );
+        assert!(
+            done.scopes
+                .old
+                .iter()
+                .all(|scope| !scope.label.contains("fn feature"))
+        );
         let two_dot = run_highlight(job(&temp, DiffRange::TwoDot, None), &cancel)
             .expect("un-cancelled highlight completes");
         assert_eq!(two_dot.old_side.as_deref(), highlight(MAIN_TIP).as_ref());
@@ -2127,6 +2172,14 @@ mod tests {
             done.new_side.as_deref(),
             crate::highlight::highlight_source("lib.rs", "fn unsaved() {}").as_ref()
         );
+        assert!(
+            done.scopes
+                .file
+                .iter()
+                .any(|scope| scope.label.contains("fn unsaved"))
+        );
+        assert_eq!(done.scopes.old, []);
+        assert_eq!(done.scopes.new, []);
     }
 
     #[test]
@@ -2177,6 +2230,7 @@ mod tests {
             file_lines: Some(Arc::clone(&lines_v1)),
             new_side: highlighted.as_ref().map(Arc::clone),
             old_side: None,
+            scopes: crate::scope_headers::SideScopes::default(),
         });
         assert!(
             app.session.as_ref().expect("session").highlights.is_none(),
@@ -2192,6 +2246,7 @@ mod tests {
             file_lines: Some(Arc::clone(&lines_v1)),
             new_side: highlighted.as_ref().map(Arc::clone),
             old_side: None,
+            scopes: crate::scope_headers::SideScopes::default(),
         });
         assert!(
             app.session.as_ref().expect("session").highlights.is_some(),
@@ -2214,6 +2269,7 @@ mod tests {
             file_lines: Some(lines_v1),
             new_side: highlighted,
             old_side: None,
+            scopes: crate::scope_headers::SideScopes::default(),
         });
         assert!(
             app.session.as_ref().expect("session").highlights.is_none(),
@@ -2576,6 +2632,7 @@ mod tests {
                 path: "src/lib.rs".to_owned(),
                 new_side: hl,
                 old_side: None,
+                scopes: crate::scope_headers::SideScopes::default(),
             });
         }
         app.sync_minimap();
