@@ -39,31 +39,64 @@ pub(crate) struct LoadedFile {
     pub(crate) truncated: bool,
 }
 
-/// The first [`FILE_BYTE_CAP`] bytes of `rel`, split into lines.
+#[derive(Debug)]
+pub(crate) enum ReadFileOutcome {
+    Ready(LoadedFile),
+    Cancelled,
+}
+
+/// Reads up to [`FILE_BYTE_CAP`] bytes of `rel`, checking `cancel` between I/O steps.
 ///
 /// `rel` must stay inside `root` after symlinks resolve.
-pub(crate) fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, WorktreeError> {
+pub(crate) fn read_worktree_file_cancellable(
+    root: &Path,
+    rel: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<ReadFileOutcome, WorktreeError> {
+    let is_cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+    if is_cancelled() {
+        return Ok(ReadFileOutcome::Cancelled);
+    }
     if !safe_rel(rel) {
         return Err(WorktreeError::OutsideRepo);
     }
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if is_cancelled() {
+        return Ok(ReadFileOutcome::Cancelled);
+    }
     let path = root.join(rel);
     let canon = path.canonicalize().map_err(read_error(&path))?;
     if !canon.starts_with(&root) {
         return Err(WorktreeError::OutsideRepo);
     }
+    if is_cancelled() {
+        return Ok(ReadFileOutcome::Cancelled);
+    }
     let meta = fs::metadata(&canon).map_err(read_error(&canon))?;
     let truncated = meta.len() > FILE_BYTE_CAP;
-    let file = fs::File::open(&canon).map_err(read_error(&canon))?;
+    let mut reader = fs::File::open(&canon)
+        .map_err(read_error(&canon))?
+        .take(FILE_BYTE_CAP);
     let mut bytes = Vec::new();
-    file.take(FILE_BYTE_CAP)
-        .read_to_end(&mut bytes)
-        .map_err(read_error(&canon))?;
+    let mut chunk = [0u8; 8 * 1024];
+    loop {
+        if is_cancelled() {
+            return Ok(ReadFileOutcome::Cancelled);
+        }
+        let read = reader.read(&mut chunk).map_err(read_error(&canon))?;
+        if read == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
+    if is_cancelled() {
+        return Ok(ReadFileOutcome::Cancelled);
+    }
     let text = String::from_utf8_lossy(&bytes);
-    Ok(LoadedFile {
+    Ok(ReadFileOutcome::Ready(LoadedFile {
         lines: Arc::from(split_lines(&text)),
         truncated,
-    })
+    }))
 }
 
 fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> WorktreeError + '_ {
@@ -216,13 +249,22 @@ fn split_lines(text: &str) -> Vec<String> {
 mod tests {
     use crate::test_support::TempDir;
 
+    use super::ReadFileOutcome;
     use super::TreeNode;
-    use super::read_worktree_file;
+    use super::read_worktree_file_cancellable;
     use super::rel_slash;
     use super::safe_rel;
     use super::skip_dir;
     use super::split_lines;
     use super::working_tree;
+
+    fn read_worktree_file(
+        root: &std::path::Path,
+        rel: &str,
+    ) -> Result<ReadFileOutcome, super::WorktreeError> {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        read_worktree_file_cancellable(root, rel, &cancel)
+    }
 
     fn flatten(node: &TreeNode) -> Vec<String> {
         let mut out = Vec::new();
@@ -273,7 +315,9 @@ mod tests {
     #[test]
     fn reads_lines_without_carriage_returns() {
         let temp = TempDir::with_files("read", &[("a.txt", "one\r\ntwo\n")]);
-        let loaded = read_worktree_file(&temp, "a.txt").unwrap();
+        let ReadFileOutcome::Ready(loaded) = read_worktree_file(&temp, "a.txt").unwrap() else {
+            panic!("uncancelled read must return Ready");
+        };
         assert_eq!(loaded.lines.as_ref(), ["one", "two"]);
         assert!(!loaded.truncated);
         assert_eq!(split_lines(""), [""]);
@@ -286,5 +330,16 @@ mod tests {
         let nested = temp.join("a").join("b.rs");
         assert_eq!(rel_slash(&temp, &nested).as_deref(), Some("a/b.rs"));
         assert_eq!(rel_slash(&temp, &temp), None);
+    }
+
+    #[test]
+    fn cancellable_read_stops_immediately_when_cancelled() {
+        let temp = TempDir::with_files("read-cancel", &[("a.txt", "one\ntwo\n")]);
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let outcome = super::read_worktree_file_cancellable(&temp, "a.txt", &cancel).unwrap();
+        assert!(
+            matches!(outcome, super::ReadFileOutcome::Cancelled),
+            "pre-cancelled read must return Cancelled"
+        );
     }
 }
