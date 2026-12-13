@@ -37,6 +37,8 @@ const COLOR_DELETE_HOVER: egui::Color32 = egui::Color32::from_rgb(252, 118, 124)
 const COLOR_CONTEXT_HUNK: egui::Color32 = egui::Color32::from_rgb(104, 134, 186);
 const COLOR_CONTEXT_HUNK_HOVER: egui::Color32 = egui::Color32::from_rgb(144, 178, 232);
 const COLOR_RAIL_BORDER: egui::Color32 = egui::Color32::from_rgb(44, 48, 58);
+/// Corner radius of a hunk band. The deletion mark uses the same radius.
+const HUNK_CORNER_RADIUS: f32 = 1.5;
 /// Glanceable unified deletion mark, drawn beside the green bar rather than on it.
 const DELETION_SQUARE: f32 = 4.0;
 /// Gap so the square sits outside the green bar.
@@ -570,7 +572,7 @@ fn paint_deletion_square(
     } else {
         COLOR_DELETE
     };
-    painter.rect_filled(square, 0.0, color);
+    painter.rect_filled(square, HUNK_CORNER_RADIUS, color);
     square
 }
 
@@ -601,8 +603,8 @@ fn paint_hunk_band(
             } else {
                 color_add_wash()
             };
-            painter.rect_filled(full_rect, 1.5, wash);
-            painter.rect_filled(stripe_rect, 1.5, stripe);
+            painter.rect_filled(full_rect, HUNK_CORNER_RADIUS, wash);
+            painter.rect_filled(stripe_rect, HUNK_CORNER_RADIUS, stripe);
         }
         HunkColorKind::Delete => {
             let stripe = if highlighted {
@@ -615,8 +617,8 @@ fn paint_hunk_band(
             } else {
                 color_delete_wash()
             };
-            painter.rect_filled(full_rect, 1.5, wash);
-            painter.rect_filled(stripe_rect, 1.5, stripe);
+            painter.rect_filled(full_rect, HUNK_CORNER_RADIUS, wash);
+            painter.rect_filled(stripe_rect, HUNK_CORNER_RADIUS, stripe);
         }
         HunkColorKind::Context => {
             let stripe = if highlighted {
@@ -629,8 +631,8 @@ fn paint_hunk_band(
             } else {
                 color_context_wash()
             };
-            painter.rect_filled(full_rect, 1.5, wash);
-            painter.rect_filled(stripe_rect, 1.5, stripe);
+            painter.rect_filled(full_rect, HUNK_CORNER_RADIUS, wash);
+            painter.rect_filled(stripe_rect, HUNK_CORNER_RADIUS, stripe);
         }
     }
     paint_hunk_emphasis(painter, full_rect, stripe_rect, state);
@@ -646,7 +648,7 @@ fn paint_hunk_emphasis(
         HunkVisualState::Hovered => {
             painter.rect_stroke(
                 full_rect,
-                1.5,
+                HUNK_CORNER_RADIUS,
                 egui::Stroke::new(1.0, color_active_stroke()),
                 egui::StrokeKind::Inside,
             );
@@ -671,19 +673,19 @@ fn paint_hunk_arrival(
     let wash_a = crate::ui::kit::clamped_u8(level * 110.0);
     painter.rect_filled(
         full_rect,
-        1.5,
+        HUNK_CORNER_RADIUS,
         egui::Color32::from_rgba_unmultiplied(255, 236, 186, wash_a),
     );
     let stripe_a = crate::ui::kit::clamped_u8(level * 170.0);
     painter.rect_filled(
         stripe_rect,
-        1.5,
+        HUNK_CORNER_RADIUS,
         egui::Color32::from_rgba_unmultiplied(255, 255, 255, stripe_a),
     );
     let stroke_a = crate::ui::kit::clamped_u8(level * 230.0);
     painter.rect_stroke(
         full_rect,
-        1.5,
+        HUNK_CORNER_RADIUS,
         egui::Stroke::new(
             1.0 + level,
             egui::Color32::from_rgba_unmultiplied(255, 244, 210, stroke_a),
