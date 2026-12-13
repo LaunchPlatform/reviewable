@@ -282,6 +282,7 @@ impl Fixture {
             line_count: 140,
             active_line: self.active_line,
             page_lines: DEFAULT_PAGE_LINES,
+            line_window: None,
         };
         f(&mut self.nav, &ctx)
     }
@@ -417,6 +418,7 @@ impl StoryState for Fixture {
             line_count: 140,
             active_line: self.active_line,
             page_lines: DEFAULT_PAGE_LINES,
+            line_window: None,
         };
         let mut clicked_keys = Vec::new();
         let mut hovered = NavHover::Away;

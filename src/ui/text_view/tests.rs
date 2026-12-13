@@ -942,6 +942,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
     let occurrence = app.occurrence.clone();
     let tab_id = app.tabs.active().id;
     let hunk_at = app.hunk_at;
+    let hunk_index = app.hunk_index;
     let note_count = app.notes.len();
     let ratio = app.split_ratio;
     super::paint_center(
@@ -966,6 +967,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             pins: &[],
             gutter_span,
             hunk_at,
+            hunk_index,
             note_count,
             find_hits: &[],
             find_active: None,

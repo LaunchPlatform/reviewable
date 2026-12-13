@@ -777,6 +777,7 @@ impl super::ReviewApp {
         let gutter_span = self.gutter_span_for(open_path);
         let tab_id = self.tabs.active().id;
         let hunk_at = self.hunk_at;
+        let hunk_index = self.hunk_index;
         let note_count = self.notes.len();
         let mut editor_symbol = None;
         self.show_find_bar(ui);
@@ -815,6 +816,7 @@ impl super::ReviewApp {
                     pins: &pins,
                     gutter_span,
                     hunk_at,
+                    hunk_index,
                     note_count,
                     find_hits,
                     find_active,
@@ -1558,6 +1560,7 @@ fn paint_washes(
                 pins: &pins,
                 gutter_span: None,
                 hunk_at: 0,
+                hunk_index: None,
                 note_count: 0,
                 find_hits: &[],
                 find_active: None,

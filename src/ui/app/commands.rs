@@ -298,7 +298,7 @@ impl crate::ui::ReviewApp {
             index,
             crate::ui::ScrollPolicy::IfOffscreen,
         );
-        self.nav_sync_hunk();
+        self.nav_sync_hunk(side);
     }
 
     fn apply_focus(

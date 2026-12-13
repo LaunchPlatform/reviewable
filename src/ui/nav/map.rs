@@ -1930,6 +1930,7 @@ mod tests {
             line_count: 180,
             active_line: 74,
             page_lines: super::super::DEFAULT_PAGE_LINES,
+            line_window: None,
         };
         let mut nav = NavState::new();
         nav.on_key(NavKey::L, &ctx, 1.0);

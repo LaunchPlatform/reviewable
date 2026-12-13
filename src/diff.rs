@@ -34,6 +34,29 @@ pub(crate) enum LineStepDir {
     Nearest,
 }
 
+/// How far [`split_row_line_for_side`] may scan when `row_index` lacks a line on `side`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScanScope {
+    /// Stop outward scanning at `@@` hunk headers so a hunk never borrows a line from another section.
+    HunkSection,
+    /// Scan across the whole split table.
+    WholeFile,
+}
+
+/// Up to three present neighbor lines above and below a cursor on one diff side, plus the side's
+/// first present line (`min_line`). Lets the Line-mode HUD skip `@@` gaps accurately without
+/// allocating a full line list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DiffLineWindow {
+    pub(crate) min_line: u32,
+    pub(crate) above: [u32; 3],
+    pub(crate) above_len: usize,
+    pub(crate) more_above: bool,
+    pub(crate) below: [u32; 3],
+    pub(crate) below_len: usize,
+    pub(crate) more_below: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SplitRow {
     pub(crate) left_kind: Option<LineKind>,
@@ -53,25 +76,102 @@ impl SplitRow {
     }
 }
 
-/// Line number on `side` at `row_index`, or on the closest neighboring split row that has one.
-/// Returns `None` when `side` has no lines anywhere in `rows` (for example, the left side of a
-/// newly added file or the right side of a deleted file).
+/// Line number on `side` at `row_index`, or on the closest neighboring split row that has one
+/// within `scope`. Returns `None` when `side` has no lines within `scope` (for example, the left
+/// side of a newly added file or a deletion-only `@@` section).
 pub(crate) fn split_row_line_for_side(
     rows: &[SplitRow],
     row_index: usize,
     side: DiffSide,
+    scope: ScanScope,
 ) -> Option<u32> {
-    if let Some(exact) = rows.get(row_index).and_then(|row| row.line_no(side)) {
+    if rows.is_empty() {
+        return None;
+    }
+    let start = row_index.min(rows.len() - 1);
+    if let Some(exact) = rows[start].line_no(side) {
         return Some(exact);
     }
-    rows.iter()
-        .enumerate()
-        .filter_map(|(idx, row)| {
-            row.line_no(side)
-                .map(|no| (idx.abs_diff(row_index), idx, no))
-        })
-        .min_by_key(|(dist, idx, _)| (*dist, *idx < row_index))
-        .map(|(_, _, no)| no)
+    let stop_at_hunk = scope == ScanScope::HunkSection;
+    let is_hunk = |row: &SplitRow| row.left_kind == Some(LineKind::Hunk);
+    let mut forward_open = true;
+    let mut backward_open = !(stop_at_hunk && is_hunk(&rows[start]));
+    let max_dist = start.max((rows.len() - 1).saturating_sub(start));
+    for dist in 1..=max_dist {
+        if forward_open {
+            if let Some(row) = rows.get(start + dist) {
+                if stop_at_hunk && is_hunk(row) {
+                    forward_open = false;
+                } else if let Some(no) = row.line_no(side) {
+                    return Some(no);
+                }
+            } else {
+                forward_open = false;
+            }
+        }
+        if backward_open {
+            if let Some(prev) = start.checked_sub(dist) {
+                let row = &rows[prev];
+                if stop_at_hunk && is_hunk(row) {
+                    backward_open = false;
+                } else if let Some(no) = row.line_no(side) {
+                    return Some(no);
+                }
+            } else {
+                backward_open = false;
+            }
+        }
+        if !forward_open && !backward_open {
+            break;
+        }
+    }
+    None
+}
+
+/// Present neighbor window around `target` on `side` of `parsed`, or `None` when `side` is empty.
+pub(crate) fn diff_side_line_window(
+    parsed: &ParsedDiff,
+    target: u32,
+    side: DiffSide,
+) -> Option<DiffLineWindow> {
+    let mut min_line: Option<u32> = None;
+    let mut above = [0u32; 3];
+    let mut above_len = 0usize;
+    let mut more_above = false;
+    let mut below = [0u32; 3];
+    let mut below_len = 0usize;
+    let mut more_below = false;
+    for no in parsed.rows.iter().filter_map(|row| row.line_no(side)) {
+        min_line = Some(min_line.map_or(no, |m| m.min(no)));
+        if no < target {
+            if above_len < 3 {
+                above[above_len] = no;
+                above_len += 1;
+            } else {
+                more_above = true;
+                above[0] = above[1];
+                above[1] = above[2];
+                above[2] = no;
+            }
+        } else if no > target {
+            if below_len < 3 {
+                below[below_len] = no;
+                below_len += 1;
+            } else {
+                more_below = true;
+            }
+        }
+    }
+    let min_line = min_line?;
+    Some(DiffLineWindow {
+        min_line,
+        above,
+        above_len,
+        more_above,
+        below,
+        below_len,
+        more_below,
+    })
 }
 
 /// Highest source line number present on `side` of `parsed`, or `None` when `side` is empty.
@@ -377,9 +477,31 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
         };
         let broken = build.number_break(line);
         if matches!(line.kind, LineKind::Added | LineKind::Removed) {
-            if build.region == ChangeRegion::Outside || broken {
+            let paired_with_removed = build.region == ChangeRegion::RemovedOnly
+                && line.new_no.is_some()
+                && build
+                    .marks
+                    .last()
+                    .is_some_and(|last| last.split_row == build.rows.split_row[index]);
+            if paired_with_removed && let Some(new_no) = line.new_no {
+                if let Some(last) = build.marks.last_mut() {
+                    last.line = new_no;
+                }
+                build.region = ChangeRegion::HasNew;
+                build.extend_last(index);
+            } else if build.region == ChangeRegion::Outside
+                || broken
+                || (build.region == ChangeRegion::RemovedOnly && line.new_no.is_some())
+            {
                 build.context_only = None;
                 build.push_at(index, number);
+                if broken {
+                    if line.kind == LineKind::Removed {
+                        build.last_new = None;
+                    } else {
+                        build.last_old = None;
+                    }
+                }
                 build.region = if line.new_no.is_some() {
                     ChangeRegion::HasNew
                 } else {
@@ -388,14 +510,6 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
                 build.section_had_change = true;
             } else {
                 build.extend_last(index);
-                if build.region == ChangeRegion::RemovedOnly
-                    && let Some(new_no) = line.new_no
-                {
-                    if let Some(last) = build.marks.last_mut() {
-                        last.line = new_no;
-                    }
-                    build.region = ChangeRegion::HasNew;
-                }
             }
         } else if line.kind == LineKind::Context {
             build.region = ChangeRegion::Outside;
@@ -501,36 +615,64 @@ impl HunkBuild {
     }
 }
 
-/// Next hunk in file order. `current` is that hunk's source line, or `0`
-/// when none is selected. The last hunk wraps to the first. One hunk stays
-/// there. A later deletion can have a smaller line number than an earlier
-/// insertion, so the walk follows the marks, not the numbers.
-pub(crate) fn next_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+/// Next hunk in file order, preferring `current_index` over `current_line` so
+/// duplicate `mark.line` values still advance and wrap cleanly.
+pub(crate) fn next_hunk_at(
+    marks: &[HunkMark],
+    current_index: Option<usize>,
+    current_line: u32,
+) -> Option<(usize, &HunkMark)> {
     if marks.is_empty() {
         return None;
     }
-    if let Some(index) = marks.iter().position(|mark| mark.line == current) {
-        return marks.get((index + 1) % marks.len());
+    if let Some(index) = current_index
+        .filter(|index| *index < marks.len())
+        .or_else(|| marks.iter().position(|mark| mark.line == current_line))
+    {
+        let next = (index + 1) % marks.len();
+        return marks.get(next).map(|mark| (next, mark));
     }
-    if current == 0 {
-        return marks.first();
+    if current_line == 0 {
+        return marks.first().map(|mark| (0, mark));
     }
     marks
         .iter()
-        .find(|mark| mark.line > current)
-        .or_else(|| marks.first())
+        .enumerate()
+        .find(|(_, mark)| mark.line > current_line)
+        .or_else(|| marks.first().map(|mark| (0, mark)))
 }
 
-/// Previous hunk in file order. The first hunk wraps to the last. One hunk
-/// stays there. `None` when `current` is not one of the marks.
-pub(crate) fn prev_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
-    let index = marks.iter().position(|mark| mark.line == current)?;
+/// Previous hunk in file order, preferring `current_index` over `current_line`.
+pub(crate) fn prev_hunk_at(
+    marks: &[HunkMark],
+    current_index: Option<usize>,
+    current_line: u32,
+) -> Option<(usize, &HunkMark)> {
+    let index = current_index
+        .filter(|index| *index < marks.len())
+        .or_else(|| marks.iter().position(|mark| mark.line == current_line))?;
     let prev = if index == 0 {
         marks.len() - 1
     } else {
         index - 1
     };
-    marks.get(prev)
+    marks.get(prev).map(|mark| (prev, mark))
+}
+
+/// Next hunk in file order. `current` is that hunk's source line, or `0`
+/// when none is selected. The last hunk wraps to the first. One hunk stays
+/// there. A later deletion can have a smaller line number than an earlier
+/// insertion, so the walk follows the marks, not the numbers.
+#[cfg(test)]
+pub(crate) fn next_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+    next_hunk_at(marks, None, current).map(|(_, mark)| mark)
+}
+
+/// Previous hunk in file order. The first hunk wraps to the last. One hunk
+/// stays there. `None` when `current` is not one of the marks.
+#[cfg(test)]
+pub(crate) fn prev_hunk(marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+    prev_hunk_at(marks, None, current).map(|(_, mark)| mark)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1450,16 +1592,109 @@ diff --git a/a.rs b/a.rs
         // `mark.line` must point at the first new-side line (6), not old line 3.
         assert_eq!(marks[1].line, 6);
         assert_eq!(
-            super::split_row_line_for_side(&parsed.rows, marks[1].split_row, super::DiffSide::Left),
+            super::split_row_line_for_side(
+                &parsed.rows,
+                marks[1].split_row,
+                super::DiffSide::Left,
+                super::ScanScope::HunkSection
+            ),
             Some(3)
         );
         assert_eq!(
             super::split_row_line_for_side(
                 &parsed.rows,
                 marks[1].split_row,
-                super::DiffSide::Right
+                super::DiffSide::Right,
+                super::ScanScope::HunkSection
             ),
             Some(6)
+        );
+    }
+
+    #[test]
+    fn labelless_hunk_starting_with_replacement_produces_single_new_side_mark() {
+        let diff = "\
+@@ -1,3 +1,3 @@
+ a
+-b
++B
+ c
+@@ -20,2 +25,2 @@
+-old 20
++new 25
+ d
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].line, 2);
+        assert_eq!(marks[1].line, 25);
+    }
+
+    #[test]
+    fn hunk_section_scan_does_not_cross_hunk_headers() {
+        let diff = "\
+@@ -1,2 +1,0 @@ fn deleted_top()
+-old 1
+-old 2
+@@ -50,2 +48,2 @@ fn later()
+ x
+-y
++Y
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(
+            super::split_row_line_for_side(
+                &parsed.rows,
+                marks[0].split_row,
+                super::DiffSide::Right,
+                super::ScanScope::HunkSection
+            ),
+            None
+        );
+        assert_eq!(
+            super::split_row_line_for_side(
+                &parsed.rows,
+                marks[0].split_row,
+                super::DiffSide::Left,
+                super::ScanScope::HunkSection
+            ),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn index_aware_hunk_stepping_handles_duplicate_mark_lines() {
+        let diff = "\
+@@ -1,7 +1,9 @@
+ ctx 1
++ins 2
++ins 3
++ins 4
+ ctx 2
+-old 3
++new 6
+ ctx 4
+ ctx 5
+-del 6
+ ctx 7
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 3);
+        assert_eq!(marks[1].line, 6);
+        assert_eq!(marks[2].line, 6);
+
+        // From index 2 (`del 6`), next wraps to index 0 and prev steps to index 1.
+        assert_eq!(
+            super::next_hunk_at(&marks, Some(2), 6).map(|(idx, _)| idx),
+            Some(0)
+        );
+        assert_eq!(
+            super::prev_hunk_at(&marks, Some(2), 6).map(|(idx, _)| idx),
+            Some(1)
         );
     }
 
@@ -1534,7 +1769,12 @@ diff --git a/a.rs b/a.rs
             Some(3)
         );
         assert_eq!(
-            super::split_row_line_for_side(&parsed_added.rows, 1, super::DiffSide::Left),
+            super::split_row_line_for_side(
+                &parsed_added.rows,
+                1,
+                super::DiffSide::Left,
+                super::ScanScope::HunkSection
+            ),
             None
         );
     }

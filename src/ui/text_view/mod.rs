@@ -152,6 +152,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) pins: &'a [super::SymbolPin],
     pub(super) gutter_span: Option<(u8, u32, u32)>,
     pub(super) hunk_at: u32,
+    pub(super) hunk_index: Option<usize>,
     pub(super) note_count: usize,
     pub(super) find_hits: &'a [super::find::TextHit],
     pub(super) find_active: Option<usize>,
@@ -223,6 +224,7 @@ fn paint_center_body(
     session: &Session,
     mode: DiffMode,
     hunk_at: u32,
+    hunk_index: Option<usize>,
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
@@ -262,6 +264,7 @@ fn paint_center_body(
                 &cache.hunk_marks,
                 unified_for_hunk,
                 hunk_at,
+                hunk_index,
                 diff_layout,
                 env.nav_split_focus,
                 cmds,
@@ -317,6 +320,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         pins,
         gutter_span,
         hunk_at,
+        hunk_index,
         note_count,
         find_hits,
         find_active,
@@ -380,7 +384,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         hover_bar,
         prior_viewport,
     };
-    paint_center_body(ui, session, *mode, hunk_at, cmds, &mut env)
+    paint_center_body(ui, session, *mode, hunk_at, hunk_index, cmds, &mut env)
 }
 
 pub(super) fn empty_state(ui: &mut egui::Ui) {

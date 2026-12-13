@@ -325,6 +325,17 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_line: u32,
     /// Visible line count of the active code viewport (used to size page and half-page jumps).
     pub(in crate::ui) page_lines: u32,
+    /// Optional present-line neighbor window for partial/gapped diffs. `None` treats `1..=line_count`
+    /// as contiguous (plain files and unit-test fixtures).
+    pub(in crate::ui) line_window: Option<crate::diff::DiffLineWindow>,
+}
+
+impl NavContext<'_> {
+    pub(in crate::ui) fn min_line(&self) -> u32 {
+        self.line_window
+            .map_or(1, |window| window.min_line)
+            .clamp(1, self.line_count.max(1))
+    }
 }
 
 /// Kind of animated spatial transition currently playing on the floating map.
@@ -492,7 +503,6 @@ impl NavState {
         self.selection_action
     }
 
-    #[cfg(test)]
     pub(in crate::ui) const fn line_cursor(&self) -> u32 {
         self.line_cursor
     }
@@ -575,6 +585,20 @@ impl NavState {
         };
     }
 
+    /// Aligns the layout view with both `mode` and the active highlight `side` (`Some(0)` left,
+    /// `Some(1)` or `None` right) so non-Zen jumps and restores never desync the Zen focus pane.
+    pub(in crate::ui) const fn sync_diff_layout_for_side(
+        &mut self,
+        mode: crate::ui::DiffMode,
+        side: Option<u8>,
+    ) {
+        self.file_view = match (mode, side) {
+            (crate::ui::DiffMode::Unified, _) => FileView::Unified,
+            (crate::ui::DiffMode::Split, Some(0)) => FileView::SplitLeft,
+            (crate::ui::DiffMode::Split, _) => FileView::SplitRight,
+        };
+    }
+
     /// Syncs navigation state after a mouse-driven branch selection.
     pub(in crate::ui) fn sync_to_branch(&mut self) {
         self.level = NavLevel::Target;
@@ -603,9 +627,9 @@ impl NavState {
     }
 
     /// Syncs navigation state after a mouse click on a diff hunk in the hunk bar.
-    pub(in crate::ui) fn sync_to_hunk(&mut self, mode: crate::ui::DiffMode) {
+    pub(in crate::ui) fn sync_to_hunk(&mut self, mode: crate::ui::DiffMode, side: Option<u8>) {
         self.level = NavLevel::Hunk;
-        self.sync_diff_layout(mode);
+        self.sync_diff_layout_for_side(mode, side);
         self.visual_anchor = None;
         self.visual_commit_anchor = None;
         self.pending_g_at = None;
@@ -762,7 +786,7 @@ impl NavState {
         ) = self.center_column(ctx);
         let view_stack = self.view_stack(ctx);
         let (child, has_more_right) = self.child_preview(ctx);
-        let extra_hint = self.extra_hint();
+        let extra_hint = self.extra_hint(ctx);
         let visual_banner = self.visual_banner();
         Some(NavMapModel {
             anchor,
@@ -1047,9 +1071,16 @@ impl NavState {
     fn active_hunk_anchor_line(ctx: &NavContext<'_>) -> u32 {
         let active_hunk = ctx.hunks.get(ctx.active_hunk.unwrap_or(0));
         let active_inside_hunk = active_hunk.is_some_and(|hunk| {
-            hunk.line > 0
-                && ctx.active_line >= hunk.line
-                && nearest_hunk_index(ctx.hunks, ctx.active_line) == ctx.active_hunk
+            if hunk.line == 0 || ctx.active_line < hunk.line {
+                return false;
+            }
+            let dist = hunk.line.abs_diff(ctx.active_line);
+            ctx.hunks
+                .iter()
+                .filter(|candidate| candidate.line > 0)
+                .map(|candidate| candidate.line.abs_diff(ctx.active_line))
+                .min()
+                == Some(dist)
         });
         let raw = if active_inside_hunk {
             ctx.active_line
@@ -1057,10 +1088,10 @@ impl NavState {
             active_hunk
                 .map(|hunk| hunk.line)
                 .filter(|line| *line > 0)
-                .unwrap_or_else(|| ctx.active_line.max(1))
+                .unwrap_or_else(|| ctx.active_line.max(ctx.min_line()))
         };
         if ctx.line_count > 0 {
-            raw.clamp(1, ctx.line_count)
+            raw.clamp(ctx.min_line(), ctx.line_count)
         } else {
             raw
         }
@@ -1265,7 +1296,7 @@ impl NavState {
                 Some(NavEffect::RevealHunk(target.index))
             }
             NavLevel::Line => match jump {
-                ListJump::Top => self.move_to_line(1, ctx, now),
+                ListJump::Top => self.move_to_line(ctx.min_line(), ctx, now),
                 ListJump::Bottom => self.move_to_line(ctx.line_count.max(1), ctx, now),
                 ListJump::HalfPageDown => {
                     self.move_lines_by(line_half_page_step(ctx.page_lines), ctx, now)
@@ -1298,9 +1329,10 @@ impl NavState {
         if self.level != NavLevel::Line || ctx.line_count == 0 {
             return None;
         }
+        let min_line = ctx.min_line();
         let max_line = ctx.line_count;
         let current = i64::from(self.sync_line_cursor(ctx));
-        let clamped = (current + delta).clamp(1, i64::from(max_line));
+        let clamped = (current + delta).clamp(i64::from(min_line), i64::from(max_line));
         let target = u32::try_from(clamped).unwrap_or(max_line);
         self.move_to_line(target, ctx, now)
     }
@@ -1309,8 +1341,9 @@ impl NavState {
         if self.level != NavLevel::Line || ctx.line_count == 0 {
             return None;
         }
+        let min_line = ctx.min_line();
         let max_line = ctx.line_count;
-        let clamped = target.clamp(1, max_line);
+        let clamped = target.clamp(min_line, max_line);
         let prev = self.sync_line_cursor(ctx);
         if clamped != prev {
             let tr = if clamped > prev {
@@ -1325,13 +1358,14 @@ impl NavState {
     }
 
     fn sync_line_cursor(&mut self, ctx: &NavContext<'_>) -> u32 {
-        let max_line = ctx.line_count.max(1);
+        let min_line = ctx.min_line();
+        let max_line = ctx.line_count.max(min_line);
         let base = if self.line_cursor == 0 {
-            ctx.active_line.max(1)
+            ctx.active_line.max(min_line)
         } else {
             self.line_cursor
         };
-        let clamped = base.clamp(1, max_line);
+        let clamped = base.clamp(min_line, max_line);
         self.line_cursor = clamped;
         clamped
     }
@@ -1633,35 +1667,63 @@ impl NavState {
             return (Vec::new(), false, cur, Vec::new(), false);
         }
         let file_prefix = ctx.active_file.map(short_file_name);
+        let min_line = ctx.min_line();
         let max_line = ctx.line_count;
         let cur_line = if self.line_cursor == 0 {
-            ctx.active_line.clamp(1, max_line)
+            ctx.active_line.clamp(min_line, max_line)
         } else {
-            self.line_cursor.clamp(1, max_line)
+            self.line_cursor.clamp(min_line, max_line)
         };
         let line_label = |line: u32| {
             file_prefix.map_or_else(|| format!("line {line}"), |name| format!("{name}:{line}"))
         };
-        let mut above = Vec::new();
-        let start_above = cur_line.saturating_sub(3).max(1);
-        for line in start_above..cur_line {
-            above.push(NavNodeLabel {
-                title: line_label(line),
-                detail: None,
-                stat: None,
-                key_hint: (line + 1 == cur_line).then_some(NavKey::K),
-            });
-        }
-        let mut below = Vec::new();
-        let end_below = cur_line.saturating_add(3).min(max_line);
-        for line in (cur_line + 1)..=end_below {
-            below.push(NavNodeLabel {
-                title: line_label(line),
-                detail: None,
-                stat: None,
-                key_hint: (line == cur_line + 1).then_some(NavKey::J),
-            });
-        }
+        let (above, more_above, below, more_below) = if let Some(window) = ctx.line_window {
+            let above_slice = &window.above[..window.above_len];
+            let above = above_slice
+                .iter()
+                .enumerate()
+                .map(|(idx, &line)| NavNodeLabel {
+                    title: line_label(line),
+                    detail: None,
+                    stat: None,
+                    key_hint: (idx + 1 == above_slice.len()).then_some(NavKey::K),
+                })
+                .collect();
+            let below_slice = &window.below[..window.below_len];
+            let below = below_slice
+                .iter()
+                .enumerate()
+                .map(|(idx, &line)| NavNodeLabel {
+                    title: line_label(line),
+                    detail: None,
+                    stat: None,
+                    key_hint: (idx == 0).then_some(NavKey::J),
+                })
+                .collect();
+            (above, window.more_above, below, window.more_below)
+        } else {
+            let mut above = Vec::new();
+            let start_above = cur_line.saturating_sub(3).max(min_line);
+            for line in start_above..cur_line {
+                above.push(NavNodeLabel {
+                    title: line_label(line),
+                    detail: None,
+                    stat: None,
+                    key_hint: (line + 1 == cur_line).then_some(NavKey::K),
+                });
+            }
+            let mut below = Vec::new();
+            let end_below = cur_line.saturating_add(3).min(max_line);
+            for line in (cur_line + 1)..=end_below {
+                below.push(NavNodeLabel {
+                    title: line_label(line),
+                    detail: None,
+                    stat: None,
+                    key_hint: (line == cur_line + 1).then_some(NavKey::J),
+                });
+            }
+            (above, start_above > min_line, below, end_below < max_line)
+        };
         let detail = self.visual_line_range().map_or_else(
             || format!("of {max_line} lines"),
             |(s, e)| format!("selected L{s}–L{e}"),
@@ -1672,7 +1734,7 @@ impl NavState {
             stat: None,
             key_hint: None,
         };
-        (above, start_above > 1, cur, below, end_below < max_line)
+        (above, more_above, cur, below, more_below)
     }
 
     fn view_stack(&self, ctx: &NavContext<'_>) -> Option<ViewStack> {
@@ -1896,7 +1958,7 @@ impl NavState {
         }
     }
 
-    fn extra_hint(&self) -> Option<(NavKey, String)> {
+    fn extra_hint(&self, ctx: &NavContext<'_>) -> Option<(NavKey, String)> {
         match self.level {
             NavLevel::Target if self.target_view == TargetView::Commits => {
                 if self.visual_commit_anchor.is_some() {
@@ -1906,7 +1968,9 @@ impl NavState {
                 }
             }
             NavLevel::Line => {
-                if self.visual_anchor.is_some() {
+                if ctx.line_count == 0 {
+                    None
+                } else if self.visual_anchor.is_some() {
                     Some((NavKey::V, "clear selection".to_owned()))
                 } else {
                     Some((NavKey::V, "select lines".to_owned()))
@@ -2258,6 +2322,7 @@ mod tests {
             line_count: 120,
             active_line: 10,
             page_lines: DEFAULT_PAGE_LINES,
+            line_window: None,
         }
     }
 
@@ -2646,6 +2711,7 @@ mod tests {
             line_count: 100,
             active_line: 12,
             page_lines: DEFAULT_PAGE_LINES,
+            line_window: None,
         };
         let mut nav = NavState::new();
         nav.on_key(NavKey::L, &ctx_first, 1.0);
@@ -2824,6 +2890,7 @@ mod tests {
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
+            line_window: None,
         };
         let mut nav = NavState::new();
 
@@ -2946,6 +3013,7 @@ mod tests {
             line_count: 100,
             active_line: 20,
             page_lines: DEFAULT_PAGE_LINES,
+            line_window: None,
         };
         let mut nav = NavState::new();
 
@@ -3121,6 +3189,7 @@ mod tests {
             line_count: 200,
             active_line: 1,
             page_lines: 30,
+            line_window: None,
         };
         let mut nav = NavState::new();
         // Enter Line level (no hunks -> skips Hunk level directly to Line).
@@ -3228,6 +3297,7 @@ mod tests {
             line_count: 100,
             active_line: 1,
             page_lines: DEFAULT_PAGE_LINES,
+            line_window: None,
         };
         let mut nav = NavState::new();
         assert_eq!(nav.level(), NavLevel::File);

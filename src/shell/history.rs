@@ -18,7 +18,9 @@ pub(crate) struct ViewSnapshot {
     pub(crate) compare: crate::git::CompareKind,
     pub(crate) split: bool,
     pub(crate) split_ratio: f32,
+    pub(crate) highlight_side: Option<u8>,
     pub(crate) hunk_at: u32,
+    pub(crate) hunk_index: Option<usize>,
     /// `reviewable://` address of this view. Empty when the view has no place yet.
     pub(crate) address: String,
 }
@@ -35,7 +37,9 @@ impl ViewSnapshot {
             compare: crate::git::CompareKind::Branches,
             split: false,
             split_ratio: 0.5,
+            highlight_side: None,
             hunk_at: 0,
+            hunk_index: None,
             address: String::new(),
         }
     }

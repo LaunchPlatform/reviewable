@@ -1,7 +1,9 @@
 //! Glue between the Zen keyboard navigation state machine, the floating minimap, and `ReviewApp`.
 
+use crate::diff::DiffLineWindow;
 use crate::diff::DiffSide;
 use crate::diff::LineStepDir;
+use crate::diff::ScanScope;
 use crate::git::FileStat;
 use crate::ui::Center;
 use crate::ui::Cmd;
@@ -49,6 +51,7 @@ struct OwnedNavSnapshot {
     line_count: u32,
     active_line: u32,
     page_lines: u32,
+    line_window: Option<DiffLineWindow>,
 }
 
 impl OwnedNavSnapshot {
@@ -66,6 +69,18 @@ impl OwnedNavSnapshot {
         let (hunks, active_hunk, line_count) =
             center_metrics(&session.center, app.hunk_at, app.hunk_index, file_view);
         let active_line = active_line_for_view(session, file_view, line_count, &hunks, active_hunk);
+        let line_window = match &session.center {
+            Center::Diff { parsed, .. } if line_count > 0 => {
+                let cursor = app.nav.line_cursor();
+                let focus = if cursor > 0 { cursor } else { active_line };
+                crate::diff::diff_side_line_window(
+                    parsed,
+                    focus.clamp(1, line_count),
+                    diff_side_for_view(file_view),
+                )
+            }
+            _ => None,
+        };
         let commits = session
             .history
             .commits
@@ -124,6 +139,7 @@ impl OwnedNavSnapshot {
             line_count,
             active_line,
             page_lines,
+            line_window,
         })
     }
 
@@ -174,6 +190,7 @@ impl OwnedNavSnapshot {
             line_count: self.line_count,
             active_line: self.active_line,
             page_lines: self.page_lines,
+            line_window: self.line_window,
         };
         f(&ctx)
     }
@@ -349,7 +366,7 @@ fn map_line_between_views(
     let Some(idx) = row_index else {
         return crate::diff::diff_side_nearest_line(parsed, anchor_line, to_side);
     };
-    crate::diff::split_row_line_for_side(&parsed.rows, idx, to_side)
+    crate::diff::split_row_line_for_side(&parsed.rows, idx, to_side, ScanScope::WholeFile)
 }
 
 fn nearest_mark_index_for_view(
@@ -569,7 +586,14 @@ impl crate::ui::ReviewApp {
         match self.nav_mode {
             NavMode::Off => {
                 self.nav_mode = NavMode::Zen;
-                self.nav.sync_diff_layout(self.diff_mode);
+                if let Some(session) = &self.session
+                    && session.highlight_line.is_some()
+                {
+                    self.nav
+                        .sync_diff_layout_for_side(self.diff_mode, session.highlight_side);
+                } else {
+                    self.nav.sync_diff_layout(self.diff_mode);
+                }
                 self.nav.reveal_at(self.frame_time);
             }
             NavMode::Zen => {
@@ -601,8 +625,8 @@ impl crate::ui::ReviewApp {
 
     /// Syncs navigation position silently when the user clicks a change hunk in the hunk bar.
     /// Does not reveal the floating keyboard HUD.
-    pub(super) fn nav_sync_hunk(&mut self) {
-        self.nav.sync_to_hunk(self.diff_mode);
+    pub(super) fn nav_sync_hunk(&mut self, side: Option<u8>) {
+        self.nav.sync_to_hunk(self.diff_mode, side);
     }
 
     /// Starts a bright arrival highlight on `line` (optionally scoped to one split pane `side`)
@@ -636,19 +660,56 @@ impl crate::ui::ReviewApp {
     /// Preserves the exact line position and flashes the fade-away highlight when the user
     /// toggles Unified / Split diff via the center header button.
     pub(super) fn preserve_position_after_mode_button(&mut self, mode: DiffMode) {
-        let from_view = self.nav.file_view();
+        let prev_mode = self.diff_mode;
+        let from_view = match (
+            prev_mode,
+            self.session.as_ref().and_then(|s| s.highlight_side),
+        ) {
+            (DiffMode::Unified, _) => FileView::Unified,
+            (DiffMode::Split, Some(0)) => FileView::SplitLeft,
+            (DiffMode::Split, Some(1)) => FileView::SplitRight,
+            (DiffMode::Split, _) => {
+                if self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.highlight_line)
+                    .is_some()
+                {
+                    FileView::SplitRight
+                } else {
+                    self.nav.file_view()
+                }
+            }
+        };
         self.diff_mode = mode;
-        self.nav.sync_diff_layout(mode);
+        self.nav.sync_diff_layout_for_side(
+            mode,
+            match from_view {
+                FileView::SplitLeft => Some(0),
+                FileView::SplitRight => Some(1),
+                FileView::Unified => None,
+            },
+        );
         let to_view = self.nav.file_view();
         let anchor_line = self
             .session
             .as_ref()
             .and_then(|session| {
-                highlight_side_matches_view(session.highlight_side, from_view)
-                    .then_some(session.highlight_line)
-                    .flatten()
+                if let Some(line) = session.highlight_line {
+                    return Some(line);
+                }
+                let Center::Diff { parsed, .. } = &session.center else {
+                    return None;
+                };
+                let marks = crate::diff::hunk_marks(&parsed.lines);
+                let mark = self
+                    .hunk_index
+                    .and_then(|idx| marks.get(idx))
+                    .or_else(|| marks.iter().find(|mark| mark.line == self.hunk_at))?;
+                let unified = (from_view == FileView::Unified)
+                    .then(|| crate::diff::unified_model(&parsed.lines));
+                super::events::hunk_line_for_view(parsed, mark, from_view, unified.as_ref())
             })
-            .or_else(|| (self.hunk_at > 0).then_some(self.hunk_at))
             .unwrap_or(0);
         let focus_hunk = self.session.as_ref().and_then(|session| {
             let Center::Diff { parsed, cache, .. } = &session.center else {
@@ -3007,5 +3068,118 @@ mod tests {
         );
         assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), Some(0));
         assert_eq!(hud_snapshot(&app, 1.75).current.title, "lib.rs:30");
+
+        // Verify HUD neighbors skip the @@ gap rather than showing nonexistent gap lines.
+        let snap = super::OwnedNavSnapshot::from_app(&app).expect("snapshot");
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        snap.with_ctx(|ctx| {
+            let model = app.nav.model(ctx, 1.76, anchor, None).expect("hud visible");
+            let above_titles: Vec<&str> = model
+                .siblings_above
+                .iter()
+                .map(|node| node.title.as_str())
+                .collect();
+            assert_eq!(above_titles, vec!["lib.rs:1", "lib.rs:2", "lib.rs:3"]);
+            let below_titles: Vec<&str> = model
+                .siblings_below
+                .iter()
+                .map(|node| node.title.as_str())
+                .collect();
+            assert_eq!(below_titles, vec!["lib.rs:31", "lib.rs:32"]);
+        });
+    }
+
+    #[test]
+    fn non_zen_hunk_click_and_mode_button_keep_split_side_in_sync() {
+        let diff = "\
+@@ -1,6 +1,9 @@
+ line 1
++add 2
++add 3
++add 4
+ line 2
+-old 3
++new 6
+ line 4
+ line 5
+ line 6
+";
+        let mut app = diff_test_app(diff);
+        // Enter SplitLeft, then exit Zen mode.
+        app.apply_nav_key(NavKey::Tab, 1.0);
+        app.apply_nav_key(NavKey::Tab, 1.1);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        app.toggle_zen_without_ctx();
+        assert_eq!(app.nav_mode, NavMode::Off);
+
+        // Non-Zen hunk bar click highlights right side (line 6, side Some(1)).
+        app.apply(Cmd::RevealHunk {
+            line: 6,
+            row: 6,
+            end_row: 6,
+            nav: Some(6),
+            side: Some(1),
+            index: Some(1),
+        });
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+
+        // Re-entering Zen mode preserves alignment with the highlighted right pane.
+        app.toggle_zen_without_ctx();
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav_split_focus(), Some(1));
+
+        // Clicking Unified header button from SplitRight line 6 preserves line 6.
+        app.preserve_position_after_mode_button(DiffMode::Unified);
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(6));
+        assert_eq!(app.session.as_ref().and_then(|s| s.highlight_side), None);
+    }
+
+    #[test]
+    fn empty_side_omits_select_lines_hint_and_duplicate_hunk_line_preserves_hl_bounce() {
+        let added = "\
+@@ -0,0 +1,3 @@
++one
++two
++three
+";
+        let mut app = diff_test_app(added);
+        app.apply_nav_key(NavKey::Tab, 1.0);
+        app.apply_nav_key(NavKey::L, 1.1);
+        app.apply_nav_key(NavKey::L, 1.2);
+        app.apply_nav_key(NavKey::Tab, 1.3);
+        let snap = super::OwnedNavSnapshot::from_app(&app).expect("snapshot");
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        snap.with_ctx(|ctx| {
+            let model = app.nav.model(ctx, 1.35, anchor, None).expect("hud visible");
+            assert_eq!(model.extra_hint, None);
+        });
+
+        // Two deletion hunks sharing right-side anchor line 2: H -> L bounce stays at line 3.
+        let shared = "\
+@@ -1,6 +1,3 @@
+ ctx 1
+-del 2
+ ctx 3
+-del 4
+-del 5
+ ctx 6
+";
+        let mut app2 = diff_test_app(shared);
+        app2.apply_nav_key(NavKey::Tab, 2.0);
+        app2.apply_nav_key(NavKey::L, 2.1);
+        app2.apply_nav_key(NavKey::J, 2.2);
+        app2.apply_nav_key(NavKey::L, 2.3);
+        app2.apply_nav_key(NavKey::J, 2.4);
+        assert_eq!(
+            app2.session.as_ref().and_then(|s| s.highlight_line),
+            Some(3)
+        );
+        app2.apply_nav_key(NavKey::H, 2.5);
+        app2.apply_nav_key(NavKey::L, 2.6);
+        assert_eq!(
+            app2.session.as_ref().and_then(|s| s.highlight_line),
+            Some(3)
+        );
     }
 }

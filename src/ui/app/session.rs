@@ -666,6 +666,10 @@ impl crate::ui::ReviewApp {
                     session.scroll_name = landed;
                 }
                 self.jump = None;
+                self.nav_line_pulse = None;
+                if scroll_to.is_some() && !self.restoring {
+                    self.nav.sync_diff_layout_for_side(self.diff_mode, None);
+                }
                 if scroll_to.is_none() {
                     self.jump_span = None;
                     if !self.restoring {
@@ -720,6 +724,7 @@ impl crate::ui::ReviewApp {
                     session.scroll_name = landed;
                 }
                 self.jump = None;
+                self.nav_line_pulse = None;
                 if scroll_to.is_none() {
                     self.jump_span = None;
                     if !self.restoring {

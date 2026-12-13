@@ -13,17 +13,30 @@ pub(in crate::ui) struct HunkBarProps {
 impl HunkBarProps {
     /// `None` when the file has no hunks, so the bar does not show a fake `1 / 1`.
     /// The counter is the 1-based index of `current`, or `0 / N` when none is selected.
+    #[cfg(test)]
     pub(in crate::ui) fn new(marks: &[HunkMark], current: u32) -> Option<Self> {
+        Self::new_at(marks, None, current)
+    }
+
+    /// Index-aware constructor preferring `current_index` over `current` when duplicate
+    /// `mark.line` values exist.
+    pub(in crate::ui) fn new_at(
+        marks: &[HunkMark],
+        current_index: Option<usize>,
+        current: u32,
+    ) -> Option<Self> {
         let count = marks.len();
         if count == 0 {
             return None;
         }
-        let index = marks.iter().position(|mark| mark.line == current);
+        let index = current_index
+            .filter(|index| *index < count)
+            .or_else(|| marks.iter().position(|mark| mark.line == current));
         let shown = index.map_or(0, |index| index + 1);
         Some(Self {
-            previous: crate::diff::prev_hunk(marks, current).is_some(),
+            previous: crate::diff::prev_hunk_at(marks, index, current).is_some(),
             counter: format!("{shown} / {count}"),
-            next: crate::diff::next_hunk(marks, current).is_some(),
+            next: crate::diff::next_hunk_at(marks, index, current).is_some(),
         })
     }
 
@@ -40,11 +53,16 @@ pub(in crate::ui) enum HunkBarEvent {
 }
 
 impl HunkBarEvent {
-    /// The hunk this event moves to. Both directions wrap.
-    pub(in crate::ui) fn target(self, marks: &[HunkMark], current: u32) -> Option<&HunkMark> {
+    /// The hunk this event moves to, preferring `current_index` over `current`. Both directions wrap.
+    pub(in crate::ui) fn target_at(
+        self,
+        marks: &[HunkMark],
+        current_index: Option<usize>,
+        current: u32,
+    ) -> Option<(usize, &HunkMark)> {
         match self {
-            Self::Previous => crate::diff::prev_hunk(marks, current),
-            Self::Next => crate::diff::next_hunk(marks, current),
+            Self::Previous => crate::diff::prev_hunk_at(marks, current_index, current),
+            Self::Next => crate::diff::next_hunk_at(marks, current_index, current),
         }
     }
 }

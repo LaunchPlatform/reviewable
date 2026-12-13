@@ -151,7 +151,9 @@ mod tests {
             compare: crate::git::CompareKind::Branches,
             split: false,
             split_ratio: 0.5,
+            highlight_side: None,
             hunk_at: 0,
+            hunk_index: None,
             address: String::new(),
         }
     }

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use crate::diff::DiffSide;
 use crate::diff::HunkMark;
 use crate::diff::ParsedDiff;
+use crate::diff::ScanScope;
 use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
 use crate::ui::Center;
@@ -63,29 +64,36 @@ pub(in crate::ui) fn hunk_bar(
     marks: &[HunkMark],
     unified: Option<&UnifiedModel>,
     current: u32,
+    current_index: Option<usize>,
     layout: crate::diff::DiffLayout,
     split_focus: Option<u8>,
     cmds: &mut Vec<Cmd>,
 ) {
-    let Some(props) = HunkBarProps::new(marks, current) else {
+    let Some(props) = HunkBarProps::new_at(marks, current_index, current) else {
         return;
     };
     let Some(event) = crate::ui::hunk_bar::show(ui, &props) else {
         return;
     };
-    if let Some(mark) = event.target(marks, current) {
-        let index = marks
-            .iter()
-            .position(|candidate| std::ptr::eq(candidate, mark));
-        let file_view = match (layout, split_focus) {
+    if let Some((index, mark)) = event.target_at(marks, current_index, current) {
+        let mut file_view = match (layout, split_focus) {
             (crate::diff::DiffLayout::Unified, _) => FileView::Unified,
             (crate::diff::DiffLayout::Split, Some(0)) => FileView::SplitLeft,
             (crate::diff::DiffLayout::Split, _) => FileView::SplitRight,
         };
+        // Outside Zen mode (`split_focus == None`), clicking a hunk on a deletion-only section
+        // (such as a fully deleted file) in Split view falls back to highlighting the left pane.
+        if layout == crate::diff::DiffLayout::Split
+            && split_focus.is_none()
+            && hunk_line_for_view(parsed, mark, file_view, None).is_none()
+            && hunk_line_for_view(parsed, mark, FileView::SplitLeft, None).is_some()
+        {
+            file_view = FileView::SplitLeft;
+        }
         let unified = (file_view == FileView::Unified)
             .then_some(unified)
             .flatten();
-        cmds.push(hunk_reveal(parsed, mark, index, file_view, unified));
+        cmds.push(hunk_reveal(parsed, mark, Some(index), file_view, unified));
     }
 }
 
@@ -568,8 +576,8 @@ pub(in crate::ui) fn nav_map(
 }
 
 /// Active-pane source line corresponding to `mark` under `file_view`, or `None` when the active
-/// side has no lines in `parsed` (for example, `SplitLeft` on a newly added file or
-/// `SplitRight`/`Unified` on a deleted file).
+/// side has no lines in that hunk section (for example, `SplitLeft` on a newly added file or
+/// `SplitRight`/`Unified` on a deletion-only section).
 pub(in crate::ui) fn hunk_line_for_view(
     parsed: &ParsedDiff,
     mark: &HunkMark,
@@ -577,18 +585,27 @@ pub(in crate::ui) fn hunk_line_for_view(
     unified: Option<&UnifiedModel>,
 ) -> Option<u32> {
     match file_view {
-        FileView::Unified => unified
-            .and_then(|model| model.rows.get(mark.unified_row))
-            .and_then(|row| row.new_no)
-            .or_else(|| {
-                crate::diff::split_row_line_for_side(&parsed.rows, mark.split_row, DiffSide::Right)
-            }),
-        FileView::SplitRight => {
-            crate::diff::split_row_line_for_side(&parsed.rows, mark.split_row, DiffSide::Right)
-        }
-        FileView::SplitLeft => {
-            crate::diff::split_row_line_for_side(&parsed.rows, mark.split_row, DiffSide::Left)
-        }
+        FileView::Unified => match unified {
+            Some(model) => model.rows.get(mark.unified_row).and_then(|row| row.new_no),
+            None => crate::diff::split_row_line_for_side(
+                &parsed.rows,
+                mark.split_row,
+                DiffSide::Right,
+                ScanScope::HunkSection,
+            ),
+        },
+        FileView::SplitRight => crate::diff::split_row_line_for_side(
+            &parsed.rows,
+            mark.split_row,
+            DiffSide::Right,
+            ScanScope::HunkSection,
+        ),
+        FileView::SplitLeft => crate::diff::split_row_line_for_side(
+            &parsed.rows,
+            mark.split_row,
+            DiffSide::Left,
+            ScanScope::HunkSection,
+        ),
     }
 }
 

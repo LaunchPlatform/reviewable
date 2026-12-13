@@ -67,7 +67,9 @@ impl super::ReviewApp {
             },
             split: self.diff_mode == DiffMode::Split,
             split_ratio: self.split_ratio,
+            highlight_side: session.highlight_side,
             hunk_at: self.hunk_at,
+            hunk_index: self.hunk_index,
             address: self.view_address(
                 &path,
                 session.highlight_line.unwrap_or(0),
@@ -149,7 +151,9 @@ impl super::ReviewApp {
         };
         view.line = line;
         name.clone_into(&mut view.name);
+        view.highlight_side = None;
         view.hunk_at = 0;
+        view.hunk_index = None;
         view.address = self.view_address(path, line, name);
         view
     }
@@ -217,11 +221,18 @@ impl super::ReviewApp {
         } else {
             DiffMode::Unified
         };
-        self.nav.sync_diff_layout(self.diff_mode);
+        self.nav
+            .sync_diff_layout_for_side(self.diff_mode, view.highlight_side);
+        if view.line > 0 {
+            self.nav.reset_file_cursor(view.line);
+        } else {
+            self.nav.clear_file_cursor();
+        }
+        self.nav_line_pulse = None;
         self.split_ratio = view.split_ratio;
         self.split_path.clone_from(&view.path);
         self.hunk_at = view.hunk_at;
-        self.hunk_index = None;
+        self.hunk_index = view.hunk_index;
         self.jump_span = None;
         if self.session.is_some() {
             self.assign_compare(&view.base, &view.review, view.compare);
@@ -245,7 +256,12 @@ impl super::ReviewApp {
                                 line,
                                 name,
                                 context,
-                            } => self.show_diff_at(&path, line, &name, context),
+                            } => {
+                                self.show_diff_at(&path, line, &name, context);
+                                if let Some(session) = &mut self.session {
+                                    session.highlight_side = view.highlight_side;
+                                }
+                            }
                             JumpLoad::File { path, line, name } => {
                                 self.show_file(&path, Some(line), &name);
                             }
@@ -256,7 +272,7 @@ impl super::ReviewApp {
                             && let Some(session) = &mut self.session
                         {
                             session.highlight_line = Some(view.line);
-                            session.highlight_side = None;
+                            session.highlight_side = view.highlight_side;
                             session.land_name.clone_from(&view.name);
                         }
                     }
