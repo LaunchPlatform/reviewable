@@ -24,6 +24,13 @@ const CLEAR_ICON: &str = "x";
 const COLLAPSE_ALL_ICON: &str = "arrows-in-line-vertical";
 const EXPAND_ALL_ICON: &str = "arrows-out-line-vertical";
 
+const PANEL_PAD_X: i8 = 8;
+const PANEL_PAD_TOP: i8 = 4;
+const PANEL_PAD_BOTTOM: i8 = 6;
+const ICON_BUTTON_SIZE: f32 = 22.0;
+const ROW_GAP: f32 = 4.0;
+const ROW_PAD_X: f32 = 6.0;
+
 /// Whether the include/exclude filter inputs are expanded.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui) enum FilterVisibility {
@@ -126,26 +133,37 @@ pub(in crate::ui) struct GlobalSearchReport {
 /// Paints the global search panel in the left sidebar.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &GlobalSearchProps<'_>) -> GlobalSearchReport {
     let mut report = GlobalSearchReport::default();
-    let Some(repo) = &props.repo else {
-        ui.add_space(4.0);
-        ui.label("Open a repository to search across project files.");
-        return report;
-    };
+    let available_width = ui.available_width().max(0.0);
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: PANEL_PAD_X,
+            right: PANEL_PAD_X,
+            top: PANEL_PAD_TOP,
+            bottom: PANEL_PAD_BOTTOM,
+        })
+        .show(ui, |ui| {
+            let inner_width = (available_width - 2.0 * f32::from(PANEL_PAD_X)).max(0.0);
+            ui.set_max_width(inner_width);
+            let Some(repo) = &props.repo else {
+                ui.label("Open a repository to search across project files.");
+                return;
+            };
 
-    ui.add_space(4.0);
-    paint_query_row(ui, repo, &mut report);
-    ui.add_space(4.0);
-    paint_options_row(ui, repo, &mut report);
+            paint_query_row(ui, repo, &mut report);
+            ui.add_space(6.0);
+            paint_options_row(ui, repo, &mut report);
 
-    if repo.filters == FilterVisibility::Shown {
-        ui.add_space(4.0);
-        paint_filter_inputs(ui, repo, &mut report);
-    }
+            if repo.filters == FilterVisibility::Shown {
+                ui.add_space(6.0);
+                paint_filter_inputs(ui, repo, &mut report);
+            }
 
-    ui.add_space(4.0);
-    paint_summary_row(ui, repo, &mut report);
-    paint_progress_divider(ui, repo.searching);
-    paint_results(ui, repo, &mut report);
+            ui.add_space(4.0);
+            paint_summary_row(ui, repo, &mut report);
+            paint_progress_divider(ui, repo.searching);
+            ui.add_space(2.0);
+            paint_results(ui, repo, &mut report);
+        });
 
     report
 }
@@ -158,11 +176,15 @@ fn paint_query_row(
     let query_id = ui.make_persistent_id("global-search-query");
     let mut text = repo.query.to_owned();
     let has_clear = !repo.query.is_empty();
-    let clear_reserve = if has_clear { 26.0 } else { 0.0 };
-    let input_width = (ui.available_width() - clear_reserve).max(60.0);
+    let clear_reserve = if has_clear {
+        ICON_BUTTON_SIZE + ROW_GAP
+    } else {
+        0.0
+    };
+    let input_width = (ui.available_width() - clear_reserve).max(24.0);
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.spacing_mut().item_spacing.x = ROW_GAP;
         if repo.focus == FocusRequest::Query {
             ui.memory_mut(|mem| mem.request_focus(query_id));
         }
@@ -226,7 +248,8 @@ fn paint_options_row(
         ui,
         |ui| {
             let mut events = Vec::new();
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = ROW_GAP;
+            ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
             if ui
                 .selectable_label(repo.case == MatchCase::Sensitive, "Aa")
                 .on_hover_text("Match case")
@@ -263,7 +286,7 @@ fn paint_options_row(
         },
         |ui| {
             let mut events = Vec::new();
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = ROW_GAP;
             if has_files {
                 let (icon, fallback, tip, event) = if all_collapsed {
                     (
@@ -301,11 +324,12 @@ fn paint_filter_inputs(
     repo: &GlobalSearchRepo<'_>,
     report: &mut GlobalSearchReport,
 ) {
-    let width = ui.available_width().max(60.0);
+    let width = ui.available_width().max(24.0);
     let include_id = ui.make_persistent_id("global-search-include");
     let exclude_id = ui.make_persistent_id("global-search-exclude");
 
     ui.label(egui::RichText::new("Files to include").small().weak());
+    ui.add_space(2.0);
     let mut include = repo.include.to_owned();
     let inc_resp = ui.add(
         egui::TextEdit::singleline(&mut include)
@@ -328,8 +352,9 @@ fn paint_filter_inputs(
         report.events.push(GlobalSearchEvent::Submit);
     }
 
-    ui.add_space(2.0);
+    ui.add_space(6.0);
     ui.label(egui::RichText::new("Files to exclude").small().weak());
+    ui.add_space(2.0);
     let mut exclude = repo.exclude.to_owned();
     let exc_resp = ui.add(
         egui::TextEdit::singleline(&mut exclude)
@@ -376,7 +401,9 @@ fn paint_summary_row(
                         } else {
                             progress.detail
                         };
-                        ui.label(egui::RichText::new(label).small().weak());
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(label).small().weak()).truncate(),
+                        );
                     },
                     |ui| {
                         if ui
@@ -392,10 +419,13 @@ fn paint_summary_row(
             }
 
             if repo.query.is_empty() {
-                ui.label(
-                    egui::RichText::new("Type to search across all project files.")
-                        .small()
-                        .weak(),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Type to search across all project files.")
+                            .small()
+                            .weak(),
+                    )
+                    .truncate(),
                 );
                 return;
             }
@@ -405,7 +435,7 @@ fn paint_summary_row(
             }
 
             let summary = format_summary(repo.results);
-            ui.label(egui::RichText::new(summary).small().weak());
+            ui.add(egui::Label::new(egui::RichText::new(summary).small().weak()).truncate());
         },
     );
 }
@@ -618,7 +648,7 @@ fn paint_file_header(
         let badge_h = (count_galley.size().y + 2.0).min(rect.height() - 4.0);
         let badge_rect = egui::Rect::from_min_size(
             egui::pos2(
-                rect.right() - badge_w - 4.0,
+                rect.right() - badge_w - ROW_PAD_X,
                 rect.center().y - badge_h * 0.5,
             ),
             egui::vec2(badge_w, badge_h),
@@ -639,13 +669,19 @@ fn paint_file_header(
 
         let text_clip = egui::Rect::from_min_max(
             rect.min,
-            egui::pos2((badge_rect.left() - 6.0).max(rect.left()), rect.bottom()),
+            egui::pos2(
+                (badge_rect.left() - ROW_PAD_X).max(rect.left()),
+                rect.bottom(),
+            ),
         )
         .intersect(ui.clip_rect());
 
         let job = file_header_job(ui, &file.path, collapse, metrics);
         let galley = ui.painter().layout_job(job);
-        let pos = egui::pos2(rect.left() + 4.0, rect.center().y - galley.size().y * 0.5);
+        let pos = egui::pos2(
+            rect.left() + ROW_PAD_X,
+            rect.center().y - galley.size().y * 0.5,
+        );
         ui.painter_at(text_clip)
             .galley(pos, galley, visuals.text_color());
     }
@@ -796,7 +832,11 @@ fn paint_match_row(
             rect.left() + indent,
             rect.center().y - galley.size().y * 0.5,
         );
-        let clip = rect.intersect(ui.clip_rect());
+        let clip = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2((rect.right() - ROW_PAD_X).max(rect.left()), rect.bottom()),
+        )
+        .intersect(ui.clip_rect());
         ui.painter_at(clip)
             .galley(pos, galley, visuals.text_color());
     }
@@ -864,13 +904,22 @@ fn match_row_job(
 }
 
 fn compact_icon_button(ui: &mut egui::Ui, icon: &str, fallback: &str, tip: &str) -> egui::Response {
-    let response = match phosphor_icon(icon) {
-        Some((glyph, mut font)) => {
-            font.size = 14.0;
-            ui.add(egui::Button::new(egui::RichText::new(glyph.to_string()).font(font)).small())
-        }
-        None => ui.small_button(fallback),
-    };
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(2.0, 2.0);
+            let button = match phosphor_icon(icon) {
+                Some((glyph, mut font)) => {
+                    font.size = 14.0;
+                    egui::Button::new(egui::RichText::new(glyph.to_string()).font(font))
+                }
+                None => egui::Button::new(fallback),
+            };
+            ui.add_sized(
+                egui::vec2(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE),
+                button.frame_when_inactive(false),
+            )
+        })
+        .inner;
     response
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -890,13 +939,22 @@ fn selectable_icon_button(
     tip: &str,
 ) -> egui::Response {
     let active = matches!(state, ToggleState::Active);
-    let response = match phosphor_icon(icon) {
-        Some((glyph, mut font)) => {
-            font.size = 14.0;
-            ui.selectable_label(active, egui::RichText::new(glyph.to_string()).font(font))
-        }
-        None => ui.selectable_label(active, fallback),
-    };
+    let response = ui
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
+            let button = match phosphor_icon(icon) {
+                Some((glyph, mut font)) => {
+                    font.size = 14.0;
+                    egui::Button::selectable(
+                        active,
+                        egui::RichText::new(glyph.to_string()).font(font),
+                    )
+                }
+                None => egui::Button::selectable(active, fallback),
+            };
+            ui.add_sized(egui::vec2(ICON_BUTTON_SIZE, ICON_BUTTON_SIZE), button)
+        })
+        .inner;
     response
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1129,5 +1187,175 @@ mod tests {
             output.drop_without_applying_deltas();
         }
         assert_eq!(events, vec![GlobalSearchEvent::Cancel]);
+    }
+
+    #[test]
+    fn search_sidebar_keeps_horizontal_padding_and_never_overflows_right_edge() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let results = sample_results();
+        let empty_results = ProjectSearchResults::default();
+        let collapsed = HashSet::new();
+        let pad = f32::from(super::PANEL_PAD_X);
+        let cases = padding_test_cases(&results, &empty_results, &collapsed);
+
+        for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+            ctx.set_visuals(visuals);
+            for width in [180.0_f32, 240.0, 280.0, 360.0] {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 520.0));
+                for (name, props) in &cases {
+                    let output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            crate::ui::kit::column_ui(ui, screen, "col-search-test", |ui| {
+                                let _ = super::show(ui, props);
+                            });
+                        },
+                    );
+                    let shapes = output.shapes.clone();
+                    output.drop_without_applying_deltas();
+                    for clipped in &shapes {
+                        assert_shape_within_padding(
+                            &clipped.shape,
+                            clipped.clip_rect,
+                            screen,
+                            pad,
+                            name,
+                            width,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn padding_test_cases<'a>(
+        results: &'a ProjectSearchResults,
+        empty_results: &'a ProjectSearchResults,
+        collapsed: &'a HashSet<String>,
+    ) -> [(&'static str, GlobalSearchProps<'a>); 3] {
+        [
+            (
+                "empty",
+                GlobalSearchProps {
+                    repo: Some(GlobalSearchRepo {
+                        query: "",
+                        case: MatchCase::Insensitive,
+                        word: MatchWord::Any,
+                        filters: FilterVisibility::Hidden,
+                        include: "",
+                        exclude: "",
+                        results: empty_results,
+                        searched_query: "",
+                        collapsed,
+                        active_hit: None,
+                        searching: None,
+                        focus: FocusRequest::None,
+                    }),
+                },
+            ),
+            (
+                "results-and-filters",
+                GlobalSearchProps {
+                    repo: Some(GlobalSearchRepo {
+                        query: "SideTab",
+                        case: MatchCase::Sensitive,
+                        word: MatchWord::WholeWord,
+                        filters: FilterVisibility::Shown,
+                        include: "src/**/*.rs",
+                        exclude: "**/tests.rs",
+                        results,
+                        searched_query: "SideTab",
+                        collapsed,
+                        active_hit: None,
+                        searching: None,
+                        focus: FocusRequest::None,
+                    }),
+                },
+            ),
+            (
+                "searching",
+                GlobalSearchProps {
+                    repo: Some(GlobalSearchRepo {
+                        query: "needle",
+                        case: MatchCase::Insensitive,
+                        word: MatchWord::Any,
+                        filters: FilterVisibility::Hidden,
+                        include: "",
+                        exclude: "",
+                        results: empty_results,
+                        searched_query: "",
+                        collapsed,
+                        active_hit: None,
+                        searching: Some(SearchProgressView {
+                            detail: "14 / 100 files · 5 matches",
+                            fraction: Some(0.14),
+                        }),
+                        focus: FocusRequest::None,
+                    }),
+                },
+            ),
+        ]
+    }
+
+    fn assert_shape_within_padding(
+        shape: &egui::Shape,
+        clip_rect: egui::Rect,
+        screen: egui::Rect,
+        pad: f32,
+        case: &str,
+        width: f32,
+    ) {
+        let min_left = screen.left() + pad - 1.5;
+        let max_right = screen.right() - pad + 1.5;
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    assert_shape_within_padding(child, clip_rect, screen, pad, case, width);
+                }
+            }
+            egui::Shape::Rect(rect) => {
+                if rect.fill == egui::Color32::TRANSPARENT && rect.stroke.width <= 0.0 {
+                    return;
+                }
+                let visible = rect.rect.intersect(clip_rect);
+                if visible.width() <= 0.0 || visible.height() <= 0.0 {
+                    return;
+                }
+                assert!(
+                    rect.rect.left() >= min_left,
+                    "rect in {case} at width {width} breached left padding: {:?} (min {min_left})",
+                    rect.rect
+                );
+                assert!(
+                    rect.rect.right() <= max_right,
+                    "rect in {case} at width {width} overflowed right padding: {:?} (max {max_right})",
+                    rect.rect
+                );
+            }
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                let visible = rect.intersect(clip_rect);
+                if visible.width() <= 0.0 || visible.height() <= 0.0 {
+                    return;
+                }
+                assert!(
+                    visible.left() >= min_left,
+                    "text {:?} in {case} at width {width} breached left padding: {:?} (min {min_left})",
+                    text.galley.text(),
+                    visible
+                );
+                assert!(
+                    visible.right() <= max_right,
+                    "text {:?} in {case} at width {width} overflowed right padding: {:?} (max {max_right})",
+                    text.galley.text(),
+                    visible
+                );
+            }
+            _ => {}
+        }
     }
 }
