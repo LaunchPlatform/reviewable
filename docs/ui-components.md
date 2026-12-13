@@ -58,7 +58,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | Notes window (`notes::notes_window`) | `&[Note]` | `NotesEvent::{MarkSubmitted, Close}` | Notes window; Empty notes window |
 | Inline note block (`notes::paint_inline_block`) | `NoteUi` (mutable) | edits `NoteUi` in place | Inline saved notes; Inline draft |
-| Folder picker (`folder_picker::show`) | `FolderPickerProps { current, listing }` | `FolderPickerEvent::{Up, Enter, Choose, Close}` | Home folder; Empty folder; Unreadable folder; Long listing |
+| Folder picker (`folder_picker::show`) | `FolderPickerProps { folder, pending_label, loading }` | `FolderPickerEvent::{Up, Enter, Choose, Cancel, Close}` | Home folder; Empty folder; Unreadable folder; Long listing; Loading folder |
 | Drop overlay (`drop_overlay::show`) | `DropOverlayProps { rect, preview }` | none (overlay only) | Folder; Unknown path; Not a folder; Multiple items |
 | Progress banner (`progress::show`) | `ProgressProps { title, detail, fraction, cancel_label }` | `ProgressEvent::Cancel` | Determinate with cancel; Indeterminate with cancel; Non-cancellable |
 | CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint, busy }` | `CliInstallEvent::{Install, Uninstall, Refresh, Close}` | Not installed; Installing; Installed; Not on PATH; Outdated target; Conflict on PATH |

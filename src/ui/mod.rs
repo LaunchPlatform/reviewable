@@ -55,7 +55,9 @@ pub struct ReviewApp {
     explain_ui: explain::ExplainUiState,
     path_edit_id: Option<egui::Id>,
     jump: Option<JumpMotion>,
-    picker: Option<app::FolderBrowse>,
+    picker: Option<PickerState>,
+    picker_wait: Option<PickerWait>,
+    picker_generation: u64,
     about: AboutState,
     cli_dialog: Option<CliDialog>,
     cli_wait: Option<CliWait>,
@@ -117,6 +119,11 @@ pub struct ReviewApp {
     hover_probe_generation: u64,
     open_wait: Option<OpenWait>,
     open_generation: u64,
+    trust_worker: Option<TrustPersistWorker>,
+    trust_generation: u64,
+    trust_pending: Option<u64>,
+    #[cfg(test)]
+    trust_dir_override: Option<PathBuf>,
     repaint_ctx: Option<egui::Context>,
     nav_mode: NavMode,
     zen_fullscreen: ZenFullscreen,
@@ -128,6 +135,43 @@ pub struct ReviewApp {
     nav_line_pulse: Option<NavLinePulse>,
     /// egui frame timestamp captured at the start of `ui()`.
     frame_time: f64,
+}
+
+struct PickerState {
+    browse: Option<app::FolderBrowse>,
+    pending_label: String,
+}
+
+enum PickerUpdate {
+    Progress(String),
+    Done(app::FolderBrowse),
+    Cancelled,
+}
+
+struct PickerWait {
+    generation: u64,
+    title: &'static str,
+    detail: String,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<PickerUpdate>,
+}
+
+struct TrustPersistRequest {
+    generation: u64,
+    dir: Option<PathBuf>,
+    root: PathBuf,
+    choice: crate::analysis::TrustChoice,
+    notify: Option<egui::Context>,
+}
+
+struct TrustPersistDone {
+    generation: u64,
+    result: Result<(), String>,
+}
+
+struct TrustPersistWorker {
+    tx: mpsc::Sender<TrustPersistRequest>,
+    rx: mpsc::Receiver<TrustPersistDone>,
 }
 
 struct HoverDropCache {
@@ -295,6 +339,15 @@ struct CliWait {
 enum AboutState {
     Closed,
     Open,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PickerAction {
+    Up,
+    Enter(PathBuf),
+    Choose,
+    Cancel,
+    Close,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -792,10 +845,7 @@ enum Cmd {
         /// receives the target.
         pane: explain::ExplainPane,
     },
-    PickerUp,
-    PickerEnter(PathBuf),
-    PickerChoose,
-    PickerClose,
+    Picker(PickerAction),
     ToggleAbout,
     CloseAbout,
     Cli(CliAction),

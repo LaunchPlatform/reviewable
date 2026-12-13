@@ -224,6 +224,43 @@ fn format_search_progress(progress: crate::search::SearchProgress) -> (String, O
     }
 }
 
+fn run_trust_persist_worker(
+    req_rx: &mpsc::Receiver<crate::ui::TrustPersistRequest>,
+    done_tx: &mpsc::Sender<crate::ui::TrustPersistDone>,
+) {
+    let mut pending: Option<crate::ui::TrustPersistRequest> = None;
+    loop {
+        let mut current = match pending.take() {
+            Some(req) => req,
+            None => match req_rx.recv() {
+                Ok(req) => req,
+                Err(_) => return,
+            },
+        };
+        // Coalesce consecutive queued requests for the same (dir, root) so rapid toggles
+        // skip superseded disk writes while preserving strict FIFO order across different roots.
+        while let Ok(next) = req_rx.try_recv() {
+            if next.dir == current.dir && next.root == current.root {
+                current = next;
+            } else {
+                pending = Some(next);
+                break;
+            }
+        }
+        let result = match &current.dir {
+            Some(dir) => crate::analysis::store_trust_at(dir, &current.root, current.choice),
+            None => crate::analysis::store_trust(&current.root, current.choice),
+        };
+        let _ = done_tx.send(crate::ui::TrustPersistDone {
+            generation: current.generation,
+            result,
+        });
+        if let Some(ctx) = current.notify {
+            ctx.request_repaint();
+        }
+    }
+}
+
 impl crate::ui::ReviewApp {
     pub(super) fn cancel_global_search(&mut self) {
         self.search_debounce = None;
@@ -410,7 +447,7 @@ impl crate::ui::ReviewApp {
         self.open_generation = self.open_generation.saturating_add(1);
         let generation = self.open_generation;
         let title = open_progress_title(&path);
-        self.picker = None;
+        self.close_picker();
         self.error = None;
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = std::sync::Arc::clone(&cancel);
@@ -596,14 +633,187 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    pub(super) fn cancel_picker_load(&mut self) {
+        if let Some(wait) = self.picker_wait.take() {
+            wait.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.picker_generation = self.picker_generation.saturating_add(1);
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|state| state.browse.is_none())
+        {
+            self.picker = None;
+        }
+    }
+
+    pub(super) fn close_picker(&mut self) {
+        if let Some(wait) = self.picker_wait.take() {
+            wait.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.picker_generation = self.picker_generation.saturating_add(1);
+        self.picker = None;
+    }
+
+    pub(super) fn start_picker_load(
+        &mut self,
+        target: super::picker::PickerTarget,
+        title: &'static str,
+    ) {
+        if let Some(previous) = self.picker_wait.take() {
+            previous
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.picker_generation = self.picker_generation.saturating_add(1);
+        let generation = self.picker_generation;
+        let initial_detail = match &target {
+            super::picker::PickerTarget::FromInput(_) => "Finding folder…".to_owned(),
+            super::picker::PickerTarget::Directory(_) => "Reading folders…".to_owned(),
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = std::sync::Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let notify = self.repaint_ctx.clone();
+        match std::thread::Builder::new()
+            .name("reviewable-picker".to_owned())
+            .spawn(move || {
+                let progress_tx = tx.clone();
+                let progress_notify = notify.clone();
+                let outcome = super::picker::load_folder_listing_with_progress(
+                    &target,
+                    &worker_cancel,
+                    |detail| {
+                        let _ = progress_tx.send(crate::ui::PickerUpdate::Progress(detail));
+                        if let Some(ctx) = &progress_notify {
+                            ctx.request_repaint();
+                        }
+                    },
+                );
+                let final_msg = match outcome {
+                    super::picker::PickerOutcome::Ready(browse) => {
+                        crate::ui::PickerUpdate::Done(browse)
+                    }
+                    super::picker::PickerOutcome::Cancelled => crate::ui::PickerUpdate::Cancelled,
+                };
+                let _ = tx.send(final_msg);
+                if let Some(ctx) = notify {
+                    ctx.request_repaint();
+                }
+            }) {
+            Ok(_) => {
+                self.picker_wait = Some(crate::ui::PickerWait {
+                    generation,
+                    title,
+                    detail: initial_detail,
+                    cancel,
+                    rx,
+                });
+            }
+            Err(err) => {
+                self.picker_wait = None;
+                if self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|state| state.browse.is_none())
+                {
+                    self.picker = None;
+                }
+                self.error = Some(format!("Could not start folder browser: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn poll_picker(&mut self, ctx: &egui::Context) {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
+            let Some(wait) = &self.picker_wait else {
+                return;
+            };
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(update) => updates.push(update),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            wait.generation
+        };
+
+        for update in updates {
+            match update {
+                crate::ui::PickerUpdate::Progress(detail) => {
+                    if let Some(wait) = &mut self.picker_wait
+                        && wait.generation == generation
+                    {
+                        wait.detail = detail;
+                    }
+                }
+                crate::ui::PickerUpdate::Done(browse) => {
+                    self.picker_wait = None;
+                    if generation == self.picker_generation
+                        && let Some(state) = &mut self.picker
+                    {
+                        state.browse = Some(browse);
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+                crate::ui::PickerUpdate::Cancelled => {
+                    self.picker_wait = None;
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+
+        if disconnected {
+            self.picker_wait = None;
+            if generation == self.picker_generation {
+                if self
+                    .picker
+                    .as_ref()
+                    .is_some_and(|state| state.browse.is_none())
+                {
+                    self.picker = None;
+                }
+                self.error = Some("Folder browser stopped unexpectedly.".to_owned());
+            }
+            ctx.request_repaint();
+            return;
+        }
+
+        if self.picker_wait.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(40));
+        }
+    }
+
     pub(super) fn choose_trust(&mut self, choice: crate::analysis::TrustChoice) {
+        #[cfg(test)]
+        let dir = self.trust_dir_override.clone();
+        #[cfg(not(test))]
+        let dir = None;
+        self.choose_trust_in(choice, dir);
+    }
+
+    pub(super) fn choose_trust_in(
+        &mut self,
+        choice: crate::analysis::TrustChoice,
+        dir: Option<std::path::PathBuf>,
+    ) {
         let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
             return;
         };
-        crate::analysis::store_trust(&root, choice);
         if let Some(session) = &mut self.session {
             session.trust = choice;
         }
+        self.enqueue_trust_persist(root, choice, dir);
         match choice {
             crate::analysis::TrustChoice::Trusted => self.maybe_start_analysis(),
             crate::analysis::TrustChoice::Syntax | crate::analysis::TrustChoice::Ask => {
@@ -613,6 +823,120 @@ impl crate::ui::ReviewApp {
                 }
                 self.analysis_note.clear();
             }
+        }
+    }
+
+    fn ensure_trust_worker(
+        &mut self,
+    ) -> Result<&mpsc::Sender<crate::ui::TrustPersistRequest>, String> {
+        if self.trust_worker.is_none() {
+            let (req_tx, req_rx) = mpsc::channel();
+            let (done_tx, done_rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("reviewable-trust".to_owned())
+                .spawn(move || run_trust_persist_worker(&req_rx, &done_tx))
+                .map_err(|err| format!("Could not start project trust worker: {err}"))?;
+            self.trust_worker = Some(crate::ui::TrustPersistWorker {
+                tx: req_tx,
+                rx: done_rx,
+            });
+        }
+        Ok(&self
+            .trust_worker
+            .as_ref()
+            .expect("trust worker was initialized")
+            .tx)
+    }
+
+    fn enqueue_trust_persist(
+        &mut self,
+        root: std::path::PathBuf,
+        choice: crate::analysis::TrustChoice,
+        dir: Option<std::path::PathBuf>,
+    ) {
+        self.trust_generation = self.trust_generation.saturating_add(1);
+        let generation = self.trust_generation;
+        let notify = self.repaint_ctx.clone();
+        let request = crate::ui::TrustPersistRequest {
+            generation,
+            dir,
+            root,
+            choice,
+            notify,
+        };
+        match self.ensure_trust_worker() {
+            Ok(tx) => match tx.send(request) {
+                Ok(()) => self.trust_pending = Some(generation),
+                Err(mpsc::SendError(retry_req)) => {
+                    self.trust_worker = None;
+                    match self.ensure_trust_worker() {
+                        Ok(tx) => {
+                            if tx.send(retry_req).is_ok() {
+                                self.trust_pending = Some(generation);
+                            } else {
+                                self.trust_worker = None;
+                                self.trust_pending = None;
+                                self.error =
+                                    Some("Project trust worker stopped unexpectedly.".to_owned());
+                            }
+                        }
+                        Err(err) => {
+                            self.trust_pending = None;
+                            self.error = Some(err);
+                        }
+                    }
+                }
+            },
+            Err(err) => {
+                self.trust_pending = None;
+                self.error = Some(err);
+            }
+        }
+    }
+
+    pub(super) fn poll_trust(&mut self, ctx: &egui::Context) {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        {
+            let Some(worker) = &self.trust_worker else {
+                return;
+            };
+            loop {
+                match worker.rx.try_recv() {
+                    Ok(done) => updates.push(done),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        let had_updates = !updates.is_empty();
+        for done in updates {
+            if done.generation == self.trust_generation {
+                self.trust_pending = None;
+                if let Err(err) = done.result {
+                    self.error = Some(err);
+                }
+            }
+        }
+
+        if disconnected {
+            self.trust_worker = None;
+            if self.trust_pending.take().is_some() {
+                self.error = Some("Project trust worker stopped unexpectedly.".to_owned());
+            }
+            ctx.request_repaint();
+            return;
+        }
+
+        if had_updates {
+            ctx.request_repaint();
+        }
+        if self.trust_pending.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(40));
         }
     }
 

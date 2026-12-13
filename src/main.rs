@@ -45,7 +45,12 @@ fn run_gui(path: Option<String>) -> ExitCode {
     match eframe::run_native(
         "Reviewable",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(reviewable::ui::ReviewApp::new(path)))),
+        Box::new(move |cc| {
+            Ok(Box::new(reviewable::ui::ReviewApp::new_with_context(
+                path,
+                cc.egui_ctx.clone(),
+            )))
+        }),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
