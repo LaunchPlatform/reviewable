@@ -26,26 +26,20 @@ impl crate::ui::ReviewApp {
             Cmd::Refresh => self.refresh_if_open(),
             Cmd::SelectBranch(branch) => self.select_branch(branch),
             Cmd::Change { path, new_tab } => {
-                self.open_nav_target(
-                    &path,
-                    JumpSource::Diff,
-                    if new_tab {
-                        TabTarget::NewTab
-                    } else {
-                        TabTarget::Current
-                    },
-                );
+                let target = if new_tab {
+                    TabTarget::NewTab
+                } else {
+                    TabTarget::Current
+                };
+                self.open_nav_target(&path, JumpSource::Diff, target);
             }
             Cmd::File { path, new_tab } => {
-                self.open_nav_target(
-                    &path,
-                    JumpSource::File,
-                    if new_tab {
-                        TabTarget::NewTab
-                    } else {
-                        TabTarget::Current
-                    },
-                );
+                let target = if new_tab {
+                    TabTarget::NewTab
+                } else {
+                    TabTarget::Current
+                };
+                self.open_nav_target(&path, JumpSource::File, target);
             }
             Cmd::Focus {
                 name,
