@@ -647,7 +647,7 @@ enum Center {
         parsed: ParsedDiff,
         /// The system git binary produced this diff after gitoxide failed.
         fallback: bool,
-        cache: DiffCache,
+        cache: Box<DiffCache>,
     },
     File {
         id: u64,
@@ -665,7 +665,7 @@ impl Center {
     }
 
     fn diff(path: String, parsed: ParsedDiff, origin: DiffOrigin) -> Self {
-        let cache = DiffCache::new(&parsed);
+        let cache = Box::new(DiffCache::new(&parsed));
         Self::Diff {
             id: Self::next_id(),
             path,
