@@ -131,12 +131,22 @@ pub(super) struct PaintEnv<'a> {
     active_hunk_line: u32,
     /// `0.0..=1.0` arrival highlight on `active_hunk_line`. Zero means the flash has faded.
     hunk_flash: f32,
+    chrome: CenterChrome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SplitDividerState {
     Idle,
     Dragging,
+}
+
+/// Chrome above the code rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CenterChrome {
+    /// Path, view buttons, notes, and the hunk bar.
+    Full,
+    /// Diff or file rows alone. Zen Fullscreen uses this.
+    Code,
 }
 
 pub(super) struct CenterPaint<'a> {
@@ -173,6 +183,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) hunk_flash: f32,
     /// Hunk source line the mini-map flash is lighting. Ignored when `hunk_flash` is zero.
     pub(super) minimap_flash_line: u32,
+    pub(super) chrome: CenterChrome,
 }
 
 pub(super) struct Span<'a> {
@@ -258,27 +269,33 @@ fn paint_center_body(
                 paint_loose_notes(ui, *id, path, env);
                 return None;
             }
-            if let Some(note) = &parsed.note {
+            if env.chrome == CenterChrome::Full
+                && let Some(note) = &parsed.note
+            {
                 ui.label(note);
             }
             let diff_layout = if mode == DiffMode::Split {
-                ui.label("Base on the left. Change on the right.");
+                if env.chrome == CenterChrome::Full {
+                    ui.label("Base on the left. Change on the right.");
+                }
                 crate::diff::DiffLayout::Split
             } else {
                 crate::diff::DiffLayout::Unified
             };
-            crate::ui::app::events::hunk_bar(
-                ui,
-                parsed,
-                cache,
-                crate::ui::app::events::HunkBarFocus {
-                    current: hunk_at,
-                    index: hunk_index,
-                    layout: diff_layout,
-                    split_focus: env.nav_split_focus,
-                },
-                cmds,
-            );
+            if env.chrome == CenterChrome::Full {
+                crate::ui::app::events::hunk_bar(
+                    ui,
+                    parsed,
+                    cache,
+                    crate::ui::app::events::HunkBarFocus {
+                        current: hunk_at,
+                        index: hunk_index,
+                        layout: diff_layout,
+                        split_focus: env.nav_split_focus,
+                    },
+                    cmds,
+                );
+            }
             show_diff(
                 ui,
                 *id,
@@ -346,6 +363,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         minimap_load_state,
         hunk_flash,
         minimap_flash_line,
+        chrome,
     } = view;
     let prior_viewport = code.viewport;
     *notes.edit_id = None;
@@ -362,16 +380,10 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     code.deletion_marks.clear();
     code.frame.scrolled = false;
     code.viewport = None;
-    paint_center_header(ui, &session.center, mode, note_count, cmds);
-    let drawn = view_key(session, *mode);
-    if code.view_key != drawn {
-        code.view_key = drawn;
-        code.selection = None;
-        code.focused = false;
-        code.deletion_marks.clear();
-        code.pending_minimap_scroll = None;
-        *open_deletion = None;
+    if chrome == CenterChrome::Full {
+        paint_center_header(ui, &session.center, mode, note_count, cmds);
     }
+    reset_code_for_view(code, view_key(session, *mode), open_deletion);
     let mut env = PaintEnv {
         code,
         pointer: pointer_frame(ui.ctx()),
@@ -409,8 +421,22 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
             0
         },
         hunk_flash,
+        chrome,
     };
     paint_center_body(ui, session, *mode, hunk_at, hunk_index, cmds, &mut env)
+}
+
+/// A new file or layout starts with a clear selection and no leftover mini-map scroll.
+fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut Option<usize>) {
+    if code.view_key == drawn {
+        return;
+    }
+    code.view_key = drawn;
+    code.selection = None;
+    code.focused = false;
+    code.deletion_marks.clear();
+    code.pending_minimap_scroll = None;
+    *open_deletion = None;
 }
 
 pub(super) fn empty_state(ui: &mut egui::Ui) {
