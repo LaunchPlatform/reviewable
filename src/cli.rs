@@ -875,7 +875,7 @@ fn find_commands_on_path(path_env: Option<&OsStr>) -> Vec<PathBuf> {
                 format!("{COMMAND_NAME}.cmd"),
             ] {
                 let candidate = dir.join(name);
-                if candidate.is_file() {
+                if is_executable_file(&candidate) {
                     found.push(candidate);
                 }
             }
