@@ -163,7 +163,7 @@ fn paint_nav_line_pulse(
     };
     if intensity <= 0.005
         || nav_line != Some(pulse_line)
-        || pulse_side.is_some_and(|target| target != ctx.side)
+        || (ctx.split && pulse_side.is_some_and(|target| target != ctx.side))
     {
         return;
     }
@@ -187,15 +187,31 @@ fn paint_nav_line_pulse(
     );
 }
 
+pub(super) fn line_highlight_matches(
+    layout: crate::diff::DiffLayout,
+    ctx_side: u8,
+    active_line: Option<u32>,
+    active_side: Option<u8>,
+    span_nav_line: Option<u32>,
+) -> bool {
+    let side_matches = match layout {
+        crate::diff::DiffLayout::Unified => true,
+        crate::diff::DiffLayout::Split => active_side.unwrap_or(1) == ctx_side,
+    };
+    side_matches && active_line.is_some() && active_line == span_nav_line
+}
+
 fn span_line_highlight(
-    env: &PaintEnv<'_>,
     ctx: &SpanContext<'_>,
     span: &Span<'_>,
+    env: &PaintEnv<'_>,
 ) -> LineHighlight {
-    if env.nav_split_focus.is_none_or(|target| target == ctx.side)
-        && env.line.is_some()
-        && env.line == span.nav_line
-    {
+    let layout = if ctx.split {
+        crate::diff::DiffLayout::Split
+    } else {
+        crate::diff::DiffLayout::Unified
+    };
+    if line_highlight_matches(layout, ctx.side, env.line, env.line_side, span.nav_line) {
         LineHighlight::Active { pulse: env.pulse }
     } else {
         LineHighlight::Normal
@@ -211,7 +227,7 @@ fn paint_span_visuals(
     galley: &Arc<egui::Galley>,
     env: &PaintEnv<'_>,
 ) {
-    let highlight = span_line_highlight(env, ctx, span);
+    let highlight = span_line_highlight(ctx, span, env);
     let (bg, fg) = line_colors(span.kind, highlight);
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);

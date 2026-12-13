@@ -120,6 +120,7 @@ impl super::ReviewApp {
             selections: vec![None],
             restoring: false,
             hunk_at: 0,
+            hunk_index: None,
             notes: Vec::new(),
             draft: None,
             note_flags: super::NoteFlags::default(),
@@ -601,8 +602,8 @@ fn shown_hover_line<'a>(
 impl super::ReviewApp {
     fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<super::ScrollRequest>, f32) {
         let mode_now = self.diff_mode;
-        let preferred_side = self.nav.file_view().pulse_side();
         let jump_request = self.session.as_mut().and_then(|session| {
+            let preferred_side = session.highlight_side;
             let name = std::mem::take(&mut session.scroll_name);
             let policy = std::mem::take(&mut session.scroll_policy);
             if let Some((row, end_row)) = session.scroll_row.take() {
@@ -776,6 +777,7 @@ impl super::ReviewApp {
         let gutter_span = self.gutter_span_for(open_path);
         let tab_id = self.tabs.active().id;
         let hunk_at = self.hunk_at;
+        let hunk_index = self.hunk_index;
         let note_count = self.notes.len();
         let mut editor_symbol = None;
         self.show_find_bar(ui);
@@ -814,6 +816,7 @@ impl super::ReviewApp {
                     pins: &pins,
                     gutter_span,
                     hunk_at,
+                    hunk_index,
                     note_count,
                     find_hits,
                     find_active,
@@ -1557,6 +1560,7 @@ fn paint_washes(
                 pins: &pins,
                 gutter_span: None,
                 hunk_at: 0,
+                hunk_index: None,
                 note_count: 0,
                 find_hits: &[],
                 find_active: None,

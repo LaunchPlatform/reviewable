@@ -89,6 +89,7 @@ pub(super) struct PaintEnv<'a> {
     code: &'a mut CodeState,
     pointer: PointerFrame,
     line: Option<u32>,
+    line_side: Option<u8>,
     index: Option<&'a SymbolIndex>,
     tab_id: u64,
     occurrence: Option<&'a str>,
@@ -151,6 +152,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) pins: &'a [super::SymbolPin],
     pub(super) gutter_span: Option<(u8, u32, u32)>,
     pub(super) hunk_at: u32,
+    pub(super) hunk_index: Option<usize>,
     pub(super) note_count: usize,
     pub(super) find_hits: &'a [super::find::TextHit],
     pub(super) find_active: Option<usize>,
@@ -222,6 +224,7 @@ fn paint_center_body(
     session: &Session,
     mode: DiffMode,
     hunk_at: u32,
+    hunk_index: Option<usize>,
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
@@ -253,14 +256,16 @@ fn paint_center_body(
             } else {
                 crate::diff::DiffLayout::Unified
             };
-            let unified_for_hunk =
-                (diff_layout == crate::diff::DiffLayout::Unified).then_some(&cache.unified);
             crate::ui::app::events::hunk_bar(
                 ui,
-                &cache.hunk_marks,
-                unified_for_hunk,
-                hunk_at,
-                diff_layout,
+                parsed,
+                cache,
+                crate::ui::app::events::HunkBarFocus {
+                    current: hunk_at,
+                    index: hunk_index,
+                    layout: diff_layout,
+                    split_focus: env.nav_split_focus,
+                },
                 cmds,
             );
             show_diff(
@@ -314,6 +319,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         pins,
         gutter_span,
         hunk_at,
+        hunk_index,
         note_count,
         find_hits,
         find_active,
@@ -351,6 +357,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code,
         pointer: pointer_frame(ui.ctx()),
         line: session.highlight_line,
+        line_side: session.highlight_side,
         index: session.index_ready.then_some(&session.index),
         pulse,
         nav_line_pulse,
@@ -376,7 +383,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         hover_bar,
         prior_viewport,
     };
-    paint_center_body(ui, session, *mode, hunk_at, cmds, &mut env)
+    paint_center_body(ui, session, *mode, hunk_at, hunk_index, cmds, &mut env)
 }
 
 pub(super) fn empty_state(ui: &mut egui::Ui) {
@@ -793,23 +800,17 @@ pub(super) fn diff_row_for_side_line(
     preferred_side: Option<u8>,
 ) -> Option<u32> {
     let index = if mode == DiffMode::Split {
-        if preferred_side == Some(0) {
-            parsed
+        match preferred_side {
+            Some(0) => parsed.rows.iter().position(|row| row.left_no == Some(line)),
+            Some(1) => parsed
                 .rows
                 .iter()
-                .position(|row| row.left_no == Some(line))
-                .or_else(|| {
-                    parsed
-                        .rows
-                        .iter()
-                        .position(|row| row.right_no == Some(line))
-                })
-        } else {
-            parsed
+                .position(|row| row.right_no == Some(line)),
+            _ => parsed
                 .rows
                 .iter()
                 .position(|row| row.right_no == Some(line))
-                .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line)))
+                .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line))),
         }
     } else {
         crate::diff::unified_row_for_line(unified, line)

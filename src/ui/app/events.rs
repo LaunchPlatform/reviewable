@@ -3,7 +3,10 @@
 
 use std::path::PathBuf;
 
+use crate::diff::DiffSide;
 use crate::diff::HunkMark;
+use crate::diff::ParsedDiff;
+use crate::diff::ScanScope;
 use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
 use crate::ui::Center;
@@ -41,6 +44,7 @@ use crate::ui::global_search::SearchProgressView;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
+use crate::ui::nav::FileView;
 use crate::ui::nav::NavContext;
 use crate::ui::nav::NavHover;
 use crate::ui::nav::NavMapEvent;
@@ -53,23 +57,47 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::ui::tab_bar::TabBarEvent;
 use crate::ui::tab_bar::TabBarLabels;
 
-/// Draws the hunk bar for `marks` and queues the reveal it asks for.
+/// Which hunk and pane the hunk bar should reveal.
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct HunkBarFocus {
+    pub(in crate::ui) current: u32,
+    pub(in crate::ui) index: Option<usize>,
+    pub(in crate::ui) layout: crate::diff::DiffLayout,
+    pub(in crate::ui) split_focus: Option<u8>,
+}
+
+/// Draws the hunk bar for a cached diff and queues the reveal it asks for.
 pub(in crate::ui) fn hunk_bar(
     ui: &mut egui::Ui,
-    marks: &[HunkMark],
-    unified: Option<&UnifiedModel>,
-    current: u32,
-    layout: crate::diff::DiffLayout,
+    parsed: &ParsedDiff,
+    cache: &crate::ui::DiffCache,
+    focus: HunkBarFocus,
     cmds: &mut Vec<Cmd>,
 ) {
-    let Some(props) = HunkBarProps::new(marks, current) else {
+    let marks = cache.hunk_marks.as_slice();
+    let Some(props) = HunkBarProps::new_at(marks, focus.index, focus.current) else {
         return;
     };
     let Some(event) = crate::ui::hunk_bar::show(ui, &props) else {
         return;
     };
-    if let Some(mark) = event.target(marks, current) {
-        cmds.push(hunk_reveal(mark, layout, unified));
+    if let Some((index, mark)) = event.target_at(marks, focus.index, focus.current) {
+        let mut file_view = match (focus.layout, focus.split_focus) {
+            (crate::diff::DiffLayout::Unified, _) => FileView::Unified,
+            (crate::diff::DiffLayout::Split, Some(0)) => FileView::SplitLeft,
+            (crate::diff::DiffLayout::Split, _) => FileView::SplitRight,
+        };
+        // Outside Zen mode (`split_focus == None`), clicking a hunk on a deletion-only section
+        // (such as a fully deleted file) in Split view falls back to highlighting the left pane.
+        if focus.layout == crate::diff::DiffLayout::Split
+            && focus.split_focus.is_none()
+            && hunk_line_for_view(parsed, mark, file_view, None).is_none()
+            && hunk_line_for_view(parsed, mark, FileView::SplitLeft, None).is_some()
+        {
+            file_view = FileView::SplitLeft;
+        }
+        let unified = (file_view == FileView::Unified).then_some(&cache.unified);
+        cmds.push(hunk_reveal(parsed, mark, Some(index), file_view, unified));
     }
 }
 
@@ -551,24 +579,61 @@ pub(in crate::ui) fn nav_map(
     }
 }
 
-/// Scroll target for one hunk. `row` is a 1-based viewport row. The source
-/// line is only the button identity and, in split, the pulsed gutter number.
-pub(in crate::ui) fn hunk_reveal(
+/// Active-pane source line corresponding to `mark` under `file_view`, or `None` when the active
+/// side has no lines in that hunk section (for example, `SplitLeft` on a newly added file or
+/// `SplitRight`/`Unified` on a deletion-only section).
+pub(in crate::ui) fn hunk_line_for_view(
+    parsed: &ParsedDiff,
     mark: &HunkMark,
-    layout: crate::diff::DiffLayout,
+    file_view: FileView,
+    unified: Option<&UnifiedModel>,
+) -> Option<u32> {
+    match file_view {
+        FileView::Unified => match unified {
+            Some(model) => model.rows.get(mark.unified_row).and_then(|row| row.new_no),
+            None => crate::diff::split_row_line_for_side(
+                &parsed.rows,
+                mark.split_row,
+                DiffSide::Right,
+                ScanScope::HunkSection,
+            ),
+        },
+        FileView::SplitRight => crate::diff::split_row_line_for_side(
+            &parsed.rows,
+            mark.split_row,
+            DiffSide::Right,
+            ScanScope::HunkSection,
+        ),
+        FileView::SplitLeft => crate::diff::split_row_line_for_side(
+            &parsed.rows,
+            mark.split_row,
+            DiffSide::Left,
+            ScanScope::HunkSection,
+        ),
+    }
+}
+
+/// Scroll target for one hunk. `row` is a 1-based viewport row. `nav` and `side`
+/// highlight the active pane's line for `file_view`.
+pub(in crate::ui) fn hunk_reveal(
+    parsed: &ParsedDiff,
+    mark: &HunkMark,
+    index: Option<usize>,
+    file_view: FileView,
     unified: Option<&UnifiedModel>,
 ) -> Cmd {
-    let nav = if layout == crate::diff::DiffLayout::Split {
-        Some(mark.line)
+    let layout = if file_view == FileView::Unified {
+        crate::diff::DiffLayout::Unified
     } else {
-        unified
-            .and_then(|model| model.rows.get(mark.unified_row))
-            .and_then(|row| row.new_no)
+        crate::diff::DiffLayout::Split
     };
+    let nav = hunk_line_for_view(parsed, mark, file_view, unified);
     Cmd::RevealHunk {
         line: mark.line,
         row: crate::diff::hunk_scroll_row(mark, layout),
         end_row: crate::diff::hunk_scroll_end_row(mark, layout),
         nav,
+        side: file_view.pulse_side(),
+        index,
     }
 }

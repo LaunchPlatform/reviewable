@@ -72,7 +72,9 @@ impl crate::ui::ReviewApp {
                 row,
                 end_row,
                 nav,
-            } => self.apply_hunk_click(line, row, end_row, nav),
+                side,
+                index,
+            } => self.apply_hunk_click(line, row, end_row, nav, side, index),
             Cmd::FileNote => self.open_file_note_draft(),
             Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
             Cmd::CloseNotes => self.note_flags.open = false,
@@ -279,14 +281,24 @@ impl crate::ui::ReviewApp {
         self.nav_sync_file(None);
     }
 
-    fn apply_hunk_click(&mut self, line: u32, row: u32, end_row: u32, nav: Option<u32>) {
+    fn apply_hunk_click(
+        &mut self,
+        line: u32,
+        row: u32,
+        end_row: u32,
+        nav: Option<u32>,
+        side: Option<u8>,
+        index: Option<usize>,
+    ) {
         self.apply_reveal_hunk(
             line,
             (row, end_row),
             nav,
+            side,
+            index,
             crate::ui::ScrollPolicy::IfOffscreen,
         );
-        self.nav_sync_hunk();
+        self.nav_sync_hunk(side);
     }
 
     fn apply_focus(
@@ -482,12 +494,16 @@ impl crate::ui::ReviewApp {
         line: u32,
         rows: (u32, u32),
         nav: Option<u32>,
+        side: Option<u8>,
+        index: Option<usize>,
         policy: crate::ui::ScrollPolicy,
     ) {
         self.hunk_at = line;
+        self.hunk_index = index;
         self.jump_span = None;
         if let Some(session) = &mut self.session {
             session.highlight_line = nav;
+            session.highlight_side = side;
             session.scroll_row = Some((rows.0, rows.1.max(rows.0)));
             session.scroll_line = None;
             session.scroll_policy = policy;
