@@ -30,6 +30,7 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
         start = float(scene["start_s"])
         end = start + float(scene["duration_s"])
         caption_file = _write_text(text_dir, f"{scene['id']}-caption.txt", scene["caption"])
+        title_font = _filter_path(_bold_font(font))
         if scene["card"]:
             parts.append(
                 "drawbox=x=0:y=0:w=iw:h=ih:color=0x12151c:t=fill:"
@@ -37,16 +38,16 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
             )
             parts.append(
                 "drawtext="
-                f"fontfile='{font_path}':textfile='{caption_file}':"
-                "fontsize=48:fontcolor=white:x=(w-text_w)/2:y=(h-text_h)/2:"
+                f"fontfile='{title_font}':textfile='{caption_file}':"
+                "fontsize=56:fontcolor=white:x=(w-text_w)/2:y=(h-text_h)/2:"
                 f"enable='{_between(start, end)}'"
             )
             continue
         parts.append(
             "drawtext="
-            f"fontfile='{font_path}':textfile='{caption_file}':"
-            "fontsize=30:fontcolor=white:box=1:boxcolor=black@0.72:boxborderw=16:"
-            f"x=36:y=24:enable='{_between(start, end)}'"
+            f"fontfile='{title_font}':textfile='{caption_file}':"
+            "fontsize=46:fontcolor=white:box=1:boxcolor=0x12151c@0.94:boxborderw=14:"
+            f"x=(w-text_w)/2:y=16:enable='{_between(start, end)}'"
         )
         key_index = 0
         for action in scene["actions"]:
@@ -130,6 +131,13 @@ def grab_command(display: str, timeline: dict, raw: Path) -> list[str]:
         "zerolatency",
         str(raw),
     ]
+
+
+def _bold_font(font: Path) -> Path:
+    bold = font.with_name("NotoSans-Bold.ttf")
+    if bold.is_file():
+        return bold
+    return font
 
 
 def _between(start: float, end: float) -> str:

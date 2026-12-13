@@ -29,7 +29,7 @@ After the banner closes, the review branch is checked out against main. The diff
 
 The feature is opening a local diff. No keys are pressed. The scene ends once the diff is on screen.
 
-Caption: Open a local repository. The review branch diff is already on screen.
+Caption: Open a local diff
 
 ```timeline
 id: open-the-diff
@@ -37,7 +37,7 @@ duration_s: 1.0
 feature: open-diff
 screenshot: 01-open-the-diff.png
 still_at: 0.65
-caption: Open a local repository. The review branch diff is already on screen.
+caption: Open a local diff
 click: 0.1 1101 55
 ```
 
@@ -49,7 +49,7 @@ Explain then shows the heading How code reaches row, with a box diagram. `show` 
 
 The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name.
 
-Caption: Call path to here draws every caller of this function.
+Caption: Call path to here
 
 ```timeline
 id: call-path
@@ -57,7 +57,7 @@ duration_s: 2.0
 feature: call-path
 screenshot: 02-call-path.png
 still_at: 1.4
-caption: Call path to here draws every caller of this function.
+caption: Call path to here
 move: 0.2 412 580
 click: 0.7 461 553
 ```
@@ -70,7 +70,7 @@ The pointer then moves to the arrow on a path row. That arrow continues the same
 
 The feature is finding the call sites. No keys are pressed. The edge and the arrow coordinates sit in the explain column, which starts at x = 1560.
 
-Caption: Click an edge to land on the next call site.
+Caption: Jump to the call site
 
 ```timeline
 id: call-sites
@@ -78,7 +78,7 @@ duration_s: 3.0
 feature: call-sites
 screenshot: 03-call-sites.png
 still_at: 2.6
-caption: Click an edge to land on the next call site.
+caption: Jump to the call site
 move: 0.2 1662 284
 click: 0.6 1662 284
 move: 1.45 1755 344
@@ -95,7 +95,7 @@ H steps out to the parent level, and Tab switches the view. The map labels those
 
 The features are Zen mode, the nav map, and vim-like keys.
 
-Caption: Zen mode shows the nav map. J, K, and L move like vim.
+Caption: Zen mode with vim-like navigation
 
 ```timeline
 id: zen-nav
@@ -103,7 +103,7 @@ duration_s: 4.0
 feature: zen-nav
 screenshot: 04-zen-nav.png
 still_at: 3.4
-caption: Zen mode shows the nav map. J, K, and L move like vim.
+caption: Zen mode with vim-like navigation
 key: 0.2 Alt+Z
 key: 1.15 J
 key: 2.1 K
@@ -118,7 +118,7 @@ Call path to here already recorded the function in this tab's history, so there 
 
 The feature is next and previous jump points.
 
-Caption: Alt+Left and Alt+Right walk this tab's jump history.
+Caption: Back and forward
 
 ```timeline
 id: jump-history
@@ -126,7 +126,7 @@ duration_s: 2.0
 feature: jump-history
 screenshot: 05-jump-history.png
 still_at: 1.5
-caption: Alt+Left and Alt+Right walk this tab's jump history.
+caption: Back and forward
 key: 0.2 Alt+Left
 key: 1.15 Alt+Right
 ```
@@ -137,7 +137,7 @@ The viewer sees the pointer on the parameter `title` in `fn row`. That binding i
 
 The feature is variable highlight on hover. No keys are pressed. The still is this hover.
 
-Caption: Hover a name. Every use of that symbol lights up.
+Caption: Highlight a variable
 
 ```timeline
 id: variable-hover
@@ -145,7 +145,7 @@ duration_s: 1.5
 feature: variable-highlight
 screenshot: 06-variable-hover.png
 still_at: 0.8
-caption: Hover a name. Every use of that symbol lights up.
+caption: Highlight a variable
 move: 0.2 602 580
 ```
 
@@ -159,7 +159,7 @@ The code then scrolls down and back up, about one second each way. The colored n
 
 The feature is color labeling. The product calls the control Keep highlight. No keys are pressed.
 
-Caption: Keep highlight pins a color on that symbol.
+Caption: Pin a color on a variable
 
 ```timeline
 id: color-labels
@@ -167,7 +167,7 @@ duration_s: 7.5
 feature: color-labels
 screenshot: 07-color-labels.png
 still_at: 7.2
-caption: Keep highlight pins a color on that symbol.
+caption: Pin a color on a variable
 right_click: 0.2 602 580
 extra: 07-keep-highlight-menu.png 0.7
 click: 1.0 716 691
@@ -190,7 +190,7 @@ The code mini-map is the rail on the right edge of the code. Each hunk is a colo
 
 The feature is the mini-map jump. No keys are pressed. The still is taken after the view has moved.
 
-Caption: Click a mini-map mark to jump to that hunk.
+Caption: Minimap
 
 ```timeline
 id: minimap
@@ -198,18 +198,18 @@ duration_s: 4.0
 feature: minimap
 screenshot: 09-minimap.png
 still_at: 2.8
-caption: Click a mini-map mark to jump to that hunk.
+caption: Minimap
 move: 1.0 1512 357
 click: 1.4 1512 357
 ```
 
 ## Scene coming-soon
 
-The viewer sees a full-frame card. The sentence is "Explain code and deeper LLM help, coming soon." The producer draws this card over the recording. Reviewable does not have an explain-code action that calls a model, and this scene does not pretend to click one.
+The viewer sees a full-frame card. The title is "Explain code, coming soon." The producer draws this card over the recording. Reviewable does not have an explain-code action that calls a model, and this scene does not pretend to click one.
 
 The feature is the upcoming LLM work, marked as coming soon. The still is this card. The video has no soundtrack.
 
-Caption: Explain code and deeper LLM help, coming soon.
+Caption: Explain code, coming soon
 
 ```timeline
 id: coming-soon
@@ -217,6 +217,6 @@ duration_s: 3.5
 feature: coming-soon
 screenshot: 08-coming-soon.png
 still_at: 1.2
-caption: Explain code and deeper LLM help, coming soon.
+caption: Explain code, coming soon
 card: true
 ```

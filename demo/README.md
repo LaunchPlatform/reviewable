@@ -64,7 +64,7 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 | variable-hover | 1.5 | Hover highlight for one symbol |
 | color-labels | 7.5 | Keep highlight, a hold on the two colors, then scroll down and back |
 | minimap | 4.0 | Click a mini-map hunk mark to jump the view |
-| coming-soon | 3.5 | Explain code and deeper LLM help, coming soon |
+| coming-soon | 3.5 | Explain code, coming soon |
 
 The total is 28.5 seconds. The hard cap in the producer is 60 seconds. A pressed key stays on screen for 0.5 seconds. The next key follows about one second later, so the nav map or the view can move and the chords do not stack. The color scene is the exception: after both colors are pinned, the wash holds for about 1.7 seconds, then the code scrolls for about one second down and one second back.
 

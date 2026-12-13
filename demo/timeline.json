@@ -13,7 +13,7 @@
           "y": 55
         }
       ],
-      "caption": "Open a local repository. The review branch diff is already on screen.",
+      "caption": "Open a local diff",
       "card": false,
       "duration_s": 1.0,
       "extras": [],
@@ -38,7 +38,7 @@
           "y": 553
         }
       ],
-      "caption": "Call path to here draws every caller of this function.",
+      "caption": "Call path to here",
       "card": false,
       "duration_s": 2.0,
       "extras": [],
@@ -75,7 +75,7 @@
           "y": 344
         }
       ],
-      "caption": "Click an edge to land on the next call site.",
+      "caption": "Jump to the call site",
       "card": false,
       "duration_s": 3.0,
       "extras": [],
@@ -108,7 +108,7 @@
           "kind": "key"
         }
       ],
-      "caption": "Zen mode shows the nav map. J, K, and L move like vim.",
+      "caption": "Zen mode with vim-like navigation",
       "card": false,
       "duration_s": 4.0,
       "extras": [],
@@ -131,7 +131,7 @@
           "kind": "key"
         }
       ],
-      "caption": "Alt+Left and Alt+Right walk this tab's jump history.",
+      "caption": "Back and forward",
       "card": false,
       "duration_s": 2.0,
       "extras": [],
@@ -150,7 +150,7 @@
           "y": 580
         }
       ],
-      "caption": "Hover a name. Every use of that symbol lights up.",
+      "caption": "Highlight a variable",
       "card": false,
       "duration_s": 1.5,
       "extras": [],
@@ -249,7 +249,7 @@
           "y": 420
         }
       ],
-      "caption": "Keep highlight pins a color on that symbol.",
+      "caption": "Pin a color on a variable",
       "card": false,
       "duration_s": 7.5,
       "extras": [
@@ -279,7 +279,7 @@
           "y": 357
         }
       ],
-      "caption": "Click a mini-map mark to jump to that hunk.",
+      "caption": "Minimap",
       "card": false,
       "duration_s": 4.0,
       "extras": [],
@@ -291,7 +291,7 @@
     },
     {
       "actions": [],
-      "caption": "Explain code and deeper LLM help, coming soon.",
+      "caption": "Explain code, coming soon",
       "card": true,
       "duration_s": 3.5,
       "extras": [],
