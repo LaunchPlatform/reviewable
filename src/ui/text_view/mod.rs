@@ -93,8 +93,8 @@ pub(super) struct PaintEnv<'a> {
     gutter_span: Option<(u8, u32, u32)>,
     /// 0..1 brightness added to the jump target while the scroll eases in.
     pulse: f32,
-    /// Optional `(line, intensity)` wash that flashes and fades out after switching file views.
-    nav_line_pulse: Option<(u32, f32)>,
+    /// Optional `(side, line, intensity)` wash that flashes and fades out after switching layouts.
+    nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     scroll_line: Option<u32>,
     split_ratio: f32,
     divider: &'a mut Option<egui::Rect>,
@@ -118,7 +118,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) mode: &'a mut DiffMode,
     pub(super) scroll_line: Option<u32>,
     pub(super) pulse: f32,
-    pub(super) nav_line_pulse: Option<(u32, f32)>,
+    pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
     pub(super) divider: &'a mut Option<egui::Rect>,
@@ -633,13 +633,36 @@ pub(super) fn view_key(session: &Session, mode: DiffMode) -> String {
     }
 }
 
+#[cfg(test)]
 pub(super) fn diff_row_for_line(parsed: &ParsedDiff, line: u32, mode: DiffMode) -> Option<u32> {
+    diff_row_for_side_line(parsed, line, mode, None)
+}
+
+pub(super) fn diff_row_for_side_line(
+    parsed: &ParsedDiff,
+    line: u32,
+    mode: DiffMode,
+    preferred_side: Option<u8>,
+) -> Option<u32> {
     let index = if mode == DiffMode::Split {
-        parsed
-            .rows
-            .iter()
-            .position(|row| row.right_no == Some(line))
-            .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line)))
+        if preferred_side == Some(0) {
+            parsed
+                .rows
+                .iter()
+                .position(|row| row.left_no == Some(line))
+                .or_else(|| {
+                    parsed
+                        .rows
+                        .iter()
+                        .position(|row| row.right_no == Some(line))
+                })
+        } else {
+            parsed
+                .rows
+                .iter()
+                .position(|row| row.right_no == Some(line))
+                .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line)))
+        }
     } else {
         let model = crate::diff::unified_model(&parsed.lines);
         crate::diff::unified_row_for_line(&model, line)

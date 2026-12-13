@@ -723,6 +723,8 @@ enum NavMode {
 
 #[derive(Clone, Copy, Debug)]
 struct NavLinePulse {
+    /// `None` highlights the full unified row; `Some(0)` left split pane; `Some(1)` right split pane.
+    side: Option<u8>,
     line: u32,
     started: f64,
     duration: f64,

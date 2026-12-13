@@ -383,6 +383,22 @@ impl crate::ui::ReviewApp {
         self.reload_compare(AutoOpenDiff::Always);
     }
 
+    pub(super) fn select_commit_range(&mut self, anchor_oid: &str, target_oid: &str) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let seeded = CommitSelection::One {
+            oid: anchor_oid.to_owned(),
+        };
+        session.history.selection = seeded.select(
+            target_oid,
+            CommitClick::RangeCompare,
+            &session.history.commits,
+            Some(&session.history.index_by_oid),
+        );
+        self.reload_compare(AutoOpenDiff::Always);
+    }
+
     pub(super) fn swap_commit_selection(&mut self) {
         let Some(session) = &mut self.session else {
             return;

@@ -43,31 +43,31 @@ pub(super) fn stories() -> Vec<Story> {
                 Box::new(Fixture::new(
                     NavLevel::File,
                     TargetView::Branches,
-                    FileView::UnifiedHunks,
+                    FileView::Unified,
                     SelectionAction::Comment,
                 ))
             },
         },
         Story {
             group: GROUP,
-            name: "Unified hunk view",
+            name: "Unified hunks",
             make: || {
                 Box::new(Fixture::new(
-                    NavLevel::InsideFile,
+                    NavLevel::Hunk,
                     TargetView::Branches,
-                    FileView::UnifiedHunks,
+                    FileView::Unified,
                     SelectionAction::Comment,
                 ))
             },
         },
         Story {
             group: GROUP,
-            name: "Split hunk view",
+            name: "Split right & left",
             make: || {
                 Box::new(Fixture::new(
-                    NavLevel::InsideFile,
+                    NavLevel::Hunk,
                     TargetView::Branches,
-                    FileView::SplitHunks,
+                    FileView::SplitRight,
                     SelectionAction::Comment,
                 ))
             },
@@ -77,9 +77,9 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Visual line selection",
             make: || {
                 let mut fixture = Fixture::new(
-                    NavLevel::InsideFile,
+                    NavLevel::Line,
                     TargetView::Branches,
-                    FileView::Lines,
+                    FileView::SplitLeft,
                     SelectionAction::Comment,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
@@ -93,7 +93,7 @@ pub(super) fn stories() -> Vec<Story> {
                 let mut fixture = Fixture::new(
                     NavLevel::Selection,
                     TargetView::Branches,
-                    FileView::Lines,
+                    FileView::SplitRight,
                     SelectionAction::WaitWhat,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
@@ -107,7 +107,7 @@ pub(super) fn stories() -> Vec<Story> {
                 Box::new(Fixture::new(
                     NavLevel::Target,
                     TargetView::Commits,
-                    FileView::UnifiedHunks,
+                    FileView::Unified,
                     SelectionAction::Comment,
                 ))
             },
@@ -217,6 +217,11 @@ impl Fixture {
                 }
                 NavEffect::SelectCommit(oid) => {
                     if let Some(idx) = self.commits.iter().position(|c| c.0 == oid) {
+                        self.active_commit = idx;
+                    }
+                }
+                NavEffect::SelectCommitRange { target_oid, .. } => {
+                    if let Some(idx) = self.commits.iter().position(|c| c.0 == target_oid) {
                         self.active_commit = idx;
                     }
                 }

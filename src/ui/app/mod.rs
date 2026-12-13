@@ -501,6 +501,7 @@ fn resolving_spinner_points(center: egui::Pos2, radius: f32, time: f64) -> Vec<e
 impl super::ReviewApp {
     fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<u32>, f32) {
         let mode_now = self.diff_mode;
+        let preferred_side = self.nav.file_view().pulse_side();
         let jump_request = self.session.as_mut().and_then(|session| {
             let name = std::mem::take(&mut session.scroll_name);
             if let Some(row) = session.scroll_row.take() {
@@ -510,7 +511,8 @@ impl super::ReviewApp {
             let line = session.scroll_line.take()?;
             let row = match &session.center {
                 Center::Diff { parsed, .. } => {
-                    super::text_view::diff_row_for_line(parsed, line, mode_now).unwrap_or(1)
+                    super::text_view::diff_row_for_side_line(parsed, line, mode_now, preferred_side)
+                        .unwrap_or(1)
                 }
                 _ => line,
             };
