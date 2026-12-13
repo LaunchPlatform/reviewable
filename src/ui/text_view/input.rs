@@ -78,8 +78,10 @@ impl crate::ui::ReviewApp {
     }
 
     fn sync_code_view_key(&mut self) {
+        // While the left pane is closing, the rows on screen are still split.
+        // Keying off the target mode would clear the selection every frame.
         let key = match &self.session {
-            Some(session) => view_key(session, self.diff_mode),
+            Some(session) => view_key(session, self.painted_diff_mode()),
             None => "none".to_owned(),
         };
         if self.code.view_key != key {
@@ -350,10 +352,10 @@ impl crate::ui::ReviewApp {
         let Some(session) = &self.session else {
             return;
         };
-        if view_key(session, self.diff_mode) != jump.view_key {
+        let mode = self.painted_diff_mode();
+        if view_key(session, mode) != jump.view_key {
             return;
         }
-        let mode = self.diff_mode;
         let placed = match &session.center {
             Center::File { lines, .. } => {
                 let row = crate::idx(jump.line.saturating_sub(1));

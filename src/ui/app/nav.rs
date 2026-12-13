@@ -2052,6 +2052,91 @@ mod tests {
         );
     }
 
+    /// The rows stay split until the left pane is gone, so a selection survives
+    /// and a line step during the close is saved in unified row numbers.
+    #[test]
+    fn closing_keeps_the_split_selection_and_follows_a_line_step() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+        let secs = f64::from(crate::ui::text_view::SPLIT_REVEAL_SECS);
+
+        paint(&mut app, 0.4);
+        app.apply_nav_key(NavKey::L, 0.5);
+        app.apply_nav_key(NavKey::L, 0.6);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        app.apply_nav_key(NavKey::Tab, 0.7);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        paint(&mut app, 0.7);
+        paint(&mut app, 0.7 + secs + 0.05);
+        let line = app
+            .session
+            .as_ref()
+            .and_then(|session| session.highlight_line)
+            .expect("a line is current");
+        app.code.selection = Some(crate::ui::CodeSelection {
+            anchor: crate::ui::TextLoc { row: 1, col: 0 },
+            head: crate::ui::TextLoc { row: 1, col: 3 },
+            side: 1,
+            dragging: false,
+        });
+
+        app.apply_nav_key(NavKey::Tab, 2.0);
+        app.apply_nav_key(NavKey::Tab, 2.1);
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        app.apply_nav_key(NavKey::J, 2.2);
+        let stepped = app
+            .session
+            .as_ref()
+            .and_then(|session| session.highlight_line)
+            .expect("J steps a line");
+        assert_ne!(
+            stepped, line,
+            "J should leave the line the switch started on"
+        );
+        paint(&mut app, 2.2);
+        assert!(
+            app.code.view_key.ends_with(":split"),
+            "the close still paints split rows, key {}",
+            app.code.view_key
+        );
+        assert!(
+            app.code.selection.is_some(),
+            "closing must not clear a selection on every frame"
+        );
+        let pending = app
+            .deferred_layout_scroll
+            .expect("the land follows the stepped line");
+        let session = app.session.as_ref().expect("session");
+        let Center::Diff { parsed, cache, .. } = &session.center else {
+            panic!("expected a diff");
+        };
+        let unified_row = crate::ui::text_view::diff_row_for_side_line(
+            parsed,
+            &cache.unified,
+            stepped,
+            DiffMode::Unified,
+            session.highlight_side,
+        )
+        .expect("the stepped line has a unified row");
+        assert_eq!(
+            pending.line, unified_row,
+            "the saved land is the stepped line, not the row the switch left"
+        );
+        assert!(pending.motion.instant());
+    }
+
     /// Split panes share one scroller. Tabbing from a deleted line to the other
     /// pane must not slide that scroller onto the neighbor line.
     #[test]
