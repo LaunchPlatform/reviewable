@@ -529,10 +529,6 @@ pub(super) fn split_pane_rect(viewport: egui::Rect, split_ratio: f32, side: u8) 
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
-)]
 #[derive(Clone, Copy)]
 pub(super) struct DiffHighlights<'a> {
     new_side: Option<&'a Highlighted>,
@@ -548,6 +544,10 @@ struct MinimapRailGeometry<'a> {
     total_rows: usize,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
+)]
 pub(super) fn show_diff(
     ui: &mut egui::Ui,
     center_id: u64,
@@ -609,50 +609,17 @@ pub(super) fn show_diff(
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
         },
-        |ui, placed| match placed.strip {
-            super::viewer::Strip::Code {
-                row: index,
-                folded,
-                bookmarks,
-            } => {
-                if folded {
-                    return None;
-                }
-                if bookmarks > 0 {
-                    // A gutter bookmark would paint beside this line.
-                }
-                if let Some(model) = unified {
-                    let row = &model.rows[index];
-                    let hit = paint_row(
-                        ui,
-                        path,
-                        index,
-                        &unified_spans(row, highlights.new_side),
-                        env,
-                    );
-                    paint_deletion_marks(ui, env, &row.marks, &model.marks);
-                    hit
-                } else if split {
-                    let row = &parsed.rows[index];
-                    if matches!(row.left_kind, Some(LineKind::Hunk)) {
-                        paint_row(ui, path, index, &hunk_span(row), env)
-                    } else {
-                        paint_row(
-                            ui,
-                            path,
-                            index,
-                            &split_spans(row, highlights.new_side, highlights.old_side),
-                            env,
-                        )
-                    }
-                } else {
-                    None
-                }
-            }
-            super::viewer::Strip::Block { key, span, .. } => {
-                paint_block_strip(ui, placed, span, key, env, diff_layout);
-                None
-            }
+        |ui, placed| {
+            paint_diff_strip(
+                ui,
+                path,
+                placed,
+                parsed,
+                unified,
+                highlights,
+                diff_layout,
+                env,
+            )
         },
     );
     remember_scroll(env.code, viewport, offset);
@@ -679,6 +646,67 @@ pub(super) fn show_diff(
     hit
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "paints one placed diff strip from the cached model, highlights, and paint environment"
+)]
+fn paint_diff_strip(
+    ui: &mut egui::Ui,
+    path: &str,
+    placed: &super::viewer::PlacedStrip,
+    parsed: &ParsedDiff,
+    unified: Option<&crate::diff::UnifiedModel>,
+    highlights: DiffHighlights<'_>,
+    diff_layout: crate::diff::DiffLayout,
+    env: &mut PaintEnv<'_>,
+) -> Option<IdentHit> {
+    match placed.strip {
+        super::viewer::Strip::Code {
+            row: index,
+            folded,
+            bookmarks,
+        } => {
+            if folded {
+                return None;
+            }
+            if bookmarks > 0 {
+                // A gutter bookmark would paint beside this line.
+            }
+            if let Some(model) = unified {
+                let row = &model.rows[index];
+                let hit = paint_row(
+                    ui,
+                    path,
+                    index,
+                    &unified_spans(row, highlights.new_side),
+                    env,
+                );
+                paint_deletion_marks(ui, env, &row.marks, &model.marks);
+                hit
+            } else if diff_layout == crate::diff::DiffLayout::Split {
+                let row = &parsed.rows[index];
+                if matches!(row.left_kind, Some(LineKind::Hunk)) {
+                    paint_row(ui, path, index, &hunk_span(row), env)
+                } else {
+                    paint_row(
+                        ui,
+                        path,
+                        index,
+                        &split_spans(row, highlights.new_side, highlights.old_side),
+                        env,
+                    )
+                }
+            } else {
+                None
+            }
+        }
+        super::viewer::Strip::Block { key, span, .. } => {
+            paint_block_strip(ui, placed, span, key, env, diff_layout);
+            None
+        }
+    }
+}
+
 fn show_open_deletion_popup(
     ui: &egui::Ui,
     path: &str,
@@ -699,6 +727,10 @@ fn show_open_deletion_popup(
     deleted
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the file cache, highlight, commands, and mutable paint environment"
+)]
 pub(super) fn show_file(
     ui: &mut egui::Ui,
     center_id: u64,

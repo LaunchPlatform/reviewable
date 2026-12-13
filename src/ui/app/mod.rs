@@ -79,6 +79,10 @@ impl super::ReviewApp {
         app
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the constructor names every review-app field, including the mini-map worker"
+    )]
     fn build(path: Option<String>, repaint_ctx: Option<egui::Context>) -> Self {
         let path_input = path.unwrap_or_default();
         let repaint_lock = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -784,6 +788,18 @@ impl super::ReviewApp {
         hit
     }
 
+    fn minimap_load_state(&self) -> super::minimap::MinimapLoadState {
+        if self
+            .minimap_wait
+            .as_ref()
+            .is_some_and(super::MinimapWait::progress_visible)
+        {
+            super::minimap::MinimapLoadState::Loading
+        } else {
+            super::minimap::MinimapLoadState::Idle
+        }
+    }
+
     fn paint_center_column(
         &mut self,
         ui: &mut egui::Ui,
@@ -826,15 +842,7 @@ impl super::ReviewApp {
             .find_cache
             .as_ref()
             .map_or(&[][..], |cached| cached.matches.hits.as_slice());
-        let minimap_load_state = if self
-            .minimap_wait
-            .as_ref()
-            .is_some_and(super::MinimapWait::progress_visible)
-        {
-            super::minimap::MinimapLoadState::Loading
-        } else {
-            super::minimap::MinimapLoadState::Idle
-        };
+        let minimap_load_state = self.minimap_load_state();
         column_ui(ui, rect, "col-center", |ui| {
             events::tab_bar(ui, &self.tabs, cmds);
             hit = super::text_view::paint_center(

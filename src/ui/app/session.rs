@@ -1252,6 +1252,22 @@ impl crate::ui::ReviewApp {
         self.start_view_load(title, super::jobs::ViewLoadMode::Direct, None, job);
     }
 
+    fn clear_open_diff(&mut self) {
+        let cleared = self.session.as_mut().is_some_and(|session| {
+            if !matches!(session.center, Center::Diff { .. }) {
+                return false;
+            }
+            session.center = Center::None;
+            session.highlights = None;
+            true
+        });
+        if !cleared {
+            return;
+        }
+        self.highlight_wait = None;
+        self.cancel_minimap();
+    }
+
     pub(super) fn install_prepared_view(&mut self, prepared: crate::ui::PreparedView) {
         let target_root = match &prepared {
             crate::ui::PreparedView::Compare(item) => &item.root,
@@ -1275,21 +1291,7 @@ impl crate::ui::ReviewApp {
                 let mut diff_error = None;
                 match prepared.center {
                     crate::ui::CompareCenterResult::Keep => {}
-                    crate::ui::CompareCenterResult::ClearIfDiff => {
-                        let cleared = if let Some(session) = &mut self.session
-                            && matches!(session.center, Center::Diff { .. })
-                        {
-                            session.center = Center::None;
-                            session.highlights = None;
-                            self.highlight_wait = None;
-                            true
-                        } else {
-                            false
-                        };
-                        if cleared {
-                            self.cancel_minimap();
-                        }
-                    }
+                    crate::ui::CompareCenterResult::ClearIfDiff => self.clear_open_diff(),
                     crate::ui::CompareCenterResult::Diff(Ok(diff)) => {
                         self.apply_loaded_diff(diff);
                     }
