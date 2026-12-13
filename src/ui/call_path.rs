@@ -21,6 +21,7 @@ pub(super) const PATH_ICON_NAME: &str = "path";
 /// A call path and its diagram, laid out once when the path is stored.
 #[derive(Clone, Debug)]
 pub(in crate::ui) struct CallPathView {
+    id: u64,
     pub path: CallPath,
     /// Every caller, including tests.
     pub diagram: Diagram,
@@ -30,9 +31,11 @@ pub(in crate::ui) struct CallPathView {
 
 impl CallPathView {
     pub(in crate::ui) fn new(path: CallPath, index: &SymbolIndex) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let production = crate::graph::diagram(&path.without_tests(), index);
         let diagram = crate::graph::diagram(&path, index);
         Self {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             path,
             diagram,
             production,
@@ -40,7 +43,7 @@ impl CallPathView {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TestVisibility {
     ProductionOnly,
     IncludeTests,
@@ -51,6 +54,76 @@ pub(super) fn included_diagram(view: &CallPathView, visibility: TestVisibility) 
         TestVisibility::IncludeTests => &view.diagram,
         TestVisibility::ProductionOnly => &view.production,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FittedKey {
+    view_id: u64,
+    visibility: TestVisibility,
+    available_bits: u32,
+    source_width_bits: u32,
+    node_count: usize,
+    edge_count: usize,
+}
+
+#[derive(Clone)]
+struct CachedFittedDiagram {
+    key: FittedKey,
+    diagram: std::sync::Arc<Diagram>,
+}
+
+enum FittedDiagram<'a> {
+    Borrowed(&'a Diagram),
+    Owned(std::sync::Arc<Diagram>),
+}
+
+impl std::ops::Deref for FittedDiagram<'_> {
+    type Target = Diagram;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(diagram) => diagram,
+            Self::Owned(diagram) => diagram,
+        }
+    }
+}
+
+fn fitted_diagram<'a>(
+    ui: &egui::Ui,
+    view: &'a CallPathView,
+    visibility: TestVisibility,
+    available: f32,
+) -> FittedDiagram<'a> {
+    let drawn = included_diagram(view, visibility);
+    let available = available.max(1.0);
+    if drawn.width <= available || drawn.width <= 1.0 {
+        return FittedDiagram::Borrowed(drawn);
+    }
+    let key = FittedKey {
+        view_id: view.id,
+        visibility,
+        available_bits: available.to_bits(),
+        source_width_bits: drawn.width.to_bits(),
+        node_count: drawn.nodes.len(),
+        edge_count: drawn.edges.len(),
+    };
+    let cache_id = ui.make_persistent_id("call-path-fitted");
+    if let Some(cached) = ui.data(|data| data.get_temp::<CachedFittedDiagram>(cache_id))
+        && cached.key == key
+    {
+        return FittedDiagram::Owned(cached.diagram);
+    }
+    let fitted = std::sync::Arc::new(crate::graph::fit_to_width(drawn, available));
+    ui.data_mut(|data| {
+        data.insert_temp(
+            cache_id,
+            CachedFittedDiagram {
+                key,
+                diagram: std::sync::Arc::clone(&fitted),
+            },
+        );
+    });
+    FittedDiagram::Owned(fitted)
 }
 
 /// No stored choice means tests stay hidden.
@@ -115,7 +188,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CallPathProps<'_>) -> CallP
         ui.label("No callers found.");
     }
     let path_count = drawn.paths.len();
-    let fitted = crate::graph::fit_to_width(drawn, (ui.available_width() - 12.0).max(1.0));
+    let fitted = fitted_diagram(ui, props.view, visibility, ui.available_width() - 12.0);
     let raw_height = ui.available_height();
     let available = if raw_height.is_finite() {
         raw_height.max(1.0)
@@ -1911,5 +1984,86 @@ fn checks_via_production() { production(); }
                 .iter()
                 .any(|node| node.name == "checks_target" && node.test)
         );
+    }
+
+    #[test]
+    fn fitted_diagram_borrows_when_wide_enough_and_caches_scaled_result() {
+        let view = crate::ui::fixtures::shared_edge_view();
+        let wide_width = view.production.width + 64.0;
+        let narrow_width = (view.production.width * 0.5).max(80.0);
+        let ctx = egui::Context::default();
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            // Wide enough: returns Borrowed directly without cloning or caching.
+            let borrowed =
+                super::fitted_diagram(ui, &view, super::TestVisibility::ProductionOnly, wide_width);
+            assert!(matches!(borrowed, super::FittedDiagram::Borrowed(_)));
+            assert!(std::ptr::eq(
+                &raw const *borrowed,
+                &raw const view.production
+            ));
+
+            // Narrow width: computes and caches an Arc<Diagram>.
+            let first = super::fitted_diagram(
+                ui,
+                &view,
+                super::TestVisibility::ProductionOnly,
+                narrow_width,
+            );
+            let super::FittedDiagram::Owned(first_arc) = first else {
+                panic!("expected scaled owned diagram");
+            };
+            assert!((first_arc.width - narrow_width).abs() < 1.0);
+
+            // Second frame at the same width reuses the exact same Arc.
+            let second = super::fitted_diagram(
+                ui,
+                &view,
+                super::TestVisibility::ProductionOnly,
+                narrow_width,
+            );
+            let super::FittedDiagram::Owned(second_arc) = second else {
+                panic!("expected cached owned diagram");
+            };
+            assert!(std::sync::Arc::ptr_eq(&first_arc, &second_arc));
+
+            // Changing width recomputes.
+            let resized = super::fitted_diagram(
+                ui,
+                &view,
+                super::TestVisibility::ProductionOnly,
+                narrow_width - 20.0,
+            );
+            let super::FittedDiagram::Owned(resized_arc) = resized else {
+                panic!("expected resized owned diagram");
+            };
+            assert!(!std::sync::Arc::ptr_eq(&first_arc, &resized_arc));
+
+            // Toggling visibility recomputes.
+            let with_tests = super::fitted_diagram(
+                ui,
+                &view,
+                super::TestVisibility::IncludeTests,
+                narrow_width - 20.0,
+            );
+            let super::FittedDiagram::Owned(tests_arc) = with_tests else {
+                panic!("expected recomputed diagram on visibility change");
+            };
+            assert!(!std::sync::Arc::ptr_eq(&resized_arc, &tests_arc));
+
+            // A fresh CallPathView gets a distinct id and recomputes.
+            let view_other = crate::ui::fixtures::shared_edge_view();
+            let other = super::fitted_diagram(
+                ui,
+                &view_other,
+                super::TestVisibility::IncludeTests,
+                narrow_width - 20.0,
+            );
+            let super::FittedDiagram::Owned(other_arc) = other else {
+                panic!("expected recomputed diagram for new view");
+            };
+            assert!(!std::sync::Arc::ptr_eq(&tests_arc, &other_arc));
+        });
+        output.textures_delta.clear();
     }
 }

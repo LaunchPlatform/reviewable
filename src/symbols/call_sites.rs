@@ -8,9 +8,6 @@ use reviewable_model::Focus;
 
 use super::Symbol;
 use super::SymbolIndex;
-use super::call_targets_symbol;
-use super::origin_is;
-use super::same_symbol;
 
 /// One call of `callee` inside a function body. The text is the call
 /// (`self.show_cursor(`, `Type::show_cursor(`), not the callee's definition.
@@ -57,53 +54,45 @@ pub(crate) fn call_sites_in(symbol: &Symbol, callee: &str) -> Vec<LocatedCall> {
 /// Either id may be a `reviewable://` symbol address or the legacy
 /// `path:line:name` label.
 pub(crate) fn sites_for_edge(index: &SymbolIndex, from_id: &str, to_id: &str) -> Vec<LocatedCall> {
-    let Some(caller) = caller_symbol(index, from_id) else {
+    let Some(caller_index) = caller_symbol_index(index, from_id) else {
         return Vec::new();
     };
-    if let Some(target) = caller_symbol(index, to_id) {
-        return sites_between(index, caller, target);
+    if let Some(target_index) = caller_symbol_index(index, to_id) {
+        return sites_between(index, caller_index, target_index);
     }
+    let Some(caller) = index.symbols.get(caller_index) else {
+        return Vec::new();
+    };
     let Some(target_name) = node_symbol_name(to_id) else {
         return Vec::new();
     };
     call_sites_in(caller, target_name)
 }
 
-fn sites_between(index: &SymbolIndex, caller: &Symbol, target: &Symbol) -> Vec<LocatedCall> {
+fn sites_between(
+    index: &SymbolIndex,
+    caller_index: usize,
+    target_index: usize,
+) -> Vec<LocatedCall> {
+    let (Some(caller), Some(target)) = (
+        index.symbols.get(caller_index),
+        index.symbols.get(target_index),
+    ) else {
+        return Vec::new();
+    };
+    let Some(spans) = index
+        .call_graph
+        .edge_spans
+        .get(&(caller_index, target_index))
+    else {
+        return Vec::new();
+    };
     let Some(source) = source_of(index, &caller.path) else {
         return Vec::new();
     };
     let mut sites = Vec::new();
-    for call in &index.tree.calls {
-        if !call_targets_symbol(&call.target, target) {
-            continue;
-        }
-        let Some(path) = index.tree.paths.get(crate::idx(call.path_index)) else {
-            continue;
-        };
-        if path != &caller.path || !origin_is(&call.origin, caller) {
-            continue;
-        }
-        let Some(located) = located_call(source, caller, call.start, call.end, &target.name) else {
-            continue;
-        };
-        if !sites.iter().any(|site: &LocatedCall| {
-            site.line == located.line && site.start_col == located.start_col
-        }) {
-            sites.push(located);
-        }
-    }
-    for call in index.extra_calls() {
-        let Some(call_caller) = index.symbols.get(call.caller_index) else {
-            continue;
-        };
-        let Some(call_target) = index.symbols.get(call.target_index) else {
-            continue;
-        };
-        if !same_symbol(call_caller, caller) || !same_symbol(call_target, target) {
-            continue;
-        }
-        let Some(located) = located_call(source, caller, call.start, call.end, &target.name) else {
+    for &(start, end) in spans {
+        let Some(located) = located_call(source, caller, start, end, &target.name) else {
             continue;
         };
         if !sites.iter().any(|site: &LocatedCall| {
@@ -153,19 +142,12 @@ fn located_call(
     })
 }
 
-pub(super) fn caller_symbol<'a>(index: &'a SymbolIndex, id: &str) -> Option<&'a Symbol> {
-    if let Some(symbol) = index
-        .symbols
-        .iter()
-        .find(|symbol| symbol.address == id && symbol.is_function())
-    {
-        return Some(symbol);
+pub(super) fn caller_symbol_index(index: &SymbolIndex, id: &str) -> Option<usize> {
+    if let Some(slot) = index.function_index_by_address(id) {
+        return Some(slot);
     }
     let (path, line, _) = parse_node_id(id)?;
-    index
-        .symbols
-        .iter()
-        .find(|symbol| symbol.path == path && symbol.start_line == line && symbol.is_function())
+    index.function_index_at(path, line)
 }
 
 /// Display name from a symbol address or a legacy `path:line:name` id.

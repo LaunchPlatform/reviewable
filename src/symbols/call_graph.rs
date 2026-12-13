@@ -7,9 +7,7 @@ use super::CallPath;
 use super::CallSite;
 use super::Symbol;
 use super::SymbolIndex;
-use super::call_sites::caller_symbol;
-use super::call_targets_symbol;
-use super::origin_is;
+use super::call_sites::caller_symbol_index;
 use super::same_symbol;
 
 const MAX_DIRECT: usize = 8;
@@ -47,11 +45,7 @@ impl SymbolIndex {
     /// Callers of the symbol at `address`, plus one more hop, and its direct
     /// callees. Edges are the calls that resolved to that address.
     pub(crate) fn call_path_for(&self, address: &str) -> CallPath {
-        let Some(target_index) = self
-            .symbols
-            .iter()
-            .position(|symbol| symbol.address == address && symbol.is_function())
-        else {
+        let Some(target_index) = self.function_index_by_address(address) else {
             return CallPath {
                 target: String::new(),
                 address: address.to_owned(),
@@ -62,7 +56,7 @@ impl SymbolIndex {
             };
         };
         let name = self.symbols[target_index].name.clone();
-        let definitions = self.functions_named(&name).len();
+        let definitions = self.function_count_named(&name);
         let mut chains = Vec::new();
         let mut truncated = false;
         'callers: for (direct_count, caller_index) in
@@ -113,13 +107,42 @@ impl SymbolIndex {
         }
     }
 
+    #[cfg(test)]
     fn functions_named(&self, name: &str) -> Vec<usize> {
+        if self.indices_fresh() {
+            return self
+                .by_name
+                .get(name)
+                .map(|indices| {
+                    indices
+                        .iter()
+                        .copied()
+                        .filter(|&index| self.symbols.get(index).is_some_and(Symbol::is_function))
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
         self.symbols
             .iter()
             .enumerate()
             .filter(|(_, symbol)| symbol.name == name && symbol.is_function())
             .map(|(index, _)| index)
             .collect()
+    }
+
+    fn function_count_named(&self, name: &str) -> usize {
+        if self.indices_fresh() {
+            return self.by_name.get(name).map_or(0, |indices| {
+                indices
+                    .iter()
+                    .filter(|&&index| self.symbols.get(index).is_some_and(Symbol::is_function))
+                    .count()
+            });
+        }
+        self.symbols
+            .iter()
+            .filter(|symbol| symbol.name == name && symbol.is_function())
+            .count()
     }
 
     /// Functions that call the symbol at `target_index`.
@@ -129,14 +152,9 @@ impl SymbolIndex {
     /// trusted) rust-analyzer semantic links.
     fn caller_indexes(&self, target_index: usize) -> Vec<usize> {
         let mut found = self.same_file_caller_indexes(target_index);
-        for caller in self.cross_file_caller_indexes(target_index) {
+        for &caller in self.indexed_caller_indexes(target_index) {
             if !found.contains(&caller) {
                 found.push(caller);
-            }
-        }
-        for call in self.extra_calls() {
-            if call.target_index == target_index && !found.contains(&call.caller_index) {
-                found.push(call.caller_index);
             }
         }
         found
@@ -164,31 +182,11 @@ impl SymbolIndex {
         found
     }
 
-    fn cross_file_caller_indexes(&self, target_index: usize) -> Vec<usize> {
-        let Some(target) = self.symbols.get(target_index) else {
-            return Vec::new();
-        };
-        let mut found = Vec::new();
-        for call in &self.tree.calls {
-            if !call_targets_symbol(&call.target, target) {
-                continue;
-            }
-            let Some(path) = self.tree.paths.get(crate::idx(call.path_index)) else {
-                continue;
-            };
-            if path == &target.path {
-                continue;
-            }
-            let Some(index) = self.symbols.iter().position(|symbol| {
-                symbol.is_function() && symbol.path == *path && origin_is(&call.origin, symbol)
-            }) else {
-                continue;
-            };
-            if !found.contains(&index) {
-                found.push(index);
-            }
-        }
-        found
+    fn indexed_caller_indexes(&self, target_index: usize) -> &[usize] {
+        self.call_graph
+            .extra_callers
+            .get(&target_index)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Kind of the edge from `from_id` to `to_id`.
@@ -198,63 +196,24 @@ impl SymbolIndex {
     /// between those two functions is a value pass. One direct call keeps the
     /// edge direct. A missing site stays direct.
     pub(crate) fn call_edge_kind(&self, from_id: &str, to_id: &str) -> CallEdgeKind {
-        let Some(caller) = caller_symbol(self, from_id) else {
+        let Some(caller) = caller_symbol_index(self, from_id) else {
             return CallEdgeKind::Direct;
         };
-        let Some(target) = caller_symbol(self, to_id) else {
+        let Some(target) = caller_symbol_index(self, to_id) else {
             return CallEdgeKind::Direct;
         };
-        let mut saw_value = false;
-        for call in &self.tree.calls {
-            if !call_targets_symbol(&call.target, target) {
-                continue;
-            }
-            let Some(path) = self.tree.paths.get(crate::idx(call.path_index)) else {
-                continue;
-            };
-            if path != &caller.path || !origin_is(&call.origin, caller) {
-                continue;
-            }
-            if !call.value {
-                return CallEdgeKind::Direct;
-            }
-            saw_value = true;
-        }
-        for call in self.extra_calls() {
-            let Some(call_caller) = self.symbols.get(call.caller_index) else {
-                continue;
-            };
-            let Some(call_target) = self.symbols.get(call.target_index) else {
-                continue;
-            };
-            if !same_symbol(call_caller, caller) || !same_symbol(call_target, target) {
-                continue;
-            }
-            if !call.value {
-                return CallEdgeKind::Direct;
-            }
-            saw_value = true;
-        }
-        if saw_value {
-            CallEdgeKind::Value
-        } else {
-            CallEdgeKind::Direct
-        }
+        self.call_graph
+            .edge_kinds
+            .get(&(caller, target))
+            .copied()
+            .unwrap_or(CallEdgeKind::Direct)
     }
 
     fn callee_sites(&self, origin_index: usize) -> Vec<CallSite> {
         let mut found = self.same_file_callee_indexes(origin_index);
-        for callee in self.cross_file_callee_indexes(origin_index) {
+        for &callee in self.indexed_callee_indexes(origin_index) {
             if !found.contains(&callee) {
                 found.push(callee);
-            }
-        }
-        for call in self.extra_calls() {
-            if call.caller_index == origin_index
-                && call.target_index != origin_index
-                && !found.contains(&call.target_index)
-            {
-                found.push(call.target_index);
             }
         }
         found
@@ -286,31 +245,11 @@ impl SymbolIndex {
         found
     }
 
-    fn cross_file_callee_indexes(&self, origin_index: usize) -> Vec<usize> {
-        let Some(origin) = self.symbols.get(origin_index) else {
-            return Vec::new();
-        };
-        let mut found = Vec::new();
-        for call in &self.tree.calls {
-            if call.target.is_empty() || !origin_is(&call.origin, origin) {
-                continue;
-            }
-            let Some(path) = self.tree.paths.get(crate::idx(call.path_index)) else {
-                continue;
-            };
-            if path != &origin.path {
-                continue;
-            }
-            let Some(index) = self.symbols.iter().position(|symbol| {
-                symbol.is_function() && call_targets_symbol(&call.target, symbol)
-            }) else {
-                continue;
-            };
-            if index != origin_index && !found.contains(&index) {
-                found.push(index);
-            }
-        }
-        found
+    fn indexed_callee_indexes(&self, origin_index: usize) -> &[usize] {
+        self.call_graph
+            .extra_callees
+            .get(&origin_index)
+            .map_or(&[], Vec::as_slice)
     }
 }
 

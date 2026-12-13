@@ -207,12 +207,7 @@ fn sink_for_chain(nodes: &[CallNode], row: &[usize], mut fallback: CallNode) -> 
 }
 
 fn node_for_target(path: &CallPath, index: &SymbolIndex) -> CallNode {
-    if !path.address.is_empty()
-        && let Some(symbol) = index
-            .symbols
-            .iter()
-            .find(|symbol| symbol.address == path.address)
-    {
+    if let Some(symbol) = index.symbol_by_address(&path.address) {
         return CallNode {
             id: node_address(symbol),
             name: symbol.name.clone(),
@@ -277,20 +272,11 @@ fn site_id(site: &CallSite) -> String {
 }
 
 fn kind_of(index: &SymbolIndex, site: &CallSite) -> String {
-    if !site.address.is_empty()
-        && let Some(symbol) = index
-            .symbols
-            .iter()
-            .find(|symbol| symbol.address == site.address)
-    {
+    if let Some(symbol) = index.symbol_by_address(&site.address) {
         return symbol.kind.clone();
     }
     index
-        .symbols
-        .iter()
-        .find(|symbol| {
-            symbol.name == site.name && symbol.path == site.path && symbol.start_line == site.line
-        })
+        .symbol_at(&site.path, site.line, &site.name)
         .map_or_else(
             || crate::symbols::FUNCTION.to_owned(),
             |symbol| symbol.kind.clone(),

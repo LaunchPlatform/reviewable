@@ -141,6 +141,7 @@ impl super::SymbolIndex {
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
+        self.rebuild_call_graph();
     }
 
     /// `symbol_index` is a `#[test]` function, including `tokio::test` and `async_std::test`.
@@ -161,15 +162,8 @@ impl super::SymbolIndex {
     }
 
     pub(crate) fn symbol_is_test(&self, symbol: &Symbol) -> bool {
-        let slot = self.symbols.iter().position(|item| {
-            if !symbol.address.is_empty() && item.address == symbol.address {
-                true
-            } else {
-                item.is_function()
-                    && item.name == symbol.name
-                    && item.path == symbol.path
-                    && item.start_line == symbol.start_line
-            }
+        let slot = self.symbol_index_by_address(&symbol.address).or_else(|| {
+            self.function_index_matching(&symbol.path, symbol.start_line, &symbol.name)
         });
         slot.is_some_and(|index| self.name_byte_is_test(index))
     }
@@ -227,12 +221,16 @@ impl super::SymbolIndex {
                 target,
             });
         }
+        self.rebuild_call_graph();
+        self.revision = self.revision.saturating_add(1);
     }
 
     pub(crate) fn clear_semantic(&mut self) {
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
+        self.rebuild_call_graph();
+        self.revision = self.revision.saturating_add(1);
     }
 
     pub(super) fn extra_calls(&self) -> Vec<&ResolvedCall> {
