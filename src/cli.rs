@@ -192,7 +192,7 @@ impl LaunchTarget {
     pub fn current() -> Result<Self, CliError> {
         let exe = std::env::current_exe().map_err(CliError::CurrentExe)?;
         let executable =
-            crate::paths::strip_verbatim_prefix(&fs::canonicalize(&exe).unwrap_or(exe));
+            crate::paths::strip_verbatim_prefix_always(&fs::canonicalize(&exe).unwrap_or(exe));
         Ok(Self::from_executable(executable))
     }
 
@@ -698,7 +698,10 @@ fn parse_managed_header(script_path: &Path, script: &str) -> Option<(PathBuf, u3
         }
         return Some((resolved, schema));
     }
-    Some((crate::paths::strip_verbatim_prefix(Path::new(raw)), schema))
+    Some((
+        crate::paths::strip_verbatim_prefix_always(Path::new(raw)),
+        schema,
+    ))
 }
 
 #[cfg(test)]
@@ -905,7 +908,7 @@ fn paths_equivalent(left: &Path, right: &Path) -> bool {
 }
 
 fn normalize_for_compare(path: &Path) -> OsString {
-    let resolved = crate::paths::strip_verbatim_prefix(
+    let resolved = crate::paths::strip_verbatim_prefix_always(
         &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
     );
     #[cfg(windows)]

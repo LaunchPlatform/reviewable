@@ -11,30 +11,16 @@ use std::path::PathBuf;
 /// Legacy Win32 `MAX_PATH`, including the trailing NUL the API reserves.
 const MAX_PATH: usize = 260;
 
-const RESERVED_NAMES: [&str; 22] = [
-    "AUX", "NUL", "PRN", "CON", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-];
-
 /// `path` with a Windows verbatim prefix removed when the plain path is safe.
 ///
 /// `\\?\C:\repo` becomes `C:\repo`, and `\\?\UNC\server\share` becomes
 /// `\\server\share`. The prefix stays for device paths (`\\?\GLOBALROOT\...`),
 /// paths that do not fit in the legacy `MAX_PATH` (260, counting the NUL),
-/// reserved DOS names, and components such as `..` that a verbatim path
-/// would treat literally.
+/// a final path component that Win32 would open as a DOS device, and
+/// components such as `..` that a verbatim path would treat literally.
+/// A directory named `aux` in the middle of a path is an ordinary directory.
 pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let Some(text) = path.to_str() else {
-        return path.to_path_buf();
-    };
-    let stripped = if let Some(unc_rest) = text.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc_rest}")
-    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
-        if !is_verbatim_disk(rest) {
-            return path.to_path_buf();
-        }
-        rest.to_owned()
-    } else {
+    let Some(stripped) = plain_verbatim(path) else {
         return path.to_path_buf();
     };
     if needs_verbatim(&stripped) {
@@ -42,6 +28,24 @@ pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     } else {
         PathBuf::from(stripped)
     }
+}
+
+/// Drops a drive or UNC verbatim prefix even when Win32 would rather keep it.
+///
+/// `cmd` and rust-analyzer both reject `\\?\`. Callers that hand the path to
+/// one of those still strip it. Filesystem reads use [`strip_verbatim_prefix`].
+pub(crate) fn strip_verbatim_prefix_always(path: &Path) -> PathBuf {
+    plain_verbatim(path).map_or_else(|| path.to_path_buf(), PathBuf::from)
+}
+
+/// The legacy spelling of a `\\?\` drive or UNC path, when it has one.
+fn plain_verbatim(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    if let Some(unc_rest) = text.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{unc_rest}"));
+    }
+    let rest = text.strip_prefix(r"\\?\")?;
+    is_verbatim_disk(rest).then(|| rest.to_owned())
 }
 
 /// `C:\...` or `C:/...` after the `\\?\` prefix.
@@ -60,13 +64,24 @@ fn needs_verbatim(stripped: &str) -> bool {
         return true;
     }
     let mut parts = stripped.split(['\\', '/']).filter(|part| !part.is_empty());
-    if let Some(first) = parts.next()
-        && !is_drive(first)
-        && component_needs_verbatim(first)
-    {
-        return true;
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let (drive, mut last) = if is_drive(first) {
+        match parts.next() {
+            Some(second) => (true, second),
+            None => return false,
+        }
+    } else {
+        (false, first)
+    };
+    for part in parts {
+        if component_needs_verbatim(last) {
+            return true;
+        }
+        last = part;
     }
-    parts.any(component_needs_verbatim)
+    (drive && is_reserved_device(last)) || component_needs_verbatim(last)
 }
 
 fn is_drive(part: &str) -> bool {
@@ -78,7 +93,7 @@ fn is_drive(part: &str) -> bool {
 }
 
 fn component_needs_verbatim(component: &str) -> bool {
-    !is_valid_filename(component) || is_reserved(component)
+    !is_valid_filename(component)
 }
 
 fn is_valid_filename(file_name: &str) -> bool {
@@ -102,18 +117,35 @@ fn is_valid_filename(file_name: &str) -> bool {
     true
 }
 
-fn is_reserved(file_name: &str) -> bool {
-    let Some(stem) = Path::new(file_name)
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-    else {
+/// Win32 redirects the final component of a drive path to a DOS device.
+///
+/// The name is the text before the first `.` or `:`, with trailing spaces
+/// removed. `NUL.tar.gz` and `NUL .tar.gz` are both `NUL`. `CONIN$` and
+/// `CONOUT$` are devices, and so are `COM`/`LPT` plus `1`–`9` or `¹` `²` `³`.
+fn is_reserved_device(file_name: &str) -> bool {
+    let head = file_name.split(['.', ':']).next().unwrap_or(file_name);
+    let trimmed = head.trim_end_matches(' ');
+    if trimmed.eq_ignore_ascii_case("AUX")
+        || trimmed.eq_ignore_ascii_case("CON")
+        || trimmed.eq_ignore_ascii_case("NUL")
+        || trimmed.eq_ignore_ascii_case("PRN")
+        || trimmed.eq_ignore_ascii_case("CONIN$")
+        || trimmed.eq_ignore_ascii_case("CONOUT$")
+    {
+        return true;
+    }
+    let Some(prefix) = trimmed.get(..3) else {
         return false;
     };
-    let trimmed = stem.trim_end_matches([' ', '.']);
-    trimmed.len() <= 4
-        && RESERVED_NAMES
-            .iter()
-            .any(|name| trimmed.eq_ignore_ascii_case(name))
+    if !prefix.eq_ignore_ascii_case("COM") && !prefix.eq_ignore_ascii_case("LPT") {
+        return false;
+    }
+    let mut rest = trimmed[3..].chars();
+    matches!(rest.next(), Some(ch) if is_dos_device_digit(ch)) && rest.next().is_none()
+}
+
+fn is_dos_device_digit(ch: char) -> bool {
+    matches!(ch, '1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}')
 }
 
 /// UTF-16 code units, which is how Win32 counts [`MAX_PATH`].
@@ -129,6 +161,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::strip_verbatim_prefix;
+    use super::strip_verbatim_prefix_always;
 
     #[test]
     fn strips_a_normal_verbatim_disk_path() {
@@ -207,6 +240,50 @@ mod tests {
             strip_verbatim_prefix(Path::new(&too_long_verbatim)),
             PathBuf::from(&too_long_verbatim),
             "a path of 260 characters does not fit in MAX_PATH once the NUL is counted"
+        );
+    }
+
+    #[test]
+    fn reserved_devices_are_only_the_final_component_of_a_drive_path() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\D:\work\NUL.tar.gz")),
+            PathBuf::from(r"\\?\D:\work\NUL.tar.gz"),
+            "NUL.tar.gz is the NUL device on Windows 10"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\D:\work\NUL .tar.gz")),
+            PathBuf::from(r"\\?\D:\work\NUL .tar.gz"),
+            "spaces before the first dot still leave the device name"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\D:\work\CONIN$")),
+            PathBuf::from(r"\\?\D:\work\CONIN$"),
+            "CONIN$ is a console device"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\D:\work\COM¹")),
+            PathBuf::from(r"\\?\D:\work\COM¹"),
+            "a superscript digit is COM1"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\dev\aux\reviewable")),
+            PathBuf::from(r"C:\dev\aux\reviewable"),
+            "aux in the middle of a path is a directory"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\dev\aux")),
+            PathBuf::from(r"\\?\C:\dev\aux"),
+            "a final aux component is the AUX device"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\fileserver\projects\aux\reviewable")),
+            PathBuf::from(r"\\fileserver\projects\aux\reviewable"),
+            "UNC paths do not redirect DOS device names"
+        );
+        assert_eq!(
+            strip_verbatim_prefix_always(Path::new(r"\\?\D:\work\NUL.tar.gz")),
+            PathBuf::from(r"D:\work\NUL.tar.gz"),
+            "cmd and rust-analyzer still need the prefix removed"
         );
     }
 }

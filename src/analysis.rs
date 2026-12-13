@@ -455,7 +455,7 @@ fn analyzer_root(path: &Path) -> PathBuf {
     } else {
         std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
     };
-    crate::paths::strip_verbatim_prefix(&absolute.canonicalize().unwrap_or(absolute))
+    crate::paths::strip_verbatim_prefix_always(&absolute.canonicalize().unwrap_or(absolute))
 }
 
 fn drive<F>(
