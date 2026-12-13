@@ -24,13 +24,13 @@ Levels represent nested scopes in a review, from coarse to fine (for example: Pr
 
 A single level can expose multiple **views** (modes) for the same item. `Tab` cycles forward through the views available at the current level without changing depth, and `Shift+Tab` cycles backward (wrapping around at both ends).
 
-For example, when a file such as `main.rs` is selected, views cycle in this order:
+At the **File**, **Hunk**, and **Line** levels, views switch the diff layout and active pane:
 
-1. **Unified hunks** (default): unified diff view where `J` and `K` jump from hunk to hunk. Moving past the last hunk of a file steps to the first hunk of the next changed file; moving before the first hunk steps to the last hunk of the previous changed file.
-2. **Split hunks** (`Tab`): side-by-side split diff view with the same hunk-to-hunk `J` / `K` navigation across files.
-3. **Lines** (`Tab`): whole-file / line-by-line view where movement behaves like Vim inside a file (line by line, page by page, and visual line selection with `V`).
+1. **Unified** (default): single-column unified diff layout.
+2. **Split right** (`Tab`): side-by-side split diff focused on the right pane (after modification / review side).
+3. **Split left** (`Tab`, or `Shift+Tab` from Unified): side-by-side split diff focused on the left pane (before modification / base side), enabling line navigation and comments on removed/base lines.
 
-Because cycling wraps around, pressing `Shift+Tab` from **Unified hunks** jumps straight back to **Lines**. Switching between **Unified hunks**, **Split hunks**, and **Lines** preserves the exact current line position so the reviewer never loses their place, and briefly highlights the anchored line with an animation that fades smoothly away.
+Every layout supports drilling down from **File** (`L`) -> **Hunk** (`L`) -> **Line** (`V` -> `L`) -> **Selection**. Switching between **Unified**, **Split right**, and **Split left** preserves the exact visual row/position (mapping right-side and left-side line numbers across the same split row) and flashes a side-specific arrival highlight that smoothly fades away.
 
 ## Initial level hierarchy
 
@@ -38,15 +38,11 @@ For the first version, the **current Project** is the root of the tree. Switchin
 
 ```text
 Project (current root)
-├── PR(s) / Branches  <--[Tab]-->  Commits
+├── PR(s) / Branches  <--[Tab]-->  Commits  (V to select a commit range)
 │   └── Changed files  (J / K between files)
-│       └── File  (e.g. main.rs)
-│           ├── Unified hunks (default)
-│           │   └── Hunks  (J / K between hunks, crossing file boundaries)
-│           ├── Split hunks  [Tab]
-│           │   └── Hunks  (J / K between hunks, side-by-side)
-│           └── Lines  [Tab]  (Shift+Tab from Unified hunks)
-│               └── Lines  (Vim-like line / page motion; V to select)
+│       └── File  (e.g. main.rs)  [Tab: Unified -> Split right -> Split left]
+│           └── Hunks  (J / K between hunks, crossing file boundaries)
+│               └── Lines  (Vim-like line / page motion on the active pane; V to select)
 │                   └── Selection node  (V -> J/K -> L)
 │                       └── Comment  <--[Tab]-->  Ask AI  <--[Tab]-->  Wait what  <--[Tab]-->  Custom skills
 ```
@@ -56,24 +52,30 @@ Project (current root)
 | Key | Role |
 | --- | --- |
 | `H` | Move left to the parent level. |
-| `L` | Move right into the child level (or into the selection node after selecting). |
-| `J` / `K` | Move down / up between siblings at the current level, or extend a selection in selection mode. |
-| `Tab` / `Shift+Tab` | Cycle forward / backward through views (modes) at the current level, wrapping at both ends. |
-| `V` | View-specific selection mode where supported (for example, line selection in Lines view). |
+| `L` | Move right into the child level (File -> Hunk -> Line -> Selection). |
+| `J` / `K` | Move down / up between siblings at the current level, or extend a selection in visual mode. |
+| `Tab` / `Shift+Tab` | Cycle forward / backward through views at the current level, wrapping at both ends. |
+| `V` | Toggle visual range selection where supported (commit range in Commits view; line range at Line level). |
 
-In whole-file / line view, additional Vim-style motions (line-by-line, page-by-page, etc.) apply while staying consistent with the level/view model.
+At the **Line** level, additional Vim-style motions (`Ctrl+D` / `Ctrl+U`, `gg` / `G`) apply while staying consistent with the level/view model.
 
 ## Per-view extra keys and selection actions
 
-Individual views can define extra keys for selecting or acting on content.
+Individual levels and views can define extra keys for selecting or acting on content.
 
-In **Line view**:
+In **Commits** view (`Target` level):
 
-1. Press `V` (like Vim's visual-line mode) to enter line selection mode.
+1. Press `V` to anchor the current commit.
+2. Use `J` and `K` to extend the commit range and preview the combined diff.
+3. Press `L` (or `Enter`) to open the changed files for that commit range, or `Esc` / `V` to cancel back to a single commit.
+
+At the **Line** level (under Unified, Split right, or Split left):
+
+1. Press `V` (like Vim's visual-line mode) to enter line selection mode on the active pane.
 2. Use `J` and `K` to select the desired range of lines.
 3. Press `L` to step right into the **Selection node** for that range.
 4. Use `Tab` inside the Selection node to switch between available actions:
-   - **Comment** (add a review note on the selection)
+   - **Comment** (add a review note on the selection, targeting the active pane's base or review side)
    - **Ask AI**
    - **Wait what**
    - Other user-defined custom skills (see [MCP and skills](design.md#mcp-and-skills))
@@ -117,12 +119,13 @@ Rather than rendering as a flat text breadcrumb, the floating map lays out only 
 ```text
                                                [ K ▲ ]
 
-                                     ╭── ⇧Tab · Lines ─────────╮
-                                   ╭─┴── Tab · Split hunks ────┴─╮
-                                   │      ● Unified hunks        │
+                                     ╭── ⇧Tab · Split left ────╮
+                                   ╭─┴── Tab · Split right ────┴─╮
+                                   │         ● Unified           │
                                    │  ┄┄┄ prev-2 (faded) ┄┄┄     │
                                    │     prev sibling            │
   ...  [ H: parent (level + view) ] ─ │  [ current item (reticle) ] │ ─ [ L: child ]  ...
+                                   │  …/next.rs ───────────────  │
                                    │     next sibling            │
                                    │  ┄┄┄ next+2 (faded) ┄┄┄     │
                                    ╰─────────────────────────────╯
@@ -130,7 +133,7 @@ Rather than rendering as a flat text breadcrumb, the floating map lays out only 
                                                [ J ▼ ]
 ```
 
-Using the `main.rs` example above, when focused on `main.rs:31` inside `main.rs`, the center rolling wheel frames `main.rs:31` in its selection reticle with adjacent hunks curving toward the top and bottom edges, while `[ H: PR add-vim-like-nav ] -- [ H: main.rs ]` float to the left and `[ K ▲ ]` / `[ J ▼ ]` float above and below the card.
+Using the `main.rs` example above, when focused on `main.rs:31` inside `main.rs`, the center rolling wheel frames `main.rs:31` in its selection reticle with adjacent hunks curving toward the top and bottom edges, while `[ H: PR add-vim-like-nav ] -- [ H: main.rs ]` float to the left and `[ K ▲ ]` / `[ J ▼ ]` float above and below the card. When the next or previous hunk crosses into an adjacent changed file, a file-boundary divider line with a left-aligned compact path (for example `…/next.rs`) rolls along the 3D drum directly between the files.
 
 ### Component-only HUD, 3D rolling wheel, and bounded window
 
@@ -142,7 +145,7 @@ The floating map stays out of the way when reading code or interacting with the 
 
 ### Visual hints for `Tab` view switching (vertical Z-space stack)
 
-Views switched with `Tab` / `Shift+Tab` are orthogonal to both `H`/`L` (horizontal depth) and `J`/`K` (vertical siblings), so they are represented as a **vertical Z-space card stack** behind the current center card (similar to browser tabs or stacked index cards receding in depth). Each recessed card peeks slightly above the top edge of the card in front of it, showing its key label and view name (`Tab · Split hunks`, `⇧Tab · Lines`) on the exposed upper lip. Switching views settles the incoming view forward cleanly while preserving the current line position and pulsing a fade-away highlight on that line in the code view.
+Views switched with `Tab` / `Shift+Tab` are orthogonal to both `H`/`L` (horizontal depth) and `J`/`K` (vertical siblings), so they are represented as a **vertical Z-space card stack** behind the current center card (similar to browser tabs or stacked index cards receding in depth). Each recessed card peeks slightly above the top edge of the card in front of it, showing its key label and view name (`Tab · Split right`, `⇧Tab · Split left`) on the exposed upper lip. Switching views animates the stack in depth (receding the outgoing card deeper while fading out on `Tab`, or dropping an incoming card onto the front from translucent to clear on `Shift+Tab`) while preserving the current line position and pulsing a side-specific fade-away highlight in the code view.
 
 ### Transitions and keystroke feedback
 
