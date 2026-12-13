@@ -78,6 +78,7 @@ impl crate::ui::ReviewApp {
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
             Cmd::GlobalSearch(action) => self.apply_global_search(action),
             Cmd::ToggleZen => self.toggle_zen_without_ctx(),
+            Cmd::ToggleZenFullscreen => self.toggle_zen_fullscreen(),
             Cmd::NavKey(key) => self.apply_nav_key(key, self.frame_time),
             Cmd::NavG => self.apply_nav_g(self.frame_time),
         }

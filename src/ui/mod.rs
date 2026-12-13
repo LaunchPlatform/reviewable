@@ -119,6 +119,7 @@ pub struct ReviewApp {
     open_generation: u64,
     repaint_ctx: Option<egui::Context>,
     nav_mode: NavMode,
+    zen_fullscreen: ZenFullscreen,
     nav: nav::NavState,
     /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
     nav_notice: Option<(String, f64)>,
@@ -721,6 +722,13 @@ enum NavMode {
     Zen,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ZenFullscreen {
+    #[default]
+    Off,
+    Active,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct NavLinePulse {
     /// `None` highlights the full unified row; `Some(0)` left split pane; `Some(1)` right split pane.
@@ -822,6 +830,7 @@ enum Cmd {
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
     ToggleZen,
+    ToggleZenFullscreen,
     NavKey(nav::NavKey),
     NavG,
 }
