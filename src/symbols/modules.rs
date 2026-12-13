@@ -17,13 +17,18 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+use reviewable_model::NONE;
+use reviewable_model::model::REF_CALL;
+use reviewable_model::model::REF_VALUE;
 use tree_sitter::Node;
 use tree_sitter::Parser;
 
 use super::Symbol;
 use super::packed::byte_on_line;
+use super::packed::line_of_byte;
 
 const QUERY_CAP: usize = 2_000;
+const CALL_QUERY_CAP: usize = 2_000;
 
 #[derive(Clone, Debug)]
 pub(crate) struct AnalysisQuery {
@@ -43,40 +48,99 @@ pub(crate) struct SemanticLink {
     pub(crate) target_name: String,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct ResolvedCall {
+    pub(super) caller_index: usize,
+    pub(super) target_index: usize,
+    pub(super) path: String,
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) value: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SpanTarget {
+    Indexed(usize),
+    Module(usize),
+}
+
 #[derive(Debug, Default)]
 pub(super) struct ModuleIndex {
     module_symbols: Vec<Symbol>,
     module_spans: Vec<SpanHit>,
+    syntax_spans: Vec<SpanHit>,
+    syntax_calls: Vec<ResolvedCall>,
     semantic_symbols: Vec<Symbol>,
     semantic_spans: Vec<SpanHit>,
+    semantic_calls: Vec<ResolvedCall>,
     queries: Vec<AnalysisQuery>,
     /// Function name bytes that carry `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
     test_names: HashMap<String, HashSet<u32>>,
 }
 
 #[derive(Debug)]
-struct SpanHit {
-    file: String,
-    start: u32,
-    end: u32,
-    symbol: usize,
+pub(super) struct SpanHit {
+    pub(super) file: String,
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) target: SpanTarget,
 }
 
 impl super::SymbolIndex {
     pub(super) fn attach_modules(&mut self, root: &Path) {
-        let files: Vec<(String, String)> = self
+        let rust_files: BTreeMap<String, String> = self
             .files
             .iter()
             .filter(|file| file.grammar == "rust")
             .map(|file| (file.path.clone(), file.source.clone()))
             .collect();
-        let built = build_modules(root, &files);
+        let (syntax_calls, syntax_spans) =
+            super::rust_types::resolve_rust_method_calls(self, &rust_files);
+        let indexed_fn_names: HashSet<&str> = self
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.is_function())
+            .map(|symbol| symbol.name.as_str())
+            .collect();
+        let mut unresolved_calls: Vec<AnalysisQuery> = Vec::new();
+        let syntax_resolved: HashSet<(&str, u32)> = syntax_calls
+            .iter()
+            .map(|call| (call.path.as_str(), call.start))
+            .collect();
+        for call in &self.tree.calls {
+            if !call.target.is_empty() || !indexed_fn_names.contains(call.name.as_str()) {
+                continue;
+            }
+            let Some(path) = self.tree.paths.get(crate::idx(call.path_index)) else {
+                continue;
+            };
+            if !rust_files.contains_key(path)
+                || syntax_resolved.contains(&(path.as_str(), call.start))
+            {
+                continue;
+            }
+            unresolved_calls.push(AnalysisQuery {
+                file: path.clone(),
+                start: call.start,
+                end: call.end,
+                name: call.name.clone(),
+            });
+        }
+        unresolved_calls.sort_by(|left, right| {
+            left.file
+                .cmp(&right.file)
+                .then_with(|| left.start.cmp(&right.start))
+        });
+        let built = build_modules(root, &rust_files, &indexed_fn_names, &unresolved_calls);
         self.modules.module_symbols = built.symbols;
         self.modules.module_spans = built.spans;
+        self.modules.syntax_spans = syntax_spans;
+        self.modules.syntax_calls = syntax_calls;
         self.modules.queries = built.queries;
         self.modules.test_names = built.tests;
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
+        self.modules.semantic_calls.clear();
     }
 
     /// `symbol_index` is a `#[test]` function, including `tokio::test` and `async_std::test`.
@@ -125,18 +189,42 @@ impl super::SymbolIndex {
     pub(crate) fn set_semantic(&mut self, links: Vec<SemanticLink>) {
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
+        self.modules.semantic_calls.clear();
         for link in links {
-            let symbol = self.modules.semantic_symbols.len();
-            self.modules.semantic_symbols.push(module_symbol(
-                &link.target_name,
-                &link.target_file,
-                link.target_line,
-            ));
+            let indexed =
+                self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name);
+            let target = if let Some(target_index) = indexed {
+                if self
+                    .symbols
+                    .get(target_index)
+                    .is_some_and(Symbol::is_function)
+                    && let Some((caller_index, start, end, value)) =
+                        self.call_site_at(&link.file, link.start)
+                {
+                    self.modules.semantic_calls.push(ResolvedCall {
+                        caller_index,
+                        target_index,
+                        path: link.file.clone(),
+                        start,
+                        end,
+                        value,
+                    });
+                }
+                SpanTarget::Indexed(target_index)
+            } else {
+                let symbol = self.modules.semantic_symbols.len();
+                self.modules.semantic_symbols.push(module_symbol(
+                    &link.target_name,
+                    &link.target_file,
+                    link.target_line,
+                ));
+                SpanTarget::Module(symbol)
+            };
             self.modules.semantic_spans.push(SpanHit {
                 file: link.file,
                 start: link.start,
                 end: link.end,
-                symbol,
+                target,
             });
         }
     }
@@ -144,9 +232,87 @@ impl super::SymbolIndex {
     pub(crate) fn clear_semantic(&mut self) {
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
+        self.modules.semantic_calls.clear();
     }
 
-    /// A module path or a rust-analyzer hit covering this column, tightest first.
+    pub(super) fn extra_calls(&self) -> Vec<&ResolvedCall> {
+        let mut out: Vec<&ResolvedCall> = self.modules.semantic_calls.iter().collect();
+        let semantic_sites: HashSet<(&str, u32)> = self
+            .modules
+            .semantic_calls
+            .iter()
+            .map(|call| (call.path.as_str(), call.start))
+            .collect();
+        for call in &self.modules.syntax_calls {
+            if !semantic_sites.contains(&(call.path.as_str(), call.start)) {
+                out.push(call);
+            }
+        }
+        out
+    }
+
+    fn match_indexed_symbol(&self, path: &str, line: u32, name: &str) -> Option<usize> {
+        let mut best: Option<(u8, u32, usize)> = None;
+        for (index, symbol) in self.symbols.iter().enumerate() {
+            if symbol.path != path || symbol.name != name {
+                continue;
+            }
+            let name_line = self.symbol_name_line(index);
+            let rank = if name_line == Some(line) {
+                0
+            } else if symbol.start_line == line {
+                1
+            } else if symbol.start_line <= line && line <= symbol.signature_end_line {
+                2
+            } else {
+                continue;
+            };
+            let kind_bias = u8::from(!symbol.is_function());
+            let key = (
+                rank * 2 + kind_bias,
+                symbol.end_line.saturating_sub(symbol.start_line),
+            );
+            if best.is_none_or(|(best_rank, best_span, _)| key < (best_rank, best_span)) {
+                best = Some((key.0, key.1, index));
+            }
+        }
+        best.map(|(_, _, index)| index)
+    }
+
+    fn symbol_name_line(&self, symbol_index: usize) -> Option<u32> {
+        let (file_index, packed_id) = self.origin.get(symbol_index).copied()?;
+        let file = self.files.get(crate::idx(file_index))?;
+        let packed = file.model.symbols.get(crate::idx(packed_id))?;
+        Some(line_of_byte(&file.model, packed.name_byte))
+    }
+
+    fn call_site_at(&self, path: &str, byte: u32) -> Option<(usize, u32, u32, bool)> {
+        let file_index = *self.file_at.get(path)?;
+        let file = self.files.get(file_index)?;
+        let site = file.model.sites.iter().find(|site| {
+            matches!(site.ref_kind, REF_CALL | REF_VALUE) && site.start <= byte && byte < site.end
+        })?;
+        if site.origin == NONE {
+            return None;
+        }
+        let file_id = u32::try_from(file_index).ok()?;
+        let caller_index = self.symbol_position(file_id, site.origin)?;
+        if !self
+            .symbols
+            .get(caller_index)
+            .is_some_and(Symbol::is_function)
+        {
+            return None;
+        }
+        Some((
+            caller_index,
+            site.start,
+            site.end,
+            site.ref_kind == REF_VALUE,
+        ))
+    }
+
+    /// A module path, typed Rust call, or rust-analyzer hit covering this column, tightest first.
     ///
     /// Semantic hits win, so a trusted index can replace a module walk without
     /// removing it. `column` is the byte offset of the name on `line`.
@@ -162,13 +328,24 @@ impl super::SymbolIndex {
         let byte = byte_on_line(packed, line, column);
         symbol_covering(
             &self.modules.semantic_spans,
+            &self.symbols,
             &self.modules.semantic_symbols,
             file,
             byte,
         )
         .or_else(|| {
             symbol_covering(
+                &self.modules.syntax_spans,
+                &self.symbols,
+                &self.modules.module_symbols,
+                file,
+                byte,
+            )
+        })
+        .or_else(|| {
+            symbol_covering(
                 &self.modules.module_spans,
+                &self.symbols,
                 &self.modules.module_symbols,
                 file,
                 byte,
@@ -179,21 +356,25 @@ impl super::SymbolIndex {
 
 fn symbol_covering<'a>(
     spans: &[SpanHit],
-    symbols: &'a [Symbol],
+    indexed: &'a [Symbol],
+    synthetic: &'a [Symbol],
     file: &str,
     byte: u32,
 ) -> Option<&'a Symbol> {
-    let mut best: Option<(u32, usize)> = None;
+    let mut best: Option<(u32, SpanTarget)> = None;
     for span in spans {
         if span.file != file || byte < span.start || byte >= span.end {
             continue;
         }
         let width = span.end.saturating_sub(span.start);
         if best.is_none_or(|(seen, _)| width < seen) {
-            best = Some((width, span.symbol));
+            best = Some((width, span.target));
         }
     }
-    symbols.get(best?.1)
+    match best?.1 {
+        SpanTarget::Indexed(index) => indexed.get(index),
+        SpanTarget::Module(index) => synthetic.get(index),
+    }
 }
 
 pub(super) fn is_path_keyword(name: &str) -> bool {
@@ -261,10 +442,10 @@ struct FileInfo {
 }
 
 fn parse_rust_files(
-    files: &[(String, String)],
-) -> Option<(BTreeSet<String>, HashMap<String, FileInfo>)> {
+    files: &BTreeMap<String, String>,
+) -> Option<(BTreeSet<String>, BTreeMap<String, FileInfo>)> {
     let mut present = BTreeSet::new();
-    let mut infos = HashMap::new();
+    let mut infos = BTreeMap::new();
     let mut parser = Parser::new();
     if parser
         .set_language(&tree_sitter_rust::LANGUAGE.into())
@@ -305,7 +486,12 @@ fn parse_rust_files(
     Some((present, infos))
 }
 
-fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
+fn build_modules(
+    root: &Path,
+    files: &BTreeMap<String, String>,
+    indexed_fn_names: &HashSet<&str>,
+    unresolved_calls: &[AnalysisQuery],
+) -> Built {
     let Some((present, infos)) = parse_rust_files(files) else {
         return empty_built();
     };
@@ -338,6 +524,15 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
     let mut spans = Vec::new();
     let mut queries = Vec::new();
     let mut seen = HashSet::new();
+    // Queue unresolved calls to repo-defined functions first so `use` imports
+    // and stdlib method calls never starve call-graph resolution.
+    for query in unresolved_calls {
+        if queries.len() >= CALL_QUERY_CAP {
+            break;
+        }
+        push_query_capped(&mut queries, &mut seen, query.clone(), CALL_QUERY_CAP);
+    }
+    let total_cap = queries.len().saturating_add(QUERY_CAP);
     for info in infos.values() {
         for raw in &info.paths {
             resolve_path(
@@ -347,18 +542,22 @@ fn build_modules(root: &Path, files: &[(String, String)]) -> Built {
                 &mut spans,
                 &mut queries,
                 &mut seen,
+                total_cap,
             );
         }
         for ident in &info.uses {
-            push_query(&mut queries, &mut seen, ident.clone());
+            push_query_capped(&mut queries, &mut seen, ident.clone(), total_cap);
         }
     }
     for info in infos.values() {
         for ident in &info.methods {
-            if queries.len() >= QUERY_CAP {
+            if !indexed_fn_names.contains(ident.name.as_str()) {
+                continue;
+            }
+            if queries.len() >= total_cap {
                 break;
             }
-            push_query(&mut queries, &mut seen, ident.clone());
+            push_query_capped(&mut queries, &mut seen, ident.clone(), total_cap);
         }
     }
     let mut tests = HashMap::new();
@@ -389,7 +588,7 @@ fn attach_decls(
     mods: &mut Vec<Mod>,
     parent: usize,
     decls: &[Decl],
-    infos: &HashMap<String, FileInfo>,
+    infos: &BTreeMap<String, FileInfo>,
     present: &BTreeSet<String>,
     claimed: &mut HashSet<String>,
 ) {
@@ -706,9 +905,10 @@ fn resolve_path(
     spans: &mut Vec<SpanHit>,
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
+    cap: usize,
 ) {
     let Some(mut cursor) = module_at(mods, &raw.file, raw.at) else {
-        queue_unresolved(raw, 0, queries, seen);
+        queue_unresolved(raw, 0, queries, seen, cap);
         return;
     };
     for (index, seg) in raw.segments.iter().enumerate() {
@@ -719,7 +919,7 @@ fn resolve_path(
             SegKind::Name => mods[cursor].children.get(&seg.name).copied(),
         };
         let Some(next) = next else {
-            queue_unresolved(raw, index, queries, seen);
+            queue_unresolved(raw, index, queries, seen, cap);
             break;
         };
         cursor = next;
@@ -728,7 +928,7 @@ fn resolve_path(
             file: raw.file.clone(),
             start: seg.start,
             end: seg.end,
-            symbol,
+            target: SpanTarget::Module(symbol),
         });
     }
 }
@@ -738,12 +938,13 @@ fn queue_unresolved(
     from: usize,
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
+    cap: usize,
 ) {
     let Some(seg) = raw.segments.get(from) else {
         return;
     };
     if matches!(seg.kind, SegKind::Name) {
-        push_query(
+        push_query_capped(
             queries,
             seen,
             AnalysisQuery {
@@ -752,6 +953,7 @@ fn queue_unresolved(
                 end: seg.end,
                 name: seg.name.clone(),
             },
+            cap,
         );
     }
 }
@@ -794,12 +996,13 @@ fn symbol_for(symbols: &mut Vec<Symbol>, module: &Mod) -> usize {
     index
 }
 
-fn push_query(
+fn push_query_capped(
     queries: &mut Vec<AnalysisQuery>,
     seen: &mut HashSet<(String, u32)>,
     query: AnalysisQuery,
+    cap: usize,
 ) {
-    if queries.len() >= QUERY_CAP {
+    if queries.len() >= cap {
         return;
     }
     if !seen.insert((query.file.clone(), query.start)) {

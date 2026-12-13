@@ -2213,3 +2213,205 @@ fn index_repo_reports_progress_and_stops_promptly_when_cancelled() {
     assert!(!mid_stages.contains(&super::IndexStage::BuildingTree));
     assert!(!mid_stages.contains(&super::IndexStage::ResolvingModules));
 }
+
+#[test]
+fn typed_closure_and_struct_field_method_calls_appear_in_call_path() {
+    let state = "\
+pub struct NavState;
+impl NavState {
+    pub fn on_g_press(&mut self, _now: f64) {}
+}
+";
+    let story = "\
+use crate::state::NavState;
+struct Fixture {
+    nav: NavState,
+}
+impl Fixture {
+    fn apply_g(&mut self, now: f64) {
+        let _effect = self.with_ctx(|nav, _ctx| nav.on_g_press(now));
+    }
+    fn with_ctx<R>(&mut self, f: impl FnOnce(&mut NavState, &()) -> R) -> R {
+        f(&mut self.nav, &())
+    }
+    fn direct_field(&mut self, now: f64) {
+        self.nav.on_g_press(now);
+    }
+}
+fn unknown_receiver(other: u32, now: f64) {
+    other.on_g_press(now);
+}
+fn option_receiver(opt: Option<NavState>, now: f64) {
+    opt.on_g_press(now);
+}
+";
+    let temp = TempDir::with_files(
+        "call-path-closure-field",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "pub mod state;\nmod story;\n"),
+            ("src/state.rs", state),
+            ("src/story.rs", story),
+        ],
+    );
+    let index = index_repo_cached(&temp, None);
+    let on_g = symbol(&index, "on_g_press", "src/state.rs");
+    let apply_g = symbol(&index, "apply_g", "src/story.rs");
+    let direct = symbol(&index, "direct_field", "src/story.rs");
+    let unknown = symbol(&index, "unknown_receiver", "src/story.rs");
+    let option_fn = symbol(&index, "option_receiver", "src/story.rs");
+
+    let path = index.call_path_for(&on_g.address);
+    assert!(
+        path.chains
+            .iter()
+            .any(|chain| chain_has(chain, apply_g) && chain_ends(chain, on_g)),
+        "closure parameter typed via FnOnce must list apply_g as caller, got {path:?}"
+    );
+    assert!(
+        path.chains
+            .iter()
+            .any(|chain| chain_has(chain, direct) && chain_ends(chain, on_g)),
+        "self.nav struct field call must list direct_field as caller, got {path:?}"
+    );
+    assert!(
+        path.chains
+            .iter()
+            .all(|chain| !chain_has(chain, unknown) && !chain_has(chain, option_fn)),
+        "unknown or wrapper receivers must not falsely attach to NavState::on_g_press, got {path:?}"
+    );
+
+    let apply_sites = super::sites_for_edge(&index, &apply_g.address, &on_g.address);
+    assert!(
+        apply_sites
+            .iter()
+            .any(|site| site.text == "nav.on_g_press(" && site.path == "src/story.rs"),
+        "expected nav.on_g_press( call site, got {apply_sites:?}"
+    );
+    let field_sites = super::sites_for_edge(&index, &direct.address, &on_g.address);
+    assert!(
+        field_sites
+            .iter()
+            .any(|site| site.text == "self.nav.on_g_press(" && site.path == "src/story.rs"),
+        "expected self.nav.on_g_press( call site, got {field_sites:?}"
+    );
+
+    let call_line = line_of(
+        story,
+        "let _effect = self.with_ctx(|nav, _ctx| nav.on_g_press(now));",
+    );
+    let call_text = "        let _effect = self.with_ctx(|nav, _ctx| nav.on_g_press(now));";
+    let col = u32::try_from(call_text.find("on_g_press").unwrap()).unwrap();
+    let hit = index
+        .resolve_at_byte("on_g_press", "src/story.rs", call_line, col)
+        .expect("nav.on_g_press resolves");
+    assert_eq!(hit.best.address, on_g.address);
+    assert!(index.shows_toolbar(
+        "on_g_press",
+        "src/story.rs",
+        Some(call_line),
+        Some(col),
+        NameRole::Method
+    ));
+}
+
+#[test]
+fn semantic_links_feed_call_path_edge_sites_and_toolbar_for_unresolved_receivers() {
+    let state = "\
+pub struct NavState;
+impl NavState {
+    pub fn on_g_press(&mut self) {}
+}
+";
+    let caller = "\
+fn dynamic_caller() {
+    let items = vec![1, 2].clone();
+    let _ = items.iter().count();
+    make_nav().on_g_press();
+}
+";
+    let temp = TempDir::with_files(
+        "semantic-call-path",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "pub mod state;\nmod caller;\n"),
+            ("src/state.rs", state),
+            ("src/caller.rs", caller),
+        ],
+    );
+    let mut index = index_repo_cached(&temp, None);
+    let on_g = symbol(&index, "on_g_press", "src/state.rs").clone();
+    let dyn_caller = symbol(&index, "dynamic_caller", "src/caller.rs").clone();
+
+    assert!(
+        index.call_path_for(&on_g.address).chains.is_empty(),
+        "unknown return receiver stays unresolved before rust-analyzer runs"
+    );
+    assert!(
+        index
+            .semantic_queries()
+            .iter()
+            .any(|q| q.file == "src/caller.rs" && q.name == "on_g_press"),
+        "unresolved repo method call is queued for rust-analyzer"
+    );
+    assert!(
+        index
+            .semantic_queries()
+            .iter()
+            .all(|q| q.name != "clone" && q.name != "iter"),
+        "stdlib method calls with no indexed repo function do not waste semantic query budget"
+    );
+
+    let start = u32::try_from(caller.find("on_g_press").unwrap()).unwrap();
+    let end = start + u32::try_from("on_g_press".len()).unwrap();
+    index.set_semantic(vec![super::SemanticLink {
+        file: "src/caller.rs".to_owned(),
+        start,
+        end,
+        target_file: "src/state.rs".to_owned(),
+        target_line: on_g.start_line,
+        target_name: "on_g_press".to_owned(),
+    }]);
+
+    let path = index.call_path_for(&on_g.address);
+    assert!(
+        path.chains
+            .iter()
+            .any(|chain| chain_has(chain, &dyn_caller) && chain_ends(chain, &on_g)),
+        "semantic link must feed caller into call_path_for, got {path:?}"
+    );
+    let sites = super::sites_for_edge(&index, &dyn_caller.address, &on_g.address);
+    assert!(
+        sites
+            .iter()
+            .any(|site| site.path == "src/caller.rs" && site.callee == "on_g_press"),
+        "semantic link must produce call site for edge cycling, got {sites:?}"
+    );
+
+    let line = line_of(caller, "make_nav().on_g_press();");
+    let col = u32::try_from("    make_nav().on_g_press();".find("on_g_press").unwrap()).unwrap();
+    let resolved = index
+        .resolve_at_byte("on_g_press", "src/caller.rs", line, col)
+        .expect("semantic resolve");
+    assert_eq!(resolved.best.address, on_g.address);
+    assert!(resolved.best.is_function());
+    assert!(index.shows_toolbar(
+        "on_g_press",
+        "src/caller.rs",
+        Some(line),
+        Some(col),
+        NameRole::Method
+    ));
+
+    index.clear_semantic();
+    assert!(
+        index.call_path_for(&on_g.address).chains.is_empty(),
+        "clear_semantic removes semantic call edges"
+    );
+}

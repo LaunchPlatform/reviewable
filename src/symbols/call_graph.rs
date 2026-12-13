@@ -125,13 +125,18 @@ impl SymbolIndex {
     /// Functions that call the symbol at `target_index`.
     ///
     /// Same-file edges come from that file's caller slice. Cross-file edges
-    /// come from the tree model, and only when the call resolved to this
-    /// symbol rather than to another function with the same display name.
+    /// come from the tree model, typed Rust receiver resolution, and (when
+    /// trusted) rust-analyzer semantic links.
     fn caller_indexes(&self, target_index: usize) -> Vec<usize> {
         let mut found = self.same_file_caller_indexes(target_index);
         for caller in self.cross_file_caller_indexes(target_index) {
             if !found.contains(&caller) {
                 found.push(caller);
+            }
+        }
+        for call in self.extra_calls() {
+            if call.target_index == target_index && !found.contains(&call.caller_index) {
+                found.push(call.caller_index);
             }
         }
         found
@@ -215,6 +220,21 @@ impl SymbolIndex {
             }
             saw_value = true;
         }
+        for call in self.extra_calls() {
+            let Some(call_caller) = self.symbols.get(call.caller_index) else {
+                continue;
+            };
+            let Some(call_target) = self.symbols.get(call.target_index) else {
+                continue;
+            };
+            if !same_symbol(call_caller, caller) || !same_symbol(call_target, target) {
+                continue;
+            }
+            if !call.value {
+                return CallEdgeKind::Direct;
+            }
+            saw_value = true;
+        }
         if saw_value {
             CallEdgeKind::Value
         } else {
@@ -227,6 +247,14 @@ impl SymbolIndex {
         for callee in self.cross_file_callee_indexes(origin_index) {
             if !found.contains(&callee) {
                 found.push(callee);
+            }
+        }
+        for call in self.extra_calls() {
+            if call.caller_index == origin_index
+                && call.target_index != origin_index
+                && !found.contains(&call.target_index)
+            {
+                found.push(call.target_index);
             }
         }
         found

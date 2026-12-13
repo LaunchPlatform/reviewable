@@ -589,6 +589,7 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
                 "diagnostics": { "enable": false },
                 "cachePriming": { "enable": false },
                 "cargo": {
+                    "features": "all",
                     "buildScripts": { "enable": false },
                     "extraArgs": ["--offline"]
                 },
