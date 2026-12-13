@@ -7,7 +7,7 @@ from .script import ScriptError
 
 HARD_CAP_S = 60.0
 TARGET_MIN_S = 18.0
-TARGET_MAX_S = 55.0
+TARGET_MAX_S = 60.0
 
 
 def duration_s(script: Script) -> float:
@@ -32,6 +32,7 @@ def build_timeline(script: Script) -> dict:
                 "actions": [_action(start, action) for action in scene.actions],
                 "caption": scene.caption,
                 "card": scene.card,
+                "intro": scene.intro,
                 "duration_s": scene.duration_s,
                 "extras": [
                     {"at_s": start + extra.at, "filename": extra.filename}

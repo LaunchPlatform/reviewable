@@ -7,6 +7,7 @@ KEY_TO_XDOTOOL: dict[str, str] = {
     "J": "j",
     "K": "k",
     "L": "l",
+    "F": "f",
     "Alt+Left": "alt+Left",
     "Alt+Right": "alt+Right",
 }

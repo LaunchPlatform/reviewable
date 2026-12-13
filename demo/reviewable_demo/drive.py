@@ -201,7 +201,18 @@ def _wait_for_window(display: str, app: subprocess.Popen[bytes], log_path: Path)
         check=False,
         capture_output=True,
     )
+    _dismiss_trust_banner(env)
     return window
+
+
+def _dismiss_trust_banner(env: dict[str, str]):
+    """Choose Names only before the recording starts.
+
+    The trust banner is setup, not a scene. The intro should open on the diff.
+    """
+    subprocess.run(["xdotool", "mousemove", "1101", "55"], env=env, check=True)
+    subprocess.run(["xdotool", "click", "--clearmodifiers", "1"], env=env, check=True)
+    time.sleep(0.8)
 
 
 def run_clock(

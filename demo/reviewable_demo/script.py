@@ -54,6 +54,7 @@ class Scene:
     still_at: float
     caption: str
     card: bool
+    intro: bool
     actions: tuple[Action, ...]
     extras: tuple[Still, ...]
 
@@ -106,14 +107,23 @@ def _parse_header(block: str) -> Header:
 
 
 def _parse_scene(heading_id: str, block: str) -> Scene:
-    known = set(_SCENE_KEYS) | {"card", "click", "move", "right_click", "key", "scroll", "extra"}
+    known = set(_SCENE_KEYS) | {
+        "card",
+        "intro",
+        "click",
+        "move",
+        "right_click",
+        "key",
+        "scroll",
+        "extra",
+    }
     values: dict[str, str] = {}
     actions: list[Action] = []
     extras: list[Still] = []
     for key, value in _raw_lines(block):
         if key not in known:
             raise ScriptError(f"Unknown timeline field {key!r} in scene {heading_id}")
-        if key in _SCENE_KEYS or key == "card":
+        if key in _SCENE_KEYS or key in {"card", "intro"}:
             if key in values:
                 raise ScriptError(f"Repeated field {key} in scene {heading_id}")
             values[key] = value
@@ -131,6 +141,9 @@ def _parse_scene(heading_id: str, block: str) -> Scene:
     duration = _positive(values["duration_s"], "duration_s")
     still_at = _offset(values["still_at"], duration, scene_id, "still_at")
     card = _parse_bool(values.get("card", "false"), scene_id)
+    intro = _parse_bool(values.get("intro", "false"), scene_id)
+    if card and intro:
+        raise ScriptError(f"Scene {scene_id} cannot be both a card and an intro")
     caption = values["caption"].strip()
     if not caption:
         raise ScriptError(f"Scene {scene_id} has an empty caption")
@@ -148,6 +161,7 @@ def _parse_scene(heading_id: str, block: str) -> Scene:
         still_at=still_at,
         caption=caption,
         card=card,
+        intro=intro,
         actions=tuple(actions),
         extras=tuple(extras),
     )

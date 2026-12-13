@@ -206,8 +206,9 @@ def _capture_readme_hero(display: str, window: str):
 
     The nav map fades before the colors are pinned, so no timestamp in the
     video holds the diagram, the pinned colors, and the nav map together.
-    Home, while Zen is still on, returns to the top of the file and opens
-    the map again. Explain stays where call path left it.
+    The zen scene leaves fullscreen before it ends, so the window is already
+    back. Home, while Zen is still on, returns to the top of the file and
+    opens the map again. Explain stays where call path left it.
     """
     env = {**os.environ, "DISPLAY": display}
     subprocess.run(["xdotool", "mousemove", "80", "500"], env=env, check=True)

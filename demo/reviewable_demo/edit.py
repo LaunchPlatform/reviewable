@@ -34,7 +34,8 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
     for scene in timeline["scenes"]:
         start = float(scene["start_s"])
         end = start + float(scene["duration_s"])
-        caption_file = _write_text(text_dir, f"{scene['id']}-caption.txt", scene["caption"])
+        lines = _caption_lines(scene["caption"])
+        caption_file = _write_text(text_dir, f"{scene['id']}-caption.txt", "\n".join(lines))
         title_font = _filter_path(_bold_font(font))
         if scene["card"]:
             parts.append(
@@ -44,14 +45,40 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
             parts.append(
                 "drawtext="
                 f"fontfile='{title_font}':textfile='{caption_file}':"
-                "fontsize=56:fontcolor=white:x=(w-text_w)/2:y=(h-text_h)/2:"
+                "fontsize=48:fontcolor=white:line_spacing=16:"
+                "x=(w-text_w)/2:y=(h-text_h)/2:"
                 f"enable='{_between(start, end)}'"
             )
             continue
+        if scene.get("intro"):
+            parts.append(
+                "drawbox=x=0:y=0:w=iw:h=ih:color=black@0.45:t=fill:"
+                f"enable='{_between(start, end)}'"
+            )
+            headline = _write_text(text_dir, f"{scene['id']}-headline.txt", lines[0])
+            parts.append(
+                "drawtext="
+                f"fontfile='{title_font}':textfile='{headline}':"
+                "fontsize=84:fontcolor=white:"
+                "x=(w-text_w)/2:y=(h/2)-100:"
+                f"enable='{_between(start, end)}'"
+            )
+            if len(lines) > 1:
+                sub = _write_text(text_dir, f"{scene['id']}-sub.txt", "\n".join(lines[1:]))
+                parts.append(
+                    "drawtext="
+                    f"fontfile='{title_font}':textfile='{sub}':"
+                    "fontsize=40:fontcolor=white:line_spacing=12:"
+                    "x=(w-text_w)/2:y=(h/2)+8:"
+                    f"enable='{_between(start, end)}'"
+                )
+            continue
+        size = 34 if len(lines) > 1 else 46
         parts.append(
             "drawtext="
             f"fontfile='{title_font}':textfile='{caption_file}':"
-            "fontsize=46:fontcolor=white:box=1:boxcolor=0x12151c@0.94:boxborderw=14:"
+            f"fontsize={size}:fontcolor=white:line_spacing=8:"
+            "box=1:boxcolor=0x12151c@0.94:boxborderw=14:"
             f"x=(w-text_w)/2:y=16:enable='{_between(start, end)}'"
         )
         key_index = 0
@@ -180,8 +207,13 @@ def _bold_font(font: Path) -> Path:
     return font
 
 
+def _caption_lines(caption: str) -> list[str]:
+    return [line.strip() for line in caption.replace("\\n", "\n").split("\n") if line.strip()]
+
+
 def _between(start: float, end: float) -> str:
-    return f"between(t\\,{start:.3f}\\,{end:.3f})"
+    # End one millisecond early so the next scene's title does not share a frame.
+    return f"between(t\\,{start:.3f}\\,{end - 0.001:.3f})"
 
 
 def _write_text(directory: Path, name: str, text: str) -> str:

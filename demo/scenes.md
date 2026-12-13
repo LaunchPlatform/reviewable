@@ -23,24 +23,22 @@ height: 1080
 key_hold_s: 0.7
 ```
 
-## Scene open-the-diff
+## Scene intro
 
-The viewer sees Reviewable open on the example, with the trust banner across the top. The producer clicks Names only at once. That choice keeps the textual name index, which is what call path uses for this sample.
+The viewer sees the diff already open. Names only was chosen before the recording, so the trust banner is gone and the textual index is what call path uses. The window does not move. A dim sits over the UI, and the title is centered in a large face.
 
-After the banner closes, the review branch is checked out against main. The diff of `src/main.rs` is in the center. `src/summary.rs` is the other changed file. `src/theme.rs` is unchanged, so it stays off the changed-file list.
+The line is the product intro. No keys are pressed.
 
-The feature is opening a local diff. No keys are pressed. After Names only, the diff stays on screen long enough to read the title and see the file.
-
-Caption: Open a local diff
+Caption: Reviewable. AI powered code reviewing app that makes code review enjoyable!
 
 ```timeline
-id: open-the-diff
-duration_s: 3.2
-feature: open-diff
-screenshot: 01-open-the-diff.png
-still_at: 2.6
-caption: Open a local diff
-click: 0.25 1101 55
+id: intro
+duration_s: 5.5
+feature: intro
+screenshot: 00-intro.png
+still_at: 2.2
+caption: Reviewable\nAI powered code reviewing app\nthat makes code review enjoyable!
+intro: true
 ```
 
 ## Scene call-path
@@ -51,7 +49,7 @@ Explain then shows the heading How code reaches row, with a box diagram. `show` 
 
 The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name. The diagram stays up for about two seconds after the click.
 
-Caption: Call path to here
+Caption: Lost in how the code got here? Call path to here walks you back.
 
 ```timeline
 id: call-path
@@ -59,7 +57,7 @@ duration_s: 4.5
 feature: call-path
 screenshot: 02-call-path.png
 still_at: 3.4
-caption: Call path to here
+caption: Lost in how the code got here?\nCall path to here walks you back.
 move: 0.4 412 580
 click: 1.1 461 553
 ```
@@ -72,7 +70,7 @@ The pointer then moves to the arrow on a path row. That arrow continues the same
 
 The feature is finding the call sites. No keys are pressed. The edge and the arrow coordinates sit in the explain column, which starts at x = 1560.
 
-Caption: Jump to the call site
+Caption: Want the exact line that called this? Click the path and land on that call.
 
 ```timeline
 id: call-sites
@@ -80,7 +78,7 @@ duration_s: 6.0
 feature: call-sites
 screenshot: 03-call-sites.png
 still_at: 5.4
-caption: Jump to the call site
+caption: Want the exact line that called this?\nClick the path and land on that call.
 move: 0.4 1662 284
 click: 1.0 1662 284
 move: 3.0 1755 344
@@ -91,25 +89,29 @@ click: 3.6 1755 344
 
 The viewer sees the Zen button in the top bar. The producer presses Alt+Z, which is the shortcut printed on that button. The button reads Zen with a dot, and the floating nav map appears at the bottom center. The map is the product's own key hints. The producer also draws the pressed key in the corner so the chord stays readable.
 
-The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L. The still is taken while L is on screen, with the map still up.
+The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L.
+
+F then turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. The still is this fullscreen view. A second F leaves fullscreen before the scene ends, so the later clicks still match the windowed layout.
 
 H steps out to the parent level, and Tab switches the view. The map labels those keys. This scene does not press them.
 
-The features are Zen mode, the nav map, and vim-like keys.
+The features are Zen mode, the nav map, vim-like keys, and fullscreen.
 
-Caption: Zen mode with vim-like navigation
+Caption: Want the code, the keyboard, and nothing else? Zen mode has you. F fills the screen.
 
 ```timeline
 id: zen-nav
-duration_s: 8.0
+duration_s: 11.2
 feature: zen-nav
 screenshot: 04-zen-nav.png
-still_at: 6.2
-caption: Zen mode with vim-like navigation
+still_at: 9.0
+caption: Want the code, the keyboard, and nothing else?\nZen mode has you. F fills the screen.
 key: 0.4 Alt+Z
 key: 2.2 J
 key: 4.0 K
 key: 5.8 L
+key: 7.6 F
+key: 10.2 F
 ```
 
 ## Scene jump-history
@@ -120,7 +122,7 @@ Call path to here already recorded the function in this tab's history, so there 
 
 The feature is next and previous jump points.
 
-Caption: Back and forward
+Caption: One step too far? Back and forward return you.
 
 ```timeline
 id: jump-history
@@ -128,7 +130,7 @@ duration_s: 5.0
 feature: jump-history
 screenshot: 05-jump-history.png
 still_at: 3.0
-caption: Back and forward
+caption: One step too far?\nBack and forward return you.
 key: 0.4 Alt+Left
 key: 2.6 Alt+Right
 ```
@@ -139,7 +141,7 @@ The viewer sees the pointer on the parameter `title` in `fn row`. That binding i
 
 The feature is variable highlight on hover. No keys are pressed. The still is this hover.
 
-Caption: Highlight a variable
+Caption: Same name, different bindings. Hover one, and only its uses light up.
 
 ```timeline
 id: variable-hover
@@ -147,7 +149,7 @@ duration_s: 3.2
 feature: variable-highlight
 screenshot: 06-variable-hover.png
 still_at: 2.2
-caption: Highlight a variable
+caption: Same name, different bindings.\nHover one, and only its uses light up.
 move: 0.4 602 580
 ```
 
@@ -161,7 +163,7 @@ The code then scrolls down and back up, about one second each way, with a short 
 
 The feature is color labeling. The product calls the control Keep highlight. No keys are pressed.
 
-Caption: Pin a color on a variable
+Caption: Pin a color on the name you care about. It stays with that symbol while you scroll.
 
 ```timeline
 id: color-labels
@@ -169,7 +171,7 @@ duration_s: 12.0
 feature: color-labels
 screenshot: 07-color-labels.png
 still_at: 11.3
-caption: Pin a color on a variable
+caption: Pin a color on the name you care about.\nIt stays with that symbol while you scroll.
 right_click: 0.4 602 580
 extra: 07-keep-highlight-menu.png 1.1
 click: 1.6 716 691
@@ -192,7 +194,7 @@ The code mini-map is the rail on the right edge of the code. Each hunk is a colo
 
 The feature is the mini-map jump. No keys are pressed. After the click, the jumped view stays put for about two seconds. The still is taken after the view has moved.
 
-Caption: Minimap
+Caption: A long file, and the change is a small mark. The minimap jumps you there.
 
 ```timeline
 id: minimap
@@ -200,18 +202,18 @@ duration_s: 5.0
 feature: minimap
 screenshot: 09-minimap.png
 still_at: 3.6
-caption: Minimap
+caption: A long file, and the change is a small mark.\nThe minimap jumps you there.
 move: 0.8 1512 357
 click: 1.4 1512 357
 ```
 
 ## Scene coming-soon
 
-The viewer sees a full-frame card. The title is "Explain code, coming soon." The producer draws this card over the recording. Reviewable does not have an explain-code action that calls a model, and this scene does not pretend to click one.
+The viewer sees a full-frame card. The lines are "Explain code, coming soon." and "Deeper AI help is on the way." The producer draws this card over the recording. Reviewable does not have an explain-code action that calls a model, and this scene does not pretend to click one.
 
 The feature is the upcoming LLM work, marked as coming soon. The still is this card. The video has no soundtrack.
 
-Caption: Explain code, coming soon
+Caption: Explain code, coming soon. Deeper AI help is on the way.
 
 ```timeline
 id: coming-soon
@@ -219,6 +221,6 @@ duration_s: 4.5
 feature: coming-soon
 screenshot: 08-coming-soon.png
 still_at: 2.0
-caption: Explain code, coming soon
+caption: Explain code, coming soon.\nDeeper AI help is on the way.
 card: true
 ```
