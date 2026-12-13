@@ -5,9 +5,9 @@ import json
 from .script import Script
 from .script import ScriptError
 
-HARD_CAP_S = 120.0
-TARGET_MIN_S = 75.0
-TARGET_MAX_S = 90.0
+HARD_CAP_S = 60.0
+TARGET_MIN_S = 25.0
+TARGET_MAX_S = 45.0
 
 
 def duration_s(script: Script) -> float:

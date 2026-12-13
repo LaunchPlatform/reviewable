@@ -79,11 +79,19 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
     return video + ";" + audio
 
 
-def ffmpeg_command(raw: Path, music: Path, timeline: dict, font: Path, out: Path) -> list[str]:
+def ffmpeg_command(
+    raw: Path,
+    music: Path,
+    timeline: dict,
+    font: Path,
+    out: Path,
+    trim_s: float = 0.0,
+) -> list[str]:
     graph = build_filter(timeline, font, out.parent / "overlay-text")
-    return [
-        "ffmpeg",
-        "-y",
+    command = ["ffmpeg", "-y"]
+    if trim_s > 0:
+        command.extend(["-ss", f"{trim_s:.3f}"])
+    command.extend([
         "-i",
         str(raw),
         "-stream_loop",
@@ -111,7 +119,8 @@ def ffmpeg_command(raw: Path, music: Path, timeline: dict, font: Path, out: Path
         "-movflags",
         "+faststart",
         str(out),
-    ]
+    ])
+    return command
 
 
 def grab_command(display: str, timeline: dict, raw: Path) -> list[str]:

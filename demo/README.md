@@ -56,26 +56,26 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 
 | Scene | Seconds | Feature |
 | --- | ---: | --- |
-| open-the-diff | 10 | Open the local diff and choose Names only |
-| call-path | 12 | Call path to here |
-| call-sites | 11 | Click an edge, then the path arrow, to cycle call sites |
-| zen-nav | 14 | Zen mode, the nav map, and Alt+Z, J, K, L |
-| jump-history | 10 | Alt+Left and Alt+Right |
-| variable-hover | 9 | Hover highlight for one symbol |
-| color-labels | 12 | Keep highlight color boxes |
-| coming-soon | 8 | Explain code and deeper LLM help, coming soon |
+| open-the-diff | 3.0 | Open the local diff and choose Names only |
+| call-path | 3.5 | Call path to here |
+| call-sites | 4.5 | Click an edge, then the path arrow, to cycle call sites |
+| zen-nav | 4.0 | Zen mode, the nav map, and Alt+Z, J, K, L |
+| jump-history | 2.5 | Alt+Left and Alt+Right |
+| variable-hover | 2.5 | Hover highlight for one symbol |
+| color-labels | 5.0 | Keep highlight color boxes |
+| coming-soon | 3.5 | Explain code and deeper LLM help, coming soon |
 
-The total is 86 seconds. The hard cap in the producer is 120 seconds.
+The total is 28.5 seconds. The hard cap in the producer is 60 seconds. A pressed key stays on screen for 0.45 seconds, which is long enough to read the chord and short enough that the next key does not stack on it.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 
 ## Music
 
-Funky Menu Loop by iamoneabe. Source: https://opengameart.org/content/funky-menu-loop. The page lists the license as CC0. The file is `music/funkymenuloop.mp3`. `music/LICENSE` has the CC0 1.0 text and the SHA256. Attribution is not required, so the end card has no music credit. Playback starts at offset 0 on every run, looped under the captions at volume 0.2.
+Uptempo atmospheric electronic tune by obscure music. Source: https://opengameart.org/content/uptempo-atmospheric-electronic-tune. The page lists the license as CC0 and says the piece is released under public domain. The file is `music/uptempo-atmospheric.mp3`, the unmodified recording from that page. `music/LICENSE` has the CC0 1.0 text and the SHA256. Attribution is not required, so the end card has no music credit. Playback starts at 8 seconds on every run, after the opening fade, looped under the captions at volume 0.2.
 
 ## Residual variance
 
-Pixel-identical output across machines is not required. Font hinting, egui animation frames, symbol-index timing, and the X11 grab can differ by a frame. The grab encodes with libx264 ultrafast so the capture stays on the action clock instead of falling behind it. The scene order, durations, keystrokes, click targets, music offset, and ffmpeg graph come from the scene file. There is no random sleep in the timeline. The only waits outside it are for the X socket, the Reviewable window, and ffmpeg startup, which can shift the recording by a few milliseconds.
+Pixel-identical output across machines is not required. Font hinting, egui animation frames, symbol-index timing, and the X11 grab can differ by a frame. The grab encodes with libx264 ultrafast so the capture stays on the action clock instead of falling behind it. The scene order, durations, keystrokes, click targets, music offset, and ffmpeg graph come from the scene file. There is no random sleep in the timeline. The producer waits for the X socket and the Reviewable window before the grab. It then drops every grab frame from before the action clock, so the finished file does not open on a frozen startup frame.
 
 ## Example
 

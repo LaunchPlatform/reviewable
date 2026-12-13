@@ -12,7 +12,7 @@ def test_music_license_matches_the_file_and_names_cc0():
     digest = hashlib.sha256(MUSIC.read_bytes()).hexdigest()
     assert digest == SHA256_FILE.read_text(encoding="utf-8").split()[0]
     assert digest in text
-    assert "https://opengameart.org/content/funky-menu-loop" in text
+    assert "https://opengameart.org/content/uptempo-atmospheric-electronic-tune" in text
     assert "CC0 1.0" in text
     assert "Attribution is not required" in text
     verify_license()

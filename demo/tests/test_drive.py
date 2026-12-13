@@ -26,11 +26,11 @@ def test_alt_z_and_clicks_become_fixed_xdotool_commands():
 
 
 def test_screen_grab_stays_on_the_action_clock(tmp_path):
-    timeline = {"width": 1920, "height": 1080, "fps": 30, "duration_s": 86}
+    timeline = {"width": 1920, "height": 1080, "fps": 30, "duration_s": 35}
     command = grab_command(":99", timeline, tmp_path / "raw.mp4")
     preset = command.index("-preset")
     assert command[preset + 1] == "ultrafast"
-    assert command[command.index("-t") + 1] == "86.000"
+    assert command[command.index("-t") + 1] == "35.000"
     assert "yuv420p" in command
 
 

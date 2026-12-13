@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 from . import paths
 from .drive import AppNotReady
@@ -80,7 +81,10 @@ def produce(binary: Path, font: Path, timeline: dict):
     try:
         app, window = launch(binary, repo, display, timeline, paths.WORK)
         raw = paths.OUTPUT / "raw.mp4"
-        grab = subprocess.Popen(grab_command(display, timeline, raw))
+        progress = paths.WORK / "grab.progress"
+        progress.unlink(missing_ok=True)
+        grab = _open_grab(display, timeline, raw, progress)
+        trim_s = _lead_in_s(progress, int(timeline["fps"]), grab)
         run_clock(display, timeline, app, paths.WORK / "reviewable.log", window)
         grab_code = grab.wait()
         if grab_code != 0:
@@ -89,13 +93,17 @@ def produce(binary: Path, font: Path, timeline: dict):
                 "No screenshots or video were written."
             )
         final = paths.OUTPUT / "reviewable-demo.mp4"
-        _run(ffmpeg_command(raw, paths.MUSIC, timeline, font, final))
+        _run(ffmpeg_command(raw, paths.MUSIC, timeline, font, final, trim_s))
         _extract_stills(final, timeline)
         print(f"Wrote {final}")
         print(f"Wrote stills in {paths.SCREENSHOTS}")
     finally:
         if grab is not None and grab.poll() is None:
             grab.kill()
+        if grab is not None:
+            handle = getattr(grab, "_log_handle", None)
+            if handle is not None:
+                handle.close()
         if app is not None:
             stop_app(app)
         if xvfb is not None and xvfb.poll() is None:
@@ -106,11 +114,11 @@ def verify_license():
     if not paths.LICENSE.is_file():
         raise ScriptError("demo/music/LICENSE is missing")
     if not paths.MUSIC.is_file():
-        raise ScriptError("demo/music/funkymenuloop.mp3 is missing")
+        raise ScriptError(f"{paths.MUSIC.name} is missing from demo/music")
     text = paths.LICENSE.read_text(encoding="utf-8")
     if "CC0 1.0" not in text:
         raise ScriptError("demo/music/LICENSE does not include the CC0 1.0 text")
-    if "https://opengameart.org/content/funky-menu-loop" not in text:
+    if "https://opengameart.org/content/uptempo-atmospheric-electronic-tune" not in text:
         raise ScriptError("demo/music/LICENSE is missing the source URL")
     if "Attribution is not required" not in text:
         raise ScriptError("demo/music/LICENSE must state whether attribution is required")
@@ -131,6 +139,67 @@ def _require_timeline_match(timeline: dict):
             "demo/timeline.json does not match scenes.md. "
             "Run: uv run python -m reviewable_demo --write-timeline"
         )
+
+
+GRAB_SLACK_S = 3.0
+LEAD_IN_TIMEOUT_S = 8.0
+
+
+def _open_grab(display: str, timeline: dict, raw: Path, progress: Path) -> subprocess.Popen[bytes]:
+    command = grab_command(display, timeline, raw)
+    index = command.index("-t")
+    command[index + 1] = f"{float(command[index + 1]) + GRAB_SLACK_S:.3f}"
+    command[2:2] = [
+        "-stats_period",
+        "0.05",
+        "-progress",
+        str(progress),
+        "-nostats",
+        "-probesize",
+        "32",
+        "-analyzeduration",
+        "0",
+    ]
+    log = (paths.WORK / "grab.log").open("wb")
+    grab = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=log)
+    grab._log_handle = log  # type: ignore[attr-defined]
+    return grab
+
+
+def _lead_in_s(progress: Path, fps: int, grab: subprocess.Popen[bytes]) -> float:
+    """Seconds of grab that happened before the action clock starts."""
+    deadline = time.monotonic() + LEAD_IN_TIMEOUT_S
+    while time.monotonic() < deadline:
+        if grab.poll() is not None:
+            raise AppNotReady(
+                "Screen grab exited before the first frame. "
+                "No screenshots or video were written."
+            )
+        frame = _latest_frame(progress)
+        if frame >= 1:
+            if frame / fps > GRAB_SLACK_S - 0.5:
+                raise AppNotReady(
+                    "The screen grab took too long to start. "
+                    "No screenshots or video were written."
+                )
+            return frame / fps
+        time.sleep(0.02)
+    raise AppNotReady(
+        "Screen grab produced no frames. No screenshots or video were written."
+    )
+
+
+def _latest_frame(progress: Path) -> int:
+    if not progress.is_file():
+        return 0
+    latest = 0
+    for line in progress.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.startswith("frame="):
+            continue
+        value = line.split("=", 1)[1].strip()
+        if value.isdigit():
+            latest = max(latest, int(value))
+    return latest
 
 
 def _extract_stills(video: Path, timeline: dict):

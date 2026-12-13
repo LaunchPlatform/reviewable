@@ -14,9 +14,9 @@ The structural Explain panel is in the product. Call path fills it from the Tree
 fps: 30
 width: 1920
 height: 1080
-music_offset_s: 0
+music_offset_s: 8
 music_volume: 0.2
-key_hold_s: 1.5
+key_hold_s: 0.45
 ```
 
 ## Scene open-the-diff
@@ -31,12 +31,12 @@ Caption: Open a local repository. The review branch diff is already on screen.
 
 ```timeline
 id: open-the-diff
-duration_s: 10
+duration_s: 3.0
 feature: open-diff
 screenshot: 01-open-the-diff.png
-still_at: 8
+still_at: 1.6
 caption: Open a local repository. The review branch diff is already on screen.
-click: 3.0 1102 52
+click: 0.4 1102 52
 ```
 
 ## Scene call-path
@@ -51,13 +51,13 @@ Caption: Call path to here draws every caller of this function.
 
 ```timeline
 id: call-path
-duration_s: 12
+duration_s: 3.5
 feature: call-path
 screenshot: 02-call-path.png
-still_at: 7
+still_at: 1.8
 caption: Call path to here draws every caller of this function.
-move: 1.5 440 131
-click: 3.2 470 105
+move: 0.3 440 131
+click: 0.8 470 105
 ```
 
 ## Scene call-sites
@@ -72,15 +72,15 @@ Caption: Click an edge to land on the next call site.
 
 ```timeline
 id: call-sites
-duration_s: 11
+duration_s: 4.5
 feature: call-sites
 screenshot: 03-call-sites.png
-still_at: 8
+still_at: 3.2
 caption: Click an edge to land on the next call site.
-move: 2.0 1740 284
-click: 3.2 1740 284
-move: 6.0 1834 324
-click: 7.2 1834 324
+move: 0.3 1740 284
+click: 0.7 1740 284
+move: 1.7 1834 324
+click: 2.2 1834 324
 ```
 
 ## Scene zen-nav
@@ -97,15 +97,15 @@ Caption: Zen mode shows the nav map. J, K, and L move like vim.
 
 ```timeline
 id: zen-nav
-duration_s: 14
+duration_s: 4.0
 feature: zen-nav
 screenshot: 04-zen-nav.png
-still_at: 10.4
+still_at: 2.3
 caption: Zen mode shows the nav map. J, K, and L move like vim.
-key: 1.0 Alt+Z
-key: 4.0 J
-key: 7.0 K
-key: 10.0 L
+key: 0.3 Alt+Z
+key: 1.0 J
+key: 1.5 K
+key: 2.0 L
 ```
 
 ## Scene jump-history
@@ -120,13 +120,13 @@ Caption: Alt+Left and Alt+Right walk this tab's jump history.
 
 ```timeline
 id: jump-history
-duration_s: 10
+duration_s: 2.5
 feature: jump-history
 screenshot: 05-jump-history.png
-still_at: 6.4
+still_at: 1.4
 caption: Alt+Left and Alt+Right walk this tab's jump history.
-key: 2.0 Alt+Left
-key: 6.0 Alt+Right
+key: 0.3 Alt+Left
+key: 1.1 Alt+Right
 ```
 
 ## Scene variable-hover
@@ -139,12 +139,12 @@ Caption: Hover a name. Every use of that symbol lights up.
 
 ```timeline
 id: variable-hover
-duration_s: 9
+duration_s: 2.5
 feature: variable-highlight
 screenshot: 06-variable-hover.png
-still_at: 4
+still_at: 1.2
 caption: Hover a name. Every use of that symbol lights up.
-move: 1.2 492 131
+move: 0.3 492 131
 ```
 
 ## Scene color-labels
@@ -159,32 +159,32 @@ Caption: Keep highlight pins a color on that symbol.
 
 ```timeline
 id: color-labels
-duration_s: 12
+duration_s: 5.0
 feature: color-labels
 screenshot: 07-color-labels.png
-still_at: 10
+still_at: 3.8
 caption: Keep highlight pins a color on that symbol.
-right_click: 1.2 492 131
-extra: 07-keep-highlight-menu.png 2.2
-click: 3.2 607 243
-right_click: 6.0 548 131
-click: 8.0 682 243
+right_click: 0.3 492 131
+extra: 07-keep-highlight-menu.png 0.8
+click: 1.3 607 243
+right_click: 2.2 548 131
+click: 2.8 682 243
 ```
 
 ## Scene coming-soon
 
 The viewer sees a full-frame card. The sentence is "Explain code and deeper LLM help, coming soon." The producer draws this card over the recording. Reviewable does not have an explain-code action that calls a model, and this scene does not pretend to click one.
 
-The feature is the upcoming LLM work, marked as coming soon. The still is this card. The music is CC0, so the card does not carry a music credit. The license file next to the audio says attribution is not required.
+The feature is the upcoming LLM work, marked as coming soon. The still is this card. The music is Uptempo atmospheric electronic tune by obscure music, released CC0. Playback starts 8 seconds into that file, after the opening fade. The card does not carry a music credit. The license file next to the audio says attribution is not required.
 
 Caption: Explain code and deeper LLM help, coming soon.
 
 ```timeline
 id: coming-soon
-duration_s: 8
+duration_s: 3.5
 feature: coming-soon
 screenshot: 08-coming-soon.png
-still_at: 2
+still_at: 1.2
 caption: Explain code and deeper LLM help, coming soon.
 card: true
 ```
