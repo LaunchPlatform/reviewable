@@ -571,6 +571,7 @@ pub(in crate::ui) fn hunk_reveal(
     Cmd::RevealHunk {
         line: mark.line,
         row: crate::diff::hunk_scroll_row(mark, layout),
+        end_row: crate::diff::hunk_scroll_end_row(mark, layout),
         nav,
     }
 }

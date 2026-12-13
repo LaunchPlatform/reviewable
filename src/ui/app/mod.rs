@@ -145,6 +145,8 @@ impl super::ReviewApp {
             #[cfg(test)]
             trust_dir_override: None,
             progress_show_delay: PROGRESS_SHOW_DELAY,
+            branch_stats_wait: None,
+            branch_stats_generation: 0,
             repaint_ctx: repaint_lock,
             nav_mode: super::NavMode::Off,
             zen_fullscreen: super::ZenFullscreen::Off,
@@ -591,14 +593,15 @@ fn shown_hover_line<'a>(
 }
 
 impl super::ReviewApp {
-    fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<u32>, f32) {
+    fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<super::ScrollRequest>, f32) {
         let mode_now = self.diff_mode;
         let preferred_side = self.nav.file_view().pulse_side();
         let jump_request = self.session.as_mut().and_then(|session| {
             let name = std::mem::take(&mut session.scroll_name);
-            if let Some(row) = session.scroll_row.take() {
+            let policy = std::mem::take(&mut session.scroll_policy);
+            if let Some((row, end_row)) = session.scroll_row.take() {
                 session.scroll_line = None;
-                return Some((row, name));
+                return Some((row, end_row, name, policy));
             }
             let line = session.scroll_line.take()?;
             let row = match &session.center {
@@ -608,14 +611,14 @@ impl super::ReviewApp {
                 }
                 _ => line,
             };
-            Some((row, name))
+            Some((row, row, name, policy))
         });
         let jump_key = self
             .session
             .as_ref()
             .map(|session| super::text_view::view_key(session, self.diff_mode));
         self.begin_frame_selection(ctx);
-        if let Some((line, name)) = jump_request.clone() {
+        if let Some((line, _, name, _)) = jump_request.clone() {
             let now = ctx.input(|input| input.time);
             self.jump = Some(JumpMotion {
                 view_key: jump_key.unwrap_or_default(),
@@ -630,7 +633,9 @@ impl super::ReviewApp {
         self.settle_jump(ctx);
         let now = ctx.input(|input| input.time);
         (
-            jump_request.map(|(line, _)| line),
+            jump_request.map(|(line, end_line, _, policy)| {
+                super::ScrollRequest::range(line, end_line, policy)
+            }),
             jump_pulse(self.jump.as_ref(), now),
         )
     }
@@ -658,7 +663,7 @@ impl super::ReviewApp {
         &mut self,
         ui: &mut egui::Ui,
         area: egui::Rect,
-        scroll_line: Option<u32>,
+        scroll: Option<super::ScrollRequest>,
         pulse: f32,
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
@@ -671,7 +676,7 @@ impl super::ReviewApp {
             self.global_search.input_focused = false;
             self.occurrence = None;
             let (hit, _) =
-                self.paint_center_column(ui, rects.center, scroll_line, pulse, open_path, cmds);
+                self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds);
             ui.advance_cursor_after_rect(area);
             return hit;
         }
@@ -712,7 +717,7 @@ impl super::ReviewApp {
             self.global_search.input_focused = focus.search_input_focused;
         });
         let (hit, editor_symbol) =
-            self.paint_center_column(ui, rects.center, scroll_line, pulse, open_path, cmds);
+            self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds);
         let mut node_hover = None;
         column_ui(ui, rects.right, "col-explain", |ui| {
             if self.explain_ui.open {
@@ -739,7 +744,7 @@ impl super::ReviewApp {
         &mut self,
         ui: &mut egui::Ui,
         rect: egui::Rect,
-        scroll_line: Option<u32>,
+        scroll: Option<super::ScrollRequest>,
         pulse: f32,
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
@@ -749,6 +754,11 @@ impl super::ReviewApp {
         let mut divider = None;
         let mut track = None;
         let ratio = self.split_ratio;
+        let divider_drag = if self.divider_drag {
+            super::text_view::SplitDividerState::Dragging
+        } else {
+            super::text_view::SplitDividerState::Idle
+        };
         let occurrence = self.occurrence.clone();
         let symbol_marks = self.symbol_occurrence_marks();
         let pin_washes = self.pin_washes();
@@ -760,7 +770,10 @@ impl super::ReviewApp {
         let mut editor_symbol = None;
         self.show_find_bar(ui);
         let (find_hits, find_active, find_scroll) = self.find_scroll();
-        let scroll_line = scroll_line.or(find_scroll);
+        let scroll = scroll.or_else(|| {
+            find_scroll
+                .map(|line| super::ScrollRequest::row(line, super::ScrollPolicy::IfOffscreen))
+        });
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let nav_split_focus = self.nav_split_focus();
         column_ui(ui, rect, "col-center", |ui| {
@@ -770,12 +783,13 @@ impl super::ReviewApp {
                 super::text_view::CenterPaint {
                     session: self.session.as_ref(),
                     mode: &mut mode,
-                    scroll_line,
+                    scroll,
                     pulse,
                     nav_line_pulse,
                     nav_split_focus,
                     code: &mut self.code,
                     split_ratio: ratio,
+                    divider_drag,
                     divider: &mut divider,
                     track: &mut track,
                     cmds,
@@ -1056,6 +1070,7 @@ impl super::ReviewApp {
         self.poll_highlight(ctx);
         self.poll_cli(ctx);
         self.poll_commits(ctx);
+        self.poll_branch_stats(ctx);
     }
 
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
@@ -1069,12 +1084,13 @@ impl super::ReviewApp {
         self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
         self.take_global_search_shortcut(ui.ctx());
-        self.take_find_shortcut(ui.ctx());
-        let (scroll_line, pulse) = self.prepare_frame_jump(ui.ctx());
         let mut cmds = Vec::new();
-        // Capture Zen navigation keys (including Tab/Shift+Tab) before any widget paints so
-        // egui's Tab focus traversal never moves focus into inputs while Zen mode is active.
+        // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
+        // before in-file Find and before any widget paints so egui's Tab focus traversal
+        // never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ui.ctx(), &mut cmds);
+        self.take_find_shortcut(ui.ctx());
+        let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen {
             egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
@@ -1099,14 +1115,7 @@ impl super::ReviewApp {
             .as_ref()
             .and_then(session::selected_path)
             .map(str::to_owned);
-        let hit = self.paint_columns(
-            ui,
-            area,
-            scroll_line,
-            pulse,
-            open_path.as_deref(),
-            &mut cmds,
-        );
+        let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
             Self::paint_zen_fullscreen_chip(ui, area, &mut cmds);
@@ -1517,12 +1526,13 @@ fn paint_washes(
             super::text_view::CenterPaint {
                 session: app.session.as_ref(),
                 mode: &mut mode,
-                scroll_line: None,
+                scroll: None,
                 pulse: 0.0,
                 nav_line_pulse: None,
                 nav_split_focus: None,
                 code: &mut app.code,
                 split_ratio: app.split_ratio,
+                divider_drag: super::text_view::SplitDividerState::Idle,
                 divider: &mut divider,
                 track: &mut track,
                 cmds: &mut cmds,

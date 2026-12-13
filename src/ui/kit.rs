@@ -107,6 +107,20 @@ pub(in crate::ui) fn clamped_u8(value: f32) -> u8 {
     value.round().clamp(0.0, f32::from(u8::MAX)) as u8
 }
 
+/// Floors a non-negative finite `f32` to `u32` (clamped to `0..=u16::MAX`).
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to finite 0.0..=65535.0 before narrowing to u32"
+)]
+pub(in crate::ui) fn floor_u32(value: f32) -> u32 {
+    if !value.is_finite() {
+        return 0;
+    }
+    value.floor().clamp(0.0, f32::from(u16::MAX)) as u32
+}
+
 /// Narrows a UI layout or timing `f64` to `f32` for egui coordinates.
 #[expect(
     clippy::as_conversions,
@@ -120,6 +134,7 @@ pub(in crate::ui) fn narrow_f32(value: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::clamped_u8;
+    use super::floor_u32;
     use super::narrow_f32;
 
     #[test]
@@ -129,6 +144,15 @@ mod tests {
         assert_eq!(clamped_u8(f32::INFINITY), 0);
         assert_eq!(clamped_u8(12.6), 13);
         assert_eq!(clamped_u8(300.0), 255);
+    }
+
+    #[test]
+    fn floor_u32_floors_and_clamps_counts() {
+        assert_eq!(floor_u32(-5.0), 0);
+        assert_eq!(floor_u32(f32::NAN), 0);
+        assert_eq!(floor_u32(f32::INFINITY), 0);
+        assert_eq!(floor_u32(23.9), 23);
+        assert_eq!(floor_u32(100_000.0), u32::from(u16::MAX));
     }
 
     #[test]

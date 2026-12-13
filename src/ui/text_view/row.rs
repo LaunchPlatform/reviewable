@@ -187,6 +187,21 @@ fn paint_nav_line_pulse(
     );
 }
 
+fn span_line_highlight(
+    env: &PaintEnv<'_>,
+    ctx: &SpanContext<'_>,
+    span: &Span<'_>,
+) -> LineHighlight {
+    if env.nav_split_focus.is_none_or(|target| target == ctx.side)
+        && env.line.is_some()
+        && env.line == span.nav_line
+    {
+        LineHighlight::Active { pulse: env.pulse }
+    } else {
+        LineHighlight::Normal
+    }
+}
+
 fn paint_span_visuals(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -196,11 +211,7 @@ fn paint_span_visuals(
     galley: &Arc<egui::Galley>,
     env: &PaintEnv<'_>,
 ) {
-    let highlight = if env.line.is_some() && env.line == span.nav_line {
-        LineHighlight::Active { pulse: env.pulse }
-    } else {
-        LineHighlight::Normal
-    };
+    let highlight = span_line_highlight(env, ctx, span);
     let (bg, fg) = line_colors(span.kind, highlight);
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);

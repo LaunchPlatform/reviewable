@@ -571,7 +571,7 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
             crate::diff::DiffLayout::Unified,
             Some(&unified),
         );
-        let crate::ui::Cmd::RevealHunk { line, row, nav } = cmd else {
+        let crate::ui::Cmd::RevealHunk { line, row, nav, .. } = cmd else {
             panic!("hunk buttons reveal a viewport row");
         };
         assert_eq!(line, mark.line);
@@ -871,6 +871,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
     app.session = Some(crate::ui::Session {
         root: std::path::PathBuf::from("/tmp/reviewable-gesture"),
         branches: vec!["main".to_owned()],
+        branch_stats: std::collections::HashMap::new(),
         checked_out_branch: Some("main".to_owned()),
         default_branch: "main".to_owned(),
         review_branch: "main".to_owned(),
@@ -905,6 +906,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         highlight_line: None,
         scroll_line: None,
         scroll_row: None,
+        scroll_policy: crate::ui::ScrollPolicy::IfOffscreen,
         scroll_name: String::new(),
         land_name: String::new(),
     });
@@ -931,12 +933,13 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
         super::CenterPaint {
             session: app.session.as_ref(),
             mode: &mut mode,
-            scroll_line: None,
+            scroll: None,
             pulse: 0.0,
             nav_line_pulse: None,
             nav_split_focus: None,
             code: &mut app.code,
             split_ratio: ratio,
+            divider_drag: super::SplitDividerState::Idle,
             divider: &mut divider,
             track: &mut track,
             cmds: &mut cmds,
@@ -1923,8 +1926,9 @@ fn paint_marked_row(
         pulse: 0.0,
         nav_line_pulse: None,
         nav_split_focus: None,
-        scroll_line: None,
+        scroll: None,
         split_ratio: 0.5,
+        divider_drag: super::SplitDividerState::Idle,
         divider: &mut divider,
         track: &mut track,
         find_hits: &[],

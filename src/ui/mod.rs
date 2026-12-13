@@ -126,6 +126,8 @@ pub struct ReviewApp {
     #[cfg(test)]
     trust_dir_override: Option<PathBuf>,
     progress_show_delay: std::time::Duration,
+    branch_stats_wait: Option<BranchStatsWait>,
+    branch_stats_generation: u64,
     repaint_ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
     nav_mode: NavMode,
     zen_fullscreen: ZenFullscreen,
@@ -185,6 +187,12 @@ struct HoverProbeWait {
     generation: u64,
     path: PathBuf,
     rx: mpsc::Receiver<bool>,
+}
+
+struct BranchStatsWait {
+    generation: u64,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<(String, crate::git::FileStat)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -507,6 +515,8 @@ impl CommitHistory {
 struct Session {
     root: PathBuf,
     branches: Vec<String>,
+    /// Total `+added −removed` diff stats per local branch against `base_branch`.
+    branch_stats: std::collections::HashMap<String, crate::git::FileStat>,
     checked_out_branch: Option<String>,
     default_branch: String,
     review_branch: String,
@@ -531,12 +541,51 @@ struct Session {
     highlights: Option<FileHighlights>,
     highlight_line: Option<u32>,
     scroll_line: Option<u32>,
-    /// 1-based viewport row. Set by hunk navigation so a source line is not
-    /// scrolled as a row. Jumps leave this empty and use `scroll_line`.
-    scroll_row: Option<u32>,
+    /// 1-based inclusive viewport row span `(start, end)`. Set by hunk navigation so a
+    /// source line is not scrolled as a row and the full hunk can be centered.
+    /// Jumps leave this empty and use `scroll_line`.
+    scroll_row: Option<(u32, u32)>,
+    /// Whether the next programmatic scroll skips rows already on screen or centers them.
+    scroll_policy: ScrollPolicy,
     scroll_name: String,
     /// Name to land on after a jump. `scroll_name` is taken when the motion starts.
     land_name: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(in crate::ui) enum ScrollPolicy {
+    #[default]
+    IfOffscreen,
+    /// Always animate the target row or hunk span to vertical center, even when already visible.
+    Center,
+    /// Animate to vertical center when outside the viewport or covered by the bottom HUD.
+    AvoidBottom(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(in crate::ui) struct ScrollRequest {
+    pub(in crate::ui) line: u32,
+    /// Inclusive 1-based end viewport row when centering a multi-row span (such as a hunk).
+    pub(in crate::ui) end_line: u32,
+    pub(in crate::ui) policy: ScrollPolicy,
+}
+
+impl ScrollRequest {
+    pub(in crate::ui) const fn row(line: u32, policy: ScrollPolicy) -> Self {
+        Self {
+            line,
+            end_line: line,
+            policy,
+        }
+    }
+
+    pub(in crate::ui) fn range(line: u32, end_line: u32, policy: ScrollPolicy) -> Self {
+        Self {
+            line,
+            end_line: end_line.max(line),
+            policy,
+        }
+    }
 }
 
 enum Center {
@@ -939,11 +988,13 @@ enum Cmd {
     ClearCommitSelection,
     LoadMoreCommits,
     GitSplitRatio(f32),
-    /// Scroll to a hunk's viewport row. `line` selects the hunk button.
-    /// `row` is the 1-based row in the open diff view. `nav` pulses that row.
+    SetSplitRatio(f32),
+    /// Scroll to a hunk's viewport row span. `line` selects the hunk button.
+    /// `row..=end_row` is the 1-based row span in the open diff view. `nav` pulses that row.
     RevealHunk {
         line: u32,
         row: u32,
+        end_row: u32,
         nav: Option<u32>,
     },
     FileNote,

@@ -4,7 +4,7 @@ use crate::git::FileStat;
 use crate::ui::kit::narrow_f32;
 
 /// How long the floating map stays at full opacity after the last navigation key.
-const AUTO_HIDE_HOLD_SECS: f64 = 3.2;
+const AUTO_HIDE_HOLD_SECS: f64 = 2.0;
 /// How long the fade-out animation lasts once the hold window elapses.
 const AUTO_HIDE_FADE_OUT_SECS: f64 = 0.65;
 /// How long the fade-in animation lasts when the map wakes from hidden.
@@ -19,8 +19,15 @@ const LEVEL_TRANSITION_SECS: f64 = 0.32;
 const VIEW_TRANSITION_SECS: f64 = 0.36;
 /// Maximum delay between two `g` presses to trigger `gg` (jump to top).
 const GG_CHORD_SECS: f64 = 0.55;
-/// Half-page step size for `Ctrl+D` / `Ctrl+U` in whole-file line view.
-const HALF_PAGE_LINES: u32 = 20;
+/// Fallback visible line count when the code viewport has not been measured yet.
+pub(in crate::ui) const DEFAULT_PAGE_LINES: u32 = 40;
+/// Lines of overlap preserved on full-page (`Ctrl+F` / `Ctrl+B`) jumps, matching Vim.
+const FULL_PAGE_OVERLAP_LINES: u32 = 2;
+/// Half-page step size for `Ctrl+D` / `Ctrl+U` on non-line item lists
+/// (branches, commits, files, hunks, and selection actions).
+const HALF_PAGE_ITEMS: usize = 5;
+/// Full-page step size for `Ctrl+F` / `Ctrl+B` / `PageDown` / `PageUp` on non-line item lists.
+const FULL_PAGE_ITEMS: usize = 10;
 /// Maximum ancestors shown to the left of the current column.
 const MAX_LEFT_ANCESTORS: usize = 2;
 /// Maximum sibling rows retained above and below the current node (2 visible at rest,
@@ -192,6 +199,8 @@ pub(in crate::ui) enum NavKey {
     Escape,
     HalfPageDown,
     HalfPageUp,
+    PageDown,
+    PageUp,
     Top,
     Bottom,
 }
@@ -211,6 +220,8 @@ impl NavKey {
             Self::Escape => "ESC",
             Self::HalfPageDown => "C-D",
             Self::HalfPageUp => "C-U",
+            Self::PageDown => "C-F",
+            Self::PageUp => "C-B",
             Self::Top => "gg",
             Self::Bottom => "G",
         }
@@ -266,6 +277,14 @@ pub(in crate::ui) enum NavEffect {
     },
 }
 
+/// Borrowed branch entry passed to [`NavContext`] so the floating map shows
+/// branch names alongside their total `+added −removed` diff counts against the base branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct BranchItem<'a> {
+    pub(in crate::ui) name: &'a str,
+    pub(in crate::ui) stat: FileStat,
+}
+
 /// Borrowed commit entry passed to [`NavContext`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct CommitItem<'a> {
@@ -294,7 +313,7 @@ pub(in crate::ui) struct HunkItem<'a> {
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) project_name: &'a str,
-    pub(in crate::ui) branches: &'a [String],
+    pub(in crate::ui) branches: &'a [BranchItem<'a>],
     pub(in crate::ui) active_branch: &'a str,
     pub(in crate::ui) commits: &'a [CommitItem<'a>],
     pub(in crate::ui) active_commit_oid: Option<&'a str>,
@@ -304,6 +323,8 @@ pub(in crate::ui) struct NavContext<'a> {
     pub(in crate::ui) active_hunk: Option<usize>,
     pub(in crate::ui) line_count: u32,
     pub(in crate::ui) active_line: u32,
+    /// Visible line count of the active code viewport (used to size page and half-page jumps).
+    pub(in crate::ui) page_lines: u32,
 }
 
 /// Kind of animated spatial transition currently playing on the floating map.
@@ -357,6 +378,8 @@ pub(in crate::ui) struct StackedViewTab {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct ViewStack {
     pub(in crate::ui) current: String,
+    /// Contextual metadata shown beside the active view title (such as active file and branch).
+    pub(in crate::ui) context: Option<String>,
     pub(in crate::ui) behind: Vec<StackedViewTab>,
 }
 
@@ -597,13 +620,14 @@ impl NavState {
         self.line_cursor = head.max(1);
     }
 
-    /// Handles a standalone `g` key at Line level: first press arms the chord, second triggers `Top`.
+    /// Handles a standalone `g` key on any list level: first press arms the chord,
+    /// second triggers `Top` (`gg`).
     pub(in crate::ui) fn on_g_press(
         &mut self,
         ctx: &NavContext<'_>,
         now: f64,
     ) -> Option<NavEffect> {
-        if self.level != NavLevel::Line {
+        if self.level == NavLevel::Project {
             self.pending_g_at = None;
             return None;
         }
@@ -646,10 +670,12 @@ impl NavState {
             NavKey::V => self.toggle_visual(ctx),
             NavKey::Enter => self.confirm(ctx, now),
             NavKey::Escape => self.cancel(ctx, now),
-            NavKey::HalfPageDown => self.move_lines_by(i64::from(HALF_PAGE_LINES), ctx, now),
-            NavKey::HalfPageUp => self.move_lines_by(-i64::from(HALF_PAGE_LINES), ctx, now),
-            NavKey::Top => self.move_to_line(1, ctx, now),
-            NavKey::Bottom => self.move_to_line(ctx.line_count.max(1), ctx, now),
+            NavKey::HalfPageDown => self.jump_list(ListJump::HalfPageDown, ctx, now),
+            NavKey::HalfPageUp => self.jump_list(ListJump::HalfPageUp, ctx, now),
+            NavKey::PageDown => self.jump_list(ListJump::PageDown, ctx, now),
+            NavKey::PageUp => self.jump_list(ListJump::PageUp, ctx, now),
+            NavKey::Top => self.jump_list(ListJump::Top, ctx, now),
+            NavKey::Bottom => self.jump_list(ListJump::Bottom, ctx, now),
         }
     }
 
@@ -720,7 +746,7 @@ impl NavState {
             has_more_below,
             wheel_boundaries,
         ) = self.center_column(ctx);
-        let view_stack = self.view_stack();
+        let view_stack = self.view_stack(ctx);
         let (child, has_more_right) = self.child_preview(ctx);
         let extra_hint = self.extra_hint();
         let visual_banner = self.visual_banner();
@@ -905,9 +931,9 @@ impl NavState {
             NavLevel::Project => None,
             NavLevel::Target => match self.target_view {
                 TargetView::Branches => {
-                    let next = step_slice(ctx.branches, |b| b == ctx.active_branch, dir)?;
+                    let next = step_slice(ctx.branches, |b| b.name == ctx.active_branch, dir)?;
                     self.start_transition(tr, now);
-                    Some(NavEffect::SelectBranch(next.clone()))
+                    Some(NavEffect::SelectBranch(next.name.to_owned()))
                 }
                 TargetView::Commits => {
                     let current_oid = ctx.active_commit_oid.unwrap_or("");
@@ -1143,6 +1169,89 @@ impl NavState {
         }
     }
 
+    fn jump_list(&mut self, jump: ListJump, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
+        match self.level {
+            NavLevel::Project => None,
+            NavLevel::Target => match self.target_view {
+                TargetView::Branches => {
+                    let current = ctx
+                        .branches
+                        .iter()
+                        .position(|b| b.name == ctx.active_branch);
+                    let target = jump_index(ctx.branches.len(), current, jump)?;
+                    let tr = target.transition?;
+                    self.start_transition(tr, now);
+                    Some(NavEffect::SelectBranch(
+                        ctx.branches[target.index].name.to_owned(),
+                    ))
+                }
+                TargetView::Commits => {
+                    let current = ctx
+                        .active_commit_oid
+                        .and_then(|oid| ctx.commits.iter().position(|c| c.oid == oid));
+                    let target = jump_index(ctx.commits.len(), current, jump)?;
+                    let tr = target.transition?;
+                    self.start_transition(tr, now);
+                    let oid = ctx.commits[target.index].oid.to_owned();
+                    if let Some(anchor_oid) = self.visual_commit_anchor.clone() {
+                        Some(NavEffect::SelectCommitRange {
+                            anchor_oid,
+                            target_oid: oid,
+                        })
+                    } else {
+                        Some(NavEffect::SelectCommit(oid))
+                    }
+                }
+            },
+            NavLevel::File => {
+                let current = ctx
+                    .active_file
+                    .and_then(|path| ctx.files.iter().position(|f| f.path == path));
+                let target = jump_index(ctx.files.len(), current, jump)?;
+                let tr = target.transition?;
+                self.start_transition(tr, now);
+                Some(NavEffect::OpenFile {
+                    path: ctx.files[target.index].path.to_owned(),
+                    landing: FileLanding::Keep,
+                })
+            }
+            NavLevel::Hunk => {
+                let target = jump_index(ctx.hunks.len(), ctx.active_hunk, jump)?;
+                if let Some(tr) = target.transition {
+                    self.start_transition(tr, now);
+                }
+                Some(NavEffect::RevealHunk(target.index))
+            }
+            NavLevel::Line => match jump {
+                ListJump::Top => self.move_to_line(1, ctx, now),
+                ListJump::Bottom => self.move_to_line(ctx.line_count.max(1), ctx, now),
+                ListJump::HalfPageDown => {
+                    self.move_lines_by(line_half_page_step(ctx.page_lines), ctx, now)
+                }
+                ListJump::HalfPageUp => {
+                    self.move_lines_by(-line_half_page_step(ctx.page_lines), ctx, now)
+                }
+                ListJump::PageDown => {
+                    self.move_lines_by(line_full_page_step(ctx.page_lines), ctx, now)
+                }
+                ListJump::PageUp => {
+                    self.move_lines_by(-line_full_page_step(ctx.page_lines), ctx, now)
+                }
+            },
+            NavLevel::Selection => {
+                let current = SelectionAction::ALL
+                    .iter()
+                    .position(|a| *a == self.selection_action);
+                let target = jump_index(SelectionAction::ALL.len(), current, jump)?;
+                if let Some(tr) = target.transition {
+                    self.start_transition(tr, now);
+                }
+                self.selection_action = SelectionAction::ALL[target.index];
+                None
+            }
+        }
+    }
+
     fn move_lines_by(&mut self, delta: i64, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
         if self.level != NavLevel::Line {
             return None;
@@ -1315,12 +1424,12 @@ impl NavState {
                         let items: Vec<WindowItem> = ctx
                             .branches
                             .iter()
-                            .map(|b| WindowItem::plain(format!("PR {b}"), None))
+                            .map(|b| WindowItem::with_stat(format!("PR {}", b.name), None, b.stat))
                             .collect();
                         let active = ctx
                             .branches
                             .iter()
-                            .position(|b| b == ctx.active_branch)
+                            .position(|b| b.name == ctx.active_branch)
                             .unwrap_or(0);
                         slice_window(&items, active, "No branches")
                     }
@@ -1516,11 +1625,13 @@ impl NavState {
         (above, start_above > 1, cur, below, end_below < max_line)
     }
 
-    fn view_stack(&self) -> Option<ViewStack> {
+    fn view_stack(&self, ctx: &NavContext<'_>) -> Option<ViewStack> {
+        let context = self.view_stack_context(ctx);
         match self.level {
             NavLevel::Project => None,
             NavLevel::Target => Some(ViewStack {
                 current: self.target_view.label().to_owned(),
+                context,
                 behind: vec![StackedViewTab {
                     label: self.target_view.toggle().label().to_owned(),
                     key: NavKey::Tab,
@@ -1528,6 +1639,7 @@ impl NavState {
             }),
             NavLevel::File | NavLevel::Hunk | NavLevel::Line => Some(ViewStack {
                 current: self.file_view.label().to_owned(),
+                context,
                 behind: vec![
                     StackedViewTab {
                         label: self.file_view.step(ViewStep::Next).label().to_owned(),
@@ -1541,6 +1653,7 @@ impl NavState {
             }),
             NavLevel::Selection => Some(ViewStack {
                 current: self.selection_action.label().to_owned(),
+                context,
                 behind: vec![
                     StackedViewTab {
                         label: self
@@ -1561,6 +1674,50 @@ impl NavState {
                 ],
             }),
         }
+    }
+
+    fn view_stack_context(&self, ctx: &NavContext<'_>) -> Option<String> {
+        match self.level {
+            NavLevel::Project => None,
+            NavLevel::Target => match self.target_view {
+                TargetView::Branches => {
+                    (!ctx.project_name.is_empty()).then(|| ctx.project_name.to_owned())
+                }
+                TargetView::Commits => {
+                    if !ctx.active_branch.is_empty() {
+                        Some(ctx.active_branch.to_owned())
+                    } else if !ctx.project_name.is_empty() {
+                        Some(ctx.project_name.to_owned())
+                    } else {
+                        None
+                    }
+                }
+            },
+            NavLevel::File | NavLevel::Hunk | NavLevel::Line | NavLevel::Selection => {
+                let file_part = ctx
+                    .active_file
+                    .filter(|path| !path.is_empty())
+                    .map(compact_context_path);
+                let target_part = self.short_target_context(ctx);
+                match (file_part, target_part) {
+                    (Some(file), Some(target)) => Some(format!("{file} · {target}")),
+                    (Some(file), None) => Some(file),
+                    (None, Some(target)) => Some(target),
+                    (None, None) => None,
+                }
+            }
+        }
+    }
+
+    fn short_target_context(&self, ctx: &NavContext<'_>) -> Option<String> {
+        if self.target_view == TargetView::Commits
+            && let Some(oid) = ctx.active_commit_oid
+            && let Some(commit) = ctx.commits.iter().find(|c| c.oid == oid)
+            && !commit.short_oid.is_empty()
+        {
+            return Some(commit.short_oid.to_owned());
+        }
+        (!ctx.active_branch.is_empty()).then(|| ctx.active_branch.to_owned())
     }
 
     fn child_preview(&self, ctx: &NavContext<'_>) -> (Option<NavNodeLabel>, bool) {
@@ -1739,6 +1896,78 @@ enum SiblingDir {
     Prev,
 }
 
+#[derive(Clone, Copy)]
+enum ListJump {
+    Top,
+    Bottom,
+    HalfPageDown,
+    HalfPageUp,
+    PageDown,
+    PageUp,
+}
+
+fn line_half_page_step(page_lines: u32) -> i64 {
+    let visible = if page_lines == 0 {
+        DEFAULT_PAGE_LINES
+    } else {
+        page_lines
+    };
+    i64::from((visible / 2).max(1))
+}
+
+fn line_full_page_step(page_lines: u32) -> i64 {
+    let visible = if page_lines == 0 {
+        DEFAULT_PAGE_LINES
+    } else {
+        page_lines
+    };
+    let step = if visible > FULL_PAGE_OVERLAP_LINES {
+        visible - FULL_PAGE_OVERLAP_LINES
+    } else {
+        visible.max(1)
+    };
+    i64::from(step)
+}
+
+#[derive(Clone, Copy)]
+struct JumpTarget {
+    index: usize,
+    transition: Option<TransitionKind>,
+}
+
+fn jump_index(len: usize, current: Option<usize>, jump: ListJump) -> Option<JumpTarget> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    let cur = current.map(|idx| idx.min(last));
+    let target = match jump {
+        ListJump::Top => 0,
+        ListJump::Bottom => last,
+        ListJump::HalfPageDown => {
+            cur.map_or(0, |idx| idx.saturating_add(HALF_PAGE_ITEMS).min(last))
+        }
+        ListJump::HalfPageUp => cur.map_or(last, |idx| idx.saturating_sub(HALF_PAGE_ITEMS)),
+        ListJump::PageDown => cur.map_or(0, |idx| idx.saturating_add(FULL_PAGE_ITEMS).min(last)),
+        ListJump::PageUp => cur.map_or(last, |idx| idx.saturating_sub(FULL_PAGE_ITEMS)),
+    };
+    let transition = match cur {
+        Some(idx) if target > idx => Some(TransitionKind::SiblingNext),
+        Some(idx) if target < idx => Some(TransitionKind::SiblingPrev),
+        Some(_) => None,
+        None => Some(match jump {
+            ListJump::Top | ListJump::HalfPageUp | ListJump::PageUp => TransitionKind::SiblingPrev,
+            ListJump::Bottom | ListJump::HalfPageDown | ListJump::PageDown => {
+                TransitionKind::SiblingNext
+            }
+        }),
+    };
+    Some(JumpTarget {
+        index: target,
+        transition,
+    })
+}
+
 fn step_slice<T>(items: &[T], is_current: impl Fn(&T) -> bool, dir: SiblingDir) -> Option<&T> {
     if items.is_empty() {
         return None;
@@ -1838,6 +2067,19 @@ fn short_file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Keeps at most the last two path segments (for example `nav/state.rs` or `src/main.rs`)
+/// so the view-stack header disambiguates files like `mod.rs` while leaving room for the branch.
+fn compact_context_path(path: &str) -> String {
+    let mut parts = path.rsplit('/');
+    let Some(file) = parts.next() else {
+        return path.to_owned();
+    };
+    match parts.next() {
+        Some(parent) if !parent.is_empty() => format!("{parent}/{file}"),
+        _ => file.to_owned(),
+    }
+}
+
 /// Formats a cross-file wheel boundary path on the left side of the divider line:
 /// top-level files stay as `Cargo.toml`, single-dir paths stay as `src/next.rs`,
 /// and deeper paths compact to `…/next.rs`.
@@ -1887,7 +2129,9 @@ mod tests {
     use super::AUTO_HIDE_FADE_IN_SECS;
     use super::AUTO_HIDE_FADE_OUT_SECS;
     use super::AUTO_HIDE_HOLD_SECS;
+    use super::BranchItem;
     use super::CommitItem;
+    use super::DEFAULT_PAGE_LINES;
     use super::FileItem;
     use super::FileLanding;
     use super::FileStat;
@@ -1914,6 +2158,16 @@ mod tests {
         },
     ];
 
+    fn plain_branches<'a>(names: &[&'a str]) -> Vec<BranchItem<'a>> {
+        names
+            .iter()
+            .map(|name| BranchItem {
+                name,
+                stat: FileStat::Unknown,
+            })
+            .collect()
+    }
+
     fn plain_files<'a>(paths: &[&'a str]) -> Vec<FileItem<'a>> {
         paths
             .iter()
@@ -1925,7 +2179,7 @@ mod tests {
     }
 
     fn sample_ctx<'a>(
-        branches: &'a [String],
+        branches: &'a [BranchItem<'a>],
         commits: &'a [CommitItem<'a>],
         files: &'a [FileItem<'a>],
     ) -> NavContext<'a> {
@@ -1941,12 +2195,13 @@ mod tests {
             active_hunk: Some(0),
             line_count: 120,
             active_line: 10,
+            page_lines: DEFAULT_PAGE_LINES,
         }
     }
 
     #[test]
     fn levels_move_horizontally_and_siblings_move_vertically() {
-        let branches = vec!["add-vim-like-nav".to_owned(), "master".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav", "master"]);
         let commits = vec![CommitItem {
             oid: "abcdef1234567",
             short_oid: "abcdef1",
@@ -1998,7 +2253,7 @@ mod tests {
 
     #[test]
     fn hunk_view_crosses_file_boundaries_on_j_and_k() {
-        let branches = vec!["add-vim-like-nav".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav"]);
         let files = plain_files(&["src/a.rs", "src/main.rs", "src/z.rs"]);
         let mut ctx = sample_ctx(&branches, &[], &files);
         ctx.active_hunk = Some(1);
@@ -2028,7 +2283,7 @@ mod tests {
 
     #[test]
     fn tab_switches_branches_commits_and_three_layout_views() {
-        let branches = vec!["add-vim-like-nav".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav"]);
         let commits = vec![CommitItem {
             oid: "abcdef1234567",
             short_oid: "abcdef1",
@@ -2110,7 +2365,7 @@ mod tests {
 
     #[test]
     fn visual_commit_range_selection_in_commits_view() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let commits = vec![
             CommitItem {
                 oid: "c3",
@@ -2170,7 +2425,7 @@ mod tests {
 
     #[test]
     fn visual_line_selection_enters_selection_node_and_cycles_actions() {
-        let branches = vec!["add-vim-like-nav".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav"]);
         let files = plain_files(&["src/main.rs"]);
         let ctx = sample_ctx(&branches, &[], &files);
         let mut nav = NavState::new();
@@ -2225,7 +2480,7 @@ mod tests {
 
     #[test]
     fn key_flash_and_auto_hide_decay_smoothly_and_pause_on_hover() {
-        let branches = vec!["add-vim-like-nav".to_owned()];
+        let branches = plain_branches(&["add-vim-like-nav"]);
         let files = plain_files(&["src/a.rs", "src/main.rs"]);
         let ctx = sample_ctx(&branches, &[], &files);
         let mut nav = NavState::new();
@@ -2273,7 +2528,7 @@ mod tests {
 
     #[test]
     fn large_file_list_is_bounded_with_edge_overflow_flags() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let files = plain_files(&[
             "src/0.rs", "src/1.rs", "src/2.rs", "src/3.rs", "src/4.rs", "src/5.rs", "src/6.rs",
             "src/7.rs", "src/8.rs",
@@ -2300,7 +2555,7 @@ mod tests {
 
     #[test]
     fn hunk_wheel_marks_cross_file_boundaries_with_compact_paths_and_rolling_slots() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let files = plain_files(&[
             "src/ui/nav/prev.rs",
             "src/ui/nav/main.rs",
@@ -2328,6 +2583,7 @@ mod tests {
             active_hunk: Some(0),
             line_count: 100,
             active_line: 12,
+            page_lines: DEFAULT_PAGE_LINES,
         };
         let mut nav = NavState::new();
         nav.on_key(NavKey::L, &ctx_first, 1.0);
@@ -2377,7 +2633,7 @@ mod tests {
 
     #[test]
     fn changed_files_wheel_carries_line_change_stats() {
-        let branches = vec!["main".to_owned()];
+        let branches = plain_branches(&["main"]);
         let files = [
             FileItem {
                 path: "src/a.rs",
@@ -2419,5 +2675,608 @@ mod tests {
             })
         );
         assert_eq!(model.siblings_below[0].stat, Some(FileStat::Binary));
+    }
+
+    #[test]
+    fn branches_wheel_carries_line_change_stats() {
+        let branches = [
+            BranchItem {
+                name: "feat/a",
+                stat: FileStat::Lines {
+                    added: 123,
+                    removed: 456,
+                },
+            },
+            BranchItem {
+                name: "feat/b",
+                stat: FileStat::Lines {
+                    added: 42,
+                    removed: 7,
+                },
+            },
+            BranchItem {
+                name: "main",
+                stat: FileStat::Lines {
+                    added: 0,
+                    removed: 0,
+                },
+            },
+        ];
+        let files = plain_files(&["src/main.rs"]);
+        let mut ctx = sample_ctx(&branches, &[], &files);
+        ctx.active_branch = "feat/b";
+        let mut nav = NavState::new();
+        nav.on_key(NavKey::H, &ctx, 1.0);
+        assert_eq!(nav.level(), NavLevel::Target);
+        assert_eq!(nav.target_view(), TargetView::Branches);
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let model = nav.model(&ctx, 1.05, anchor, None).expect("hud visible");
+
+        assert_eq!(
+            model.siblings_above[0].stat,
+            Some(FileStat::Lines {
+                added: 123,
+                removed: 456,
+            })
+        );
+        assert_eq!(
+            model.current.stat,
+            Some(FileStat::Lines {
+                added: 42,
+                removed: 7,
+            })
+        );
+        assert_eq!(
+            model.siblings_below[0].stat,
+            Some(FileStat::Lines {
+                added: 0,
+                removed: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn list_jump_keys_work_on_branches_and_files() {
+        let branch_names: Vec<String> = (0..8).map(|i| format!("branch-{i}")).collect();
+        let branches: Vec<BranchItem<'_>> = branch_names
+            .iter()
+            .map(|name| BranchItem {
+                name: name.as_str(),
+                stat: FileStat::Unknown,
+            })
+            .collect();
+        let files = plain_files(&[
+            "src/0.rs", "src/1.rs", "src/2.rs", "src/3.rs", "src/4.rs", "src/5.rs", "src/6.rs",
+            "src/7.rs",
+        ]);
+        let mut ctx = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "branch-3",
+            commits: &[],
+            active_commit_oid: None,
+            files: &files,
+            active_file: Some("src/2.rs"),
+            hunks: &SAMPLE_HUNKS,
+            active_hunk: Some(0),
+            line_count: 100,
+            active_line: 20,
+            page_lines: DEFAULT_PAGE_LINES,
+        };
+        let mut nav = NavState::new();
+
+        // File level: G jumps to last file, gg jumps to first file, C-D / C-U jump by half-page.
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.0),
+            Some(NavEffect::OpenFile {
+                path: "src/7.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        ctx.active_file = Some("src/7.rs");
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.1),
+            None,
+            "already at last file"
+        );
+        assert_eq!(nav.on_g_press(&ctx, 1.2), None, "first g arms chord");
+        assert_eq!(
+            nav.on_g_press(&ctx, 1.3),
+            Some(NavEffect::OpenFile {
+                path: "src/0.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        ctx.active_file = Some("src/0.rs");
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 1.4),
+            Some(NavEffect::OpenFile {
+                path: "src/5.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        ctx.active_file = Some("src/5.rs");
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 1.5),
+            Some(NavEffect::OpenFile {
+                path: "src/0.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+
+        // Branches level: G / gg / C-D / C-U work on branches; Project root ignores them.
+        nav.on_key(NavKey::H, &ctx, 2.0);
+        assert_eq!(nav.level(), NavLevel::Target);
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 2.1),
+            Some(NavEffect::SelectBranch("branch-7".to_owned()))
+        );
+        ctx.active_branch = "branch-7";
+        assert_eq!(nav.on_g_press(&ctx, 2.2), None);
+        assert_eq!(
+            nav.on_g_press(&ctx, 2.3),
+            Some(NavEffect::SelectBranch("branch-0".to_owned()))
+        );
+        ctx.active_branch = "branch-0";
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 2.4),
+            Some(NavEffect::SelectBranch("branch-5".to_owned()))
+        );
+        ctx.active_branch = "branch-5";
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 2.5),
+            Some(NavEffect::SelectBranch("branch-0".to_owned()))
+        );
+
+        // Project root is not a list.
+        nav.on_key(NavKey::H, &ctx, 2.6);
+        assert_eq!(nav.level(), NavLevel::Project);
+        assert_eq!(nav.on_g_press(&ctx, 2.7), None);
+        assert_eq!(nav.on_g_press(&ctx, 2.8), None);
+        assert_eq!(nav.on_key(NavKey::Bottom, &ctx, 2.9), None);
+        assert_eq!(nav.on_key(NavKey::HalfPageDown, &ctx, 3.0), None);
+    }
+
+    #[test]
+    fn list_jump_keys_work_on_hunks_lines_and_selection() {
+        let branches = plain_branches(&["main"]);
+        let files = plain_files(&["src/main.rs"]);
+        let hunks = [
+            HunkItem {
+                line: 10,
+                summary: "fn h0()",
+            },
+            HunkItem {
+                line: 20,
+                summary: "fn h1()",
+            },
+            HunkItem {
+                line: 30,
+                summary: "fn h2()",
+            },
+            HunkItem {
+                line: 40,
+                summary: "fn h3()",
+            },
+            HunkItem {
+                line: 50,
+                summary: "fn h4()",
+            },
+            HunkItem {
+                line: 60,
+                summary: "fn h5()",
+            },
+            HunkItem {
+                line: 70,
+                summary: "fn h6()",
+            },
+        ];
+        let mut ctx = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "main",
+            commits: &[],
+            active_commit_oid: None,
+            files: &files,
+            active_file: Some("src/main.rs"),
+            hunks: &hunks,
+            active_hunk: Some(1),
+            line_count: 100,
+            active_line: 20,
+            page_lines: DEFAULT_PAGE_LINES,
+        };
+        let mut nav = NavState::new();
+
+        // Hunk level: G / gg / C-D / C-U jump within the file's hunks.
+        nav.on_key(NavKey::L, &ctx, 1.0);
+        assert_eq!(nav.level(), NavLevel::Hunk);
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.1),
+            Some(NavEffect::RevealHunk(6))
+        );
+        ctx.active_hunk = Some(6);
+        assert_eq!(nav.on_g_press(&ctx, 1.2), None);
+        assert_eq!(nav.on_g_press(&ctx, 1.3), Some(NavEffect::RevealHunk(0)));
+        ctx.active_hunk = Some(0);
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 1.4),
+            Some(NavEffect::RevealHunk(5))
+        );
+        ctx.active_hunk = Some(5);
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 1.5),
+            Some(NavEffect::RevealHunk(0))
+        );
+
+        // Line level: G / gg / C-D / C-U continue to jump lines.
+        nav.on_key(NavKey::L, &ctx, 2.0);
+        assert_eq!(nav.level(), NavLevel::Line);
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 2.1),
+            Some(NavEffect::FocusLine(100))
+        );
+        assert_eq!(nav.on_g_press(&ctx, 2.2), None);
+        assert_eq!(nav.on_g_press(&ctx, 2.3), Some(NavEffect::FocusLine(1)));
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 2.4),
+            Some(NavEffect::FocusLine(21))
+        );
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 2.5),
+            Some(NavEffect::FocusLine(1))
+        );
+
+        // Selection level: G / gg / C-D / C-U jump between selection actions.
+        nav.on_key(NavKey::V, &ctx, 3.0);
+        nav.on_key(NavKey::L, &ctx, 3.1);
+        assert_eq!(nav.level(), NavLevel::Selection);
+        assert_eq!(nav.selection_action(), SelectionAction::Comment);
+        assert_eq!(nav.on_key(NavKey::Bottom, &ctx, 3.2), None);
+        assert_eq!(nav.selection_action(), SelectionAction::CustomSkill);
+        assert_eq!(nav.on_g_press(&ctx, 3.3), None);
+        assert_eq!(nav.on_g_press(&ctx, 3.4), None);
+        assert_eq!(nav.selection_action(), SelectionAction::Comment);
+        assert_eq!(nav.on_key(NavKey::HalfPageDown, &ctx, 3.5), None);
+        assert_eq!(nav.selection_action(), SelectionAction::CustomSkill);
+        assert_eq!(nav.on_key(NavKey::HalfPageUp, &ctx, 3.6), None);
+        assert_eq!(nav.selection_action(), SelectionAction::Comment);
+    }
+
+    #[test]
+    fn list_jump_keys_work_on_commits_and_extend_visual_commit_range() {
+        let branches = plain_branches(&["main"]);
+        let commits = vec![
+            CommitItem {
+                oid: "c6",
+                short_oid: "c6",
+                subject: "Six",
+            },
+            CommitItem {
+                oid: "c5",
+                short_oid: "c5",
+                subject: "Five",
+            },
+            CommitItem {
+                oid: "c4",
+                short_oid: "c4",
+                subject: "Four",
+            },
+            CommitItem {
+                oid: "c3",
+                short_oid: "c3",
+                subject: "Three",
+            },
+            CommitItem {
+                oid: "c2",
+                short_oid: "c2",
+                subject: "Two",
+            },
+            CommitItem {
+                oid: "c1",
+                short_oid: "c1",
+                subject: "One",
+            },
+            CommitItem {
+                oid: "c0",
+                short_oid: "c0",
+                subject: "Zero",
+            },
+        ];
+        let files = plain_files(&["src/main.rs"]);
+        let mut ctx = sample_ctx(&branches, &commits, &files);
+        ctx.active_commit_oid = Some("c5");
+        let mut nav = NavState::new();
+
+        nav.on_key(NavKey::H, &ctx, 1.0);
+        nav.on_key(NavKey::Tab, &ctx, 1.1);
+        assert_eq!(nav.target_view(), TargetView::Commits);
+
+        // Plain jump without visual mode selects the target commit directly.
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.2),
+            Some(NavEffect::SelectCommit("c0".to_owned()))
+        );
+        ctx.active_commit_oid = Some("c0");
+        assert_eq!(nav.on_g_press(&ctx, 1.3), None);
+        assert_eq!(
+            nav.on_g_press(&ctx, 1.4),
+            Some(NavEffect::SelectCommit("c6".to_owned()))
+        );
+        ctx.active_commit_oid = Some("c6");
+
+        // With V visual mode anchored at c6, C-D / G / gg extend the commit range.
+        nav.on_key(NavKey::V, &ctx, 1.5);
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 1.6),
+            Some(NavEffect::SelectCommitRange {
+                anchor_oid: "c6".to_owned(),
+                target_oid: "c1".to_owned(),
+            })
+        );
+        ctx.active_commit_oid = Some("c1");
+        assert_eq!(
+            nav.on_key(NavKey::Bottom, &ctx, 1.7),
+            Some(NavEffect::SelectCommitRange {
+                anchor_oid: "c6".to_owned(),
+                target_oid: "c0".to_owned(),
+            })
+        );
+        ctx.active_commit_oid = Some("c0");
+        assert_eq!(nav.on_g_press(&ctx, 1.8), None);
+        assert_eq!(
+            nav.on_g_press(&ctx, 1.9),
+            Some(NavEffect::SelectCommitRange {
+                anchor_oid: "c6".to_owned(),
+                target_oid: "c6".to_owned(),
+            })
+        );
+
+        // Switching levels clears a pending single g press so it does not leak across levels.
+        assert_eq!(nav.on_g_press(&ctx, 2.0), None);
+        nav.on_key(NavKey::L, &ctx, 2.1);
+        assert_eq!(nav.level(), NavLevel::File);
+        assert_eq!(
+            nav.on_g_press(&ctx, 2.2),
+            None,
+            "first g after level switch arms a fresh chord instead of firing gg"
+        );
+    }
+
+    #[test]
+    fn full_and_half_page_line_jumps_scale_with_window_page_lines() {
+        let branches = plain_branches(&["main"]);
+        let files = plain_files(&["src/main.rs"]);
+        let mut ctx = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "main",
+            commits: &[],
+            active_commit_oid: None,
+            files: &files,
+            active_file: Some("src/main.rs"),
+            hunks: &[],
+            active_hunk: None,
+            line_count: 200,
+            active_line: 1,
+            page_lines: 30,
+        };
+        let mut nav = NavState::new();
+        // Enter Line level (no hunks -> skips Hunk level directly to Line).
+        assert_eq!(
+            nav.on_key(NavKey::L, &ctx, 1.0),
+            Some(NavEffect::FocusLine(1))
+        );
+        assert_eq!(nav.level(), NavLevel::Line);
+
+        // Full page forward (Ctrl+F / PageDown) steps by page_lines - 2 (Vim overlap): 1 -> 29.
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 1.1),
+            Some(NavEffect::FocusLine(29))
+        );
+        // Half page forward (Ctrl+D) steps by page_lines / 2: 29 -> 44.
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 1.2),
+            Some(NavEffect::FocusLine(44))
+        );
+        // Full page backward (Ctrl+B / PageUp) steps back by 28: 44 -> 16.
+        assert_eq!(
+            nav.on_key(NavKey::PageUp, &ctx, 1.3),
+            Some(NavEffect::FocusLine(16))
+        );
+        // Half page backward (Ctrl+U) steps back by 15: 16 -> 1.
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 1.4),
+            Some(NavEffect::FocusLine(1))
+        );
+
+        // Resizing to a taller window grows full-page and half-page steps proportionally.
+        ctx.page_lines = 50;
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 2.0),
+            Some(NavEffect::FocusLine(49))
+        );
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 2.1),
+            Some(NavEffect::FocusLine(74))
+        );
+
+        // Visual selection extends across full-page jumps too.
+        nav.on_key(NavKey::V, &ctx, 2.2);
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 2.3),
+            Some(NavEffect::FocusLine(122))
+        );
+        assert_eq!(nav.visual_line_range(), Some((74, 122)));
+        assert_eq!(
+            nav.on_key(NavKey::PageUp, &ctx, 2.4),
+            Some(NavEffect::FocusLine(74))
+        );
+        assert_eq!(nav.visual_line_range(), Some((74, 74)));
+        nav.on_key(NavKey::Escape, &ctx, 2.5);
+
+        // Tiny window heights never stall at zero step.
+        ctx.page_lines = 2;
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 3.0),
+            Some(NavEffect::FocusLine(76))
+        );
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageDown, &ctx, 3.1),
+            Some(NavEffect::FocusLine(77))
+        );
+        ctx.page_lines = 1;
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 3.2),
+            Some(NavEffect::FocusLine(78))
+        );
+        assert_eq!(
+            nav.on_key(NavKey::HalfPageUp, &ctx, 3.3),
+            Some(NavEffect::FocusLine(77))
+        );
+    }
+
+    #[test]
+    fn full_page_keys_step_non_line_lists_by_full_page_items() {
+        let branch_names: Vec<String> = (0..15).map(|i| format!("b-{i}")).collect();
+        let branches: Vec<BranchItem<'_>> = branch_names
+            .iter()
+            .map(|name| BranchItem {
+                name: name.as_str(),
+                stat: FileStat::Unknown,
+            })
+            .collect();
+        let files: Vec<String> = (0..15).map(|i| format!("src/f{i}.rs")).collect();
+        let file_items: Vec<FileItem<'_>> = files
+            .iter()
+            .map(|p| FileItem {
+                path: p.as_str(),
+                stat: FileStat::Unknown,
+            })
+            .collect();
+        let mut ctx = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "b-1",
+            commits: &[],
+            active_commit_oid: None,
+            files: &file_items,
+            active_file: Some("src/f2.rs"),
+            hunks: &SAMPLE_HUNKS,
+            active_hunk: Some(0),
+            line_count: 100,
+            active_line: 1,
+            page_lines: DEFAULT_PAGE_LINES,
+        };
+        let mut nav = NavState::new();
+        assert_eq!(nav.level(), NavLevel::File);
+
+        // Full page down steps by FULL_PAGE_ITEMS (10): 2 -> 12.
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 1.0),
+            Some(NavEffect::OpenFile {
+                path: "src/f12.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        ctx.active_file = Some("src/f12.rs");
+        assert_eq!(
+            nav.on_key(NavKey::PageUp, &ctx, 1.1),
+            Some(NavEffect::OpenFile {
+                path: "src/f2.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+
+        // Target / Branches also steps by 10 on PageDown / PageUp.
+        nav.on_key(NavKey::H, &ctx, 2.0);
+        assert_eq!(nav.level(), NavLevel::Target);
+        assert_eq!(
+            nav.on_key(NavKey::PageDown, &ctx, 2.1),
+            Some(NavEffect::SelectBranch("b-11".to_owned()))
+        );
+        ctx.active_branch = "b-11";
+        assert_eq!(
+            nav.on_key(NavKey::PageUp, &ctx, 2.2),
+            Some(NavEffect::SelectBranch("b-1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn view_stack_carries_file_and_branch_context_across_levels() {
+        let branches = plain_branches(&["feature/hunk-center"]);
+        let commits = vec![CommitItem {
+            oid: "1234567890abcdef",
+            short_oid: "1234567",
+            subject: "Center hunks",
+        }];
+        let files = plain_files(&["src/ui/nav/state.rs"]);
+        let mut ctx = sample_ctx(&branches, &commits, &files);
+        ctx.active_branch = "feature/hunk-center";
+        ctx.active_file = Some("src/ui/nav/state.rs");
+        ctx.active_commit_oid = Some("1234567890abcdef");
+
+        let mut nav = NavState::new();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+
+        // File level (Unified): shows parent/file · branch.
+        nav.reveal_at(0.5);
+        let file_stack = nav
+            .model(&ctx, 1.0, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(file_stack.current, "Unified");
+        assert_eq!(
+            file_stack.context.as_deref(),
+            Some("nav/state.rs · feature/hunk-center")
+        );
+
+        // Hunk level keeps the same file · branch context beside the layout title.
+        nav.on_key(NavKey::L, &ctx, 1.1);
+        let hunk_stack = nav
+            .model(&ctx, 1.1, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(hunk_stack.current, "Unified");
+        assert_eq!(
+            hunk_stack.context.as_deref(),
+            Some("nav/state.rs · feature/hunk-center")
+        );
+
+        // Target level: Branches shows project name, Commits shows active branch.
+        nav.on_key(NavKey::H, &ctx, 1.2);
+        nav.on_key(NavKey::H, &ctx, 1.3);
+        let branches_stack = nav
+            .model(&ctx, 1.3, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(branches_stack.current, "Branches");
+        assert_eq!(branches_stack.context.as_deref(), Some("reviewable"));
+
+        nav.on_key(NavKey::Tab, &ctx, 1.4);
+        let commits_stack = nav
+            .model(&ctx, 1.4, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(commits_stack.current, "Commits");
+        assert_eq!(
+            commits_stack.context.as_deref(),
+            Some("feature/hunk-center")
+        );
+
+        // Drilling into File under Commits view uses the active commit's short oid.
+        nav.on_key(NavKey::L, &ctx, 1.5);
+        let commit_file_stack = nav
+            .model(&ctx, 1.5, anchor, None)
+            .unwrap()
+            .view_stack
+            .unwrap();
+        assert_eq!(
+            commit_file_stack.context.as_deref(),
+            Some("nav/state.rs · 1234567")
+        );
     }
 }

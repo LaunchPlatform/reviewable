@@ -125,7 +125,7 @@ pub(super) fn scroll_document(
     ui: &mut egui::Ui,
     salt: &str,
     layout: &crate::ui::viewer::ViewerLayout,
-    scroll_line: Option<u32>,
+    scroll: Option<crate::ui::ScrollRequest>,
     scroll_target: Option<(f32, f32)>,
     wheel: CodeWheel,
     mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip) -> Option<IdentHit>,
@@ -165,9 +165,9 @@ pub(super) fn scroll_document(
             ui.skip_ahead_auto_ids(range.start);
             let origin = ui.max_rect().top() - first.y;
             if let Some((y, height)) = scroll_target {
-                ease_to_y(ui, origin, y, height);
-            } else if let Some(line) = scroll_line {
-                ease_to_code_row(ui, layout, line, origin);
+                ease_to_y(ui, origin, y, height, crate::ui::ScrollPolicy::IfOffscreen);
+            } else if let Some(req) = scroll {
+                ease_to_code_range(ui, layout, req, origin);
             }
             for placed in &layout.strips[range] {
                 if let Some(next) = draw(ui, placed) {
@@ -212,43 +212,85 @@ fn visible_strips(
     start.min(end)..end
 }
 
-fn ease_to_code_row(
+fn ease_to_code_range(
     ui: &mut egui::Ui,
     layout: &crate::ui::viewer::ViewerLayout,
-    line: u32,
+    req: crate::ui::ScrollRequest,
     origin: f32,
 ) {
-    let row = crate::idx(line.saturating_sub(1));
-    let placed = layout
-        .strips
-        .iter()
-        .find(|placed| matches!(placed.strip, crate::ui::viewer::Strip::Code { row: found, .. } if found == row))
-        .or_else(|| {
-            layout.strips.iter().rev().find(|placed| {
-                matches!(placed.strip, crate::ui::viewer::Strip::Code { .. })
+    let start_row = crate::idx(req.line.saturating_sub(1));
+    let end_row = crate::idx(req.end_line.max(req.line).saturating_sub(1));
+    let find_row = |target: usize| {
+        layout
+            .strips
+            .iter()
+            .find(|placed| matches!(placed.strip, crate::ui::viewer::Strip::Code { row, .. } if row == target))
+            .or_else(|| {
+                layout.strips.iter().rev().find(|placed| {
+                    matches!(placed.strip, crate::ui::viewer::Strip::Code { .. })
+                })
             })
-        });
-    if let Some(placed) = placed {
-        ease_to_y(ui, origin, placed.y, placed.height);
-    }
+    };
+    let Some(first) = find_row(start_row) else {
+        return;
+    };
+    let last = if end_row > start_row {
+        find_row(end_row).unwrap_or(first)
+    } else {
+        first
+    };
+    let top_y = first.y;
+    let height = (last.y + last.height - top_y).max(first.height);
+    ease_to_y(ui, origin, top_y, height, req.policy);
 }
 
-/// Scroll toward a document y over [`JUMP_SECS`] when it is outside the viewport.
-/// A block already on screen is left where it is.
-fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32) {
+/// Scroll toward a document span `[y, y + height]` over [`JUMP_SECS`],
+/// respecting [`crate::ui::ScrollPolicy`].
+///
+/// Spans shorter than the viewport center their midpoint vertically on screen;
+/// spans taller than the viewport align near the top of the span with a small
+/// context margin so the beginning of a large hunk stays visible.
+fn ease_to_y(ui: &mut egui::Ui, origin: f32, y: f32, height: f32, policy: crate::ui::ScrollPolicy) {
     let top = origin + y;
     let clip = ui.clip_rect();
     let rect = egui::Rect::from_min_max(
         egui::pos2(clip.left(), top),
         egui::pos2(clip.right(), top + height),
     );
-    let in_view = rect.top() >= clip.top() - 1.0 && rect.bottom() <= clip.bottom() + 1.0;
-    if in_view {
+    let taller_than_view = height >= clip.height();
+    let keep_position = match policy {
+        crate::ui::ScrollPolicy::IfOffscreen => {
+            if taller_than_view {
+                rect.top() >= clip.top() - 1.0 && rect.top() < clip.bottom()
+            } else {
+                rect.top() >= clip.top() - 1.0 && rect.bottom() <= clip.bottom() + 1.0
+            }
+        }
+        crate::ui::ScrollPolicy::Center => false,
+        crate::ui::ScrollPolicy::AvoidBottom(clearance) => {
+            let safe_bottom = (clip.bottom() - clearance).max(clip.center().y);
+            rect.top() >= clip.top() - 1.0 && rect.bottom() <= safe_bottom + 1.0
+        }
+    };
+    if keep_position {
         return;
     }
+    let (target, align) = if taller_than_view {
+        let pad = (clip.height() * 0.08).min(32.0);
+        let top_padded = (top - pad).max(origin);
+        (
+            egui::Rect::from_min_max(
+                egui::pos2(clip.left(), top_padded),
+                egui::pos2(clip.right(), top_padded + clip.height()),
+            ),
+            egui::Align::TOP,
+        )
+    } else {
+        (rect, egui::Align::Center)
+    };
     ui.scroll_to_rect_animation(
-        rect,
-        Some(egui::Align::Center),
+        target,
+        Some(align),
         egui::style::ScrollAnimation::duration(JUMP_SECS),
     );
 }

@@ -225,6 +225,46 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
     })
 }
 
+/// Sums text line additions and deletions across all changed files in a comparison.
+pub(crate) fn sum_file_stats(files: &[ChangedFile]) -> FileStat {
+    let mut added = 0u32;
+    let mut removed = 0u32;
+    let mut saw_lines = false;
+    let mut saw_binary = false;
+    for file in files {
+        match file.stat {
+            FileStat::Lines {
+                added: file_added,
+                removed: file_removed,
+            } => {
+                added = added.saturating_add(file_added);
+                removed = removed.saturating_add(file_removed);
+                saw_lines = true;
+            }
+            FileStat::Binary => saw_binary = true,
+            FileStat::Renamed | FileStat::Copied | FileStat::Unknown => {}
+        }
+    }
+    if saw_lines || files.is_empty() {
+        FileStat::Lines { added, removed }
+    } else if saw_binary {
+        FileStat::Binary
+    } else {
+        FileStat::Lines {
+            added: 0,
+            removed: 0,
+        }
+    }
+}
+
+/// Total line additions and deletions for `branch` relative to `base`.
+pub(crate) fn branch_diff_stat(root: &Path, base: &str, branch: &str) -> FileStat {
+    match compare(root, base, branch) {
+        Ok(compared) => sum_file_stats(&compared.files),
+        Err(_) => FileStat::Unknown,
+    }
+}
+
 pub(crate) fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, GitError> {
     check_rev_name(base)?;
     check_rev_name(review)?;

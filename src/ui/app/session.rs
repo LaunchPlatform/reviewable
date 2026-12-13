@@ -225,9 +225,21 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
             Err(err) => diff_error = Some(err),
         }
     }
+    let mut branch_stats = std::collections::HashMap::new();
+    branch_stats.insert(
+        base.clone(),
+        crate::git::FileStat::Lines {
+            added: 0,
+            removed: 0,
+        },
+    );
+    if compare_error.is_none() {
+        branch_stats.insert(review.clone(), crate::git::sum_file_stats(&changes));
+    }
     let session = Session {
         root: repo.root,
         branches: repo.branches,
+        branch_stats,
         checked_out_branch: repo.checked_out_branch,
         default_branch: repo.default_branch,
         review_branch: review.clone(),
@@ -253,6 +265,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         highlight_line: None,
         scroll_line: None,
         scroll_row: None,
+        scroll_policy: crate::ui::ScrollPolicy::IfOffscreen,
         scroll_name: String::new(),
         land_name: String::new(),
     };
@@ -375,6 +388,7 @@ impl crate::ui::ReviewApp {
             self.note_split_file(&path);
             self.start_highlight();
         }
+        self.start_branch_stats();
         self.sync_tab();
     }
 
@@ -556,6 +570,12 @@ impl crate::ui::ReviewApp {
                         let (br, mb) = branch_diff_endpoints(&root, &diff_base, &diff_review);
                         session.branch_review_oid = br;
                         session.branch_merge_base_oid = mb;
+                        if diff_base == session.base_branch {
+                            session.branch_stats.insert(
+                                diff_review.clone(),
+                                crate::git::sum_file_stats(&session.changes),
+                            );
+                        }
                     }
                 }
                 self.error = None;
@@ -659,7 +679,6 @@ impl crate::ui::ReviewApp {
         if self.split_path != path {
             path.clone_into(&mut self.split_path);
             if !self.restoring {
-                self.split_ratio = 0.5;
                 self.divider_drag = false;
                 self.split_divider = None;
                 self.split_track = None;

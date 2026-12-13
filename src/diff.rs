@@ -226,11 +226,15 @@ pub(crate) struct HunkMark {
     /// window knows the commit. The form is `reviewable://…#L<line>`.
     /// Scrolling uses [`HunkMark::unified_row`] or [`HunkMark::split_row`].
     pub(crate) address: String,
-    /// 0-based row in the unified column. Pure deletions are not rows there,
+    /// 0-based first row in the unified column. Pure deletions are not rows there,
     /// so this is the review row the hunk is drawn against.
     pub(crate) unified_row: usize,
-    /// 0-based row in the split view, which still shows deletions.
+    /// 0-based last (inclusive) row in the unified column for this edit region.
+    pub(crate) unified_end_row: usize,
+    /// 0-based first row in the split view, which still shows deletions.
     pub(crate) split_row: usize,
+    /// 0-based last (inclusive) row in the split view for this edit region.
+    pub(crate) split_end_row: usize,
 }
 
 /// One hunk per edit region, plus the visible row in each diff view.
@@ -268,6 +272,8 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
                 build.push_at(index, number);
                 build.in_change = true;
                 build.section_had_change = true;
+            } else {
+                build.extend_last(index);
             }
         } else if line.kind == LineKind::Context {
             build.in_change = false;
@@ -327,13 +333,28 @@ impl HunkBuild {
     }
 
     fn push_at(&mut self, index: usize, line: u32) {
+        let unified_row = self.rows.unified_row[index];
+        let split_row = self.rows.split_row[index];
         self.marks.push(HunkMark {
             label: self.pending_label.take().unwrap_or_default(),
             line,
             address: String::new(),
-            unified_row: self.rows.unified_row[index],
-            split_row: self.rows.split_row[index],
+            unified_row,
+            unified_end_row: unified_row,
+            split_row,
+            split_end_row: split_row,
         });
+    }
+
+    fn extend_last(&mut self, index: usize) {
+        if let Some(mark) = self.marks.last_mut() {
+            let unified = self.rows.unified_row[index];
+            let split = self.rows.split_row[index];
+            mark.unified_row = mark.unified_row.min(unified);
+            mark.unified_end_row = mark.unified_end_row.max(unified);
+            mark.split_row = mark.split_row.min(split);
+            mark.split_end_row = mark.split_end_row.max(split);
+        }
     }
 
     fn flush_context_only(&mut self, lines: &[DiffLine]) {
@@ -389,11 +410,20 @@ pub(crate) enum DiffLayout {
     Split,
 }
 
-/// 1-based viewport row for the scroller. This is not the source line.
+/// 1-based first viewport row for the scroller. This is not the source line.
 pub(crate) fn hunk_scroll_row(mark: &HunkMark, layout: DiffLayout) -> u32 {
     let row = match layout {
         DiffLayout::Split => mark.split_row,
         DiffLayout::Unified => mark.unified_row,
+    };
+    u32::try_from(row).unwrap_or(u32::MAX).saturating_add(1)
+}
+
+/// 1-based inclusive end viewport row for the scroller, spanning the full edit region.
+pub(crate) fn hunk_scroll_end_row(mark: &HunkMark, layout: DiffLayout) -> u32 {
+    let row = match layout {
+        DiffLayout::Split => mark.split_end_row,
+        DiffLayout::Unified => mark.unified_end_row,
     };
     u32::try_from(row).unwrap_or(u32::MAX).saturating_add(1)
 }
@@ -706,6 +736,7 @@ mod tests {
     use super::deletion_mark_label;
     use super::empty_diff_message;
     use super::hunk_marks;
+    use super::hunk_scroll_end_row;
     use super::hunk_scroll_row;
     use super::next_hunk;
     use super::parse_unified;
@@ -1204,6 +1235,51 @@ diff --git a/a.rs b/a.rs
                 .rows
                 .iter()
                 .all(|row| row.text != "alpha" && row.text != "beta")
+        );
+    }
+
+    #[test]
+    fn hunk_marks_record_full_end_row_span_for_unified_and_split() {
+        let diff = "\
+@@ -1,8 +1,11 @@
+ ctx_1
+-old_a
+-old_b
++new_a
++new_b
++new_c
++new_d
+ ctx_2
+-del_1
+-del_2
+-del_3
+ ctx_3
+";
+        let parsed = parse_unified(diff);
+        let marks = hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 2);
+
+        // First hunk: 2 removed + 4 added -> 4 rows in both unified and split.
+        assert_eq!(
+            hunk_scroll_end_row(&marks[0], DiffLayout::Unified)
+                - hunk_scroll_row(&marks[0], DiffLayout::Unified),
+            3
+        );
+        assert_eq!(
+            hunk_scroll_end_row(&marks[0], DiffLayout::Split)
+                - hunk_scroll_row(&marks[0], DiffLayout::Split),
+            3
+        );
+
+        // Second hunk: 3 pure deletions -> 1 anchor row in unified, 3 rows in split.
+        assert_eq!(
+            hunk_scroll_end_row(&marks[1], DiffLayout::Unified),
+            hunk_scroll_row(&marks[1], DiffLayout::Unified)
+        );
+        assert_eq!(
+            hunk_scroll_end_row(&marks[1], DiffLayout::Split)
+                - hunk_scroll_row(&marks[1], DiffLayout::Split),
+            2
         );
     }
 }

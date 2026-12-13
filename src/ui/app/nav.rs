@@ -10,7 +10,9 @@ use crate::ui::OsFullscreenSync;
 use crate::ui::ZenFullscreen;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
+use crate::ui::nav::BranchItem;
 use crate::ui::nav::CommitItem;
+use crate::ui::nav::DEFAULT_PAGE_LINES;
 use crate::ui::nav::FileItem;
 use crate::ui::nav::FileLanding;
 use crate::ui::nav::FileView;
@@ -28,10 +30,14 @@ const NOTICE_SECS: f64 = 4.0;
 const VIEW_SWITCH_PULSE_SECS: f64 = 0.95;
 /// Fraction of `VIEW_SWITCH_PULSE_SECS` held at peak brightness before smoothly fading out.
 const VIEW_SWITCH_PULSE_HOLD: f64 = 0.16;
+/// Bottom clearance reserved for the floating Zen HUD when keeping focused lines clear.
+const ZEN_HUD_CLEARANCE: f32 = 210.0;
+/// Fraction of the split diff viewport moved per `[` / `]` keypress in Zen Split mode.
+const SPLIT_KEY_STEP: f32 = 0.05;
 
 struct OwnedNavSnapshot {
     project_name: String,
-    branches: Vec<String>,
+    branches: Vec<(String, FileStat)>,
     active_branch: String,
     commits: Vec<(String, String, String)>,
     active_commit_oid: Option<String>,
@@ -41,6 +47,7 @@ struct OwnedNavSnapshot {
     active_hunk: Option<usize>,
     line_count: u32,
     active_line: u32,
+    page_lines: u32,
 }
 
 impl OwnedNavSnapshot {
@@ -88,14 +95,28 @@ impl OwnedNavSnapshot {
                 }
             }
         };
+        let branches = session
+            .branches
+            .iter()
+            .map(|branch| {
+                let stat = session
+                    .branch_stats
+                    .get(branch)
+                    .copied()
+                    .unwrap_or(FileStat::Unknown);
+                (branch.clone(), stat)
+            })
+            .collect();
         let files = session
             .changes
             .iter()
             .map(|file| (file.path.clone(), file.stat))
             .collect();
+        let page_lines = crate::ui::text_view::visible_line_count(app.code.viewport)
+            .unwrap_or(DEFAULT_PAGE_LINES);
         Some(Self {
             project_name,
-            branches: session.branches.clone(),
+            branches,
             active_branch: session.review_branch.clone(),
             commits,
             active_commit_oid,
@@ -105,10 +126,19 @@ impl OwnedNavSnapshot {
             active_hunk,
             line_count,
             active_line,
+            page_lines,
         })
     }
 
     fn with_ctx<R>(&self, f: impl FnOnce(&NavContext<'_>) -> R) -> R {
+        let branch_items: Vec<BranchItem<'_>> = self
+            .branches
+            .iter()
+            .map(|(name, stat)| BranchItem {
+                name: name.as_str(),
+                stat: *stat,
+            })
+            .collect();
         let commit_items: Vec<CommitItem<'_>> = self
             .commits
             .iter()
@@ -136,7 +166,7 @@ impl OwnedNavSnapshot {
             .collect();
         let ctx = NavContext {
             project_name: &self.project_name,
-            branches: &self.branches,
+            branches: &branch_items,
             active_branch: &self.active_branch,
             commits: &commit_items,
             active_commit_oid: self.active_commit_oid.as_deref(),
@@ -146,6 +176,7 @@ impl OwnedNavSnapshot {
             active_hunk: self.active_hunk,
             line_count: self.line_count,
             active_line: self.active_line,
+            page_lines: self.page_lines,
         };
         f(&ctx)
     }
@@ -169,20 +200,28 @@ fn center_metrics(
             };
             let hunks = marks
                 .iter()
-                .map(|mark| (mark.line, hunk_header_context(&mark.label)))
-                .collect();
-            let max_line = parsed
-                .lines
-                .iter()
-                .filter_map(|line| {
-                    if file_view == FileView::SplitLeft {
-                        line.old_no.or(line.new_no)
-                    } else {
-                        line.new_no.or(line.old_no)
-                    }
+                .map(|mark| {
+                    let display_line = split_mark_line(parsed, mark, file_view);
+                    (display_line, hunk_header_context(&mark.label))
                 })
-                .max()
-                .unwrap_or(1);
+                .collect();
+            let max_line = if file_view == FileView::SplitLeft {
+                parsed
+                    .lines
+                    .iter()
+                    .filter_map(|line| line.old_no)
+                    .max()
+                    .or_else(|| parsed.lines.iter().filter_map(|line| line.new_no).max())
+                    .unwrap_or(1)
+            } else {
+                parsed
+                    .lines
+                    .iter()
+                    .filter_map(|line| line.new_no)
+                    .max()
+                    .or_else(|| parsed.lines.iter().filter_map(|line| line.old_no).max())
+                    .unwrap_or(1)
+            };
             (hunks, active_hunk, max_line)
         }
         Center::File { lines, .. } => {
@@ -190,6 +229,32 @@ fn center_metrics(
             (Vec::new(), None, count)
         }
         Center::None => (Vec::new(), None, 1),
+    }
+}
+
+fn split_mark_line(
+    parsed: &crate::diff::ParsedDiff,
+    mark: &crate::diff::HunkMark,
+    view: FileView,
+) -> u32 {
+    let row = parsed.rows.get(mark.split_row);
+    match view {
+        FileView::SplitRight => row.and_then(|r| r.right_no).unwrap_or(mark.line),
+        FileView::SplitLeft => row.and_then(|r| r.left_no).unwrap_or(mark.line),
+        FileView::Unified => mark.line,
+    }
+}
+
+fn split_mark_nav_line(
+    parsed: &crate::diff::ParsedDiff,
+    mark: &crate::diff::HunkMark,
+    view: FileView,
+) -> Option<u32> {
+    let row = parsed.rows.get(mark.split_row)?;
+    match view {
+        FileView::SplitRight => row.right_no,
+        FileView::SplitLeft => row.left_no,
+        FileView::Unified => Some(mark.line),
     }
 }
 
@@ -325,6 +390,74 @@ fn hunk_header_context(label: &str) -> String {
         return String::new();
     };
     tail.trim().to_owned()
+}
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "private snapshot of Zen shortcut gating flags for one frame"
+)]
+struct ZenShortcutContext {
+    hud_active: bool,
+    in_list: bool,
+    in_selection: bool,
+    has_visual: bool,
+    find_open: bool,
+    is_split: bool,
+    split_ratio: f32,
+}
+
+fn map_zen_shortcut(
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+    ctx: &ZenShortcutContext,
+) -> Option<Cmd> {
+    let no_ctrl_alt = !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd && !modifiers.alt;
+    let plain = no_ctrl_alt && !modifiers.shift;
+    let shift_only = no_ctrl_alt && modifiers.shift;
+    let ctrl_only = modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd;
+
+    match key {
+        egui::Key::H if plain => Some(Cmd::NavKey(NavKey::H)),
+        egui::Key::J if plain => Some(Cmd::NavKey(NavKey::J)),
+        egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
+        egui::Key::L if plain => Some(Cmd::NavKey(NavKey::L)),
+        egui::Key::V if plain => Some(Cmd::NavKey(NavKey::V)),
+        egui::Key::F if plain => Some(Cmd::ToggleZenFullscreen),
+        egui::Key::F if ctrl_only && ctx.in_list && !ctx.find_open => {
+            Some(Cmd::NavKey(NavKey::PageDown))
+        }
+        egui::Key::B if ctrl_only && ctx.in_list => Some(Cmd::NavKey(NavKey::PageUp)),
+        egui::Key::Tab if plain => Some(Cmd::NavKey(NavKey::Tab)),
+        egui::Key::Tab if shift_only => Some(Cmd::NavKey(NavKey::ShiftTab)),
+        egui::Key::G if shift_only => Some(Cmd::NavKey(NavKey::Bottom)),
+        egui::Key::G if plain => Some(Cmd::NavG),
+        egui::Key::Home if plain => Some(Cmd::NavKey(NavKey::Top)),
+        egui::Key::End if plain => Some(Cmd::NavKey(NavKey::Bottom)),
+        egui::Key::D if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageDown)),
+        egui::Key::U if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageUp)),
+        egui::Key::PageDown if plain => Some(Cmd::NavKey(NavKey::PageDown)),
+        egui::Key::PageUp if plain => Some(Cmd::NavKey(NavKey::PageUp)),
+        egui::Key::OpenBracket if plain && ctx.is_split && !ctx.find_open => {
+            Some(Cmd::SetSplitRatio(ctx.split_ratio - SPLIT_KEY_STEP))
+        }
+        egui::Key::CloseBracket if plain && ctx.is_split && !ctx.find_open => {
+            Some(Cmd::SetSplitRatio(ctx.split_ratio + SPLIT_KEY_STEP))
+        }
+        egui::Key::Equals if plain && ctx.is_split && !ctx.find_open => {
+            Some(Cmd::SetSplitRatio(0.5))
+        }
+        egui::Key::Enter if plain && (ctx.in_selection || ctx.hud_active) => {
+            Some(Cmd::NavKey(NavKey::Enter))
+        }
+        egui::Key::Escape
+            if plain
+                && !ctx.find_open
+                && (ctx.in_selection || ctx.has_visual || ctx.hud_active) =>
+        {
+            Some(Cmd::NavKey(NavKey::Escape))
+        }
+        _ => None,
+    }
 }
 
 impl crate::ui::ReviewApp {
@@ -568,11 +701,16 @@ impl crate::ui::ReviewApp {
         });
 
         let now = ctx.input(|input| input.time);
-        let hud_active = self.nav.opacity(now) > 0.01;
-        let in_selection = self.nav.level() == NavLevel::Selection;
-        let has_visual =
-            self.nav.visual_line_range().is_some() || self.nav.visual_commit_anchor().is_some();
-        let find_open = self.find.is_open();
+        let shortcut_ctx = ZenShortcutContext {
+            hud_active: self.nav.opacity(now) > 0.01,
+            in_list: self.nav.level() != NavLevel::Project,
+            in_selection: self.nav.level() == NavLevel::Selection,
+            has_visual: self.nav.visual_line_range().is_some()
+                || self.nav.visual_commit_anchor().is_some(),
+            find_open: self.find.is_open(),
+            is_split: self.diff_mode == DiffMode::Split,
+            split_ratio: self.split_ratio,
+        };
 
         let captured = ctx.input_mut(|input| {
             let mut found = None;
@@ -589,39 +727,7 @@ impl crate::ui::ReviewApp {
                 if found.is_some() {
                     return true;
                 }
-                let no_ctrl_alt =
-                    !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd && !modifiers.alt;
-                let plain = no_ctrl_alt && !modifiers.shift;
-                let shift_only = no_ctrl_alt && modifiers.shift;
-                let ctrl_only =
-                    modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd;
-
-                let mapped = match key {
-                    egui::Key::H if plain => Some(Cmd::NavKey(NavKey::H)),
-                    egui::Key::J if plain => Some(Cmd::NavKey(NavKey::J)),
-                    egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
-                    egui::Key::L if plain => Some(Cmd::NavKey(NavKey::L)),
-                    egui::Key::V if plain => Some(Cmd::NavKey(NavKey::V)),
-                    egui::Key::F if plain => Some(Cmd::ToggleZenFullscreen),
-                    egui::Key::Tab if plain => Some(Cmd::NavKey(NavKey::Tab)),
-                    egui::Key::Tab if shift_only => Some(Cmd::NavKey(NavKey::ShiftTab)),
-                    egui::Key::G if shift_only => Some(Cmd::NavKey(NavKey::Bottom)),
-                    egui::Key::G if plain => Some(Cmd::NavG),
-                    egui::Key::D if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageDown)),
-                    egui::Key::U if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageUp)),
-                    egui::Key::PageDown if plain => Some(Cmd::NavKey(NavKey::HalfPageDown)),
-                    egui::Key::PageUp if plain => Some(Cmd::NavKey(NavKey::HalfPageUp)),
-                    egui::Key::Enter if plain && (in_selection || hud_active) => {
-                        Some(Cmd::NavKey(NavKey::Enter))
-                    }
-                    egui::Key::Escape
-                        if plain && !find_open && (in_selection || has_visual || hud_active) =>
-                    {
-                        Some(Cmd::NavKey(NavKey::Escape))
-                    }
-                    _ => None,
-                };
-                if let Some(cmd) = mapped {
+                if let Some(cmd) = map_zen_shortcut(*key, *modifiers, &shortcut_ctx) {
                     found = Some(cmd);
                     false
                 } else {
@@ -901,10 +1007,16 @@ impl crate::ui::ReviewApp {
     }
 
     fn focus_nav_line(&mut self, line: u32) {
+        let policy = if self.nav_mode == NavMode::Zen {
+            crate::ui::ScrollPolicy::AvoidBottom(ZEN_HUD_CLEARANCE)
+        } else {
+            crate::ui::ScrollPolicy::IfOffscreen
+        };
         if let Some(session) = &mut self.session {
             session.highlight_line = Some(line);
             session.scroll_line = Some(line);
             session.scroll_row = None;
+            session.scroll_policy = policy;
             session.scroll_name.clear();
             session.land_name.clear();
         }
@@ -941,6 +1053,7 @@ impl crate::ui::ReviewApp {
         } else {
             DiffLayout::Unified
         };
+        let file_view = self.nav.file_view();
         let reveal = self.session.as_ref().and_then(|session| {
             let Center::Diff { parsed, .. } = &session.center else {
                 return None;
@@ -949,10 +1062,27 @@ impl crate::ui::ReviewApp {
             let mark = marks.get(index)?;
             let unified =
                 (layout == DiffLayout::Unified).then(|| crate::diff::unified_model(&parsed.lines));
-            Some(super::events::hunk_reveal(mark, layout, unified.as_ref()))
+            let mut cmd = super::events::hunk_reveal(mark, layout, unified.as_ref());
+            if layout == DiffLayout::Split
+                && let Cmd::RevealHunk { ref mut nav, .. } = cmd
+            {
+                *nav = split_mark_nav_line(parsed, mark, file_view);
+            }
+            Some(cmd)
         });
-        if let Some(Cmd::RevealHunk { line, row, nav }) = reveal {
-            self.apply_reveal_hunk(line, row, nav);
+        if let Some(Cmd::RevealHunk {
+            line,
+            row,
+            end_row,
+            nav,
+        }) = reveal
+        {
+            let policy = if self.nav_mode == NavMode::Zen {
+                crate::ui::ScrollPolicy::Center
+            } else {
+                crate::ui::ScrollPolicy::IfOffscreen
+            };
+            self.apply_reveal_hunk(line, (row, end_row), nav, policy);
         }
     }
 
@@ -1177,6 +1307,7 @@ mod tests {
         app.apply(Cmd::RevealHunk {
             line: 2,
             row: 2,
+            end_row: 2,
             nav: Some(2),
         });
         assert_eq!(app.nav.level(), NavLevel::Hunk);
@@ -1320,7 +1451,7 @@ mod tests {
         assert!(cmds.is_empty());
         assert!(!app.is_zen_fullscreen());
 
-        // Plain F inside Zen mode emits ToggleZenFullscreen; Ctrl+F does not.
+        // Plain F inside Zen mode emits ToggleZenFullscreen; Ctrl+F emits PageDown (not fullscreen).
         app.nav_mode = NavMode::Zen;
         let ctrl_f_input = egui::RawInput {
             events: vec![egui::Event::Key {
@@ -1336,7 +1467,12 @@ mod tests {
             app.take_nav_shortcuts(ui.ctx(), &mut cmds);
         });
         output.textures_delta.clear();
-        assert!(cmds.is_empty(), "Ctrl+F stays reserved for Find");
+        assert_eq!(cmds.len(), 1);
+        assert!(
+            matches!(cmds[0], Cmd::NavKey(NavKey::PageDown)),
+            "Ctrl+F in Zen list context pages forward instead of toggling fullscreen"
+        );
+        cmds.clear();
 
         let mut output = ctx.run_ui(f_input, |ui| {
             app.take_nav_shortcuts(ui.ctx(), &mut cmds);
@@ -1695,6 +1831,840 @@ mod tests {
             cmds,
             vec![egui::ViewportCommand::Fullscreen(true)],
             "re-entering while exiting OS fullscreen must send Fullscreen(true) instead of assuming PreExisting"
+        );
+    }
+
+    #[test]
+    fn gg_shift_g_home_end_and_page_keys_navigate_non_line_lists() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        // Enter Hunk level (3 hunks from `regions_diff(3)`).
+        app.apply_nav_key(NavKey::L, 1.0);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        let first_hunk_line = app.hunk_at;
+
+        // Shift+G jumps to the last hunk in the file.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::G, egui::Modifiers::SHIFT)],
+            1.1,
+        );
+        let last_hunk_line = app.hunk_at;
+        assert!(
+            last_hunk_line > first_hunk_line,
+            "Shift+G moved to last hunk: {first_hunk_line} -> {last_hunk_line}"
+        );
+
+        // Two plain `g` presses jump back to the first hunk.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::G, egui::Modifiers::NONE)],
+            1.2,
+        );
+        assert_eq!(app.hunk_at, last_hunk_line, "first g only arms the chord");
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::G, egui::Modifiers::NONE)],
+            1.3,
+        );
+        assert_eq!(app.hunk_at, first_hunk_line, "gg moved back to first hunk");
+
+        // End / Home also jump to bottom / top of the hunk list.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::End, egui::Modifiers::NONE)],
+            1.4,
+        );
+        assert_eq!(app.hunk_at, last_hunk_line);
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Home, egui::Modifiers::NONE)],
+            1.5,
+        );
+        assert_eq!(app.hunk_at, first_hunk_line);
+
+        // PageDown / PageUp jump down / up in the hunk list.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::PageDown, egui::Modifiers::NONE)],
+            1.6,
+        );
+        assert_eq!(app.hunk_at, last_hunk_line);
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::PageUp, egui::Modifiers::NONE)],
+            1.7,
+        );
+        assert_eq!(app.hunk_at, first_hunk_line);
+    }
+
+    fn run_sized_frame(
+        ctx: &egui::Context,
+        app: &mut ReviewApp,
+        height: f32,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, height),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+    }
+
+    fn line_nav_app() -> ReviewApp {
+        let mut app = test_app();
+        let lines: Vec<String> = (1..=120).map(|n| format!("let line_{n} = {n};")).collect();
+        app.session.as_mut().expect("session").center = Center::File {
+            path: "src/lib.rs".to_owned(),
+            lines: lines.into(),
+            truncated: false,
+        };
+        app.apply_nav_key(NavKey::L, 1.0);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        app
+    }
+
+    #[test]
+    fn ctrl_f_and_ctrl_b_page_lines_by_viewport_height() {
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
+
+        // Start at line 1 and measure the code viewport at 500px window height.
+        app.apply_nav_key(NavKey::Top, 1.2);
+        run_sized_frame(&ctx, &mut app, 500.0, Vec::new(), 1.3);
+        let short_page =
+            crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport measured");
+        assert!(short_page > 4, "short window fits multiple lines");
+
+        // Ctrl+F in Zen Line view pages forward by (short_page - 2) and does NOT open Find.
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            500.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            1.4,
+        );
+        assert!(
+            !app.find.is_open(),
+            "Ctrl+F in Zen mode should page, not open Find"
+        );
+        let after_short_fwd = app
+            .session
+            .as_ref()
+            .and_then(|s| s.highlight_line)
+            .expect("line highlighted");
+        assert_eq!(after_short_fwd, 1 + (short_page - 2));
+
+        // Ctrl+B in Zen Line view pages back to line 1.
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            500.0,
+            vec![key_event(egui::Key::B, egui::Modifiers::CTRL)],
+            1.5,
+        );
+        assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
+
+        // Resize to a taller window (1100px): Ctrl+F now steps further based on the larger viewport.
+        run_sized_frame(&ctx, &mut app, 1100.0, Vec::new(), 2.0);
+        let tall_page =
+            crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport measured");
+        assert!(
+            tall_page > short_page,
+            "taller window fits more lines ({tall_page} > {short_page})"
+        );
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            1100.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            2.1,
+        );
+        let after_tall_fwd = app
+            .session
+            .as_ref()
+            .and_then(|s| s.highlight_line)
+            .expect("line highlighted");
+        assert_eq!(after_tall_fwd, 1 + (tall_page - 2));
+        assert!(
+            after_tall_fwd > after_short_fwd,
+            "taller window advances further on Ctrl+F ({after_tall_fwd} > {after_short_fwd})"
+        );
+    }
+
+    #[test]
+    fn ctrl_f_opens_find_outside_zen_list_context_and_via_cmd_f() {
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
+
+        // Cmd+F (macOS COMMAND without CTRL) still opens Find even in Zen Line view.
+        let mac_cmd = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Default::default()
+        };
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            1100.0,
+            vec![key_event(egui::Key::F, mac_cmd)],
+            1.2,
+        );
+        assert!(app.find.is_open(), "Cmd+F opens Find even in Zen mode");
+
+        // Close Find, step up to Project level: Ctrl+F falls through to Find there too.
+        app.find = crate::ui::find::FindState::default();
+        assert!(!app.find.is_open());
+        app.apply_nav_key(NavKey::H, 1.3); // Line -> File (no hunks)
+        app.apply_nav_key(NavKey::H, 1.4); // File -> Target
+        app.apply_nav_key(NavKey::H, 1.5); // Target -> Project
+        assert_eq!(app.nav.level(), NavLevel::Project);
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            1100.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            1.7,
+        );
+        assert!(
+            app.find.is_open(),
+            "Ctrl+F at Project level falls through to Find"
+        );
+
+        // Outside Zen mode, Ctrl+F always opens Find.
+        app.find = crate::ui::find::FindState::default();
+        app.nav_mode = NavMode::Off;
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            1100.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            1.8,
+        );
+        assert!(app.find.is_open(), "Ctrl+F outside Zen mode opens Find");
+    }
+
+    #[test]
+    fn branch_list_loads_line_change_stats_in_background_for_zen_nav() {
+        let temp = crate::test_support::TempDir::with_files(
+            "branch-stats",
+            &[("lib.rs", "fn base_a() {}\nfn base_b() {}\n")],
+        );
+        crate::test_support::git(&temp, &["init", "-q", "-b", "main"]);
+        crate::test_support::git(&temp, &["config", "user.email", "test@example.com"]);
+        crate::test_support::git(&temp, &["config", "user.name", "Test"]);
+        crate::test_support::git(&temp, &["add", "."]);
+        crate::test_support::git(&temp, &["commit", "-qm", "base"]);
+
+        // Second branch with +2 / -0 lines relative to main.
+        crate::test_support::git(&temp, &["switch", "-qc", "feature-b"]);
+        temp.write("extra.rs", "fn b1() {}\nfn b2() {}\n");
+        crate::test_support::git(&temp, &["add", "extra.rs"]);
+        crate::test_support::git(&temp, &["commit", "-qm", "feature-b"]);
+
+        // Checked-out branch with +3 / -1 lines relative to main.
+        crate::test_support::git(&temp, &["switch", "-q", "main"]);
+        crate::test_support::git(&temp, &["switch", "-qc", "feature-a"]);
+        temp.write(
+            "lib.rs",
+            "fn base_a() {}\nfn replaced() {}\nfn added_1() {}\nfn added_2() {}\n",
+        );
+        crate::test_support::git(&temp, &["commit", "-qam", "feature-a"]);
+
+        let mut app = ReviewApp::new(Some(temp.display().to_string()));
+        let ctx = egui::Context::default();
+        let open_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.open_wait.is_some() && std::time::Instant::now() < open_deadline {
+            app.poll_open(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.poll_open(&ctx);
+
+        // Active branch and base branch stats are seeded immediately on open.
+        let session = app.session.as_ref().expect("session opened");
+        assert_eq!(session.review_branch, "feature-a");
+        assert_eq!(
+            session.branch_stats.get("feature-a").copied(),
+            Some(crate::git::FileStat::Lines {
+                added: 3,
+                removed: 1,
+            })
+        );
+        assert_eq!(
+            session.branch_stats.get("main").copied(),
+            Some(crate::git::FileStat::Lines {
+                added: 0,
+                removed: 0,
+            })
+        );
+
+        // Background worker populates remaining local branches without blocking the UI thread.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.branch_stats_wait.is_some() && std::time::Instant::now() < deadline {
+            app.poll_branch_stats(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.poll_branch_stats(&ctx);
+        assert!(
+            app.branch_stats_wait.is_none(),
+            "background worker finished"
+        );
+
+        let snap = super::OwnedNavSnapshot::from_app(&app).expect("snapshot");
+        let stat_of = |name: &str| {
+            snap.branches
+                .iter()
+                .find(|(b, _)| b == name)
+                .map(|(_, stat)| *stat)
+        };
+        assert_eq!(
+            stat_of("feature-a"),
+            Some(crate::git::FileStat::Lines {
+                added: 3,
+                removed: 1,
+            })
+        );
+        assert_eq!(
+            stat_of("feature-b"),
+            Some(crate::git::FileStat::Lines {
+                added: 2,
+                removed: 0,
+            })
+        );
+        assert_eq!(
+            stat_of("main"),
+            Some(crate::git::FileStat::Lines {
+                added: 0,
+                removed: 0,
+            })
+        );
+    }
+
+    fn collect_active_line_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+        let base_active = egui::Color32::from_rgb(36, 64, 112);
+        match shape {
+            egui::Shape::Rect(rect)
+                if rect.fill == base_active
+                    || (rect.fill.r() >= 36
+                        && rect.fill.r() <= 84
+                        && rect.fill.g() >= 64
+                        && rect.fill.g() <= 88
+                        && rect.fill.b() >= 112
+                        && rect.fill.b() <= 148
+                        && rect.fill.a() == 255) =>
+            {
+                out.push(rect.rect);
+            }
+            egui::Shape::Vec(list) => {
+                for item in list {
+                    collect_active_line_rects(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn split_right_jk_highlights_only_the_right_pane_even_when_line_numbers_diverge() {
+        let diff = "\
+@@ -1,4 +1,7 @@
+ context_1
++added_2
++added_3
++added_4
+ context_2
+-old_modified
++new_modified
+ context_3
+";
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: crate::diff::parse_unified(diff),
+            fallback: false,
+        };
+
+        // Tab -> Split right, L -> Hunk, J -> second hunk (old_modified / new_modified).
+        app.apply_nav_key(NavKey::Tab, 1.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav_split_focus(), Some(1));
+        app.apply_nav_key(NavKey::L, 1.1);
+        app.apply_nav_key(NavKey::J, 1.2);
+        assert_eq!(
+            app.session.as_ref().and_then(|s| s.highlight_line),
+            Some(6),
+            "Split right hunk uses right-side line 6 (new_modified), not left-side line 3 (old_modified)"
+        );
+
+        let paint_and_find_highlights = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+            let mut rects = Vec::new();
+            for clipped in &output.shapes {
+                collect_active_line_rects(&clipped.shape, &mut rects);
+            }
+            rects
+        };
+
+        let right_hunk_rects = paint_and_find_highlights(&mut app, 2.5);
+        let viewport = app.code.viewport.expect("code viewport measured");
+        let left_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 0);
+        let right_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 1);
+        assert!(
+            !right_hunk_rects.is_empty(),
+            "active line highlight painted in Split right"
+        );
+        assert!(
+            right_hunk_rects
+                .iter()
+                .all(|r| r.center().x >= right_pane.left() && r.center().x <= right_pane.right()),
+            "Split right hunk J/K must highlight only the right pane, got {right_hunk_rects:?} (left={left_pane:?}, right={right_pane:?})"
+        );
+
+        // Drill into Line level and step with J/K: still highlights only the right pane.
+        app.apply_nav_key(NavKey::L, 3.0);
+        app.apply_nav_key(NavKey::K, 3.1);
+        let right_line_rects = paint_and_find_highlights(&mut app, 4.5);
+        assert_ne!(
+            right_line_rects.len(),
+            0,
+            "active line highlight painted in Split right line view"
+        );
+        assert!(
+            right_line_rects
+                .iter()
+                .all(|r| r.center().x >= right_pane.left() && r.center().x <= right_pane.right()),
+            "Split right line J/K must highlight only the right pane, got {right_line_rects:?}"
+        );
+
+        // Switch to Split left (Tab) and step with J/K: highlights only the left pane.
+        app.apply_nav_key(NavKey::Tab, 5.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav_split_focus(), Some(0));
+        app.apply_nav_key(NavKey::K, 5.1);
+        let left_line_rects = paint_and_find_highlights(&mut app, 6.5);
+        assert_ne!(
+            left_line_rects.len(),
+            0,
+            "active line highlight painted in Split left line view"
+        );
+        assert!(
+            left_line_rects
+                .iter()
+                .all(|r| r.center().x >= left_pane.left() && r.center().x <= left_pane.right()),
+            "Split left line J/K must highlight only the left pane, got {left_line_rects:?}"
+        );
+    }
+
+    #[test]
+    fn zen_hunk_jk_animates_even_visible_bottom_hunk_to_center() {
+        use std::fmt::Write as _;
+
+        // Build a diff with two hunks separated by 22 context lines and plenty of trailing context
+        // so hunk 2 starts near the bottom of a 560px-tall viewport (where the Zen HUD sits) yet
+        // has room below to scroll cleanly to the vertical center of the screen.
+        let mut diff = String::from("@@ -1,65 +1,67 @@\n-old_first\n+new_first\n");
+        for i in 2..=23 {
+            let _ = writeln!(diff, " ctx_{i}");
+        }
+        diff.push_str("-old_second\n+new_second\n");
+        for i in 25..=65 {
+            let _ = writeln!(diff, " ctx_{i}");
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: crate::diff::parse_unified(&diff),
+            fallback: false,
+        };
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 560.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+
+        // Initial paint at scroll_y == 0; hunk 2 (~row 24 * 18 = 432px) is inside the ~500px
+        // viewport near the bottom where the floating Zen HUD sits.
+        paint(&mut app, 0.5);
+        let initial_scroll_y = app.code.scroll_offset.expect("scroll offset").y;
+        assert!(
+            initial_scroll_y < 1.0,
+            "starts at top, got {initial_scroll_y}"
+        );
+
+        // Drill into Hunk level and press J to jump to hunk 2.
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        assert_eq!(
+            app.session.as_ref().map(|s| s.scroll_policy),
+            Some(crate::ui::ScrollPolicy::Center),
+            "Zen hunk J sets ScrollPolicy::Center"
+        );
+
+        // Run animation frames over JUMP_SECS (0.25s) and verify the scroll moved to center hunk 2.
+        for step in 0..=10 {
+            paint(&mut app, 1.1 + f64::from(step) * 0.04);
+        }
+        let centered_scroll_y = app.code.scroll_offset.expect("scroll offset").y;
+        assert!(
+            centered_scroll_y > 100.0,
+            "expected visible bottom hunk to animate toward viewport center, got scroll_y={centered_scroll_y}"
+        );
+    }
+
+    fn split_test_app() -> ReviewApp {
+        let diff = "\
+@@ -1,4 +1,4 @@
+ ctx_1
+-old_line
++new_line
+ ctx_2
+";
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: crate::diff::parse_unified(diff),
+            fallback: false,
+        };
+        app.apply_nav_key(NavKey::Tab, 0.5);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        app
+    }
+
+    fn paint_split_frame(
+        ctx: &egui::Context,
+        app: &mut ReviewApp,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn split_divider_shows_resize_cursor_and_drags_without_selecting_text() {
+        let ctx = egui::Context::default();
+        let mut app = split_test_app();
+        let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
+        let divider = app.split_divider.expect("split divider measured");
+        let track = app.split_track.expect("split track measured");
+        assert!(
+            divider.width() >= 10.0,
+            "divider grab target is comfortable to hit, got {}",
+            divider.width()
+        );
+
+        let center = divider.center();
+        let out = paint_split_frame(&ctx, &mut app, 1.1, vec![egui::Event::PointerMoved(center)]);
+        assert_eq!(
+            out.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeHorizontal,
+            "hovering the split divider shows the horizontal resize cursor"
+        );
+
+        let drag_to = egui::pos2(track.left() + track.width() * 0.72, center.y);
+        let _ = paint_split_frame(
+            &ctx,
+            &mut app,
+            1.2,
+            vec![
+                egui::Event::PointerMoved(center),
+                egui::Event::PointerButton {
+                    pos: center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let drag_out = paint_split_frame(
+            &ctx,
+            &mut app,
+            1.3,
+            vec![egui::Event::PointerMoved(drag_to)],
+        );
+        assert_eq!(
+            drag_out.platform_output.cursor_icon,
+            egui::CursorIcon::ResizeHorizontal,
+            "dragging the split divider keeps the resize cursor"
+        );
+        assert!(
+            (app.split_ratio - 0.72).abs() < 0.03,
+            "dragging moved split_ratio near 0.72, got {}",
+            app.split_ratio
+        );
+        assert!(
+            app.code.selection.is_none(),
+            "dragging the split divider does not start a text selection"
+        );
+        let _ = paint_split_frame(
+            &ctx,
+            &mut app,
+            1.4,
+            vec![egui::Event::PointerButton {
+                pos: drag_to,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(!app.divider_drag);
+    }
+
+    #[test]
+    fn split_divider_is_adjustable_by_zen_keys_and_preserves_ratio_across_files() {
+        let ctx = egui::Context::default();
+        let mut app = split_test_app();
+        let _ = paint_split_frame(&ctx, &mut app, 1.0, Vec::new());
+
+        let _ = paint_split_frame(
+            &ctx,
+            &mut app,
+            1.1,
+            vec![egui::Event::Key {
+                key: egui::Key::CloseBracket,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            (app.split_ratio - 0.55).abs() < 0.001,
+            "`]` moves split divider right by 5%, got {}",
+            app.split_ratio
+        );
+
+        app.note_split_file("src/other.rs");
+        assert!(
+            (app.split_ratio - 0.55).abs() < 0.001,
+            "switching files preserves the user's split ratio, got {}",
+            app.split_ratio
+        );
+
+        let _ = paint_split_frame(
+            &ctx,
+            &mut app,
+            1.2,
+            vec![egui::Event::Key {
+                key: egui::Key::OpenBracket,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            (app.split_ratio - 0.5).abs() < 0.001,
+            "`[` moves split divider left by 5%, got {}",
+            app.split_ratio
+        );
+
+        app.split_ratio = 0.7;
+        let _ = paint_split_frame(
+            &ctx,
+            &mut app,
+            1.3,
+            vec![egui::Event::Key {
+                key: egui::Key::Equals,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            (app.split_ratio - 0.5).abs() < 0.001,
+            "`=` resets split divider to 50/50, got {}",
+            app.split_ratio
+        );
+    }
+
+    #[test]
+    fn zen_hunk_jk_centers_the_whole_hunk_not_only_its_first_line() {
+        use std::fmt::Write as _;
+
+        // Build a diff with a 1-line first hunk and a 12-line second hunk, surrounded by enough
+        // context lines above and below that centering can move freely without clamping.
+        let mut diff = String::from("@@ -1,90 +1,102 @@\n");
+        for i in 1..=30 {
+            let _ = writeln!(diff, " top_{i}");
+        }
+        diff.push_str("-old_h1\n+new_h1\n");
+        for i in 32..=50 {
+            let _ = writeln!(diff, " mid_{i}");
+        }
+        for i in 1..=12 {
+            let _ = writeln!(diff, "+hunk2_line_{i}");
+        }
+        for i in 51..=90 {
+            let _ = writeln!(diff, " bot_{i}");
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: crate::diff::parse_unified(&diff),
+            fallback: false,
+        };
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 560.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+
+        paint(&mut app, 0.5);
+
+        // Enter Hunk level (hunk 0) then press J to jump to the 12-line hunk 1.
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        let (start_row, end_row) = app
+            .session
+            .as_ref()
+            .and_then(|s| s.scroll_row)
+            .expect("scroll_row range queued");
+        assert_eq!(
+            end_row - start_row,
+            11,
+            "12-line hunk queues full inclusive row span"
+        );
+
+        for step in 0..=12 {
+            paint(&mut app, 1.1 + f64::from(step) * 0.04);
+        }
+        let scroll_whole = app.code.scroll_offset.expect("scroll offset").y;
+
+        // Compare against centering only the hunk's first line (`start_row..=start_row`):
+        // centering the 12-line hunk must scroll roughly half the hunk's height further down
+        // (~5.5 rows * ~18px ≈ 100px) so the midpoint of the whole hunk sits at screen center.
+        app.session.as_mut().expect("session").scroll_row = Some((start_row, start_row));
+        app.session.as_mut().expect("session").scroll_policy = crate::ui::ScrollPolicy::Center;
+        for step in 0..=12 {
+            paint(&mut app, 2.0 + f64::from(step) * 0.04);
+        }
+        let scroll_first_only = app.code.scroll_offset.expect("scroll offset").y;
+        let delta = scroll_whole - scroll_first_only;
+        assert!(
+            delta > 60.0,
+            "centering the 12-line hunk should land ~half a hunk lower than centering only its first line (whole={scroll_whole}, first_only={scroll_first_only}, delta={delta})"
+        );
+    }
+
+    #[test]
+    fn zen_hunk_taller_than_viewport_aligns_near_hunk_start() {
+        use std::fmt::Write as _;
+
+        // 50-line hunk (~900px) in a 460px viewport is taller than the screen; jumping to it
+        // should align near the top of the hunk rather than hiding its first lines above the fold.
+        let mut diff = String::from("@@ -1,40 +1,90 @@\n");
+        for i in 1..=25 {
+            let _ = writeln!(diff, " before_{i}");
+        }
+        diff.push_str("-old_h1\n+new_h1\n");
+        for i in 27..=35 {
+            let _ = writeln!(diff, " mid_{i}");
+        }
+        for i in 1..=50 {
+            let _ = writeln!(diff, "+giant_hunk_line_{i}");
+        }
+        for i in 36..=40 {
+            let _ = writeln!(diff, " after_{i}");
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: crate::diff::parse_unified(&diff),
+            fallback: false,
+        };
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 460.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+
+        paint(&mut app, 0.5);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        let (start_row, end_row) = app
+            .session
+            .as_ref()
+            .and_then(|s| s.scroll_row)
+            .expect("giant hunk span");
+        assert_eq!(end_row - start_row, 49);
+
+        for step in 0..=12 {
+            paint(&mut app, 1.1 + f64::from(step) * 0.04);
+        }
+        let scroll_giant = app.code.scroll_offset.expect("scroll offset").y;
+
+        // First row of the giant hunk sits around row `start_row` (~37 * ~18px ≈ 666px).
+        // Aligning near its top keeps scroll_y <= start_y (never scrolling past the hunk's start).
+        let approx_start_y = crate::count_f32(crate::idx(start_row.saturating_sub(1))) * 18.0;
+        assert!(
+            scroll_giant <= approx_start_y + 20.0,
+            "giant hunk must not scroll its start line above the viewport (scroll_y={scroll_giant}, approx_start_y={approx_start_y})"
         );
     }
 }
