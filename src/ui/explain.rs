@@ -254,6 +254,20 @@ pub(super) fn place_call_path(panes: &mut ExplainPanes, pane: ExplainPane, path:
     }
 }
 
+/// Rebuild open call paths against `index` after background semantic analysis finishes.
+pub(super) fn refresh_call_paths(panes: &mut ExplainPanes, index: &crate::symbols::SymbolIndex) {
+    for slot in [&mut panes.current_path, &mut panes.before_path] {
+        let Some(view) = slot.as_ref() else {
+            continue;
+        };
+        if view.path.address.is_empty() {
+            continue;
+        }
+        let refreshed = index.call_path_for(&view.path.address);
+        *slot = Some(CallPathView::new(refreshed, index));
+    }
+}
+
 pub(super) fn call_path_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&CallPathView> {
     match pane {
         ExplainPane::Current => panes.current_path.as_ref(),

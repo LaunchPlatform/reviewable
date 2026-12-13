@@ -24,6 +24,7 @@ mod modules;
 mod occurrences;
 mod packed;
 mod resolve;
+mod rust_types;
 #[cfg(test)]
 mod tests;
 

@@ -2213,3 +2213,563 @@ fn index_repo_reports_progress_and_stops_promptly_when_cancelled() {
     assert!(!mid_stages.contains(&super::IndexStage::BuildingTree));
     assert!(!mid_stages.contains(&super::IndexStage::ResolvingModules));
 }
+
+#[test]
+fn typed_closure_and_struct_field_method_calls_appear_in_call_path() {
+    let state = "\
+pub struct NavState;
+impl NavState {
+    pub fn on_g_press(&mut self, _now: f64) {}
+}
+";
+    let story = "\
+use crate::state::NavState;
+struct Fixture {
+    nav: NavState,
+}
+impl Fixture {
+    fn apply_g(&mut self, now: f64) {
+        let _effect = self.with_ctx(|nav, _ctx| nav.on_g_press(now));
+    }
+    fn with_ctx<R>(&mut self, f: impl FnOnce(&mut NavState, &()) -> R) -> R {
+        f(&mut self.nav, &())
+    }
+    fn direct_field(&mut self, now: f64) {
+        self.nav.on_g_press(now);
+    }
+}
+fn unknown_receiver(other: u32, now: f64) {
+    other.on_g_press(now);
+}
+fn option_receiver(opt: Option<NavState>, now: f64) {
+    opt.on_g_press(now);
+}
+";
+    let temp = TempDir::with_files(
+        "call-path-closure-field",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "pub mod state;\nmod story;\n"),
+            ("src/state.rs", state),
+            ("src/story.rs", story),
+        ],
+    );
+    let index = index_repo_cached(&temp, None);
+    let on_g = symbol(&index, "on_g_press", "src/state.rs");
+    let apply_g = symbol(&index, "apply_g", "src/story.rs");
+    let direct = symbol(&index, "direct_field", "src/story.rs");
+    let unknown = symbol(&index, "unknown_receiver", "src/story.rs");
+    let option_fn = symbol(&index, "option_receiver", "src/story.rs");
+
+    let path = index.call_path_for(&on_g.address);
+    assert!(
+        path.chains
+            .iter()
+            .any(|chain| chain_has(chain, apply_g) && chain_ends(chain, on_g)),
+        "closure parameter typed via FnOnce must list apply_g as caller, got {path:?}"
+    );
+    assert!(
+        path.chains
+            .iter()
+            .any(|chain| chain_has(chain, direct) && chain_ends(chain, on_g)),
+        "self.nav struct field call must list direct_field as caller, got {path:?}"
+    );
+    assert!(
+        path.chains
+            .iter()
+            .all(|chain| !chain_has(chain, unknown) && !chain_has(chain, option_fn)),
+        "unknown or wrapper receivers must not falsely attach to NavState::on_g_press, got {path:?}"
+    );
+
+    let apply_sites = super::sites_for_edge(&index, &apply_g.address, &on_g.address);
+    assert!(
+        apply_sites
+            .iter()
+            .any(|site| site.text == "nav.on_g_press(" && site.path == "src/story.rs"),
+        "expected nav.on_g_press( call site, got {apply_sites:?}"
+    );
+    let field_sites = super::sites_for_edge(&index, &direct.address, &on_g.address);
+    assert!(
+        field_sites
+            .iter()
+            .any(|site| site.text == "self.nav.on_g_press(" && site.path == "src/story.rs"),
+        "expected self.nav.on_g_press( call site, got {field_sites:?}"
+    );
+
+    let call_line = line_of(
+        story,
+        "let _effect = self.with_ctx(|nav, _ctx| nav.on_g_press(now));",
+    );
+    let call_text = "        let _effect = self.with_ctx(|nav, _ctx| nav.on_g_press(now));";
+    let col = u32::try_from(call_text.find("on_g_press").unwrap()).unwrap();
+    let hit = index
+        .resolve_at_byte("on_g_press", "src/story.rs", call_line, col)
+        .expect("nav.on_g_press resolves");
+    assert_eq!(hit.best.address, on_g.address);
+    assert!(index.shows_toolbar(
+        "on_g_press",
+        "src/story.rs",
+        Some(call_line),
+        Some(col),
+        NameRole::Method
+    ));
+}
+
+#[test]
+fn semantic_links_feed_call_path_edge_sites_and_toolbar_for_unresolved_receivers() {
+    let state = "\
+pub struct NavState;
+impl NavState {
+    pub fn on_g_press(&mut self) {}
+}
+";
+    let caller = "\
+fn dynamic_caller() {
+    let items = vec![1, 2].clone();
+    let _ = items.iter().count();
+    make_nav().on_g_press();
+}
+";
+    let temp = TempDir::with_files(
+        "semantic-call-path",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "pub mod state;\nmod caller;\n"),
+            ("src/state.rs", state),
+            ("src/caller.rs", caller),
+        ],
+    );
+    let mut index = index_repo_cached(&temp, None);
+    let on_g = symbol(&index, "on_g_press", "src/state.rs").clone();
+    let dyn_caller = symbol(&index, "dynamic_caller", "src/caller.rs").clone();
+
+    assert!(
+        index.call_path_for(&on_g.address).chains.is_empty(),
+        "unknown return receiver stays unresolved before rust-analyzer runs"
+    );
+    assert!(
+        index
+            .semantic_queries()
+            .iter()
+            .any(|q| q.file == "src/caller.rs" && q.name == "on_g_press"),
+        "unresolved repo method call is queued for rust-analyzer"
+    );
+    assert!(
+        index
+            .semantic_queries()
+            .iter()
+            .all(|q| q.name != "clone" && q.name != "iter"),
+        "stdlib method calls with no indexed repo function do not waste semantic query budget"
+    );
+
+    let start = u32::try_from(caller.find("on_g_press").unwrap()).unwrap();
+    let end = start + u32::try_from("on_g_press".len()).unwrap();
+    index.set_semantic(vec![super::SemanticLink {
+        file: "src/caller.rs".to_owned(),
+        start,
+        end,
+        target_file: "src/state.rs".to_owned(),
+        target_line: on_g.start_line,
+        target_name: "on_g_press".to_owned(),
+    }]);
+
+    let path = index.call_path_for(&on_g.address);
+    assert!(
+        path.chains
+            .iter()
+            .any(|chain| chain_has(chain, &dyn_caller) && chain_ends(chain, &on_g)),
+        "semantic link must feed caller into call_path_for, got {path:?}"
+    );
+    let sites = super::sites_for_edge(&index, &dyn_caller.address, &on_g.address);
+    assert!(
+        sites
+            .iter()
+            .any(|site| site.path == "src/caller.rs" && site.callee == "on_g_press"),
+        "semantic link must produce call site for edge cycling, got {sites:?}"
+    );
+
+    let line = line_of(caller, "make_nav().on_g_press();");
+    let col = u32::try_from("    make_nav().on_g_press();".find("on_g_press").unwrap()).unwrap();
+    let resolved = index
+        .resolve_at_byte("on_g_press", "src/caller.rs", line, col)
+        .expect("semantic resolve");
+    assert_eq!(resolved.best.address, on_g.address);
+    assert!(resolved.best.is_function());
+    assert!(index.shows_toolbar(
+        "on_g_press",
+        "src/caller.rs",
+        Some(line),
+        Some(col),
+        NameRole::Method
+    ));
+
+    index.clear_semantic();
+    assert!(
+        index.call_path_for(&on_g.address).chains.is_empty(),
+        "clear_semantic removes semantic call edges"
+    );
+}
+
+#[test]
+fn rust_callback_forms_and_comments_resolve_typed_method_calls() {
+    let state = "pub struct NavState;\nimpl NavState { pub fn on_g_press(&mut self) {} }\n";
+    let helpers = "\
+use crate::state::NavState;
+pub trait Runner { fn run(&self, f: impl Fn(&mut NavState)); }
+pub struct Helper;
+impl Helper { pub fn with_nav(f: impl FnOnce(&mut NavState)) { f(&mut NavState); } }
+pub fn free_with_nav(f: impl FnOnce(&mut NavState)) { f(&mut NavState); }
+pub fn generic_bound<F: FnMut(&mut NavState)>(mut f: F) { f(&mut NavState); }
+pub fn where_bound<F>(f: F) where F: Fn(&mut NavState) { f(&mut NavState); }
+pub fn dyn_cb(f: &mut dyn FnMut(&mut NavState)) { f(&mut NavState); }
+pub fn fn_ptr(f: fn(&mut NavState)) { f(&mut NavState); }
+";
+    let callers = "\
+use crate::helpers::{self, Helper, dyn_cb, fn_ptr, free_with_nav, generic_bound, where_bound};
+use crate::state::NavState;
+fn call_generic() { generic_bound(|nav| nav.on_g_press()); }
+fn call_where() { where_bound(|nav| nav.on_g_press()); }
+fn call_dyn() { dyn_cb(&mut |nav| nav.on_g_press()); }
+fn call_fn_ptr() { fn_ptr(|nav| nav.on_g_press()); }
+fn call_free() { free_with_nav(|nav| nav.on_g_press()); }
+fn call_mod_qualified() { helpers::free_with_nav(|nav| nav.on_g_press()); }
+fn call_associated() { Helper::with_nav(|nav| nav.on_g_press()); }
+fn call_explicit_closure() { let _ = |nav: &mut NavState| nav.on_g_press(); }
+fn call_with_comments() {
+    free_with_nav(
+        // comment before closure
+        |/* leading */ nav| nav.on_g_press(),
+    );
+}
+fn run(_f: impl FnOnce(u32)) {}
+fn call_trait_name_collision() { run(|x| x.on_g_press()); }
+";
+    let temp = TempDir::with_files(
+        "rust-types-callbacks",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod state;\npub mod helpers;\nmod callers;\n",
+            ),
+            ("src/state.rs", state),
+            ("src/helpers.rs", helpers),
+            ("src/callers.rs", callers),
+        ],
+    );
+    let index = index_repo_cached(&temp, None);
+    let on_g = symbol(&index, "on_g_press", "src/state.rs");
+    let path = index.call_path_for(&on_g.address);
+
+    for name in [
+        "call_generic",
+        "call_where",
+        "call_dyn",
+        "call_fn_ptr",
+        "call_free",
+        "call_mod_qualified",
+        "call_associated",
+        "call_explicit_closure",
+        "call_with_comments",
+    ] {
+        let caller = symbol(&index, name, "src/callers.rs");
+        let sites = super::sites_for_edge(&index, &caller.address, &on_g.address);
+        assert!(
+            sites.iter().any(|site| site.callee == "on_g_press"),
+            "expected {name} to have a resolved call site to on_g_press, got {sites:?}"
+        );
+    }
+    assert!(path.chains.len() >= 8, "got {path:?}");
+
+    let collision = symbol(&index, "call_trait_name_collision", "src/callers.rs");
+    assert!(
+        super::sites_for_edge(&index, &collision.address, &on_g.address).is_empty()
+            && path.chains.iter().all(|chain| !chain_has(chain, collision)),
+        "trait Runner::run must not leak NavState into free fn run"
+    );
+}
+
+#[test]
+fn rust_receivers_self_turbofish_let_else_and_nested_fields_resolve() {
+    let state = "\
+pub struct NavState;
+impl NavState {
+    pub fn on_g_press<T>(&self) {}
+    pub fn ping(&self) {}
+    pub fn other_self(&self, other: &Self) {
+        other.ping();
+    }
+    pub fn with_self(&self, f: impl FnOnce(&Self)) {
+        f(self);
+    }
+    pub fn call_with_self(&self) {
+        self.with_self(|s| s.ping());
+    }
+}
+pub struct Inner {
+    pub nav: NavState,
+}
+pub struct Outer {
+    pub inner: Inner,
+}
+impl Outer {
+    pub fn via_nested_and_turbofish(&self) {
+        self.inner.nav.on_g_press::<u32>();
+    }
+    pub fn via_let_else(&self, opt: Option<u32>) {
+        let Some(_) = opt else {
+            (&self.inner.nav).ping();
+            return;
+        };
+    }
+}
+";
+    let callers = "\
+use crate::state::NavState;
+pub trait Marker {}
+fn via_let_and_literal(mut p: NavState, opt: Option<&dyn Marker>) {
+    let local: NavState = p;
+    local.ping();
+    let lit = NavState {};
+    lit.ping();
+    let _ = opt;
+    // Explicit non-nominal type annotation must NOT fall back to RHS `NavState`.
+    let dyn_ref: &dyn Marker = &lit;
+    dyn_ref.ping();
+    let _ = &mut p;
+}
+";
+    let temp = TempDir::with_files(
+        "rust-types-receivers",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "pub mod state;\nmod callers;\n"),
+            ("src/state.rs", state),
+            ("src/callers.rs", callers),
+        ],
+    );
+    let index = index_repo_cached(&temp, None);
+    let on_g = symbol(&index, "on_g_press", "src/state.rs");
+    let ping = symbol(&index, "ping", "src/state.rs");
+
+    let on_g_path = index.call_path_for(&on_g.address);
+    let turbo = symbol(&index, "via_nested_and_turbofish", "src/state.rs");
+    assert!(
+        on_g_path
+            .chains
+            .iter()
+            .any(|chain| chain_has(chain, turbo) && chain_ends(chain, on_g)),
+        "nested field + turbofish method call must resolve, got {on_g_path:?}"
+    );
+
+    let ping_path = index.call_path_for(&ping.address);
+    for (name, file) in [
+        ("other_self", "src/state.rs"),
+        ("call_with_self", "src/state.rs"),
+        ("via_let_else", "src/state.rs"),
+        ("via_let_and_literal", "src/callers.rs"),
+    ] {
+        let caller = symbol(&index, name, file);
+        assert!(
+            ping_path
+                .chains
+                .iter()
+                .any(|chain| chain_has(chain, caller) && chain_ends(chain, ping)),
+            "expected {name} in call path for ping, got {ping_path:?}"
+        );
+    }
+
+    // Confirm `dyn_ref.ping()` was NOT attributed to `NavState::ping`.
+    let caller_fn = symbol(&index, "via_let_and_literal", "src/callers.rs");
+    let sites = super::sites_for_edge(&index, &caller_fn.address, &ping.address);
+    assert!(
+        sites.iter().all(|site| !site.text.contains("dyn_ref")),
+        "explicit &dyn Marker annotation must not fall back to RHS NavState, got {sites:?}"
+    );
+    assert_eq!(sites.len(), 2, "only local.ping() and lit.ping() resolve");
+}
+
+#[test]
+fn rust_pattern_and_nested_fn_shadowing_prevent_false_method_callers() {
+    let state = "pub struct NavState;\nimpl NavState { pub fn on_g_press(&self) {} }\n";
+    let shadowing = "\
+use crate::state::NavState;
+fn shadow_tuple(nav: NavState) { let (nav, _) = (1u32, 2u32); nav.on_g_press(); }
+fn shadow_for(nav: NavState, items: &[u32]) { for nav in items { nav.on_g_press(); } let _ = nav; }
+fn shadow_if_let(nav: NavState, opt: Option<u32>) {
+    if let Some(nav) = opt { nav.on_g_press(); }
+    let _ = nav;
+}
+fn shadow_if_let_else_keeps_outer(nav: NavState, opt: Option<u32>) {
+    if let Some(nav) = opt { let _ = nav; } else { nav.on_g_press(); }
+}
+fn shadow_while_let(nav: NavState, opt: Option<u32>) {
+    while let Some(nav) = opt { nav.on_g_press(); break; }
+    let _ = nav;
+}
+fn shadow_match(nav: NavState, opt: Option<u32>) {
+    match opt { Some(nav) => nav.on_g_press(), None => {} }
+    let _ = nav;
+}
+fn shadow_nested_fn(nav: NavState) {
+    fn inner() { let nav = 0u32; nav.on_g_press(); }
+    fn inner_without_local() { nav.on_g_press(); }
+    let _ = (nav, inner, inner_without_local);
+}
+";
+    let temp = TempDir::with_files(
+        "rust-types-shadow",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "pub mod state;\nmod shadowing;\n"),
+            ("src/state.rs", state),
+            ("src/shadowing.rs", shadowing),
+        ],
+    );
+    let index = index_repo_cached(&temp, None);
+    let on_g = symbol(&index, "on_g_press", "src/state.rs");
+    let path = index.call_path_for(&on_g.address);
+
+    for shadowed in [
+        "shadow_tuple",
+        "shadow_for",
+        "shadow_if_let",
+        "shadow_while_let",
+        "shadow_match",
+        "shadow_nested_fn",
+        "inner",
+        "inner_without_local",
+    ] {
+        let func = symbol(&index, shadowed, "src/shadowing.rs");
+        assert!(
+            path.chains.iter().all(|chain| !chain_has(chain, func)),
+            "{shadowed} must not falsely resolve shadowed/out-of-scope nav, got {path:?}"
+        );
+    }
+
+    let else_keeps = symbol(&index, "shadow_if_let_else_keeps_outer", "src/shadowing.rs");
+    assert!(
+        path.chains
+            .iter()
+            .any(|chain| chain_has(chain, else_keeps) && chain_ends(chain, on_g)),
+        "else branch of if-let keeps outer nav: NavState binding, got {path:?}"
+    );
+}
+
+#[test]
+fn ambiguous_type_name_refuses_cross_file_method_resolution() {
+    let ambig_a = "\
+pub struct Dup;
+impl Dup { pub fn unique_method(&self) {} }
+pub fn same_file_dup(d: Dup) { d.unique_method(); }
+";
+    let ambig_b = "pub struct Dup;\n";
+    let ambig_caller =
+        "use crate::ambig_a::Dup;\npub fn cross_file_dup(d: Dup) { d.unique_method(); }\n";
+    let temp = TempDir::with_files(
+        "rust-types-ambig",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "pub mod ambig_a;\npub mod ambig_b;\nmod ambig_caller;\n",
+            ),
+            ("src/ambig_a.rs", ambig_a),
+            ("src/ambig_b.rs", ambig_b),
+            ("src/ambig_caller.rs", ambig_caller),
+        ],
+    );
+    let index = index_repo_cached(&temp, None);
+    let dup_method = symbol(&index, "unique_method", "src/ambig_a.rs");
+    let dup_path = index.call_path_for(&dup_method.address);
+    let same_file = symbol(&index, "same_file_dup", "src/ambig_a.rs");
+    let cross_file = symbol(&index, "cross_file_dup", "src/ambig_caller.rs");
+    assert!(
+        dup_path
+            .chains
+            .iter()
+            .any(|chain| chain_has(chain, same_file) && chain_ends(chain, dup_method)),
+        "same-file call on Dup resolves"
+    );
+    assert!(
+        dup_path
+            .chains
+            .iter()
+            .all(|chain| !chain_has(chain, cross_file)),
+        "cross-file call on ambiguous type name Dup must stay unresolved, got {dup_path:?}"
+    );
+}
+
+#[test]
+fn semantic_non_function_span_overrides_syntax_resolved_call() {
+    let state = "\
+pub struct NavState;
+impl NavState {
+    pub fn on_g_press(&self) {}
+}
+pub struct TargetType;
+";
+    let caller = "\
+use crate::state::NavState;
+fn run(nav: NavState) {
+    nav.on_g_press();
+}
+";
+    let temp = TempDir::with_files(
+        "semantic-overrides-syntax",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "pub mod state;\nmod caller;\n"),
+            ("src/state.rs", state),
+            ("src/caller.rs", caller),
+        ],
+    );
+    let mut index = index_repo_cached(&temp, None);
+    let on_g = symbol(&index, "on_g_press", "src/state.rs").clone();
+    let target_type = index
+        .symbols
+        .iter()
+        .find(|sym| sym.name == "TargetType" && sym.path == "src/state.rs")
+        .expect("TargetType indexed")
+        .clone();
+    assert!(
+        !index.call_path_for(&on_g.address).chains.is_empty(),
+        "syntax pass resolves nav.on_g_press() before semantic override"
+    );
+
+    let start = u32::try_from(caller.find("on_g_press").unwrap()).unwrap();
+    let end = start + u32::try_from("on_g_press".len()).unwrap();
+    index.set_semantic(vec![super::SemanticLink {
+        file: "src/caller.rs".to_owned(),
+        start,
+        end,
+        target_file: "src/state.rs".to_owned(),
+        target_line: target_type.start_line,
+        target_name: "TargetType".to_owned(),
+    }]);
+    assert!(
+        index.call_path_for(&on_g.address).chains.is_empty(),
+        "semantic non-function resolution must override syntax call edge"
+    );
+}

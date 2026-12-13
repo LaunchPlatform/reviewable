@@ -10,6 +10,7 @@ use super::Symbol;
 use super::SymbolIndex;
 use super::call_targets_symbol;
 use super::origin_is;
+use super::same_symbol;
 
 /// One call of `callee` inside a function body. The text is the call
 /// (`self.show_cursor(`, `Type::show_cursor(`), not the callee's definition.
@@ -92,6 +93,26 @@ fn sites_between(index: &SymbolIndex, caller: &Symbol, target: &Symbol) -> Vec<L
             sites.push(located);
         }
     }
+    for call in index.extra_calls() {
+        let Some(call_caller) = index.symbols.get(call.caller_index) else {
+            continue;
+        };
+        let Some(call_target) = index.symbols.get(call.target_index) else {
+            continue;
+        };
+        if !same_symbol(call_caller, caller) || !same_symbol(call_target, target) {
+            continue;
+        }
+        let Some(located) = located_call(source, caller, call.start, call.end, &target.name) else {
+            continue;
+        };
+        if !sites.iter().any(|site: &LocatedCall| {
+            site.line == located.line && site.start_col == located.start_col
+        }) {
+            sites.push(located);
+        }
+    }
+    sites.sort_by_key(|site| (site.line, site.start_col));
     sites
 }
 
