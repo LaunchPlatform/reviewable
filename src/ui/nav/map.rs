@@ -1,6 +1,7 @@
 //! Floating component-only navigation minimap HUD with a 3D rolling-wheel center card.
 
 use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::PI;
 
 use super::EdgeOverflow;
 use super::KeyFlashView;
@@ -412,8 +413,14 @@ fn paint_left_ancestors(
     }
 }
 
-/// Paints the big stationary center card with Z-space view tabs peeking behind its top edge
+/// Paints the big center card with Z-space view tabs peeking behind its top edge
 /// and a smooth 3D-perspective rolling wheel inside the frame.
+///
+/// On `Tab` / `Shift+Tab`, the Z-stack animates smoothly in depth:
+/// - `Tab` (`Next`): the outgoing front card recedes deeper into Z-space and fades away while the
+///   next card glides forward into focus.
+/// - `Shift+Tab` (`Prev`): the existing deck shifts one layer deeper while the incoming card drops
+///   onto the front of the stack and clears from translucent to opaque.
 fn paint_center_wheel_card(
     ui: &mut egui::Ui,
     model: &NavMapModel<'_>,
@@ -421,20 +428,22 @@ fn paint_center_wheel_card(
     layout: &SpatialLayout,
     events: &mut Vec<NavMapEvent>,
 ) {
-    let tab_settle = view_stack_settle(model.transition);
+    let z_motion = view_stack_motion(model.transition);
     if let Some(stack) = &model.view_stack {
         paint_recessed_z_tabs(
             ui,
             layout.center_rect,
             stack,
             model.key_flash,
-            tab_settle,
+            z_motion,
             palette,
             events,
         );
     }
 
-    let rect = layout.center_rect;
+    let (rect, front_alpha) = animated_front_card_frame(layout.center_rect, z_motion);
+    let card_palette = Palette::new(palette.opacity * front_alpha);
+
     let tab_flash = flash_strength(model.key_flash, NavKey::Tab)
         .max(flash_strength(model.key_flash, NavKey::ShiftTab));
     let level_flash =
@@ -446,17 +455,21 @@ fn paint_center_wheel_card(
     painter.rect_filled(
         rect.expand(3.0).translate(egui::vec2(0.0, 6.0)),
         15.0,
-        palette.shadow,
+        card_palette.shadow,
     );
     if border_boost > 0.01 {
         painter.rect_filled(
             rect.expand(3.0),
             14.0,
-            Palette::faded(palette.accent, border_boost * 0.20),
+            Palette::faded(card_palette.accent, border_boost * 0.20),
         );
     }
-    let border = lerp_color(palette.wheel_border, palette.accent, border_boost * 0.8);
-    painter.rect_filled(rect, 12.0, palette.wheel_bg);
+    let border = lerp_color(
+        card_palette.wheel_border,
+        card_palette.accent,
+        border_boost * 0.8,
+    );
+    painter.rect_filled(rect, 12.0, card_palette.wheel_bg);
     painter.rect_stroke(
         rect,
         12.0,
@@ -470,7 +483,13 @@ fn paint_center_wheel_card(
             rect.min,
             egui::pos2(rect.right(), rect.top() + CENTER_HEADER_HEIGHT),
         );
-        paint_center_view_header(painter, header_rect, &stack.current, tab_flash, palette);
+        paint_center_view_header(
+            painter,
+            header_rect,
+            &stack.current,
+            tab_flash,
+            &card_palette,
+        );
         header_rect.bottom() + 2.0
     } else {
         rect.top() + 8.0
@@ -480,7 +499,7 @@ fn paint_center_wheel_card(
         egui::pos2(rect.left() + 8.0, wheel_top),
         egui::pos2(rect.right() - 8.0, rect.bottom() - 8.0),
     );
-    paint_rolling_wheel(ui, wheel_rect, model, palette, events);
+    paint_rolling_wheel(ui, wheel_rect, model, &card_palette, events);
 }
 
 fn paint_center_view_header(
@@ -493,11 +512,20 @@ fn paint_center_view_header(
     let dot_center = egui::pos2(header_rect.left() + 16.0, header_rect.center().y);
     painter.circle_filled(dot_center, 3.5 + tab_flash * 1.0, palette.accent);
     let label_color = lerp_color(palette.accent, palette.text_strong, tab_flash * 0.5);
-    painter.text(
-        egui::pos2(header_rect.left() + 26.0, header_rect.center().y),
-        egui::Align2::LEFT_CENTER,
+    let max_w = (header_rect.width() - 38.0).max(40.0);
+    let galley = layout_single_line(
+        painter,
         active_view,
         egui::FontId::proportional(12.0),
+        label_color,
+        max_w,
+    );
+    painter.galley(
+        egui::pos2(
+            header_rect.left() + 26.0,
+            header_rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
         label_color,
     );
     painter.line_segment(
@@ -630,8 +658,9 @@ fn paint_wheel_slot(
         Palette::faded(palette.text_strong, alpha * 0.88)
     };
 
-    let title_galley = clipped.layout(
-        node.title.clone(),
+    let title_galley = layout_single_line(
+        clipped,
+        &node.title,
         egui::FontId::proportional(font_size),
         title_color,
         row_w,
@@ -639,8 +668,9 @@ fn paint_wheel_slot(
     let show_detail = depth > 0.82 && node.detail.is_some();
     if show_detail && let Some(detail) = &node.detail {
         let detail_color = Palette::faded(palette.text_muted, alpha * 0.92);
-        let detail_galley = clipped.layout(
-            detail.clone(),
+        let detail_galley = layout_single_line(
+            clipped,
+            detail,
             egui::FontId::proportional(11.0),
             detail_color,
             row_w,
@@ -758,11 +788,11 @@ fn rolling_wheel_phase(transition: Option<TransitionView>) -> f32 {
     let Some(tr) = transition else {
         return 0.0;
     };
-    let rem = (1.0 - tr.eased).clamp(0.0, 1.0);
+    let rem = 1.0 - spring_out(tr.progress);
     match tr.kind {
-        // J (next): incoming current item starts below (+1) and rolls smoothly up to 0.
+        // J (next): incoming current item starts below (+1) and springs briskly up to 0.
         TransitionKind::SiblingNext => rem,
-        // K (prev): incoming current item starts above (-1) and rolls smoothly down to 0.
+        // K (prev): incoming current item starts above (-1) and springs briskly down to 0.
         TransitionKind::SiblingPrev => -rem,
         _ => 0.0,
     }
@@ -774,21 +804,63 @@ fn level_crossfade(transition: Option<TransitionView>) -> f32 {
     };
     match tr.kind {
         TransitionKind::LevelIn | TransitionKind::LevelOut => {
-            0.35 + 0.65 * tr.eased.clamp(0.0, 1.0)
+            0.25 + 0.75 * ease_out_quart(tr.progress)
         }
         _ => 1.0,
     }
 }
 
-fn view_stack_settle(transition: Option<TransitionView>) -> f32 {
-    let Some(tr) = transition else {
-        return 0.0;
+#[derive(Clone, Copy)]
+struct ZStackMotion {
+    step: ViewStep,
+    progress: f32,
+}
+
+fn view_stack_motion(transition: Option<TransitionView>) -> Option<ZStackMotion> {
+    let tr = transition?;
+    let TransitionKind::ViewSwitch(step) = tr.kind else {
+        return None;
     };
-    let rem = (1.0 - tr.eased).clamp(0.0, 1.0);
-    match tr.kind {
-        TransitionKind::ViewSwitch(ViewStep::Next) => 7.0 * rem,
-        TransitionKind::ViewSwitch(ViewStep::Prev) => -7.0 * rem,
-        _ => 0.0,
+    Some(ZStackMotion {
+        step,
+        progress: tr.progress.clamp(0.0, 1.0),
+    })
+}
+
+/// Projects a continuous Z-depth (`0.0` = front active card, `1.0+` = deeper behind,
+/// negative = elevated slightly closer in front) into a perspective-shifted card rect.
+fn z_card_rect(front: egui::Rect, depth: f32) -> egui::Rect {
+    let inset_x = STACK_INSET_STEP_X * depth;
+    let shift_y = -STACK_PEEK_STEP_Y * depth;
+    let shrink_h = (front.height() * 0.045 * depth).clamp(-14.0, 26.0);
+    egui::Rect::from_min_max(
+        egui::pos2(front.left() + inset_x, front.top() + shift_y),
+        egui::pos2(front.right() - inset_x, front.bottom() + shift_y - shrink_h),
+    )
+}
+
+/// Computes the animated front card frame and clarity alpha during a `Tab` / `Shift+Tab` switch.
+fn animated_front_card_frame(base: egui::Rect, motion: Option<ZStackMotion>) -> (egui::Rect, f32) {
+    let Some(m) = motion else {
+        return (base, 1.0);
+    };
+    let clarity = ease_out_quart(m.progress);
+    match m.step {
+        // Tab: incoming card steps forward from depth 1 -> 0 with a lively spring settle.
+        ViewStep::Next => {
+            let k = ease_out_back(m.progress, 1.45);
+            let depth = 1.0 - k;
+            let alpha = (0.68 + 0.32 * clarity).clamp(0.0, 1.0);
+            (z_card_rect(base, depth), alpha)
+        }
+        // Shift+Tab: new card drops down onto the front of the stack from translucent to crystal clear.
+        ViewStep::Prev => {
+            let k = ease_out_back(m.progress, 1.65);
+            let rem = 1.0 - k;
+            let drop_rect = z_card_rect(base, -0.55 * rem).translate(egui::vec2(0.0, -24.0 * rem));
+            let alpha = (0.08 + 0.92 * clarity).clamp(0.0, 1.0);
+            (drop_rect, alpha)
+        }
     }
 }
 
@@ -797,52 +869,136 @@ fn paint_recessed_z_tabs(
     front_rect: egui::Rect,
     stack: &ViewStack,
     key_flash: Option<KeyFlashView>,
-    settle_dy: f32,
+    motion: Option<ZStackMotion>,
     palette: &Palette,
     events: &mut Vec<NavMapEvent>,
 ) {
+    let count = stack.behind.len();
+    if count == 0 {
+        return;
+    }
+
+    // On `Tab` (Next), the previous front card cycled to the back (`stack.behind.last()`).
+    // Paint it receding deeper behind the stack while smoothly fading out to zero alpha.
+    if let Some(m) = motion
+        && m.step == ViewStep::Next
+        && let Some(departing) = stack.behind.last()
+    {
+        let k = ease_out_back(m.progress, 1.15);
+        let clarity = ease_out_quart(m.progress);
+        let target_depth = narrow_f32(count) + 0.95;
+        let depth = target_depth * k;
+        let ghost_alpha = ((1.0 - clarity) * 0.85).clamp(0.0, 1.0);
+        if ghost_alpha > 0.02 {
+            let ghost_rect = z_card_rect(front_rect, depth);
+            paint_z_tab_card(
+                ui,
+                ghost_rect,
+                departing,
+                ghost_alpha,
+                0.0,
+                palette,
+                None,
+                events,
+            );
+        }
+    }
+
     // Draw furthest Z-card first so closer tabs layer naturally in front of deeper ones.
     for (idx, tab) in stack.behind.iter().enumerate().rev() {
-        let depth = narrow_f32(idx + 1);
-        let inset_x = STACK_INSET_STEP_X * depth;
-        let peek_y = STACK_PEEK_STEP_Y * depth + settle_dy * (depth * 0.5);
-        let card_rect = egui::Rect::from_min_max(
-            egui::pos2(front_rect.left() + inset_x, front_rect.top() - peek_y),
-            egui::pos2(front_rect.right() - inset_x, front_rect.top() + 14.0),
-        );
-        let depth_fade = if idx == 0 { 0.90 } else { 0.68 };
+        let rest_depth = narrow_f32(idx + 1);
+        let rest_fade = if idx == 0 { 0.90 } else { 0.68 };
+        let (depth, depth_fade) = match motion {
+            Some(m) if m.step == ViewStep::Next => {
+                let k = ease_out_back(m.progress, 1.35);
+                let clarity = ease_out_quart(m.progress);
+                if idx + 1 == count {
+                    // Newly deepest tab fades cleanly in at its resting back lip.
+                    (rest_depth + 0.35 * (1.0 - k), rest_fade * clarity)
+                } else {
+                    // Remaining behind cards step smoothly forward one depth layer.
+                    let from_depth = rest_depth + 1.0;
+                    let d = from_depth + (rest_depth - from_depth) * k;
+                    let f = 0.64 + (rest_fade - 0.64) * clarity;
+                    (d, f)
+                }
+            }
+            Some(m) if m.step == ViewStep::Prev => {
+                let k = ease_out_back(m.progress, 1.45);
+                let clarity = ease_out_quart(m.progress);
+                // Every existing card pushes one layer deeper (0 -> 1, 1 -> 2, ...).
+                let from_depth = rest_depth - 1.0;
+                let d = from_depth + (rest_depth - from_depth) * k;
+                let from_fade = if idx == 0 { 1.0 } else { 0.90 };
+                let f = from_fade + (rest_fade - from_fade) * clarity;
+                (d, f)
+            }
+            _ => (rest_depth, rest_fade),
+        };
+        if depth_fade <= 0.02 {
+            continue;
+        }
+        let card_rect = z_card_rect(front_rect, depth);
         let flash = flash_strength(key_flash, tab.key);
-        let fill = lerp_color(
-            Palette::faded(palette.stack_bg, depth_fade),
-            palette.wheel_bg,
-            flash * 0.65,
-        );
-        let border = lerp_color(
-            Palette::faded(palette.stack_border, depth_fade),
-            palette.accent,
-            flash * 0.85,
-        );
-
-        let painter = ui.painter();
-        painter.rect_filled(
-            card_rect.translate(egui::vec2(0.0, 3.0)),
-            10.0,
-            Palette::faded(palette.shadow, depth_fade * 0.6),
-        );
-        painter.rect_filled(card_rect, 10.0, fill);
-        painter.rect_stroke(
+        paint_z_tab_card(
+            ui,
             card_rect,
-            10.0,
-            egui::Stroke::new(1.0 + flash * 0.5, border),
-            egui::StrokeKind::Inside,
+            tab,
+            depth_fade,
+            flash,
+            palette,
+            Some(idx),
+            events,
         );
+    }
+}
 
-        let lip_rect = egui::Rect::from_min_max(
-            card_rect.min,
-            egui::pos2(card_rect.right(), card_rect.top() + STACK_PEEK_STEP_Y),
-        );
-        paint_stacked_tab_lip(painter, lip_rect, tab, depth_fade, flash, palette);
+#[expect(
+    clippy::too_many_arguments,
+    reason = "paints one recessed Z-stack view card and handles clicks on its exposed top lip"
+)]
+fn paint_z_tab_card(
+    ui: &mut egui::Ui,
+    card_rect: egui::Rect,
+    tab: &StackedViewTab,
+    depth_fade: f32,
+    flash: f32,
+    palette: &Palette,
+    interactive_idx: Option<usize>,
+    events: &mut Vec<NavMapEvent>,
+) {
+    let fill = lerp_color(
+        Palette::faded(palette.stack_bg, depth_fade),
+        palette.wheel_bg,
+        flash * 0.65,
+    );
+    let border = lerp_color(
+        Palette::faded(palette.stack_border, depth_fade),
+        palette.accent,
+        flash * 0.85,
+    );
 
+    let painter = ui.painter();
+    painter.rect_filled(
+        card_rect.translate(egui::vec2(0.0, 3.0)),
+        10.0,
+        Palette::faded(palette.shadow, depth_fade * 0.6),
+    );
+    painter.rect_filled(card_rect, 10.0, fill);
+    painter.rect_stroke(
+        card_rect,
+        10.0,
+        egui::Stroke::new(1.0 + flash * 0.5, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let lip_rect = egui::Rect::from_min_max(
+        card_rect.min,
+        egui::pos2(card_rect.right(), card_rect.top() + STACK_PEEK_STEP_Y),
+    );
+    paint_stacked_tab_lip(painter, lip_rect, tab, depth_fade, flash, palette);
+
+    if let Some(idx) = interactive_idx {
         let response = ui.interact(
             lip_rect,
             ui.make_persistent_id(("nav-z-tab", idx, tab.label.as_str())),
@@ -885,8 +1041,9 @@ fn paint_stacked_tab_lip(
         flash * 0.5,
     );
     let max_label_w = (lip_rect.width() - badge_w - 26.0).max(48.0);
-    let galley = painter.layout(
-        tab.label.clone(),
+    let galley = layout_single_line(
+        painter,
+        &tab.label,
         egui::FontId::proportional(11.5),
         text_color,
         max_label_w,
@@ -1143,8 +1300,9 @@ fn paint_node_pill<Id: std::hash::Hash + std::fmt::Debug>(
 
     let max_text_w = (rect.right() - content_left - 10.0).max(28.0);
     let title_color = Palette::faded(props.palette.text_strong, props.fade);
-    let title_galley = painter.layout(
-        props.node.title.clone(),
+    let title_galley = layout_single_line(
+        painter,
+        &props.node.title,
         egui::FontId::proportional(13.0),
         title_color,
         max_text_w,
@@ -1154,17 +1312,19 @@ fn paint_node_pill<Id: std::hash::Hash + std::fmt::Debug>(
         && rect.height() >= 42.0
     {
         let detail_color = Palette::faded(props.palette.text_muted, props.fade);
-        let detail_galley = painter.layout(
-            detail.clone(),
+        let detail_galley = layout_single_line(
+            painter,
+            detail,
             egui::FontId::proportional(10.5),
             detail_color,
             max_text_w,
         );
-        let total_h = title_galley.size().y + detail_galley.size().y + 2.0;
+        let title_h = title_galley.size().y;
+        let total_h = title_h + detail_galley.size().y + 2.0;
         let top_y = rect.center().y - total_h * 0.5;
         painter.galley(egui::pos2(content_left, top_y), title_galley, title_color);
         painter.galley(
-            egui::pos2(content_left, top_y + 18.0),
+            egui::pos2(content_left, top_y + title_h + 2.0),
             detail_galley,
             detail_color,
         );
@@ -1242,6 +1402,57 @@ fn paint_keycap(
         text_color,
     );
     width
+}
+
+/// Single-line text layout clipped to `max_width` with a crisp ellipsis so pill titles and
+/// subtitles never wrap across multiple rows or collide with each other.
+fn layout_single_line(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font, color),
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(12.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// Damped spring curve (`0.0 -> 1.0`) with a brisk launch and gentle ~4% tactile settle
+/// for the rolling picker wheel.
+fn spring_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let raw = 1.0 - (-7.5 * t).exp() * (t * 1.45 * PI).cos();
+    let end = 1.0 - (-7.5_f32).exp() * (1.45 * PI).cos();
+    raw / end
+}
+
+/// Lively ease-out-back curve (`0.0 -> 1.0`) with a crisp settle overshoot for Z-stack cards.
+fn ease_out_back(t: f32, overshoot: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let c3 = overshoot + 1.0;
+    let u = t - 1.0;
+    1.0 + c3 * u * u * u + overshoot * u * u
+}
+
+/// Fast, non-overshooting ease-out-quart curve (`0.0 -> 1.0`) for alpha clarity transitions.
+fn ease_out_quart(t: f32) -> f32 {
+    let inv = (1.0 - t.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    1.0 - inv * inv * inv * inv
 }
 
 fn flash_strength(flash: Option<KeyFlashView>, key: NavKey) -> f32 {
@@ -1341,5 +1552,73 @@ mod tests {
             rect.bottom() > anchor.bottom() - 48.0 && rect.bottom() <= anchor.bottom(),
             "anchored near bottom edge: {rect:?}"
         );
+    }
+
+    #[test]
+    fn long_branch_pill_title_elides_to_single_line_without_wrapping() {
+        let egui_ctx = egui::Context::default();
+        let input = egui::RawInput::default();
+        let mut rows = 0;
+        let output = egui_ctx.run_ui(input, |ui| {
+            let galley = super::layout_single_line(
+                ui.painter(),
+                "PR cursor/sidebar-shorthand-extra-long-branch-name",
+                egui::FontId::proportional(13.0),
+                egui::Color32::WHITE,
+                110.0,
+            );
+            rows = galley.rows.len();
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(
+            rows, 1,
+            "ancestor pill title must stay on one line so it never overlaps the subtitle"
+        );
+    }
+
+    #[test]
+    fn z_stack_motion_drops_in_on_prev_and_advances_forward_on_next() {
+        let base = egui::Rect::from_min_size(egui::pos2(200.0, 300.0), egui::vec2(340.0, 198.0));
+
+        // Tab (Next): starts recessed (narrower, higher, slightly dimmer) and settles onto base.
+        let (next_start, next_alpha_start) = super::animated_front_card_frame(
+            base,
+            Some(super::ZStackMotion {
+                step: super::ViewStep::Next,
+                progress: 0.0,
+            }),
+        );
+        assert!(next_start.width() < base.width());
+        assert!(next_start.top() < base.top());
+        assert!(next_alpha_start < 0.85);
+        let (next_end, next_alpha_end) = super::animated_front_card_frame(
+            base,
+            Some(super::ZStackMotion {
+                step: super::ViewStep::Next,
+                progress: 1.0,
+            }),
+        );
+        assert!((next_end.left() - base.left()).abs() < 0.1);
+        assert!((next_alpha_end - 1.0).abs() < 0.01);
+
+        // Shift+Tab (Prev): new card drops down from translucent to crisp opaque onto base.
+        let (prev_start, prev_alpha_start) = super::animated_front_card_frame(
+            base,
+            Some(super::ZStackMotion {
+                step: super::ViewStep::Prev,
+                progress: 0.0,
+            }),
+        );
+        assert!(prev_start.top() < base.top());
+        assert!(prev_alpha_start < 0.25);
+        let (prev_end, prev_alpha_end) = super::animated_front_card_frame(
+            base,
+            Some(super::ZStackMotion {
+                step: super::ViewStep::Prev,
+                progress: 1.0,
+            }),
+        );
+        assert!((prev_end.top() - base.top()).abs() < 0.1);
+        assert!((prev_alpha_end - 1.0).abs() < 0.01);
     }
 }

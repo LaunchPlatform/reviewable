@@ -11,9 +11,9 @@ const AUTO_HIDE_FADE_IN_SECS: f64 = 0.14;
 /// How long a keystroke stays highlighted before fading back to rest.
 const KEY_FLASH_SECS: f64 = 0.45;
 /// Duration of a level or sibling rolling-wheel transition.
-const MOVE_TRANSITION_SECS: f64 = 0.22;
+const MOVE_TRANSITION_SECS: f64 = 0.28;
 /// Duration of a Tab view-switch Z-stack transition.
-const VIEW_TRANSITION_SECS: f64 = 0.24;
+const VIEW_TRANSITION_SECS: f64 = 0.36;
 /// Maximum delay between two `g` presses to trigger `gg` (jump to top).
 const GG_CHORD_SECS: f64 = 0.55;
 /// Half-page step size for `Ctrl+D` / `Ctrl+U` in whole-file line view.
@@ -278,6 +278,8 @@ pub(in crate::ui) enum TransitionKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct TransitionView {
     pub(in crate::ui) kind: TransitionKind,
+    /// Linear progress in `0.0..=1.0` (`0.0` at start, `1.0` settled).
+    pub(in crate::ui) progress: f32,
     /// Eased progress in `0.0..=1.0` (`0.0` at start, `1.0` settled).
     pub(in crate::ui) eased: f32,
 }
@@ -719,6 +721,7 @@ impl NavState {
         let raw = narrow_f32((elapsed / tr.duration).clamp(0.0, 1.0));
         Some(TransitionView {
             kind: tr.kind,
+            progress: raw,
             eased: ease_out_cubic(raw),
         })
     }
