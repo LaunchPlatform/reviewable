@@ -178,12 +178,8 @@ pub(super) fn scroll_document(
     let mut area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
-    let instant = scroll.jump.is_some_and(|req| {
-        matches!(req.motion, crate::ui::ScrollMotion::Land { .. })
-    });
-    if instant
-        && let Some(req) = scroll.jump
-    {
+    let instant = scroll.jump.is_some_and(|req| req.motion.instant());
+    if instant && let Some(req) = scroll.jump {
         // Drop a leftover ease on this scroll area, then open at the row.
         let offset = land_scroll_offset(ui, scroll_id, layout, req);
         ui.ctx().data_mut(|data| {
@@ -449,15 +445,16 @@ fn land_scroll_offset(
 ) -> egui::Vec2 {
     let current = egui::scroll_area::State::load(ui.ctx(), scroll_id)
         .map_or(egui::Vec2::ZERO, |state| state.unclamped_offset());
+    let from_top = match req.motion {
+        crate::ui::ScrollMotion::Hold => return current,
+        crate::ui::ScrollMotion::Land { from_top } => from_top,
+        crate::ui::ScrollMotion::Ease => None,
+    };
     let Some((y, height)) = code_span(layout, req) else {
         return current;
     };
     let viewport_h = ui.available_height().max(1.0);
     let max_offset = (layout.height - viewport_h).max(0.0);
-    let from_top = match req.motion {
-        crate::ui::ScrollMotion::Land { from_top } => from_top,
-        crate::ui::ScrollMotion::Ease => None,
-    };
     let target_y = if let Some(from_top) = from_top {
         (y - from_top).clamp(0.0, max_offset)
     } else if span_already_placed(current.y, viewport_h, y, height, req.policy) {

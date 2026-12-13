@@ -837,6 +837,15 @@ pub(in crate::ui) enum ScrollMotion {
     /// viewport top to that row in the view being left. `None` uses `policy`
     /// for placement, still without easing.
     Land { from_top: Option<f32> },
+    /// Drop an in-progress ease and keep the offset already on screen.
+    Hold,
+}
+
+impl ScrollMotion {
+    /// True when this frame must open at an offset instead of easing.
+    pub(in crate::ui) const fn instant(self) -> bool {
+        matches!(self, Self::Land { .. } | Self::Hold)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

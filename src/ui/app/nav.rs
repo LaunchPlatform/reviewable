@@ -1181,6 +1181,99 @@ impl crate::ui::ReviewApp {
             }
             self.nav_line_pulse = None;
         }
+        // Split panes share one scroller. A mapped neighbor can sit many rows
+        // away, and an empty side has no line to scroll to. Either one would
+        // move the file, or leave a jump ease running.
+        self.keep_view_switch_scroll(from_view, to_view, anchor_line);
+    }
+
+    /// Keep the scroll target on the row the switch measured.
+    ///
+    /// Both split panes share a scroll area, so scrolling to a neighbor line
+    /// slides the whole file. A switch with no row still has to cancel an
+    /// ease that is already running on that area.
+    fn keep_view_switch_scroll(
+        &mut self,
+        from_view: FileView,
+        to_view: FileView,
+        anchor_line: u32,
+    ) {
+        if self.nav.level() == NavLevel::Hunk {
+            return;
+        }
+        if from_view.is_split() && to_view.is_split() {
+            if let Some(row) = self.view_switch_row(from_view, anchor_line, None) {
+                self.assign_land_row(row);
+            } else {
+                self.hold_landed_scroll();
+            }
+            return;
+        }
+        let has_target = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.scroll_line.is_some() || session.scroll_row.is_some());
+        if has_target {
+            return;
+        }
+        if let Some(row) = self.row_in_destination(from_view, to_view, anchor_line) {
+            self.assign_land_row(row);
+        } else {
+            self.hold_landed_scroll();
+        }
+    }
+
+    fn assign_land_row(&mut self, row: u32) {
+        if let Some(session) = &mut self.session {
+            session.scroll_row = Some((row, row));
+            session.scroll_line = None;
+        }
+    }
+
+    fn hold_landed_scroll(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.scroll_row = None;
+            session.scroll_line = None;
+            session.scroll_motion = crate::ui::ScrollMotion::Hold;
+        }
+    }
+
+    /// 1-based row of `anchor_line` in `to_view`, on the side it had in `from_view`.
+    fn row_in_destination(
+        &self,
+        from_view: FileView,
+        to_view: FileView,
+        anchor_line: u32,
+    ) -> Option<u32> {
+        if anchor_line == 0 {
+            return None;
+        }
+        let session = self.session.as_ref()?;
+        let Center::Diff { parsed, cache, .. } = &session.center else {
+            return Some(anchor_line);
+        };
+        let mode = if to_view.is_split() {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
+        let side = if from_view.is_split() {
+            from_view.pulse_side()
+        } else {
+            let on_review = cache
+                .unified
+                .rows
+                .iter()
+                .any(|row| row.new_no == Some(anchor_line));
+            Some(u8::from(on_review))
+        };
+        super::super::text_view::diff_row_for_side_line(
+            parsed,
+            &cache.unified,
+            anchor_line,
+            mode,
+            side,
+        )
     }
 
     /// The next scroll opens on this row instead of easing toward it.
@@ -1833,6 +1926,162 @@ mod tests {
         assert!(
             (later - landed).abs() < 1.0,
             "the switch must not ease afterward, {landed} -> {later}"
+        );
+    }
+
+    /// Split panes share one scroller. Tabbing from a deleted line to the other
+    /// pane must not slide that scroller onto the neighbor line.
+    #[test]
+    fn split_pane_switch_stays_on_the_shared_row() {
+        use std::fmt::Write as _;
+
+        let mut diff = String::from("@@ -1,45 +1,5 @@\n");
+        for i in 1..=40 {
+            let _ = writeln!(diff, "-old_{i}");
+        }
+        for i in 1..=5 {
+            let _ = writeln!(diff, " keep_{i}");
+        }
+        let parsed = crate::diff::parse_unified(&diff);
+        let unified = crate::diff::unified_model(&parsed.lines);
+        let deleted_row = crate::ui::text_view::diff_row_for_side_line(
+            &parsed,
+            &unified,
+            1,
+            DiffMode::Split,
+            Some(0),
+        )
+        .expect("old line 1 has a split row");
+
+        let ctx = egui::Context::default();
+        let mut app = diff_test_app(&diff);
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+
+        paint(&mut app, 0.4);
+        app.apply_nav_key(NavKey::ShiftTab, 0.5);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        app.apply_nav_key(NavKey::L, 0.6);
+        app.apply_nav_key(NavKey::L, 0.7);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        assert_eq!(app.session.as_ref().and_then(|s| s.highlight_line), Some(1));
+        for step in 0..=12 {
+            paint(&mut app, 0.7 + f64::from(step) * 0.04);
+        }
+        let before = app.code.scroll_offset.expect("split scroll").y;
+
+        app.apply_nav_key(NavKey::ShiftTab, 2.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        let neighbor = app
+            .session
+            .as_ref()
+            .and_then(|session| session.highlight_line)
+            .expect("the other pane highlights a neighbor");
+        let neighbor_row = crate::ui::text_view::diff_row_for_side_line(
+            &parsed,
+            &unified,
+            neighbor,
+            DiffMode::Split,
+            Some(1),
+        )
+        .expect("neighbor has a row");
+        assert_ne!(
+            deleted_row, neighbor_row,
+            "the neighbor must sit on a different row or this does not catch a jump"
+        );
+        assert_eq!(
+            app.session.as_ref().and_then(|session| session.scroll_row),
+            Some((deleted_row, deleted_row)),
+            "the shared scroller stays on the row already on screen"
+        );
+        paint(&mut app, 2.0);
+        let landed = app.code.scroll_offset.expect("split scroll").y;
+        assert!(
+            (landed - before).abs() < 2.0,
+            "pane switch moved the file from {before} to {landed}"
+        );
+        for step in 1..=8 {
+            paint(&mut app, 2.0 + f64::from(step) * 0.05);
+        }
+        let later = app.code.scroll_offset.expect("split scroll").y;
+        assert!(
+            (later - landed).abs() < 1.0,
+            "pane switch eased afterward, {landed} -> {later}"
+        );
+    }
+
+    /// Tabbing to a pane with no lines, while a jump ease is still running,
+    /// stops that ease. The offset stays where the frame left it.
+    #[test]
+    fn empty_side_switch_stops_an_in_progress_ease() {
+        use std::fmt::Write as _;
+
+        let mut diff = String::from("@@ -0,0 +1,80 @@\n");
+        for i in 1..=80 {
+            let _ = writeln!(diff, "+line_{i}");
+        }
+        let ctx = egui::Context::default();
+        let mut app = diff_test_app(&diff);
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+
+        app.apply_nav_key(NavKey::Tab, 0.5);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        app.apply_nav_key(NavKey::L, 0.6);
+        app.apply_nav_key(NavKey::L, 0.7);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        for step in 0..=8 {
+            paint(&mut app, 0.7 + f64::from(step) * 0.04);
+        }
+        app.apply_nav_key(NavKey::Bottom, 1.02);
+        paint(&mut app, 1.06);
+        let mid = app.code.scroll_offset.expect("easing scroll").y;
+
+        app.apply_nav_key(NavKey::Tab, 1.08);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert!(
+            app.session
+                .as_ref()
+                .is_some_and(|session| session.scroll_motion.instant()),
+            "an empty pane still cancels the ease"
+        );
+        paint(&mut app, 1.1);
+        let landed = app.code.scroll_offset.expect("landed scroll").y;
+        assert!(
+            (landed - mid).abs() < 2.0,
+            "switching stopped the ease at {landed}, it was at {mid}"
+        );
+        for step in 1..=8 {
+            paint(&mut app, 1.1 + f64::from(step) * 0.05);
+        }
+        let later = app.code.scroll_offset.expect("later scroll").y;
+        assert!(
+            (later - landed).abs() < 1.0,
+            "the ease kept running, {landed} -> {later}"
+        );
+        assert!(
+            later < 400.0,
+            "the switch ran the ease out to the bottom of the file, offset {later}"
         );
     }
 
