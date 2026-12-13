@@ -23,11 +23,57 @@ pub(crate) use unified::identical_unified;
 /// the whole file, with additions and deletions highlighted in place.
 pub(crate) const FULL_FILE_CONTEXT: u32 = 2_000_000_000;
 
+/// Git's empty tree object id (SHA-1). Used as the virtual base when diffing a root commit.
+pub(crate) const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Git's empty tree object id (SHA-256).
+pub(crate) const EMPTY_TREE_SHA256: &str =
+    "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+
+pub(crate) fn is_empty_tree(rev: &str) -> bool {
+    rev == EMPTY_TREE_SHA1 || rev == EMPTY_TREE_SHA256
+}
+
 /// Whether a diff compares against the merge base (`base...review`) or tip-to-tip (`base..review`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiffRange {
     TwoDot,
     ThreeDot,
+}
+
+/// Whether the active diff compares two branches or two explicit commits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CompareKind {
+    #[default]
+    Branches,
+    Commits,
+}
+
+/// Summary metadata for one commit in a branch's history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CommitSummary {
+    /// Full lowercase hex object id.
+    pub(crate) oid: String,
+    /// Abbreviated lowercase hex object id.
+    pub(crate) short_oid: String,
+    /// First line of the commit message, trimmed.
+    pub(crate) subject: String,
+    /// Author display name.
+    pub(crate) author: String,
+    /// Commit timestamp in Unix seconds.
+    pub(crate) time_secs: i64,
+    /// Full lowercase hex object ids of parent commits.
+    pub(crate) parents: Vec<String>,
+    /// Local branch names pointing directly at this commit, sorted.
+    pub(crate) branches: Vec<String>,
+}
+
+/// One page of commits reachable from a branch or revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CommitPage {
+    pub(crate) commits: Vec<CommitSummary>,
+    /// Whether more ancestor commits exist beyond the requested limit.
+    pub(crate) has_more: bool,
 }
 
 #[derive(Debug, Error)]
@@ -91,6 +137,7 @@ impl FileStat {
 pub(crate) struct Repo {
     pub(crate) root: PathBuf,
     pub(crate) branches: Vec<String>,
+    pub(crate) checked_out_branch: Option<String>,
     pub(crate) default_branch: String,
     pub(crate) review_branch: String,
     pub(crate) tree: TreeNode,
@@ -157,19 +204,20 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
         || Ok(cli::default_branch(&root, &branches)),
     )?
     .value;
-    let review_branch = match prefer_gix(
+    let checked_out_branch = prefer_gix(
         || oxide::current_branch(&root),
         || Ok(cli::current_branch(&root)),
     )?
-    .value
-    {
-        Some(name) if branches.iter().any(|branch| branch == &name) => name,
+    .value;
+    let review_branch = match &checked_out_branch {
+        Some(name) if branches.iter().any(|branch| branch == name) => name.clone(),
         _ => default_branch.clone(),
     };
     let (tree, tree_truncated) = working_tree(&root);
     Ok(Repo {
         root,
         branches,
+        checked_out_branch,
         default_branch,
         review_branch,
         tree,
@@ -188,8 +236,8 @@ pub(crate) fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, 
         });
     }
     let listed = prefer_gix(
-        || oxide::name_status(root, base, review),
-        || cli::name_status(root, base, review),
+        || oxide::name_status(root, base, review, DiffRange::ThreeDot),
+        || cli::name_status(root, base, review, DiffRange::ThreeDot),
     )?;
     let three_dot = listed.value.0;
     let files = listed.value.1;
@@ -205,6 +253,114 @@ pub(crate) fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, 
         three_dot,
         note,
     })
+}
+
+/// Direct tree-to-tree diff (`base..review`) between two commits.
+pub(crate) fn compare_commits(root: &Path, base: &str, review: &str) -> Result<Compare, GitError> {
+    check_rev_name(base)?;
+    check_rev_name(review)?;
+    let short_base = short_oid(base);
+    let short_review = short_oid(review);
+    if base == review {
+        return Ok(Compare {
+            files: Vec::new(),
+            three_dot: false,
+            note: format!("Both selected commits are {short_base}, so there is no diff."),
+        });
+    }
+    let listed = prefer_gix(
+        || oxide::name_status(root, base, review, DiffRange::TwoDot),
+        || cli::name_status(root, base, review, DiffRange::TwoDot),
+    )?;
+    let files = listed.value.1;
+    let note = if is_empty_tree(base) {
+        format!("Changes in root commit {short_review}.")
+    } else {
+        format!("Changes from {short_base} to {short_review}.")
+    };
+    Ok(Compare {
+        files,
+        three_dot: false,
+        note,
+    })
+}
+
+/// Incremental background commit history stream for one revision.
+///
+/// Holds a single `gix` revision walker across pages so subsequent pages run in
+/// `O(page_size)` without re-walking from HEAD. Falls back to `git log` when
+/// `gix` cannot open the repository. Dropping the stream stops its worker thread.
+pub(crate) struct CommitStream {
+    req_tx: std::sync::mpsc::Sender<usize>,
+    page_rx: std::sync::mpsc::Receiver<Result<CommitPage, GitError>>,
+}
+
+impl CommitStream {
+    /// Opens a commit stream for `rev`, loads the first `initial_limit` commits,
+    /// and keeps the background walker alive only when more commits remain.
+    pub(crate) fn open(
+        root: &Path,
+        rev: &str,
+        initial_limit: usize,
+    ) -> Result<(CommitPage, Option<Self>), GitError> {
+        check_rev_name(rev)?;
+        let (req_tx, req_rx) = std::sync::mpsc::channel();
+        let (page_tx, page_rx) = std::sync::mpsc::channel();
+        let root_owned = root.to_path_buf();
+        let rev_owned = rev.to_owned();
+        std::thread::Builder::new()
+            .name("reviewable-commits".to_owned())
+            .spawn(move || {
+                if oxide::stream_commits(&root_owned, &rev_owned, initial_limit, &req_rx, &page_tx)
+                    .is_err()
+                {
+                    cli::stream_commits(&root_owned, &rev_owned, initial_limit, &req_rx, &page_tx);
+                }
+            })
+            .map_err(|err| GitError::Message(format!("Could not start commit reader: {err}")))?;
+        let first = page_rx.recv().map_err(|_| {
+            GitError::Message("Commit reader stopped before returning history.".to_owned())
+        })??;
+        let stream = first.has_more.then_some(Self { req_tx, page_rx });
+        Ok((first, stream))
+    }
+
+    /// Ask the worker thread for the next `limit` commits.
+    pub(crate) fn request_more(&self, limit: usize) -> bool {
+        self.req_tx.send(limit).is_ok()
+    }
+
+    /// Poll for an arriving page without blocking the UI thread.
+    pub(crate) fn try_recv(
+        &self,
+    ) -> Result<Result<CommitPage, GitError>, std::sync::mpsc::TryRecvError> {
+        self.page_rx.try_recv()
+    }
+}
+
+/// Up to `limit` commits reachable from `rev`, newest commit time first.
+#[cfg(test)]
+pub(crate) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
+    check_rev_name(rev)?;
+    Ok(prefer_gix(
+        || oxide::commits(root, rev, limit),
+        || cli::commits(root, rev, limit),
+    )?
+    .value)
+}
+
+/// First 7 characters of a commit id, or the whole string when shorter.
+pub(crate) fn short_oid(oid: &str) -> &str {
+    oid.get(..7).unwrap_or(oid)
+}
+
+fn commit_subject(message: &str) -> String {
+    message
+        .lines()
+        .next()
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 pub(crate) fn file_diff(

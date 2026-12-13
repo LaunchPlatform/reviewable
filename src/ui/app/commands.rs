@@ -24,29 +24,22 @@ impl crate::ui::ReviewApp {
             Cmd::OpenPath => self.open_input(),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
-            Cmd::Review(branch) => self.set_review(branch),
-            Cmd::Base(branch) => self.set_base(branch),
+            Cmd::SelectBranch(branch) => self.select_branch(branch),
             Cmd::Change { path, new_tab } => {
-                self.open_nav_target(
-                    &path,
-                    JumpSource::Diff,
-                    if new_tab {
-                        TabTarget::NewTab
-                    } else {
-                        TabTarget::Current
-                    },
-                );
+                let target = if new_tab {
+                    TabTarget::NewTab
+                } else {
+                    TabTarget::Current
+                };
+                self.open_nav_target(&path, JumpSource::Diff, target);
             }
             Cmd::File { path, new_tab } => {
-                self.open_nav_target(
-                    &path,
-                    JumpSource::File,
-                    if new_tab {
-                        TabTarget::NewTab
-                    } else {
-                        TabTarget::Current
-                    },
-                );
+                let target = if new_tab {
+                    TabTarget::NewTab
+                } else {
+                    TabTarget::Current
+                };
+                self.open_nav_target(&path, JumpSource::File, target);
             }
             Cmd::Focus {
                 name,
@@ -105,6 +98,11 @@ impl crate::ui::ReviewApp {
             Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
             Cmd::Cli(action) => self.apply_cli(action),
             Cmd::SideTab(tab) => self.side_tab = tab,
+            Cmd::ClickCommit { oid, click } => self.click_commit(&oid, click),
+            Cmd::SwapCommitSelection => self.swap_commit_selection(),
+            Cmd::ClearCommitSelection => self.clear_commit_selection(),
+            Cmd::LoadMoreCommits => self.load_more_commits(),
+            Cmd::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
             Cmd::Back => self.go_back_tab(),
             Cmd::Forward => self.go_forward_tab(),
             Cmd::SelectEarlier(index) => self.select_earlier_visit(index),

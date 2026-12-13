@@ -411,6 +411,45 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    pub(super) fn poll_commits(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(session) = &self.session else {
+                return;
+            };
+            if session.history.tail != crate::ui::commits::HistoryTail::Loading {
+                return;
+            }
+            let Some(stream) = &session.history.stream else {
+                return;
+            };
+            stream.try_recv()
+        };
+        match received {
+            Ok(Ok(page)) => {
+                if let Some(session) = &mut self.session {
+                    session.history.append_page(page);
+                }
+                ctx.request_repaint();
+            }
+            Ok(Err(err)) => {
+                self.error = Some(err.to_string());
+                if let Some(session) = &mut self.session {
+                    session.history.tail = crate::ui::commits::HistoryTail::Complete;
+                    session.history.stream = None;
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(40));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                if let Some(session) = &mut self.session {
+                    session.history.tail = crate::ui::commits::HistoryTail::Complete;
+                    session.history.stream = None;
+                }
+            }
+        }
+    }
+
     pub(super) fn store_highlight(&mut self, done: HighlightDone) {
         if done.generation != self.highlight_generation {
             return;
@@ -422,8 +461,7 @@ impl crate::ui::ReviewApp {
             Center::Diff { path, .. } | Center::File { path, .. } => path == &done.path,
             Center::None => false,
         };
-        if !path_matches || session.base_branch != done.base || session.review_branch != done.review
-        {
+        if !path_matches || session.diff_base != done.base || session.diff_review != done.review {
             return;
         }
         if let Some(expected) = done.file_hash
@@ -479,8 +517,8 @@ impl crate::ui::ReviewApp {
                     generation: 0,
                     root: session.root.clone(),
                     path: path.clone(),
-                    base: session.base_branch.clone(),
-                    review: session.review_branch.clone(),
+                    base: session.diff_base.clone(),
+                    review: session.diff_review.clone(),
                     three_dot: session.three_dot,
                     file_text: None,
                 })
@@ -493,8 +531,8 @@ impl crate::ui::ReviewApp {
                 generation: 0,
                 root: session.root.clone(),
                 path: path.clone(),
-                base: session.base_branch.clone(),
-                review: session.review_branch.clone(),
+                base: session.diff_base.clone(),
+                review: session.diff_review.clone(),
                 three_dot: session.three_dot,
                 file_text: Some(join_lines(lines)),
             }),

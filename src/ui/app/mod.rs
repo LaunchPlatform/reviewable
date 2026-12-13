@@ -29,6 +29,7 @@ mod picker;
 mod session;
 
 pub(super) use picker::FolderBrowse;
+pub(super) use session::branch_diff_endpoints;
 pub(super) use session::selected_path;
 
 impl super::ReviewApp {
@@ -39,7 +40,7 @@ impl super::ReviewApp {
             path_input,
             session: None,
             error: None,
-            side_tab: SideTab::Changes,
+            side_tab: SideTab::Git,
             diff_mode: DiffMode::Unified,
             explain_ui: super::explain::ExplainUiState::default(),
             path_edit_id: None,
@@ -57,6 +58,7 @@ impl super::ReviewApp {
             highlight_generation: 0,
             styled: false,
             sidebar_width: 280.0,
+            git_split_ratio: 0.5,
             explain_width: 360.0,
             split_ratio: 0.5,
             split_path: String::new(),
@@ -110,9 +112,6 @@ impl super::ReviewApp {
             if ui.button("Browse").clicked() {
                 cmds.push(Cmd::Browse);
             }
-            if self.session.is_some() && ui.button("Refresh").clicked() {
-                cmds.push(Cmd::Refresh);
-            }
             if ui
                 .button("CLI")
                 .on_hover_text(format!(
@@ -122,9 +121,6 @@ impl super::ReviewApp {
                 .clicked()
             {
                 cmds.push(Cmd::Cli(super::CliAction::Open));
-            }
-            if let Some(session) = &self.session {
-                events::branches(ui, session, cmds);
             }
         });
     }
@@ -552,7 +548,13 @@ impl super::ReviewApp {
             None
         };
         column_ui(ui, rects.left, "col-files", |ui| {
-            events::sidebar(ui, self.side_tab, self.session.as_ref(), cmds);
+            events::sidebar(
+                ui,
+                self.side_tab,
+                self.git_split_ratio,
+                self.session.as_ref(),
+                cmds,
+            );
         });
         let (hit, editor_symbol) =
             self.paint_center_column(ui, rects.center, scroll_line, pulse, open_path, cmds);
@@ -836,6 +838,7 @@ impl eframe::App for super::ReviewApp {
         self.poll_analysis(ctx);
         self.poll_highlight(ctx);
         self.poll_cli(ctx);
+        self.poll_commits(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

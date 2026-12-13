@@ -1,0 +1,1910 @@
+//! Git sidebar view: searchable branch switcher, virtualized commit history,
+//! branch-diff and commit-pair range highlighting, and adjustable changed-files split.
+
+use std::collections::HashMap;
+
+use crate::git::ChangedFile;
+use crate::git::CommitSummary;
+use crate::git::EMPTY_TREE_SHA1;
+use crate::git::short_oid;
+
+/// Minimum height of each stacked pane in the Git sidebar.
+const GIT_PANE_MIN: f32 = 88.0;
+/// Height of the draggable horizontal divider between commits and changed files.
+const GIT_SPLIT_GAP: f32 = 12.0;
+const GIT_DIVIDER_ID: &str = "git-split-divider";
+/// Trigger background pagination when the viewport gets within this many rows of the end.
+const AUTOLOAD_LOOKAHEAD: usize = 30;
+
+/// Pagination state at the bottom of the commit list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) enum HistoryTail {
+    #[default]
+    Complete,
+    HasMore,
+    Loading,
+}
+
+/// Modifier mode when clicking a commit row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum CommitClick {
+    /// Plain click: inspect this commit only.
+    Single,
+    /// Ctrl/Cmd+click: toggle this commit in a two-commit comparison.
+    ToggleCompare,
+    /// Shift+click: compare from the anchor commit to this commit.
+    RangeCompare,
+}
+
+/// Active commit selection in the Git sidebar tab.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) enum CommitSelection {
+    /// Default: comparing the selected branch against the default/base branch.
+    #[default]
+    None,
+    /// One commit selected; shows the diff of that commit alone (`parent..oid` or root vs empty tree).
+    One { oid: String },
+    /// Two commits selected; the diff compares `base_oid..review_oid`.
+    Pair {
+        anchor_oid: String,
+        base_oid: String,
+        review_oid: String,
+    },
+}
+
+impl CommitSelection {
+    /// Update the selection after clicking `oid` with `click` modifiers in `commits` (newest first).
+    pub(in crate::ui) fn select(
+        self,
+        oid: &str,
+        click: CommitClick,
+        commits: &[CommitSummary],
+        index_by_oid: Option<&HashMap<String, usize>>,
+    ) -> Self {
+        match click {
+            CommitClick::Single => Self::One {
+                oid: oid.to_owned(),
+            },
+            CommitClick::ToggleCompare => match self {
+                Self::None => Self::One {
+                    oid: oid.to_owned(),
+                },
+                Self::One { oid: first } => {
+                    if first == oid {
+                        Self::None
+                    } else {
+                        let (base_oid, review_oid) =
+                            order_older_to_newer(&first, oid, commits, index_by_oid);
+                        Self::Pair {
+                            anchor_oid: first,
+                            base_oid,
+                            review_oid,
+                        }
+                    }
+                }
+                Self::Pair {
+                    anchor_oid,
+                    base_oid,
+                    review_oid,
+                } => {
+                    if base_oid == oid {
+                        Self::One { oid: review_oid }
+                    } else if review_oid == oid {
+                        Self::One { oid: base_oid }
+                    } else {
+                        let (next_base, next_review) =
+                            order_older_to_newer(&anchor_oid, oid, commits, index_by_oid);
+                        Self::Pair {
+                            anchor_oid,
+                            base_oid: next_base,
+                            review_oid: next_review,
+                        }
+                    }
+                }
+            },
+            CommitClick::RangeCompare => match self {
+                Self::None => Self::One {
+                    oid: oid.to_owned(),
+                },
+                Self::One { oid: first } => {
+                    if first == oid {
+                        Self::One { oid: first }
+                    } else {
+                        let (base_oid, review_oid) =
+                            order_older_to_newer(&first, oid, commits, index_by_oid);
+                        Self::Pair {
+                            anchor_oid: first,
+                            base_oid,
+                            review_oid,
+                        }
+                    }
+                }
+                Self::Pair { anchor_oid, .. } => {
+                    if anchor_oid == oid {
+                        Self::One { oid: anchor_oid }
+                    } else {
+                        let (next_base, next_review) =
+                            order_older_to_newer(&anchor_oid, oid, commits, index_by_oid);
+                        Self::Pair {
+                            anchor_oid,
+                            base_oid: next_base,
+                            review_oid: next_review,
+                        }
+                    }
+                }
+            },
+        }
+    }
+
+    /// Swap the base and review sides of a selected commit pair.
+    pub(in crate::ui) fn swap(self) -> Self {
+        match self {
+            Self::Pair {
+                anchor_oid,
+                base_oid,
+                review_oid,
+            } => Self::Pair {
+                anchor_oid,
+                base_oid: review_oid,
+                review_oid: base_oid,
+            },
+            other => other,
+        }
+    }
+
+    pub(in crate::ui) fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Commit endpoints `(base_oid, review_oid)` to diff, if a commit selection is active.
+    ///
+    /// A single commit with no parents diffs against Git's empty tree so root
+    /// commits still show every added file.
+    pub(in crate::ui) fn diff_pair<'a>(
+        &'a self,
+        commits: &'a [CommitSummary],
+        index_by_oid: Option<&HashMap<String, usize>>,
+    ) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::None => None,
+            Self::One { oid } => {
+                let commit = lookup_commit_index(oid, commits, index_by_oid)
+                    .and_then(|idx| commits.get(idx));
+                let base = commit
+                    .and_then(|entry| entry.parents.first())
+                    .map_or(EMPTY_TREE_SHA1, String::as_str);
+                Some((base, oid.as_str()))
+            }
+            Self::Pair {
+                base_oid,
+                review_oid,
+                ..
+            } => Some((base_oid.as_str(), review_oid.as_str())),
+        }
+    }
+}
+
+fn lookup_commit_index(
+    oid: &str,
+    commits: &[CommitSummary],
+    index_by_oid: Option<&HashMap<String, usize>>,
+) -> Option<usize> {
+    if let Some(map) = index_by_oid {
+        return map.get(oid).copied();
+    }
+    commits.iter().position(|commit| commit.oid == oid)
+}
+
+fn order_older_to_newer(
+    first: &str,
+    second: &str,
+    commits: &[CommitSummary],
+    index_by_oid: Option<&HashMap<String, usize>>,
+) -> (String, String) {
+    let first_idx = lookup_commit_index(first, commits, index_by_oid);
+    let second_idx = lookup_commit_index(second, commits, index_by_oid);
+    match (first_idx, second_idx) {
+        // Commits are newest-first, so a larger index is older (the diff base).
+        (Some(a), Some(b)) if a < b => (second.to_owned(), first.to_owned()),
+        _ => (first.to_owned(), second.to_owned()),
+    }
+}
+
+pub(in crate::ui) struct CommitsProps<'a> {
+    pub branches: &'a [String],
+    pub current_branch: &'a str,
+    pub base_branch: &'a str,
+    pub checked_out: Option<&'a str>,
+    pub commits: &'a [CommitSummary],
+    /// Optional O(1) oid-to-index map so large histories never scan linearly per frame.
+    pub commit_index: Option<&'a HashMap<String, usize>>,
+    /// `(merge_base_oid, review_oid)` highlighted in the commit log when viewing Branch diff.
+    pub branch_diff_range: Option<(&'a str, &'a str)>,
+    pub tail: HistoryTail,
+    pub selection: &'a CommitSelection,
+    pub changes: &'a [ChangedFile],
+    pub selected_path: Option<&'a str>,
+    /// Share of the Git sidebar height given to the upper commits pane (`0.5` by default).
+    pub split_ratio: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::ui) enum CommitsEvent {
+    SelectBranch(String),
+    Refresh,
+    ClickCommit { oid: String, click: CommitClick },
+    SwapSelection,
+    ClearSelection,
+    LoadMore,
+    Change { path: String, command: bool },
+    SplitRatio(f32),
+}
+
+/// Upper pane height for `ratio` of `total`, keeping [`GIT_PANE_MIN`] for each pane.
+fn split_upper_height(total: f32, ratio: f32) -> f32 {
+    let total = total.max(0.0);
+    if total < 2.0 * GIT_PANE_MIN {
+        return total * 0.5;
+    }
+    let ratio = if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    (total * ratio).clamp(GIT_PANE_MIN, total - GIT_PANE_MIN)
+}
+
+/// Upper commits pane, horizontal divider, and lower changed-files pane.
+pub(in crate::ui) fn split_rects(area: egui::Rect, ratio: f32) -> [egui::Rect; 3] {
+    let height = area.height().max(0.0);
+    let gap = height.min(GIT_SPLIT_GAP);
+    let split = area.top() + split_upper_height(height - gap, ratio);
+    let upper = egui::Rect::from_min_max(area.left_top(), egui::pos2(area.right(), split));
+    let divider = egui::Rect::from_min_max(
+        egui::pos2(area.left(), split),
+        egui::pos2(area.right(), split + gap),
+    );
+    let lower = egui::Rect::from_min_max(
+        egui::pos2(area.left(), split + gap),
+        egui::pos2(area.right(), area.bottom().max(split + gap)),
+    );
+    [upper, divider, lower]
+}
+
+/// Updated upper-pane share after dragging the divider to `pointer_y`.
+fn dragged_split_ratio(area: egui::Rect, pointer_y: f32, current: f32) -> f32 {
+    let total = area.height() - GIT_SPLIT_GAP;
+    if total < 2.0 * GIT_PANE_MIN {
+        return current;
+    }
+    let wanted = (pointer_y - GIT_SPLIT_GAP * 0.5 - area.top()) / total;
+    split_upper_height(total, wanted) / total
+}
+
+pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option<CommitsEvent> {
+    let mut event = None;
+    let area = ui.available_rect_before_wrap();
+    let [upper, divider, lower] = split_rects(area, props.split_ratio);
+
+    super::kit::column_ui(ui, upper, "git-upper", |ui| {
+        show_branch_header(ui, props, &mut event);
+        ui.add_space(4.0);
+        show_branch_diff_row(ui, props, &mut event);
+        show_hint_line(ui);
+        ui.add_space(2.0);
+        show_commit_list(ui, props, &mut event);
+    });
+
+    let divider_hovered = ui.rect_contains_pointer(divider);
+    let stroke = if divider_hovered {
+        ui.visuals().widgets.hovered.bg_stroke
+    } else {
+        ui.visuals().widgets.noninteractive.bg_stroke
+    };
+    ui.painter()
+        .hline(divider.x_range(), divider.center().y, stroke);
+    let grip_half = (divider.width() * 0.12).clamp(10.0, 22.0);
+    let grip_y = divider.center().y;
+    let grip_x = divider.center().x;
+    let grip_color = if divider_hovered {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().weak_text_color().gamma_multiply(0.6)
+    };
+    ui.painter().line_segment(
+        [
+            egui::pos2(grip_x - grip_half, grip_y),
+            egui::pos2(grip_x + grip_half, grip_y),
+        ],
+        egui::Stroke::new(2.0, grip_color),
+    );
+    if let Some(pos) = super::kit::drag_handle(
+        ui,
+        GIT_DIVIDER_ID,
+        divider,
+        egui::CursorIcon::ResizeVertical,
+    ) {
+        event = Some(CommitsEvent::SplitRatio(dragged_split_ratio(
+            area,
+            pos.y,
+            props.split_ratio,
+        )));
+    }
+
+    super::kit::column_ui(ui, lower, "git-lower", |ui| {
+        show_changes_pane(ui, props, &mut event);
+    });
+
+    ui.advance_cursor_after_rect(area);
+    event
+}
+
+fn show_branch_header(
+    ui: &mut egui::Ui,
+    props: &CommitsProps<'_>,
+    event: &mut Option<CommitsEvent>,
+) {
+    ui.horizontal(|ui| {
+        let icon_w = if let Some((glyph, mut font)) = super::kit::phosphor_icon("git-branch") {
+            font.size = 14.0;
+            ui.label(egui::RichText::new(glyph.to_string()).font(font).weak())
+                .on_hover_text("Current branch")
+                .rect
+                .width()
+        } else {
+            0.0
+        };
+        let refresh_w = 24.0;
+        let spacing = ui.spacing().item_spacing.x;
+        let picker_w = (ui.available_width() - refresh_w - spacing)
+            .max(60.0)
+            .min((ui.max_rect().width() - icon_w - refresh_w - 2.0 * spacing).max(60.0));
+        let picker_props = super::branch_picker::BranchPickerProps {
+            id_salt: "git-branch-picker",
+            branches: props.branches,
+            selected: props.current_branch,
+            checked_out: props.checked_out,
+            width: picker_w,
+            hint: "Filter branches...",
+        };
+        if let Some(branch) = super::branch_picker::show(ui, &picker_props) {
+            *event = Some(CommitsEvent::SelectBranch(branch));
+        }
+        if compact_icon_button(ui, "arrow-clockwise", "Refresh repository").clicked() {
+            *event = Some(CommitsEvent::Refresh);
+        }
+    });
+}
+
+fn show_branch_diff_row(
+    ui: &mut egui::Ui,
+    props: &CommitsProps<'_>,
+    event: &mut Option<CommitsEvent>,
+) {
+    let selected = !props.selection.is_active();
+    let label = if props.current_branch == props.base_branch {
+        format!("Branch diff · {}", props.current_branch)
+    } else {
+        format!(
+            "Branch diff · {} vs {}",
+            props.current_branch, props.base_branch
+        )
+    };
+    let tip = format!(
+        "Compare {} against {} (default branch diff)",
+        props.current_branch, props.base_branch
+    );
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let row_h = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.row_height(&font))
+        .max(14.0)
+        + 8.0;
+    let width = ui.available_width().max(0.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, row_h));
+    let response = ui
+        .interact(
+            rect,
+            ui.make_persistent_id("git-branch-diff-row"),
+            egui::Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, selected);
+        if selected || response.hovered() || response.has_focus() {
+            ui.painter().rect(
+                rect,
+                visuals.corner_radius,
+                visuals.bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        } else {
+            let idle_fill = if ui.visuals().dark_mode {
+                egui::Color32::from_rgba_unmultiplied(255, 255, 255, 10)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(0, 0, 0, 10)
+            };
+            ui.painter()
+                .rect_filled(rect, visuals.corner_radius, idle_fill);
+        }
+        let dot_color = if selected {
+            review_badge_color(ui)
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let dot_center = egui::pos2(rect.left() + 10.0, rect.center().y);
+        ui.painter().circle_filled(dot_center, 3.2, dot_color);
+
+        let text_left = rect.left() + 20.0;
+        let text_budget = (rect.right() - 6.0 - text_left).max(0.0);
+        let fitted = truncate_single_line(ui, &label, &font, text_budget);
+        let galley = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, font, visuals.text_color()));
+        let clip = rect.intersect(ui.clip_rect());
+        ui.painter_at(clip).galley(
+            egui::pos2(text_left, rect.center().y - galley.size().y * 0.5),
+            galley,
+            visuals.text_color(),
+        );
+    }
+    if response.clicked() && props.selection.is_active() {
+        *event = Some(CommitsEvent::ClearSelection);
+    }
+}
+
+fn show_hint_line(ui: &mut egui::Ui) {
+    let hint = if cfg!(target_os = "macos") {
+        "Click: commit · Cmd/Shift+click: compare"
+    } else {
+        "Click: commit · Ctrl/Shift+click: compare"
+    };
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let row_h = ui.ctx().fonts_mut(|fonts| fonts.row_height(&font));
+    let width = ui.available_width().max(0.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, row_h + 2.0));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let fitted = truncate_single_line(ui, hint, &font, (width - 4.0).max(0.0));
+    let color = ui.visuals().weak_text_color();
+    let galley = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, font, color));
+    let clip = rect.intersect(ui.clip_rect());
+    ui.painter_at(clip).galley(
+        egui::pos2(rect.left() + 2.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+}
+
+fn show_changes_pane(
+    ui: &mut egui::Ui,
+    props: &CommitsProps<'_>,
+    event: &mut Option<CommitsEvent>,
+) {
+    let heading = format!("Changed files ({})", props.changes.len());
+    let subtitle = match props.selection {
+        CommitSelection::None => format!("{} vs {}", props.current_branch, props.base_branch),
+        CommitSelection::One { oid } => format!("Commit {}", short_oid(oid)),
+        CommitSelection::Pair {
+            base_oid,
+            review_oid,
+            ..
+        } => format!("{}..{}", short_oid(base_oid), short_oid(review_oid)),
+    };
+
+    ui.horizontal(|ui| {
+        let mut right_w = 0.0_f32;
+        let show_clear = props.selection.is_active();
+        let show_swap = matches!(props.selection, CommitSelection::Pair { .. });
+        if show_clear {
+            right_w += 22.0;
+        }
+        if show_swap {
+            right_w += 22.0;
+        }
+        let left_budget = (ui.available_width() - right_w - 4.0).max(0.0);
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let row_h = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.row_height(&font))
+            .max(18.0);
+        let (_, rect) = ui.allocate_space(egui::vec2(left_budget, row_h));
+        if ui.is_rect_visible(rect) {
+            let fitted = truncate_single_line(ui, &heading, &font, left_budget);
+            let color = ui.visuals().strong_text_color();
+            let galley = ui
+                .ctx()
+                .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, font, color));
+            let clip = rect.intersect(ui.clip_rect());
+            ui.painter_at(clip).galley(
+                egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+                galley,
+                color,
+            );
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if show_clear && compact_icon_button(ui, "x", "Return to branch diff").clicked() {
+                *event = Some(CommitsEvent::ClearSelection);
+            }
+            if show_swap
+                && compact_icon_button(ui, "arrows-left-right", "Swap base and review commits")
+                    .clicked()
+            {
+                *event = Some(CommitsEvent::SwapSelection);
+            }
+        });
+    });
+
+    paint_single_line_weak(ui, &subtitle);
+    ui.add_space(2.0);
+
+    egui::ScrollArea::vertical()
+        .id_salt("sidebar-changes")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if props.changes.is_empty() {
+                let empty = match props.selection {
+                    CommitSelection::None => "No changed files.",
+                    CommitSelection::One { .. } => "No changed files in this commit.",
+                    CommitSelection::Pair { .. } => "No changed files between these commits.",
+                };
+                paint_single_line_weak(ui, empty);
+            } else if let Some((path, command)) =
+                super::sidebar::show_change_rows(ui, "change", props.changes, props.selected_path)
+            {
+                *event = Some(CommitsEvent::Change { path, command });
+            }
+        });
+}
+
+fn paint_single_line_weak(ui: &mut egui::Ui, text: &str) {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let row_h = ui.ctx().fonts_mut(|fonts| fonts.row_height(&font));
+    let width = ui.available_width().max(0.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, row_h));
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let fitted = truncate_single_line(ui, text, &font, width);
+    let color = ui.visuals().weak_text_color();
+    let galley = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, font, color));
+    let clip = rect.intersect(ui.clip_rect());
+    ui.painter_at(clip).galley(
+        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+}
+
+fn compact_icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response {
+    let response = match super::kit::phosphor_icon(icon) {
+        Some((glyph, mut font)) => {
+            font.size = 13.0;
+            ui.add(
+                egui::Button::new(egui::RichText::new(glyph.to_string()).font(font))
+                    .frame(false)
+                    .min_size(egui::vec2(18.0, 18.0)),
+            )
+        }
+        None => ui.small_button(icon),
+    };
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommitRowRole {
+    Idle,
+    InRange,
+    Single,
+    Base,
+    Review,
+    BranchHead,
+}
+
+impl CommitRowRole {
+    fn badge(self) -> Option<&'static str> {
+        match self {
+            Self::Base => Some("Base"),
+            Self::Review => Some("Review"),
+            Self::BranchHead => Some("Head"),
+            Self::Single => Some("Commit"),
+            Self::Idle | Self::InRange => None,
+        }
+    }
+
+    fn is_endpoint(self) -> bool {
+        matches!(
+            self,
+            Self::Base | Self::Review | Self::BranchHead | Self::Single
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RangeKind {
+    BranchDiff,
+    CommitPair,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveRange<'a> {
+    kind: RangeKind,
+    base_oid: &'a str,
+    review_oid: &'a str,
+    /// Smallest loaded index in the highlighted range.
+    top: usize,
+    /// Largest loaded index in the highlighted range, or `None` when the base
+    /// commit lies past the currently loaded history.
+    bottom: Option<usize>,
+}
+
+impl<'a> ActiveRange<'a> {
+    fn resolve(
+        selection: &'a CommitSelection,
+        branch_diff_range: Option<(&'a str, &'a str)>,
+        commits: &[CommitSummary],
+        index_by_oid: Option<&HashMap<String, usize>>,
+        tail: HistoryTail,
+    ) -> Option<Self> {
+        let (kind, base_oid, review_oid) = match selection {
+            CommitSelection::Pair {
+                base_oid,
+                review_oid,
+                ..
+            } => (
+                RangeKind::CommitPair,
+                base_oid.as_str(),
+                review_oid.as_str(),
+            ),
+            CommitSelection::None => {
+                let (base_oid, review_oid) = branch_diff_range?;
+                if base_oid.is_empty() || review_oid.is_empty() || base_oid == review_oid {
+                    return None;
+                }
+                (RangeKind::BranchDiff, base_oid, review_oid)
+            }
+            CommitSelection::One { .. } => return None,
+        };
+        let base_idx = lookup_commit_index(base_oid, commits, index_by_oid);
+        let review_idx = lookup_commit_index(review_oid, commits, index_by_oid);
+        match (review_idx, base_idx) {
+            (Some(r), Some(b)) => Some(Self {
+                kind,
+                base_oid,
+                review_oid,
+                top: r.min(b),
+                bottom: Some(r.max(b)),
+            }),
+            (Some(r), None) if tail != HistoryTail::Complete => Some(Self {
+                kind,
+                base_oid,
+                review_oid,
+                top: r,
+                bottom: None,
+            }),
+            _ => None,
+        }
+    }
+
+    fn has_active_up(self, index: usize) -> bool {
+        if index == 0 {
+            return false;
+        }
+        match self.bottom {
+            Some(hi) => index > self.top && index <= hi,
+            None => index > self.top,
+        }
+    }
+
+    fn has_active_down(self, index: usize, total: usize, tail: HistoryTail) -> bool {
+        if index + 1 >= total {
+            return tail != HistoryTail::Complete && self.bottom.is_none() && index >= self.top;
+        }
+        match self.bottom {
+            Some(hi) => index >= self.top && index < hi,
+            None => index >= self.top,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RailLinks {
+    up: RailLink,
+    down: RailLink,
+}
+
+#[derive(Clone, Copy)]
+enum RailLink {
+    None,
+    Muted,
+    Active,
+}
+
+struct CommitRowMetrics {
+    title_font: egui::FontId,
+    meta_font: egui::FontId,
+    mono_font: egui::FontId,
+    badge_font: egui::FontId,
+    title_h: f32,
+    meta_h: f32,
+    row_h: f32,
+}
+
+impl CommitRowMetrics {
+    fn new(ui: &egui::Ui) -> Self {
+        let body_size = egui::TextStyle::Body.resolve(ui.style()).size;
+        let small_size = egui::TextStyle::Small.resolve(ui.style()).size;
+        let title_font = egui::FontId::proportional(body_size);
+        let meta_font = egui::FontId::proportional(small_size);
+        let mono_font = egui::FontId::monospace(small_size);
+        let badge_font = egui::FontId::proportional((small_size - 0.5).max(9.0));
+        let (title_h, meta_h) = ui
+            .ctx()
+            .fonts_mut(|fonts| (fonts.row_height(&title_font), fonts.row_height(&meta_font)));
+        let row_h = title_h + meta_h + 10.0;
+        Self {
+            title_font,
+            meta_font,
+            mono_font,
+            badge_font,
+            title_h,
+            meta_h,
+            row_h,
+        }
+    }
+}
+
+fn row_role(
+    index: usize,
+    oid: &str,
+    selection: &CommitSelection,
+    range: Option<ActiveRange<'_>>,
+) -> CommitRowRole {
+    if let CommitSelection::One { oid: picked } = selection {
+        return if picked == oid {
+            CommitRowRole::Single
+        } else {
+            CommitRowRole::Idle
+        };
+    }
+    let Some(range) = range else {
+        return CommitRowRole::Idle;
+    };
+    if oid == range.base_oid {
+        CommitRowRole::Base
+    } else if oid == range.review_oid {
+        match range.kind {
+            RangeKind::BranchDiff => CommitRowRole::BranchHead,
+            RangeKind::CommitPair => CommitRowRole::Review,
+        }
+    } else {
+        let in_between = match range.bottom {
+            Some(hi) => range.top < index && index < hi,
+            None => index > range.top,
+        };
+        if in_between {
+            CommitRowRole::InRange
+        } else {
+            CommitRowRole::Idle
+        }
+    }
+}
+
+fn rail_links(
+    index: usize,
+    total: usize,
+    range: Option<ActiveRange<'_>>,
+    tail: HistoryTail,
+) -> RailLinks {
+    let up = if index == 0 {
+        RailLink::None
+    } else if range.is_some_and(|active| active.has_active_up(index)) {
+        RailLink::Active
+    } else {
+        RailLink::Muted
+    };
+    let down = if range.is_some_and(|active| active.has_active_down(index, total, tail)) {
+        RailLink::Active
+    } else if index + 1 < total || tail != HistoryTail::Complete {
+        RailLink::Muted
+    } else {
+        RailLink::None
+    };
+    RailLinks { up, down }
+}
+
+fn commit_click_mode(ui: &egui::Ui) -> CommitClick {
+    if super::text_view::ctrl_or_cmd(ui) {
+        CommitClick::ToggleCompare
+    } else if ui.input(|input| input.modifiers.shift) {
+        CommitClick::RangeCompare
+    } else {
+        CommitClick::Single
+    }
+}
+
+fn show_commit_list(ui: &mut egui::Ui, props: &CommitsProps<'_>, event: &mut Option<CommitsEvent>) {
+    if props.commits.is_empty() {
+        let msg = if props.tail == HistoryTail::Loading {
+            "Loading commits…"
+        } else {
+            "No commits on this branch."
+        };
+        paint_single_line_weak(ui, msg);
+        return;
+    }
+    let metrics = CommitRowMetrics::new(ui);
+    let range = ActiveRange::resolve(
+        props.selection,
+        props.branch_diff_range,
+        props.commits,
+        props.commit_index,
+        props.tail,
+    );
+    let commit_count = props.commits.len();
+    let has_footer = props.tail != HistoryTail::Complete;
+    let total_rows = commit_count + usize::from(has_footer);
+
+    egui::ScrollArea::vertical()
+        .id_salt("sidebar-commits")
+        .auto_shrink([false, false])
+        .show_rows(ui, metrics.row_h, total_rows, |ui, row_range| {
+            // Keep zero inter-row gap inside `show_rows` so the rail connects seamlessly
+            // and the row height matches `metrics.row_h` exactly.
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let row_width = ui.available_width().max(0.0);
+            for index in row_range.clone() {
+                if let Some(commit) = props.commits.get(index) {
+                    let role = row_role(index, &commit.oid, props.selection, range);
+                    let links = rail_links(index, commit_count, range, props.tail);
+                    let response =
+                        show_commit_row(ui, index, commit, role, links, row_width, &metrics)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_ui(|ui| {
+                                ui.label(commit_tooltip(commit, props.selection, role));
+                            });
+                    if response.clicked() {
+                        *event = Some(CommitsEvent::ClickCommit {
+                            oid: commit.oid.clone(),
+                            click: commit_click_mode(ui),
+                        });
+                    }
+                } else {
+                    show_tail_row(ui, props.tail, row_width, metrics.row_h, event);
+                }
+            }
+            if props.tail == HistoryTail::HasMore
+                && event.is_none()
+                && row_range.start > 0
+                && row_range.end.saturating_add(AUTOLOAD_LOOKAHEAD) >= commit_count
+            {
+                *event = Some(CommitsEvent::LoadMore);
+            }
+        });
+}
+
+fn show_tail_row(
+    ui: &mut egui::Ui,
+    tail: HistoryTail,
+    row_width: f32,
+    row_h: f32,
+    event: &mut Option<CommitsEvent>,
+) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(row_width, row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.add_space(20.0);
+            match tail {
+                HistoryTail::HasMore => {
+                    if ui
+                        .button("Load more commits")
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        *event = Some(CommitsEvent::LoadMore);
+                    }
+                }
+                HistoryTail::Loading => {
+                    paint_single_line_weak(ui, "Loading more commits…");
+                }
+                HistoryTail::Complete => {}
+            }
+        },
+    );
+}
+
+fn commit_tooltip(
+    commit: &CommitSummary,
+    selection: &CommitSelection,
+    role: CommitRowRole,
+) -> String {
+    let date = format_commit_date(commit.time_secs);
+    let mut lines = vec![commit.subject.clone(), commit.oid.clone()];
+    if commit.author.is_empty() {
+        lines.push(date);
+    } else {
+        lines.push(format!("{} · {date}", commit.author));
+    }
+    if !commit.branches.is_empty() {
+        lines.push(format!("Branches: {}", commit.branches.join(", ")));
+    }
+    let mod_key = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    let hint = match selection {
+        CommitSelection::None => match role {
+            CommitRowRole::BranchHead => format!(
+                "Branch diff head · click to inspect this commit alone · {mod_key}/Shift+click to compare"
+            ),
+            CommitRowRole::Base => format!(
+                "Branch diff merge base · click to inspect this commit alone · {mod_key}/Shift+click to compare"
+            ),
+            CommitRowRole::InRange => format!(
+                "Included in branch diff · click to inspect this commit alone · {mod_key}/Shift+click to compare"
+            ),
+            _ => format!(
+                "Click to show this commit's diff · {mod_key}/Shift+click to compare two commits"
+            ),
+        },
+        CommitSelection::One { oid } if oid == &commit.oid => {
+            format!("Showing this commit · {mod_key}+click to clear")
+        }
+        CommitSelection::One { oid } => {
+            format!(
+                "Click to show this commit · {mod_key}/Shift+click to compare against {}",
+                short_oid(oid)
+            )
+        }
+        CommitSelection::Pair {
+            base_oid,
+            review_oid,
+            ..
+        } if base_oid == &commit.oid || review_oid == &commit.oid => {
+            format!("Click to show this commit only · {mod_key}+click to unselect")
+        }
+        CommitSelection::Pair { .. } => {
+            format!("Click to show this commit only · {mod_key}/Shift+click to update comparison")
+        }
+    };
+    lines.push(hint);
+    lines.join("\n")
+}
+
+fn show_commit_row(
+    ui: &mut egui::Ui,
+    index: usize,
+    commit: &CommitSummary,
+    role: CommitRowRole,
+    links: RailLinks,
+    row_width: f32,
+    metrics: &CommitRowMetrics,
+) -> egui::Response {
+    let width = row_width.min(ui.available_width()).max(0.0);
+    let (_, rect) = ui.allocate_space(egui::vec2(width, metrics.row_h));
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id(("commit", index, commit.oid.as_str())),
+        egui::Sense::click(),
+    );
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
+    paint_row_bg(ui, rect, &response, role);
+    let dot_y = rect.top() + 4.0 + metrics.title_h * 0.5;
+    paint_rail(ui, rect, dot_y, role, links, commit.parents.len());
+
+    let clip = rect.intersect(ui.clip_rect());
+    let painter = ui.painter_at(clip);
+    let text_left = rect.left() + 20.0;
+    let text_right = (rect.right() - 6.0).max(text_left);
+    let text_budget = (text_right - text_left).max(0.0);
+
+    paint_title_line(
+        ui,
+        &painter,
+        egui::pos2(text_left, rect.top() + 4.0),
+        text_budget,
+        commit,
+        role,
+        &response,
+        metrics,
+    );
+    paint_meta_line(
+        ui,
+        &painter,
+        egui::pos2(text_left, rect.top() + 4.0 + metrics.title_h + 2.0),
+        text_budget,
+        commit,
+        metrics,
+    );
+    response
+}
+
+fn paint_row_bg(ui: &egui::Ui, rect: egui::Rect, response: &egui::Response, role: CommitRowRole) {
+    let visuals = ui.style().interact_selectable(response, role.is_endpoint());
+    if role.is_endpoint() {
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    } else if role == CommitRowRole::InRange {
+        let range_fill = if ui.visuals().dark_mode {
+            egui::Color32::from_rgba_unmultiplied(70, 120, 190, 34)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(35, 100, 200, 24)
+        };
+        let fill = if response.hovered() {
+            visuals.bg_fill
+        } else {
+            range_fill
+        };
+        ui.painter().rect_filled(rect, visuals.corner_radius, fill);
+    } else if response.hovered() || response.has_focus() {
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+fn paint_rail(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    dot_y: f32,
+    role: CommitRowRole,
+    links: RailLinks,
+    parent_count: usize,
+) {
+    let rail_x = rect.left() + 10.0;
+    let muted = ui.visuals().weak_text_color().gamma_multiply(0.5);
+    let active = range_accent_color(ui);
+    let painter = ui.painter();
+    match links.up {
+        RailLink::None => {}
+        RailLink::Muted => {
+            painter.line_segment(
+                [egui::pos2(rail_x, rect.top()), egui::pos2(rail_x, dot_y)],
+                egui::Stroke::new(1.5, muted),
+            );
+        }
+        RailLink::Active => {
+            painter.line_segment(
+                [egui::pos2(rail_x, rect.top()), egui::pos2(rail_x, dot_y)],
+                egui::Stroke::new(2.0, active),
+            );
+        }
+    }
+    match links.down {
+        RailLink::None => {}
+        RailLink::Muted => {
+            painter.line_segment(
+                [egui::pos2(rail_x, dot_y), egui::pos2(rail_x, rect.bottom())],
+                egui::Stroke::new(1.5, muted),
+            );
+        }
+        RailLink::Active => {
+            painter.line_segment(
+                [egui::pos2(rail_x, dot_y), egui::pos2(rail_x, rect.bottom())],
+                egui::Stroke::new(2.0, active),
+            );
+        }
+    }
+    let center = egui::pos2(rail_x, dot_y);
+    match role {
+        CommitRowRole::Base => {
+            painter.circle_filled(center, 4.0, base_badge_color(ui));
+        }
+        CommitRowRole::Review | CommitRowRole::BranchHead | CommitRowRole::Single => {
+            painter.circle_filled(center, 4.0, review_badge_color(ui));
+        }
+        CommitRowRole::InRange => {
+            painter.circle_filled(center, 3.0, active);
+        }
+        CommitRowRole::Idle if parent_count > 1 => {
+            painter.circle(
+                center,
+                3.2,
+                ui.visuals().panel_fill,
+                egui::Stroke::new(1.5, muted),
+            );
+        }
+        CommitRowRole::Idle => {
+            painter.circle_filled(center, 2.8, muted);
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "paints one title row directly from precomputed layout metrics"
+)]
+fn paint_title_line(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    budget: f32,
+    commit: &CommitSummary,
+    role: CommitRowRole,
+    response: &egui::Response,
+    metrics: &CommitRowMetrics,
+) {
+    let mut x = origin.x;
+    let mut remaining = budget;
+    if let Some(badge) = role.badge() {
+        let bg = match role {
+            CommitRowRole::Base => base_badge_color(ui),
+            CommitRowRole::Review | CommitRowRole::BranchHead | CommitRowRole::Single => {
+                review_badge_color(ui)
+            }
+            CommitRowRole::Idle | CommitRowRole::InRange => ui.visuals().weak_text_color(),
+        };
+        let galley = ui.ctx().fonts_mut(|fonts| {
+            fonts.layout_no_wrap(
+                badge.to_owned(),
+                metrics.badge_font.clone(),
+                badge_text_color(ui),
+            )
+        });
+        let pill_w = galley.size().x + 8.0;
+        let pill_h = (metrics.title_h - 1.0).max(galley.size().y + 2.0);
+        if pill_w < remaining {
+            let pill = egui::Rect::from_min_size(
+                egui::pos2(x, origin.y + (metrics.title_h - pill_h) * 0.5),
+                egui::vec2(pill_w, pill_h),
+            );
+            painter.rect_filled(pill, 3.0, bg);
+            painter.galley(
+                egui::pos2(pill.left() + 4.0, pill.center().y - galley.size().y * 0.5),
+                galley,
+                badge_text_color(ui),
+            );
+            x += pill_w + 5.0;
+            remaining = (remaining - pill_w - 5.0).max(0.0);
+        }
+    }
+    let subject = if commit.subject.is_empty() {
+        "(no message)"
+    } else {
+        commit.subject.as_str()
+    };
+    let fitted = truncate_single_line(ui, subject, &metrics.title_font, remaining);
+    let visuals = ui.style().interact_selectable(response, role.is_endpoint());
+    let galley = ui.ctx().fonts_mut(|fonts| {
+        fonts.layout_no_wrap(fitted, metrics.title_font.clone(), visuals.text_color())
+    });
+    painter.galley(
+        egui::pos2(x, origin.y + (metrics.title_h - galley.size().y) * 0.5),
+        galley,
+        visuals.text_color(),
+    );
+}
+
+fn paint_meta_line(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    budget: f32,
+    commit: &CommitSummary,
+    metrics: &CommitRowMetrics,
+) {
+    let mut x = origin.x;
+    let mut remaining = budget;
+    let sha_color = sha_text_color(ui);
+    let sha_text = truncate_single_line(ui, &commit.short_oid, &metrics.mono_font, remaining);
+    let sha_galley = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_no_wrap(sha_text, metrics.mono_font.clone(), sha_color));
+    let sha_w = sha_galley.size().x;
+    painter.galley(
+        egui::pos2(x, origin.y + (metrics.meta_h - sha_galley.size().y) * 0.5),
+        sha_galley,
+        sha_color,
+    );
+    x += sha_w + 6.0;
+    remaining = (remaining - sha_w - 6.0).max(0.0);
+
+    for branch in commit.branches.iter().take(2) {
+        if remaining < 28.0 {
+            break;
+        }
+        let branch_text =
+            truncate_single_line(ui, branch, &metrics.badge_font, (remaining - 10.0).max(0.0));
+        let galley = ui.ctx().fonts_mut(|fonts| {
+            fonts.layout_no_wrap(branch_text, metrics.badge_font.clone(), branch_pill_fg(ui))
+        });
+        let pill_w = galley.size().x + 8.0;
+        if pill_w > remaining {
+            break;
+        }
+        let pill_h = (metrics.meta_h - 1.0).max(galley.size().y + 1.0);
+        let pill = egui::Rect::from_min_size(
+            egui::pos2(x, origin.y + (metrics.meta_h - pill_h) * 0.5),
+            egui::vec2(pill_w, pill_h),
+        );
+        painter.rect_filled(pill, 3.0, branch_pill_bg(ui));
+        painter.galley(
+            egui::pos2(pill.left() + 4.0, pill.center().y - galley.size().y * 0.5),
+            galley,
+            branch_pill_fg(ui),
+        );
+        x += pill_w + 5.0;
+        remaining = (remaining - pill_w - 5.0).max(0.0);
+    }
+
+    if remaining <= 4.0 {
+        return;
+    }
+    let date = format_commit_date(commit.time_secs);
+    let tail = if commit.author.is_empty() {
+        date
+    } else {
+        format!("{} · {date}", commit.author)
+    };
+    let fitted = truncate_single_line(ui, &tail, &metrics.meta_font, remaining);
+    if fitted.is_empty() {
+        return;
+    }
+    let weak = ui.visuals().weak_text_color();
+    let galley = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, metrics.meta_font.clone(), weak));
+    painter.galley(
+        egui::pos2(x, origin.y + (metrics.meta_h - galley.size().y) * 0.5),
+        galley,
+        weak,
+    );
+}
+
+pub(in crate::ui) fn truncate_single_line(
+    ui: &egui::Ui,
+    text: &str,
+    font: &egui::FontId,
+    max_width: f32,
+) -> String {
+    if max_width <= 0.0 || text.is_empty() {
+        return String::new();
+    }
+    ui.ctx().fonts_mut(|fonts| {
+        let full = fonts
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x;
+        if full <= max_width {
+            return text.to_owned();
+        }
+        let ellipsis = "\u{2026}";
+        let ellipsis_w = fonts
+            .layout_no_wrap(
+                ellipsis.to_owned(),
+                font.clone(),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x;
+        if ellipsis_w > max_width {
+            return String::new();
+        }
+        let budget = max_width - ellipsis_w;
+        let mut out = String::new();
+        for ch in text.chars() {
+            let mut next = out.clone();
+            next.push(ch);
+            let width = fonts
+                .layout_no_wrap(next.clone(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x;
+            if width > budget {
+                break;
+            }
+            out = next;
+        }
+        out.push_str(ellipsis);
+        out
+    })
+}
+
+fn base_badge_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(214, 154, 42)
+    } else {
+        egui::Color32::from_rgb(176, 110, 12)
+    }
+}
+
+fn review_badge_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(63, 185, 80)
+    } else {
+        egui::Color32::from_rgb(26, 127, 55)
+    }
+}
+
+fn range_accent_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(110, 175, 245)
+    } else {
+        egui::Color32::from_rgb(30, 105, 210)
+    }
+}
+
+fn badge_text_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(18, 22, 26)
+    } else {
+        egui::Color32::WHITE
+    }
+}
+
+fn sha_text_color(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(130, 180, 235)
+    } else {
+        egui::Color32::from_rgb(20, 88, 178)
+    }
+}
+
+fn branch_pill_bg(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgba_unmultiplied(110, 175, 245, 42)
+    } else {
+        egui::Color32::from_rgba_unmultiplied(30, 105, 210, 28)
+    }
+}
+
+fn branch_pill_fg(ui: &egui::Ui) -> egui::Color32 {
+    if ui.visuals().dark_mode {
+        egui::Color32::from_rgb(165, 210, 255)
+    } else {
+        egui::Color32::from_rgb(18, 76, 156)
+    }
+}
+
+/// Format a Unix timestamp in UTC as `YYYY-MM-DD`.
+pub(in crate::ui) fn format_commit_date(unix_secs: i64) -> String {
+    let days = unix_secs.div_euclid(86_400);
+    // Howard Hinnant's civil-from-days algorithm relative to 0000-03-01.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::ActiveRange;
+    use super::CommitClick;
+    use super::CommitRowRole;
+    use super::CommitSelection;
+    use super::CommitsEvent;
+    use super::CommitsProps;
+    use super::HistoryTail;
+    use super::format_commit_date;
+    use super::row_role;
+    use super::split_rects;
+    use crate::git::CommitSummary;
+    use crate::git::EMPTY_TREE_SHA1;
+
+    fn sample_commits() -> Vec<CommitSummary> {
+        vec![
+            CommitSummary {
+                oid: "dddddddddddddddddddddddddddddddddddddddd".to_owned(),
+                short_oid: "ddddddd".to_owned(),
+                subject: "Add commits sidebar view with branch picker and diff range".to_owned(),
+                author: "Ada Lovelace".to_owned(),
+                time_secs: 1_797_107_158,
+                parents: vec!["cccccccccccccccccccccccccccccccccccccccc".to_owned()],
+                branches: vec!["feature/commits".to_owned()],
+            },
+            CommitSummary {
+                oid: "cccccccccccccccccccccccccccccccccccccccc".to_owned(),
+                short_oid: "ccccccc".to_owned(),
+                subject: "Wire commit comparison in session".to_owned(),
+                author: "Grace Hopper".to_owned(),
+                time_secs: 1_797_020_758,
+                parents: vec!["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned()],
+                branches: Vec::new(),
+            },
+            CommitSummary {
+                oid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                short_oid: "bbbbbbb".to_owned(),
+                subject: "Merge branch 'main'".to_owned(),
+                author: "Linus".to_owned(),
+                time_secs: 1_796_934_358,
+                parents: vec![
+                    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                    "1111111111111111111111111111111111111111".to_owned(),
+                ],
+                branches: vec!["main".to_owned()],
+            },
+            CommitSummary {
+                oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+                short_oid: "aaaaaaa".to_owned(),
+                subject: "Initial commit".to_owned(),
+                author: "Linus".to_owned(),
+                time_secs: 1_796_847_958,
+                parents: Vec::new(),
+                branches: Vec::new(),
+            },
+        ]
+    }
+
+    #[test]
+    fn branch_diff_marks_head_in_range_and_merge_base_including_when_base_is_unloaded() {
+        let commits = sample_commits();
+        let d = commits[0].oid.as_str();
+        let c = commits[1].oid.as_str();
+        let b = commits[2].oid.as_str();
+        let a = commits[3].oid.as_str();
+
+        // Merge base (`b`) is loaded -> `d` is Head, `c` is InRange, `b` is Base, `a` is Idle.
+        let range = ActiveRange::resolve(
+            &CommitSelection::None,
+            Some((b, d)),
+            &commits,
+            None,
+            HistoryTail::Complete,
+        );
+        assert_eq!(
+            row_role(0, d, &CommitSelection::None, range),
+            CommitRowRole::BranchHead
+        );
+        assert_eq!(
+            row_role(1, c, &CommitSelection::None, range),
+            CommitRowRole::InRange
+        );
+        assert_eq!(
+            row_role(2, b, &CommitSelection::None, range),
+            CommitRowRole::Base
+        );
+        assert_eq!(
+            row_role(3, a, &CommitSelection::None, range),
+            CommitRowRole::Idle
+        );
+
+        // Merge base not yet loaded (`HasMore`) -> `d` is Head and all loaded rows below stay InRange.
+        let open_range = ActiveRange::resolve(
+            &CommitSelection::None,
+            Some(("0000000000000000000000000000000000000000", d)),
+            &commits,
+            None,
+            HistoryTail::HasMore,
+        );
+        assert_eq!(
+            row_role(0, d, &CommitSelection::None, open_range),
+            CommitRowRole::BranchHead
+        );
+        assert_eq!(
+            row_role(1, c, &CommitSelection::None, open_range),
+            CommitRowRole::InRange
+        );
+        assert_eq!(
+            row_role(3, a, &CommitSelection::None, open_range),
+            CommitRowRole::InRange
+        );
+        assert!(open_range.expect("open range").has_active_down(
+            3,
+            commits.len(),
+            HistoryTail::HasMore
+        ));
+    }
+
+    #[test]
+    fn single_ctrl_and_shift_click_selection_transitions() {
+        let commits = sample_commits();
+        let d = &commits[0].oid;
+        let c = &commits[1].oid;
+        let b = &commits[2].oid;
+        let a = &commits[3].oid;
+
+        // Plain click selects one commit and diffs against its parent.
+        let one = CommitSelection::None.select(d, CommitClick::Single, &commits, None);
+        assert_eq!(one, CommitSelection::One { oid: d.clone() });
+        assert_eq!(
+            one.diff_pair(&commits, None),
+            Some((c.as_str(), d.as_str()))
+        );
+
+        // Another plain click switches straight to that single commit (not a pair).
+        let switched = one.clone().select(b, CommitClick::Single, &commits, None);
+        assert_eq!(switched, CommitSelection::One { oid: b.clone() });
+        assert_eq!(
+            switched.diff_pair(&commits, None),
+            Some((a.as_str(), b.as_str()))
+        );
+
+        // Ctrl/Cmd+click on a second commit creates an older->newer pair.
+        let pair = one.select(b, CommitClick::ToggleCompare, &commits, None);
+        assert_eq!(
+            pair,
+            CommitSelection::Pair {
+                anchor_oid: d.clone(),
+                base_oid: b.clone(),
+                review_oid: d.clone(),
+            }
+        );
+
+        // Shift+click extends from the anchor commit (`d`) to `a`.
+        let extended = pair
+            .clone()
+            .select(a, CommitClick::RangeCompare, &commits, None);
+        assert_eq!(
+            extended,
+            CommitSelection::Pair {
+                anchor_oid: d.clone(),
+                base_oid: a.clone(),
+                review_oid: d.clone(),
+            }
+        );
+
+        // Swap reverses base and review while keeping anchor.
+        let swapped = pair.clone().swap();
+        assert_eq!(
+            swapped,
+            CommitSelection::Pair {
+                anchor_oid: d.clone(),
+                base_oid: d.clone(),
+                review_oid: b.clone(),
+            }
+        );
+
+        // Ctrl/Cmd+click on one endpoint of a pair leaves the other selected.
+        assert_eq!(
+            pair.clone()
+                .select(b, CommitClick::ToggleCompare, &commits, None),
+            CommitSelection::One { oid: d.clone() }
+        );
+        assert_eq!(
+            pair.clone()
+                .select(d, CommitClick::ToggleCompare, &commits, None),
+            CommitSelection::One { oid: b.clone() }
+        );
+
+        // Plain click from a pair returns to inspecting that single commit only.
+        assert_eq!(
+            pair.select(c, CommitClick::Single, &commits, None),
+            CommitSelection::One { oid: c.clone() }
+        );
+
+        // Ctrl/Cmd+click on the sole selected commit clears back to branch diff.
+        assert_eq!(
+            CommitSelection::One { oid: a.clone() }.select(
+                a,
+                CommitClick::ToggleCompare,
+                &commits,
+                None
+            ),
+            CommitSelection::None
+        );
+
+        // Root commit diffs against Git's empty tree.
+        assert_eq!(
+            CommitSelection::One { oid: a.clone() }.diff_pair(&commits, None),
+            Some((EMPTY_TREE_SHA1, a.as_str()))
+        );
+    }
+
+    #[test]
+    fn very_long_history_virtualizes_rows_so_only_visible_commits_paint() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let mut commits = Vec::with_capacity(20_000);
+        let mut index_by_oid = HashMap::with_capacity(20_000);
+        for i in 0..20_000usize {
+            let oid = format!("{i:040x}");
+            let short_oid = oid[..7].to_owned();
+            index_by_oid.insert(oid.clone(), i);
+            commits.push(CommitSummary {
+                oid,
+                short_oid,
+                subject: format!("Commit number {i}"),
+                author: "Author".to_owned(),
+                time_secs: 1_797_107_158 - i64::try_from(i).unwrap_or(0) * 60,
+                parents: Vec::new(),
+                branches: Vec::new(),
+            });
+        }
+        let branches = vec!["main".to_owned()];
+        let selection = CommitSelection::None;
+        let props = CommitsProps {
+            branches: &branches,
+            current_branch: "main",
+            base_branch: "main",
+            checked_out: Some("main"),
+            commits: &commits,
+            commit_index: Some(&index_by_oid),
+            branch_diff_range: None,
+            tail: HistoryTail::HasMore,
+            selection: &selection,
+            changes: &[],
+            selected_path: None,
+            split_ratio: 0.5,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 600.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, &props);
+            },
+        );
+        let painted_commit_titles = output
+            .shapes
+            .iter()
+            .filter(|clipped| {
+                matches!(
+                    &clipped.shape,
+                    egui::Shape::Text(text) if text.galley.text().starts_with("Commit number ")
+                )
+            })
+            .count();
+        output.drop_without_applying_deltas();
+        assert!(
+            (1..=40).contains(&painted_commit_titles),
+            "expected virtualized viewport to paint only visible rows, painted {painted_commit_titles}"
+        );
+    }
+
+    #[test]
+    fn format_commit_date_handles_epoch_leap_years_and_recent_dates() {
+        assert_eq!(format_commit_date(0), "1970-01-01");
+        assert_eq!(format_commit_date(1_709_164_800), "2024-02-29");
+        assert_eq!(format_commit_date(1_709_251_200), "2024-03-01");
+        assert_eq!(format_commit_date(1_797_107_158), "2026-12-12");
+    }
+
+    #[test]
+    fn split_defaults_to_half_and_dragging_divider_emits_updated_ratio() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let commits = sample_commits();
+        let branches = vec!["feature/commits".to_owned(), "main".to_owned()];
+        let changes = crate::ui::fixtures::changes();
+        let selection = CommitSelection::None;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 600.0));
+
+        let [upper, divider, lower] = split_rects(screen, 0.5);
+        assert!((upper.height() - lower.height()).abs() < 0.01);
+
+        let mut ratio = 0.5_f32;
+        let grab = divider.center();
+        let target = egui::pos2(grab.x, 420.0);
+
+        for events in [
+            vec![egui::Event::PointerMoved(grab)],
+            vec![
+                egui::Event::PointerMoved(grab),
+                egui::Event::PointerButton {
+                    pos: grab,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerMoved(target)],
+            vec![
+                egui::Event::PointerMoved(target),
+                egui::Event::PointerButton {
+                    pos: target,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        ] {
+            let props = CommitsProps {
+                branches: &branches,
+                current_branch: "feature/commits",
+                base_branch: "main",
+                checked_out: Some("feature/commits"),
+                commits: &commits,
+                commit_index: None,
+                branch_diff_range: Some((commits[2].oid.as_str(), commits[0].oid.as_str())),
+                tail: HistoryTail::Complete,
+                selection: &selection,
+                changes: &changes,
+                selected_path: None,
+                split_ratio: ratio,
+            };
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(CommitsEvent::SplitRatio(next)) = super::show(ui, &props) {
+                        ratio = next;
+                    }
+                },
+            );
+            output.drop_without_applying_deltas();
+        }
+        assert!(
+            ratio > 0.65,
+            "expected divider drag to grow upper pane, got {ratio}"
+        );
+    }
+
+    #[test]
+    fn commit_rows_fit_within_narrow_widths_in_dark_and_light_modes() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let commits = sample_commits();
+        let branches = vec!["feature/commits".to_owned(), "main".to_owned()];
+        let changes = crate::ui::fixtures::changes();
+        let selection = CommitSelection::Pair {
+            anchor_oid: commits[0].oid.clone(),
+            base_oid: commits[2].oid.clone(),
+            review_oid: commits[0].oid.clone(),
+        };
+        let props = CommitsProps {
+            branches: &branches,
+            current_branch: "feature/commits",
+            base_branch: "main",
+            checked_out: Some("feature/commits"),
+            commits: &commits,
+            commit_index: None,
+            branch_diff_range: Some((commits[2].oid.as_str(), commits[0].oid.as_str())),
+            tail: HistoryTail::HasMore,
+            selection: &selection,
+            changes: &changes,
+            selected_path: Some("src/ui/sidebar.rs"),
+            split_ratio: 0.5,
+        };
+
+        for dark in [true, false] {
+            ctx.set_visuals(if dark {
+                egui::Visuals::dark()
+            } else {
+                egui::Visuals::light()
+            });
+            for width in [180.0_f32, 240.0, 320.0] {
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0));
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = super::show(ui, &props);
+                    },
+                );
+                for clipped in &output.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        assert_eq!(
+                            text.galley.rows.len(),
+                            1,
+                            "commit UI line wrapped at width {width}: {}",
+                            text.galley.text()
+                        );
+                        let rect = text.galley.rect.translate(text.pos.to_vec2());
+                        assert!(
+                            rect.right() <= screen.right() + 1.0,
+                            "commit UI painted past right edge at width {width}: {} > {} ({})",
+                            rect.right(),
+                            screen.right(),
+                            text.galley.text()
+                        );
+                    }
+                }
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_a_commit_row_reports_plain_ctrl_and_shift_modifiers() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let commits = sample_commits();
+        let branches = vec!["feature/commits".to_owned(), "main".to_owned()];
+        let changes = crate::ui::fixtures::changes();
+        let selection = CommitSelection::None;
+        let props = CommitsProps {
+            branches: &branches,
+            current_branch: "feature/commits",
+            base_branch: "main",
+            checked_out: Some("feature/commits"),
+            commits: &commits,
+            commit_index: None,
+            branch_diff_range: Some((commits[2].oid.as_str(), commits[0].oid.as_str())),
+            tail: HistoryTail::Complete,
+            selection: &selection,
+            changes: &changes,
+            selected_path: None,
+            split_ratio: 0.5,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 600.0));
+        let mut target_pos = None;
+        let first = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, &props);
+            },
+        );
+        for clipped in &first.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape
+                && text.galley.text().contains("ccccccc")
+            {
+                target_pos = Some(text.galley.rect.translate(text.pos.to_vec2()).center());
+            }
+        }
+        first.drop_without_applying_deltas();
+        let pos = target_pos.expect("second commit sha should be painted");
+
+        for (modifiers, expected_click) in [
+            (egui::Modifiers::NONE, CommitClick::Single),
+            (egui::Modifiers::CTRL, CommitClick::ToggleCompare),
+            (egui::Modifiers::SHIFT, CommitClick::RangeCompare),
+        ] {
+            let mut clicked = None;
+            for pressed in [true, false] {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        events: vec![
+                            egui::Event::ModifiersChanged(modifiers),
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if let Some(event) = super::show(ui, &props) {
+                            clicked = Some(event);
+                        }
+                    },
+                );
+                output.drop_without_applying_deltas();
+            }
+            assert_eq!(
+                clicked,
+                Some(CommitsEvent::ClickCommit {
+                    oid: commits[1].oid.clone(),
+                    click: expected_click,
+                })
+            );
+        }
+    }
+}

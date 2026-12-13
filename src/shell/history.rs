@@ -15,6 +15,7 @@ pub(crate) struct ViewSnapshot {
     pub(crate) name: String,
     pub(crate) review: String,
     pub(crate) base: String,
+    pub(crate) compare: crate::git::CompareKind,
     pub(crate) split: bool,
     pub(crate) split_ratio: f32,
     pub(crate) hunk_at: u32,
@@ -31,6 +32,7 @@ impl ViewSnapshot {
             name: String::new(),
             review: String::new(),
             base: String::new(),
+            compare: crate::git::CompareKind::Branches,
             split: false,
             split_ratio: 0.5,
             hunk_at: 0,
@@ -38,7 +40,7 @@ impl ViewSnapshot {
         }
     }
 
-    /// Same file, view, line, address, and branches. Split layout is not a jump.
+    /// Same file, view, line, address, and compared revisions. Split layout is not a jump.
     pub(crate) fn same_place(&self, other: &Self) -> bool {
         self.path == other.path
             && self.kind == other.kind
@@ -47,6 +49,7 @@ impl ViewSnapshot {
             && self.address == other.address
             && self.review == other.review
             && self.base == other.base
+            && self.compare == other.compare
     }
 }
 

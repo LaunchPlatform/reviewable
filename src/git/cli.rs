@@ -1,5 +1,6 @@
 //! The system `git` binary. It runs only for a call gitoxide could not finish.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -7,12 +8,19 @@ use std::process::Command;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
+use super::CommitPage;
+use super::CommitSummary;
 use super::DiffRange;
+use super::EMPTY_TREE_SHA1;
+use super::EMPTY_TREE_SHA256;
 use super::GitError;
 use super::cli_output::parse_name_status_z;
 use super::cli_output::with_numstat;
+use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
+use super::is_empty_tree;
+use super::short_oid;
 use super::unified::cap_diff;
 use super::unified::identical_unified;
 
@@ -121,16 +129,32 @@ pub(super) fn merge_base(
     }
 }
 
+fn empty_tree_for(root: &Path) -> &'static str {
+    match object_hash(root) {
+        Ok(ObjectHash::Sha256) => EMPTY_TREE_SHA256,
+        _ => EMPTY_TREE_SHA1,
+    }
+}
+
 pub(super) fn name_status(
     root: &Path,
     base: &str,
     review: &str,
+    range: DiffRange,
 ) -> Result<(bool, Vec<ChangedFile>), GitError> {
-    let three_dot = merge_base_exists(root, base, review);
-    let spec = if three_dot {
-        format!("{base}...{review}")
+    let resolved_base = if range == DiffRange::TwoDot && is_empty_tree(base) {
+        empty_tree_for(root)
     } else {
-        format!("{base}..{review}")
+        base
+    };
+    let three_dot = match range {
+        DiffRange::ThreeDot => merge_base_exists(root, resolved_base, review),
+        DiffRange::TwoDot => false,
+    };
+    let spec = if three_dot {
+        format!("{resolved_base}...{review}")
+    } else {
+        format!("{resolved_base}..{review}")
     };
     let status_bytes = run(
         root,
@@ -160,9 +184,14 @@ pub(super) fn file_diff(
     range: DiffRange,
     context: u32,
 ) -> Result<String, GitError> {
+    let resolved_base = if range == DiffRange::TwoDot && is_empty_tree(base) {
+        empty_tree_for(root)
+    } else {
+        base
+    };
     let spec = match range {
-        DiffRange::ThreeDot => format!("{base}...{review}"),
-        DiffRange::TwoDot => format!("{base}..{review}"),
+        DiffRange::ThreeDot => format!("{resolved_base}...{review}"),
+        DiffRange::TwoDot => format!("{resolved_base}..{review}"),
     };
     let unified = format!("--unified={context}");
     let bytes = run(
@@ -181,11 +210,17 @@ pub(super) fn file_diff(
         return Ok(cap_diff(text));
     }
     let old_rev = match range {
-        DiffRange::ThreeDot => merge_base(root, base, review)?.unwrap_or_else(|| base.to_owned()),
-        DiffRange::TwoDot => base.to_owned(),
+        DiffRange::ThreeDot => {
+            merge_base(root, resolved_base, review)?.unwrap_or_else(|| resolved_base.to_owned())
+        }
+        DiffRange::TwoDot => resolved_base.to_owned(),
     };
     let new_text = show_raw(root, review, path).unwrap_or_default();
-    let old_text = show_raw(root, &old_rev, path).unwrap_or_default();
+    let old_text = if is_empty_tree(&old_rev) {
+        String::new()
+    } else {
+        show_raw(root, &old_rev, path).unwrap_or_default()
+    };
     if new_text == old_text && !new_text.is_empty() && !new_text.contains('\0') {
         return Ok(identical_unified(&new_text));
     }
@@ -193,6 +228,9 @@ pub(super) fn file_diff(
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+    if is_empty_tree(rev) {
+        return Ok(None);
+    }
     match show_raw(root, rev, path) {
         Some(text) => Ok(indexable_text(text.into_bytes())),
         None => match run(root, &["rev-parse", "--verify", rev]) {
@@ -217,4 +255,142 @@ pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
             "unknown object format {other:?}"
         ))),
     }
+}
+
+#[cfg(test)]
+pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
+    let branch_heads = local_branch_heads(root)?;
+    commits_page(root, rev, 0, limit, &branch_heads)
+}
+
+pub(super) fn stream_commits(
+    root: &Path,
+    rev: &str,
+    initial_limit: usize,
+    req_rx: &std::sync::mpsc::Receiver<usize>,
+    page_tx: &std::sync::mpsc::Sender<Result<CommitPage, GitError>>,
+) {
+    let branch_heads = match local_branch_heads(root) {
+        Ok(heads) => heads,
+        Err(err) => {
+            let _ = page_tx.send(Err(err));
+            return;
+        }
+    };
+    let mut offset = 0usize;
+    let first = commits_page(root, rev, offset, initial_limit, &branch_heads);
+    let more = match &first {
+        Ok(page) => {
+            offset = offset.saturating_add(page.commits.len());
+            page.has_more
+        }
+        Err(_) => false,
+    };
+    if page_tx.send(first).is_err() || !more {
+        return;
+    }
+    while let Ok(limit) = req_rx.recv() {
+        let next = commits_page(root, rev, offset, limit, &branch_heads);
+        let more = match &next {
+            Ok(page) => {
+                offset = offset.saturating_add(page.commits.len());
+                page.has_more
+            }
+            Err(_) => false,
+        };
+        if page_tx.send(next).is_err() || !more {
+            break;
+        }
+    }
+}
+
+fn commits_page(
+    root: &Path,
+    rev: &str,
+    skip: usize,
+    limit: usize,
+    branch_heads: &HashMap<String, Vec<String>>,
+) -> Result<CommitPage, GitError> {
+    let skip_arg = format!("--skip={skip}");
+    let max_count = format!("--max-count={}", limit.saturating_add(1));
+    let bytes = run(
+        root,
+        &[
+            "log",
+            "--date-order",
+            skip_arg.as_str(),
+            max_count.as_str(),
+            "--format=%H%x1f%P%x1f%an%x1f%ct%x1f%s%x1e",
+            rev,
+            "--",
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut commits = Vec::with_capacity(limit.min(256));
+    let mut has_more = false;
+    for record in text.split('\x1e') {
+        let record = record.trim_matches(['\n', '\r']);
+        if record.is_empty() {
+            continue;
+        }
+        if commits.len() >= limit {
+            has_more = true;
+            break;
+        }
+        let mut fields = record.splitn(5, '\x1f');
+        let Some(oid) = fields.next().map(str::trim).filter(|oid| !oid.is_empty()) else {
+            continue;
+        };
+        let parents_raw = fields.next().unwrap_or("");
+        let author = fields.next().unwrap_or("").trim().to_owned();
+        let time_secs = fields
+            .next()
+            .and_then(|raw| raw.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        let subject = commit_subject(fields.next().unwrap_or(""));
+        let parents = parents_raw
+            .split_whitespace()
+            .map(ToOwned::to_owned)
+            .collect();
+        let branches = branch_heads.get(oid).cloned().unwrap_or_default();
+        commits.push(CommitSummary {
+            oid: oid.to_owned(),
+            short_oid: short_oid(oid).to_owned(),
+            subject,
+            author,
+            time_secs,
+            parents,
+            branches,
+        });
+    }
+    Ok(CommitPage { commits, has_more })
+}
+
+fn local_branch_heads(root: &Path) -> Result<HashMap<String, Vec<String>>, GitError> {
+    let bytes = run(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(objectname)\t%(refname:short)",
+            "refs/heads",
+        ],
+    )?;
+    let mut by_oid: HashMap<String, Vec<String>> = HashMap::new();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let Some((oid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let oid = oid.trim();
+        let name = name.trim();
+        if !oid.is_empty() && !name.is_empty() {
+            by_oid
+                .entry(oid.to_owned())
+                .or_default()
+                .push(name.to_owned());
+        }
+    }
+    for names in by_oid.values_mut() {
+        names.sort();
+    }
+    Ok(by_oid)
 }

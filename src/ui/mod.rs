@@ -4,8 +4,10 @@
 
 mod about;
 mod app;
+mod branch_picker;
 mod call_path;
 mod cli_install;
+mod commits;
 mod explain;
 mod file_icons;
 pub mod find;
@@ -62,6 +64,7 @@ pub struct ReviewApp {
     highlight_generation: u64,
     styled: bool,
     sidebar_width: f32,
+    git_split_ratio: f32,
     explain_width: f32,
     split_ratio: f32,
     split_path: String,
@@ -199,17 +202,67 @@ struct FileHighlights {
     old_side: Option<Highlighted>,
 }
 
+#[derive(Default)]
+struct CommitHistory {
+    commits: Vec<crate::git::CommitSummary>,
+    index_by_oid: std::collections::HashMap<String, usize>,
+    tail: commits::HistoryTail,
+    selection: commits::CommitSelection,
+    stream: Option<crate::git::CommitStream>,
+}
+
+impl CommitHistory {
+    fn from_page(page: crate::git::CommitPage, stream: Option<crate::git::CommitStream>) -> Self {
+        let mut index_by_oid = std::collections::HashMap::with_capacity(page.commits.len());
+        for (idx, commit) in page.commits.iter().enumerate() {
+            index_by_oid.insert(commit.oid.clone(), idx);
+        }
+        let tail = if page.has_more && stream.is_some() {
+            commits::HistoryTail::HasMore
+        } else {
+            commits::HistoryTail::Complete
+        };
+        Self {
+            commits: page.commits,
+            index_by_oid,
+            tail,
+            selection: commits::CommitSelection::None,
+            stream,
+        }
+    }
+
+    fn append_page(&mut self, page: crate::git::CommitPage) {
+        let start = self.commits.len();
+        self.commits.extend(page.commits);
+        for (offset, commit) in self.commits[start..].iter().enumerate() {
+            self.index_by_oid.insert(commit.oid.clone(), start + offset);
+        }
+        if page.has_more && self.stream.is_some() {
+            self.tail = commits::HistoryTail::HasMore;
+        } else {
+            self.tail = commits::HistoryTail::Complete;
+            self.stream = None;
+        }
+    }
+}
+
 struct Session {
     root: PathBuf,
     branches: Vec<String>,
+    checked_out_branch: Option<String>,
     default_branch: String,
     review_branch: String,
     base_branch: String,
+    diff_review: String,
+    diff_base: String,
     review_oid: String,
     base_oid: String,
+    branch_review_oid: Option<String>,
+    branch_merge_base_oid: Option<String>,
     three_dot: bool,
     compare_note: String,
     changes: Vec<ChangedFile>,
+    history: CommitHistory,
     tree: TreeNode,
     tree_truncated: bool,
     index: SymbolIndex,
@@ -501,8 +554,7 @@ enum Cmd {
     OpenPath,
     Browse,
     Refresh,
-    Review(String),
-    Base(String),
+    SelectBranch(String),
     Focus {
         name: String,
         file: String,
@@ -565,6 +617,14 @@ enum Cmd {
     SelectTab(usize),
     CloseTab(usize),
     SideTab(SideTab),
+    ClickCommit {
+        oid: String,
+        click: commits::CommitClick,
+    },
+    SwapCommitSelection,
+    ClearCommitSelection,
+    LoadMoreCommits,
+    GitSplitRatio(f32),
     /// Scroll to a hunk's viewport row. `line` selects the hunk button.
     /// `row` is the 1-based row in the open diff view. `nav` pulses that row.
     RevealHunk {

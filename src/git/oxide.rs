@@ -1,6 +1,7 @@
 //! gitoxide (`gix`) reads. Each call opens the repository and returns a
 //! [`GitError`] that lets the caller fall back to the `git` binary.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -8,11 +9,16 @@ use gix::bstr::ByteSlice;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
+use super::CommitPage;
+use super::CommitSummary;
 use super::DiffRange;
 use super::FileStat;
 use super::GitError;
+use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
+use super::is_empty_tree;
+use super::short_oid;
 use super::unified::diff_sides;
 
 fn gix_err(err: impl std::fmt::Display) -> GitError {
@@ -106,31 +112,40 @@ pub(super) fn name_status(
     root: &Path,
     base: &str,
     review: &str,
+    range: DiffRange,
 ) -> Result<(bool, Vec<ChangedFile>), GitError> {
     let repo = open(root)?;
-    let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
     let review_id = repo
         .rev_parse_single(bstr(review))
         .map_err(gix_err)?
         .detach();
-    let (three_dot, old_id) = match repo.merge_base(base_id, review_id) {
-        Ok(Some(id)) => (true, id.detach()),
-        Ok(None) => (false, base_id),
-        Err(err) => return Err(gix_err(err)),
-    };
-    let old_tree = repo
-        .find_commit(old_id)
-        .map_err(gix_err)?
-        .tree()
-        .map_err(gix_err)?;
     let new_tree = repo
         .find_commit(review_id)
         .map_err(gix_err)?
         .tree()
         .map_err(gix_err)?;
+    let (three_dot, old_tree) = if range == DiffRange::TwoDot && is_empty_tree(base) {
+        (false, None)
+    } else {
+        let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+        let (three_dot, old_id) = match range {
+            DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
+                Ok(Some(id)) => (true, id.detach()),
+                Ok(None) => (false, base_id),
+                Err(err) => return Err(gix_err(err)),
+            },
+            DiffRange::TwoDot => (false, base_id),
+        };
+        let tree = repo
+            .find_commit(old_id)
+            .map_err(gix_err)?
+            .tree()
+            .map_err(gix_err)?;
+        (three_dot, Some(tree))
+    };
     let changes = repo
         .diff_tree_to_tree(
-            Some(&old_tree),
+            old_tree.as_ref(),
             Some(&new_tree),
             Some(gix::diff::Options::default().with_rewrites(Some(gix::diff::Rewrites::default()))),
         )
@@ -271,20 +286,24 @@ pub(super) fn file_diff(
     context: u32,
 ) -> Result<String, GitError> {
     let repo = open(root)?;
-    let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
     let review_id = repo
         .rev_parse_single(bstr(review))
         .map_err(gix_err)?
         .detach();
-    let old_rev = match range {
-        DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
-            Ok(Some(id)) => id.to_string(),
-            Ok(None) => base.to_owned(),
-            Err(err) => return Err(gix_err(err)),
-        },
-        DiffRange::TwoDot => base.to_owned(),
+    let old_bytes = if range == DiffRange::TwoDot && is_empty_tree(base) {
+        None
+    } else {
+        let base_id = repo.rev_parse_single(bstr(base)).map_err(gix_err)?.detach();
+        let old_rev = match range {
+            DiffRange::ThreeDot => match repo.merge_base(base_id, review_id) {
+                Ok(Some(id)) => id.to_string(),
+                Ok(None) => base.to_owned(),
+                Err(err) => return Err(gix_err(err)),
+            },
+            DiffRange::TwoDot => base.to_owned(),
+        };
+        blob_bytes(&repo, &old_rev, path)?
     };
-    let old_bytes = blob_bytes(&repo, &old_rev, path)?;
     let new_bytes = blob_bytes(&repo, review, path)?;
     // A missing path is `Ok(None)`. Both sides missing is a failed read, not
     // an empty file. `prefer_gix` then runs the git binary.
@@ -307,6 +326,9 @@ fn blob_bytes(repo: &gix::Repository, rev: &str, path: &str) -> Result<Option<Ve
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+    if is_empty_tree(rev) {
+        return Ok(None);
+    }
     let repo = open(root)?;
     repo.rev_parse_single(bstr(rev)).map_err(gix_err)?;
     let bytes = blob_bytes(&repo, rev, path)?;
@@ -331,4 +353,169 @@ pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
     } else {
         ObjectHash::Sha1
     })
+}
+
+#[cfg(test)]
+pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
+    let mut repo = open(root)?;
+    repo.object_cache_size_if_unset(4 * 1024 * 1024);
+    let tip = repo
+        .rev_parse_single(bstr(rev))
+        .map_err(gix_err)?
+        .object()
+        .map_err(gix_err)?
+        .peel_to_commit()
+        .map_err(gix_err)?
+        .id;
+    let branch_heads = local_branch_heads(&repo)?;
+    let mut walk = repo
+        .rev_walk([tip])
+        .sorting(gix::revision::walk::Sorting::ByCommitTime(
+            gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
+        ))
+        .all()
+        .map_err(gix_err)?;
+    let mut pending = None;
+    next_walk_page(&mut walk, &branch_heads, &mut pending, limit)
+}
+
+/// Keeps a single `gix` revision walker alive across pages so subsequent pages
+/// advance in `O(page_size)` without re-walking from HEAD.
+///
+/// Returns `Err` only if opening or reading the first page fails (before
+/// anything is sent on `page_tx`), allowing the caller to fall back to `git`.
+pub(super) fn stream_commits(
+    root: &Path,
+    rev: &str,
+    initial_limit: usize,
+    req_rx: &std::sync::mpsc::Receiver<usize>,
+    page_tx: &std::sync::mpsc::Sender<Result<CommitPage, GitError>>,
+) -> Result<(), GitError> {
+    let mut repo = open(root)?;
+    repo.object_cache_size_if_unset(4 * 1024 * 1024);
+    let tip = repo
+        .rev_parse_single(bstr(rev))
+        .map_err(gix_err)?
+        .object()
+        .map_err(gix_err)?
+        .peel_to_commit()
+        .map_err(gix_err)?
+        .id;
+    let branch_heads = local_branch_heads(&repo)?;
+    let mut walk = repo
+        .rev_walk([tip])
+        .sorting(gix::revision::walk::Sorting::ByCommitTime(
+            gix::traverse::commit::simple::CommitTimeOrder::NewestFirst,
+        ))
+        .all()
+        .map_err(gix_err)?;
+    let mut pending = None;
+    let first = next_walk_page(&mut walk, &branch_heads, &mut pending, initial_limit)?;
+    let more = first.has_more;
+    if page_tx.send(Ok(first)).is_err() || !more {
+        return Ok(());
+    }
+    while let Ok(limit) = req_rx.recv() {
+        let next = next_walk_page(&mut walk, &branch_heads, &mut pending, limit);
+        let more = next.as_ref().is_ok_and(|page| page.has_more);
+        if page_tx.send(next).is_err() || !more {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn next_walk_page(
+    walk: &mut gix::revision::Walk<'_>,
+    branch_heads: &HashMap<gix::ObjectId, Vec<String>>,
+    pending: &mut Option<CommitSummary>,
+    limit: usize,
+) -> Result<CommitPage, GitError> {
+    let mut commits = Vec::with_capacity(limit.min(256));
+    if limit > 0
+        && let Some(first) = pending.take()
+    {
+        commits.push(first);
+    }
+    while commits.len() < limit {
+        let Some(entry) = walk.next() else {
+            return Ok(CommitPage {
+                commits,
+                has_more: false,
+            });
+        };
+        let info = entry.map_err(gix_err)?;
+        commits.push(decode_walk_entry(&info, branch_heads)?);
+    }
+    if pending.is_none()
+        && let Some(entry) = walk.next()
+    {
+        let info = entry.map_err(gix_err)?;
+        *pending = Some(decode_walk_entry(&info, branch_heads)?);
+    }
+    Ok(CommitPage {
+        commits,
+        has_more: pending.is_some(),
+    })
+}
+
+fn decode_walk_entry(
+    info: &gix::revision::walk::Info<'_>,
+    branch_heads: &HashMap<gix::ObjectId, Vec<String>>,
+) -> Result<CommitSummary, GitError> {
+    let commit = info.object().map_err(gix_err)?;
+    let decoded = commit.decode().map_err(gix_err)?;
+    let oid = info.id.to_hex().to_string();
+    let short = short_oid(&oid).to_owned();
+    let subject = commit_subject(&decoded.message.to_str_lossy());
+    let author = decoded
+        .author()
+        .map(|sig| sig.name.to_str_lossy().trim().to_owned())
+        .unwrap_or_default();
+    let time_secs = info
+        .commit_time
+        .or_else(|| {
+            decoded
+                .committer()
+                .ok()
+                .and_then(|sig| sig.time().ok())
+                .map(|time| time.seconds)
+        })
+        .unwrap_or(0);
+    let parents = info
+        .parent_ids
+        .iter()
+        .map(|id| id.to_hex().to_string())
+        .collect();
+    let branches = branch_heads.get(&info.id).cloned().unwrap_or_default();
+    Ok(CommitSummary {
+        oid,
+        short_oid: short,
+        subject,
+        author,
+        time_secs,
+        parents,
+        branches,
+    })
+}
+
+fn local_branch_heads(
+    repo: &gix::Repository,
+) -> Result<HashMap<gix::ObjectId, Vec<String>>, GitError> {
+    let mut by_oid: HashMap<gix::ObjectId, Vec<String>> = HashMap::new();
+    let references = repo.references().map_err(gix_err)?;
+    for reference in references.local_branches().map_err(gix_err)? {
+        let mut reference = reference.map_err(gix_err)?;
+        let short = reference.name().shorten().to_string();
+        if short.is_empty() {
+            continue;
+        }
+        if let Ok(id) = reference.peel_to_id() {
+            by_oid.entry(id.detach()).or_default().push(short);
+        }
+    }
+    for names in by_oid.values_mut() {
+        names.sort();
+    }
+    Ok(by_oid)
 }

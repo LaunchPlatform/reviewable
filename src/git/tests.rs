@@ -471,9 +471,10 @@ fn gitoxide_and_the_binary_agree_on_a_diverged_history() {
         base
     );
 
-    let (cli_three_dot, mut cli_files) = super::cli::name_status(&root, "main", "feature").unwrap();
+    let (cli_three_dot, mut cli_files) =
+        super::cli::name_status(&root, "main", "feature", DiffRange::ThreeDot).unwrap();
     let (gix_three_dot, mut gix_files) =
-        super::oxide::name_status(&root, "main", "feature").unwrap();
+        super::oxide::name_status(&root, "main", "feature", DiffRange::ThreeDot).unwrap();
     cli_files.sort_by(|a, b| a.path.cmp(&b.path));
     gix_files.sort_by(|a, b| a.path.cmp(&b.path));
     assert!(cli_three_dot && gix_three_dot);
@@ -531,8 +532,10 @@ fn both_backends_use_a_two_dot_diff_without_a_merge_base() {
         super::oxide::merge_base(&root, "main", "other").unwrap(),
         None
     );
-    let (cli_three_dot, mut cli_files) = super::cli::name_status(&root, "main", "other").unwrap();
-    let (gix_three_dot, mut gix_files) = super::oxide::name_status(&root, "main", "other").unwrap();
+    let (cli_three_dot, mut cli_files) =
+        super::cli::name_status(&root, "main", "other", DiffRange::ThreeDot).unwrap();
+    let (gix_three_dot, mut gix_files) =
+        super::oxide::name_status(&root, "main", "other", DiffRange::ThreeDot).unwrap();
     cli_files.sort_by(|a, b| a.path.cmp(&b.path));
     gix_files.sort_by(|a, b| a.path.cmp(&b.path));
     assert!(!cli_three_dot && !gix_three_dot);
@@ -562,4 +565,154 @@ fn the_binary_reports_a_missing_blob_and_rejects_a_missing_rev() {
             .is_none()
     );
     assert!(super::cli::toplevel(&temp.join("..").join("not-a-repo-dir")).is_err());
+}
+
+#[test]
+fn commits_and_compare_commits_agree_between_gitoxide_and_the_binary() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "first commit"]);
+    fs::write(temp.join("a.txt"), "one\ntwo\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "second commit"]);
+    git(&temp, &["switch", "-c", "feature"]);
+    fs::write(temp.join("b.txt"), "feature line\n").unwrap();
+    git(&temp, &["add", "b.txt"]);
+    git(&temp, &["commit", "-m", "third commit on feature"]);
+    let root = super::cli::toplevel(&temp).unwrap();
+
+    let gix_page = super::oxide::commits(&root, "feature", 10).unwrap();
+    let cli_page = super::cli::commits(&root, "feature", 10).unwrap();
+    assert_eq!(gix_page, cli_page);
+    assert!(!gix_page.has_more);
+    assert_eq!(gix_page.commits.len(), 3);
+    assert_eq!(gix_page.commits[0].subject, "third commit on feature");
+    assert_eq!(gix_page.commits[0].branches, vec!["feature".to_owned()]);
+    assert_eq!(gix_page.commits[1].subject, "second commit");
+    assert_eq!(gix_page.commits[1].branches, vec!["main".to_owned()]);
+    assert_eq!(gix_page.commits[2].subject, "first commit");
+    assert_eq!(gix_page.commits[2].parents, Vec::<String>::new());
+
+    let limited_gix = super::oxide::commits(&root, "feature", 2).unwrap();
+    let limited_cli = super::cli::commits(&root, "feature", 2).unwrap();
+    assert_eq!(limited_gix, limited_cli);
+    assert!(limited_gix.has_more);
+    assert_eq!(limited_gix.commits.len(), 2);
+
+    let oldest = &gix_page.commits[2].oid;
+    let newest = &gix_page.commits[0].oid;
+    let forward = super::compare_commits(&root, oldest, newest).unwrap();
+    assert!(!forward.three_dot);
+    let forward_paths: Vec<&str> = forward
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(forward_paths, ["a.txt", "b.txt"]);
+
+    // Two-dot commit diff works in reverse order too (swapped commits).
+    let reversed = super::compare_commits(&root, newest, oldest).unwrap();
+    assert!(!reversed.three_dot);
+    let reversed_b = reversed
+        .files
+        .iter()
+        .find(|file| file.path == "b.txt")
+        .unwrap();
+    assert_eq!(reversed_b.status, "D");
+
+    // Both backends agree on two-dot commit comparison.
+    let (_, mut cli_rev) =
+        super::cli::name_status(&root, newest, oldest, DiffRange::TwoDot).unwrap();
+    let (_, mut gix_rev) =
+        super::oxide::name_status(&root, newest, oldest, DiffRange::TwoDot).unwrap();
+    cli_rev.sort_by(|a, b| a.path.cmp(&b.path));
+    gix_rev.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(gix_rev, cli_rev);
+
+    // Root commit diffs against the empty tree and agrees across both backends.
+    let (_, gix_root) =
+        super::oxide::name_status(&root, super::EMPTY_TREE_SHA1, oldest, DiffRange::TwoDot)
+            .unwrap();
+    let (_, cli_root) =
+        super::cli::name_status(&root, super::EMPTY_TREE_SHA1, oldest, DiffRange::TwoDot).unwrap();
+    assert_eq!(gix_root, cli_root);
+    assert_eq!(gix_root.len(), 1);
+    assert_eq!(gix_root[0].path, "a.txt");
+    assert_eq!(gix_root[0].status, "A");
+    let root_diff = super::file_diff(
+        &root,
+        super::EMPTY_TREE_SHA1,
+        oldest,
+        "a.txt",
+        DiffRange::TwoDot,
+    )
+    .unwrap();
+    let parsed_root = crate::diff::parse_unified(&root_diff.text);
+    assert!(
+        parsed_root
+            .lines
+            .iter()
+            .any(|line| line.kind == crate::diff::LineKind::Added && line.text == "one")
+    );
+}
+
+#[test]
+fn commit_stream_pages_incrementally_without_gaps_or_duplicates() {
+    let temp = temp_git();
+    init_repo(&temp);
+    for n in 1..=23 {
+        fs::write(temp.join("log.txt"), format!("commit {n}\n")).unwrap();
+        git(&temp, &["add", "log.txt"]);
+        git(&temp, &["commit", "-m", &format!("commit {n}")]);
+    }
+    let root = super::cli::toplevel(&temp).unwrap();
+    let expected = super::commits(&root, "main", 100).unwrap();
+    assert_eq!(expected.commits.len(), 23);
+    assert!(!expected.has_more);
+
+    let (first, stream) = super::CommitStream::open(&root, "main", 7).unwrap();
+    assert!(first.has_more);
+    assert_eq!(first.commits.len(), 7);
+    let stream = stream.expect("stream stays open while more commits remain");
+
+    let mut collected = first.commits;
+    loop {
+        assert!(stream.request_more(7));
+        let page = loop {
+            match stream.try_recv() {
+                Ok(result) => break result.unwrap(),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    panic!("commit stream closed unexpectedly");
+                }
+            }
+        };
+        collected.extend(page.commits);
+        if !page.has_more {
+            break;
+        }
+    }
+    assert_eq!(collected, expected.commits);
+
+    // CLI stream produces the exact same sequence across pages.
+    let (req_tx, req_rx) = std::sync::mpsc::channel();
+    let (page_tx, page_rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        super::cli::stream_commits(&root, "main", 7, &req_rx, &page_tx);
+    });
+    let mut cli_collected = Vec::new();
+    let mut first_page = page_rx.recv().unwrap().unwrap();
+    cli_collected.append(&mut first_page.commits);
+    while first_page.has_more {
+        req_tx.send(7).unwrap();
+        first_page = page_rx.recv().unwrap().unwrap();
+        cli_collected.append(&mut first_page.commits);
+    }
+    drop(req_tx);
+    handle.join().unwrap();
+    assert_eq!(cli_collected, expected.commits);
 }
