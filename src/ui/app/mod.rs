@@ -25,6 +25,7 @@ pub(super) mod events;
 mod find_bar;
 mod jobs;
 mod layout;
+mod nav;
 mod picker;
 mod session;
 
@@ -106,6 +107,11 @@ impl super::ReviewApp {
             open_wait: None,
             open_generation: 0,
             repaint_ctx: None,
+            nav_mode: super::NavMode::Off,
+            nav: super::nav::NavState::new(),
+            nav_notice: None,
+            nav_line_pulse: None,
+            frame_time: 0.0,
         };
         if !app.path_input.is_empty() {
             app.open_input_sync();
@@ -139,6 +145,20 @@ impl super::ReviewApp {
                 .clicked()
             {
                 cmds.push(Cmd::Cli(super::CliAction::Open));
+            }
+            if self.session.is_some() {
+                let zen_active = self.nav_mode == super::NavMode::Zen;
+                let zen_button = egui::Button::new(if zen_active { "Zen ●" } else { "Zen" })
+                    .selected(zen_active);
+                if ui
+                    .add(zen_button)
+                    .on_hover_text(
+                        "Toggle Zen keyboard navigation (H/J/K/L, Tab/Shift+Tab, V) — Alt+Z or Ctrl+Shift+Z",
+                    )
+                    .clicked()
+                {
+                    cmds.push(Cmd::ToggleZen);
+                }
             }
         });
     }
@@ -481,6 +501,7 @@ fn resolving_spinner_points(center: egui::Pos2, radius: f32, time: f64) -> Vec<e
 impl super::ReviewApp {
     fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<u32>, f32) {
         let mode_now = self.diff_mode;
+        let preferred_side = self.nav.file_view().pulse_side();
         let jump_request = self.session.as_mut().and_then(|session| {
             let name = std::mem::take(&mut session.scroll_name);
             if let Some(row) = session.scroll_row.take() {
@@ -490,7 +511,8 @@ impl super::ReviewApp {
             let line = session.scroll_line.take()?;
             let row = match &session.center {
                 Center::Diff { parsed, .. } => {
-                    super::text_view::diff_row_for_line(parsed, line, mode_now).unwrap_or(1)
+                    super::text_view::diff_row_for_side_line(parsed, line, mode_now, preferred_side)
+                        .unwrap_or(1)
                 }
                 _ => line,
             };
@@ -528,6 +550,7 @@ impl super::ReviewApp {
                 let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
                 (drag.side, start, end)
             })
+            .or_else(|| self.nav_visual_span())
             .or_else(|| {
                 self.draft.as_ref().and_then(|draft| {
                     if draft.file_level || open_path != Some(draft.path.as_str()) {
@@ -634,6 +657,8 @@ impl super::ReviewApp {
         self.show_find_bar(ui);
         let (find_hits, find_active, find_scroll) = self.find_scroll();
         let scroll_line = scroll_line.or(find_scroll);
+        let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
+        let nav_split_focus = self.nav_split_focus();
         column_ui(ui, rect, "col-center", |ui| {
             events::tab_bar(ui, &self.tabs, cmds);
             hit = super::text_view::paint_center(
@@ -643,6 +668,8 @@ impl super::ReviewApp {
                     mode: &mut mode,
                     scroll_line,
                     pulse,
+                    nav_line_pulse,
+                    nav_split_focus,
                     code: &mut self.code,
                     split_ratio: ratio,
                     divider: &mut divider,
@@ -674,7 +701,9 @@ impl super::ReviewApp {
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
         });
-        self.diff_mode = mode;
+        if self.diff_mode != mode {
+            self.preserve_position_after_mode_button(mode);
+        }
         if mode == DiffMode::Split {
             self.split_divider = divider;
             self.split_track = track;
@@ -945,11 +974,15 @@ impl super::ReviewApp {
             super::kit::install_fonts(ui.ctx());
             self.styled = true;
         }
+        self.frame_time = ui.ctx().input(|input| input.time);
         self.sync_find_view();
         self.take_global_search_shortcut(ui.ctx());
         self.take_find_shortcut(ui.ctx());
         let (scroll_line, pulse) = self.prepare_frame_jump(ui.ctx());
         let mut cmds = Vec::new();
+        // Capture Zen navigation keys (including Tab/Shift+Tab) before any widget paints so
+        // egui's Tab focus traversal never moves focus into inputs while Zen mode is active.
+        self.take_nav_shortcuts(ui.ctx(), &mut cmds);
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
         if let Some((title, stage, fraction)) = self
             .open_wait
@@ -989,8 +1022,13 @@ impl super::ReviewApp {
             &mut cmds,
         );
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
+        self.paint_nav_map(ui, area, &mut cmds);
         for cmd in cmds {
-            self.apply(cmd);
+            if matches!(cmd, Cmd::ToggleZen) {
+                self.toggle_zen_mode(ui.ctx());
+            } else {
+                self.apply(cmd);
+            }
         }
         self.sync_tab();
     }
@@ -1458,6 +1496,8 @@ fn paint_washes(
                 mode: &mut mode,
                 scroll_line: None,
                 pulse: 0.0,
+                nav_line_pulse: None,
+                nav_split_focus: None,
                 code: &mut app.code,
                 split_ratio: app.split_ratio,
                 divider: &mut divider,

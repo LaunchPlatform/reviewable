@@ -1,0 +1,1151 @@
+//! Glue between the Zen keyboard navigation state machine, the floating minimap, and `ReviewApp`.
+
+use crate::diff::DiffLayout;
+use crate::git::FileStat;
+use crate::ui::Center;
+use crate::ui::Cmd;
+use crate::ui::DiffMode;
+use crate::ui::NavMode;
+use crate::ui::commits::CommitClick;
+use crate::ui::commits::CommitSelection;
+use crate::ui::nav::CommitItem;
+use crate::ui::nav::FileItem;
+use crate::ui::nav::FileLanding;
+use crate::ui::nav::FileView;
+use crate::ui::nav::HunkItem;
+use crate::ui::nav::NavContext;
+use crate::ui::nav::NavEffect;
+use crate::ui::nav::NavKey;
+use crate::ui::nav::NavLevel;
+use crate::ui::tabs::JumpSource;
+use crate::ui::tabs::TabTarget;
+
+/// How long a local skill-action notice stays visible on the navigation map.
+const NOTICE_SECS: f64 = 4.0;
+/// Total duration of the post-view-switch line highlight pulse (brief peak hold + smooth fade).
+const VIEW_SWITCH_PULSE_SECS: f64 = 0.95;
+/// Fraction of `VIEW_SWITCH_PULSE_SECS` held at peak brightness before smoothly fading out.
+const VIEW_SWITCH_PULSE_HOLD: f64 = 0.16;
+
+struct OwnedNavSnapshot {
+    project_name: String,
+    branches: Vec<String>,
+    active_branch: String,
+    commits: Vec<(String, String, String)>,
+    active_commit_oid: Option<String>,
+    files: Vec<(String, FileStat)>,
+    active_file: Option<String>,
+    hunks: Vec<(u32, String)>,
+    active_hunk: Option<usize>,
+    line_count: u32,
+    active_line: u32,
+}
+
+impl OwnedNavSnapshot {
+    fn from_app(app: &crate::ui::ReviewApp) -> Option<Self> {
+        let session = app.session.as_ref()?;
+        let project_name = session
+            .root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Project")
+            .to_owned();
+        let active_file = super::session::selected_path(session).map(str::to_owned);
+        let file_view = app.nav.file_view();
+        let (hunks, active_hunk, line_count) =
+            center_metrics(&session.center, app.hunk_at, file_view);
+        let active_line = session
+            .highlight_line
+            .or_else(|| (app.hunk_at > 0).then_some(app.hunk_at))
+            .unwrap_or(1)
+            .clamp(1, line_count.max(1));
+        let commits = session
+            .history
+            .commits
+            .iter()
+            .map(|c| (c.oid.clone(), c.short_oid.clone(), c.subject.clone()))
+            .collect();
+        let visual_commit_anchor = app.nav.visual_commit_anchor();
+        let active_commit_oid = match &session.history.selection {
+            CommitSelection::None => None,
+            CommitSelection::One { oid } => Some(oid.clone()),
+            CommitSelection::Pair {
+                base_oid,
+                review_oid,
+                ..
+            } => {
+                if let Some(anchor) = visual_commit_anchor {
+                    if anchor == review_oid {
+                        Some(base_oid.clone())
+                    } else {
+                        Some(review_oid.clone())
+                    }
+                } else {
+                    Some(review_oid.clone())
+                }
+            }
+        };
+        let files = session
+            .changes
+            .iter()
+            .map(|file| (file.path.clone(), file.stat))
+            .collect();
+        Some(Self {
+            project_name,
+            branches: session.branches.clone(),
+            active_branch: session.review_branch.clone(),
+            commits,
+            active_commit_oid,
+            files,
+            active_file,
+            hunks,
+            active_hunk,
+            line_count,
+            active_line,
+        })
+    }
+
+    fn with_ctx<R>(&self, f: impl FnOnce(&NavContext<'_>) -> R) -> R {
+        let commit_items: Vec<CommitItem<'_>> = self
+            .commits
+            .iter()
+            .map(|(oid, short_oid, subject)| CommitItem {
+                oid: oid.as_str(),
+                short_oid: short_oid.as_str(),
+                subject: subject.as_str(),
+            })
+            .collect();
+        let hunk_items: Vec<HunkItem<'_>> = self
+            .hunks
+            .iter()
+            .map(|(line, summary)| HunkItem {
+                line: *line,
+                summary: summary.as_str(),
+            })
+            .collect();
+        let file_refs: Vec<FileItem<'_>> = self
+            .files
+            .iter()
+            .map(|(path, stat)| FileItem {
+                path: path.as_str(),
+                stat: *stat,
+            })
+            .collect();
+        let ctx = NavContext {
+            project_name: &self.project_name,
+            branches: &self.branches,
+            active_branch: &self.active_branch,
+            commits: &commit_items,
+            active_commit_oid: self.active_commit_oid.as_deref(),
+            files: &file_refs,
+            active_file: self.active_file.as_deref(),
+            hunks: &hunk_items,
+            active_hunk: self.active_hunk,
+            line_count: self.line_count,
+            active_line: self.active_line,
+        };
+        f(&ctx)
+    }
+}
+
+fn center_metrics(
+    center: &Center,
+    hunk_at: u32,
+    file_view: FileView,
+) -> (Vec<(u32, String)>, Option<usize>, u32) {
+    match center {
+        Center::Diff { parsed, .. } => {
+            let marks = crate::diff::hunk_marks(&parsed.lines);
+            let active_hunk = if marks.is_empty() {
+                None
+            } else {
+                marks
+                    .iter()
+                    .position(|mark| mark.line == hunk_at)
+                    .or(Some(0))
+            };
+            let hunks = marks
+                .iter()
+                .map(|mark| (mark.line, hunk_header_context(&mark.label)))
+                .collect();
+            let max_line = parsed
+                .lines
+                .iter()
+                .filter_map(|line| {
+                    if file_view == FileView::SplitLeft {
+                        line.old_no.or(line.new_no)
+                    } else {
+                        line.new_no.or(line.old_no)
+                    }
+                })
+                .max()
+                .unwrap_or(1);
+            (hunks, active_hunk, max_line)
+        }
+        Center::File { lines, .. } => {
+            let count = u32::try_from(lines.len()).unwrap_or(u32::MAX).max(1);
+            (Vec::new(), None, count)
+        }
+        Center::None => (Vec::new(), None, 1),
+    }
+}
+
+/// Consumes `Alt+Z` or `Ctrl/Cmd+Shift+Z` to toggle Zen navigation mode.
+fn take_zen_toggle_shortcut(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|input| {
+        let mut hit = false;
+        input.events.retain(|event| {
+            let egui::Event::Key {
+                key: egui::Key::Z,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if hit {
+                return true;
+            }
+            let alt_z = modifiers.alt
+                && !modifiers.ctrl
+                && !modifiers.command
+                && !modifiers.mac_cmd
+                && !modifiers.shift;
+            let ctrl_shift_z =
+                modifiers.shift && (modifiers.ctrl || modifiers.command) && !modifiers.alt;
+            if alt_z || ctrl_shift_z {
+                hit = true;
+                false
+            } else {
+                true
+            }
+        });
+        hit
+    })
+}
+
+/// Computes the brightness (`0.0..=1.0`) of a post-view-switch line highlight pulse:
+/// holds full brightness briefly so the eye locks onto the line, then smoothly eases out to zero.
+fn nav_line_pulse_intensity(pulse: crate::ui::NavLinePulse, now: f64) -> f32 {
+    if pulse.duration <= 0.0 || now < pulse.started {
+        return 0.0;
+    }
+    let progress = (now - pulse.started) / pulse.duration;
+    if progress >= 1.0 {
+        return 0.0;
+    }
+    if progress <= VIEW_SWITCH_PULSE_HOLD {
+        return 1.0;
+    }
+    let decay = (progress - VIEW_SWITCH_PULSE_HOLD) / (1.0 - VIEW_SWITCH_PULSE_HOLD);
+    let remaining = (1.0 - decay).clamp(0.0, 1.0);
+    crate::ui::kit::narrow_f32(remaining * remaining)
+}
+
+/// Finds the line number present in `parsed` on `file_view`'s active side closest to `target`.
+fn nearest_diff_line(
+    parsed: &crate::diff::ParsedDiff,
+    target: u32,
+    file_view: FileView,
+) -> Option<u32> {
+    parsed
+        .lines
+        .iter()
+        .filter_map(|line| {
+            if file_view == FileView::SplitLeft {
+                line.old_no
+            } else {
+                line.new_no.or(line.old_no)
+            }
+        })
+        .min_by_key(|line_no| line_no.abs_diff(target))
+}
+
+/// Maps `anchor_line` across `from_view -> to_view` by finding the same visual split row so
+/// switching between `Split right` (review) and `Split left` (base) stays at the exact same spot
+/// even after insertions or deletions shift line numbers.
+fn map_line_between_views(
+    parsed: &crate::diff::ParsedDiff,
+    from_view: FileView,
+    to_view: FileView,
+    anchor_line: u32,
+) -> u32 {
+    let from_left = from_view == FileView::SplitLeft;
+    let to_left = to_view == FileView::SplitLeft;
+    if from_left == to_left {
+        return anchor_line;
+    }
+    let row_index = parsed
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, row)| {
+            let no = if from_left { row.left_no } else { row.right_no }?;
+            Some((idx, no.abs_diff(anchor_line)))
+        })
+        .min_by_key(|(_, dist)| *dist)
+        .map(|(idx, _)| idx);
+    let Some(idx) = row_index else {
+        return anchor_line;
+    };
+    let target_no = |row: &crate::diff::SplitRow| {
+        if to_left { row.left_no } else { row.right_no }
+    };
+    if let Some(exact) = target_no(&parsed.rows[idx]) {
+        return exact;
+    }
+    // Pure addition/deletion row: pick the closest neighboring row that has a line on the target side.
+    parsed
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| target_no(row).map(|no| (i.abs_diff(idx), no)))
+        .min_by_key(|(dist, _)| *dist)
+        .map_or(anchor_line, |(_, no)| no)
+}
+
+fn nearest_mark_index(marks: &[crate::diff::HunkMark], target: u32) -> Option<usize> {
+    marks
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, mark)| mark.line.abs_diff(target))
+        .map(|(idx, _)| idx)
+}
+
+/// Extracts optional trailing context from a unified diff hunk header (`@@ -a,b +c,d @@ fn foo`).
+fn hunk_header_context(label: &str) -> String {
+    let Some(rest) = label.strip_prefix("@@") else {
+        return String::new();
+    };
+    let Some((_, tail)) = rest.split_once("@@") else {
+        return String::new();
+    };
+    tail.trim().to_owned()
+}
+
+impl crate::ui::ReviewApp {
+    /// Toggles Zen keyboard navigation mode, releasing widget focus and showing the minimap on entry.
+    pub(super) fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
+        self.toggle_zen_without_ctx();
+        if self.nav_mode == NavMode::Zen {
+            ctx.memory_mut(|mem| {
+                if let Some(focused) = mem.focused() {
+                    mem.surrender_focus(focused);
+                }
+                mem.move_focus(egui::FocusDirection::None);
+            });
+        }
+    }
+
+    pub(super) fn toggle_zen_without_ctx(&mut self) {
+        match self.nav_mode {
+            NavMode::Off => {
+                self.nav_mode = NavMode::Zen;
+                self.nav.reveal_at(self.frame_time);
+            }
+            NavMode::Zen => {
+                self.nav_mode = NavMode::Off;
+                self.nav.exit_zen();
+                self.nav_notice = None;
+            }
+        }
+    }
+
+    /// Syncs navigation position silently when the user picks a branch with the mouse.
+    /// Does not reveal the floating keyboard HUD.
+    pub(super) fn nav_sync_branch(&mut self) {
+        self.nav.sync_to_branch();
+    }
+
+    /// Syncs navigation position silently when the user clicks a commit with the mouse.
+    /// Does not reveal the floating keyboard HUD.
+    pub(super) fn nav_sync_commit(&mut self) {
+        self.nav.sync_to_commit();
+    }
+
+    /// Syncs navigation position silently when the user clicks a file or tab with the mouse.
+    /// Does not reveal the floating keyboard HUD.
+    pub(super) fn nav_sync_file(&mut self, line: Option<u32>) {
+        self.nav.sync_to_file(line);
+    }
+
+    /// Syncs navigation position silently when the user clicks a change hunk in the hunk bar.
+    /// Does not reveal the floating keyboard HUD.
+    pub(super) fn nav_sync_hunk(&mut self) {
+        self.nav.sync_to_hunk(self.diff_mode);
+    }
+
+    /// Starts a bright arrival highlight on `line` (optionally scoped to one split pane `side`)
+    /// that smoothly fades away after switching layouts.
+    pub(super) fn start_nav_line_pulse(&mut self, side: Option<u8>, line: u32, now: f64) {
+        self.nav_line_pulse = Some(crate::ui::NavLinePulse {
+            side,
+            line: line.max(1),
+            started: now,
+            duration: VIEW_SWITCH_PULSE_SECS,
+        });
+    }
+
+    /// Samples the active view-switch line highlight pulse at the current frame time,
+    /// requesting repaints until it has completely faded away.
+    pub(super) fn active_nav_line_pulse(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<(Option<u8>, u32, f32)> {
+        let pulse = self.nav_line_pulse?;
+        let now = ctx.input(|input| input.time);
+        let intensity = nav_line_pulse_intensity(pulse, now);
+        if intensity <= 0.0 {
+            self.nav_line_pulse = None;
+            return None;
+        }
+        ctx.request_repaint();
+        Some((pulse.side, pulse.line, intensity))
+    }
+
+    /// Preserves the exact line position and flashes the fade-away highlight when the user
+    /// toggles Unified / Split diff via the center header button.
+    pub(super) fn preserve_position_after_mode_button(&mut self, mode: DiffMode) {
+        let from_view = self.nav.file_view();
+        self.diff_mode = mode;
+        self.nav.sync_diff_layout(mode);
+        let to_view = self.nav.file_view();
+        let anchor_line = self
+            .session
+            .as_ref()
+            .and_then(|session| session.highlight_line)
+            .or_else(|| (self.hunk_at > 0).then_some(self.hunk_at))
+            .unwrap_or(1);
+        let focus_hunk = self.session.as_ref().and_then(|session| {
+            let Center::Diff { parsed, .. } = &session.center else {
+                return None;
+            };
+            let marks = crate::diff::hunk_marks(&parsed.lines);
+            nearest_mark_index(&marks, anchor_line)
+        });
+        self.preserve_position_after_view_switch(
+            from_view,
+            to_view,
+            anchor_line,
+            focus_hunk,
+            self.frame_time,
+        );
+    }
+
+    /// Captures Zen mode toggle (`Alt+Z` / `Ctrl+Shift+Z`) and, while Zen mode is active,
+    /// captures Vim-inspired navigation shortcuts before any widgets paint so `Tab` never
+    /// moves focus into inputs or toolbar buttons.
+    pub(super) fn take_nav_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+        if self.session.is_none()
+            || self.picker.is_some()
+            || self.cli_dialog.is_some()
+            || self.note_flags.open
+            || ctx.any_popup_open()
+            || ctx.egui_wants_keyboard_input()
+            || self.find_has_focus(ctx)
+        {
+            return;
+        }
+
+        if take_zen_toggle_shortcut(ctx) {
+            cmds.push(Cmd::ToggleZen);
+            return;
+        }
+
+        if self.nav_mode != NavMode::Zen {
+            return;
+        }
+
+        // Prevent egui's begin_pass Tab / Shift+Tab focus traversal from moving focus onto
+        // top-bar TextEdit or buttons while Zen mode owns keyboard navigation.
+        ctx.memory_mut(|mem| {
+            mem.move_focus(egui::FocusDirection::None);
+        });
+
+        let now = ctx.input(|input| input.time);
+        let hud_active = self.nav.opacity(now) > 0.01;
+        let in_selection = self.nav.level() == NavLevel::Selection;
+        let has_visual =
+            self.nav.visual_line_range().is_some() || self.nav.visual_commit_anchor().is_some();
+        let find_open = self.find.is_open();
+
+        let captured = ctx.input_mut(|input| {
+            let mut found = None;
+            input.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if found.is_some() {
+                    return true;
+                }
+                let no_ctrl_alt =
+                    !modifiers.ctrl && !modifiers.command && !modifiers.mac_cmd && !modifiers.alt;
+                let plain = no_ctrl_alt && !modifiers.shift;
+                let shift_only = no_ctrl_alt && modifiers.shift;
+                let ctrl_only =
+                    modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.mac_cmd;
+
+                let mapped = match key {
+                    egui::Key::H if plain => Some(Cmd::NavKey(NavKey::H)),
+                    egui::Key::J if plain => Some(Cmd::NavKey(NavKey::J)),
+                    egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
+                    egui::Key::L if plain => Some(Cmd::NavKey(NavKey::L)),
+                    egui::Key::V if plain => Some(Cmd::NavKey(NavKey::V)),
+                    egui::Key::Tab if plain => Some(Cmd::NavKey(NavKey::Tab)),
+                    egui::Key::Tab if shift_only => Some(Cmd::NavKey(NavKey::ShiftTab)),
+                    egui::Key::G if shift_only => Some(Cmd::NavKey(NavKey::Bottom)),
+                    egui::Key::G if plain => Some(Cmd::NavG),
+                    egui::Key::D if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageDown)),
+                    egui::Key::U if ctrl_only => Some(Cmd::NavKey(NavKey::HalfPageUp)),
+                    egui::Key::PageDown if plain => Some(Cmd::NavKey(NavKey::HalfPageDown)),
+                    egui::Key::PageUp if plain => Some(Cmd::NavKey(NavKey::HalfPageUp)),
+                    egui::Key::Enter if plain && (in_selection || hud_active) => {
+                        Some(Cmd::NavKey(NavKey::Enter))
+                    }
+                    egui::Key::Escape
+                        if plain && !find_open && (in_selection || has_visual || hud_active) =>
+                    {
+                        Some(Cmd::NavKey(NavKey::Escape))
+                    }
+                    _ => None,
+                };
+                if let Some(cmd) = mapped {
+                    found = Some(cmd);
+                    false
+                } else {
+                    true
+                }
+            });
+            found
+        });
+        if let Some(cmd) = captured {
+            cmds.push(cmd);
+        }
+    }
+
+    pub(super) fn apply_nav_key(&mut self, key: NavKey, now: f64) {
+        let Some(snap) = OwnedNavSnapshot::from_app(self) else {
+            return;
+        };
+        let effect = snap.with_ctx(|ctx| self.nav.on_key(key, ctx, now));
+        if let Some(effect) = effect {
+            self.apply_nav_effect(effect, now);
+        }
+    }
+
+    pub(super) fn apply_nav_g(&mut self, now: f64) {
+        let Some(snap) = OwnedNavSnapshot::from_app(self) else {
+            return;
+        };
+        let effect = snap.with_ctx(|ctx| self.nav.on_g_press(ctx, now));
+        if let Some(effect) = effect {
+            self.apply_nav_effect(effect, now);
+        }
+    }
+
+    pub(super) fn paint_nav_map(
+        &mut self,
+        ui: &mut egui::Ui,
+        anchor: egui::Rect,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        if self.nav_mode != NavMode::Zen {
+            return;
+        }
+        let now = ui.ctx().input(|input| input.time);
+        if let Some((_, shown_at)) = &self.nav_notice
+            && now - *shown_at > NOTICE_SECS
+        {
+            self.nav_notice = None;
+        }
+        let Some(snap) = OwnedNavSnapshot::from_app(self) else {
+            return;
+        };
+        let notice = self.nav_notice.as_ref().map(|(text, _)| text.as_str());
+        let hovered = snap
+            .with_ctx(|ctx| super::events::nav_map(ui, &self.nav, ctx, now, anchor, notice, cmds));
+        self.nav.set_hover(hovered, now);
+        if self.nav.needs_repaint(now) {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// Returns the active split-diff pane (`Some(0)` for Split left, `Some(1)` for Split right)
+    /// while Zen mode is active in split layout so its text frame border can be highlighted.
+    pub(super) fn nav_split_focus(&self) -> Option<u8> {
+        if self.nav_mode != NavMode::Zen || self.diff_mode != DiffMode::Split {
+            return None;
+        }
+        match self.nav.file_view() {
+            FileView::SplitLeft => Some(0),
+            FileView::SplitRight => Some(1),
+            FileView::Unified => None,
+        }
+    }
+
+    /// Returns the `(side, start_line, end_line)` highlight band for active Vim visual line mode.
+    pub(super) fn nav_visual_span(&self) -> Option<(u8, u32, u32)> {
+        if self.nav_mode != NavMode::Zen {
+            return None;
+        }
+        let (start, end) = self.nav.visual_line_range()?;
+        let side = self.nav_active_side();
+        Some((side, start, end))
+    }
+
+    fn nav_active_side(&self) -> u8 {
+        let is_split_diff = self.diff_mode == DiffMode::Split
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| matches!(session.center, Center::Diff { .. }));
+        if is_split_diff {
+            self.nav.file_view().active_side()
+        } else {
+            0
+        }
+    }
+
+    fn nav_line_origin(&self) -> crate::shell::LineOrigin {
+        if self.diff_mode == DiffMode::Split && self.nav.file_view() == FileView::SplitLeft {
+            crate::shell::LineOrigin::Base
+        } else {
+            crate::shell::LineOrigin::Review
+        }
+    }
+
+    fn apply_nav_effect(&mut self, effect: NavEffect, now: f64) {
+        match effect {
+            NavEffect::SelectBranch(branch) => {
+                self.select_branch(branch);
+            }
+            NavEffect::SelectCommit(oid) => {
+                self.click_commit(&oid, CommitClick::Single);
+            }
+            NavEffect::SelectCommitRange {
+                anchor_oid,
+                target_oid,
+            } => {
+                self.select_commit_range(&anchor_oid, &target_oid);
+            }
+            NavEffect::RestoreBranchCompare => {
+                self.clear_commit_selection();
+            }
+            NavEffect::OpenFile { path, landing } => {
+                self.open_nav_target(&path, JumpSource::Diff, TabTarget::Current);
+                self.apply_file_landing(landing);
+            }
+            NavEffect::SetFileView {
+                view,
+                from_view,
+                anchor_line,
+                focus_hunk,
+            } => {
+                self.diff_mode = if view.is_split() {
+                    DiffMode::Split
+                } else {
+                    DiffMode::Unified
+                };
+                self.preserve_position_after_view_switch(
+                    from_view,
+                    view,
+                    anchor_line,
+                    focus_hunk,
+                    now,
+                );
+            }
+            NavEffect::RevealHunk(index) => {
+                self.reveal_hunk_index(index);
+            }
+            NavEffect::FocusLine(line) => {
+                self.focus_nav_line(line);
+                if self.nav.level() == NavLevel::Line && self.nav.visual_line_range().is_none() {
+                    self.start_nav_line_pulse(self.nav.file_view().pulse_side(), line, now);
+                }
+            }
+            NavEffect::OpenComment {
+                start_line,
+                end_line,
+            } => {
+                self.open_nav_comment_draft(start_line, end_line);
+            }
+            NavEffect::InvokeSkill {
+                action,
+                start_line,
+                end_line,
+            } => {
+                let path = self
+                    .session
+                    .as_ref()
+                    .and_then(super::session::selected_path)
+                    .unwrap_or("file");
+                let short = path.rsplit('/').next().unwrap_or(path);
+                let range = if start_line == end_line {
+                    format!("L{start_line}")
+                } else {
+                    format!("L{start_line}-L{end_line}")
+                };
+                self.nav_notice = Some((
+                    format!(
+                        "{} queued on {short}:{range} (prototype: LLM skills not wired yet)",
+                        action.label()
+                    ),
+                    now,
+                ));
+            }
+        }
+    }
+
+    fn preserve_position_after_view_switch(
+        &mut self,
+        from_view: FileView,
+        to_view: FileView,
+        anchor_line: u32,
+        focus_hunk: Option<usize>,
+        now: f64,
+    ) {
+        let mode = self.diff_mode;
+        let pulse_side = to_view.pulse_side();
+        let (target_line, hunk_line) =
+            self.session
+                .as_ref()
+                .map_or((anchor_line.max(1), None), |session| {
+                    match &session.center {
+                        Center::Diff { parsed, .. } => {
+                            let marks = crate::diff::hunk_marks(&parsed.lines);
+                            let hunk_line = focus_hunk
+                                .and_then(|idx| marks.get(idx))
+                                .map(|mark| mark.line);
+                            let mapped =
+                                map_line_between_views(parsed, from_view, to_view, anchor_line);
+                            let resolved = if super::super::text_view::diff_row_for_side_line(
+                                parsed, mapped, mode, pulse_side,
+                            )
+                            .is_some()
+                            {
+                                mapped
+                            } else {
+                                nearest_diff_line(parsed, mapped, to_view)
+                                    .or(hunk_line)
+                                    .unwrap_or(mapped)
+                            };
+                            (resolved.max(1), hunk_line)
+                        }
+                        Center::File { lines, .. } => {
+                            let max_line = u32::try_from(lines.len()).unwrap_or(u32::MAX).max(1);
+                            (anchor_line.clamp(1, max_line), None)
+                        }
+                        Center::None => (anchor_line.max(1), None),
+                    }
+                });
+        if let Some(line) = hunk_line {
+            self.hunk_at = line;
+        }
+        self.jump_span = None;
+        self.nav.reset_file_cursor(target_line);
+        self.focus_nav_line(target_line);
+        self.start_nav_line_pulse(pulse_side, target_line, now);
+    }
+
+    fn focus_nav_line(&mut self, line: u32) {
+        if let Some(session) = &mut self.session {
+            session.highlight_line = Some(line);
+            session.scroll_line = Some(line);
+            session.scroll_row = None;
+            session.scroll_name.clear();
+            session.land_name.clear();
+        }
+    }
+
+    fn apply_file_landing(&mut self, landing: FileLanding) {
+        match landing {
+            FileLanding::Keep => {
+                self.nav.reset_file_cursor(1);
+            }
+            FileLanding::FirstHunk => {
+                self.nav.reset_file_cursor(1);
+                self.reveal_hunk_index(0);
+            }
+            FileLanding::LastHunk => {
+                self.nav.reset_file_cursor(1);
+                let count = self
+                    .session
+                    .as_ref()
+                    .map_or(0, |session| match &session.center {
+                        Center::Diff { parsed, .. } => crate::diff::hunk_marks(&parsed.lines).len(),
+                        _ => 0,
+                    });
+                if count > 0 {
+                    self.reveal_hunk_index(count - 1);
+                }
+            }
+        }
+    }
+
+    fn reveal_hunk_index(&mut self, index: usize) {
+        let layout = if self.diff_mode == DiffMode::Split {
+            DiffLayout::Split
+        } else {
+            DiffLayout::Unified
+        };
+        let reveal = self.session.as_ref().and_then(|session| {
+            let Center::Diff { parsed, .. } = &session.center else {
+                return None;
+            };
+            let marks = crate::diff::hunk_marks(&parsed.lines);
+            let mark = marks.get(index)?;
+            let unified =
+                (layout == DiffLayout::Unified).then(|| crate::diff::unified_model(&parsed.lines));
+            Some(super::events::hunk_reveal(mark, layout, unified.as_ref()))
+        });
+        if let Some(Cmd::RevealHunk { line, row, nav }) = reveal {
+            self.apply_reveal_hunk(line, row, nav);
+        }
+    }
+
+    fn open_nav_comment_draft(&mut self, start_line: u32, end_line: u32) {
+        let Some(path) = self
+            .session
+            .as_ref()
+            .and_then(super::session::selected_path)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let side = self.nav_active_side();
+        let origin = self.nav_line_origin();
+        let mut draft =
+            crate::shell::NoteDraft::from_lines(&path, start_line, end_line, side, origin);
+        if let Some(oid) = self.diff_commit_oid(side) {
+            draft.address = crate::symbols::line_note_address(
+                Some(&oid),
+                &path,
+                draft.start_line,
+                draft.end_line,
+            );
+        }
+        self.draft = Some(draft);
+        self.note_flags.draft_scroll = true;
+        self.note_flags.draft_focus = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FileView;
+    use super::NavKey;
+    use super::NavLevel;
+    use crate::ui::Center;
+    use crate::ui::Cmd;
+    use crate::ui::DiffMode;
+    use crate::ui::NavMode;
+    use crate::ui::ReviewApp;
+    use crate::ui::commits::CommitClick;
+    use crate::ui::fixtures::file_session;
+    use crate::ui::fixtures::regions_diff;
+
+    fn test_app() -> ReviewApp {
+        let mut app = ReviewApp::new(None);
+        let mut session = file_session(
+            std::path::PathBuf::from("."),
+            crate::symbols::SymbolIndex::default(),
+            "src/lib.rs",
+            "fn a() {}\nfn b() {}\nfn c() {}\n",
+        );
+        session.center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: regions_diff(3),
+            fallback: false,
+        };
+        app.session = Some(session);
+        app.nav_mode = NavMode::Zen;
+        app
+    }
+
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn run_top_bar_frame(
+        ctx: &egui::Context,
+        app: &mut ReviewApp,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(960.0, 640.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            app.frame_time = time;
+            let mut cmds = Vec::new();
+            app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+            egui::Panel::top("top").show(ui, |ui| app.top_bar(ui, &mut cmds));
+            for cmd in cmds {
+                if matches!(cmd, Cmd::ToggleZen) {
+                    app.toggle_zen_mode(ui.ctx());
+                } else {
+                    app.apply(cmd);
+                }
+            }
+        });
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn tab_in_zen_mode_never_focuses_top_bar_inputs_and_cycles_views() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        assert_eq!(app.nav.file_view(), FileView::Unified);
+
+        // Warm-up frame so top_bar widgets register in egui's focus cache.
+        run_top_bar_frame(&ctx, &mut app, Vec::new(), 1.0);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
+
+        // Tab -> Split right, and NO widget steals keyboard focus.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
+            1.1,
+        );
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        assert_eq!(
+            ctx.memory(egui::Memory::focused),
+            None,
+            "Tab in Zen mode must not focus top-bar TextEdit or buttons"
+        );
+
+        // Tab -> Split left.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
+            1.2,
+        );
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
+
+        // Tab -> wraps back to Unified.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
+            1.3,
+        );
+        assert_eq!(app.nav.file_view(), FileView::Unified);
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
+
+        // Shift+Tab from Unified wraps straight back to Split left.
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::SHIFT)],
+            1.4,
+        );
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        assert_eq!(ctx.memory(egui::Memory::focused), None);
+    }
+
+    #[test]
+    fn tab_outside_zen_mode_does_not_trigger_nav_switching() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+
+        run_top_bar_frame(&ctx, &mut app, Vec::new(), 1.0);
+        run_top_bar_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(egui::Key::Tab, egui::Modifiers::NONE)],
+            1.1,
+        );
+        assert_eq!(
+            app.nav.file_view(),
+            FileView::Unified,
+            "Tab must not switch file views when Zen mode is off"
+        );
+    }
+
+    #[test]
+    fn mouse_actions_sync_nav_position_silently_without_showing_hud() {
+        let mut app = test_app();
+        // Start with the floating HUD hidden (opacity == 0).
+        app.frame_time = 20.0;
+        assert_eq!(app.nav.opacity(app.frame_time), 0.0);
+
+        app.apply(Cmd::SelectBranch("main".to_owned()));
+        assert_eq!(app.nav.level(), NavLevel::Target);
+        assert_eq!(
+            app.nav.opacity(app.frame_time),
+            0.0,
+            "selecting a branch with the mouse must not pop up the floating HUD"
+        );
+
+        app.apply(Cmd::ClickCommit {
+            oid: "deadbeef".to_owned(),
+            click: CommitClick::Single,
+        });
+        assert_eq!(app.nav.level(), NavLevel::Target);
+        assert_eq!(
+            app.nav.opacity(app.frame_time),
+            0.0,
+            "clicking a commit with the mouse must not pop up the floating HUD"
+        );
+
+        app.apply(Cmd::Change {
+            path: "src/lib.rs".to_owned(),
+            new_tab: false,
+        });
+        assert_eq!(app.nav.level(), NavLevel::File);
+        assert_eq!(
+            app.nav.opacity(app.frame_time),
+            0.0,
+            "clicking a file with the mouse must not pop up the floating HUD"
+        );
+
+        app.apply(Cmd::RevealHunk {
+            line: 2,
+            row: 2,
+            nav: Some(2),
+        });
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        assert_eq!(
+            app.nav.opacity(app.frame_time),
+            0.0,
+            "clicking a hunk with the mouse must not pop up the floating HUD"
+        );
+    }
+
+    #[test]
+    fn switching_views_preserves_position_and_fades_highlight_pulse() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+
+        // Enter Hunk level and jump to hunk #1 (second hunk in the 3-region diff).
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        let start_line = app
+            .session
+            .as_ref()
+            .and_then(|s| s.highlight_line)
+            .expect("second hunk sets highlight_line");
+        assert!(start_line > 1, "expected second hunk past line 1");
+
+        // Tab -> Split right: same line, right-pane pulse starts.
+        app.apply_nav_key(NavKey::Tab, 2.0);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(
+            app.session.as_ref().and_then(|s| s.highlight_line),
+            Some(start_line)
+        );
+        assert_eq!(
+            app.session.as_ref().and_then(|s| s.scroll_line),
+            Some(start_line)
+        );
+        let pulse = app.nav_line_pulse.expect("view switch starts line pulse");
+        assert_eq!(pulse.side, Some(1));
+        assert_eq!(pulse.line, start_line);
+        assert_eq!(super::nav_line_pulse_intensity(pulse, 2.0), 1.0);
+        let mid = super::nav_line_pulse_intensity(pulse, 2.5);
+        assert!(mid > 0.0 && mid < 1.0, "pulse should fade smoothly: {mid}");
+        assert_eq!(super::nav_line_pulse_intensity(pulse, 3.2), 0.0);
+
+        // Tab -> Split left: maps to same split row on left pane, left-pane pulse starts.
+        app.apply_nav_key(NavKey::Tab, 4.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        let left_pulse = app.nav_line_pulse.expect("Split left starts line pulse");
+        assert_eq!(left_pulse.side, Some(0));
+        assert_eq!(left_pulse.started, 4.0);
+
+        // Tab -> Unified: back to full-row pulse.
+        app.apply_nav_key(NavKey::Tab, 5.0);
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        let unified_pulse = app.nav_line_pulse.expect("Unified starts line pulse");
+        assert_eq!(unified_pulse.side, None);
+        assert_eq!(unified_pulse.started, 5.0);
+
+        // Verify active_nav_line_pulse expires and clears cleanly after duration elapses.
+        let expired = egui::RawInput {
+            time: Some(7.0),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(expired, |ui| {
+            assert_eq!(app.active_nav_line_pulse(ui.ctx()), None);
+        });
+        output.textures_delta.clear();
+        assert!(app.nav_line_pulse.is_none());
+    }
+
+    #[test]
+    fn visual_line_selection_opens_comment_draft_for_active_side() {
+        let mut app = test_app();
+
+        // Shift+Tab from Unified -> Split left, L into Hunk, L into Line, V + J + L + Enter.
+        app.apply_nav_key(NavKey::ShiftTab, 1.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        app.apply_nav_key(NavKey::L, 1.1);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        app.apply_nav_key(NavKey::L, 1.2);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        app.apply_nav_key(NavKey::V, 1.3);
+        app.apply_nav_key(NavKey::J, 1.4);
+        let span = app.nav_visual_span().expect("visual span active");
+        assert_eq!(span.0, 0, "Split left highlights left/base pane (side 0)");
+
+        app.apply_nav_key(NavKey::L, 1.5);
+        app.apply_nav_key(NavKey::Enter, 1.6);
+        let draft = app.draft.expect("comment draft opened");
+        assert_eq!(draft.side, 0);
+        assert_eq!(draft.lines, crate::shell::LineOrigin::Base);
+    }
+
+    #[test]
+    fn split_focus_border_tracks_split_left_and_split_right_in_zen_mode() {
+        let mut app = test_app();
+        assert_eq!(app.nav_split_focus(), None, "Unified has no split focus");
+
+        app.apply_nav_key(NavKey::Tab, 1.0);
+        assert_eq!(app.nav.file_view(), FileView::SplitRight);
+        assert_eq!(app.nav_split_focus(), Some(1), "Split right focuses right");
+
+        app.apply_nav_key(NavKey::Tab, 1.1);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav_split_focus(), Some(0), "Split left focuses left");
+
+        app.nav_mode = NavMode::Off;
+        assert_eq!(app.nav_split_focus(), None, "no split focus outside Zen");
+
+        let viewport = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 500.0));
+        let left = crate::ui::text_view::split_pane_rect(viewport, 0.5, 0);
+        let right = crate::ui::text_view::split_pane_rect(viewport, 0.5, 1);
+        assert!(left.right() < right.left(), "left and right panes disjoint");
+        assert!((left.left() - viewport.left()).abs() < 0.5);
+        assert!((right.right() - viewport.right()).abs() < 0.5);
+    }
+}

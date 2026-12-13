@@ -15,6 +15,7 @@ mod folder_picker;
 mod global_search;
 mod hover_toolbar;
 mod hunk_bar;
+mod nav;
 mod notes;
 mod progress;
 mod sidebar;
@@ -56,6 +57,7 @@ pub fn all() -> Vec<Story> {
         tab_bar::stories(),
         hunk_bar::stories(),
         find::stories(),
+        nav::stories(),
         hover_toolbar::stories(),
         explain::stories(),
         call_path::stories(),

@@ -1,0 +1,36 @@
+//! Vim-inspired keyboard navigation: levels, views, selection actions, and the floating map.
+//!
+//! [`NavState`] owns the current level, active views, visual line selection, transition
+//! animations, keystroke flash, and idle auto-hide timer. [`show`] paints the floating
+//! bottom-center navigation map from a borrowed [`NavMapModel`] and reports clicks in a
+//! [`NavMapReport`]. Neither knows `ReviewApp` or `Session`.
+
+mod map;
+mod state;
+
+pub(in crate::ui) use map::NavMapEvent;
+pub(in crate::ui) use map::show;
+pub(in crate::ui) use state::CommitItem;
+pub(in crate::ui) use state::EdgeOverflow;
+pub(in crate::ui) use state::FileItem;
+pub(in crate::ui) use state::FileLanding;
+pub(in crate::ui) use state::FileView;
+pub(in crate::ui) use state::HunkItem;
+pub(in crate::ui) use state::KeyFlashView;
+pub(in crate::ui) use state::NavContext;
+pub(in crate::ui) use state::NavEffect;
+pub(in crate::ui) use state::NavHover;
+pub(in crate::ui) use state::NavKey;
+pub(in crate::ui) use state::NavLevel;
+pub(in crate::ui) use state::NavMapModel;
+pub(in crate::ui) use state::NavNodeLabel;
+pub(in crate::ui) use state::NavState;
+#[cfg(feature = "storybook")]
+pub(in crate::ui) use state::SelectionAction;
+pub(in crate::ui) use state::StackedViewTab;
+#[cfg(feature = "storybook")]
+pub(in crate::ui) use state::TargetView;
+pub(in crate::ui) use state::TransitionView;
+pub(in crate::ui) use state::ViewStack;
+pub(in crate::ui) use state::ViewStep;
+pub(in crate::ui) use state::WheelBoundary;

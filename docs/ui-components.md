@@ -13,6 +13,7 @@ src/ui/global_search.rs    VSCode-style project-wide search sidebar view with vi
 src/ui/tab_bar.rs          Back and Forward split buttons, tabs
 src/ui/hunk_bar.rs         Previous hunk, counter, Next hunk
 src/ui/find/               find bar: search engine, FindState reducer, bar widget
+src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/explain.rs          Explain panel, ExplainUiState, the change classifiers
 src/ui/call_path.rs        call-path diagram and path rows, CallPathView
@@ -51,6 +52,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
 | Hunk bar (`hunk_bar::show`) | `HunkBarProps::new(&marks, current)` | `HunkBarEvent::{Previous, Next}` | None selected; Middle hunk; Single hunk; No hunks |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
+| Navigation map (`nav::show`) | `NavMapModel` from `NavState::model` | `NavMapReport` (`NavMapEvent::Key`, rect, hover) | Interactive sandbox; Hunk view; Visual line selection; Selection actions; Branches and commits |
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous }` | `HoverToolbarReport { rect, event: CallPath }` | Above the name; Below the name at the top edge |
 | Explain (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |

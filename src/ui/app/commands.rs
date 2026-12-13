@@ -26,23 +26,65 @@ impl crate::ui::ReviewApp {
             Cmd::CancelOpen => self.cancel_open_repo(),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
-            Cmd::SelectBranch(branch) => self.select_branch(branch),
-            Cmd::Change { path, new_tab } => {
-                let target = if new_tab {
+            Cmd::SelectBranch(branch) => self.apply_select_branch(branch),
+            Cmd::Change { path, new_tab } => self.open_from_sidebar(
+                &path,
+                JumpSource::Diff,
+                if new_tab {
                     TabTarget::NewTab
                 } else {
                     TabTarget::Current
-                };
-                self.open_nav_target(&path, JumpSource::Diff, target);
-            }
-            Cmd::File { path, new_tab } => {
-                let target = if new_tab {
+                },
+            ),
+            Cmd::File { path, new_tab } => self.open_from_sidebar(
+                &path,
+                JumpSource::File,
+                if new_tab {
                     TabTarget::NewTab
                 } else {
                     TabTarget::Current
-                };
-                self.open_nav_target(&path, JumpSource::File, target);
-            }
+                },
+            ),
+            Cmd::Focus { .. }
+            | Cmd::Goto { .. }
+            | Cmd::CallPath { .. }
+            | Cmd::OpenSymbol { .. }
+            | Cmd::CycleEdge { .. } => self.apply_symbol_cmd(cmd),
+            Cmd::PickerUp => self.picker_up(),
+            Cmd::PickerEnter(path) => self.picker = Some(FolderBrowse::at(path)),
+            Cmd::PickerChoose => self.picker_choose(),
+            Cmd::PickerClose => self.picker = None,
+            Cmd::ToggleAbout => self.toggle_about(),
+            Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
+            Cmd::Cli(action) => self.apply_cli(action),
+            Cmd::SideTab(tab) => self.select_side_tab(tab),
+            Cmd::ClickCommit { oid, click } => self.apply_click_commit(&oid, click),
+            Cmd::SwapCommitSelection => self.swap_commit_selection(),
+            Cmd::ClearCommitSelection => self.apply_clear_commit_selection(),
+            Cmd::LoadMoreCommits => self.load_more_commits(),
+            Cmd::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
+            Cmd::Back => self.go_back_tab(),
+            Cmd::Forward => self.go_forward_tab(),
+            Cmd::SelectEarlier(index) => self.select_earlier_visit(index),
+            Cmd::SelectLater(index) => self.select_later_visit(index),
+            Cmd::SelectTab(index) => self.apply_select_tab(index),
+            Cmd::CloseTab(index) => self.close_tab(index),
+            Cmd::RevealHunk { line, row, nav } => self.apply_hunk_click(line, row, nav),
+            Cmd::FileNote => self.open_file_note_draft(),
+            Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
+            Cmd::CloseNotes => self.note_flags.open = false,
+            Cmd::MarkSubmitted(index) => self.mark_note_submitted(index),
+            Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
+            Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
+            Cmd::GlobalSearch(action) => self.apply_global_search(action),
+            Cmd::ToggleZen => self.toggle_zen_without_ctx(),
+            Cmd::NavKey(key) => self.apply_nav_key(key, self.frame_time),
+            Cmd::NavG => self.apply_nav_g(self.frame_time),
+        }
+    }
+
+    fn apply_symbol_cmd(&mut self, cmd: Cmd) {
+        match cmd {
             Cmd::Focus {
                 name,
                 file,
@@ -60,24 +102,27 @@ impl crate::ui::ReviewApp {
                 new_tab,
                 role,
                 explain,
-            } => self.apply_goto(&GotoTarget {
-                name: &name,
-                file: &file,
-                line,
-                column,
-                source: if from_diff {
-                    JumpSource::Diff
-                } else {
-                    JumpSource::File
-                },
-                target: if new_tab {
-                    TabTarget::NewTab
-                } else {
-                    TabTarget::Current
-                },
-                role,
-                explain,
-            }),
+            } => {
+                self.apply_goto(&GotoTarget {
+                    name: &name,
+                    file: &file,
+                    line,
+                    column,
+                    source: if from_diff {
+                        JumpSource::Diff
+                    } else {
+                        JumpSource::File
+                    },
+                    target: if new_tab {
+                        TabTarget::NewTab
+                    } else {
+                        TabTarget::Current
+                    },
+                    role,
+                    explain,
+                });
+                self.nav_sync_file(line);
+            }
             Cmd::CallPath {
                 name,
                 file,
@@ -90,35 +135,12 @@ impl crate::ui::ReviewApp {
                 name,
                 address,
                 pane,
-            } => self.apply_open_symbol(&path, line, &name, address, pane),
+            } => {
+                self.apply_open_symbol(&path, line, &name, address, pane);
+                self.nav_sync_file(Some(line));
+            }
             Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
-            Cmd::PickerUp => self.picker_up(),
-            Cmd::PickerEnter(path) => self.picker = Some(FolderBrowse::at(path)),
-            Cmd::PickerChoose => self.picker_choose(),
-            Cmd::PickerClose => self.picker = None,
-            Cmd::ToggleAbout => self.toggle_about(),
-            Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
-            Cmd::Cli(action) => self.apply_cli(action),
-            Cmd::SideTab(tab) => self.select_side_tab(tab),
-            Cmd::ClickCommit { oid, click } => self.click_commit(&oid, click),
-            Cmd::SwapCommitSelection => self.swap_commit_selection(),
-            Cmd::ClearCommitSelection => self.clear_commit_selection(),
-            Cmd::LoadMoreCommits => self.load_more_commits(),
-            Cmd::GitSplitRatio(ratio) => self.git_split_ratio = ratio,
-            Cmd::Back => self.go_back_tab(),
-            Cmd::Forward => self.go_forward_tab(),
-            Cmd::SelectEarlier(index) => self.select_earlier_visit(index),
-            Cmd::SelectLater(index) => self.select_later_visit(index),
-            Cmd::SelectTab(index) => self.select_tab(index),
-            Cmd::CloseTab(index) => self.close_tab(index),
-            Cmd::RevealHunk { line, row, nav } => self.apply_reveal_hunk(line, row, nav),
-            Cmd::FileNote => self.open_file_note_draft(),
-            Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
-            Cmd::CloseNotes => self.note_flags.open = false,
-            Cmd::MarkSubmitted(index) => self.mark_note_submitted(index),
-            Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
-            Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
-            Cmd::GlobalSearch(action) => self.apply_global_search(action),
+            _ => {}
         }
     }
 
@@ -228,6 +250,36 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    fn apply_select_branch(&mut self, branch: String) {
+        self.select_branch(branch);
+        self.nav_sync_branch();
+    }
+
+    fn open_from_sidebar(&mut self, path: &str, source: JumpSource, target: TabTarget) {
+        self.open_nav_target(path, source, target);
+        self.nav_sync_file(None);
+    }
+
+    fn apply_click_commit(&mut self, oid: &str, click: crate::ui::commits::CommitClick) {
+        self.click_commit(oid, click);
+        self.nav_sync_commit();
+    }
+
+    fn apply_clear_commit_selection(&mut self) {
+        self.clear_commit_selection();
+        self.nav_sync_branch();
+    }
+
+    fn apply_select_tab(&mut self, index: usize) {
+        self.select_tab(index);
+        self.nav_sync_file(None);
+    }
+
+    fn apply_hunk_click(&mut self, line: u32, row: u32, nav: Option<u32>) {
+        self.apply_reveal_hunk(line, row, nav);
+        self.nav_sync_hunk();
+    }
+
     fn apply_focus(
         &mut self,
         name: &str,
@@ -313,7 +365,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn open_nav_target(&mut self, path: &str, source: JumpSource, target: TabTarget) {
+    pub(super) fn open_nav_target(&mut self, path: &str, source: JumpSource, target: TabTarget) {
         let dest = self.jumped_view(path, 0, "", source);
         self.navigate(&dest, target);
     }
@@ -375,7 +427,7 @@ impl crate::ui::ReviewApp {
         self.explain_ui.expanded = expanded;
     }
 
-    fn apply_reveal_hunk(&mut self, line: u32, row: u32, nav: Option<u32>) {
+    pub(super) fn apply_reveal_hunk(&mut self, line: u32, row: u32, nav: Option<u32>) {
         self.hunk_at = line;
         self.jump_span = None;
         if let Some(session) = &mut self.session {

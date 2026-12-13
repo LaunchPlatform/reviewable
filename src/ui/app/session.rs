@@ -341,6 +341,8 @@ impl crate::ui::ReviewApp {
         self.draft = None;
         self.note_flags.draft_scroll = false;
         self.note_flags.draft_focus = false;
+        self.nav = crate::ui::nav::NavState::new();
+        self.nav_notice = None;
         self.error = load_error.or(index_error);
         if let Some(path) = split_file {
             self.note_split_file(&path);
@@ -378,6 +380,22 @@ impl crate::ui::ReviewApp {
             Some(&session.history.index_by_oid),
         );
         session.history.selection = next;
+        self.reload_compare(AutoOpenDiff::Always);
+    }
+
+    pub(super) fn select_commit_range(&mut self, anchor_oid: &str, target_oid: &str) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let seeded = CommitSelection::One {
+            oid: anchor_oid.to_owned(),
+        };
+        session.history.selection = seeded.select(
+            target_oid,
+            CommitClick::RangeCompare,
+            &session.history.commits,
+            Some(&session.history.index_by_oid),
+        );
         self.reload_compare(AutoOpenDiff::Always);
     }
 

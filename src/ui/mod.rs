@@ -19,6 +19,7 @@ mod global_search;
 mod hover_toolbar;
 mod hunk_bar;
 pub mod kit;
+mod nav;
 mod notes;
 mod progress;
 mod sidebar;
@@ -117,6 +118,14 @@ pub struct ReviewApp {
     open_wait: Option<OpenWait>,
     open_generation: u64,
     repaint_ctx: Option<egui::Context>,
+    nav_mode: NavMode,
+    nav: nav::NavState,
+    /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
+    nav_notice: Option<(String, f64)>,
+    /// Brief highlight-and-fade pulse on the current line after switching file views.
+    nav_line_pulse: Option<NavLinePulse>,
+    /// egui frame timestamp captured at the start of `ui()`.
+    frame_time: f64,
 }
 
 struct HoverDropCache {
@@ -677,7 +686,7 @@ struct EdgeCursor {
     next: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiffMode {
     Unified,
     Split,
@@ -703,6 +712,22 @@ enum GlobalSearchCmd {
         end: usize,
         new_tab: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NavMode {
+    #[default]
+    Off,
+    Zen,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NavLinePulse {
+    /// `None` highlights the full unified row; `Some(0)` left split pane; `Some(1)` right split pane.
+    side: Option<u8>,
+    line: u32,
+    started: f64,
+    duration: f64,
 }
 
 enum Cmd {
@@ -796,6 +821,9 @@ enum Cmd {
     TrustProject,
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
+    ToggleZen,
+    NavKey(nav::NavKey),
+    NavG,
 }
 
 enum JumpLoad {

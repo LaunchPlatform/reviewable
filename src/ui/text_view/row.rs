@@ -152,6 +152,41 @@ fn handle_span_pointer(
     }
 }
 
+fn paint_nav_line_pulse(
+    painter: &egui::Painter,
+    ctx: &SpanContext<'_>,
+    nav_line: Option<u32>,
+    pulse: Option<(Option<u8>, u32, f32)>,
+) {
+    let Some((pulse_side, pulse_line, intensity)) = pulse else {
+        return;
+    };
+    if intensity <= 0.005
+        || nav_line != Some(pulse_line)
+        || pulse_side.is_some_and(|target| target != ctx.side)
+    {
+        return;
+    }
+    let span_rect = ctx.span_rect;
+    let level = intensity.clamp(0.0, 1.0);
+    let wash_alpha = super::super::kit::clamped_u8(level * 145.0);
+    painter.rect_filled(
+        span_rect,
+        0.0,
+        egui::Color32::from_rgba_unmultiplied(88, 178, 255, wash_alpha),
+    );
+    let bar_alpha = super::super::kit::clamped_u8(level * 235.0);
+    let bar_rect = egui::Rect::from_min_max(
+        span_rect.left_top(),
+        egui::pos2(span_rect.left() + 3.0, span_rect.bottom()),
+    );
+    painter.rect_filled(
+        bar_rect,
+        0.0,
+        egui::Color32::from_rgba_unmultiplied(132, 208, 255, bar_alpha),
+    );
+}
+
 fn paint_span_visuals(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -170,6 +205,7 @@ fn paint_span_visuals(
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
+    paint_nav_line_pulse(painter, ctx, span.nav_line, env.nav_line_pulse);
     if let Some((marked_side, start, end)) = env.gutter_span
         && marked_side == ctx.side
         && let Some(line_no) = span.no
