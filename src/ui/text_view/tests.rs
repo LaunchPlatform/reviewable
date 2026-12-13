@@ -571,7 +571,7 @@ fn hunk_reveal_scrolls_to_the_mapped_row() {
             crate::diff::DiffLayout::Unified,
             Some(&unified),
         );
-        let crate::ui::Cmd::RevealHunk { line, row, nav } = cmd else {
+        let crate::ui::Cmd::RevealHunk { line, row, nav, .. } = cmd else {
             panic!("hunk buttons reveal a viewport row");
         };
         assert_eq!(line, mark.line);

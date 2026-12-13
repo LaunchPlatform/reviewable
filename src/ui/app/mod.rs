@@ -599,9 +599,9 @@ impl super::ReviewApp {
         let jump_request = self.session.as_mut().and_then(|session| {
             let name = std::mem::take(&mut session.scroll_name);
             let policy = std::mem::take(&mut session.scroll_policy);
-            if let Some(row) = session.scroll_row.take() {
+            if let Some((row, end_row)) = session.scroll_row.take() {
                 session.scroll_line = None;
-                return Some((row, name, policy));
+                return Some((row, end_row, name, policy));
             }
             let line = session.scroll_line.take()?;
             let row = match &session.center {
@@ -611,14 +611,14 @@ impl super::ReviewApp {
                 }
                 _ => line,
             };
-            Some((row, name, policy))
+            Some((row, row, name, policy))
         });
         let jump_key = self
             .session
             .as_ref()
             .map(|session| super::text_view::view_key(session, self.diff_mode));
         self.begin_frame_selection(ctx);
-        if let Some((line, name, _)) = jump_request.clone() {
+        if let Some((line, _, name, _)) = jump_request.clone() {
             let now = ctx.input(|input| input.time);
             self.jump = Some(JumpMotion {
                 view_key: jump_key.unwrap_or_default(),
@@ -633,7 +633,9 @@ impl super::ReviewApp {
         self.settle_jump(ctx);
         let now = ctx.input(|input| input.time);
         (
-            jump_request.map(|(line, _, policy)| super::ScrollRequest { line, policy }),
+            jump_request.map(|(line, end_line, _, policy)| {
+                super::ScrollRequest::range(line, end_line, policy)
+            }),
             jump_pulse(self.jump.as_ref(), now),
         )
     }
@@ -769,10 +771,8 @@ impl super::ReviewApp {
         self.show_find_bar(ui);
         let (find_hits, find_active, find_scroll) = self.find_scroll();
         let scroll = scroll.or_else(|| {
-            find_scroll.map(|line| super::ScrollRequest {
-                line,
-                policy: super::ScrollPolicy::IfOffscreen,
-            })
+            find_scroll
+                .map(|line| super::ScrollRequest::row(line, super::ScrollPolicy::IfOffscreen))
         });
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let nav_split_focus = self.nav_split_focus();

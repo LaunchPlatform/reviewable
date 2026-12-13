@@ -67,7 +67,12 @@ impl crate::ui::ReviewApp {
             Cmd::SelectLater(index) => self.select_later_visit(index),
             Cmd::SelectTab(index) => self.apply_select_tab(index),
             Cmd::CloseTab(index) => self.close_tab(index),
-            Cmd::RevealHunk { line, row, nav } => self.apply_hunk_click(line, row, nav),
+            Cmd::RevealHunk {
+                line,
+                row,
+                end_row,
+                nav,
+            } => self.apply_hunk_click(line, row, end_row, nav),
             Cmd::FileNote => self.open_file_note_draft(),
             Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
             Cmd::CloseNotes => self.note_flags.open = false,
@@ -274,8 +279,13 @@ impl crate::ui::ReviewApp {
         self.nav_sync_file(None);
     }
 
-    fn apply_hunk_click(&mut self, line: u32, row: u32, nav: Option<u32>) {
-        self.apply_reveal_hunk(line, row, nav, crate::ui::ScrollPolicy::IfOffscreen);
+    fn apply_hunk_click(&mut self, line: u32, row: u32, end_row: u32, nav: Option<u32>) {
+        self.apply_reveal_hunk(
+            line,
+            (row, end_row),
+            nav,
+            crate::ui::ScrollPolicy::IfOffscreen,
+        );
         self.nav_sync_hunk();
     }
 
@@ -470,7 +480,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn apply_reveal_hunk(
         &mut self,
         line: u32,
-        row: u32,
+        rows: (u32, u32),
         nav: Option<u32>,
         policy: crate::ui::ScrollPolicy,
     ) {
@@ -478,7 +488,7 @@ impl crate::ui::ReviewApp {
         self.jump_span = None;
         if let Some(session) = &mut self.session {
             session.highlight_line = nav;
-            session.scroll_row = Some(row);
+            session.scroll_row = Some((rows.0, rows.1.max(rows.0)));
             session.scroll_line = None;
             session.scroll_policy = policy;
             session.scroll_name.clear();

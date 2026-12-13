@@ -1070,13 +1070,19 @@ impl crate::ui::ReviewApp {
             }
             Some(cmd)
         });
-        if let Some(Cmd::RevealHunk { line, row, nav }) = reveal {
+        if let Some(Cmd::RevealHunk {
+            line,
+            row,
+            end_row,
+            nav,
+        }) = reveal
+        {
             let policy = if self.nav_mode == NavMode::Zen {
                 crate::ui::ScrollPolicy::Center
             } else {
                 crate::ui::ScrollPolicy::IfOffscreen
             };
-            self.apply_reveal_hunk(line, row, nav, policy);
+            self.apply_reveal_hunk(line, (row, end_row), nav, policy);
         }
     }
 
@@ -1301,6 +1307,7 @@ mod tests {
         app.apply(Cmd::RevealHunk {
             line: 2,
             row: 2,
+            end_row: 2,
             nav: Some(2),
         });
         assert_eq!(app.nav.level(), NavLevel::Hunk);
@@ -2513,6 +2520,151 @@ mod tests {
             (app.split_ratio - 0.5).abs() < 0.001,
             "`=` resets split divider to 50/50, got {}",
             app.split_ratio
+        );
+    }
+
+    #[test]
+    fn zen_hunk_jk_centers_the_whole_hunk_not_only_its_first_line() {
+        use std::fmt::Write as _;
+
+        // Build a diff with a 1-line first hunk and a 12-line second hunk, surrounded by enough
+        // context lines above and below that centering can move freely without clamping.
+        let mut diff = String::from("@@ -1,90 +1,102 @@\n");
+        for i in 1..=30 {
+            let _ = writeln!(diff, " top_{i}");
+        }
+        diff.push_str("-old_h1\n+new_h1\n");
+        for i in 32..=50 {
+            let _ = writeln!(diff, " mid_{i}");
+        }
+        for i in 1..=12 {
+            let _ = writeln!(diff, "+hunk2_line_{i}");
+        }
+        for i in 51..=90 {
+            let _ = writeln!(diff, " bot_{i}");
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: crate::diff::parse_unified(&diff),
+            fallback: false,
+        };
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 560.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+
+        paint(&mut app, 0.5);
+
+        // Enter Hunk level (hunk 0) then press J to jump to the 12-line hunk 1.
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        let (start_row, end_row) = app
+            .session
+            .as_ref()
+            .and_then(|s| s.scroll_row)
+            .expect("scroll_row range queued");
+        assert_eq!(
+            end_row - start_row,
+            11,
+            "12-line hunk queues full inclusive row span"
+        );
+
+        for step in 0..=12 {
+            paint(&mut app, 1.1 + f64::from(step) * 0.04);
+        }
+        let scroll_whole = app.code.scroll_offset.expect("scroll offset").y;
+
+        // Compare against centering only the hunk's first line (`start_row..=start_row`):
+        // centering the 12-line hunk must scroll roughly half the hunk's height further down
+        // (~5.5 rows * ~18px ≈ 100px) so the midpoint of the whole hunk sits at screen center.
+        app.session.as_mut().expect("session").scroll_row = Some((start_row, start_row));
+        app.session.as_mut().expect("session").scroll_policy = crate::ui::ScrollPolicy::Center;
+        for step in 0..=12 {
+            paint(&mut app, 2.0 + f64::from(step) * 0.04);
+        }
+        let scroll_first_only = app.code.scroll_offset.expect("scroll offset").y;
+        let delta = scroll_whole - scroll_first_only;
+        assert!(
+            delta > 60.0,
+            "centering the 12-line hunk should land ~half a hunk lower than centering only its first line (whole={scroll_whole}, first_only={scroll_first_only}, delta={delta})"
+        );
+    }
+
+    #[test]
+    fn zen_hunk_taller_than_viewport_aligns_near_hunk_start() {
+        use std::fmt::Write as _;
+
+        // 50-line hunk (~900px) in a 460px viewport is taller than the screen; jumping to it
+        // should align near the top of the hunk rather than hiding its first lines above the fold.
+        let mut diff = String::from("@@ -1,40 +1,90 @@\n");
+        for i in 1..=25 {
+            let _ = writeln!(diff, " before_{i}");
+        }
+        diff.push_str("-old_h1\n+new_h1\n");
+        for i in 27..=35 {
+            let _ = writeln!(diff, " mid_{i}");
+        }
+        for i in 1..=50 {
+            let _ = writeln!(diff, "+giant_hunk_line_{i}");
+        }
+        for i in 36..=40 {
+            let _ = writeln!(diff, " after_{i}");
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::Diff {
+            path: "src/lib.rs".to_owned(),
+            parsed: crate::diff::parse_unified(&diff),
+            fallback: false,
+        };
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 460.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+
+        paint(&mut app, 0.5);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        let (start_row, end_row) = app
+            .session
+            .as_ref()
+            .and_then(|s| s.scroll_row)
+            .expect("giant hunk span");
+        assert_eq!(end_row - start_row, 49);
+
+        for step in 0..=12 {
+            paint(&mut app, 1.1 + f64::from(step) * 0.04);
+        }
+        let scroll_giant = app.code.scroll_offset.expect("scroll offset").y;
+
+        // First row of the giant hunk sits around row `start_row` (~37 * ~18px ≈ 666px).
+        // Aligning near its top keeps scroll_y <= start_y (never scrolling past the hunk's start).
+        let approx_start_y = crate::count_f32(crate::idx(start_row.saturating_sub(1))) * 18.0;
+        assert!(
+            scroll_giant <= approx_start_y + 20.0,
+            "giant hunk must not scroll its start line above the viewport (scroll_y={scroll_giant}, approx_start_y={approx_start_y})"
         );
     }
 }
