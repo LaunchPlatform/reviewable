@@ -2556,6 +2556,138 @@ mod tests {
         );
     }
 
+    /// A later deletion can reuse an earlier insertion's line number. `J` must
+    /// leave that first match, or the wheel springs and snaps back onto it.
+    #[test]
+    fn zen_j_advances_past_hunks_that_share_a_line_number() {
+        let diff = "\
+@@ -80,0 +80,1 @@ inserted
++added
+@@ -80,1 +81,0 @@ removed
+-deleted
+@@ -140,1 +140,1 @@ tail
+-old_tail
++new_tail
+";
+        let parsed = crate::diff::parse_unified(diff);
+        let marks = crate::diff::hunk_marks(&parsed.lines);
+        assert_eq!(marks.len(), 3, "three edit regions");
+        assert_eq!(
+            marks[0].line, marks[1].line,
+            "insertion and later deletion share a line number"
+        );
+        assert_ne!(marks[1].split_row, marks[0].split_row);
+        assert_ne!(marks[2].line, marks[0].line);
+
+        let mut app = test_app();
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            parsed,
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        app.diff_mode = DiffMode::Split;
+        app.nav.sync_diff_layout(DiffMode::Split);
+
+        // File -> Hunk reveals the first region. Two J presses must reach the third.
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        let after_first = app
+            .session
+            .as_ref()
+            .and_then(|session| session.scroll_row)
+            .expect("first J scrolls");
+        assert_eq!(
+            after_first.0,
+            crate::diff::hunk_scroll_row(&marks[1], crate::diff::DiffLayout::Split),
+            "first J leaves the shared line for the deletion"
+        );
+        app.apply_nav_key(NavKey::J, 1.2);
+        let after_second = app
+            .session
+            .as_ref()
+            .and_then(|session| session.scroll_row)
+            .expect("second J scrolls");
+        assert_eq!(
+            after_second.0,
+            crate::diff::hunk_scroll_row(&marks[2], crate::diff::DiffLayout::Split),
+            "second J must reach the hunk after the shared line, got row {}",
+            after_second.0
+        );
+    }
+
+    /// Once the view is already scrolled, the next `J` still has to move.
+    /// A target computed from the visible strip instead of the document snaps
+    /// back a short distance and the hunk never arrives.
+    #[test]
+    fn zen_j_from_a_scrolled_split_hunk_reaches_the_next_one() {
+        use std::fmt::Write as _;
+
+        let mut diff = String::from("@@ -1,90 +1,90 @@\n");
+        for n in 1..=3 {
+            let _ = writeln!(diff, "-old_{n}\n+new_{n}");
+            for line in 0..24 {
+                let _ = writeln!(diff, " ctx_{n}_{line}");
+            }
+        }
+        let parsed = crate::diff::parse_unified(&diff);
+        let marks = crate::diff::hunk_marks(&parsed.lines);
+        assert!(
+            marks.len() >= 3,
+            "expected three hunks, got {}",
+            marks.len()
+        );
+
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.diff_mode = DiffMode::Split;
+        app.nav.sync_diff_layout(DiffMode::Split);
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            parsed,
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 560.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+
+        paint(&mut app, 0.5);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        for step in 0..=10 {
+            paint(&mut app, 1.1 + f64::from(step) * 0.04);
+        }
+        let mid = app
+            .code
+            .scroll_offset
+            .expect("scrolled to the second hunk")
+            .y;
+        assert!(mid > 100.0, "second hunk should leave the top, got {mid}");
+
+        app.apply_nav_key(NavKey::J, 2.0);
+        for step in 0..=10 {
+            paint(&mut app, 2.0 + f64::from(step) * 0.04);
+        }
+        let next = app
+            .code
+            .scroll_offset
+            .expect("scrolled to the third hunk")
+            .y;
+        assert!(
+            next > mid + 80.0,
+            "J from a scrolled hunk must advance, mid={mid} next={next}"
+        );
+    }
+
     fn split_test_app() -> ReviewApp {
         let diff = "\
 @@ -1,4 +1,4 @@
