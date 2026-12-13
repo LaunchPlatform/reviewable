@@ -120,6 +120,7 @@ pub struct ReviewApp {
     repaint_ctx: Option<egui::Context>,
     nav_mode: NavMode,
     zen_fullscreen: ZenFullscreen,
+    os_fullscreen: OsFullscreenSync,
     nav: nav::NavState,
     /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
     nav_notice: Option<(String, f64)>,
@@ -727,6 +728,17 @@ enum ZenFullscreen {
     #[default]
     Off,
     Active,
+}
+
+/// Synchronizes Zen Fullscreen with native OS monitor fullscreen via [`egui::ViewportCommand::Fullscreen`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OsFullscreenSync {
+    #[default]
+    Idle,
+    Entering,
+    Entered,
+    PreExisting,
+    Exiting,
 }
 
 #[derive(Clone, Copy, Debug)]
