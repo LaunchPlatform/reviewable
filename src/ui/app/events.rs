@@ -19,7 +19,6 @@ use crate::ui::about::VersionBadgeEvent;
 use crate::ui::app::FolderBrowse;
 use crate::ui::cli_install::CliInstallEvent;
 use crate::ui::cli_install::CliInstallProps;
-use crate::ui::drop_overlay::DropOutcome;
 use crate::ui::drop_overlay::DropOverlayProps;
 use crate::ui::drop_overlay::DropPreview;
 use crate::ui::explain::ExplainEvent;
@@ -304,14 +303,11 @@ pub(in crate::ui) fn drop_overlay(ui: &egui::Ui, rect: egui::Rect, preview: &Dro
 
 /// Maps paths released onto the window into the matching open or error command.
 pub(in crate::ui) fn dropped_files(paths: &[PathBuf], cmds: &mut Vec<Cmd>) {
-    let Some(outcome) = crate::ui::drop_overlay::resolve_dropped(paths, Path::exists, Path::is_dir)
-    else {
-        return;
-    };
-    cmds.push(match outcome {
-        DropOutcome::OpenFolder(path) => Cmd::OpenDropped(path),
-        DropOutcome::Rejected(message) => Cmd::DropError(message),
-    });
+    if let Some(outcome) =
+        crate::ui::drop_overlay::resolve_dropped(paths, Path::exists, Path::is_dir)
+    {
+        cmds.push(Cmd::Drop(outcome));
+    }
 }
 
 /// Draws the open notes list.

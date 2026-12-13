@@ -560,8 +560,7 @@ enum DiffMode {
 
 enum Cmd {
     OpenPath,
-    OpenDropped(PathBuf),
-    DropError(String),
+    Drop(drop_overlay::DropOutcome),
     Browse,
     Refresh,
     SelectBranch(String),

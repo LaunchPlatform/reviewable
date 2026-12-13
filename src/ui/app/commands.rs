@@ -22,8 +22,7 @@ impl crate::ui::ReviewApp {
     pub(in crate::ui) fn apply(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::OpenPath => self.open_input(),
-            Cmd::OpenDropped(path) => self.open_folder(&path),
-            Cmd::DropError(message) => self.error = Some(message),
+            Cmd::Drop(outcome) => self.apply_drop(outcome),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
             Cmd::SelectBranch(branch) => self.select_branch(branch),
@@ -118,6 +117,13 @@ impl crate::ui::ReviewApp {
             Cmd::MarkSubmitted(index) => self.mark_note_submitted(index),
             Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
+        }
+    }
+
+    fn apply_drop(&mut self, outcome: crate::ui::drop_overlay::DropOutcome) {
+        match outcome {
+            crate::ui::drop_overlay::DropOutcome::OpenFolder(path) => self.open_folder(&path),
+            crate::ui::drop_overlay::DropOutcome::Rejected(message) => self.error = Some(message),
         }
     }
 
