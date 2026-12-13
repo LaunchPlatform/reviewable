@@ -93,6 +93,8 @@ pub(super) struct PaintEnv<'a> {
     gutter_span: Option<(u8, u32, u32)>,
     /// 0..1 brightness added to the jump target while the scroll eases in.
     pulse: f32,
+    /// Optional `(line, intensity)` wash that flashes and fades out after switching file views.
+    nav_line_pulse: Option<(u32, f32)>,
     scroll_line: Option<u32>,
     split_ratio: f32,
     divider: &'a mut Option<egui::Rect>,
@@ -116,6 +118,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) mode: &'a mut DiffMode,
     pub(super) scroll_line: Option<u32>,
     pub(super) pulse: f32,
+    pub(super) nav_line_pulse: Option<(u32, f32)>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
     pub(super) divider: &'a mut Option<egui::Rect>,
@@ -251,6 +254,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         mode,
         scroll_line,
         pulse,
+        nav_line_pulse,
         code,
         split_ratio,
         divider,
@@ -302,6 +306,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         line: session.highlight_line,
         index: session.index_ready.then_some(&session.index),
         pulse,
+        nav_line_pulse,
         scroll_line,
         split_ratio,
         divider,

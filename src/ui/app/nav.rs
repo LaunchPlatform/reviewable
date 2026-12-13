@@ -20,6 +20,10 @@ use crate::ui::tabs::TabTarget;
 
 /// How long a local skill-action notice stays visible on the navigation map.
 const NOTICE_SECS: f64 = 4.0;
+/// Total duration of the post-view-switch line highlight pulse (brief peak hold + smooth fade).
+const VIEW_SWITCH_PULSE_SECS: f64 = 0.95;
+/// Fraction of `VIEW_SWITCH_PULSE_SECS` held at peak brightness before smoothly fading out.
+const VIEW_SWITCH_PULSE_HOLD: f64 = 0.16;
 
 struct OwnedNavSnapshot {
     project_name: String,
@@ -186,6 +190,42 @@ fn take_zen_toggle_shortcut(ctx: &egui::Context) -> bool {
     })
 }
 
+/// Computes the brightness (`0.0..=1.0`) of a post-view-switch line highlight pulse:
+/// holds full brightness briefly so the eye locks onto the line, then smoothly eases out to zero.
+fn nav_line_pulse_intensity(pulse: crate::ui::NavLinePulse, now: f64) -> f32 {
+    if pulse.duration <= 0.0 || now < pulse.started {
+        return 0.0;
+    }
+    let progress = (now - pulse.started) / pulse.duration;
+    if progress >= 1.0 {
+        return 0.0;
+    }
+    if progress <= VIEW_SWITCH_PULSE_HOLD {
+        return 1.0;
+    }
+    let decay = (progress - VIEW_SWITCH_PULSE_HOLD) / (1.0 - VIEW_SWITCH_PULSE_HOLD);
+    let remaining = (1.0 - decay).clamp(0.0, 1.0);
+    crate::ui::kit::narrow_f32(remaining * remaining)
+}
+
+/// Finds the line number present in `parsed` closest to `target` so switching between
+/// line view and diff views never falls back to row 1 on a context-gap line.
+fn nearest_diff_line(parsed: &crate::diff::ParsedDiff, target: u32) -> Option<u32> {
+    parsed
+        .lines
+        .iter()
+        .filter_map(|line| line.new_no.or(line.old_no))
+        .min_by_key(|line_no| line_no.abs_diff(target))
+}
+
+fn nearest_mark_index(marks: &[crate::diff::HunkMark], target: u32) -> Option<usize> {
+    marks
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, mark)| mark.line.abs_diff(target))
+        .map(|(idx, _)| idx)
+}
+
 /// Extracts optional trailing context from a unified diff hunk header (`@@ -a,b +c,d @@ fn foo`).
 fn hunk_header_context(label: &str) -> String {
     let Some(rest) = label.strip_prefix("@@") else {
@@ -225,40 +265,80 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Syncs navigation position when the user picks a branch with the mouse.
+    /// Syncs navigation position silently when the user picks a branch with the mouse.
+    /// Does not reveal the floating keyboard HUD.
     pub(super) fn nav_sync_branch(&mut self) {
         self.nav.sync_to_branch();
-        if self.nav_mode == NavMode::Zen {
-            self.nav.reveal_at(self.frame_time);
-        }
     }
 
-    /// Syncs navigation position when the user clicks a commit with the mouse.
+    /// Syncs navigation position silently when the user clicks a commit with the mouse.
+    /// Does not reveal the floating keyboard HUD.
     pub(super) fn nav_sync_commit(&mut self) {
         self.nav.sync_to_commit();
-        if self.nav_mode == NavMode::Zen {
-            self.nav.reveal_at(self.frame_time);
-        }
     }
 
-    /// Syncs navigation position when the user clicks a file or tab with the mouse.
+    /// Syncs navigation position silently when the user clicks a file or tab with the mouse.
+    /// Does not reveal the floating keyboard HUD.
     pub(super) fn nav_sync_file(&mut self, line: Option<u32>) {
         self.nav.sync_to_file(line);
-        if self.nav_mode == NavMode::Zen {
-            self.nav.reveal_at(self.frame_time);
-        }
     }
 
-    /// Syncs navigation position when the user clicks a change hunk in the hunk bar.
+    /// Syncs navigation position silently when the user clicks a change hunk in the hunk bar.
+    /// Does not reveal the floating keyboard HUD.
     pub(super) fn nav_sync_hunk(&mut self) {
         let view = match self.diff_mode {
             DiffMode::Unified => FileView::UnifiedHunks,
             DiffMode::Split => FileView::SplitHunks,
         };
         self.nav.sync_to_hunk(view);
-        if self.nav_mode == NavMode::Zen {
-            self.nav.reveal_at(self.frame_time);
+    }
+
+    /// Starts a bright arrival highlight on `line` that smoothly fades away after switching views.
+    pub(super) fn start_nav_line_pulse(&mut self, line: u32, now: f64) {
+        self.nav_line_pulse = Some(crate::ui::NavLinePulse {
+            line: line.max(1),
+            started: now,
+            duration: VIEW_SWITCH_PULSE_SECS,
+        });
+    }
+
+    /// Samples the active view-switch line highlight pulse at the current frame time,
+    /// requesting repaints until it has completely faded away.
+    pub(super) fn active_nav_line_pulse(&mut self, ctx: &egui::Context) -> Option<(u32, f32)> {
+        let pulse = self.nav_line_pulse?;
+        let now = ctx.input(|input| input.time);
+        let intensity = nav_line_pulse_intensity(pulse, now);
+        if intensity <= 0.0 {
+            self.nav_line_pulse = None;
+            return None;
         }
+        ctx.request_repaint();
+        Some((pulse.line, intensity))
+    }
+
+    /// Preserves the exact line position and flashes the fade-away highlight when the user
+    /// toggles Unified / Split diff via the center header button.
+    pub(super) fn preserve_position_after_mode_button(&mut self, mode: DiffMode) {
+        self.diff_mode = mode;
+        let view = match mode {
+            DiffMode::Unified => FileView::UnifiedHunks,
+            DiffMode::Split => FileView::SplitHunks,
+        };
+        self.nav.sync_hunk_view(view);
+        let anchor_line = self
+            .session
+            .as_ref()
+            .and_then(|session| session.highlight_line)
+            .or_else(|| (self.hunk_at > 0).then_some(self.hunk_at))
+            .unwrap_or(1);
+        let focus_hunk = self.session.as_ref().and_then(|session| {
+            let Center::Diff { parsed, .. } = &session.center else {
+                return None;
+            };
+            let marks = crate::diff::hunk_marks(&parsed.lines);
+            nearest_mark_index(&marks, anchor_line)
+        });
+        self.preserve_position_after_view_switch(anchor_line, focus_hunk, self.frame_time);
     }
 
     /// Captures Zen mode toggle (`Alt+Z` / `Ctrl+Shift+Z`) and, while Zen mode is active,
@@ -440,19 +520,15 @@ impl crate::ui::ReviewApp {
             }
             NavEffect::SetFileView {
                 view,
+                anchor_line,
                 focus_hunk,
-                focus_line,
             } => {
                 match view {
                     FileView::UnifiedHunks => self.diff_mode = DiffMode::Unified,
                     FileView::SplitHunks => self.diff_mode = DiffMode::Split,
                     FileView::Lines => {}
                 }
-                if let Some(index) = focus_hunk {
-                    self.reveal_hunk_index(index);
-                } else if let Some(line) = focus_line {
-                    self.focus_nav_line(line);
-                }
+                self.preserve_position_after_view_switch(anchor_line, focus_hunk, now);
             }
             NavEffect::RevealHunk(index) => {
                 self.reveal_hunk_index(index);
@@ -491,6 +567,54 @@ impl crate::ui::ReviewApp {
                 ));
             }
         }
+    }
+
+    fn preserve_position_after_view_switch(
+        &mut self,
+        anchor_line: u32,
+        focus_hunk: Option<usize>,
+        now: f64,
+    ) {
+        let mode = self.diff_mode;
+        let (target_line, hunk_line) =
+            self.session
+                .as_ref()
+                .map_or((anchor_line.max(1), None), |session| {
+                    match &session.center {
+                        Center::Diff { parsed, .. } => {
+                            let marks = crate::diff::hunk_marks(&parsed.lines);
+                            let hunk_line = focus_hunk
+                                .and_then(|idx| marks.get(idx))
+                                .map(|mark| mark.line);
+                            let resolved = if super::super::text_view::diff_row_for_line(
+                                parsed,
+                                anchor_line,
+                                mode,
+                            )
+                            .is_some()
+                            {
+                                anchor_line
+                            } else {
+                                nearest_diff_line(parsed, anchor_line)
+                                    .or(hunk_line)
+                                    .unwrap_or(anchor_line)
+                            };
+                            (resolved.max(1), hunk_line)
+                        }
+                        Center::File { lines, .. } => {
+                            let max_line = u32::try_from(lines.len()).unwrap_or(u32::MAX).max(1);
+                            (anchor_line.clamp(1, max_line), None)
+                        }
+                        Center::None => (anchor_line.max(1), None),
+                    }
+                });
+        if let Some(line) = hunk_line {
+            self.hunk_at = line;
+        }
+        self.jump_span = None;
+        self.nav.reset_file_cursor(target_line);
+        self.focus_nav_line(target_line);
+        self.start_nav_line_pulse(target_line, now);
     }
 
     fn focus_nav_line(&mut self, line: u32) {
@@ -732,26 +856,41 @@ mod tests {
     }
 
     #[test]
-    fn mouse_actions_sync_nav_position_to_branch_commit_file_and_hunk() {
+    fn mouse_actions_sync_nav_position_silently_without_showing_hud() {
         let mut app = test_app();
-        // Start deep inside file, then simulate mouse clicks on each UI target.
-        app.apply_nav_key(NavKey::L, 1.0);
-        assert_eq!(app.nav.level(), NavLevel::InsideFile);
+        // Start with the floating HUD hidden (opacity == 0).
+        app.frame_time = 20.0;
+        assert_eq!(app.nav.opacity(app.frame_time), 0.0);
 
         app.apply(Cmd::SelectBranch("main".to_owned()));
         assert_eq!(app.nav.level(), NavLevel::Target);
+        assert_eq!(
+            app.nav.opacity(app.frame_time),
+            0.0,
+            "selecting a branch with the mouse must not pop up the floating HUD"
+        );
 
         app.apply(Cmd::ClickCommit {
             oid: "deadbeef".to_owned(),
             click: CommitClick::Single,
         });
         assert_eq!(app.nav.level(), NavLevel::Target);
+        assert_eq!(
+            app.nav.opacity(app.frame_time),
+            0.0,
+            "clicking a commit with the mouse must not pop up the floating HUD"
+        );
 
         app.apply(Cmd::Change {
             path: "src/lib.rs".to_owned(),
             new_tab: false,
         });
         assert_eq!(app.nav.level(), NavLevel::File);
+        assert_eq!(
+            app.nav.opacity(app.frame_time),
+            0.0,
+            "clicking a file with the mouse must not pop up the floating HUD"
+        );
 
         app.apply(Cmd::RevealHunk {
             line: 2,
@@ -759,6 +898,80 @@ mod tests {
             nav: Some(2),
         });
         assert_eq!(app.nav.level(), NavLevel::InsideFile);
+        assert_eq!(
+            app.nav.opacity(app.frame_time),
+            0.0,
+            "clicking a hunk with the mouse must not pop up the floating HUD"
+        );
+    }
+
+    #[test]
+    fn switching_views_preserves_position_and_fades_highlight_pulse() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+
+        // Enter the file and jump to hunk #1 (second hunk in the 3-region diff).
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::J, 1.1);
+        let start_line = app
+            .session
+            .as_ref()
+            .and_then(|s| s.highlight_line)
+            .expect("second hunk sets highlight_line");
+        assert!(start_line > 1, "expected second hunk past line 1");
+
+        // Tab -> Split hunks: same line, bright pulse starts.
+        app.apply_nav_key(NavKey::Tab, 2.0);
+        assert_eq!(app.diff_mode, DiffMode::Split);
+        assert_eq!(
+            app.session.as_ref().and_then(|s| s.highlight_line),
+            Some(start_line)
+        );
+        assert_eq!(
+            app.session.as_ref().and_then(|s| s.scroll_line),
+            Some(start_line)
+        );
+        let pulse = app.nav_line_pulse.expect("view switch starts line pulse");
+        assert_eq!(pulse.line, start_line);
+        assert_eq!(super::nav_line_pulse_intensity(pulse, 2.0), 1.0);
+        let mid = super::nav_line_pulse_intensity(pulse, 2.5);
+        assert!(mid > 0.0 && mid < 1.0, "pulse should fade smoothly: {mid}");
+        assert_eq!(super::nav_line_pulse_intensity(pulse, 3.2), 0.0);
+
+        // Tab -> Lines: still on the exact same line, pulse restarts.
+        app.apply_nav_key(NavKey::Tab, 4.0);
+        assert_eq!(app.nav.file_view(), FileView::Lines);
+        assert_eq!(
+            app.session.as_ref().and_then(|s| s.highlight_line),
+            Some(start_line)
+        );
+        assert_eq!(
+            app.nav_line_pulse.map(|p| (p.line, p.started)),
+            Some((start_line, 4.0))
+        );
+
+        // Tab -> Unified hunks: still on the exact same line, pulse restarts again.
+        app.apply_nav_key(NavKey::Tab, 5.0);
+        assert_eq!(app.diff_mode, DiffMode::Unified);
+        assert_eq!(
+            app.session.as_ref().and_then(|s| s.highlight_line),
+            Some(start_line)
+        );
+        assert_eq!(
+            app.nav_line_pulse.map(|p| (p.line, p.started)),
+            Some((start_line, 5.0))
+        );
+
+        // Verify active_nav_line_pulse expires and clears cleanly after duration elapses.
+        let expired = egui::RawInput {
+            time: Some(7.0),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(expired, |ui| {
+            assert_eq!(app.active_nav_line_pulse(ui.ctx()), None);
+        });
+        output.textures_delta.clear();
+        assert!(app.nav_line_pulse.is_none());
     }
 
     #[test]

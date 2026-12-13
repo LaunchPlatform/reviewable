@@ -122,6 +122,8 @@ pub struct ReviewApp {
     nav: nav::NavState,
     /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
     nav_notice: Option<(String, f64)>,
+    /// Brief highlight-and-fade pulse on the current line after switching file views.
+    nav_line_pulse: Option<NavLinePulse>,
     /// egui frame timestamp captured at the start of `ui()`.
     frame_time: f64,
 }
@@ -717,6 +719,13 @@ enum NavMode {
     #[default]
     Off,
     Zen,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NavLinePulse {
+    line: u32,
+    started: f64,
+    duration: f64,
 }
 
 enum Cmd {

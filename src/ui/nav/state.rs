@@ -10,9 +10,9 @@ const AUTO_HIDE_FADE_OUT_SECS: f64 = 0.65;
 const AUTO_HIDE_FADE_IN_SECS: f64 = 0.14;
 /// How long a keystroke stays highlighted before fading back to rest.
 const KEY_FLASH_SECS: f64 = 0.45;
-/// Duration of a level or sibling slide transition.
-const MOVE_TRANSITION_SECS: f64 = 0.18;
-/// Duration of a Tab view-switch 3D carousel transition.
+/// Duration of a level or sibling rolling-wheel transition.
+const MOVE_TRANSITION_SECS: f64 = 0.22;
+/// Duration of a Tab view-switch Z-stack transition.
 const VIEW_TRANSITION_SECS: f64 = 0.24;
 /// Maximum delay between two `g` presses to trigger `gg` (jump to top).
 const GG_CHORD_SECS: f64 = 0.55;
@@ -20,8 +20,9 @@ const GG_CHORD_SECS: f64 = 0.55;
 const HALF_PAGE_LINES: u32 = 20;
 /// Maximum ancestors shown to the left of the current column.
 const MAX_LEFT_ANCESTORS: usize = 2;
-/// Maximum sibling rows shown above and below the current node.
-const MAX_SIBLINGS_EACH_SIDE: usize = 2;
+/// Maximum sibling rows retained above and below the current node (2 visible at rest,
+/// 3rd rolls smoothly in/out along the curved edge during wheel transitions).
+const MAX_SIBLINGS_EACH_SIDE: usize = 3;
 
 /// Hierarchical depth along the horizontal (`H` / `L`) axis.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -214,8 +215,9 @@ pub(in crate::ui) enum NavEffect {
     },
     SetFileView {
         view: FileView,
+        /// Source line carried across the view switch so the viewport stays anchored.
+        anchor_line: u32,
         focus_hunk: Option<usize>,
-        focus_line: Option<u32>,
     },
     RevealHunk(usize),
     FocusLine(u32),
@@ -335,7 +337,6 @@ pub(in crate::ui) struct MapOverflow {
 pub(in crate::ui) struct NavMapModel<'a> {
     pub(in crate::ui) anchor: egui::Rect,
     pub(in crate::ui) opacity: f32,
-    pub(in crate::ui) level_title: &'static str,
     pub(in crate::ui) ancestors: Vec<NavNodeLabel>,
     pub(in crate::ui) siblings_above: Vec<NavNodeLabel>,
     pub(in crate::ui) current: NavNodeLabel,
@@ -638,7 +639,7 @@ impl NavState {
         if opacity <= 0.001 {
             return None;
         }
-        let (all_ancestors, level_title) = self.ancestors_for(ctx);
+        let all_ancestors = self.ancestors_for(ctx);
         let has_more_left = all_ancestors.len() > MAX_LEFT_ANCESTORS;
         let ancestors = if has_more_left {
             all_ancestors[all_ancestors.len() - MAX_LEFT_ANCESTORS..].to_vec()
@@ -654,7 +655,6 @@ impl NavState {
         Some(NavMapModel {
             anchor,
             opacity,
-            level_title,
             ancestors,
             siblings_above,
             current,
@@ -922,23 +922,44 @@ impl NavState {
                 }
             }
             NavLevel::File | NavLevel::InsideFile => {
+                let prev_view = self.file_view;
+                let anchor_line = match prev_view {
+                    FileView::UnifiedHunks | FileView::SplitHunks => {
+                        let active_hunk = ctx.hunks.get(ctx.active_hunk.unwrap_or(0));
+                        let active_inside_hunk = active_hunk.is_some_and(|hunk| {
+                            ctx.active_line >= hunk.line
+                                && nearest_hunk_index(ctx.hunks, ctx.active_line) == ctx.active_hunk
+                        });
+                        if active_inside_hunk {
+                            ctx.active_line
+                        } else {
+                            active_hunk
+                                .map(|hunk| hunk.line)
+                                .filter(|line| *line > 0)
+                                .unwrap_or_else(|| ctx.active_line.max(1))
+                        }
+                    }
+                    FileView::Lines => {
+                        if self.line_cursor > 0 {
+                            self.line_cursor
+                        } else {
+                            ctx.active_line.max(1)
+                        }
+                    }
+                };
                 self.file_view = self.file_view.step(step);
                 self.visual_anchor = None;
-                let (focus_hunk, focus_line) = match self.file_view {
-                    FileView::UnifiedHunks | FileView::SplitHunks => (
-                        (self.level == NavLevel::InsideFile && !ctx.hunks.is_empty())
-                            .then(|| ctx.active_hunk.unwrap_or(0)),
-                        None,
-                    ),
-                    FileView::Lines => {
-                        let line = self.sync_line_cursor(ctx);
-                        (None, (self.level == NavLevel::InsideFile).then_some(line))
+                self.line_cursor = anchor_line;
+                let focus_hunk = match self.file_view {
+                    FileView::UnifiedHunks | FileView::SplitHunks => {
+                        nearest_hunk_index(ctx.hunks, anchor_line)
                     }
+                    FileView::Lines => None,
                 };
                 Some(NavEffect::SetFileView {
                     view: self.file_view,
+                    anchor_line,
                     focus_hunk,
-                    focus_line,
                 })
             }
             NavLevel::Selection => {
@@ -1077,7 +1098,7 @@ impl NavState {
         }
     }
 
-    fn ancestors_for(&self, ctx: &NavContext<'_>) -> (Vec<NavNodeLabel>, &'static str) {
+    fn ancestors_for(&self, ctx: &NavContext<'_>) -> Vec<NavNodeLabel> {
         let project = NavNodeLabel {
             title: short_text(ctx.project_name, 22),
             detail: Some("Project".to_owned()),
@@ -1095,26 +1116,19 @@ impl NavState {
             key_hint: None,
         };
         let mut chain = Vec::new();
-        let level_title = match self.level {
-            NavLevel::Project => "Project",
+        match self.level {
+            NavLevel::Project => {}
             NavLevel::Target => {
                 chain.push(project);
-                self.target_view.label()
             }
             NavLevel::File => {
                 chain.push(project);
                 chain.push(target);
-                "Changed files"
             }
             NavLevel::InsideFile => {
                 chain.push(project);
                 chain.push(target);
                 chain.push(file);
-                match self.file_view {
-                    FileView::UnifiedHunks => "Unified hunks",
-                    FileView::SplitHunks => "Split hunks",
-                    FileView::Lines => "Lines",
-                }
             }
             NavLevel::Selection => {
                 chain.push(project);
@@ -1135,13 +1149,12 @@ impl NavState {
                     detail: Some("selection".to_owned()),
                     key_hint: None,
                 });
-                "Selection"
             }
-        };
+        }
         if let Some(parent) = chain.last_mut() {
             parent.key_hint = Some(NavKey::H);
         }
-        (chain, level_title)
+        chain
     }
 
     fn center_column(
@@ -1289,7 +1302,7 @@ impl NavState {
                         .map_or_else(|| format!("line {line}"), |name| format!("{name}:{line}"))
                 };
                 let mut above = Vec::new();
-                let start_above = cur_line.saturating_sub(2).max(1);
+                let start_above = cur_line.saturating_sub(3).max(1);
                 for line in start_above..cur_line {
                     above.push(NavNodeLabel {
                         title: line_label(line),
@@ -1298,7 +1311,7 @@ impl NavState {
                     });
                 }
                 let mut below = Vec::new();
-                let end_below = cur_line.saturating_add(2).min(max_line);
+                let end_below = cur_line.saturating_add(3).min(max_line);
                 for line in (cur_line + 1)..=end_below {
                     below.push(NavNodeLabel {
                         title: line_label(line),
@@ -1595,6 +1608,14 @@ fn short_text(text: &str, max_chars: usize) -> String {
     }
 }
 
+fn nearest_hunk_index(hunks: &[HunkItem<'_>], target_line: u32) -> Option<usize> {
+    hunks
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, hunk)| hunk.line.abs_diff(target_line))
+        .map(|(idx, _)| idx)
+}
+
 fn ease_out_cubic(t: f32) -> f32 {
     let inv = (1.0 - t).clamp(0.0, 1.0);
     1.0 - inv * inv * inv
@@ -1770,8 +1791,8 @@ mod tests {
             nav.on_key(NavKey::Tab, &ctx, 1.4),
             Some(NavEffect::SetFileView {
                 view: FileView::SplitHunks,
-                focus_hunk: None,
-                focus_line: None,
+                anchor_line: 31,
+                focus_hunk: Some(0),
             })
         );
         assert_eq!(nav.file_view(), FileView::SplitHunks);
@@ -1780,8 +1801,8 @@ mod tests {
             nav.on_key(NavKey::Tab, &ctx, 1.5),
             Some(NavEffect::SetFileView {
                 view: FileView::Lines,
+                anchor_line: 31,
                 focus_hunk: None,
-                focus_line: None,
             })
         );
         assert_eq!(nav.file_view(), FileView::Lines);
@@ -1793,7 +1814,7 @@ mod tests {
         assert_eq!(nav.file_view(), FileView::Lines);
         assert_eq!(
             nav.on_key(NavKey::L, &ctx, 1.8),
-            Some(NavEffect::FocusLine(10))
+            Some(NavEffect::FocusLine(31))
         );
     }
 
@@ -1804,17 +1825,18 @@ mod tests {
         let ctx = sample_ctx(&branches, &[], &files);
         let mut nav = NavState::new();
 
-        // Enter InsideFile in Lines view (Shift+Tab from default Unified hunks wraps directly to Lines).
+        // Enter InsideFile in Lines view (Shift+Tab from default Unified hunks wraps directly to Lines,
+        // carrying the active hunk's line 31 as the starting cursor).
         nav.on_key(NavKey::ShiftTab, &ctx, 1.0);
         assert_eq!(nav.file_view(), FileView::Lines);
         nav.on_key(NavKey::L, &ctx, 1.1);
-        assert_eq!(nav.line_cursor(), 10);
+        assert_eq!(nav.line_cursor(), 31);
 
-        // V starts visual line mode, J twice selects 10..=12, L enters Selection.
+        // V starts visual line mode, J twice selects 31..=33, L enters Selection.
         nav.on_key(NavKey::V, &ctx, 1.2);
         nav.on_key(NavKey::J, &ctx, 1.3);
         nav.on_key(NavKey::J, &ctx, 1.4);
-        assert_eq!(nav.visual_line_range(), Some((10, 12)));
+        assert_eq!(nav.visual_line_range(), Some((31, 33)));
 
         nav.on_key(NavKey::L, &ctx, 1.5);
         assert_eq!(nav.level(), NavLevel::Selection);
@@ -1829,8 +1851,8 @@ mod tests {
             nav.on_key(NavKey::Enter, &ctx, 1.8),
             Some(NavEffect::InvokeSkill {
                 action: SelectionAction::WaitWhat,
-                start_line: 10,
-                end_line: 12,
+                start_line: 31,
+                end_line: 33,
             })
         );
         assert_eq!(nav.level(), NavLevel::InsideFile);
@@ -1845,8 +1867,8 @@ mod tests {
         assert_eq!(
             nav.on_key(NavKey::Enter, &ctx, 2.5),
             Some(NavEffect::OpenComment {
-                start_line: 11,
-                end_line: 12,
+                start_line: 32,
+                end_line: 33,
             })
         );
     }
@@ -1904,15 +1926,16 @@ mod tests {
         let branches = vec!["main".to_owned()];
         let files = [
             "src/0.rs", "src/1.rs", "src/2.rs", "src/3.rs", "src/4.rs", "src/5.rs", "src/6.rs",
+            "src/7.rs", "src/8.rs",
         ];
         let mut ctx = sample_ctx(&branches, &[], &files);
-        ctx.active_file = Some("src/3.rs");
+        ctx.active_file = Some("src/4.rs");
         let mut nav = NavState::new();
         nav.on_key(NavKey::J, &ctx, 5.0);
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         let model = nav.model(&ctx, 5.2, anchor, None).expect("hud visible");
-        assert_eq!(model.siblings_above.len(), 2, "at most 2 above");
-        assert_eq!(model.siblings_below.len(), 2, "at most 2 below");
+        assert_eq!(model.siblings_above.len(), 3, "at most 3 above");
+        assert_eq!(model.siblings_below.len(), 3, "at most 3 below");
         assert_eq!(
             model.overflow.top,
             super::EdgeOverflow::Clipped,

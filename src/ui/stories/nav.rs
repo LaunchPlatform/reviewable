@@ -232,16 +232,14 @@ impl Fixture {
                     }
                 }
                 NavEffect::SetFileView {
+                    anchor_line,
                     focus_hunk,
-                    focus_line,
                     ..
                 } => {
                     if let Some(idx) = focus_hunk {
                         self.active_hunk = idx;
                     }
-                    if let Some(line) = focus_line {
-                        self.active_line = line;
-                    }
+                    self.active_line = anchor_line;
                 }
                 NavEffect::RevealHunk(idx) => self.active_hunk = idx,
                 NavEffect::FocusLine(line) => self.active_line = line,
@@ -296,9 +294,9 @@ impl StoryState for Fixture {
             self.apply_key(key, now);
         }
 
-        let width = ui.available_width().max(580.0);
+        let width = ui.available_width().max(620.0);
         let (stage_rect, _) =
-            ui.allocate_exact_size(egui::vec2(width, 360.0), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(width, 420.0), egui::Sense::hover());
         ui.painter()
             .rect_filled(stage_rect, 6.0, ui.visuals().extreme_bg_color);
         ui.painter().rect_stroke(

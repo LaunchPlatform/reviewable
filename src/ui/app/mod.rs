@@ -110,6 +110,7 @@ impl super::ReviewApp {
             nav_mode: super::NavMode::Off,
             nav: super::nav::NavState::new(),
             nav_notice: None,
+            nav_line_pulse: None,
             frame_time: 0.0,
         };
         if !app.path_input.is_empty() {
@@ -654,6 +655,7 @@ impl super::ReviewApp {
         self.show_find_bar(ui);
         let (find_hits, find_active, find_scroll) = self.find_scroll();
         let scroll_line = scroll_line.or(find_scroll);
+        let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         column_ui(ui, rect, "col-center", |ui| {
             events::tab_bar(ui, &self.tabs, cmds);
             hit = super::text_view::paint_center(
@@ -663,6 +665,7 @@ impl super::ReviewApp {
                     mode: &mut mode,
                     scroll_line,
                     pulse,
+                    nav_line_pulse,
                     code: &mut self.code,
                     split_ratio: ratio,
                     divider: &mut divider,
@@ -695,12 +698,7 @@ impl super::ReviewApp {
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
         });
         if self.diff_mode != mode {
-            self.diff_mode = mode;
-            let view = match mode {
-                DiffMode::Unified => super::nav::FileView::UnifiedHunks,
-                DiffMode::Split => super::nav::FileView::SplitHunks,
-            };
-            self.nav.sync_hunk_view(view);
+            self.preserve_position_after_mode_button(mode);
         }
         if mode == DiffMode::Split {
             self.split_divider = divider;
@@ -1494,6 +1492,7 @@ fn paint_washes(
                 mode: &mut mode,
                 scroll_line: None,
                 pulse: 0.0,
+                nav_line_pulse: None,
                 code: &mut app.code,
                 split_ratio: app.split_ratio,
                 divider: &mut divider,

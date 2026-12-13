@@ -1,4 +1,6 @@
-//! Borderless floating video-game-style navigation minimap HUD painted near bottom center.
+//! Floating component-only navigation minimap HUD with a 3D rolling-wheel center card.
+
+use std::f32::consts::FRAC_PI_2;
 
 use super::EdgeOverflow;
 use super::KeyFlashView;
@@ -12,22 +14,24 @@ use super::ViewStep;
 use super::state::TransitionKind;
 use crate::ui::kit::clamped_u8;
 
-/// Maximum width of the floating minimap overlay.
-const MAX_HUD_WIDTH: f32 = 900.0;
-/// Minimum width so the three spatial columns remain legible on narrow windows.
-const MIN_HUD_WIDTH: f32 = 480.0;
+/// Maximum width of the floating minimap cluster.
+const MAX_HUD_WIDTH: f32 = 1040.0;
+/// Minimum width so left ancestors, center rolling wheel, and right child stay legible.
+const MIN_HUD_WIDTH: f32 = 560.0;
 /// Vertical clearance above the bottom edge of the viewport anchor.
 const BOTTOM_MARGIN: f32 = 18.0;
-/// Slide distance in pixels for horizontal level transitions (`H` / `L`).
-const LEVEL_SLIDE_PX: f32 = 28.0;
-/// Slide distance in pixels for vertical sibling transitions (`J` / `K`).
-const SIBLING_SLIDE_PX: f32 = 18.0;
+/// Height of the big center card frame containing the active view header and 3D wheel.
+const CENTER_CARD_HEIGHT: f32 = 198.0;
+/// Height of the active view header strip inside the top of the center card.
+const CENTER_HEADER_HEIGHT: f32 = 28.0;
 /// Vertical step between each recessed Z-space view tab peeking above the center card.
-const STACK_PEEK_STEP_Y: f32 = 21.0;
+const STACK_PEEK_STEP_Y: f32 = 24.0;
 /// Horizontal inset per Z-depth level so deeper tabs narrow in perspective.
-const STACK_INSET_STEP_X: f32 = 12.0;
+const STACK_INSET_STEP_X: f32 = 16.0;
+/// Angular spacing (radians) per item on the 3D rolling cylinder (~31 degrees).
+const WHEEL_STEP_RAD: f32 = 0.54;
 
-/// User interaction triggered by clicking a node or view tab inside the floating map.
+/// User interaction triggered by clicking a node, wheel row, keycap, or view tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum NavMapEvent {
     Key(NavKey),
@@ -44,11 +48,12 @@ pub(in crate::ui) struct NavMapReport {
 #[derive(Clone, Copy)]
 struct Palette {
     opacity: f32,
-    scrim_rgb: [u8; 3],
     node_bg: egui::Color32,
     node_border: egui::Color32,
-    current_bg: egui::Color32,
-    current_border: egui::Color32,
+    wheel_bg: egui::Color32,
+    wheel_border: egui::Color32,
+    reticle_bg: egui::Color32,
+    reticle_line: egui::Color32,
     stack_bg: egui::Color32,
     stack_border: egui::Color32,
     accent: egui::Color32,
@@ -59,38 +64,32 @@ struct Palette {
     visual_bg: egui::Color32,
     visual_border: egui::Color32,
     connector: egui::Color32,
+    shadow: egui::Color32,
 }
 
 impl Palette {
-    fn new(opacity: f32, bg_fill: egui::Color32) -> Self {
+    fn new(opacity: f32) -> Self {
         let a = opacity.clamp(0.0, 1.0);
         Self {
             opacity: a,
-            scrim_rgb: [bg_fill.r(), bg_fill.g(), bg_fill.b()],
-            node_bg: rgba(24, 29, 39, 214.0 * a),
-            node_border: rgba(74, 86, 110, 148.0 * a),
-            current_bg: rgba(28, 46, 72, 238.0 * a),
-            current_border: rgba(104, 180, 255, 232.0 * a),
-            stack_bg: rgba(22, 30, 44, 218.0 * a),
-            stack_border: rgba(88, 120, 162, 165.0 * a),
-            accent: rgba(104, 186, 255, 255.0 * a),
-            text_strong: rgba(240, 245, 253, 255.0 * a),
-            text_muted: rgba(158, 172, 196, 255.0 * a),
-            keycap_bg: rgba(38, 46, 62, 232.0 * a),
-            keycap_border: rgba(96, 110, 138, 200.0 * a),
-            visual_bg: rgba(86, 58, 24, 224.0 * a),
-            visual_border: rgba(238, 178, 78, 225.0 * a),
-            connector: rgba(96, 116, 148, 145.0 * a),
+            node_bg: rgba(20, 25, 34, 232.0 * a),
+            node_border: rgba(84, 98, 124, 178.0 * a),
+            wheel_bg: rgba(18, 24, 36, 240.0 * a),
+            wheel_border: rgba(102, 178, 255, 224.0 * a),
+            reticle_bg: rgba(44, 78, 124, 132.0 * a),
+            reticle_line: rgba(108, 186, 255, 168.0 * a),
+            stack_bg: rgba(22, 30, 44, 228.0 * a),
+            stack_border: rgba(92, 126, 172, 178.0 * a),
+            accent: rgba(108, 188, 255, 255.0 * a),
+            text_strong: rgba(242, 246, 254, 255.0 * a),
+            text_muted: rgba(158, 172, 198, 255.0 * a),
+            keycap_bg: rgba(34, 42, 58, 238.0 * a),
+            keycap_border: rgba(102, 118, 148, 205.0 * a),
+            visual_bg: rgba(88, 60, 24, 232.0 * a),
+            visual_border: rgba(240, 180, 78, 230.0 * a),
+            connector: rgba(106, 126, 160, 150.0 * a),
+            shadow: rgba(0, 0, 0, 110.0 * a),
         }
-    }
-
-    fn scrim(&self, alpha: f32) -> egui::Color32 {
-        rgba(
-            self.scrim_rgb[0],
-            self.scrim_rgb[1],
-            self.scrim_rgb[2],
-            alpha * self.opacity,
-        )
     }
 
     fn faded(color: egui::Color32, factor: f32) -> egui::Color32 {
@@ -104,16 +103,16 @@ impl Palette {
     }
 }
 
-/// Paints the borderless floating navigation minimap near the bottom center of `model.anchor`.
+/// Paints only the visible floating HUD components near the bottom center of `model.anchor`,
+/// with no outer background fill or bounding box around them.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, model: &NavMapModel<'_>) -> NavMapReport {
     let mut report = NavMapReport::default();
     if model.opacity <= 0.001 {
         return report;
     }
-    let bg_fill = ui.visuals().panel_fill;
-    let palette = Palette::new(model.opacity, bg_fill);
+    let palette = Palette::new(model.opacity);
     let area_id = ui.make_persistent_id("floating-nav-map");
-    let hud_width = (model.anchor.width() - 28.0).clamp(MIN_HUD_WIDTH, MAX_HUD_WIDTH);
+    let hud_width = (model.anchor.width() - 24.0).clamp(MIN_HUD_WIDTH, MAX_HUD_WIDTH);
     let origin = egui::pos2(
         model.anchor.center().x,
         model.anchor.bottom() - BOTTOM_MARGIN,
@@ -126,13 +125,11 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, model: &NavMapModel<'_>) -> NavMapR
         .interactable(true)
         .constrain_to(model.anchor)
         .show(ui.ctx(), |ui| {
-            // No border stroke or sharp box: the HUD paints its own soft feathered atmosphere.
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(20, 14))
-                .show(ui, |ui| {
-                    ui.set_width(hud_width);
-                    paint_hud(ui, model, &palette, &mut report.events);
-                });
+            // Pure transparent container: no outer background, no border, only visible cards.
+            egui::Frame::NONE.show(ui, |ui| {
+                ui.set_width(hud_width);
+                paint_hud(ui, model, &palette, &mut report.events);
+            });
         });
     let rect = shown.response.rect;
     report.rect = Some(rect);
@@ -152,46 +149,43 @@ fn paint_hud(
         .view_stack
         .as_ref()
         .map_or(0, |stack| stack.behind.len());
-    let has_banner = model.visual_banner.is_some() || model.notice.is_some();
     let stack_extra = stack_height(stack_depth);
-    let canvas_height = 204.0 + stack_extra + if has_banner { 26.0 } else { 0.0 };
+    let has_banner = model.visual_banner.is_some() || model.notice.is_some();
+    let k_clearance = 34.0;
+    let j_clearance = 34.0;
+    let banner_h = if has_banner { 30.0 } else { 0.0 };
+    let total_height = k_clearance + stack_extra + CENTER_CARD_HEIGHT + j_clearance + banner_h;
+
     let (hud_rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), canvas_height),
+        egui::vec2(ui.available_width(), total_height),
         egui::Sense::hover(),
     );
 
-    paint_feathered_backdrop(ui.painter(), hud_rect, palette);
-    paint_header_label(ui.painter(), hud_rect, model, palette);
-
-    let (shift_x, shift_y) = transition_offset(model.transition);
-    let body_top = hud_rect.top() + 22.0;
-    let body_bottom = hud_rect.bottom() - if has_banner { 30.0 } else { 8.0 };
-    let body_rect = egui::Rect::from_min_max(
-        egui::pos2(hud_rect.left() + 8.0, body_top),
-        egui::pos2(hud_rect.right() - 8.0, body_bottom),
+    // Every component stays rock-steady on keystrokes (zero HUD shaking).
+    let center_w = (hud_rect.width() * 0.40).clamp(290.0, 390.0);
+    let center_top = hud_rect.top() + k_clearance + stack_extra;
+    let center_rect = egui::Rect::from_min_size(
+        egui::pos2(hud_rect.center().x - center_w * 0.5, center_top),
+        egui::vec2(center_w, CENTER_CARD_HEIGHT),
     );
-    let center_rect = center_card_rect(body_rect, stack_extra, shift_x, shift_y);
-
     let layout = SpatialLayout {
-        body_rect,
+        hud_rect,
         center_rect,
         stack_extra,
     };
 
     paint_left_ancestors(ui, model, palette, &layout, events);
-    paint_vertical_siblings(ui, model, palette, &layout, events);
     paint_right_child(ui, model, palette, &layout, events);
-    paint_center_z_stack(ui, model, palette, &layout, events);
+    paint_center_wheel_card(ui, model, palette, &layout, events);
+    paint_outside_k_j_keys(ui, model, palette, &layout, events);
 
     if has_banner {
         paint_bottom_banner(ui.painter(), hud_rect, model, palette);
     }
-
-    paint_edge_fades(ui.painter(), hud_rect, model.overflow, palette);
 }
 
 struct SpatialLayout {
-    body_rect: egui::Rect,
+    hud_rect: egui::Rect,
     center_rect: egui::Rect,
     stack_extra: f32,
 }
@@ -204,53 +198,132 @@ fn stack_height(behind_count: usize) -> f32 {
     }
 }
 
-fn center_card_rect(body: egui::Rect, stack_extra: f32, shift_x: f32, shift_y: f32) -> egui::Rect {
-    let width = (body.width() * 0.36).clamp(210.0, 268.0);
-    let height = 66.0;
-    // Shift slightly downward when Z-stack lips peek above the front card so K siblings stay balanced.
-    let cy = body.center().y + stack_extra * 0.32 + shift_y;
-    let cx = body.center().x + shift_x;
-    egui::Rect::from_center_size(egui::pos2(cx, cy), egui::vec2(width, height))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AxisAvailability {
+    Available,
+    Disabled,
 }
 
-/// Paints a soft, borderless multi-ring feathered atmosphere so the HUD floats like a game minimap
-/// and dissolves seamlessly into the underlying code instead of ending at a sharp rectangle.
-fn paint_feathered_backdrop(painter: &egui::Painter, rect: egui::Rect, palette: &Palette) {
-    const LAYERS: usize = 12;
-    for step in 0..LAYERS {
-        let ratio = narrow_f32(step) / narrow_f32(LAYERS - 1);
-        // Outer layers expand slightly and are near-transparent; inner core is denser for legibility.
-        let inset_x = ratio * rect.width() * 0.14;
-        let inset_y = ratio * rect.height() * 0.16;
-        let layer_rect = rect.shrink2(egui::vec2(inset_x, inset_y));
-        if layer_rect.width() <= 4.0 || layer_rect.height() <= 4.0 {
-            continue;
-        }
-        let radius = 38.0 - ratio * 16.0;
-        let alpha = 10.0 + ratio * ratio * 24.0;
-        painter.rect_filled(layer_rect, radius, palette.scrim(alpha));
-    }
-    // Soft ambient radial glow behind the active center card.
-    let core = rect.shrink2(egui::vec2(rect.width() * 0.22, rect.height() * 0.22));
-    if core.width() > 8.0 && core.height() > 8.0 {
-        painter.rect_filled(core, 26.0, rgba(16, 22, 34, 64.0 * palette.opacity));
-    }
-}
-
-fn paint_header_label(
-    painter: &egui::Painter,
-    hud_rect: egui::Rect,
+/// Paints `K` (above the center stack) and `J` (below the center card) floating cleanly outside
+/// the center frame so the rolling wheel inside stays uncluttered.
+fn paint_outside_k_j_keys(
+    ui: &mut egui::Ui,
     model: &NavMapModel<'_>,
     palette: &Palette,
+    layout: &SpatialLayout,
+    events: &mut Vec<NavMapEvent>,
 ) {
-    let title_pos = egui::pos2(hud_rect.center().x, hud_rect.top() + 8.0);
-    painter.text(
-        title_pos,
-        egui::Align2::CENTER_TOP,
-        model.level_title.to_uppercase(),
-        egui::FontId::proportional(10.0),
-        Palette::faded(palette.text_muted, 0.78),
+    let cx = layout.center_rect.center().x;
+    let stack_top_y = layout.center_rect.top() - layout.stack_extra;
+
+    let k_state = if model.siblings_above.is_empty() {
+        AxisAvailability::Disabled
+    } else {
+        AxisAvailability::Available
+    };
+    let k_center = egui::pos2(cx, stack_top_y - 16.0);
+    if paint_floating_axis_key(
+        ui,
+        k_center,
+        NavKey::K,
+        "▲",
+        k_state,
+        flash_strength(model.key_flash, NavKey::K),
+        palette,
+        "nav-outside-k",
+    ) && k_state == AxisAvailability::Available
+    {
+        events.push(NavMapEvent::Key(NavKey::K));
+    }
+
+    let j_state = if model.siblings_below.is_empty() {
+        AxisAvailability::Disabled
+    } else {
+        AxisAvailability::Available
+    };
+    let j_center = egui::pos2(cx, layout.center_rect.bottom() + 18.0);
+    if paint_floating_axis_key(
+        ui,
+        j_center,
+        NavKey::J,
+        "▼",
+        j_state,
+        flash_strength(model.key_flash, NavKey::J),
+        palette,
+        "nav-outside-j",
+    ) && j_state == AxisAvailability::Available
+    {
+        events.push(NavMapEvent::Key(NavKey::J));
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders one floating K/J directional pill outside the rolling wheel"
+)]
+fn paint_floating_axis_key(
+    ui: &mut egui::Ui,
+    center: egui::Pos2,
+    key: NavKey,
+    chevron: &str,
+    state: AxisAvailability,
+    flash: f32,
+    palette: &Palette,
+    id_salt: &'static str,
+) -> bool {
+    let enabled = state == AxisAvailability::Available;
+    let fade = if enabled { 0.96 } else { 0.34 };
+    let rect = egui::Rect::from_center_size(center, egui::vec2(54.0, 24.0));
+    let painter = ui.painter();
+
+    // Soft floating drop shadow directly under the pill.
+    painter.rect_filled(
+        rect.translate(egui::vec2(0.0, 2.0)),
+        12.0,
+        Palette::faded(palette.shadow, fade * 0.7),
     );
+    let fill = lerp_color(
+        Palette::faded(palette.node_bg, fade),
+        palette.accent,
+        flash * 0.75,
+    );
+    let border = lerp_color(
+        Palette::faded(palette.node_border, fade),
+        palette.accent,
+        flash * 0.9,
+    );
+    painter.rect_filled(rect, 12.0, fill);
+    painter.rect_stroke(
+        rect,
+        12.0,
+        egui::Stroke::new(1.0 + flash * 0.6, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let text_color = lerp_color(
+        Palette::faded(palette.text_strong, fade),
+        rgba(12, 18, 28, 255.0 * palette.opacity),
+        flash,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        format!("{} {chevron}", key.badge()),
+        egui::FontId::monospace(11.0),
+        text_color,
+    );
+
+    let response = ui.interact(rect, ui.make_persistent_id(id_salt), egui::Sense::click());
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        painter.rect_stroke(
+            rect,
+            12.0,
+            egui::Stroke::new(1.3, Palette::faded(palette.accent, 0.85)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    response.clicked()
 }
 
 fn paint_left_ancestors(
@@ -263,9 +336,9 @@ fn paint_left_ancestors(
     if model.ancestors.is_empty() {
         return;
     }
-    let gap = 16.0;
-    let available_left = (layout.center_rect.left() - layout.body_rect.left() - gap).max(0.0);
-    if available_left < 72.0 {
+    let gap = 18.0;
+    let available_left = (layout.center_rect.left() - layout.hud_rect.left() - gap).max(0.0);
+    if available_left < 88.0 {
         return;
     }
 
@@ -276,25 +349,29 @@ fn paint_left_ancestors(
     for (rev_idx, node) in model.ancestors.iter().rev().enumerate() {
         let is_immediate = rev_idx == 0;
         let width = if is_immediate {
-            (available_left * 0.62).clamp(112.0, 178.0)
+            (available_left * 0.60).clamp(124.0, 206.0)
         } else {
-            (available_left * 0.42).clamp(84.0, 134.0)
+            (available_left * 0.40).clamp(96.0, 152.0)
         };
-        let height = if is_immediate { 50.0 } else { 42.0 };
+        let height = if is_immediate { 58.0 } else { 46.0 };
         let rect = egui::Rect::from_min_max(
             egui::pos2(cursor_right - width, y_center - height * 0.5),
             egui::pos2(cursor_right, y_center + height * 0.5),
         );
-        if rect.right() <= layout.body_rect.left() + 6.0 {
+        if rect.right() <= layout.hud_rect.left() + 6.0 {
             break;
         }
-        let fade = if is_immediate {
-            0.94
+        let clipped_extra = if !is_immediate && model.overflow.left == EdgeOverflow::Clipped {
+            0.72
         } else {
-            0.52 / narrow_f32(rev_idx)
+            1.0
+        };
+        let fade = if is_immediate {
+            0.96
+        } else {
+            0.56 * clipped_extra
         };
 
-        // Connector from this ancestor's right edge to the next node's left edge.
         let line_end_x = if is_immediate {
             layout.center_rect.left()
         } else {
@@ -311,7 +388,7 @@ fn paint_left_ancestors(
         let flash = node
             .key_hint
             .map_or(0.0, |key| flash_strength(model.key_flash, key));
-        let clipped_rect = rect.intersect(layout.body_rect);
+        let clipped_rect = rect.intersect(layout.hud_rect);
         let clicked = paint_node_pill(
             ui,
             rect,
@@ -321,7 +398,6 @@ fn paint_left_ancestors(
                 palette,
                 fade,
                 flash,
-                is_current: NodeEmphasis::Normal,
                 id_salt: ("nav-ancestor", count.saturating_sub(rev_idx)),
             },
         );
@@ -330,171 +406,389 @@ fn paint_left_ancestors(
         }
 
         cursor_right = rect.left() - gap;
-        if cursor_right <= layout.body_rect.left() + 10.0 {
+        if cursor_right <= layout.hud_rect.left() + 10.0 {
             break;
         }
     }
 }
 
-fn paint_vertical_siblings(
+/// Paints the big stationary center card with Z-space view tabs peeking behind its top edge
+/// and a smooth 3D-perspective rolling wheel inside the frame.
+fn paint_center_wheel_card(
     ui: &mut egui::Ui,
     model: &NavMapModel<'_>,
     palette: &Palette,
     layout: &SpatialLayout,
     events: &mut Vec<NavMapEvent>,
 ) {
-    let cx = layout.center_rect.center().x;
-    let pill_w = (layout.center_rect.width() * 0.88).clamp(158.0, 224.0);
-    let pill_h = 30.0;
-    let gap = 10.0;
-    let stack_top_y = layout.center_rect.top() - layout.stack_extra;
-
-    // Siblings above (K): sit cleanly above the top of the Z-space view stack.
-    let mut cursor_bottom = stack_top_y - gap;
-    for (rev_idx, node) in model.siblings_above.iter().rev().enumerate() {
-        let is_immediate = rev_idx == 0;
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(cx - pill_w * 0.5, cursor_bottom - pill_h),
-            egui::pos2(cx + pill_w * 0.5, cursor_bottom),
-        );
-        if rect.bottom() <= layout.body_rect.top() + 2.0 {
-            break;
-        }
-        let fade = if is_immediate { 0.90 } else { 0.44 };
-        let connector_bottom = if is_immediate {
-            stack_top_y
-        } else {
-            cursor_bottom + gap
-        };
-        ui.painter().line_segment(
-            [
-                egui::pos2(cx, rect.bottom()),
-                egui::pos2(cx, connector_bottom),
-            ],
-            egui::Stroke::new(1.1, Palette::faded(palette.connector, fade)),
-        );
-        let flash = node
-            .key_hint
-            .map_or(0.0, |key| flash_strength(model.key_flash, key));
-        let clipped = rect.intersect(layout.body_rect);
-        let clicked = paint_node_pill(
-            ui,
-            rect,
-            clipped,
-            &NodePillProps {
-                node,
-                palette,
-                fade,
-                flash,
-                is_current: NodeEmphasis::Normal,
-                id_salt: ("nav-above", rev_idx),
-            },
-        );
-        if clicked && is_immediate {
-            events.push(NavMapEvent::Key(NavKey::K));
-        }
-        cursor_bottom = rect.top() - gap;
-    }
-
-    // Siblings below (J): sit cleanly below the front center card.
-    let mut cursor_top = layout.center_rect.bottom() + gap;
-    for (idx, node) in model.siblings_below.iter().enumerate() {
-        let is_immediate = idx == 0;
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(cx - pill_w * 0.5, cursor_top),
-            egui::pos2(cx + pill_w * 0.5, cursor_top + pill_h),
-        );
-        if rect.top() >= layout.body_rect.bottom() - 2.0 {
-            break;
-        }
-        let fade = if is_immediate { 0.90 } else { 0.44 };
-        let connector_top = if is_immediate {
-            layout.center_rect.bottom()
-        } else {
-            cursor_top - gap
-        };
-        ui.painter().line_segment(
-            [egui::pos2(cx, connector_top), egui::pos2(cx, rect.top())],
-            egui::Stroke::new(1.1, Palette::faded(palette.connector, fade)),
-        );
-        let flash = node
-            .key_hint
-            .map_or(0.0, |key| flash_strength(model.key_flash, key));
-        let clipped = rect.intersect(layout.body_rect);
-        let clicked = paint_node_pill(
-            ui,
-            rect,
-            clipped,
-            &NodePillProps {
-                node,
-                palette,
-                fade,
-                flash,
-                is_current: NodeEmphasis::Normal,
-                id_salt: ("nav-below", idx),
-            },
-        );
-        if clicked && is_immediate {
-            events.push(NavMapEvent::Key(NavKey::J));
-        }
-        cursor_top = rect.bottom() + gap;
-    }
-}
-
-/// Paints the active center card with any alternative `Tab` / `Shift+Tab` views stacked behind it
-/// in vertical Z-space so each deeper view peeks out above the top edge like a browser tab lip.
-fn paint_center_z_stack(
-    ui: &mut egui::Ui,
-    model: &NavMapModel<'_>,
-    palette: &Palette,
-    layout: &SpatialLayout,
-    events: &mut Vec<NavMapEvent>,
-) {
-    let view_lift = view_switch_lift(model.transition);
+    let tab_settle = view_stack_settle(model.transition);
     if let Some(stack) = &model.view_stack {
         paint_recessed_z_tabs(
             ui,
             layout.center_rect,
             stack,
             model.key_flash,
-            view_lift,
+            tab_settle,
             palette,
             events,
         );
     }
 
-    // Front active card animates subtly forward along Z/Y when switching views.
-    let front_rect = layout
-        .center_rect
-        .translate(egui::vec2(0.0, -view_lift.front_dy))
-        .shrink2(egui::vec2(view_lift.front_inset_x, 0.0));
-    paint_front_center_card(ui, front_rect, model, palette);
+    let rect = layout.center_rect;
+    let tab_flash = flash_strength(model.key_flash, NavKey::Tab)
+        .max(flash_strength(model.key_flash, NavKey::ShiftTab));
+    let level_flash =
+        flash_strength(model.key_flash, NavKey::H).max(flash_strength(model.key_flash, NavKey::L));
+    let border_boost = tab_flash.max(level_flash * 0.65);
+
+    let painter = ui.painter();
+    // Soft elevated drop shadow so the center card floats crisply over code without any outer box.
+    painter.rect_filled(
+        rect.expand(3.0).translate(egui::vec2(0.0, 6.0)),
+        15.0,
+        palette.shadow,
+    );
+    if border_boost > 0.01 {
+        painter.rect_filled(
+            rect.expand(3.0),
+            14.0,
+            Palette::faded(palette.accent, border_boost * 0.20),
+        );
+    }
+    let border = lerp_color(palette.wheel_border, palette.accent, border_boost * 0.8);
+    painter.rect_filled(rect, 12.0, palette.wheel_bg);
+    painter.rect_stroke(
+        rect,
+        12.0,
+        egui::Stroke::new(1.5 + border_boost * 0.5, border),
+        egui::StrokeKind::Inside,
+    );
+
+    // Optional active view header strip inside the top of the card.
+    let wheel_top = if let Some(stack) = &model.view_stack {
+        let header_rect = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.right(), rect.top() + CENTER_HEADER_HEIGHT),
+        );
+        paint_center_view_header(painter, header_rect, &stack.current, tab_flash, palette);
+        header_rect.bottom() + 2.0
+    } else {
+        rect.top() + 8.0
+    };
+
+    let wheel_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 8.0, wheel_top),
+        egui::pos2(rect.right() - 8.0, rect.bottom() - 8.0),
+    );
+    paint_rolling_wheel(ui, wheel_rect, model, palette, events);
 }
 
-#[derive(Clone, Copy, Default)]
-struct ViewLift {
-    front_dy: f32,
-    front_inset_x: f32,
-    back_settle_dy: f32,
+fn paint_center_view_header(
+    painter: &egui::Painter,
+    header_rect: egui::Rect,
+    active_view: &str,
+    tab_flash: f32,
+    palette: &Palette,
+) {
+    let dot_center = egui::pos2(header_rect.left() + 16.0, header_rect.center().y);
+    painter.circle_filled(dot_center, 3.5 + tab_flash * 1.0, palette.accent);
+    let label_color = lerp_color(palette.accent, palette.text_strong, tab_flash * 0.5);
+    painter.text(
+        egui::pos2(header_rect.left() + 26.0, header_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        active_view,
+        egui::FontId::proportional(12.0),
+        label_color,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(header_rect.left() + 10.0, header_rect.bottom()),
+            egui::pos2(header_rect.right() - 10.0, header_rect.bottom()),
+        ],
+        egui::Stroke::new(1.0, Palette::faded(palette.node_border, 0.55)),
+    );
 }
 
-fn view_switch_lift(transition: Option<TransitionView>) -> ViewLift {
+/// Paints the iOS-style 3D cylindrical rolling wheel inside `wheel_rect`.
+///
+/// Items at offset `0` sit on the frosted center reticle; offsets `±1` are clear prev/next items;
+/// offsets `±2` sit along the curved top/bottom edge fading smoothly away in alpha and scale.
+fn paint_rolling_wheel(
+    ui: &mut egui::Ui,
+    wheel_rect: egui::Rect,
+    model: &NavMapModel<'_>,
+    palette: &Palette,
+    events: &mut Vec<NavMapEvent>,
+) {
+    let wheel_phase = rolling_wheel_phase(model.transition);
+    let level_fade = level_crossfade(model.transition);
+    let clipped = ui.painter().with_clip_rect(wheel_rect);
+
+    // Stationary center selection reticle (like iOS picker highlight bar).
+    let reticle_h = 46.0;
+    let reticle = egui::Rect::from_center_size(
+        wheel_rect.center(),
+        egui::vec2(wheel_rect.width() - 4.0, reticle_h),
+    );
+    let step_flash =
+        flash_strength(model.key_flash, NavKey::J).max(flash_strength(model.key_flash, NavKey::K));
+    let reticle_fill = lerp_color(
+        palette.reticle_bg,
+        Palette::faded(palette.accent, 0.36),
+        step_flash * 0.45,
+    );
+    clipped.rect_filled(reticle, 8.0, reticle_fill);
+    clipped.line_segment(
+        [
+            egui::pos2(reticle.left() + 6.0, reticle.top()),
+            egui::pos2(reticle.right() - 6.0, reticle.top()),
+        ],
+        egui::Stroke::new(1.0, Palette::faded(palette.reticle_line, 0.75)),
+    );
+    clipped.line_segment(
+        [
+            egui::pos2(reticle.left() + 6.0, reticle.bottom()),
+            egui::pos2(reticle.right() - 6.0, reticle.bottom()),
+        ],
+        egui::Stroke::new(1.0, Palette::faded(palette.reticle_line, 0.75)),
+    );
+
+    // Collect logical slots: negative offsets above, 0 = current, positive offsets below.
+    let mut slots: Vec<(i32, &NavNodeLabel)> = Vec::with_capacity(7);
+    let above_len = model.siblings_above.len();
+    for (idx, node) in model.siblings_above.iter().enumerate() {
+        let dist = i32::try_from(above_len.saturating_sub(idx)).unwrap_or(3);
+        slots.push((-dist, node));
+    }
+    slots.push((0, &model.current));
+    for (idx, node) in model.siblings_below.iter().enumerate() {
+        let dist = i32::try_from(idx + 1).unwrap_or(3);
+        slots.push((dist, node));
+    }
+
+    let radius = wheel_rect.height() * 0.54;
+    let center = wheel_rect.center();
+
+    for (offset, node) in slots {
+        paint_wheel_slot(
+            ui,
+            &clipped,
+            wheel_rect,
+            center,
+            radius,
+            offset,
+            node,
+            wheel_phase,
+            level_fade,
+            palette,
+            events,
+        );
+    }
+
+    // Subtle curved glass fade ONLY inside the top/bottom lip of wheel_rect so edge items dissolve
+    // smoothly around the back of the cylinder without painting anything outside the card.
+    paint_wheel_lip_fade(&clipped, wheel_rect, model.overflow, palette);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "paints a single 3D-projected slot on the rolling wheel drum"
+)]
+fn paint_wheel_slot(
+    ui: &mut egui::Ui,
+    clipped: &egui::Painter,
+    wheel_rect: egui::Rect,
+    center: egui::Pos2,
+    radius: f32,
+    offset: i32,
+    node: &NavNodeLabel,
+    wheel_phase: f32,
+    level_fade: f32,
+    palette: &Palette,
+    events: &mut Vec<NavMapEvent>,
+) {
+    let continuous_slot = narrow_i32_f32(offset) + wheel_phase;
+    let angle = continuous_slot * WHEEL_STEP_RAD;
+    if angle.abs() >= FRAC_PI_2 {
+        return;
+    }
+    let depth = angle.cos().clamp(0.0, 1.0);
+    // Smooth cylindrical alpha falloff: full at 0, clear at ±1, fading away at ±2.
+    let alpha = (depth * depth * level_fade).clamp(0.0, 1.0);
+    if alpha <= 0.02 {
+        return;
+    }
+
+    let y = center.y + radius * angle.sin();
+    let width_scale = 0.76 + 0.24 * depth;
+    let row_w = (wheel_rect.width() - 24.0) * width_scale;
+    let font_size = 10.5 + 5.0 * depth;
+    let is_centered = offset == 0 && wheel_phase.abs() < 0.45;
+    let title_color = if is_centered {
+        Palette::faded(palette.text_strong, alpha)
+    } else {
+        Palette::faded(palette.text_strong, alpha * 0.88)
+    };
+
+    let title_galley = clipped.layout(
+        node.title.clone(),
+        egui::FontId::proportional(font_size),
+        title_color,
+        row_w,
+    );
+    let show_detail = depth > 0.82 && node.detail.is_some();
+    if show_detail && let Some(detail) = &node.detail {
+        let detail_color = Palette::faded(palette.text_muted, alpha * 0.92);
+        let detail_galley = clipped.layout(
+            detail.clone(),
+            egui::FontId::proportional(11.0),
+            detail_color,
+            row_w,
+        );
+        let block_h = title_galley.size().y + detail_galley.size().y + 1.0;
+        let top_y = y - block_h * 0.5;
+        clipped.galley(
+            egui::pos2(center.x - title_galley.size().x * 0.5, top_y),
+            title_galley,
+            title_color,
+        );
+        clipped.galley(
+            egui::pos2(
+                center.x - detail_galley.size().x * 0.5,
+                top_y + block_h - detail_galley.size().y,
+            ),
+            detail_galley,
+            detail_color,
+        );
+    } else {
+        clipped.galley(
+            egui::pos2(
+                center.x - title_galley.size().x * 0.5,
+                y - title_galley.size().y * 0.5,
+            ),
+            title_galley,
+            title_color,
+        );
+    }
+
+    // Allow clicking the immediate prev (-1) or next (+1) row right inside the wheel.
+    if offset == -1 || offset == 1 {
+        let hit = egui::Rect::from_center_size(egui::pos2(center.x, y), egui::vec2(row_w, 28.0))
+            .intersect(wheel_rect);
+        if hit.height() > 4.0 {
+            let response = ui.interact(
+                hit,
+                ui.make_persistent_id(("nav-wheel-slot", offset)),
+                egui::Sense::click(),
+            );
+            if response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if response.clicked() {
+                events.push(NavMapEvent::Key(if offset < 0 {
+                    NavKey::K
+                } else {
+                    NavKey::J
+                }));
+            }
+        }
+    }
+}
+
+fn paint_wheel_lip_fade(
+    painter: &egui::Painter,
+    wheel_rect: egui::Rect,
+    overflow: super::state::MapOverflow,
+    palette: &Palette,
+) {
+    const STEPS: usize = 6;
+    let band_h = 26.0;
+    let step_h = band_h / narrow_f32(STEPS);
+    let top_peak = if overflow.top == EdgeOverflow::Clipped {
+        215.0
+    } else {
+        130.0
+    };
+    let bottom_peak = if overflow.bottom == EdgeOverflow::Clipped {
+        215.0
+    } else {
+        130.0
+    };
+    let bg = palette.wheel_bg;
+    for idx in 0..STEPS {
+        let ratio = 1.0 - narrow_f32(idx) / narrow_f32(STEPS);
+        let offset = narrow_f32(idx) * step_h;
+
+        let top_strip = egui::Rect::from_min_max(
+            egui::pos2(wheel_rect.left(), wheel_rect.top() + offset),
+            egui::pos2(wheel_rect.right(), wheel_rect.top() + offset + step_h + 0.5),
+        );
+        painter.rect_filled(
+            top_strip,
+            0.0,
+            rgba(
+                bg.r(),
+                bg.g(),
+                bg.b(),
+                top_peak * ratio * ratio * palette.opacity,
+            ),
+        );
+
+        let bottom_strip = egui::Rect::from_min_max(
+            egui::pos2(
+                wheel_rect.left(),
+                wheel_rect.bottom() - offset - step_h - 0.5,
+            ),
+            egui::pos2(wheel_rect.right(), wheel_rect.bottom() - offset),
+        );
+        painter.rect_filled(
+            bottom_strip,
+            0.0,
+            rgba(
+                bg.r(),
+                bg.g(),
+                bg.b(),
+                bottom_peak * ratio * ratio * palette.opacity,
+            ),
+        );
+    }
+}
+
+fn rolling_wheel_phase(transition: Option<TransitionView>) -> f32 {
     let Some(tr) = transition else {
-        return ViewLift::default();
+        return 0.0;
     };
     let rem = (1.0 - tr.eased).clamp(0.0, 1.0);
     match tr.kind {
-        TransitionKind::ViewSwitch(ViewStep::Next) => ViewLift {
-            front_dy: STACK_PEEK_STEP_Y * 0.85 * rem,
-            front_inset_x: STACK_INSET_STEP_X * 0.85 * rem,
-            back_settle_dy: 6.0 * rem,
-        },
-        TransitionKind::ViewSwitch(ViewStep::Prev) => ViewLift {
-            front_dy: STACK_PEEK_STEP_Y * 1.25 * rem,
-            front_inset_x: STACK_INSET_STEP_X * 1.3 * rem,
-            back_settle_dy: -6.0 * rem,
-        },
-        _ => ViewLift::default(),
+        // J (next): incoming current item starts below (+1) and rolls smoothly up to 0.
+        TransitionKind::SiblingNext => rem,
+        // K (prev): incoming current item starts above (-1) and rolls smoothly down to 0.
+        TransitionKind::SiblingPrev => -rem,
+        _ => 0.0,
+    }
+}
+
+fn level_crossfade(transition: Option<TransitionView>) -> f32 {
+    let Some(tr) = transition else {
+        return 1.0;
+    };
+    match tr.kind {
+        TransitionKind::LevelIn | TransitionKind::LevelOut => {
+            0.35 + 0.65 * tr.eased.clamp(0.0, 1.0)
+        }
+        _ => 1.0,
+    }
+}
+
+fn view_stack_settle(transition: Option<TransitionView>) -> f32 {
+    let Some(tr) = transition else {
+        return 0.0;
+    };
+    let rem = (1.0 - tr.eased).clamp(0.0, 1.0);
+    match tr.kind {
+        TransitionKind::ViewSwitch(ViewStep::Next) => 7.0 * rem,
+        TransitionKind::ViewSwitch(ViewStep::Prev) => -7.0 * rem,
+        _ => 0.0,
     }
 }
 
@@ -503,24 +797,24 @@ fn paint_recessed_z_tabs(
     front_rect: egui::Rect,
     stack: &ViewStack,
     key_flash: Option<KeyFlashView>,
-    lift: ViewLift,
+    settle_dy: f32,
     palette: &Palette,
     events: &mut Vec<NavMapEvent>,
 ) {
-    // Draw furthest Z-card first so closer cards layer naturally in front of deeper ones.
+    // Draw furthest Z-card first so closer tabs layer naturally in front of deeper ones.
     for (idx, tab) in stack.behind.iter().enumerate().rev() {
         let depth = narrow_f32(idx + 1);
         let inset_x = STACK_INSET_STEP_X * depth;
-        let peek_y = STACK_PEEK_STEP_Y * depth + lift.back_settle_dy * (depth * 0.5);
+        let peek_y = STACK_PEEK_STEP_Y * depth + settle_dy * (depth * 0.5);
         let card_rect = egui::Rect::from_min_max(
             egui::pos2(front_rect.left() + inset_x, front_rect.top() - peek_y),
             egui::pos2(front_rect.right() - inset_x, front_rect.top() + 14.0),
         );
-        let depth_fade = if idx == 0 { 0.86 } else { 0.62 };
+        let depth_fade = if idx == 0 { 0.90 } else { 0.68 };
         let flash = flash_strength(key_flash, tab.key);
         let fill = lerp_color(
             Palette::faded(palette.stack_bg, depth_fade),
-            palette.current_bg,
+            palette.wheel_bg,
             flash * 0.65,
         );
         let border = lerp_color(
@@ -530,15 +824,19 @@ fn paint_recessed_z_tabs(
         );
 
         let painter = ui.painter();
-        painter.rect_filled(card_rect, 8.0, fill);
+        painter.rect_filled(
+            card_rect.translate(egui::vec2(0.0, 3.0)),
+            10.0,
+            Palette::faded(palette.shadow, depth_fade * 0.6),
+        );
+        painter.rect_filled(card_rect, 10.0, fill);
         painter.rect_stroke(
             card_rect,
-            8.0,
+            10.0,
             egui::Stroke::new(1.0 + flash * 0.5, border),
             egui::StrokeKind::Inside,
         );
 
-        // Exposed top lip area (browser-tab header strip) for key badge + view label + click.
         let lip_rect = egui::Rect::from_min_max(
             card_rect.min,
             egui::pos2(card_rect.right(), card_rect.top() + STACK_PEEK_STEP_Y),
@@ -554,8 +852,8 @@ fn paint_recessed_z_tabs(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             painter.rect_stroke(
                 card_rect,
-                8.0,
-                egui::Stroke::new(1.2, Palette::faded(palette.accent, 0.72)),
+                10.0,
+                egui::Stroke::new(1.3, Palette::faded(palette.accent, 0.78)),
                 egui::StrokeKind::Inside,
             );
         }
@@ -575,7 +873,7 @@ fn paint_stacked_tab_lip(
 ) {
     let badge_w = paint_keycap(
         painter,
-        egui::pos2(lip_rect.left() + 8.0, lip_rect.center().y),
+        egui::pos2(lip_rect.left() + 10.0, lip_rect.center().y),
         tab.key.badge(),
         palette,
         depth_fade,
@@ -586,97 +884,18 @@ fn paint_stacked_tab_lip(
         palette.accent,
         flash * 0.5,
     );
-    let max_label_w = (lip_rect.width() - badge_w - 22.0).max(40.0);
+    let max_label_w = (lip_rect.width() - badge_w - 26.0).max(48.0);
     let galley = painter.layout(
         tab.label.clone(),
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(11.5),
         text_color,
         max_label_w,
     );
     let text_pos = egui::pos2(
-        lip_rect.left() + 8.0 + badge_w + 7.0,
+        lip_rect.left() + 10.0 + badge_w + 8.0,
         lip_rect.center().y - galley.size().y * 0.5,
     );
     painter.galley(text_pos, galley, text_color);
-}
-
-fn paint_front_center_card(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    model: &NavMapModel<'_>,
-    palette: &Palette,
-) {
-    let tab_flash = flash_strength(model.key_flash, NavKey::Tab)
-        .max(flash_strength(model.key_flash, NavKey::ShiftTab));
-    let glow_rect = rect.expand(3.0 + tab_flash * 2.0);
-    ui.painter().rect_filled(
-        glow_rect,
-        12.0,
-        Palette::faded(palette.accent, 0.12 + tab_flash * 0.24),
-    );
-    let fill = lerp_color(
-        palette.current_bg,
-        rgba(46, 76, 118, 248.0 * palette.opacity),
-        tab_flash * 0.5,
-    );
-    let border = lerp_color(palette.current_border, palette.accent, tab_flash * 0.7);
-    ui.painter().rect_filled(rect, 9.0, fill);
-    ui.painter().rect_stroke(
-        rect,
-        9.0,
-        egui::Stroke::new(1.5 + tab_flash * 0.5, border),
-        egui::StrokeKind::Inside,
-    );
-
-    let inner = rect.shrink2(egui::vec2(12.0, 7.0));
-    let mut top_y = inner.top();
-
-    // Active view pill at the top of the front card (matching the browser-tab / Z-stack header).
-    if let Some(stack) = &model.view_stack {
-        let dot_center = egui::pos2(inner.left() + 4.0, top_y + 7.0);
-        ui.painter().circle_filled(dot_center, 3.0, palette.accent);
-        ui.painter().text(
-            egui::pos2(inner.left() + 12.0, top_y + 7.0),
-            egui::Align2::LEFT_CENTER,
-            &stack.current,
-            egui::FontId::proportional(10.5),
-            palette.accent,
-        );
-        top_y += 16.0;
-    }
-
-    // Main current node title (e.g. `main.rs` or `main.rs:31`).
-    let title_galley = ui.painter().layout(
-        model.current.title.clone(),
-        egui::FontId::proportional(14.0),
-        palette.text_strong,
-        inner.width(),
-    );
-    let title_y = if model.current.detail.is_some() {
-        top_y + 1.0
-    } else {
-        f32::midpoint(top_y, inner.bottom()) - title_galley.size().y * 0.5
-    };
-    ui.painter().galley(
-        egui::pos2(inner.left(), title_y),
-        title_galley,
-        palette.text_strong,
-    );
-
-    if let Some(detail) = &model.current.detail {
-        let detail_galley = ui.painter().layout(
-            detail.clone(),
-            egui::FontId::proportional(10.5),
-            palette.text_muted,
-            inner.width(),
-        );
-        let detail_y = (inner.bottom() - detail_galley.size().y).max(title_y + 16.0);
-        ui.painter().galley(
-            egui::pos2(inner.left(), detail_y),
-            detail_galley,
-            palette.text_muted,
-        );
-    }
 }
 
 fn paint_right_child(
@@ -687,14 +906,14 @@ fn paint_right_child(
     events: &mut Vec<NavMapEvent>,
 ) {
     let gap = 18.0;
-    let available_right = (layout.body_rect.right() - layout.center_rect.right() - gap).max(0.0);
-    if available_right < 88.0 {
+    let available_right = (layout.hud_rect.right() - layout.center_rect.right() - gap).max(0.0);
+    if available_right < 96.0 {
         return;
     }
 
     let y_center = layout.center_rect.center().y;
-    let child_w = (available_right * 0.86).clamp(112.0, 186.0);
-    let child_h = 50.0;
+    let child_w = (available_right * 0.84).clamp(124.0, 214.0);
+    let child_h = 58.0;
 
     if let Some(child) = &model.child {
         let rect = egui::Rect::from_min_max(
@@ -713,7 +932,7 @@ fn paint_right_child(
         );
         let key = child.key_hint.unwrap_or(NavKey::L);
         let flash = flash_strength(model.key_flash, key);
-        let clipped = rect.intersect(layout.body_rect);
+        let clipped = rect.intersect(layout.hud_rect);
         let clicked = paint_node_pill(
             ui,
             rect,
@@ -721,9 +940,8 @@ fn paint_right_child(
             &NodePillProps {
                 node: child,
                 palette,
-                fade: 0.94,
+                fade: 0.96,
                 flash,
-                is_current: NodeEmphasis::Normal,
                 id_salt: ("nav-child", 0_usize),
             },
         );
@@ -733,8 +951,8 @@ fn paint_right_child(
 
         if let Some((hint_key, label)) = &model.extra_hint {
             let hint_rect = egui::Rect::from_min_size(
-                egui::pos2(rect.left(), rect.bottom() + 8.0),
-                egui::vec2(child_w, 26.0),
+                egui::pos2(rect.left(), rect.bottom() + 10.0),
+                egui::vec2(child_w, 30.0),
             );
             paint_extra_hint_chip(
                 ui,
@@ -748,15 +966,15 @@ fn paint_right_child(
         }
     } else if let Some((hint_key, label)) = &model.extra_hint {
         let hint_rect = egui::Rect::from_min_max(
-            egui::pos2(layout.center_rect.right() + gap, y_center - 15.0),
-            egui::pos2(layout.center_rect.right() + gap + child_w, y_center + 15.0),
+            egui::pos2(layout.center_rect.right() + gap, y_center - 16.0),
+            egui::pos2(layout.center_rect.right() + gap + child_w, y_center + 16.0),
         );
         ui.painter().line_segment(
             [
                 egui::pos2(layout.center_rect.right(), y_center),
                 egui::pos2(hint_rect.left(), y_center),
             ],
-            egui::Stroke::new(1.1, Palette::faded(palette.connector, 0.75)),
+            egui::Stroke::new(1.1, Palette::faded(palette.connector, 0.78)),
         );
         paint_extra_hint_chip(
             ui,
@@ -782,26 +1000,31 @@ fn paint_extra_hint_chip(
     let flash = flash_strength(key_flash, key);
     let fill = lerp_color(palette.node_bg, palette.visual_bg, flash * 0.7);
     let border = lerp_color(palette.node_border, palette.visual_border, flash * 0.85);
-    ui.painter().rect_filled(rect, 7.0, fill);
+    ui.painter().rect_filled(
+        rect.translate(egui::vec2(0.0, 3.0)),
+        8.0,
+        Palette::faded(palette.shadow, 0.65),
+    );
+    ui.painter().rect_filled(rect, 8.0, fill);
     ui.painter().rect_stroke(
         rect,
-        7.0,
+        8.0,
         egui::Stroke::new(1.0 + flash * 0.4, border),
         egui::StrokeKind::Inside,
     );
     let badge_w = paint_keycap(
         ui.painter(),
-        egui::pos2(rect.left() + 7.0, rect.center().y),
+        egui::pos2(rect.left() + 8.0, rect.center().y),
         key.badge(),
         palette,
-        0.95,
+        0.96,
         flash,
     );
     ui.painter().text(
-        egui::pos2(rect.left() + 7.0 + badge_w + 7.0, rect.center().y),
+        egui::pos2(rect.left() + 8.0 + badge_w + 8.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(11.5),
         palette.text_strong,
     );
     let response = ui.interact(
@@ -837,18 +1060,23 @@ fn paint_bottom_banner(
     };
     let galley = painter.layout_no_wrap(
         text.to_owned(),
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(11.5),
         text_color,
     );
-    let pill_w = (galley.size().x + 22.0).min(hud_rect.width() - 28.0);
+    let pill_w = (galley.size().x + 24.0).min(hud_rect.width() - 28.0);
     let pill_rect = egui::Rect::from_center_size(
         egui::pos2(hud_rect.center().x, hud_rect.bottom() - 14.0),
-        egui::vec2(pill_w, 22.0),
+        egui::vec2(pill_w, 24.0),
     );
-    painter.rect_filled(pill_rect, 11.0, fill);
+    painter.rect_filled(
+        pill_rect.translate(egui::vec2(0.0, 2.0)),
+        12.0,
+        Palette::faded(palette.shadow, 0.7),
+    );
+    painter.rect_filled(pill_rect, 12.0, fill);
     painter.rect_stroke(
         pill_rect,
-        11.0,
+        12.0,
         egui::Stroke::new(1.0, border),
         egui::StrokeKind::Inside,
     );
@@ -862,17 +1090,11 @@ fn paint_bottom_banner(
     );
 }
 
-#[derive(Clone, Copy)]
-enum NodeEmphasis {
-    Normal,
-}
-
-struct NodePillProps<'a, Id: std::hash::Hash> {
+struct NodePillProps<'a, Id: std::hash::Hash + std::fmt::Debug> {
     node: &'a NavNodeLabel,
     palette: &'a Palette,
     fade: f32,
     flash: f32,
-    is_current: NodeEmphasis,
     id_salt: Id,
 }
 
@@ -882,10 +1104,9 @@ fn paint_node_pill<Id: std::hash::Hash + std::fmt::Debug>(
     hit_rect: egui::Rect,
     props: &NodePillProps<'_, Id>,
 ) -> bool {
-    let NodeEmphasis::Normal = props.is_current;
     let fill = lerp_color(
         Palette::faded(props.palette.node_bg, props.fade),
-        props.palette.current_bg,
+        props.palette.wheel_bg,
         props.flash * 0.65,
     );
     let border = lerp_color(
@@ -894,15 +1115,20 @@ fn paint_node_pill<Id: std::hash::Hash + std::fmt::Debug>(
         props.flash * 0.85,
     );
     let painter = ui.painter();
-    painter.rect_filled(rect, 8.0, fill);
+    painter.rect_filled(
+        rect.translate(egui::vec2(0.0, 4.0)),
+        10.0,
+        Palette::faded(props.palette.shadow, props.fade * 0.7),
+    );
+    painter.rect_filled(rect, 10.0, fill);
     painter.rect_stroke(
         rect,
-        8.0,
-        egui::Stroke::new(1.0 + props.flash * 0.5, border),
+        10.0,
+        egui::Stroke::new(1.0 + props.flash * 0.6, border),
         egui::StrokeKind::Inside,
     );
 
-    let mut content_left = rect.left() + 8.0;
+    let mut content_left = rect.left() + 10.0;
     if let Some(key) = props.node.key_hint {
         let badge_w = paint_keycap(
             painter,
@@ -912,25 +1138,25 @@ fn paint_node_pill<Id: std::hash::Hash + std::fmt::Debug>(
             props.fade,
             props.flash,
         );
-        content_left += badge_w + 7.0;
+        content_left += badge_w + 8.0;
     }
 
-    let max_text_w = (rect.right() - content_left - 8.0).max(24.0);
+    let max_text_w = (rect.right() - content_left - 10.0).max(28.0);
     let title_color = Palette::faded(props.palette.text_strong, props.fade);
     let title_galley = painter.layout(
         props.node.title.clone(),
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(13.0),
         title_color,
         max_text_w,
     );
 
     if let Some(detail) = &props.node.detail
-        && rect.height() >= 38.0
+        && rect.height() >= 42.0
     {
         let detail_color = Palette::faded(props.palette.text_muted, props.fade);
         let detail_galley = painter.layout(
             detail.clone(),
-            egui::FontId::proportional(10.0),
+            egui::FontId::proportional(10.5),
             detail_color,
             max_text_w,
         );
@@ -938,7 +1164,7 @@ fn paint_node_pill<Id: std::hash::Hash + std::fmt::Debug>(
         let top_y = rect.center().y - total_h * 0.5;
         painter.galley(egui::pos2(content_left, top_y), title_galley, title_color);
         painter.galley(
-            egui::pos2(content_left, top_y + 16.0),
+            egui::pos2(content_left, top_y + 18.0),
             detail_galley,
             detail_color,
         );
@@ -962,8 +1188,8 @@ fn paint_node_pill<Id: std::hash::Hash + std::fmt::Debug>(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         painter.rect_stroke(
             rect,
-            8.0,
-            egui::Stroke::new(1.2, Palette::faded(props.palette.accent, 0.75)),
+            10.0,
+            egui::Stroke::new(1.3, Palette::faded(props.palette.accent, 0.8)),
             egui::StrokeKind::Inside,
         );
     }
@@ -983,9 +1209,9 @@ fn paint_keycap(
         rgba(12, 20, 32, 255.0 * palette.opacity),
         flash,
     );
-    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::monospace(10.0), text_color);
-    let width = (galley.size().x + 9.0).max(18.0);
-    let height = 17.0;
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::monospace(10.5), text_color);
+    let width = (galley.size().x + 10.0).max(20.0);
+    let height = 18.0;
     let rect = egui::Rect::from_min_size(
         egui::pos2(left_center.x, left_center.y - height * 0.5),
         egui::vec2(width, height),
@@ -1018,135 +1244,6 @@ fn paint_keycap(
     width
 }
 
-/// Paints soft edge-fade gradients around the perimeter so nodes dissolve cleanly into the
-/// surrounding UI, with stronger blur-like fade on directions where more nodes exist off-edge.
-fn paint_edge_fades(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    overflow: super::state::MapOverflow,
-    palette: &Palette,
-) {
-    let left_strength = if overflow.left == EdgeOverflow::Clipped {
-        170.0
-    } else {
-        70.0
-    };
-    let right_strength = if overflow.right == EdgeOverflow::Clipped {
-        170.0
-    } else {
-        70.0
-    };
-    let top_strength = if overflow.top == EdgeOverflow::Clipped {
-        155.0
-    } else {
-        55.0
-    };
-    let bottom_strength = if overflow.bottom == EdgeOverflow::Clipped {
-        155.0
-    } else {
-        55.0
-    };
-
-    paint_horizontal_fade(painter, rect, FadeSide::Left, 44.0, left_strength, palette);
-    paint_horizontal_fade(
-        painter,
-        rect,
-        FadeSide::Right,
-        44.0,
-        right_strength,
-        palette,
-    );
-    paint_vertical_fade(painter, rect, FadeSide::Top, 28.0, top_strength, palette);
-    paint_vertical_fade(
-        painter,
-        rect,
-        FadeSide::Bottom,
-        28.0,
-        bottom_strength,
-        palette,
-    );
-}
-
-#[derive(Clone, Copy)]
-enum FadeSide {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
-
-fn paint_horizontal_fade(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    side: FadeSide,
-    band_w: f32,
-    peak_alpha: f32,
-    palette: &Palette,
-) {
-    const STEPS: usize = 8;
-    let step_w = band_w / narrow_f32(STEPS);
-    for idx in 0..STEPS {
-        let ratio = 1.0 - narrow_f32(idx) / narrow_f32(STEPS);
-        let alpha = peak_alpha * ratio * ratio;
-        let offset = narrow_f32(idx) * step_w;
-        let strip = match side {
-            FadeSide::Left => egui::Rect::from_min_max(
-                egui::pos2(rect.left() + offset, rect.top()),
-                egui::pos2(rect.left() + offset + step_w + 0.5, rect.bottom()),
-            ),
-            FadeSide::Right => egui::Rect::from_min_max(
-                egui::pos2(rect.right() - offset - step_w - 0.5, rect.top()),
-                egui::pos2(rect.right() - offset, rect.bottom()),
-            ),
-            FadeSide::Top | FadeSide::Bottom => continue,
-        };
-        painter.rect_filled(strip, 0.0, palette.scrim(alpha));
-    }
-}
-
-fn paint_vertical_fade(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    side: FadeSide,
-    band_h: f32,
-    peak_alpha: f32,
-    palette: &Palette,
-) {
-    const STEPS: usize = 6;
-    let step_h = band_h / narrow_f32(STEPS);
-    for idx in 0..STEPS {
-        let ratio = 1.0 - narrow_f32(idx) / narrow_f32(STEPS);
-        let alpha = peak_alpha * ratio * ratio;
-        let offset = narrow_f32(idx) * step_h;
-        let strip = match side {
-            FadeSide::Top => egui::Rect::from_min_max(
-                egui::pos2(rect.left(), rect.top() + offset),
-                egui::pos2(rect.right(), rect.top() + offset + step_h + 0.5),
-            ),
-            FadeSide::Bottom => egui::Rect::from_min_max(
-                egui::pos2(rect.left(), rect.bottom() - offset - step_h - 0.5),
-                egui::pos2(rect.right(), rect.bottom() - offset),
-            ),
-            FadeSide::Left | FadeSide::Right => continue,
-        };
-        painter.rect_filled(strip, 0.0, palette.scrim(alpha));
-    }
-}
-
-fn transition_offset(transition: Option<TransitionView>) -> (f32, f32) {
-    let Some(tr) = transition else {
-        return (0.0, 0.0);
-    };
-    let rem = (1.0 - tr.eased).clamp(0.0, 1.0);
-    match tr.kind {
-        TransitionKind::LevelIn => (LEVEL_SLIDE_PX * rem, 0.0),
-        TransitionKind::LevelOut => (-LEVEL_SLIDE_PX * rem, 0.0),
-        TransitionKind::SiblingNext => (0.0, SIBLING_SLIDE_PX * rem),
-        TransitionKind::SiblingPrev => (0.0, -SIBLING_SLIDE_PX * rem),
-        TransitionKind::ViewSwitch(_) => (0.0, 0.0),
-    }
-}
-
 fn flash_strength(flash: Option<KeyFlashView>, key: NavKey) -> f32 {
     match flash {
         Some(active) if active.key == key => active.intensity.clamp(0.0, 1.0),
@@ -1173,6 +1270,10 @@ fn narrow_f32(value: usize) -> f32 {
     u16::try_from(value).map_or(f32::from(u16::MAX), f32::from)
 }
 
+fn narrow_i32_f32(value: i32) -> f32 {
+    i16::try_from(value).map_or(f32::from(i16::MAX), f32::from)
+}
+
 #[cfg(test)]
 mod tests {
     use super::show;
@@ -1194,6 +1295,10 @@ mod tests {
                 line: 74,
                 summary: "fn handle()",
             },
+            HunkItem {
+                line: 118,
+                summary: "fn finish()",
+            },
         ];
         let ctx = NavContext {
             project_name: "reviewable",
@@ -1204,13 +1309,13 @@ mod tests {
             files: &files,
             active_file: Some("src/main.rs"),
             hunks: &hunks,
-            active_hunk: Some(0),
-            line_count: 80,
-            active_line: 12,
+            active_hunk: Some(1),
+            line_count: 180,
+            active_line: 74,
         };
         let mut nav = NavState::new();
         nav.on_key(NavKey::L, &ctx, 1.0);
-        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 720.0));
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
         let model = nav.model(&ctx, 1.05, anchor, None).expect("hud visible");
 
         let egui_ctx = egui::Context::default();
