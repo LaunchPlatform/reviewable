@@ -42,8 +42,26 @@ pub(in crate::ui) const SEARCH_PROGRESS_DELAY: std::time::Duration =
     std::time::Duration::from_millis(150);
 
 impl super::ReviewApp {
-    /// Creates a new [`Self`], immediately opening `path` if provided.
+    /// Creates a new [`Self`], starting a non-blocking repository open for `path` if provided.
     pub fn new(path: Option<String>) -> Self {
+        Self::build(path, None)
+    }
+
+    /// Creates a new [`Self`] with an [`egui::Context`] so background startup work can
+    /// immediately wake the UI on progress and completion.
+    pub fn new_with_context(path: Option<String>, ctx: egui::Context) -> Self {
+        Self::build(path, Some(ctx))
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn open_sync_for_test(path: impl Into<String>) -> Self {
+        let mut app = Self::new(None);
+        app.path_input = path.into();
+        app.open_input_sync();
+        app
+    }
+
+    fn build(path: Option<String>, repaint_ctx: Option<egui::Context>) -> Self {
         let path_input = path.unwrap_or_default();
         let mut app = Self {
             path_input,
@@ -55,6 +73,8 @@ impl super::ReviewApp {
             path_edit_id: None,
             jump: None,
             picker: None,
+            picker_wait: None,
+            picker_generation: 0,
             about: super::AboutState::Closed,
             cli_dialog: None,
             cli_wait: None,
@@ -106,7 +126,12 @@ impl super::ReviewApp {
             hover_probe_generation: 0,
             open_wait: None,
             open_generation: 0,
-            repaint_ctx: None,
+            trust_worker: None,
+            trust_generation: 0,
+            trust_pending: None,
+            #[cfg(test)]
+            trust_dir_override: None,
+            repaint_ctx,
             nav_mode: super::NavMode::Off,
             zen_fullscreen: super::ZenFullscreen::Off,
             os_fullscreen: super::OsFullscreenSync::Idle,
@@ -116,7 +141,7 @@ impl super::ReviewApp {
             frame_time: 0.0,
         };
         if !app.path_input.is_empty() {
-            app.open_input_sync();
+            app.open_input();
         }
         app
     }
@@ -825,7 +850,7 @@ impl super::ReviewApp {
             super::text_view::DragState::Idle
         };
         self.update_hover_toolbar(ui, pointer, hit, drag, cmds);
-        events::folder_picker(ui, self.picker.as_ref(), cmds);
+        events::folder_picker(ui, self.picker.as_ref(), self.picker_wait.as_ref(), cmds);
         events::cli_install(ui, self.cli_dialog.as_ref(), cmds);
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
@@ -842,6 +867,7 @@ impl super::ReviewApp {
             || self.highlight_wait.is_some()
             || self.index_wait.is_some()
             || self.open_wait.is_some()
+            || self.picker_wait.is_some()
             || self
                 .search_wait
                 .as_ref()
@@ -980,6 +1006,8 @@ impl super::ReviewApp {
             self.repaint_ctx = Some(ctx.clone());
         }
         self.poll_open(ctx);
+        self.poll_picker(ctx);
+        self.poll_trust(ctx);
         self.poll_search(ctx);
         self.poll_hover_probe(ctx);
         self.poll_index(ctx);
@@ -1949,7 +1977,10 @@ mod drag_and_drop_tests {
         let repo = make_repo("dnd-open");
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
-        app.picker = Some(FolderBrowse::at(repo.to_path_buf()));
+        app.picker = Some(crate::ui::PickerState {
+            browse: Some(FolderBrowse::at(repo.to_path_buf())),
+            pending_label: String::new(),
+        });
 
         let _ = run_frame(&mut app, &ctx, Vec::new(), vec![repo.to_path_buf()]);
         assert!(
@@ -2021,7 +2052,7 @@ mod drag_and_drop_tests {
         let repo_one = make_repo("dnd-cancel-keep");
         let repo_two = make_repo("dnd-cancel-target");
         let ctx = egui::Context::default();
-        let mut app = ReviewApp::new(Some(repo_one.display().to_string()));
+        let mut app = ReviewApp::open_sync_for_test(repo_one.display().to_string());
         let expected_one = canonical(&repo_one);
 
         let _ = run_frame(&mut app, &ctx, Vec::new(), vec![repo_two.to_path_buf()]);
@@ -2062,7 +2093,7 @@ mod drag_and_drop_tests {
         let second_repo = make_repo("dnd-second");
 
         let ctx = egui::Context::default();
-        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         let expected_root = canonical(&repo);
         assert_eq!(app.session.as_ref().expect("open").root, expected_root);
 
@@ -2216,7 +2247,7 @@ mod global_search_tests {
     fn ctrl_shift_f_and_cmd_shift_f_open_sidebar_search_without_opening_in_file_find() {
         let repo = make_repo("global-shortcut");
         let ctx = egui::Context::default();
-        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         app.side_tab = SideTab::Git;
         app.explain_ui.expanded = true;
 
@@ -2280,7 +2311,7 @@ mod global_search_tests {
     fn typing_debounces_search_and_delays_inline_progress_without_top_banner() {
         let repo = make_repo("global-search-debounce");
         let ctx = egui::Context::default();
-        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         app.side_tab = SideTab::Search;
 
         // Rapid typing schedules a debounced search instead of spawning a worker per keystroke.
@@ -2375,7 +2406,7 @@ mod global_search_tests {
     fn completed_search_lists_grouped_results_and_opens_clicked_match() {
         let repo = make_repo("global-search-e2e");
         let ctx = egui::Context::default();
-        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         app.side_tab = SideTab::Search;
 
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
@@ -2441,7 +2472,7 @@ mod global_search_tests {
     fn cancelling_an_in_flight_search_dismisses_progress_and_preserves_previous_results() {
         let repo = make_repo("global-search-cancel-ui");
         let ctx = egui::Context::default();
-        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
         app.side_tab = SideTab::Search;
 
         // First search completes via explicit Submit (runs immediately without debounce).
@@ -2496,5 +2527,581 @@ mod global_search_tests {
             "previous results must stay intact when a subsequent search is cancelled"
         );
         assert!(app.session.is_some());
+    }
+}
+
+#[cfg(test)]
+mod async_picker_tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use crate::test_support::TempDir;
+    use crate::ui::Cmd;
+    use crate::ui::PickerAction;
+    use crate::ui::PickerUpdate;
+    use crate::ui::PickerWait;
+    use crate::ui::ReviewApp;
+    use crate::ui::app::FolderBrowse;
+
+    fn run_frame(app: &mut ReviewApp, ctx: &egui::Context, time: f64) -> Vec<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    collect_text(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn wait_for_picker(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.picker_wait.is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for background folder listing"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn browse_up_and_enter_load_listings_asynchronously_without_blocking_ui() {
+        let temp = TempDir::with_files(
+            "async-picker-nav",
+            &[
+                ("alpha/nested/keep.txt", ""),
+                ("beta/keep.txt", ""),
+                ("plain.txt", ""),
+            ],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.path_input = temp.display().to_string();
+
+        // Browse opens the picker immediately with a background worker and no loaded listing yet.
+        app.apply(Cmd::Browse);
+        assert!(app.picker.is_some(), "picker window opens immediately");
+        assert!(
+            app.picker_wait.is_some(),
+            "folder resolution and listing run on a background worker"
+        );
+        assert!(
+            app.picker
+                .as_ref()
+                .is_some_and(|state| state.browse.is_none()),
+            "UI thread must not block to populate browse synchronously"
+        );
+        // Paint two frames so the newly opened egui::Window finishes laying out its contents.
+        let _ = run_frame(&mut app, &ctx, 0.05);
+        let loading_texts = run_frame(&mut app, &ctx, 0.1);
+        assert!(
+            loading_texts.iter().any(|text| text == "Opening folder"),
+            "picker should show loading feedback while reading folders, got {loading_texts:?}"
+        );
+        assert!(
+            loading_texts.iter().any(|text| text == "Cancel"),
+            "picker should show a Cancel button while loading, got {loading_texts:?}"
+        );
+
+        wait_for_picker(&mut app, &ctx);
+        let browse = app
+            .picker
+            .as_ref()
+            .and_then(|state| state.browse.as_ref())
+            .expect("listing should populate after worker completes");
+        assert_eq!(browse.dir, temp.to_path_buf());
+        let names: Vec<String> = browse
+            .listing
+            .as_ref()
+            .expect("directory readable")
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["alpha", "beta"]);
+
+        // Entering a child folder keeps the previous listing intact until the worker finishes.
+        let alpha = temp.join("alpha");
+        app.apply(Cmd::Picker(PickerAction::Enter(alpha.clone())));
+        assert!(app.picker_wait.is_some());
+        assert_eq!(
+            app.picker
+                .as_ref()
+                .and_then(|state| state.browse.as_ref())
+                .map(|b| b.dir.clone()),
+            Some(temp.to_path_buf()),
+            "previous directory stays visible while the next directory loads"
+        );
+        wait_for_picker(&mut app, &ctx);
+        let alpha_browse = app
+            .picker
+            .as_ref()
+            .and_then(|state| state.browse.as_ref())
+            .expect("alpha loaded");
+        assert_eq!(alpha_browse.dir, alpha);
+        assert_eq!(
+            alpha_browse.listing.as_ref().unwrap(),
+            &[alpha.join("nested")]
+        );
+
+        // Up navigates asynchronously back to the parent directory.
+        app.apply(Cmd::Picker(PickerAction::Up));
+        assert!(app.picker_wait.is_some());
+        wait_for_picker(&mut app, &ctx);
+        assert_eq!(
+            app.picker
+                .as_ref()
+                .and_then(|state| state.browse.as_ref())
+                .map(|b| b.dir.clone()),
+            Some(temp.to_path_buf())
+        );
+
+        // Choose closes the picker and starts a non-blocking repository open.
+        app.apply(Cmd::Picker(PickerAction::Choose));
+        assert!(app.picker.is_none());
+        assert!(app.picker_wait.is_none());
+        assert!(app.open_wait.is_some());
+        app.apply(Cmd::CancelOpen);
+    }
+
+    #[test]
+    fn superseding_navigation_cancels_previous_worker_and_drops_stale_generations() {
+        let temp = TempDir::with_files(
+            "async-picker-gen",
+            &[("first/one/keep", ""), ("second/two/keep", "")],
+        );
+        let first = temp.join("first");
+        let second = temp.join("second");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.path_input = temp.display().to_string();
+
+        app.apply(Cmd::Browse);
+        wait_for_picker(&mut app, &ctx);
+
+        app.apply(Cmd::Picker(PickerAction::Enter(first.clone())));
+        let first_gen = app.picker_generation;
+        let first_cancel = Arc::clone(
+            &app.picker_wait
+                .as_ref()
+                .expect("first navigation starts worker")
+                .cancel,
+        );
+        app.apply(Cmd::Picker(PickerAction::Enter(second.clone())));
+        assert!(
+            first_cancel.load(Ordering::Relaxed),
+            "superseding navigation must cancel the previous worker"
+        );
+        assert!(app.picker_generation > first_gen);
+        wait_for_picker(&mut app, &ctx);
+        assert_eq!(
+            app.picker
+                .as_ref()
+                .and_then(|state| state.browse.as_ref())
+                .map(|b| b.dir.clone()),
+            Some(second.clone()),
+            "latest navigation must win"
+        );
+
+        // A stale result carrying an older generation is dropped instead of overwriting state.
+        let (tx, rx) = mpsc::channel();
+        let stale_gen = app.picker_generation.saturating_sub(1);
+        tx.send(PickerUpdate::Done(FolderBrowse {
+            dir: first,
+            listing: Ok(Vec::new()),
+        }))
+        .unwrap();
+        app.picker_wait = Some(PickerWait {
+            generation: stale_gen,
+            title: "Loading folder",
+            detail: "Reading folders…".to_owned(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        app.poll_background(&ctx);
+        assert!(app.picker_wait.is_none());
+        assert_eq!(
+            app.picker
+                .as_ref()
+                .and_then(|state| state.browse.as_ref())
+                .map(|b| b.dir.clone()),
+            Some(second),
+            "stale generation result must be ignored"
+        );
+    }
+
+    #[test]
+    fn cancelling_picker_load_dismisses_initial_open_or_keeps_previous_directory() {
+        let temp = TempDir::with_files(
+            "async-picker-cancel",
+            &[("stay/keep", ""), ("target/sub/keep", "")],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.path_input = temp.display().to_string();
+
+        // Cancelling the initial Browse dismisses the picker cleanly.
+        app.apply(Cmd::Browse);
+        let initial_cancel = Arc::clone(&app.picker_wait.as_ref().expect("loading").cancel);
+        app.apply(Cmd::Picker(PickerAction::Cancel));
+        assert!(initial_cancel.load(Ordering::Relaxed));
+        assert!(app.picker_wait.is_none());
+        assert!(
+            app.picker.is_none(),
+            "cancelling initial open with no prior directory dismisses the picker"
+        );
+
+        // Open and wait for `temp`, then start entering `target` and cancel mid-flight.
+        app.apply(Cmd::Browse);
+        wait_for_picker(&mut app, &ctx);
+        let expected_before: Vec<PathBuf> = app
+            .picker
+            .as_ref()
+            .and_then(|state| state.browse.as_ref())
+            .expect("loaded")
+            .listing
+            .as_ref()
+            .unwrap()
+            .clone();
+
+        // Hold an in-flight channel deterministically to test mid-flight cancellation.
+        let (_tx, rx) = mpsc::channel();
+        let nav_cancel = Arc::new(AtomicBool::new(false));
+        app.picker_generation = app.picker_generation.saturating_add(1);
+        app.picker_wait = Some(PickerWait {
+            generation: app.picker_generation,
+            title: "Loading folder",
+            detail: "Reading folders…".to_owned(),
+            cancel: Arc::clone(&nav_cancel),
+            rx,
+        });
+
+        // Paint two frames so the newly opened egui::Window finishes laying out its contents.
+        let _ = run_frame(&mut app, &ctx, 0.15);
+        let during_load = run_frame(&mut app, &ctx, 0.2);
+        assert!(
+            during_load.iter().any(|text| text == "Cancel"),
+            "picker should paint Cancel while loading, got {during_load:?}"
+        );
+
+        app.apply(Cmd::Picker(PickerAction::Cancel));
+        assert!(
+            nav_cancel.load(Ordering::Relaxed),
+            "cancel must signal cooperative cancellation to the worker"
+        );
+        assert!(
+            app.picker_wait.is_none(),
+            "cancel must dismiss picker progress immediately"
+        );
+        let browse = app
+            .picker
+            .as_ref()
+            .and_then(|state| state.browse.as_ref())
+            .expect("previous directory remains open after cancelling navigation");
+        assert_eq!(browse.dir, temp.to_path_buf());
+        assert_eq!(browse.listing.as_ref().unwrap(), &expected_before);
+
+        let after_cancel = run_frame(&mut app, &ctx, 0.3);
+        assert!(
+            !after_cancel.iter().any(|text| text == "Cancel"),
+            "progress Cancel button must not paint after cancellation"
+        );
+    }
+}
+
+#[cfg(test)]
+mod non_blocking_startup_tests {
+    use std::path::Path;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use crate::test_support::TempDir;
+    use crate::test_support::git;
+    use crate::ui::Center;
+    use crate::ui::Cmd;
+    use crate::ui::ReviewApp;
+
+    fn make_repo(label: &str) -> TempDir {
+        let dir = TempDir::with_files(label, &[("src/lib.rs", "pub fn old() {}\n")]);
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "base"]);
+        git(&dir, &["switch", "-qc", "feature"]);
+        dir.write("src/lib.rs", "pub fn updated() {}\n");
+        git(&dir, &["commit", "-qam", "feature change"]);
+        dir
+    }
+
+    fn canonical(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    collect_text(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn run_frame(app: &mut ReviewApp, ctx: &egui::Context, time: f64) -> Vec<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    fn wait_for_open(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.open_wait.is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for non-blocking startup open"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn cli_startup_open_is_non_blocking_shows_progress_and_installs_session() {
+        let repo = make_repo("startup-async");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new_with_context(Some(repo.display().to_string()), ctx.clone());
+
+        assert!(
+            app.repaint_ctx.is_some(),
+            "new_with_context must store egui::Context before spawning the startup worker"
+        );
+        assert!(
+            app.open_wait.is_some(),
+            "CLI startup open must run on a background thread"
+        );
+        assert!(
+            app.session.is_none(),
+            "constructor must return before the repository finishes loading"
+        );
+
+        let first_frame = run_frame(&mut app, &ctx, 0.0);
+        assert!(
+            first_frame.iter().any(|text| text.contains("Opening ")),
+            "first frame should show the progress banner, got {first_frame:?}"
+        );
+        assert!(
+            first_frame.iter().any(|text| text == "Cancel"),
+            "first frame should include a Cancel button, got {first_frame:?}"
+        );
+
+        wait_for_open(&mut app, &ctx);
+        let expected_root = canonical(&repo);
+        let session = app.session.as_ref().expect("startup repo should open");
+        assert_eq!(session.root, expected_root);
+        assert!(
+            matches!(&session.center, Center::Diff { path, .. } if path == "src/lib.rs"),
+            "initial diff should open once startup load finishes"
+        );
+        assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
+    }
+
+    #[test]
+    fn cancelling_non_blocking_startup_open_dismisses_progress_cleanly() {
+        let repo = make_repo("startup-cancel");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+
+        assert!(app.open_wait.is_some());
+        assert!(app.session.is_none());
+        let cancel_flag = Arc::clone(&app.open_wait.as_ref().expect("open in flight").cancel);
+
+        app.apply(Cmd::CancelOpen);
+        assert!(cancel_flag.load(Ordering::Relaxed));
+        assert!(app.open_wait.is_none());
+
+        app.poll_background(&ctx);
+        let texts = run_frame(&mut app, &ctx, 0.1);
+        assert!(!texts.iter().any(|text| text == "Cancel"));
+        assert!(app.session.is_none());
+        assert!(app.error.is_none());
+    }
+}
+
+#[cfg(test)]
+mod background_trust_persistence_tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    use crate::analysis::TrustChoice;
+    use crate::analysis::load_trust_from;
+    use crate::symbols::SymbolIndex;
+    use crate::test_support::TempDir;
+    use crate::ui::Cmd;
+    use crate::ui::ReviewApp;
+    use crate::ui::TrustPersistDone;
+    use crate::ui::TrustPersistWorker;
+
+    fn app_with_session(root: &TempDir, trust_dir: std::path::PathBuf) -> ReviewApp {
+        let mut app = ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            root.to_path_buf(),
+            SymbolIndex::default(),
+            "src/lib.rs",
+            "pub fn demo() {}\n",
+        );
+        session.index_ready = false;
+        session.trust = TrustChoice::Ask;
+        app.session = Some(session);
+        app.trust_dir_override = Some(trust_dir);
+        app
+    }
+
+    fn wait_for_trust(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.trust_pending.is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for background trust persistence"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn rapid_trust_toggles_update_memory_immediately_and_persist_final_choice_in_order() {
+        let root = TempDir::with_files("trust-async-root", &[("src/lib.rs", "pub fn demo() {}\n")]);
+        let trust_dir = TempDir::new("trust-async-dir");
+        let ctx = egui::Context::default();
+        let mut app = app_with_session(&root, trust_dir.to_path_buf());
+
+        app.apply(Cmd::TrustProject);
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Trusted);
+        app.apply(Cmd::SyntaxOnly);
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Syntax);
+        app.apply(Cmd::TrustProject);
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Trusted);
+        app.apply(Cmd::SyntaxOnly);
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Syntax);
+        assert_eq!(app.trust_pending, Some(app.trust_generation));
+
+        wait_for_trust(&mut app, &ctx);
+        assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
+        assert_eq!(
+            load_trust_from(&trust_dir, &root),
+            TrustChoice::Syntax,
+            "final trust toggle must win on disk without out-of-order overwrites"
+        );
+
+        app.apply(Cmd::TrustProject);
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Trusted);
+        wait_for_trust(&mut app, &ctx);
+        assert!(app.error.is_none(), "unexpected error: {:?}", app.error);
+        assert_eq!(load_trust_from(&trust_dir, &root), TrustChoice::Trusted);
+    }
+
+    #[test]
+    fn trust_write_errors_surface_non_blockingly_and_stale_errors_are_dropped() {
+        let root = TempDir::with_files("trust-err-repo", &[("src/lib.rs", "pub fn demo() {}\n")]);
+        let blocked = TempDir::with_files("trust-err-dir", &[("not-a-dir", "blocker")]);
+        let ctx = egui::Context::default();
+        let mut app = app_with_session(&root, blocked.join("not-a-dir"));
+
+        app.apply(Cmd::TrustProject);
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Trusted);
+        assert!(
+            app.error.is_none(),
+            "write error must be surfaced via background polling, not synchronously in apply"
+        );
+
+        wait_for_trust(&mut app, &ctx);
+        assert!(
+            app.error
+                .as_deref()
+                .is_some_and(|err| err.contains("Could not save project trust choice")),
+            "expected trust write error to surface after poll, got {:?}",
+            app.error
+        );
+
+        // Stale completion messages with an older generation must be dropped.
+        app.error = None;
+        let (req_tx, _req_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        app.trust_generation = 10;
+        app.trust_pending = Some(10);
+        app.trust_worker = Some(TrustPersistWorker {
+            tx: req_tx,
+            rx: done_rx,
+        });
+        done_tx
+            .send(TrustPersistDone {
+                generation: 9,
+                result: Err("stale write error".to_owned()),
+            })
+            .unwrap();
+        app.poll_background(&ctx);
+        assert!(
+            app.error.is_none(),
+            "stale generation error must not surface"
+        );
+        assert_eq!(
+            app.trust_pending,
+            Some(10),
+            "stale generation must not clear pending status for the newer generation"
+        );
+
+        done_tx
+            .send(TrustPersistDone {
+                generation: 10,
+                result: Ok(()),
+            })
+            .unwrap();
+        app.poll_background(&ctx);
+        assert!(app.trust_pending.is_none());
+        assert!(app.error.is_none());
     }
 }

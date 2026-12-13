@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use super::Story;
 use super::StoryState;
 use crate::ui::folder_picker::FolderPickerEvent;
+use crate::ui::folder_picker::FolderPickerFolder;
+use crate::ui::folder_picker::FolderPickerLoading;
 use crate::ui::folder_picker::FolderPickerProps;
 
 const GROUP: &str = "Folder picker";
@@ -32,6 +34,11 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Long listing",
             make: || Box::new(Fixture::at("/home/ada/code")),
         },
+        Story {
+            group: GROUP,
+            name: "Loading folder",
+            make: || Box::new(Fixture::loading("/home/ada")),
+        },
     ]
 }
 
@@ -51,6 +58,7 @@ fn listing(dir: &Path) -> Result<Vec<PathBuf>, String> {
 struct Fixture {
     dir: PathBuf,
     listing: Result<Vec<PathBuf>, String>,
+    loading: Option<(&'static str, &'static str)>,
     last: String,
 }
 
@@ -60,13 +68,21 @@ impl Fixture {
         Self {
             listing: listing(&dir),
             dir,
+            loading: None,
             last: "none".to_owned(),
         }
+    }
+
+    fn loading(dir: &str) -> Self {
+        let mut fixture = Self::at(dir);
+        fixture.loading = Some(("Loading folder", "Reading folders…"));
+        fixture
     }
 
     fn go(&mut self, dir: PathBuf) {
         self.listing = listing(&dir);
         self.dir = dir;
+        self.loading = None;
     }
 }
 
@@ -74,8 +90,14 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label(format!("Last event: {}", self.last));
         let props = FolderPickerProps {
-            current: &self.dir,
-            listing: &self.listing,
+            folder: Some(FolderPickerFolder {
+                current: &self.dir,
+                listing: &self.listing,
+            }),
+            pending_label: "",
+            loading: self
+                .loading
+                .map(|(title, detail)| FolderPickerLoading { title, detail }),
         };
         let Some(event) = crate::ui::folder_picker::show(ui, &props) else {
             return;
@@ -88,6 +110,7 @@ impl StoryState for Fixture {
                 }
             }
             FolderPickerEvent::Enter(dir) => self.go(dir),
+            FolderPickerEvent::Cancel => self.loading = None,
             FolderPickerEvent::Choose | FolderPickerEvent::Close => {}
         }
     }

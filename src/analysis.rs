@@ -55,11 +55,11 @@ pub(crate) fn load_trust(root: &Path) -> TrustChoice {
     load_trust_from(&dir, root)
 }
 
-pub(crate) fn store_trust(root: &Path, choice: TrustChoice) {
+pub(crate) fn store_trust(root: &Path, choice: TrustChoice) -> Result<(), String> {
     let Some(dir) = trust_dir() else {
-        return;
+        return Err("Could not locate application data directory for project trust.".to_owned());
     };
-    store_trust_at(&dir, root, choice);
+    store_trust_at(&dir, root, choice)
 }
 
 fn trust_dir() -> Option<PathBuf> {
@@ -68,14 +68,15 @@ fn trust_dir() -> Option<PathBuf> {
 }
 
 pub(crate) fn load_trust_from(dir: &Path, root: &Path) -> TrustChoice {
-    let path = dir.join(trust_name(root));
+    let key = root_key(root);
+    let path = dir.join(trust_name_for_key(&key));
     let Ok(text) = fs::read_to_string(path) else {
         return TrustChoice::Ask;
     };
     let mut lines = text.lines();
     let mode = lines.next().unwrap_or("");
     let saved = lines.next().unwrap_or("");
-    if saved != root_key(root) {
+    if saved != key {
         return TrustChoice::Ask;
     }
     match mode {
@@ -85,22 +86,21 @@ pub(crate) fn load_trust_from(dir: &Path, root: &Path) -> TrustChoice {
     }
 }
 
-pub(crate) fn store_trust_at(dir: &Path, root: &Path, choice: TrustChoice) {
+pub(crate) fn store_trust_at(dir: &Path, root: &Path, choice: TrustChoice) -> Result<(), String> {
     let mode = match choice {
         TrustChoice::Trusted => "trusted",
         TrustChoice::Syntax => "syntax",
-        TrustChoice::Ask => return,
+        TrustChoice::Ask => return Ok(()),
     };
-    if fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    let path = dir.join(trust_name(root));
-    let body = format!("{mode}\n{}\n", root_key(root));
-    let _ = fs::write(path, body);
+    fs::create_dir_all(dir).map_err(|err| format!("Could not save project trust choice: {err}"))?;
+    let key = root_key(root);
+    let path = dir.join(trust_name_for_key(&key));
+    let body = format!("{mode}\n{key}\n");
+    fs::write(path, body).map_err(|err| format!("Could not save project trust choice: {err}"))
 }
 
-fn trust_name(root: &Path) -> String {
-    format!("{:016x}.txt", fnv(root_key(root).as_bytes()))
+fn trust_name_for_key(key: &str) -> String {
+    format!("{:016x}.txt", fnv(key.as_bytes()))
 }
 
 fn root_key(root: &Path) -> String {
@@ -868,11 +868,21 @@ mod tests {
         let root = crate::test_support::TempDir::new("trust-root");
         let other = crate::test_support::TempDir::new("trust-other");
         assert_eq!(load_trust_from(&dir, &root), TrustChoice::Ask);
-        store_trust_at(&dir, &root, TrustChoice::Syntax);
+        store_trust_at(&dir, &root, TrustChoice::Syntax).unwrap();
         assert_eq!(load_trust_from(&dir, &root), TrustChoice::Syntax);
         assert_eq!(load_trust_from(&dir, &other), TrustChoice::Ask);
-        store_trust_at(&dir, &root, TrustChoice::Trusted);
+        store_trust_at(&dir, &root, TrustChoice::Trusted).unwrap();
         assert_eq!(load_trust_from(&dir, &root), TrustChoice::Trusted);
+    }
+
+    #[test]
+    fn store_trust_at_returns_an_error_when_target_dir_is_a_file() {
+        let dir =
+            crate::test_support::TempDir::with_files("trust-err", &[("blocked", "not a dir")]);
+        let root = crate::test_support::TempDir::new("trust-err-root");
+        let err = store_trust_at(&dir.join("blocked"), &root, TrustChoice::Trusted)
+            .expect_err("writing trust into a regular file path must fail");
+        assert!(err.contains("Could not save project trust choice"), "{err}");
     }
 
     #[test]

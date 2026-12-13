@@ -13,12 +13,13 @@ use crate::ui::Cmd;
 use crate::ui::GlobalSearchCmd;
 use crate::ui::GlobalSearchState;
 use crate::ui::Hover;
+use crate::ui::PickerState;
+use crate::ui::PickerWait;
 use crate::ui::SearchWait;
 use crate::ui::Session;
 use crate::ui::about::AboutEvent;
 use crate::ui::about::AboutProps;
 use crate::ui::about::VersionBadgeEvent;
-use crate::ui::app::FolderBrowse;
 use crate::ui::cli_install::CliInstallEvent;
 use crate::ui::cli_install::CliInstallProps;
 use crate::ui::drop_overlay::DropOverlayProps;
@@ -28,6 +29,8 @@ use crate::ui::explain::ExplainProps;
 use crate::ui::explain::ExplainRepo;
 use crate::ui::explain::ExplainUiState;
 use crate::ui::folder_picker::FolderPickerEvent;
+use crate::ui::folder_picker::FolderPickerFolder;
+use crate::ui::folder_picker::FolderPickerLoading;
 use crate::ui::folder_picker::FolderPickerProps;
 use crate::ui::global_search::ActiveHitRef;
 use crate::ui::global_search::GlobalSearchEvent;
@@ -94,28 +97,37 @@ pub(in crate::ui) fn hover_toolbar(
     Some(report.rect)
 }
 
-/// Draws the open folder picker. Its listing was read when the folder changed.
+/// Draws the open folder picker. Its listing is loaded on a background thread.
 pub(in crate::ui) fn folder_picker(
     ui: &egui::Ui,
-    browse: Option<&FolderBrowse>,
+    picker: Option<&PickerState>,
+    wait: Option<&PickerWait>,
     cmds: &mut Vec<Cmd>,
 ) {
-    let Some(browse) = browse else {
+    let Some(picker) = picker else {
         return;
     };
     let props = FolderPickerProps {
-        current: &browse.dir,
-        listing: &browse.listing,
+        folder: picker.browse.as_ref().map(|browse| FolderPickerFolder {
+            current: &browse.dir,
+            listing: &browse.listing,
+        }),
+        pending_label: &picker.pending_label,
+        loading: wait.map(|wait| FolderPickerLoading {
+            title: wait.title,
+            detail: &wait.detail,
+        }),
     };
     let Some(event) = crate::ui::folder_picker::show(ui, &props) else {
         return;
     };
-    cmds.push(match event {
-        FolderPickerEvent::Up => Cmd::PickerUp,
-        FolderPickerEvent::Enter(dir) => Cmd::PickerEnter(dir),
-        FolderPickerEvent::Choose => Cmd::PickerChoose,
-        FolderPickerEvent::Close => Cmd::PickerClose,
-    });
+    cmds.push(Cmd::Picker(match event {
+        FolderPickerEvent::Up => crate::ui::PickerAction::Up,
+        FolderPickerEvent::Enter(dir) => crate::ui::PickerAction::Enter(dir),
+        FolderPickerEvent::Choose => crate::ui::PickerAction::Choose,
+        FolderPickerEvent::Cancel => crate::ui::PickerAction::Cancel,
+        FolderPickerEvent::Close => crate::ui::PickerAction::Close,
+    }));
 }
 
 /// Draws the bottom-bar version button and returns [`Cmd::ToggleAbout`] when clicked.

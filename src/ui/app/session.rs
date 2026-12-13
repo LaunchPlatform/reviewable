@@ -179,6 +179,7 @@ where
     }))
 }
 
+#[cfg(test)]
 pub(super) fn load_repo_bundle(
     path: &Path,
     kind: crate::ui::OpenKind,
@@ -259,6 +260,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
 }
 
 impl crate::ui::ReviewApp {
+    #[cfg(test)]
     pub(super) fn open_input_sync(&mut self) {
         let text = self.path_input.trim().to_owned();
         if text.is_empty() {
@@ -312,7 +314,7 @@ impl crate::ui::ReviewApp {
         let (session, split_file, load_error) = build_session(prepared);
         let root = session.root.clone();
         self.path_input = root.display().to_string();
-        self.picker = None;
+        self.close_picker();
         let index_error = self.start_indexer(&root);
         let same_root = self
             .session
@@ -790,7 +792,7 @@ mod tests {
     #[test]
     fn switching_branches_and_comparing_commits_updates_diff_and_changes() {
         let dir = repo_with_branches_and_commits();
-        let mut app = ReviewApp::new(Some(dir.display().to_string()));
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
         let session = app.session.as_ref().expect("session opened");
         assert_eq!(session.review_branch, "feature");
         assert_eq!(session.base_branch, "main");
