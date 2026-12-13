@@ -65,6 +65,7 @@ pub(super) use pointer::ctrl_or_cmd;
 pub(super) use pointer::jump_modifiers;
 #[cfg(test)]
 pub(super) use pointer::pointer_wants_jump;
+pub(in crate::ui) use row::token_color;
 #[cfg(test)]
 pub(super) use selection::range_text;
 pub(super) use selection::selected_text;
@@ -124,6 +125,9 @@ pub(super) struct PaintEnv<'a> {
     hover_bar: Option<egui::Rect>,
     /// Code viewport from the previous frame, used to recognize the scrollbars.
     prior_viewport: Option<egui::Rect>,
+    minimap: Option<&'a super::minimap::MinimapData>,
+    minimap_load_state: super::minimap::MinimapLoadState,
+    active_hunk_line: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +166,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) notes: super::notes::NoteUi<'a>,
     /// Hover toolbar rect. The wheel over it belongs to the code scroll.
     pub(super) hover_bar: Option<egui::Rect>,
+    pub(super) minimap_load_state: super::minimap::MinimapLoadState,
 }
 
 pub(super) struct Span<'a> {
@@ -275,8 +280,11 @@ fn paint_center_body(
                 parsed,
                 cache,
                 diff_layout,
-                side(session.highlights.as_ref(), path, HighlightSide::New),
-                side(session.highlights.as_ref(), path, HighlightSide::Old),
+                DiffHighlights {
+                    new_side: side(session.highlights.as_ref(), path, HighlightSide::New),
+                    old_side: side(session.highlights.as_ref(), path, HighlightSide::Old),
+                },
+                cmds,
                 env,
             )
         }
@@ -293,6 +301,7 @@ fn paint_center_body(
             lines,
             cache,
             side(session.highlights.as_ref(), path, HighlightSide::New),
+            cmds,
             env,
         ),
     }
@@ -328,6 +337,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         deletion_popup,
         notes,
         hover_bar,
+        minimap_load_state,
     } = view;
     let prior_viewport = code.viewport;
     *notes.edit_id = None;
@@ -351,6 +361,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code.selection = None;
         code.focused = false;
         code.deletion_marks.clear();
+        code.pending_scroll_fraction = None;
         *open_deletion = None;
     }
     let mut env = PaintEnv {
@@ -382,6 +393,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         notes,
         hover_bar,
         prior_viewport,
+        minimap: session.minimap.as_ref(),
+        minimap_load_state,
+        active_hunk_line: hunk_at,
     };
     paint_center_body(ui, session, *mode, hunk_at, hunk_index, cmds, &mut env)
 }
@@ -506,6 +520,20 @@ pub(super) fn split_pane_rect(viewport: egui::Rect, split_ratio: f32, side: u8) 
     clippy::too_many_arguments,
     reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
 )]
+#[derive(Clone, Copy)]
+pub(super) struct DiffHighlights<'a> {
+    new_side: Option<&'a Highlighted>,
+    old_side: Option<&'a Highlighted>,
+}
+
+struct MinimapRailGeometry {
+    map_rect: egui::Rect,
+    mode: super::minimap::MinimapMode,
+    viewport: Option<egui::Rect>,
+    offset: Option<egui::Vec2>,
+    doc_height: f32,
+}
+
 pub(super) fn show_diff(
     ui: &mut egui::Ui,
     center_id: u64,
@@ -513,8 +541,8 @@ pub(super) fn show_diff(
     parsed: &ParsedDiff,
     cache: &super::DiffCache,
     diff_layout: crate::diff::DiffLayout,
-    new_side: Option<&Highlighted>,
-    old_side: Option<&Highlighted>,
+    highlights: DiffHighlights<'_>,
+    cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let split = diff_layout == crate::diff::DiffLayout::Split;
@@ -538,13 +566,27 @@ pub(super) fn show_diff(
     let layout = note_layout(center_id, layout_kind, path, mapped, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
+    let scrub_fraction = env.code.pending_scroll_fraction.take();
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
+    let minimap_mode = if split {
+        super::minimap::MinimapMode::Split
+    } else {
+        super::minimap::MinimapMode::Single
+    };
+    let (full_rect, code_rect, map_rect) =
+        split_code_and_minimap(ui.available_rect_before_wrap(), minimap_mode);
+    let mut code_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("code-pane", &salt))
+            .max_rect(code_rect),
+    );
     let (hit, viewport, offset) = scroll_document(
-        ui,
+        &mut code_ui,
         &salt,
         &layout,
         scroll,
         scroll_target,
+        scrub_fraction,
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
@@ -563,7 +605,13 @@ pub(super) fn show_diff(
                 }
                 if let Some(model) = unified {
                     let row = &model.rows[index];
-                    let hit = paint_row(ui, path, index, &unified_spans(row, new_side), env);
+                    let hit = paint_row(
+                        ui,
+                        path,
+                        index,
+                        &unified_spans(row, highlights.new_side),
+                        env,
+                    );
                     paint_deletion_marks(ui, env, &row.marks, &model.marks);
                     hit
                 } else if split {
@@ -571,7 +619,13 @@ pub(super) fn show_diff(
                     if matches!(row.left_kind, Some(LineKind::Hunk)) {
                         paint_row(ui, path, index, &hunk_span(row), env)
                     } else {
-                        paint_row(ui, path, index, &split_spans(row, new_side, old_side), env)
+                        paint_row(
+                            ui,
+                            path,
+                            index,
+                            &split_spans(row, highlights.new_side, highlights.old_side),
+                            env,
+                        )
                     }
                 } else {
                     None
@@ -585,23 +639,45 @@ pub(super) fn show_diff(
     );
     remember_scroll(env.code, viewport, offset);
     update_diff_viewport(ui, viewport, diff_layout, env);
-    if let Some(model) = unified
-        && let Some(index) = *env.open_deletion
-        && let Some(anchor) = env
-            .code
-            .deletion_marks
-            .iter()
-            .find(|mark| mark.index == index)
-            .map(|mark| mark.rect)
-        && let Some(mark) = model.marks.get(index)
-    {
-        let (rect, deleted) = show_deletion_frame(ui, anchor, mark, env.tab_id, index, path);
-        *env.deletion_popup = Some(rect);
-        if deleted.is_some() {
-            return deleted;
-        }
+    if let Some(map_rect) = map_rect {
+        paint_minimap_rail(
+            ui,
+            &MinimapRailGeometry {
+                map_rect,
+                mode: minimap_mode,
+                viewport,
+                offset,
+                doc_height: layout.height,
+            },
+            env,
+            cmds,
+        );
+    }
+    ui.advance_cursor_after_rect(full_rect);
+    if let Some(deleted) = show_open_deletion_popup(ui, path, unified, env) {
+        return Some(deleted);
     }
     hit
+}
+
+fn show_open_deletion_popup(
+    ui: &egui::Ui,
+    path: &str,
+    unified: Option<&crate::diff::UnifiedModel>,
+    env: &mut PaintEnv<'_>,
+) -> Option<IdentHit> {
+    let model = unified?;
+    let index = (*env.open_deletion)?;
+    let anchor = env
+        .code
+        .deletion_marks
+        .iter()
+        .find(|mark| mark.index == index)
+        .map(|mark| mark.rect)?;
+    let mark = model.marks.get(index)?;
+    let (rect, deleted) = show_deletion_frame(ui, anchor, mark, env.tab_id, index, path);
+    *env.deletion_popup = Some(rect);
+    deleted
 }
 
 pub(super) fn show_file(
@@ -611,33 +687,39 @@ pub(super) fn show_file(
     lines: &[String],
     cache: &super::FileCache,
     colored: Option<&Highlighted>,
+    cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let layout = note_layout(center_id, super::LayoutKind::File, path, &cache.mapped, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
+    let scrub_fraction = env.code.pending_scroll_fraction.take();
     let salt = format!("file:{}:{path}", env.tab_id);
+    let minimap_mode = super::minimap::MinimapMode::Single;
+    let (full_rect, code_rect, map_rect) =
+        split_code_and_minimap(ui.available_rect_before_wrap(), minimap_mode);
+    let mut code_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(("code-pane", &salt))
+            .max_rect(code_rect),
+    );
     let (hit, viewport, offset) = scroll_document(
-        ui,
+        &mut code_ui,
         &salt,
         &layout,
         scroll,
         scroll_target,
+        scrub_fraction,
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| match placed.strip {
             super::viewer::Strip::Code {
-                row: index,
-                folded,
-                bookmarks,
+                row: index, folded, ..
             } => {
                 if folded {
                     return None;
-                }
-                if bookmarks > 0 {
-                    // A gutter bookmark would paint beside this line.
                 }
                 let line_no = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
                 let span = Span {
@@ -659,7 +741,82 @@ pub(super) fn show_file(
     if let Some(viewport) = viewport {
         *env.find_frame = Some(PaneFrame::unified(viewport));
     }
+    if let Some(map_rect) = map_rect {
+        paint_minimap_rail(
+            ui,
+            &MinimapRailGeometry {
+                map_rect,
+                mode: minimap_mode,
+                viewport,
+                offset,
+                doc_height: layout.height,
+            },
+            env,
+            cmds,
+        );
+    }
+    ui.advance_cursor_after_rect(full_rect);
     hit
+}
+
+fn split_code_and_minimap(
+    full_rect: egui::Rect,
+    mode: super::minimap::MinimapMode,
+) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
+    let map_w = super::minimap::widget_width(mode);
+    if full_rect.width() < super::minimap::MIN_CODE_WIDTH + map_w {
+        return (full_rect, full_rect, None);
+    }
+    let split_x = (full_rect.right() - map_w).max(full_rect.left());
+    let code_rect = egui::Rect::from_min_max(
+        full_rect.left_top(),
+        egui::pos2(split_x, full_rect.bottom()),
+    );
+    let map_rect = egui::Rect::from_min_max(
+        egui::pos2(split_x, full_rect.top()),
+        full_rect.right_bottom(),
+    );
+    (full_rect, code_rect, Some(map_rect))
+}
+
+fn paint_minimap_rail(
+    ui: &mut egui::Ui,
+    geom: &MinimapRailGeometry,
+    env: &mut PaintEnv<'_>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let aligned_rect = match geom.viewport {
+        Some(vp) => egui::Rect::from_min_max(
+            egui::pos2(geom.map_rect.left(), vp.top().max(geom.map_rect.top())),
+            egui::pos2(
+                geom.map_rect.right(),
+                vp.bottom().min(geom.map_rect.bottom()),
+            ),
+        ),
+        None => geom.map_rect,
+    };
+    let minimap_vp =
+        geom.viewport
+            .zip(geom.offset)
+            .map(|(vp, off)| super::minimap::MinimapViewport {
+                scroll_y: off.y.max(0.0),
+                viewport_height: vp.height().max(1.0),
+                doc_height: geom.doc_height.max(1.0),
+            });
+    let matching_data = env.minimap.filter(|data| data.mode == geom.mode);
+    let props = super::minimap::MinimapProps {
+        mode: geom.mode,
+        data: matching_data,
+        load_state: env.minimap_load_state,
+        viewport: minimap_vp,
+        active_hunk_line: env.active_hunk_line,
+    };
+    let mut rail_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("code-minimap-rail")
+            .max_rect(aligned_rect),
+    );
+    crate::ui::app::events::minimap(&mut rail_ui, &props, &mut env.code.minimap_textures, cmds);
 }
 
 pub(super) fn unified_spans<'a>(
@@ -752,8 +909,8 @@ pub(super) fn side<'a>(
         return None;
     }
     match which {
-        HighlightSide::New => highlights.new_side.as_ref(),
-        HighlightSide::Old => highlights.old_side.as_ref(),
+        HighlightSide::New => highlights.new_side.as_deref(),
+        HighlightSide::Old => highlights.old_side.as_deref(),
     }
 }
 

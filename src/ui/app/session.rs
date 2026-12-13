@@ -765,6 +765,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         center,
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
+        minimap: None,
         highlight_line: None,
         highlight_side: None,
         scroll_line: None,
@@ -852,6 +853,7 @@ impl crate::ui::ReviewApp {
         self.cancel_index();
         self.cancel_analysis();
         self.cancel_highlight();
+        self.cancel_minimap();
         self.cancel_global_search();
         self.cancel_view_load();
         let (session, split_file, load_error) = build_session(prepared);

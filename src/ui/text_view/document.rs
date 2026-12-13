@@ -83,6 +83,7 @@ pub(super) fn paint_loose_notes(
         &layout,
         None,
         scroll_target,
+        None,
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
@@ -156,6 +157,7 @@ pub(super) fn scroll_document(
     layout: &crate::ui::viewer::ViewerLayout,
     scroll: Option<crate::ui::ScrollRequest>,
     scroll_target: Option<(f32, f32)>,
+    scrub_fraction: Option<f32>,
     wheel: CodeWheel,
     mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip) -> Option<IdentHit>,
 ) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
@@ -169,7 +171,19 @@ pub(super) fn scroll_document(
     let mut area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
-    if let Some(next) = toolbar_scroll_offset(ui, scroll_id, wheel.hover_bar, wheel.prior_viewport)
+    if let Some(fraction) = scrub_fraction {
+        let viewport_h = wheel
+            .prior_viewport
+            .map_or_else(|| ui.available_height(), |rect| rect.height())
+            .max(1.0);
+        let max_y = (layout.height - viewport_h).max(0.0);
+        let target_y =
+            (fraction.clamp(0.0, 1.0) * layout.height - viewport_h * 0.5).clamp(0.0, max_y);
+        let current_x = egui::scroll_area::State::load(ui.ctx(), scroll_id)
+            .map_or(0.0, |state| state.unclamped_offset().x);
+        area = area.scroll_offset(egui::vec2(current_x, target_y));
+    } else if let Some(next) =
+        toolbar_scroll_offset(ui, scroll_id, wheel.hover_bar, wheel.prior_viewport)
     {
         area = area.scroll_offset(next);
         ui.ctx().input_mut(|input| {

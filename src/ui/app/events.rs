@@ -44,6 +44,9 @@ use crate::ui::global_search::SearchProgressView;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
+use crate::ui::minimap::MinimapEvent;
+use crate::ui::minimap::MinimapProps;
+use crate::ui::minimap::MinimapTextureCache;
 use crate::ui::nav::FileView;
 use crate::ui::nav::NavContext;
 use crate::ui::nav::NavHover;
@@ -99,6 +102,31 @@ pub(in crate::ui) fn hunk_bar(
         let unified = (file_view == FileView::Unified).then_some(&cache.unified);
         cmds.push(hunk_reveal(parsed, mark, Some(index), file_view, unified));
     }
+}
+
+/// Draws the code mini-map rail and queues the jump, scroll, scrub, or cancel command.
+pub(in crate::ui) fn minimap(
+    ui: &mut egui::Ui,
+    props: &MinimapProps<'_>,
+    cache: &mut MinimapTextureCache,
+    cmds: &mut Vec<Cmd>,
+) {
+    let Some(event) = crate::ui::minimap::show(ui, props, cache) else {
+        return;
+    };
+    cmds.push(match event {
+        MinimapEvent::JumpToHunk { line, row, nav } => Cmd::RevealHunk {
+            line,
+            row,
+            end_row: row,
+            nav,
+            side: None,
+            index: None,
+        },
+        MinimapEvent::ScrollToRow(row) => Cmd::ScrollToRow(row),
+        MinimapEvent::ScrubFraction(fraction) => Cmd::ScrubMinimap(fraction),
+        MinimapEvent::Cancel => Cmd::CancelMinimap,
+    });
 }
 
 /// Draws the toolbar for an open hover and returns its rect for the next frame.

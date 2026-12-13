@@ -76,6 +76,9 @@ impl crate::ui::ReviewApp {
                 side,
                 index,
             } => self.apply_hunk_click(line, row, end_row, nav, side, index),
+            Cmd::ScrollToRow(row) => self.apply_scroll_to_row(row),
+            Cmd::ScrubMinimap(fraction) => self.apply_scrub_minimap(fraction),
+            Cmd::CancelMinimap => self.cancel_minimap_by_user(),
             Cmd::FileNote => self.open_file_note_draft(),
             Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
             Cmd::CloseNotes => self.note_flags.open = false,
@@ -502,12 +505,37 @@ impl crate::ui::ReviewApp {
         self.hunk_at = line;
         self.hunk_index = index;
         self.jump_span = None;
+        self.code.pending_scroll_fraction = None;
         if let Some(session) = &mut self.session {
             session.highlight_line = nav;
             session.highlight_side = side;
             session.scroll_row = Some((rows.0, rows.1.max(rows.0)));
             session.scroll_line = None;
             session.scroll_policy = policy;
+            session.scroll_name.clear();
+            session.land_name.clear();
+        }
+    }
+
+    fn apply_scroll_to_row(&mut self, row: u32) {
+        self.jump_span = None;
+        self.code.pending_scroll_fraction = None;
+        if let Some(session) = &mut self.session {
+            session.scroll_row = Some((row, row));
+            session.scroll_policy = crate::ui::ScrollPolicy::Center;
+            session.scroll_line = None;
+            session.scroll_name.clear();
+            session.land_name.clear();
+        }
+    }
+
+    fn apply_scrub_minimap(&mut self, fraction: f32) {
+        self.jump = None;
+        self.jump_span = None;
+        self.code.pending_scroll_fraction = Some(fraction.clamp(0.0, 1.0));
+        if let Some(session) = &mut self.session {
+            session.scroll_row = None;
+            session.scroll_line = None;
             session.scroll_name.clear();
             session.land_name.clear();
         }

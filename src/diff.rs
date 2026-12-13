@@ -447,18 +447,40 @@ pub(crate) struct HunkMark {
     pub(crate) split_end_row: usize,
 }
 
-/// One hunk per edit region, plus the visible row in each diff view.
+/// Full edit-region geometry for one [`HunkMark`], used by both the hunk bar and the mini-map.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HunkRegion {
+    pub(crate) mark: HunkMark,
+    /// Number of added lines in this region.
+    pub(crate) added_lines: usize,
+    /// Number of removed lines in this region.
+    pub(crate) removed_lines: usize,
+    /// First 0-based row in [`UnifiedModel::rows`] anchored to this region.
+    pub(crate) unified_start: usize,
+    /// Number of rows occupied in [`UnifiedModel::rows`] (`0` for pure deletions).
+    pub(crate) unified_len: usize,
+    /// First 0-based row in [`ParsedDiff::rows`] with a deletion on the left pane.
+    pub(crate) split_left_start: Option<usize>,
+    /// Row span on the left split pane covering this region's deletions (`0` when none).
+    pub(crate) split_left_len: usize,
+    /// First 0-based row in [`ParsedDiff::rows`] with an addition on the right pane.
+    pub(crate) split_right_start: Option<usize>,
+    /// Row span on the right split pane covering this region's additions (`0` when none).
+    pub(crate) split_right_len: usize,
+}
+
+/// One hunk per edit region, with line counts and row spans in both diff views.
 ///
 /// An edit region is a run of added and removed lines. Unchanged lines between
 /// runs are not part of the run, so a full-file diff is not one hunk just
-/// because its line numbers stay continuous. `line` is the new side of the
+/// because its line numbers stay continuous. `mark.line` is the new side of the
 /// first changed line, or the old side when the region only removes lines.
 /// A header section that contains no edits still counts as one hunk at its
 /// first source line. The rows are indexes into the painted columns, not
 /// `line - 1`.
-pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
+pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
     let mut build = HunkBuild {
-        marks: Vec::new(),
+        regions: Vec::new(),
         rows: visible_rows(lines),
         last_new: None,
         last_old: None,
@@ -480,15 +502,15 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
             let paired_with_removed = build.region == ChangeRegion::RemovedOnly
                 && line.new_no.is_some()
                 && build
-                    .marks
+                    .regions
                     .last()
-                    .is_some_and(|last| last.split_row == build.rows.split_row[index]);
+                    .is_some_and(|last| last.mark.split_row == build.rows.split_row[index]);
             if paired_with_removed && let Some(new_no) = line.new_no {
-                if let Some(last) = build.marks.last_mut() {
-                    last.line = new_no;
+                if let Some(last) = build.regions.last_mut() {
+                    last.mark.line = new_no;
                 }
                 build.region = ChangeRegion::HasNew;
-                build.extend_last(index);
+                build.extend_last(index, line.kind);
             } else if build.region == ChangeRegion::Outside
                 || broken
                 || (build.region == ChangeRegion::RemovedOnly && line.new_no.is_some())
@@ -508,8 +530,9 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
                     ChangeRegion::RemovedOnly
                 };
                 build.section_had_change = true;
+                build.extend_last(index, line.kind);
             } else {
-                build.extend_last(index);
+                build.extend_last(index, line.kind);
             }
         } else if line.kind == LineKind::Context {
             build.region = ChangeRegion::Outside;
@@ -523,7 +546,15 @@ pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
         build.note_numbers(line);
     }
     build.flush_context_only(lines);
-    build.marks
+    build.regions
+}
+
+/// One hunk per edit region, plus the visible row in each diff view.
+pub(crate) fn hunk_marks(lines: &[DiffLine]) -> Vec<HunkMark> {
+    hunk_regions(lines)
+        .into_iter()
+        .map(|region| region.mark)
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -534,7 +565,7 @@ enum ChangeRegion {
 }
 
 struct HunkBuild {
-    marks: Vec<HunkMark>,
+    regions: Vec<HunkRegion>,
     rows: VisibleRows,
     last_new: Option<u32>,
     last_old: Option<u32>,
@@ -578,25 +609,65 @@ impl HunkBuild {
     fn push_at(&mut self, index: usize, line: u32) {
         let unified_row = self.rows.unified_row[index];
         let split_row = self.rows.split_row[index];
-        self.marks.push(HunkMark {
-            label: self.pending_label.take().unwrap_or_default(),
-            line,
-            address: String::new(),
-            unified_row,
-            unified_end_row: unified_row,
-            split_row,
-            split_end_row: split_row,
+        self.regions.push(HunkRegion {
+            mark: HunkMark {
+                label: self.pending_label.take().unwrap_or_default(),
+                line,
+                address: String::new(),
+                unified_row,
+                unified_end_row: unified_row,
+                split_row,
+                split_end_row: split_row,
+            },
+            added_lines: 0,
+            removed_lines: 0,
+            unified_start: unified_row,
+            unified_len: 0,
+            split_left_start: None,
+            split_left_len: 0,
+            split_right_start: None,
+            split_right_len: 0,
         });
     }
 
-    fn extend_last(&mut self, index: usize) {
-        if let Some(mark) = self.marks.last_mut() {
-            let unified = self.rows.unified_row[index];
-            let split = self.rows.split_row[index];
-            mark.unified_row = mark.unified_row.min(unified);
-            mark.unified_end_row = mark.unified_end_row.max(unified);
-            mark.split_row = mark.split_row.min(split);
-            mark.split_end_row = mark.split_end_row.max(split);
+    fn extend_last(&mut self, index: usize, kind: LineKind) {
+        let Some(region) = self.regions.last_mut() else {
+            return;
+        };
+        let u_row = self.rows.unified_row[index];
+        let s_row = self.rows.split_row[index];
+        region.mark.unified_row = region.mark.unified_row.min(u_row);
+        region.mark.unified_end_row = region.mark.unified_end_row.max(u_row);
+        region.mark.split_row = region.mark.split_row.min(s_row);
+        region.mark.split_end_row = region.mark.split_end_row.max(s_row);
+        match kind {
+            LineKind::Added => {
+                if region.added_lines == 0 {
+                    region.unified_start = u_row;
+                    region.unified_len = 1;
+                } else {
+                    let prev_end = region.unified_start + region.unified_len;
+                    let start = region.unified_start.min(u_row);
+                    let end = prev_end.max(u_row + 1);
+                    region.unified_start = start;
+                    region.unified_len = end - start;
+                }
+                region.added_lines += 1;
+                extend_span(
+                    &mut region.split_right_start,
+                    &mut region.split_right_len,
+                    s_row,
+                );
+            }
+            LineKind::Removed => {
+                region.removed_lines += 1;
+                extend_span(
+                    &mut region.split_left_start,
+                    &mut region.split_left_len,
+                    s_row,
+                );
+            }
+            LineKind::Context | LineKind::Hunk => {}
         }
     }
 
@@ -612,6 +683,25 @@ impl HunkBuild {
             return;
         };
         self.push_at(index, number);
+        if let Some(region) = self.regions.last_mut() {
+            region.unified_len = 1;
+        }
+    }
+}
+
+fn extend_span(start: &mut Option<usize>, len: &mut usize, row: usize) {
+    match *start {
+        None => {
+            *start = Some(row);
+            *len = 1;
+        }
+        Some(prev_start) => {
+            let prev_end = prev_start + *len;
+            let next_start = prev_start.min(row);
+            let next_end = prev_end.max(row + 1);
+            *start = Some(next_start);
+            *len = next_end - next_start;
+        }
     }
 }
 
@@ -1777,5 +1867,56 @@ diff --git a/a.rs b/a.rs
             ),
             None
         );
+    }
+
+    #[test]
+    fn hunk_regions_capture_add_delete_and_replace_counts_and_spans() {
+        let diff = "\
+@@ -1,9 +1,11 @@
+ keep 1
++add 1
++add 2
+ keep 2
+-del 1
+-del 2
+-del 3
+ keep 3
+-old 1
++new 1
++new 2
++new 3
+ keep 4
+";
+        let parsed = parse_unified(diff);
+        let regions = super::hunk_regions(&parsed.lines);
+        assert_eq!(regions.len(), 3);
+
+        // Region 0: pure addition (2 lines)
+        assert_eq!(regions[0].added_lines, 2);
+        assert_eq!(regions[0].removed_lines, 0);
+        assert_eq!(regions[0].unified_start, 1);
+        assert_eq!(regions[0].unified_len, 2);
+        assert_eq!(regions[0].split_left_start, None);
+        assert_eq!(regions[0].split_left_len, 0);
+        assert_eq!(regions[0].split_right_start, Some(1));
+        assert_eq!(regions[0].split_right_len, 2);
+
+        // Region 1: pure deletion (3 lines)
+        assert_eq!(regions[1].added_lines, 0);
+        assert_eq!(regions[1].removed_lines, 3);
+        assert_eq!(regions[1].unified_len, 0);
+        assert_eq!(regions[1].split_left_start, Some(4));
+        assert_eq!(regions[1].split_left_len, 3);
+        assert_eq!(regions[1].split_right_start, None);
+        assert_eq!(regions[1].split_right_len, 0);
+
+        // Region 2: replacement (1 removed, 3 added)
+        assert_eq!(regions[2].added_lines, 3);
+        assert_eq!(regions[2].removed_lines, 1);
+        assert_eq!(regions[2].unified_len, 3);
+        assert_eq!(regions[2].split_left_start, Some(8));
+        assert_eq!(regions[2].split_left_len, 1);
+        assert_eq!(regions[2].split_right_start, Some(8));
+        assert_eq!(regions[2].split_right_len, 3);
     }
 }

@@ -844,7 +844,7 @@ pub(super) fn code_job(
     job
 }
 
-pub(super) fn token_color(kind: TokenKind) -> egui::Color32 {
+pub(in crate::ui) fn token_color(kind: TokenKind) -> egui::Color32 {
     match kind {
         TokenKind::Keyword => egui::Color32::from_rgb(198, 160, 246),
         TokenKind::Function => egui::Color32::from_rgb(130, 190, 255),

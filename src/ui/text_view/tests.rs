@@ -918,6 +918,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         ),
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
+        minimap: None,
         highlight_line: None,
         highlight_side: None,
         scroll_line: None,
@@ -983,6 +984,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
                 open_list: &mut app.note_flags.open,
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
+            minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
         },
     );
     app.diff_mode = mode;
@@ -1966,6 +1968,9 @@ fn paint_marked_row(
         },
         hover_bar: None,
         prior_viewport: None,
+        minimap: None,
+        minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
+        active_hunk_line: 0,
     };
     super::row::paint_row(ui, "src/marks.rs", 0, spans, &mut env);
 }
@@ -2364,4 +2369,182 @@ fn diff_row_for_side_line_is_strict_per_split_pane() {
         super::diff_row_for_side_line(&parsed, &unified, 5, crate::ui::DiffMode::Split, None),
         Some(5)
     );
+}
+
+fn wait_for_minimap(app: &mut crate::ui::ReviewApp, ctx: &egui::Context) {
+    app.sync_minimap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.minimap_wait.is_some() && std::time::Instant::now() < deadline {
+        app.poll_minimap(ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn paint_center_cmds(
+    app: &mut crate::ui::ReviewApp,
+    ctx: &egui::Context,
+    screen: egui::Rect,
+    events: Vec<egui::Event>,
+    time: f64,
+) -> Vec<crate::ui::Cmd> {
+    let mut cmds = Vec::new();
+    let out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            let mut mode = app.diff_mode;
+            let mut divider = None;
+            let mut track = None;
+            let mut find_frame = None;
+            let tab_id = app.tabs.active().id;
+            let hunk_at = app.hunk_at;
+            let note_count = app.notes.len();
+            let ratio = app.split_ratio;
+            super::paint_center(
+                ui,
+                super::CenterPaint {
+                    session: app.session.as_ref(),
+                    mode: &mut mode,
+                    scroll: None,
+                    pulse: 0.0,
+                    nav_line_pulse: None,
+                    nav_split_focus: None,
+                    code: &mut app.code,
+                    split_ratio: ratio,
+                    divider_drag: super::SplitDividerState::Idle,
+                    divider: &mut divider,
+                    track: &mut track,
+                    cmds: &mut cmds,
+                    tab_id,
+                    occurrence: None,
+                    symbol_marks: &[],
+                    pin_washes: &[],
+                    pins: &[],
+                    gutter_span: None,
+                    hunk_at,
+                    hunk_index: app.hunk_index,
+                    note_count,
+                    find_hits: &[],
+                    find_active: None,
+                    find_frame: &mut find_frame,
+                    open_deletion: &mut app.open_deletion,
+                    deletion_popup: &mut app.deletion_popup,
+                    notes: crate::ui::notes::NoteUi {
+                        notes: &mut app.notes,
+                        draft: &mut app.draft,
+                        edit_id: &mut app.note_edit_id,
+                        draft_scroll: &mut app.note_flags.draft_scroll,
+                        draft_focus: &mut app.note_flags.draft_focus,
+                        open_list: &mut app.note_flags.open,
+                    },
+                    hover_bar: None,
+                    minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
+                },
+            );
+        },
+    );
+    out.drop_without_applying_deltas();
+    cmds
+}
+
+#[test]
+fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_split() {
+    use std::fmt::Write as _;
+    let mut diff = String::from("@@ -1,60 +1,60 @@\n");
+    for i in 0..10 {
+        let _ = writeln!(diff, " head {i}");
+    }
+    diff.push_str("-removed_alpha\n-removed_beta\n");
+    for i in 0..30 {
+        let _ = writeln!(diff, " middle {i}");
+    }
+    diff.push_str("+added_alpha\n+added_beta\n");
+    for i in 0..18 {
+        let _ = writeln!(diff, " tail {i}");
+    }
+
+    let mut app = crate::ui::ReviewApp::new(None);
+    let mut session = crate::ui::fixtures::file_session(
+        std::path::PathBuf::from("/tmp/reviewable-minimap-e2e"),
+        crate::symbols::SymbolIndex::default(),
+        "src/lib.rs",
+        "fn main() {}\n",
+    );
+    session.center = crate::ui::Center::diff(
+        "src/lib.rs".to_owned(),
+        crate::diff::parse_unified(&diff),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.session = Some(session);
+
+    let ctx = egui::Context::default();
+    ctx.set_visuals(egui::Visuals::dark());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0));
+
+    // 1. Unified mode: wait for async mini-map generation, check placement right of viewport.
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    wait_for_minimap(&mut app, &ctx);
+    let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 0.1);
+    let unified_vp = app.code.viewport.expect("unified code viewport");
+    let single_w = crate::ui::minimap::widget_width(crate::ui::minimap::MinimapMode::Single);
+    assert!(
+        screen.right() - unified_vp.right() >= single_w - 1.0,
+        "minimap must sit to the right of the code viewport/scrollbar"
+    );
+
+    // 2. Switch to Split mode: async mini-map generates 2 bars and widens the right rail.
+    app.diff_mode = crate::ui::DiffMode::Split;
+    wait_for_minimap(&mut app, &ctx);
+    let _ = paint_center_cmds(&mut app, &ctx, screen, Vec::new(), 0.2);
+    let split_vp = app.code.viewport.expect("split code viewport");
+    let split_w = crate::ui::minimap::widget_width(crate::ui::minimap::MinimapMode::Split);
+    assert!(
+        screen.right() - split_vp.right() >= split_w - 1.0,
+        "split minimap must reserve room for two bars on the right"
+    );
+    assert!(split_vp.right() < unified_vp.right());
+
+    // Click the left (delete) bar near the top hunk (rows ~10..12 out of 62).
+    let rail_left = screen.right() - split_w;
+    let content_h = (62.0_f32 * 3.0).min((split_vp.height() - 4.0).max(1.0));
+    let left_hunk_pos = egui::pos2(
+        rail_left + 18.0,
+        split_vp.top() + 2.0 + content_h * (11.0 / 62.0),
+    );
+    let cmds = paint_center_cmds(
+        &mut app,
+        &ctx,
+        screen,
+        vec![
+            egui::Event::PointerMoved(left_hunk_pos),
+            egui::Event::PointerButton {
+                pos: left_hunk_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: left_hunk_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+        0.3,
+    );
+    assert!(
+        cmds.iter()
+            .any(|cmd| matches!(cmd, crate::ui::Cmd::RevealHunk { .. })),
+        "clicking a hunk on the split mini-map must emit RevealHunk, got {} commands",
+        cmds.len()
+    );
+    for cmd in cmds {
+        app.apply(cmd);
+    }
+    assert!(app.hunk_at > 0);
+    assert!(app.session.as_ref().and_then(|s| s.scroll_row).is_some());
 }
