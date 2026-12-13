@@ -109,6 +109,7 @@ impl super::ReviewApp {
             repaint_ctx: None,
             nav_mode: super::NavMode::Off,
             zen_fullscreen: super::ZenFullscreen::Off,
+            os_fullscreen: super::OsFullscreenSync::Idle,
             nav: super::nav::NavState::new(),
             nav_notice: None,
             nav_line_pulse: None,
@@ -164,7 +165,7 @@ impl super::ReviewApp {
                     && ui
                         .button("Fullscreen")
                         .on_hover_text(
-                            "Enter Zen Fullscreen — hides top bar and sidebars (F)",
+                            "Enter Zen Fullscreen — fullscreen window without top bar or sidebars (F)",
                         )
                         .clicked()
                 {
@@ -998,6 +999,7 @@ impl super::ReviewApp {
             self.styled = true;
         }
         self.frame_time = ui.ctx().input(|input| input.time);
+        self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
         self.take_global_search_shortcut(ui.ctx());
         self.take_find_shortcut(ui.ctx());
@@ -1059,6 +1061,7 @@ impl super::ReviewApp {
                 self.apply(cmd);
             }
         }
+        self.sync_zen_fullscreen_viewport(ui.ctx());
         self.sync_tab();
     }
 }

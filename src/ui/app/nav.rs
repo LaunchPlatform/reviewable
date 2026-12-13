@@ -6,6 +6,7 @@ use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::DiffMode;
 use crate::ui::NavMode;
+use crate::ui::OsFullscreenSync;
 use crate::ui::ZenFullscreen;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
@@ -340,11 +341,85 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// True while optional Zen Fullscreen is active (hides top bar, left sidebar, and right sidebar).
+    /// True while optional Zen Fullscreen is active (native monitor fullscreen hiding top bar,
+    /// left sidebar, and right sidebar).
     pub(super) fn is_zen_fullscreen(&self) -> bool {
         self.session.is_some()
             && self.nav_mode == NavMode::Zen
             && self.zen_fullscreen == ZenFullscreen::Active
+    }
+
+    /// Reconciles Zen Fullscreen state with native OS fullscreen changes reported by the viewport
+    /// (such as exiting monitor fullscreen through OS window controls or shortcuts).
+    pub(super) fn observe_zen_fullscreen_viewport(&mut self, ctx: &egui::Context) {
+        let os_is_fullscreen = ctx.input(|input| input.viewport().fullscreen);
+        match self.os_fullscreen {
+            OsFullscreenSync::Idle => {}
+            OsFullscreenSync::Entering => {
+                if self.is_zen_fullscreen() && os_is_fullscreen == Some(true) {
+                    self.os_fullscreen = OsFullscreenSync::Entered;
+                }
+            }
+            OsFullscreenSync::Entered | OsFullscreenSync::PreExisting => {
+                if self.is_zen_fullscreen() && os_is_fullscreen == Some(false) {
+                    self.zen_fullscreen = ZenFullscreen::Off;
+                    self.os_fullscreen = OsFullscreenSync::Idle;
+                    self.nav_notice = None;
+                }
+            }
+            OsFullscreenSync::Exiting => {
+                if os_is_fullscreen != Some(true) {
+                    self.os_fullscreen = OsFullscreenSync::Idle;
+                }
+            }
+        }
+    }
+
+    /// Dispatches native OS monitor fullscreen commands whenever Zen Fullscreen activates or exits.
+    pub(super) fn sync_zen_fullscreen_viewport(&mut self, ctx: &egui::Context) {
+        let os_is_fullscreen = ctx.input(|input| input.viewport().fullscreen);
+        if self.is_zen_fullscreen() {
+            match self.os_fullscreen {
+                OsFullscreenSync::Idle => {
+                    if os_is_fullscreen == Some(true) {
+                        self.os_fullscreen = OsFullscreenSync::PreExisting;
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                        self.os_fullscreen = OsFullscreenSync::Entering;
+                    }
+                }
+                OsFullscreenSync::Exiting => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                    self.os_fullscreen = OsFullscreenSync::Entering;
+                }
+                OsFullscreenSync::Entering => {
+                    if os_is_fullscreen == Some(true) {
+                        self.os_fullscreen = OsFullscreenSync::Entered;
+                    }
+                }
+                OsFullscreenSync::Entered | OsFullscreenSync::PreExisting => {}
+            }
+        } else {
+            match self.os_fullscreen {
+                OsFullscreenSync::Idle => {}
+                OsFullscreenSync::Entering | OsFullscreenSync::Entered => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                    self.os_fullscreen = if os_is_fullscreen == Some(true) {
+                        OsFullscreenSync::Exiting
+                    } else {
+                        OsFullscreenSync::Idle
+                    };
+                }
+                OsFullscreenSync::PreExisting => {
+                    self.os_fullscreen = OsFullscreenSync::Idle;
+                }
+                OsFullscreenSync::Exiting => {
+                    if os_is_fullscreen != Some(true) {
+                        self.os_fullscreen = OsFullscreenSync::Idle;
+                    }
+                }
+            }
+        }
     }
 
     /// Toggles optional Zen Fullscreen while Zen mode is active.
@@ -1332,5 +1407,294 @@ mod tests {
         output.textures_delta.clear();
         assert!(app.left_handle_x > 100.0);
         assert!(app.explain_handle_x.is_some());
+    }
+
+    #[derive(Clone, Copy)]
+    enum OsWindow {
+        Windowed,
+        Fullscreen,
+    }
+
+    fn run_viewport_frame(
+        ctx: &egui::Context,
+        app: &mut ReviewApp,
+        window: OsWindow,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) -> Vec<egui::ViewportCommand> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let mut input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .fullscreen = Some(matches!(window, OsWindow::Fullscreen));
+        let output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        let commands = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|vp| {
+                vp.commands
+                    .iter()
+                    .filter(|cmd| matches!(cmd, egui::ViewportCommand::Fullscreen(_)))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        output.drop_without_applying_deltas();
+        commands
+    }
+
+    #[test]
+    fn zen_fullscreen_requests_and_exits_native_monitor_fullscreen() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+
+        // Warm-up frame in windowed mode emits no fullscreen viewport commands.
+        let cmds = run_viewport_frame(&ctx, &mut app, OsWindow::Windowed, Vec::new(), 1.0);
+        assert_eq!(cmds, Vec::new(), "idle frame emits no viewport commands");
+
+        // Pressing F enters Zen Fullscreen and requests OS monitor fullscreen once.
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Windowed,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            1.1,
+        );
+        assert!(app.is_zen_fullscreen());
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(true)]);
+
+        // While the OS transition is still in flight (viewport still reports windowed),
+        // Zen Fullscreen stays active and does not spam Fullscreen(true).
+        let cmds = run_viewport_frame(&ctx, &mut app, OsWindow::Windowed, Vec::new(), 1.2);
+        assert!(app.is_zen_fullscreen());
+        assert_eq!(
+            cmds,
+            Vec::new(),
+            "in-flight transition must not resend Fullscreen(true)"
+        );
+
+        // Once the OS confirms fullscreen, steady-state frames emit no viewport commands.
+        let cmds = run_viewport_frame(&ctx, &mut app, OsWindow::Fullscreen, Vec::new(), 1.3);
+        assert!(app.is_zen_fullscreen());
+        assert_eq!(
+            cmds,
+            Vec::new(),
+            "steady-state fullscreen must not emit viewport commands"
+        );
+
+        // Pressing F exits Zen Fullscreen and requests returning to windowed mode once.
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Fullscreen,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            1.4,
+        );
+        assert!(!app.is_zen_fullscreen());
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(false)]);
+
+        // Subsequent frames emit no extra viewport commands once back in windowed mode.
+        let cmds = run_viewport_frame(&ctx, &mut app, OsWindow::Windowed, Vec::new(), 1.5);
+        assert_eq!(
+            cmds,
+            Vec::new(),
+            "steady-state windowed mode must not emit viewport commands"
+        );
+
+        // Exiting Zen mode (Alt+Z) or opening Global Search (Ctrl+Shift+F) while in
+        // Zen Fullscreen also exits OS monitor fullscreen.
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Windowed,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            2.0,
+        );
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(true)]);
+        let _ = run_viewport_frame(&ctx, &mut app, OsWindow::Fullscreen, Vec::new(), 2.1);
+
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Fullscreen,
+            vec![key_event(egui::Key::Z, egui::Modifiers::ALT)],
+            2.2,
+        );
+        assert_eq!(app.nav_mode, NavMode::Off);
+        assert!(!app.is_zen_fullscreen());
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(false)]);
+        let _ = run_viewport_frame(&ctx, &mut app, OsWindow::Windowed, Vec::new(), 2.3);
+
+        // Re-enter Zen + Zen Fullscreen, then press Ctrl+Shift+F (Global Search).
+        app.nav_mode = NavMode::Zen;
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Windowed,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            3.0,
+        );
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(true)]);
+        let _ = run_viewport_frame(&ctx, &mut app, OsWindow::Fullscreen, Vec::new(), 3.1);
+
+        let ctrl_shift = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Fullscreen,
+            vec![key_event(egui::Key::F, ctrl_shift)],
+            3.2,
+        );
+        assert!(!app.is_zen_fullscreen());
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(false)]);
+    }
+
+    #[test]
+    fn exiting_os_fullscreen_externally_exits_zen_fullscreen_and_restores_chrome() {
+        let mut app = test_app();
+        app.explain_ui.open = true;
+        let ctx = egui::Context::default();
+
+        // Enter Zen Fullscreen and observe OS fullscreen confirmation.
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Windowed,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            1.0,
+        );
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(true)]);
+        let _ = run_viewport_frame(&ctx, &mut app, OsWindow::Fullscreen, Vec::new(), 1.1);
+        assert!(app.is_zen_fullscreen());
+        assert!(app.left_handle_x <= 1.0);
+
+        // User leaves OS fullscreen via OS chrome (viewport reports windowed again).
+        let cmds = run_viewport_frame(&ctx, &mut app, OsWindow::Windowed, Vec::new(), 1.2);
+        assert!(
+            !app.is_zen_fullscreen(),
+            "leaving OS fullscreen must exit Zen Fullscreen"
+        );
+        assert_eq!(
+            app.nav_mode,
+            NavMode::Zen,
+            "leaving OS fullscreen keeps Zen navigation active"
+        );
+        assert!(
+            app.left_handle_x > 100.0,
+            "sidebars must restore immediately on the frame OS fullscreen exits"
+        );
+        assert_eq!(
+            cmds,
+            Vec::new(),
+            "external OS fullscreen exit must not send a redundant Fullscreen(false)"
+        );
+    }
+
+    #[test]
+    fn pre_existing_os_fullscreen_is_preserved_when_exiting_zen_fullscreen() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+
+        // Window is already in OS fullscreen before Zen Fullscreen is toggled.
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Fullscreen,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            1.0,
+        );
+        assert!(app.is_zen_fullscreen());
+        assert_eq!(
+            cmds,
+            Vec::new(),
+            "already-fullscreen window needs no redundant Fullscreen(true)"
+        );
+
+        // Exiting Zen Fullscreen keeps the user's pre-existing OS fullscreen intact.
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Fullscreen,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            1.1,
+        );
+        assert!(!app.is_zen_fullscreen());
+        assert_eq!(
+            cmds,
+            Vec::new(),
+            "exiting Zen Fullscreen must not leave pre-existing OS fullscreen"
+        );
+    }
+
+    #[test]
+    fn rapid_toggle_during_os_fullscreen_transition_still_sends_matching_commands() {
+        let mut app = test_app();
+        let ctx = egui::Context::default();
+
+        // Press F to enter, then press F again before OS confirms fullscreen.
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Windowed,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            1.0,
+        );
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(true)]);
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Windowed,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            1.1,
+        );
+        assert!(!app.is_zen_fullscreen());
+        assert_eq!(
+            cmds,
+            vec![egui::ViewportCommand::Fullscreen(false)],
+            "toggling off before OS confirms must still cancel fullscreen"
+        );
+
+        // Re-enter and reach Confirmed fullscreen, exit, then re-enter while OS is still
+        // animating out (viewport still reports Fullscreen).
+        let _ = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Windowed,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            2.0,
+        );
+        let _ = run_viewport_frame(&ctx, &mut app, OsWindow::Fullscreen, Vec::new(), 2.1);
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Fullscreen,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            2.2,
+        );
+        assert_eq!(cmds, vec![egui::ViewportCommand::Fullscreen(false)]);
+        let cmds = run_viewport_frame(
+            &ctx,
+            &mut app,
+            OsWindow::Fullscreen,
+            vec![key_event(egui::Key::F, egui::Modifiers::NONE)],
+            2.3,
+        );
+        assert!(app.is_zen_fullscreen());
+        assert_eq!(
+            cmds,
+            vec![egui::ViewportCommand::Fullscreen(true)],
+            "re-entering while exiting OS fullscreen must send Fullscreen(true) instead of assuming PreExisting"
+        );
     }
 }
