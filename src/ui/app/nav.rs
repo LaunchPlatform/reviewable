@@ -6,6 +6,7 @@ use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::DiffMode;
 use crate::ui::NavMode;
+use crate::ui::ZenFullscreen;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
 use crate::ui::nav::CommitItem;
@@ -339,6 +340,32 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    /// True while optional Zen Fullscreen is active (hides top bar, left sidebar, and right sidebar).
+    pub(super) fn is_zen_fullscreen(&self) -> bool {
+        self.session.is_some()
+            && self.nav_mode == NavMode::Zen
+            && self.zen_fullscreen == ZenFullscreen::Active
+    }
+
+    /// Toggles optional Zen Fullscreen while Zen mode is active.
+    pub(super) fn toggle_zen_fullscreen(&mut self) {
+        if self.nav_mode != NavMode::Zen {
+            self.zen_fullscreen = ZenFullscreen::Off;
+            return;
+        }
+        match self.zen_fullscreen {
+            ZenFullscreen::Off => {
+                self.zen_fullscreen = ZenFullscreen::Active;
+                self.nav_notice = Some(("Zen Fullscreen · F to exit".to_owned(), self.frame_time));
+                self.nav.reveal_at(self.frame_time);
+            }
+            ZenFullscreen::Active => {
+                self.zen_fullscreen = ZenFullscreen::Off;
+                self.nav_notice = None;
+            }
+        }
+    }
+
     pub(super) fn toggle_zen_without_ctx(&mut self) {
         match self.nav_mode {
             NavMode::Off => {
@@ -347,6 +374,7 @@ impl crate::ui::ReviewApp {
             }
             NavMode::Zen => {
                 self.nav_mode = NavMode::Off;
+                self.zen_fullscreen = ZenFullscreen::Off;
                 self.nav.exit_zen();
                 self.nav_notice = None;
             }
@@ -499,6 +527,7 @@ impl crate::ui::ReviewApp {
                     egui::Key::K if plain => Some(Cmd::NavKey(NavKey::K)),
                     egui::Key::L if plain => Some(Cmd::NavKey(NavKey::L)),
                     egui::Key::V if plain => Some(Cmd::NavKey(NavKey::V)),
+                    egui::Key::F if plain => Some(Cmd::ToggleZenFullscreen),
                     egui::Key::Tab if plain => Some(Cmd::NavKey(NavKey::Tab)),
                     egui::Key::Tab if shift_only => Some(Cmd::NavKey(NavKey::ShiftTab)),
                     egui::Key::G if shift_only => Some(Cmd::NavKey(NavKey::Bottom)),
@@ -549,6 +578,47 @@ impl crate::ui::ReviewApp {
         if let Some(effect) = effect {
             self.apply_nav_effect(effect, now);
         }
+    }
+
+    /// Paints a compact floating exit pill in the upper-right corner while Zen Fullscreen hides
+    /// the top bar and sidebars.
+    pub(super) fn paint_zen_fullscreen_chip(
+        ui: &mut egui::Ui,
+        area: egui::Rect,
+        cmds: &mut Vec<Cmd>,
+    ) {
+        let chip_pos = egui::pos2(area.right() - 12.0, area.top() + 8.0);
+        egui::Area::new(egui::Id::unique("zen-fullscreen-chip"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(chip_pos)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_rgba_unmultiplied(18, 22, 30, 215))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        egui::Color32::from_rgba_unmultiplied(110, 175, 255, 130),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        let resp = ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("Zen Fullscreen · F")
+                                        .size(11.5)
+                                        .color(egui::Color32::from_rgb(215, 232, 255)),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Exit Zen Fullscreen (F) · Exit Zen mode (Alt+Z)");
+                        if resp.clicked() {
+                            cmds.push(Cmd::ToggleZenFullscreen);
+                        }
+                    });
+            });
     }
 
     pub(super) fn paint_nav_map(
@@ -848,6 +918,7 @@ mod tests {
     use crate::ui::DiffMode;
     use crate::ui::NavMode;
     use crate::ui::ReviewApp;
+    use crate::ui::ZenFullscreen;
     use crate::ui::commits::CommitClick;
     use crate::ui::fixtures::file_session;
     use crate::ui::fixtures::regions_diff;
@@ -1147,5 +1218,119 @@ mod tests {
         assert!(left.right() < right.left(), "left and right panes disjoint");
         assert!((left.left() - viewport.left()).abs() < 0.5);
         assert!((right.right() - viewport.right()).abs() < 0.5);
+    }
+
+    #[test]
+    fn f_toggles_zen_fullscreen_only_while_zen_mode_is_active() {
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+        let ctx = egui::Context::default();
+
+        // Plain F outside Zen mode is ignored.
+        let mut cmds = Vec::new();
+        let f_input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(f_input.clone(), |ui| {
+            app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+        });
+        output.textures_delta.clear();
+        assert!(cmds.is_empty());
+        assert!(!app.is_zen_fullscreen());
+
+        // Plain F inside Zen mode emits ToggleZenFullscreen; Ctrl+F does not.
+        app.nav_mode = NavMode::Zen;
+        let ctrl_f_input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::F,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(ctrl_f_input, |ui| {
+            app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+        });
+        output.textures_delta.clear();
+        assert!(cmds.is_empty(), "Ctrl+F stays reserved for Find");
+
+        let mut output = ctx.run_ui(f_input, |ui| {
+            app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+        });
+        output.textures_delta.clear();
+        assert_eq!(cmds.len(), 1);
+        assert!(matches!(cmds[0], Cmd::ToggleZenFullscreen));
+
+        app.apply(cmds.remove(0));
+        assert!(app.is_zen_fullscreen());
+        assert_eq!(app.zen_fullscreen, ZenFullscreen::Active);
+
+        // Exiting Zen mode automatically leaves Zen Fullscreen.
+        app.toggle_zen_without_ctx();
+        assert_eq!(app.nav_mode, NavMode::Off);
+        assert_eq!(app.zen_fullscreen, ZenFullscreen::Off);
+        assert!(!app.is_zen_fullscreen());
+    }
+
+    #[test]
+    fn zen_fullscreen_hides_top_bar_and_sidebars_while_preserving_panel_state() {
+        let mut app = test_app();
+        app.explain_ui.open = true;
+        app.sidebar_width = 290.0;
+        app.explain_width = 370.0;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+
+        // Normal Zen frame paints top bar, left sidebar, and right Explain handle.
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(1.0),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input.clone(), |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+        assert!(
+            app.left_handle_x > 100.0,
+            "left sidebar visible before fullscreen"
+        );
+        assert!(
+            app.explain_handle_x.is_some(),
+            "right Explain sidebar visible before fullscreen"
+        );
+
+        // Enter Zen Fullscreen: top bar, left sidebar, and right sidebar hide; state preserved.
+        app.toggle_zen_fullscreen();
+        assert!(app.is_zen_fullscreen());
+        let mut output = ctx.run_ui(input.clone(), |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+        assert!(
+            app.left_handle_x <= 1.0,
+            "left sidebar hidden in Zen Fullscreen: {}",
+            app.left_handle_x
+        );
+        assert_eq!(
+            app.explain_handle_x, None,
+            "right Explain sidebar hidden in Zen Fullscreen"
+        );
+        assert!(app.explain_ui.open, "Explain open state preserved");
+        assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
+        assert!((app.explain_width - 370.0).abs() < f32::EPSILON);
+
+        // Exit Zen Fullscreen: three-column layout restores immediately.
+        app.toggle_zen_fullscreen();
+        assert!(!app.is_zen_fullscreen());
+        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+        assert!(app.left_handle_x > 100.0);
+        assert!(app.explain_handle_x.is_some());
     }
 }

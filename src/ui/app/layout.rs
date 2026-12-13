@@ -28,6 +28,15 @@ pub(super) enum ExplainColumn {
     Expanded,
 }
 
+/// Give the center diff/file column the entire viewport width during Zen Fullscreen.
+pub(super) fn zen_fullscreen_widths(total: f32) -> ColumnWidths {
+    ColumnWidths {
+        left: 0.0,
+        center: total.max(0.0),
+        right: 0.0,
+    }
+}
+
 /// Partition the area under the top bar into three columns that share edges and do not overlap.
 pub(super) fn column_widths(
     total: f32,
@@ -203,6 +212,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn zen_fullscreen_gives_center_full_width_with_no_sidebars() {
+        let total = 1680.0;
+        let full = super::zen_fullscreen_widths(total);
+        assert!(full.left < 1.0);
+        assert!((full.center - total).abs() < 1.0);
+        assert!(full.right < 1.0);
+        let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(total, 800.0));
+        let rects = super::column_rects(area, &full);
+        assert!(rects.center.left() <= area.left() + 0.5);
+        assert!(rects.center.right() >= area.right() - 0.5);
+        assert!(rects.left.width() < 0.5);
+        assert!(rects.right.width() < 0.5);
     }
 
     #[test]

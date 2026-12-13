@@ -108,6 +108,7 @@ impl super::ReviewApp {
             open_generation: 0,
             repaint_ctx: None,
             nav_mode: super::NavMode::Off,
+            zen_fullscreen: super::ZenFullscreen::Off,
             nav: super::nav::NavState::new(),
             nav_notice: None,
             nav_line_pulse: None,
@@ -153,11 +154,21 @@ impl super::ReviewApp {
                 if ui
                     .add(zen_button)
                     .on_hover_text(
-                        "Toggle Zen keyboard navigation (H/J/K/L, Tab/Shift+Tab, V) — Alt+Z or Ctrl+Shift+Z",
+                        "Toggle Zen keyboard navigation (H/J/K/L, Tab/Shift+Tab, V, F) — Alt+Z or Ctrl+Shift+Z",
                     )
                     .clicked()
                 {
                     cmds.push(Cmd::ToggleZen);
+                }
+                if zen_active
+                    && ui
+                        .button("Fullscreen")
+                        .on_hover_text(
+                            "Enter Zen Fullscreen — hides top bar and sidebars (F)",
+                        )
+                        .clicked()
+                {
+                    cmds.push(Cmd::ToggleZenFullscreen);
                 }
             }
         });
@@ -571,6 +582,18 @@ impl super::ReviewApp {
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
     ) -> Option<super::IdentHit> {
+        if self.is_zen_fullscreen() {
+            let widths = layout::zen_fullscreen_widths(area.width());
+            let rects = column_rects(area, &widths);
+            self.left_handle_x = area.left();
+            self.explain_handle_x = None;
+            self.global_search.input_focused = false;
+            self.occurrence = None;
+            let (hit, _) =
+                self.paint_center_column(ui, rects.center, scroll_line, pulse, open_path, cmds);
+            ui.advance_cursor_after_rect(area);
+            return hit;
+        }
         let explain = if self.explain_ui.open && self.explain_ui.expanded {
             layout::ExplainColumn::Expanded
         } else if self.explain_ui.open {
@@ -983,7 +1006,10 @@ impl super::ReviewApp {
         // Capture Zen navigation keys (including Tab/Shift+Tab) before any widget paints so
         // egui's Tab focus traversal never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ui.ctx(), &mut cmds);
-        egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
+        let zen_fullscreen = self.is_zen_fullscreen();
+        if !zen_fullscreen {
+            egui::Panel::top("top").show(ui, |ui| self.top_bar(ui, &mut cmds));
+        }
         if let Some((title, stage, fraction)) = self
             .open_wait
             .as_ref()
@@ -1022,6 +1048,9 @@ impl super::ReviewApp {
             &mut cmds,
         );
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
+        if zen_fullscreen {
+            Self::paint_zen_fullscreen_chip(ui, area, &mut cmds);
+        }
         self.paint_nav_map(ui, area, &mut cmds);
         for cmd in cmds {
             if matches!(cmd, Cmd::ToggleZen) {
