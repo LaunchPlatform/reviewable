@@ -1923,7 +1923,7 @@ mod tests {
         let lines: Vec<String> = (1..=120).map(|n| format!("let line_{n} = {n};")).collect();
         app.session.as_mut().expect("session").center = Center::File {
             path: "src/lib.rs".to_owned(),
-            lines,
+            lines: lines.into(),
             truncated: false,
         };
         app.apply_nav_key(NavKey::L, 1.0);
@@ -2080,6 +2080,12 @@ mod tests {
 
         let mut app = ReviewApp::new(Some(temp.display().to_string()));
         let ctx = egui::Context::default();
+        let open_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.open_wait.is_some() && std::time::Instant::now() < open_deadline {
+            app.poll_open(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.poll_open(&ctx);
 
         // Active branch and base branch stats are seeded immediately on open.
         let session = app.session.as_ref().expect("session opened");
