@@ -600,7 +600,7 @@ pub(super) fn split_spans<'a>(
                 Some(LineKind::Removed | LineKind::Context) => row.left_no,
                 Some(LineKind::Added | LineKind::Hunk) | None => None,
             },
-            tokens: side_tokens(row.left_kind, row.left_no, new_side, old_side),
+            tokens: left_split_tokens(row, new_side, old_side),
         },
         Span {
             kind: row.right_kind,
@@ -610,20 +610,29 @@ pub(super) fn split_spans<'a>(
                 Some(LineKind::Removed | LineKind::Hunk) | None => None,
                 Some(LineKind::Added | LineKind::Context) => row.right_no,
             },
-            tokens: side_tokens(row.right_kind, row.right_no, new_side, old_side),
+            tokens: right_split_tokens(row, new_side),
         },
     ]
 }
 
-pub(super) fn side_tokens<'a>(
-    kind: Option<LineKind>,
-    no: Option<u32>,
+fn left_split_tokens<'a>(
+    row: &SplitRow,
     new_side: Option<&'a Highlighted>,
     old_side: Option<&'a Highlighted>,
 ) -> &'a [TokenSpan] {
-    match kind {
-        Some(LineKind::Removed) => line_tokens(old_side, no),
-        Some(LineKind::Added | LineKind::Context) => line_tokens(new_side, no),
+    match row.left_kind {
+        Some(LineKind::Removed) => line_tokens(old_side, row.left_no),
+        Some(LineKind::Context) => old_side.map_or_else(
+            || line_tokens(new_side, row.right_no),
+            |hl| line_tokens(Some(hl), row.left_no),
+        ),
+        _ => &[],
+    }
+}
+
+fn right_split_tokens<'a>(row: &SplitRow, new_side: Option<&'a Highlighted>) -> &'a [TokenSpan] {
+    match row.right_kind {
+        Some(LineKind::Added | LineKind::Context) => line_tokens(new_side, row.right_no),
         _ => &[],
     }
 }
