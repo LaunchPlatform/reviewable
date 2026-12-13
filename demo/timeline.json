@@ -1,111 +1,109 @@
 {
-  "duration_s": 28.5,
+  "duration_s": 20.5,
   "fps": 30,
   "height": 1080,
-  "key_hold_s": 0.45,
-  "music_offset_s": 8.0,
-  "music_volume": 0.2,
+  "key_hold_s": 0.5,
   "scenes": [
     {
       "actions": [
         {
-          "at_s": 0.4,
+          "at_s": 0.1,
           "kind": "click",
-          "x": 1102,
-          "y": 52
+          "x": 1104,
+          "y": 55
         }
       ],
       "caption": "Open a local repository. The review branch diff is already on screen.",
       "card": false,
-      "duration_s": 3.0,
+      "duration_s": 1.0,
       "extras": [],
       "feature": "open-diff",
       "id": "open-the-diff",
       "screenshot": "01-open-the-diff.png",
       "start_s": 0.0,
-      "still_at_s": 1.6
+      "still_at_s": 0.65
     },
     {
       "actions": [
         {
-          "at_s": 3.3,
+          "at_s": 1.2,
           "kind": "move",
-          "x": 440,
+          "x": 434,
           "y": 131
         },
         {
-          "at_s": 3.8,
+          "at_s": 1.7,
           "kind": "click",
-          "x": 470,
-          "y": 105
+          "x": 463,
+          "y": 106
         }
       ],
       "caption": "Call path to here draws every caller of this function.",
       "card": false,
-      "duration_s": 3.5,
+      "duration_s": 2.0,
       "extras": [],
       "feature": "call-path",
       "id": "call-path",
       "screenshot": "02-call-path.png",
-      "start_s": 3.0,
-      "still_at_s": 4.8
+      "start_s": 1.0,
+      "still_at_s": 2.4
     },
     {
       "actions": [
         {
-          "at_s": 6.8,
+          "at_s": 3.2,
           "kind": "move",
           "x": 1740,
-          "y": 284
+          "y": 285
         },
         {
-          "at_s": 7.2,
+          "at_s": 3.6,
           "kind": "click",
           "x": 1740,
-          "y": 284
+          "y": 285
         },
         {
-          "at_s": 8.2,
+          "at_s": 4.45,
           "kind": "move",
           "x": 1834,
-          "y": 324
+          "y": 321
         },
         {
-          "at_s": 8.7,
+          "at_s": 5.2,
           "kind": "click",
           "x": 1834,
-          "y": 324
+          "y": 321
         }
       ],
       "caption": "Click an edge to land on the next call site.",
       "card": false,
-      "duration_s": 4.5,
+      "duration_s": 3.0,
       "extras": [],
       "feature": "call-sites",
       "id": "call-sites",
       "screenshot": "03-call-sites.png",
-      "start_s": 6.5,
-      "still_at_s": 9.7
+      "start_s": 3.0,
+      "still_at_s": 5.6
     },
     {
       "actions": [
         {
-          "at_s": 11.3,
+          "at_s": 6.2,
           "key": "Alt+Z",
           "kind": "key"
         },
         {
-          "at_s": 12.0,
+          "at_s": 7.15,
           "key": "J",
           "kind": "key"
         },
         {
-          "at_s": 12.5,
+          "at_s": 8.1,
           "key": "K",
           "kind": "key"
         },
         {
-          "at_s": 13.0,
+          "at_s": 9.05,
           "key": "L",
           "kind": "key"
         }
@@ -117,92 +115,92 @@
       "feature": "zen-nav",
       "id": "zen-nav",
       "screenshot": "04-zen-nav.png",
-      "start_s": 11.0,
-      "still_at_s": 13.3
+      "start_s": 6.0,
+      "still_at_s": 9.4
     },
     {
       "actions": [
         {
-          "at_s": 15.3,
+          "at_s": 10.2,
           "key": "Alt+Left",
           "kind": "key"
         },
         {
-          "at_s": 16.1,
+          "at_s": 11.15,
           "key": "Alt+Right",
           "kind": "key"
         }
       ],
       "caption": "Alt+Left and Alt+Right walk this tab's jump history.",
       "card": false,
-      "duration_s": 2.5,
+      "duration_s": 2.0,
       "extras": [],
       "feature": "jump-history",
       "id": "jump-history",
       "screenshot": "05-jump-history.png",
-      "start_s": 15.0,
-      "still_at_s": 16.4
+      "start_s": 10.0,
+      "still_at_s": 11.5
     },
     {
       "actions": [
         {
-          "at_s": 17.8,
+          "at_s": 12.2,
           "kind": "move",
-          "x": 492,
+          "x": 500,
           "y": 131
         }
       ],
       "caption": "Hover a name. Every use of that symbol lights up.",
       "card": false,
-      "duration_s": 2.5,
+      "duration_s": 1.5,
       "extras": [],
       "feature": "variable-highlight",
       "id": "variable-hover",
       "screenshot": "06-variable-hover.png",
-      "start_s": 17.5,
-      "still_at_s": 18.7
+      "start_s": 12.0,
+      "still_at_s": 12.8
     },
     {
       "actions": [
         {
-          "at_s": 20.3,
+          "at_s": 13.7,
           "kind": "right_click",
-          "x": 492,
+          "x": 500,
           "y": 131
         },
         {
-          "at_s": 21.3,
+          "at_s": 14.5,
           "kind": "click",
-          "x": 607,
-          "y": 243
+          "x": 614,
+          "y": 242
         },
         {
-          "at_s": 22.2,
+          "at_s": 15.35,
           "kind": "right_click",
-          "x": 548,
-          "y": 131
+          "x": 598,
+          "y": 130
         },
         {
-          "at_s": 22.8,
+          "at_s": 16.1,
           "kind": "click",
-          "x": 682,
-          "y": 243
+          "x": 732,
+          "y": 241
         }
       ],
       "caption": "Keep highlight pins a color on that symbol.",
       "card": false,
-      "duration_s": 5.0,
+      "duration_s": 3.5,
       "extras": [
         {
-          "at_s": 20.8,
+          "at_s": 14.2,
           "filename": "07-keep-highlight-menu.png"
         }
       ],
       "feature": "color-labels",
       "id": "color-labels",
       "screenshot": "07-color-labels.png",
-      "start_s": 20.0,
-      "still_at_s": 23.8
+      "start_s": 13.5,
+      "still_at_s": 16.7
     },
     {
       "actions": [],
@@ -213,8 +211,8 @@
       "feature": "coming-soon",
       "id": "coming-soon",
       "screenshot": "08-coming-soon.png",
-      "start_s": 25.0,
-      "still_at_s": 26.2
+      "start_s": 17.0,
+      "still_at_s": 18.2
     }
   ],
   "source": "scenes.md",

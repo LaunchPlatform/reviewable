@@ -28,7 +28,7 @@ The same command overwrites:
 
 Stills are frames of the finished video, so a scene that shows keys includes the keystroke overlay. The coming-soon card is `08-coming-soon.png`.
 
-Check the script, the timeline, and the music license without a display:
+Check the script and the timeline without a display:
 
 ```bash
 uv run python -m reviewable_demo --check
@@ -56,27 +56,27 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 
 | Scene | Seconds | Feature |
 | --- | ---: | --- |
-| open-the-diff | 3.0 | Open the local diff and choose Names only |
-| call-path | 3.5 | Call path to here |
-| call-sites | 4.5 | Click an edge, then the path arrow, to cycle call sites |
+| open-the-diff | 1.0 | Open the local diff and choose Names only |
+| call-path | 2.0 | Call path to here |
+| call-sites | 3.0 | Click an edge, then the path arrow, to cycle call sites |
 | zen-nav | 4.0 | Zen mode, the nav map, and Alt+Z, J, K, L |
-| jump-history | 2.5 | Alt+Left and Alt+Right |
-| variable-hover | 2.5 | Hover highlight for one symbol |
-| color-labels | 5.0 | Keep highlight color boxes |
+| jump-history | 2.0 | Alt+Left and Alt+Right |
+| variable-hover | 1.5 | Hover highlight for one symbol |
+| color-labels | 3.5 | Keep highlight color boxes |
 | coming-soon | 3.5 | Explain code and deeper LLM help, coming soon |
 
-The total is 28.5 seconds. The hard cap in the producer is 60 seconds. A pressed key stays on screen for 0.45 seconds, which is long enough to read the chord and short enough that the next key does not stack on it.
+The total is 20.5 seconds. The hard cap in the producer is 60 seconds. A pressed key stays on screen for 0.5 seconds. The next key follows about one second later, so the nav map or the view can move and the chords do not stack.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 
-## Music
+## Soundtrack
 
-Uptempo atmospheric electronic tune by obscure music. Source: https://opengameart.org/content/uptempo-atmospheric-electronic-tune. The page lists the license as CC0 and says the piece is released under public domain. The file is `music/uptempo-atmospheric.mp3`, the unmodified recording from that page. `music/LICENSE` has the CC0 1.0 text and the SHA256. Attribution is not required, so the end card has no music credit. Playback starts at 8 seconds on every run, after the opening fade, looped under the captions at volume 0.2.
+The video is silent. Music will be added later. The producer does not mix a soundtrack, and this directory ships no audio file.
 
 ## Residual variance
 
-Pixel-identical output across machines is not required. Font hinting, egui animation frames, symbol-index timing, and the X11 grab can differ by a frame. The grab encodes with libx264 ultrafast so the capture stays on the action clock instead of falling behind it. The scene order, durations, keystrokes, click targets, music offset, and ffmpeg graph come from the scene file. There is no random sleep in the timeline. The producer waits for the X socket and the Reviewable window before the grab. It then drops every grab frame from before the action clock, so the finished file does not open on a frozen startup frame.
+Pixel-identical output across machines is not required. Font hinting, egui animation frames, symbol-index timing, and the X11 grab can differ by a frame. The grab encodes with libx264 ultrafast so the capture stays on the action clock instead of falling behind it. The scene order, durations, keystrokes, click targets, and ffmpeg graph come from the scene file. There is no random sleep in the timeline. The producer waits for the X socket and the Reviewable window before the grab. It then drops every grab frame from before the action clock, so the finished file does not open on a frozen startup frame.
 
 ## Example
 
-`example/base` is the `main` commit. `example/review` is the `review` branch. `price_order` calls `tax_for` twice. `place_order` and `preview_invoice` call `price_order`. `tax.py` is a second changed file so J and K have somewhere to move. The files are pinned in this repo. The producer does not clone anything.
+`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a tiny egui app named Lane. It is not part of the Reviewable Cargo workspace, and the producer does not compile it. `price_order` calls `tax_cents` twice. `place_order` and `preview_total` call `price_order`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.

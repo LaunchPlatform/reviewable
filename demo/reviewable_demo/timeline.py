@@ -6,7 +6,7 @@ from .script import Script
 from .script import ScriptError
 
 HARD_CAP_S = 60.0
-TARGET_MIN_S = 25.0
+TARGET_MIN_S = 18.0
 TARGET_MAX_S = 45.0
 
 
@@ -51,8 +51,6 @@ def build_timeline(script: Script) -> dict:
         "fps": header.fps,
         "height": header.height,
         "key_hold_s": header.key_hold_s,
-        "music_offset_s": header.music_offset_s,
-        "music_volume": header.music_volume,
         "scenes": scenes,
         "source": "scenes.md",
         "width": header.width,

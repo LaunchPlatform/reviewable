@@ -24,7 +24,7 @@ def prepare_example(dest: Path) -> Path:
     _git(dest, ["config", "user.name", AUTHOR])
     _git(dest, ["config", "user.email", EMAIL])
     _git(dest, ["add", "."])
-    _commit(dest, "Base billing", DATE_BASE)
+    _commit(dest, "Base lane total", DATE_BASE)
     _git(dest, ["switch", "-c", "review"])
     _copy_tree(EXAMPLE_REVIEW, dest)
     _git(dest, ["add", "-A"])

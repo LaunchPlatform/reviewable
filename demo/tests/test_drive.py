@@ -61,10 +61,18 @@ def test_example_repo_checks_out_review_with_the_discount(tmp_path):
         text=True,
     ).strip()
     assert branch == "review"
+    names = subprocess.check_output(
+        ["git", "diff", "--name-only", "main...review"],
+        cwd=repo,
+        text=True,
+    )
+    assert "src/main.rs" in names
+    assert "src/summary.rs" in names
+    assert "src/theme.rs" not in names
     diff = subprocess.check_output(
-        ["git", "diff", "main...review", "--", "src/billing/checkout.py"],
+        ["git", "diff", "main...review", "--", "src/main.rs"],
         cwd=repo,
         text=True,
     )
     assert "apply_discount" in diff
-    assert "tax_for(" in diff
+    assert "tax_cents(" in diff

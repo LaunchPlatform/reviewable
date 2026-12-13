@@ -2,7 +2,6 @@
 
 from pathlib import Path
 import argparse
-import hashlib
 import os
 import shutil
 import subprocess
@@ -34,7 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Check the scene script, timeline, and music license, then exit.",
+        help="Check the scene script and timeline, then exit.",
     )
     parser.add_argument(
         "--write-timeline",
@@ -50,10 +49,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Wrote {paths.TIMELINE}")
             return 0
         _require_timeline_match(timeline)
-        verify_license()
+        assert_no_music()
         if args.check:
             total = timeline["duration_s"]
-            print(f"Scene script, timeline, and music license match ({total:.0f}s).")
+            print(f"Scene script and timeline match ({total:.1f}s). The video is silent.")
             return 0
         binary = require_app()
         font = find_font(os.environ.get("REVIEWABLE_DEMO_FONT"))
@@ -93,7 +92,7 @@ def produce(binary: Path, font: Path, timeline: dict):
                 "No screenshots or video were written."
             )
         final = paths.OUTPUT / "reviewable-demo.mp4"
-        _run(ffmpeg_command(raw, paths.MUSIC, timeline, font, final, trim_s))
+        _run(ffmpeg_command(raw, timeline, font, final, trim_s))
         _extract_stills(final, timeline)
         print(f"Wrote {final}")
         print(f"Wrote stills in {paths.SCREENSHOTS}")
@@ -110,22 +109,21 @@ def produce(binary: Path, font: Path, timeline: dict):
             xvfb.terminate()
 
 
-def verify_license():
-    if not paths.LICENSE.is_file():
-        raise ScriptError("demo/music/LICENSE is missing")
-    if not paths.MUSIC.is_file():
-        raise ScriptError(f"{paths.MUSIC.name} is missing from demo/music")
-    text = paths.LICENSE.read_text(encoding="utf-8")
-    if "CC0 1.0" not in text:
-        raise ScriptError("demo/music/LICENSE does not include the CC0 1.0 text")
-    if "https://opengameart.org/content/uptempo-atmospheric-electronic-tune" not in text:
-        raise ScriptError("demo/music/LICENSE is missing the source URL")
-    if "Attribution is not required" not in text:
-        raise ScriptError("demo/music/LICENSE must state whether attribution is required")
-    digest = hashlib.sha256(paths.MUSIC.read_bytes()).hexdigest()
-    recorded = paths.SHA256_FILE.read_text(encoding="utf-8").split()[0]
-    if digest != recorded or digest not in text:
-        raise ScriptError("The music file does not match the SHA256 recorded next to it")
+_AUDIO_SUFFIXES = {".mp3", ".wav", ".ogg", ".flac", ".m4a", ".aac"}
+_SKIP_DIRS = {"work", "output", ".venv", "__pycache__", ".pytest_cache"}
+
+
+def assert_no_music():
+    """The kit ships no soundtrack. Music is added later, outside this repo."""
+    found = [
+        str(path.relative_to(paths.ROOT))
+        for path in paths.ROOT.rglob("*")
+        if path.is_file()
+        and path.suffix.lower() in _AUDIO_SUFFIXES
+        and _SKIP_DIRS.isdisjoint(path.relative_to(paths.ROOT).parts)
+    ]
+    if found:
+        raise ScriptError(f"Demo music files must not be shipped: {', '.join(found)}")
 
 
 def _require_timeline_match(timeline: dict):

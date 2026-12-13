@@ -66,22 +66,11 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
                 "fontsize=36:fontcolor=white:box=1:boxcolor=black@0.8:boxborderw=18:"
                 f"x=36:y=96:enable='{_between(key_at, key_end)}'"
             )
-    video = "[0:v]" + ",".join(parts) + "[v]"
-    offset = float(timeline["music_offset_s"])
-    duration = float(timeline["duration_s"])
-    volume = float(timeline["music_volume"])
-    audio = (
-        f"[1:a]atrim=start={offset:.3f}:end={offset + duration:.3f},"
-        "asetpts=PTS-STARTPTS,"
-        f"volume={volume:.3f},"
-        "aformat=channel_layouts=stereo[a]"
-    )
-    return video + ";" + audio
+    return "[0:v]" + ",".join(parts) + "[v]"
 
 
 def ffmpeg_command(
     raw: Path,
-    music: Path,
     timeline: dict,
     font: Path,
     out: Path,
@@ -94,26 +83,17 @@ def ffmpeg_command(
     command.extend([
         "-i",
         str(raw),
-        "-stream_loop",
-        "-1",
-        "-i",
-        str(music),
         "-filter_complex",
         graph,
         "-map",
         "[v]",
-        "-map",
-        "[a]",
+        "-an",
         "-r",
         str(timeline["fps"]),
         "-c:v",
         "libx264",
         "-pix_fmt",
         "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "160k",
         "-t",
         f"{float(timeline['duration_s']):.3f}",
         "-movflags",

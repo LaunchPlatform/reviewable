@@ -12,8 +12,6 @@ _HEADER_KEYS = (
     "fps",
     "width",
     "height",
-    "music_offset_s",
-    "music_volume",
     "key_hold_s",
 )
 _SCENE_KEYS = ("id", "duration_s", "feature", "screenshot", "still_at", "caption")
@@ -28,8 +26,6 @@ class Header:
     fps: int
     width: int
     height: int
-    music_offset_s: float
-    music_volume: float
     key_hold_s: float
 
 
@@ -104,8 +100,6 @@ def _parse_header(block: str) -> Header:
         fps=_positive_int(fields["fps"], "fps"),
         width=_positive_int(fields["width"], "width"),
         height=_positive_int(fields["height"], "height"),
-        music_offset_s=_non_negative(fields["music_offset_s"], "music_offset_s"),
-        music_volume=_non_negative(fields["music_volume"], "music_volume"),
         key_hold_s=_positive(fields["key_hold_s"], "key_hold_s"),
     )
 
@@ -232,13 +226,6 @@ def _positive(value: str, label: str) -> float:
     number = float(value)
     if number <= 0:
         raise ScriptError(f"{label} must be positive")
-    return number
-
-
-def _non_negative(value: str, label: str) -> float:
-    number = float(value)
-    if number < 0:
-        raise ScriptError(f"{label} must be zero or positive")
     return number
 
 

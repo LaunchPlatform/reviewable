@@ -22,7 +22,7 @@ def test_committed_script_stays_inside_the_target_and_under_the_cap():
     total = duration_s(script)
     assert TARGET_MIN_S <= total <= TARGET_MAX_S
     assert total <= HARD_CAP_S
-    assert total == 28.5
+    assert total == 20.5
 
 
 def test_timeline_file_matches_the_scene_script():
@@ -66,15 +66,13 @@ def test_zen_keys_are_the_overlay_inputs(tmp_path):
     coming = next(scene for scene in timeline["scenes"] if scene["id"] == "coming-soon")
     assert (tmp_path / "coming-soon-caption.txt").read_text(encoding="utf-8") == coming["caption"]
     assert r"between(t\," in graph
-    offset = float(timeline["music_offset_s"])
-    assert f"atrim=start={offset:.3f}" in graph
-    assert offset == 8
-    assert "volume=0.200" in graph
+    assert "atrim=" not in graph
+    assert "[a]" not in graph
 
 
 def test_unknown_key_and_escaped_screenshot_name_are_rejected():
     text = (ROOT / "scenes.md").read_text(encoding="utf-8")
     with pytest.raises(ScriptError):
-        parse_script(text.replace("key: 0.3 Alt+Z", "key: 0.3 Alt+Q"))
+        parse_script(text.replace("key: 0.2 Alt+Z", "key: 0.2 Alt+Q"))
     with pytest.raises(ScriptError):
         parse_script(text.replace("01-open-the-diff.png", "../01-open-the-diff.png", 1))
