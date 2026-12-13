@@ -1,0 +1,283 @@
+//! Code mini-map stories: unified diff, split two-bar diff, large file with tiny hunks,
+//! read-only file, and async loading state.
+
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use super::Story;
+use super::StoryState;
+use crate::diff::DiffLayout;
+use crate::diff::parse_unified;
+use crate::ui::minimap::MinimapData;
+use crate::ui::minimap::MinimapEvent;
+use crate::ui::minimap::MinimapInput;
+use crate::ui::minimap::MinimapLoadState;
+use crate::ui::minimap::MinimapMode;
+use crate::ui::minimap::MinimapProps;
+use crate::ui::minimap::MinimapTextureCache;
+use crate::ui::minimap::MinimapViewport;
+use crate::ui::minimap::build_minimap;
+
+const GROUP: &str = "Mini-map";
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        Story {
+            group: GROUP,
+            name: "Unified diff",
+            make: || Box::new(Fixture::diff(DiffLayout::Unified, DiffSize::Medium)),
+        },
+        Story {
+            group: GROUP,
+            name: "Split diff (two bars)",
+            make: || Box::new(Fixture::diff(DiffLayout::Split, DiffSize::Medium)),
+        },
+        Story {
+            group: GROUP,
+            name: "Large file with tiny hunks",
+            make: || Box::new(Fixture::diff(DiffLayout::Unified, DiffSize::Large)),
+        },
+        Story {
+            group: GROUP,
+            name: "Read-only file",
+            make: || Box::new(Fixture::file()),
+        },
+        Story {
+            group: GROUP,
+            name: "Loading",
+            make: || Box::new(Fixture::loading()),
+        },
+    ]
+}
+
+#[derive(Clone, Copy)]
+enum DiffSize {
+    Medium,
+    Large,
+}
+
+struct Fixture {
+    mode: MinimapMode,
+    data: Option<MinimapData>,
+    load_state: MinimapLoadState,
+    cache: MinimapTextureCache,
+    scroll_fraction: f32,
+    active_hunk_line: u32,
+    last_event: String,
+}
+
+impl Fixture {
+    fn diff(layout: DiffLayout, size: DiffSize) -> Self {
+        let diff_text = match size {
+            DiffSize::Medium => medium_diff(),
+            DiffSize::Large => large_diff(),
+        };
+        let parsed = Arc::new(parse_unified(&diff_text));
+        let (old_src, new_src) = reconstructed_sides(&parsed);
+        let new_side =
+            crate::highlight::highlight_source("src/minimap_demo.rs", &new_src).map(Arc::new);
+        let old_side =
+            crate::highlight::highlight_source("src/minimap_demo.rs", &old_src).map(Arc::new);
+        let cancel = AtomicBool::new(false);
+        let data = build_minimap(
+            1,
+            &MinimapInput::Diff {
+                parsed,
+                layout,
+                new_side,
+                old_side,
+            },
+            &cancel,
+        );
+        let mode = match layout {
+            DiffLayout::Unified => MinimapMode::Single,
+            DiffLayout::Split => MinimapMode::Split,
+        };
+        Self {
+            mode,
+            data,
+            load_state: MinimapLoadState::Idle,
+            cache: MinimapTextureCache::default(),
+            scroll_fraction: 0.15,
+            active_hunk_line: 0,
+            last_event: "Click a hunk or drag the rail.".to_owned(),
+        }
+    }
+
+    fn file() -> Self {
+        let mut src = String::new();
+        for i in 0..160 {
+            let _ = writeln!(
+                src,
+                "pub fn handler_{i}(value: usize) -> usize {{ value + {i} }}"
+            );
+        }
+        let lines: Arc<[String]> = Arc::from(src.lines().map(str::to_owned).collect::<Vec<_>>());
+        let colored = crate::highlight::highlight_source("src/handlers.rs", &src).map(Arc::new);
+        let cancel = AtomicBool::new(false);
+        let data = build_minimap(2, &MinimapInput::File { lines, colored }, &cancel);
+        Self {
+            mode: MinimapMode::Single,
+            data,
+            load_state: MinimapLoadState::Idle,
+            cache: MinimapTextureCache::default(),
+            scroll_fraction: 0.25,
+            active_hunk_line: 0,
+            last_event: "Click or drag to scroll.".to_owned(),
+        }
+    }
+
+    fn loading() -> Self {
+        Self {
+            mode: MinimapMode::Split,
+            data: None,
+            load_state: MinimapLoadState::Loading,
+            cache: MinimapTextureCache::default(),
+            scroll_fraction: 0.0,
+            active_hunk_line: 0,
+            last_event: "Generating mini-map in background…".to_owned(),
+        }
+    }
+}
+
+impl StoryState for Fixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let total_rows = self
+            .data
+            .as_ref()
+            .map_or(100, |data| data.total_rows.max(1));
+        let visible_frac = (24.0 / crate::count_f32(total_rows)).clamp(0.05, 1.0);
+        let top_frac = (self.scroll_fraction * (1.0 - visible_frac)).clamp(0.0, 1.0);
+        let bottom_frac = (top_frac + visible_frac).clamp(top_frac, 1.0);
+
+        ui.horizontal(|ui| {
+            let frame_rect = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(crate::ui::minimap::widget_width(self.mode), 460.0),
+            );
+            let mut rail_ui = ui.new_child(egui::UiBuilder::new().max_rect(frame_rect));
+            let props = MinimapProps {
+                mode: self.mode,
+                data: self.data.as_ref(),
+                load_state: self.load_state,
+                viewport: Some(MinimapViewport {
+                    top_frac,
+                    bottom_frac,
+                }),
+                active_hunk_line: self.active_hunk_line,
+                hunk_flash: 0.0,
+            };
+            if let Some(event) = crate::ui::minimap::show(&mut rail_ui, &props, &mut self.cache) {
+                match event {
+                    MinimapEvent::JumpToHunk { line, row, .. } => {
+                        self.active_hunk_line = line;
+                        self.scroll_fraction = (crate::count_f32(crate::idx(row))
+                            / crate::count_f32(total_rows))
+                        .clamp(0.0, 1.0);
+                        self.last_event = format!("Jumped to hunk at line {line} (row {row})");
+                    }
+                    MinimapEvent::ScrollToRow(row) => {
+                        self.scroll_fraction = (crate::count_f32(crate::idx(row))
+                            / crate::count_f32(total_rows))
+                        .clamp(0.0, 1.0);
+                        self.last_event = format!("Scrolled to row {row}");
+                    }
+                    MinimapEvent::ScrubFraction(frac) => {
+                        self.scroll_fraction = frac;
+                        self.last_event = format!("Scrubbed to {:.0}%", frac * 100.0);
+                    }
+                    MinimapEvent::Cancel => {
+                        self.load_state = MinimapLoadState::Idle;
+                        "Cancelled mini-map generation.".clone_into(&mut self.last_event);
+                    }
+                }
+            }
+            ui.advance_cursor_after_rect(frame_rect);
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.label(&self.last_event);
+                ui.label(format!("active hunk line: {}", self.active_hunk_line));
+            });
+        });
+    }
+}
+
+fn medium_diff() -> String {
+    let mut diff = String::from("@@ -1,90 +1,106 @@\n");
+    for i in 0..12 {
+        let _ = writeln!(diff, " fn init_{i}() {{ let base = {i}; }}");
+    }
+    for i in 0..10 {
+        let _ = writeln!(
+            diff,
+            "+pub fn added_feature_{i}(x: u32) -> u32 {{ x + {i} }}"
+        );
+    }
+    for i in 12..34 {
+        let _ = writeln!(diff, " fn keep_{i}() {{ let mid = \"ok\"; }}");
+    }
+    for i in 0..8 {
+        let _ = writeln!(diff, "-fn legacy_code_{i}() {{ panic!(\"old {i}\"); }}");
+    }
+    for i in 34..60 {
+        let _ = writeln!(diff, " fn steady_{i}(flag: u8) -> u8 {{ flag }}");
+    }
+    for i in 0..5 {
+        let _ = writeln!(diff, "-let old_value_{i} = {i} * 2;");
+    }
+    for i in 0..19 {
+        let _ = writeln!(diff, "+let new_value_{i} = compute_fast({i});");
+    }
+    for i in 60..85 {
+        let _ = writeln!(diff, " fn tail_{i}() {{}}");
+    }
+    diff
+}
+
+fn large_diff() -> String {
+    let mut diff = String::from("@@ -1,1800 +1,1825 @@\n");
+    for i in 0..350 {
+        let _ = writeln!(diff, " fn line_{i}() {{ let x = {i}; }}");
+    }
+    diff.push_str("+let single_line_add = true;\n");
+    for i in 350..900 {
+        let _ = writeln!(diff, " fn line_{i}() {{ let x = {i}; }}");
+    }
+    diff.push_str("-let single_line_del = false;\n");
+    for i in 900..1350 {
+        let _ = writeln!(diff, " fn line_{i}() {{ let x = {i}; }}");
+    }
+    for j in 0..25 {
+        let _ = writeln!(diff, "+pub fn expanded_block_{j}() -> usize {{ {j} }}");
+    }
+    for i in 1350..1800 {
+        let _ = writeln!(diff, " fn line_{i}() {{ let x = {i}; }}");
+    }
+    diff
+}
+
+fn reconstructed_sides(parsed: &crate::diff::ParsedDiff) -> (String, String) {
+    let mut old = String::new();
+    let mut new = String::new();
+    for line in &parsed.lines {
+        match line.kind {
+            crate::diff::LineKind::Context => {
+                old.push_str(&line.text);
+                old.push('\n');
+                new.push_str(&line.text);
+                new.push('\n');
+            }
+            crate::diff::LineKind::Removed => {
+                old.push_str(&line.text);
+                old.push('\n');
+            }
+            crate::diff::LineKind::Added => {
+                new.push_str(&line.text);
+                new.push('\n');
+            }
+            crate::diff::LineKind::Hunk => {}
+        }
+    }
+    (old, new)
+}

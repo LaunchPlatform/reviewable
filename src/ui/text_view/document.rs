@@ -58,6 +58,14 @@ pub(super) fn draft_target(
     found
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct DocumentScroll {
+    pub(super) jump: Option<crate::ui::ScrollRequest>,
+    pub(super) draft: Option<(f32, f32)>,
+    pub(super) minimap: Option<crate::ui::PendingMinimapScroll>,
+    pub(super) total_rows: usize,
+}
+
 pub(super) fn paint_loose_notes(
     ui: &mut egui::Ui,
     center_id: u64,
@@ -81,8 +89,10 @@ pub(super) fn paint_loose_notes(
         ui,
         &salt,
         &layout,
-        None,
-        scroll_target,
+        DocumentScroll {
+            draft: scroll_target,
+            ..DocumentScroll::default()
+        },
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
@@ -154,8 +164,7 @@ pub(super) fn scroll_document(
     ui: &mut egui::Ui,
     salt: &str,
     layout: &crate::ui::viewer::ViewerLayout,
-    scroll: Option<crate::ui::ScrollRequest>,
-    scroll_target: Option<(f32, f32)>,
+    scroll: DocumentScroll,
     wheel: CodeWheel,
     mut draw: impl FnMut(&mut egui::Ui, &crate::ui::viewer::PlacedStrip) -> Option<IdentHit>,
 ) -> (Option<IdentHit>, Option<egui::Rect>, Option<egui::Vec2>) {
@@ -169,7 +178,21 @@ pub(super) fn scroll_document(
     let mut area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
-    if let Some(next) = toolbar_scroll_offset(ui, scroll_id, wheel.hover_bar, wheel.prior_viewport)
+    if let Some(crate::ui::PendingMinimapScroll::Fraction(fraction)) = scroll.minimap {
+        let viewport_h = wheel
+            .prior_viewport
+            .map_or_else(|| ui.available_height(), |rect| rect.height())
+            .max(1.0);
+        let max_y = (layout.height - viewport_h).max(0.0);
+        let doc_y = document_y_for_fraction(layout, scroll.total_rows, fraction);
+        let target_y = (doc_y - viewport_h * 0.5).clamp(0.0, max_y);
+        let current_x = egui::scroll_area::State::load(ui.ctx(), scroll_id)
+            .map_or(0.0, |state| state.unclamped_offset().x);
+        area = area
+            .animated(false)
+            .scroll_offset(egui::vec2(current_x, target_y));
+    } else if let Some(next) =
+        toolbar_scroll_offset(ui, scroll_id, wheel.hover_bar, wheel.prior_viewport)
     {
         area = area.scroll_offset(next);
         ui.ctx().input_mut(|input| {
@@ -193,9 +216,11 @@ pub(super) fn scroll_document(
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.skip_ahead_auto_ids(range.start);
             let origin = ui.max_rect().top() - first.y;
-            if let Some((y, height)) = scroll_target {
+            if let Some((y, height)) = scroll.draft {
                 ease_to_y(ui, origin, y, height, crate::ui::ScrollPolicy::IfOffscreen);
-            } else if let Some(req) = scroll {
+            } else if let Some(crate::ui::PendingMinimapScroll::Row(row)) = scroll.minimap {
+                center_code_row(ui, layout, row, origin);
+            } else if let Some(req) = scroll.jump {
                 ease_to_code_range(ui, layout, req, origin);
             }
             for placed in &layout.strips[range] {
@@ -241,6 +266,116 @@ fn visible_strips(
     start.min(end)..end
 }
 
+fn strip_sort_key(strip: crate::ui::viewer::Strip) -> (usize, u8) {
+    match strip {
+        crate::ui::viewer::Strip::Code { row, .. } => (row.saturating_add(1), 0),
+        crate::ui::viewer::Strip::Block { after_row, .. } => {
+            (after_row.map_or(0, |row| row.saturating_add(1)), 1)
+        }
+    }
+}
+
+fn find_code_strip(
+    layout: &crate::ui::viewer::ViewerLayout,
+    target_row: usize,
+) -> Option<&crate::ui::viewer::PlacedStrip> {
+    let key = (target_row.saturating_add(1), 0);
+    let idx = layout
+        .strips
+        .partition_point(|placed| strip_sort_key(placed.strip) < key);
+    if let Some(placed) = layout.strips.get(idx)
+        && matches!(
+            placed.strip,
+            crate::ui::viewer::Strip::Code { row, .. } if row == target_row
+        )
+    {
+        return Some(placed);
+    }
+    layout
+        .strips
+        .iter()
+        .rev()
+        .find(|placed| matches!(placed.strip, crate::ui::viewer::Strip::Code { .. }))
+}
+
+/// Maps a document Y pixel coordinate into fractional code-row space (`0.0..=1.0`),
+/// ignoring the height of interleaved inline review note blocks.
+pub(super) fn code_row_fraction_at_y(
+    layout: &crate::ui::viewer::ViewerLayout,
+    total_rows: usize,
+    y: f32,
+) -> f32 {
+    if total_rows == 0 || layout.strips.is_empty() || layout.height <= 0.0 {
+        return 0.0;
+    }
+    if y <= 0.0 {
+        return 0.0;
+    }
+    if y >= layout.height {
+        return 1.0;
+    }
+    let idx = layout
+        .strips
+        .partition_point(|strip| strip.y + strip.height <= y)
+        .min(layout.strips.len() - 1);
+    let placed = &layout.strips[idx];
+    let row_pos = match placed.strip {
+        crate::ui::viewer::Strip::Code { row, .. } => {
+            let within = ((y - placed.y) / placed.height.max(1.0)).clamp(0.0, 1.0);
+            rows_f32(row) + within
+        }
+        crate::ui::viewer::Strip::Block { after_row, .. } => {
+            after_row.map_or(0.0, |row| rows_f32(row.saturating_add(1)))
+        }
+    };
+    (row_pos / rows_f32(total_rows).max(1.0)).clamp(0.0, 1.0)
+}
+
+/// Maps a fractional code-row position (`0.0..=1.0`) back to its document Y pixel offset,
+/// accounting for any interleaved inline review note blocks above that row.
+pub(super) fn document_y_for_fraction(
+    layout: &crate::ui::viewer::ViewerLayout,
+    total_rows: usize,
+    fraction: f32,
+) -> f32 {
+    if total_rows == 0 || layout.strips.is_empty() {
+        return 0.0;
+    }
+    let clamped = fraction.clamp(0.0, 1.0);
+    if clamped <= 0.0 {
+        return 0.0;
+    }
+    if clamped >= 1.0 {
+        return layout.height;
+    }
+    let exact = clamped * rows_f32(total_rows);
+    let floor = exact.floor();
+    let max_idx = total_rows.saturating_sub(1);
+    let target_row = clamped_usize(floor).min(max_idx);
+    let rem = (exact - floor).clamp(0.0, 1.0);
+    find_code_strip(layout, target_row).map_or(clamped * layout.height, |placed| {
+        placed.y + rem * placed.height
+    })
+}
+
+fn rows_f32(count: usize) -> f32 {
+    crate::ui::kit::narrow_f32(f64::from(u32::try_from(count).unwrap_or(u32::MAX)))
+}
+
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped to finite 0.0..=u32::MAX before narrowing to usize"
+)]
+fn clamped_usize(value: f32) -> usize {
+    if !value.is_finite() || value <= 0.0 {
+        return 0;
+    }
+    let capped = f64::from(value).floor().min(f64::from(u32::MAX));
+    crate::idx(capped as u32)
+}
+
 fn ease_to_code_range(
     ui: &mut egui::Ui,
     layout: &crate::ui::viewer::ViewerLayout,
@@ -271,6 +406,24 @@ fn ease_to_code_range(
     let top_y = first.y;
     let height = (last.y + last.height - top_y).max(first.height);
     ease_to_y(ui, origin, top_y, height, req.policy);
+}
+
+fn center_code_row(
+    ui: &mut egui::Ui,
+    layout: &crate::ui::viewer::ViewerLayout,
+    line: u32,
+    origin: f32,
+) {
+    let row = crate::idx(line.saturating_sub(1));
+    if let Some(placed) = find_code_strip(layout, row) {
+        ease_to_y(
+            ui,
+            origin,
+            placed.y,
+            placed.height,
+            crate::ui::ScrollPolicy::Center,
+        );
+    }
 }
 
 /// Scroll toward a document span `[y, y + height]` over [`JUMP_SECS`],

@@ -55,6 +55,10 @@ pub(in crate::ui) const PROGRESS_SHOW_DELAY: std::time::Duration =
 /// Fixed height of the bottom status bar so showing or hiding inline progress never shifts layout.
 const STATUS_BAR_HEIGHT: f32 = 28.0;
 
+/// Only show the inline mini-map loading indicator if generation exceeds this threshold.
+pub(in crate::ui) const MINIMAP_PROGRESS_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(150);
+
 impl super::ReviewApp {
     /// Creates a new [`Self`], starting a non-blocking repository open for `path` if provided.
     pub fn new(path: Option<String>) -> Self {
@@ -75,6 +79,10 @@ impl super::ReviewApp {
         app
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the constructor names every review-app field, including the mini-map worker"
+    )]
     fn build(path: Option<String>, repaint_ctx: Option<egui::Context>) -> Self {
         let path_input = path.unwrap_or_default();
         let repaint_lock = std::sync::Arc::new(std::sync::OnceLock::new());
@@ -102,9 +110,13 @@ impl super::ReviewApp {
             code: CodeState::default(),
             index_wait: None,
             highlight_wait: None,
+            minimap_wait: None,
             index_generation: 0,
             analysis_generation: 0,
             highlight_generation: 0,
+            minimap_generation: 0,
+            minimap_source: None,
+            minimap_cancelled_doc: None,
             styled: false,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,
@@ -170,6 +182,7 @@ impl super::ReviewApp {
             nav: super::nav::NavState::new(),
             nav_notice: None,
             nav_line_pulse: None,
+            minimap_hunk_flash: None,
             frame_time: 0.0,
         };
         if !app.path_input.is_empty() {
@@ -775,6 +788,18 @@ impl super::ReviewApp {
         hit
     }
 
+    fn minimap_load_state(&self) -> super::minimap::MinimapLoadState {
+        if self
+            .minimap_wait
+            .as_ref()
+            .is_some_and(super::MinimapWait::progress_visible)
+        {
+            super::minimap::MinimapLoadState::Loading
+        } else {
+            super::minimap::MinimapLoadState::Idle
+        }
+    }
+
     fn paint_center_column(
         &mut self,
         ui: &mut egui::Ui,
@@ -811,11 +836,13 @@ impl super::ReviewApp {
                 .map(|line| super::ScrollRequest::row(line, super::ScrollPolicy::IfOffscreen))
         });
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
+        let (minimap_flash_line, hunk_flash) = self.active_minimap_hunk_flash(ui.ctx());
         let nav_split_focus = self.nav_split_focus();
         let find_hits = self
             .find_cache
             .as_ref()
             .map_or(&[][..], |cached| cached.matches.hits.as_slice());
+        let minimap_load_state = self.minimap_load_state();
         column_ui(ui, rect, "col-center", |ui| {
             events::tab_bar(ui, &self.tabs, cmds);
             hit = super::text_view::paint_center(
@@ -826,6 +853,8 @@ impl super::ReviewApp {
                     scroll,
                     pulse,
                     nav_line_pulse,
+                    hunk_flash,
+                    minimap_flash_line,
                     nav_split_focus,
                     code: &mut self.code,
                     split_ratio: ratio,
@@ -856,12 +885,14 @@ impl super::ReviewApp {
                         open_list: &mut self.note_flags.open,
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
+                    minimap_load_state,
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
         });
         if self.diff_mode != mode {
             self.preserve_position_after_mode_button(mode);
+            self.sync_minimap();
         }
         if mode == DiffMode::Split {
             self.split_divider = divider;
@@ -1110,6 +1141,7 @@ impl super::ReviewApp {
         self.poll_index(ctx);
         self.poll_analysis(ctx);
         self.poll_highlight(ctx);
+        self.poll_minimap(ctx);
         self.poll_cli(ctx);
         self.poll_commits(ctx);
         self.poll_branch_stats(ctx);
@@ -1125,6 +1157,7 @@ impl super::ReviewApp {
         self.frame_time = ui.ctx().input(|input| input.time);
         self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
+        self.sync_minimap();
         self.take_global_search_shortcut(ui.ctx());
         let mut cmds = Vec::new();
         // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
@@ -1601,6 +1634,9 @@ fn paint_washes(
                     open_list: &mut app.note_flags.open,
                 },
                 hover_bar: None,
+                minimap_load_state: super::minimap::MinimapLoadState::Idle,
+                hunk_flash: 0.0,
+                minimap_flash_line: 0,
             },
         );
         app.diff_mode = mode;
@@ -3462,6 +3498,15 @@ mod worker_progress_and_repaint_tests {
         (items.into_iter().map(|(text, _)| text).collect(), delay)
     }
 
+    fn settle_minimap(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while app.minimap_wait.is_some() && Instant::now() < deadline {
+            app.poll_minimap(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = run_frame_with_output(app, ctx, 0.45);
+    }
+
     fn app_with_file_session(tag: &str) -> (TempDir, ReviewApp) {
         let dir = TempDir::with_files(tag, &[("src/lib.rs", "pub fn alpha() -> i32 { 1 }\n")]);
         let mut app = ReviewApp::new(None);
@@ -3837,10 +3882,12 @@ mod worker_progress_and_repaint_tests {
         assert_eq!(app.progress_show_delay, PROGRESS_SHOW_DELAY);
         let ctx = egui::Context::default();
 
-        // Warm up initial layout frames so one-time repaints settle.
+        // Warm up initial layout frames so one-time repaints settle, including the
+        // file mini-map worker that a code view starts on the first paint.
         for step in 0..4 {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
+        settle_minimap(&mut app, &ctx);
 
         // Fresh job started right now stays hidden inside PROGRESS_SHOW_DELAY, while polling
         // schedules a single wake-up timer for the remaining grace period.
@@ -3918,10 +3965,12 @@ mod worker_progress_and_repaint_tests {
         let (_dir, mut app) = app_with_file_session("ui-no-spin");
         let ctx = egui::Context::default();
 
-        // Warm up initial frames so one-time layout/font repaints settle.
+        // Warm up initial frames so one-time layout/font repaints settle, including the
+        // file mini-map worker that a code view starts on the first paint.
         for step in 0..4 {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
+        settle_minimap(&mut app, &ctx);
 
         // Attach invisible highlight_wait, hover_probe, and trust_pending states that have not completed yet.
         let (_hl_tx, hl_rx) = mpsc::channel();

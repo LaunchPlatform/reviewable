@@ -33,6 +33,10 @@ const NOTICE_SECS: f64 = 4.0;
 const VIEW_SWITCH_PULSE_SECS: f64 = 0.95;
 /// Fraction of `VIEW_SWITCH_PULSE_SECS` held at peak brightness before smoothly fading out.
 const VIEW_SWITCH_PULSE_HOLD: f64 = 0.16;
+/// How long a navigated hunk stays lit on the mini-map before the highlight is gone.
+const MINIMAP_HUNK_FLASH_SECS: f64 = 0.8;
+/// Fraction of [`MINIMAP_HUNK_FLASH_SECS`] held at full brightness before the fade.
+const MINIMAP_HUNK_FLASH_HOLD: f64 = 0.22;
 /// Bottom clearance reserved for the floating Zen HUD when keeping focused lines clear.
 const ZEN_HUD_CLEARANCE: f32 = 210.0;
 /// Fraction of the split diff viewport moved per `[` / `]` keypress in Zen Split mode.
@@ -358,17 +362,27 @@ fn take_zen_toggle_shortcut(ctx: &egui::Context) -> bool {
 /// Computes the brightness (`0.0..=1.0`) of a post-view-switch line highlight pulse:
 /// holds full brightness briefly so the eye locks onto the line, then smoothly eases out to zero.
 fn nav_line_pulse_intensity(pulse: crate::ui::NavLinePulse, now: f64) -> f32 {
-    if pulse.duration <= 0.0 || now < pulse.started {
+    held_fade(pulse.started, pulse.duration, VIEW_SWITCH_PULSE_HOLD, now)
+}
+
+fn minimap_hunk_flash_intensity(flash: crate::ui::MinimapHunkFlash, now: f64) -> f32 {
+    held_fade(flash.started, flash.duration, MINIMAP_HUNK_FLASH_HOLD, now)
+}
+
+/// Holds full brightness for `hold` of the duration, then eases the remainder to zero.
+fn held_fade(started: f64, duration: f64, hold: f64, now: f64) -> f32 {
+    if duration <= 0.0 || now < started {
         return 0.0;
     }
-    let progress = (now - pulse.started) / pulse.duration;
+    let progress = (now - started) / duration;
     if progress >= 1.0 {
         return 0.0;
     }
-    if progress <= VIEW_SWITCH_PULSE_HOLD {
+    if progress <= hold {
         return 1.0;
     }
-    let decay = (progress - VIEW_SWITCH_PULSE_HOLD) / (1.0 - VIEW_SWITCH_PULSE_HOLD);
+    let span = (1.0 - hold).max(f64::EPSILON);
+    let decay = (progress - hold) / span;
     let remaining = (1.0 - decay).clamp(0.0, 1.0);
     crate::ui::kit::narrow_f32(remaining * remaining)
 }
@@ -698,6 +712,38 @@ impl crate::ui::ReviewApp {
         Some((pulse.side, pulse.line, intensity))
     }
 
+    /// Lights `line` on the mini-map. The highlight holds, then fades out.
+    pub(super) fn start_minimap_hunk_flash(&mut self, line: u32, now: f64) {
+        if line == 0 {
+            return;
+        }
+        self.minimap_hunk_flash = Some(crate::ui::MinimapHunkFlash {
+            line,
+            started: now,
+            duration: MINIMAP_HUNK_FLASH_SECS,
+        });
+        if let Some(ctx) = self.repaint_ctx.get() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Samples the mini-map hunk flash and keeps the UI painting until it has faded out.
+    ///
+    /// The line is the hunk the navigation landed on. Intensity is `0.0` once the highlight is gone.
+    pub(super) fn active_minimap_hunk_flash(&mut self, ctx: &egui::Context) -> (u32, f32) {
+        let Some(flash) = self.minimap_hunk_flash else {
+            return (0, 0.0);
+        };
+        let now = ctx.input(|input| input.time);
+        let intensity = minimap_hunk_flash_intensity(flash, now);
+        if intensity <= 0.0 {
+            self.minimap_hunk_flash = None;
+            return (0, 0.0);
+        }
+        ctx.request_repaint();
+        (flash.line, intensity)
+    }
+
     /// Preserves the exact line position and flashes the fade-away highlight when the user
     /// toggles Unified / Split diff via the center header button.
     pub(super) fn preserve_position_after_mode_button(&mut self, mode: DiffMode) {
@@ -975,6 +1021,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_nav_effect(&mut self, effect: NavEffect, now: f64) {
+        self.frame_time = now;
         match effect {
             NavEffect::SelectBranch(branch) => {
                 self.select_branch(branch);
@@ -2396,6 +2443,55 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    #[test]
+    fn next_hunk_and_zen_j_flash_the_minimap_hunk_then_fade() {
+        let mut app = test_app();
+        app.frame_time = 4.0;
+        app.apply(Cmd::RevealHunk {
+            line: 12,
+            row: 4,
+            end_row: 9,
+            nav: Some(12),
+            side: None,
+            index: None,
+        });
+        let flash = app
+            .minimap_hunk_flash
+            .expect("the next-hunk button starts a mini-map flash");
+        assert_eq!(flash.line, 12);
+        assert_eq!(super::minimap_hunk_flash_intensity(flash, 4.0), 1.0);
+        let fading =
+            super::minimap_hunk_flash_intensity(flash, 4.0 + super::MINIMAP_HUNK_FLASH_SECS * 0.6);
+        assert!(
+            fading > 0.0 && fading < 1.0,
+            "the hunk highlight should be fading, got {fading}"
+        );
+        assert_eq!(
+            super::minimap_hunk_flash_intensity(flash, 4.0 + super::MINIMAP_HUNK_FLASH_SECS + 0.05,),
+            0.0
+        );
+
+        let mut zen = test_app();
+        zen.apply_nav_key(NavKey::Tab, 8.0);
+        zen.apply_nav_key(NavKey::L, 8.1);
+        zen.apply_nav_key(NavKey::J, 8.2);
+        let flash = zen
+            .minimap_hunk_flash
+            .expect("zen J starts a mini-map flash");
+        assert_eq!(flash.started, 8.2);
+        assert_eq!(flash.line, zen.hunk_at);
+        assert!(flash.line > 0);
+        assert_eq!(super::minimap_hunk_flash_intensity(flash, 8.2), 1.0);
+        let arrived = flash.line;
+        zen.apply_nav_key(NavKey::K, 8.5);
+        let back = zen
+            .minimap_hunk_flash
+            .expect("zen K starts a mini-map flash");
+        assert_eq!(back.started, 8.5);
+        assert_ne!(back.line, arrived);
+        assert_eq!(back.line, zen.hunk_at);
     }
 
     #[test]

@@ -765,6 +765,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         center,
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
+        minimap: None,
         highlight_line: None,
         highlight_side: None,
         scroll_line: None,
@@ -852,6 +853,7 @@ impl crate::ui::ReviewApp {
         self.cancel_index();
         self.cancel_analysis();
         self.cancel_highlight();
+        self.cancel_minimap();
         self.cancel_global_search();
         self.cancel_view_load();
         let (session, split_file, load_error) = build_session(prepared);
@@ -896,6 +898,7 @@ impl crate::ui::ReviewApp {
             self.start_highlight();
         }
         self.start_branch_stats();
+        self.sync_minimap();
         self.sync_tab();
     }
 
@@ -1249,6 +1252,22 @@ impl crate::ui::ReviewApp {
         self.start_view_load(title, super::jobs::ViewLoadMode::Direct, None, job);
     }
 
+    fn clear_open_diff(&mut self) {
+        let cleared = self.session.as_mut().is_some_and(|session| {
+            if !matches!(session.center, Center::Diff { .. }) {
+                return false;
+            }
+            session.center = Center::None;
+            session.highlights = None;
+            true
+        });
+        if !cleared {
+            return;
+        }
+        self.highlight_wait = None;
+        self.cancel_minimap();
+    }
+
     pub(super) fn install_prepared_view(&mut self, prepared: crate::ui::PreparedView) {
         let target_root = match &prepared {
             crate::ui::PreparedView::Compare(item) => &item.root,
@@ -1272,15 +1291,7 @@ impl crate::ui::ReviewApp {
                 let mut diff_error = None;
                 match prepared.center {
                     crate::ui::CompareCenterResult::Keep => {}
-                    crate::ui::CompareCenterResult::ClearIfDiff => {
-                        if let Some(session) = &mut self.session
-                            && matches!(session.center, Center::Diff { .. })
-                        {
-                            session.center = Center::None;
-                            session.highlights = None;
-                            self.highlight_wait = None;
-                        }
-                    }
+                    crate::ui::CompareCenterResult::ClearIfDiff => self.clear_open_diff(),
                     crate::ui::CompareCenterResult::Diff(Ok(diff)) => {
                         self.apply_loaded_diff(diff);
                     }
@@ -1325,6 +1336,7 @@ impl crate::ui::ReviewApp {
                             session.highlights = None;
                         }
                         self.highlight_wait = None;
+                        self.cancel_minimap();
                         self.jump = None;
                         self.jump_span = None;
                     }
@@ -1426,6 +1438,7 @@ impl crate::ui::ReviewApp {
             self.hunk_index = None;
         }
         self.start_highlight();
+        self.sync_minimap();
     }
 
     fn apply_loaded_file(&mut self, file: crate::ui::LoadedFileView) {
@@ -1460,6 +1473,7 @@ impl crate::ui::ReviewApp {
             self.hunk_index = None;
         }
         self.start_highlight();
+        self.sync_minimap();
     }
 
     pub(in crate::ui) fn diff_commit_oid(&self, side: u8) -> Option<String> {

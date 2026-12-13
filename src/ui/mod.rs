@@ -19,6 +19,7 @@ mod global_search;
 mod hover_toolbar;
 mod hunk_bar;
 pub mod kit;
+mod minimap;
 mod nav;
 mod notes;
 mod progress;
@@ -67,9 +68,13 @@ pub struct ReviewApp {
     code: CodeState,
     index_wait: Option<IndexWait>,
     highlight_wait: Option<HighlightWait>,
+    minimap_wait: Option<MinimapWait>,
     index_generation: u64,
     analysis_generation: u64,
     highlight_generation: u64,
+    minimap_generation: u64,
+    minimap_source: Option<MinimapSourceKey>,
+    minimap_cancelled_doc: Option<MinimapSourceKey>,
     styled: bool,
     sidebar_width: f32,
     git_split_ratio: f32,
@@ -147,6 +152,8 @@ pub struct ReviewApp {
     nav_notice: Option<(String, f64)>,
     /// Brief highlight-and-fade pulse on the current line after switching file views.
     nav_line_pulse: Option<NavLinePulse>,
+    /// Brief highlight on the mini-map stripe for the hunk just jumped to.
+    minimap_hunk_flash: Option<MinimapHunkFlash>,
     /// egui frame timestamp captured at the start of `ui()`.
     frame_time: f64,
 }
@@ -597,14 +604,113 @@ struct HighlightDone {
     base: String,
     review: String,
     file_lines: Option<std::sync::Arc<[String]>>,
-    new_side: Option<Highlighted>,
-    old_side: Option<Highlighted>,
+    new_side: Option<std::sync::Arc<Highlighted>>,
+    old_side: Option<std::sync::Arc<Highlighted>>,
 }
 
 struct FileHighlights {
     path: String,
-    new_side: Option<Highlighted>,
-    old_side: Option<Highlighted>,
+    new_side: Option<std::sync::Arc<Highlighted>>,
+    old_side: Option<std::sync::Arc<Highlighted>>,
+}
+
+enum MinimapUpdate {
+    Slow,
+    Done(minimap::MinimapData),
+    Cancelled,
+}
+
+struct MinimapWait {
+    generation: u64,
+    progress_visible: bool,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<MinimapUpdate>,
+}
+
+impl MinimapWait {
+    fn progress_visible(&self) -> bool {
+        self.progress_visible
+    }
+}
+
+#[derive(Clone)]
+enum MinimapSourceKey {
+    Diff {
+        parsed: std::sync::Arc<ParsedDiff>,
+        layout: crate::diff::DiffLayout,
+        new_side: Option<std::sync::Arc<Highlighted>>,
+        old_side: Option<std::sync::Arc<Highlighted>>,
+    },
+    File {
+        lines: std::sync::Arc<[String]>,
+        colored: Option<std::sync::Arc<Highlighted>>,
+    },
+}
+
+impl MinimapSourceKey {
+    fn opt_ptr_eq<T>(a: Option<&std::sync::Arc<T>>, b: Option<&std::sync::Arc<T>>) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(left), Some(right)) => std::sync::Arc::ptr_eq(left, right),
+            _ => false,
+        }
+    }
+
+    fn same_source(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Diff {
+                    parsed: p1,
+                    layout: l1,
+                    new_side: n1,
+                    old_side: o1,
+                },
+                Self::Diff {
+                    parsed: p2,
+                    layout: l2,
+                    new_side: n2,
+                    old_side: o2,
+                },
+            ) => {
+                std::sync::Arc::ptr_eq(p1, p2)
+                    && l1 == l2
+                    && Self::opt_ptr_eq(n1.as_ref(), n2.as_ref())
+                    && Self::opt_ptr_eq(o1.as_ref(), o2.as_ref())
+            }
+            (
+                Self::File {
+                    lines: l1,
+                    colored: c1,
+                },
+                Self::File {
+                    lines: l2,
+                    colored: c2,
+                },
+            ) => std::sync::Arc::ptr_eq(l1, l2) && Self::opt_ptr_eq(c1.as_ref(), c2.as_ref()),
+            _ => false,
+        }
+    }
+
+    fn same_document(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Diff {
+                    parsed: p1,
+                    layout: l1,
+                    ..
+                },
+                Self::Diff {
+                    parsed: p2,
+                    layout: l2,
+                    ..
+                },
+            ) => std::sync::Arc::ptr_eq(p1, p2) && l1 == l2,
+            (Self::File { lines: l1, .. }, Self::File { lines: l2, .. }) => {
+                std::sync::Arc::ptr_eq(l1, l2)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -688,6 +794,7 @@ struct Session {
     center: Center,
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
+    minimap: Option<minimap::MinimapData>,
     highlight_line: Option<u32>,
     /// Active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) for `highlight_line`.
     /// `None` defaults to the review pane in split mode and the single pane in unified/file view.
@@ -790,7 +897,7 @@ enum Center {
     Diff {
         id: u64,
         path: String,
-        parsed: ParsedDiff,
+        parsed: std::sync::Arc<ParsedDiff>,
         /// The system git binary produced this diff after gitoxide failed.
         fallback: bool,
         cache: Box<DiffCache>,
@@ -811,6 +918,7 @@ impl Center {
     }
 
     fn diff(path: String, parsed: ParsedDiff, origin: DiffOrigin) -> Self {
+        let parsed = std::sync::Arc::new(parsed);
         let cache = Box::new(DiffCache::new(&parsed));
         Self::Diff {
             id: Self::next_id(),
@@ -1072,6 +1180,14 @@ struct CachedViewerLayout {
     layout: std::sync::Arc<viewer::ViewerLayout>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PendingMinimapScroll {
+    /// Clicked outside a hunk: center this 1-based code row without altering selection or focus.
+    Row(u32),
+    /// Dragged on the mini-map: scrub immediately to this code-row fraction (`0.0..=1.0`).
+    Fraction(f32),
+}
+
 #[derive(Default)]
 struct CodeState {
     selection: Option<CodeSelection>,
@@ -1091,6 +1207,8 @@ struct CodeState {
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
     viewer_layout: Option<CachedViewerLayout>,
+    minimap_textures: minimap::MinimapTextureCache,
+    pending_minimap_scroll: Option<PendingMinimapScroll>,
 }
 
 struct JumpMotion {
@@ -1206,6 +1324,14 @@ struct NavLinePulse {
     duration: f64,
 }
 
+/// Brief highlight on the mini-map hunk just navigated to. It holds, then fades out.
+#[derive(Clone, Copy, Debug)]
+struct MinimapHunkFlash {
+    line: u32,
+    started: f64,
+    duration: f64,
+}
+
 enum Cmd {
     OpenPath,
     Drop(drop_overlay::DropOutcome),
@@ -1294,6 +1420,12 @@ enum Cmd {
         side: Option<u8>,
         index: Option<usize>,
     },
+    /// Scroll smoothly to a 1-based viewport row (e.g. clicking the mini-map track).
+    ScrollToRow(u32),
+    /// Scrub directly to a normalized vertical position (`0.0..=1.0`) while dragging the mini-map.
+    ScrubMinimap(f32),
+    /// Cancel in-flight asynchronous mini-map generation.
+    CancelMinimap,
     FileNote,
     ToggleNotes,
     CloseNotes,

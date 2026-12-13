@@ -12,6 +12,7 @@ src/ui/commits.rs          Git sidebar view: searchable branch switcher, commit 
 src/ui/global_search.rs    VSCode-style project-wide search sidebar view with virtualized grouped results
 src/ui/tab_bar.rs          Back and Forward split buttons, tabs
 src/ui/hunk_bar.rs         Previous hunk, counter, Next hunk
+src/ui/minimap/            async code mini-map rail (single or dual split bars) with clickable hunks
 src/ui/find/               find bar: search engine, FindState reducer, bar widget
 src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
@@ -51,6 +52,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Global search (`global_search::show`) | `GlobalSearchProps`, `GlobalSearchRepo` | `GlobalSearchReport` (`GlobalSearchEvent::{QueryChanged, ToggleCase, ToggleWord, ToggleFilters, IncludeChanged, ExcludeChanged, Submit, Clear, Cancel, ToggleFileCollapsed, CollapseAll, ExpandAll, OpenHit}`) | No repository; Empty query; Matches across files; Searching in progress; No results found; With include and exclude filters; Capped results |
 | Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
 | Hunk bar (`hunk_bar::show`) | `HunkBarProps::new(&marks, current)` | `HunkBarEvent::{Previous, Next}` | None selected; Middle hunk; Single hunk; No hunks |
+| Mini-map (`minimap::show`) | `MinimapProps { mode, data, load_state, viewport, active_hunk_line, hunk_flash }` | `MinimapEvent::{JumpToHunk, ScrollToRow, ScrubFraction, Cancel}` | Unified diff; Split diff (two bars); Large file with tiny hunks; Read-only file; Loading |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
 | Navigation map (`nav::show`) | `NavMapModel` from `NavState::model` | `NavMapReport` (`NavMapEvent::Key`, rect, hover) | Interactive sandbox; Hunk view; Visual line selection; Selection actions; Branches and commits |
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous }` | `HoverToolbarReport { rect, event: CallPath }` | Above the name; Below the name at the top edge |
