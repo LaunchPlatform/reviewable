@@ -33,10 +33,10 @@ const NOTICE_SECS: f64 = 4.0;
 const VIEW_SWITCH_PULSE_SECS: f64 = 0.95;
 /// Fraction of `VIEW_SWITCH_PULSE_SECS` held at peak brightness before smoothly fading out.
 const VIEW_SWITCH_PULSE_HOLD: f64 = 0.16;
-/// How long the current-line border stays bright before easing to its resting outline.
-const LINE_BORDER_FADE_SECS: f64 = 0.7;
+/// How long the current-line flash stays up before the row tint is gone.
+const LINE_BORDER_FADE_SECS: f64 = 1.15;
 /// Fraction of [`LINE_BORDER_FADE_SECS`] held at full brightness before the fade.
-const LINE_BORDER_FADE_HOLD: f64 = 0.18;
+const LINE_BORDER_FADE_HOLD: f64 = 0.2;
 /// How long a navigated hunk stays lit on the mini-map before the highlight is gone.
 const MINIMAP_HUNK_FLASH_SECS: f64 = 0.8;
 /// Fraction of [`MINIMAP_HUNK_FLASH_SECS`] held at full brightness before the fade.
@@ -1938,6 +1938,69 @@ mod tests {
             1.0,
             "returning to a line flashes again"
         );
+    }
+
+    #[test]
+    fn current_line_flash_is_painted_then_fades_off_the_row() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let session = app.session.as_mut().expect("session");
+        session.highlight_line = Some(2);
+        session.highlight_side = None;
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+            let mut stroke_alpha = 0_u8;
+            let mut wash_alpha = 0_u8;
+            for clipped in &output.shapes {
+                sample_line_flash(&clipped.shape, &mut stroke_alpha, &mut wash_alpha);
+            }
+            (stroke_alpha, wash_alpha)
+        };
+
+        let (stroke, wash) = paint(&mut app, 1.0);
+        assert!(
+            stroke >= 240 && wash >= 80,
+            "arrival should tint the row and brighten the border, stroke {stroke} wash {wash}"
+        );
+        let (later_stroke, later_wash) = paint(&mut app, 1.0 + super::LINE_BORDER_FADE_SECS + 0.05);
+        assert!(
+            later_wash < 8 && later_stroke > 0 && later_stroke < stroke,
+            "the tint should leave and the border should quiet down, stroke {later_stroke} wash {later_wash}"
+        );
+    }
+
+    fn sample_line_flash(shape: &egui::Shape, stroke_alpha: &mut u8, wash_alpha: &mut u8) {
+        match shape {
+            egui::Shape::Rect(rect)
+                if (rect.rect.height() - crate::ui::text_view::ROW_H).abs() < 1.5 =>
+            {
+                let color = rect.stroke.color;
+                if rect.stroke.width >= 1.5 && color.a() >= 150 && color.b() > color.g() {
+                    *stroke_alpha = (*stroke_alpha).max(color.a());
+                }
+                let fill = rect.fill;
+                // The arrival tint is stored premultiplied, so the channels are darker than the source blue.
+                if (100..=160).contains(&fill.a()) && fill.b() > fill.g() && fill.g() > fill.r() {
+                    *wash_alpha = (*wash_alpha).max(fill.a());
+                }
+            }
+            egui::Shape::Vec(list) => {
+                for item in list {
+                    sample_line_flash(item, stroke_alpha, wash_alpha);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Switching Unified to Split while a hunk is on screen must open Split

@@ -179,21 +179,29 @@ fn paint_nav_line_pulse(
     );
 }
 
-/// Outline around the current line. A fill would hide the green or red diff color.
+/// Outline around the current line. A solid fill would hide the green or red diff color.
 ///
-/// `emphasis` is 1 when the line just became current and eases to 0. The outline
-/// stays, quieter, so the row is still marked after the flash fades.
+/// `emphasis` is 1 when the line just became current and eases to 0. The arrival is a
+/// tint over the whole row plus a thicker stroke. Both fade, and a thin outline stays.
 fn paint_active_line_border(painter: &egui::Painter, rect: egui::Rect, emphasis: f32) {
     let emphasis = emphasis.clamp(0.0, 1.0);
-    let alpha = super::super::kit::clamped_u8(128.0 + emphasis * 127.0);
-    let red = super::super::kit::clamped_u8(72.0 + emphasis * 48.0);
-    let green = super::super::kit::clamped_u8(148.0 + emphasis * 48.0);
+    if emphasis > 0.02 {
+        let wash = super::super::kit::clamped_u8(emphasis * 130.0);
+        painter.rect_filled(
+            rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(150, 205, 255, wash),
+        );
+    }
+    let alpha = super::super::kit::clamped_u8(176.0 + emphasis * 79.0);
+    let red = super::super::kit::clamped_u8(72.0 + emphasis * 58.0);
+    let green = super::super::kit::clamped_u8(148.0 + emphasis * 62.0);
     let blue = super::super::kit::clamped_u8(232.0 + emphasis * 23.0);
     painter.rect_stroke(
         rect,
         0.0,
         egui::Stroke::new(
-            2.0,
+            2.0 + emphasis * 1.5,
             egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha),
         ),
         egui::StrokeKind::Inside,
