@@ -357,3 +357,7 @@ None of this is in the prototype. The app should offer a feature-rich [MCP](http
 The hover toolbar, the text-selection menu, and the line-selection menu should include skill buttons. The examples named so far are wait-what, which explains what is going on, and drawing a sequence diagram, plus other common LLM-backed skills for understanding how the code works.
 
 Skills are customizable in settings. A user can define their own skill. The skill has a template that inserts the selected code, and the LLM answers the question or draws the diagram from that.
+
+## Navigation
+
+12 December 2026. The initial design for Vim-inspired keyboard navigation, levels and views, selection actions, and the floating navigation map is in [Keyboard navigation system](navigation.md). None of it is in the prototype yet.
