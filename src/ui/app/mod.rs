@@ -84,6 +84,9 @@ impl super::ReviewApp {
             note_edit_id: None,
             find: super::find::FindState::default(),
             find_frame: None,
+            global_search: super::GlobalSearchState::default(),
+            search_wait: None,
+            search_generation: 0,
             analysis_wait: None,
             analysis_cancel: None,
             analysis_note: String::new(),
@@ -556,14 +559,21 @@ impl super::ReviewApp {
         } else {
             None
         };
+        self.global_search.input_focused = false;
         column_ui(ui, rects.left, "col-files", |ui| {
-            events::sidebar(
+            let focus = events::sidebar(
                 ui,
                 self.side_tab,
                 self.git_split_ratio,
                 self.session.as_ref(),
+                &self.global_search,
+                self.search_wait.as_ref(),
                 cmds,
             );
+            if focus.took_search_focus {
+                self.global_search.focus = super::global_search::FocusRequest::None;
+            }
+            self.global_search.input_focused = focus.search_input_focused;
         });
         let (hit, editor_symbol) =
             self.paint_center_column(ui, rects.center, scroll_line, pulse, open_path, cmds);
@@ -770,6 +780,7 @@ impl super::ReviewApp {
             || self.highlight_wait.is_some()
             || self.index_wait.is_some()
             || self.open_wait.is_some()
+            || self.search_wait.is_some()
             || self.hover_probe.is_some()
             || !cmds.is_empty()
         {
@@ -823,10 +834,11 @@ impl super::ReviewApp {
     }
 
     fn handle_history_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
-        let typing = ctx.memory(|mem| {
-            self.path_edit_id.is_some_and(|id| mem.has_focus(id))
-                || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
-        });
+        let typing = self.global_search.input_focused
+            || ctx.memory(|mem| {
+                self.path_edit_id.is_some_and(|id| mem.has_focus(id))
+                    || self.note_edit_id.is_some_and(|id| mem.has_focus(id))
+            });
         let (mouse_back, mouse_forward, alt_left, alt_right) = ctx.input(|input| {
             (
                 input.pointer.button_pressed(egui::PointerButton::Extra1),
@@ -903,6 +915,7 @@ impl super::ReviewApp {
             self.repaint_ctx = Some(ctx.clone());
         }
         self.poll_open(ctx);
+        self.poll_search(ctx);
         self.poll_hover_probe(ctx);
         self.poll_index(ctx);
         self.poll_analysis(ctx);
@@ -921,6 +934,7 @@ impl super::ReviewApp {
             self.styled = true;
         }
         self.sync_find_view();
+        self.take_global_search_shortcut(ui.ctx());
         self.take_find_shortcut(ui.ctx());
         let (scroll_line, pulse) = self.prepare_frame_jump(ui.ctx());
         let mut cmds = Vec::new();
@@ -934,6 +948,17 @@ impl super::ReviewApp {
                 .frame(egui::Frame::NONE)
                 .show(ui, |ui| {
                     events::open_progress_banner(ui, &title, stage, fraction, &mut cmds);
+                });
+        }
+        if let Some((title, detail, fraction)) = self
+            .search_wait
+            .as_ref()
+            .map(|wait| (wait.title.clone(), wait.detail.clone(), wait.fraction))
+        {
+            egui::Panel::top("search-progress")
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| {
+                    events::search_progress_banner(ui, &title, &detail, fraction, &mut cmds);
                 });
         }
         let ask = self
@@ -2020,5 +2045,289 @@ mod drag_and_drop_tests {
             expected_root
         );
         assert_eq!(app.path_input, expected_root.display().to_string());
+    }
+}
+
+#[cfg(test)]
+mod global_search_tests {
+    use crate::test_support::TempDir;
+    use crate::test_support::git;
+    use crate::ui::Center;
+    use crate::ui::Cmd;
+    use crate::ui::GlobalSearchCmd;
+    use crate::ui::ReviewApp;
+    use crate::ui::SideTab;
+
+    fn make_repo(label: &str) -> TempDir {
+        let dir = TempDir::with_files(
+            label,
+            &[
+                (
+                    "src/alpha.rs",
+                    "pub fn shared_token() -> i32 {\n    42\n}\n",
+                ),
+                (
+                    "src/beta.rs",
+                    "fn helper() {\n    let value = shared_token();\n    let _ = value;\n}\n",
+                ),
+                ("README.md", "# Project\n\nMentions shared_token once.\n"),
+            ],
+        );
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "initial"]);
+        dir
+    }
+
+    fn key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn run_frame(
+        app: &mut ReviewApp,
+        ctx: &egui::Context,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<String> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        texts
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    collect_text(child, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn wait_for_search(app: &mut ReviewApp, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.search_wait.is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for background project search"
+            );
+            app.poll_background(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_f_and_cmd_shift_f_open_sidebar_search_without_opening_in_file_find() {
+        let repo = make_repo("global-shortcut");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        app.side_tab = SideTab::Git;
+        app.explain_ui.expanded = true;
+
+        let ctrl_shift = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        let _ = run_frame(
+            &mut app,
+            &ctx,
+            0.0,
+            vec![key_event(egui::Key::F, ctrl_shift)],
+        );
+        assert_eq!(app.side_tab, SideTab::Search);
+        assert!(
+            !app.explain_ui.expanded,
+            "Ctrl+Shift+F must restore the sidebar if Explain was expanded"
+        );
+        assert!(
+            !app.find.is_open(),
+            "Ctrl+Shift+F must not open the in-file find bar"
+        );
+        assert!(
+            app.global_search.input_focused,
+            "Ctrl+Shift+F must focus the sidebar search input"
+        );
+
+        // Plain Ctrl+F still opens in-file find and leaves the sidebar tab alone.
+        app.side_tab = SideTab::Files;
+        let ctrl_only = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        let _ = run_frame(
+            &mut app,
+            &ctx,
+            0.1,
+            vec![key_event(egui::Key::F, ctrl_only)],
+        );
+        assert_eq!(app.side_tab, SideTab::Files);
+        assert!(app.find.is_open(), "Ctrl+F must still open in-file find");
+
+        // Cmd+Shift+F on macOS also switches to Search without toggling in-file find.
+        let cmd_shift = egui::Modifiers {
+            mac_cmd: true,
+            command: true,
+            shift: true,
+            ..Default::default()
+        };
+        let _ = run_frame(
+            &mut app,
+            &ctx,
+            0.2,
+            vec![key_event(egui::Key::F, cmd_shift)],
+        );
+        assert_eq!(app.side_tab, SideTab::Search);
+    }
+
+    #[test]
+    fn project_search_runs_asynchronously_lists_grouped_results_and_opens_clicked_match() {
+        let repo = make_repo("global-search-e2e");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        app.side_tab = SideTab::Search;
+
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+            "shared_token".to_owned(),
+        )));
+        assert!(
+            app.search_wait.is_some(),
+            "project search must run on a background worker thread"
+        );
+
+        // While running, the progress banner with Cancel is rendered.
+        let progress_texts = run_frame(&mut app, &ctx, 0.0, Vec::new());
+        assert!(
+            progress_texts
+                .iter()
+                .any(|text| text == "Searching project"),
+            "progress banner should show while searching, got {progress_texts:?}"
+        );
+        assert!(
+            progress_texts.iter().any(|text| text == "Cancel"),
+            "progress banner should offer Cancel while searching, got {progress_texts:?}"
+        );
+
+        wait_for_search(&mut app, &ctx);
+        assert_eq!(app.global_search.results.total_matches, 3);
+        let paths: Vec<&str> = app
+            .global_search
+            .results
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect();
+        assert_eq!(paths, ["README.md", "src/alpha.rs", "src/beta.rs"]);
+
+        let rendered = run_frame(&mut app, &ctx, 0.1, Vec::new());
+        assert!(
+            rendered
+                .iter()
+                .any(|text| text.contains("3 results in 3 files")),
+            "summary should display match and file counts, got {rendered:?}"
+        );
+
+        // Clicking a search hit opens that file, scrolls to its line, and selects the span.
+        let beta_hit = &app.global_search.results.files[2].matches[0];
+        let hit_line = beta_hit.line;
+        let hit_start = beta_hit.start;
+        let hit_end = beta_hit.end;
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::OpenHit {
+            path: "src/beta.rs".to_owned(),
+            line: hit_line,
+            start: hit_start,
+            end: hit_end,
+            new_tab: false,
+        }));
+        let session = app.session.as_ref().expect("session open");
+        assert!(
+            matches!(&session.center, Center::File { path, .. } if path == "src/beta.rs"),
+            "clicking a search hit should open the matching file"
+        );
+        assert_eq!(session.scroll_line, Some(2));
+        assert_eq!(session.highlight_line, Some(2));
+        assert_eq!(app.jump_span, Some((hit_start, hit_end)));
+
+        // Ctrl/Cmd+click opens the hit in a new tab.
+        let tab_count_before = app.tabs.tabs().len();
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::OpenHit {
+            path: "src/alpha.rs".to_owned(),
+            line: 1,
+            start: 7,
+            end: 19,
+            new_tab: true,
+        }));
+        assert_eq!(app.tabs.tabs().len(), tab_count_before + 1);
+        let session = app.session.as_ref().expect("session open");
+        assert!(matches!(&session.center, Center::File { path, .. } if path == "src/alpha.rs"));
+    }
+
+    #[test]
+    fn cancelling_an_in_flight_search_dismisses_progress_and_preserves_previous_results() {
+        let repo = make_repo("global-search-cancel-ui");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(Some(repo.display().to_string()));
+        app.side_tab = SideTab::Search;
+
+        // First search completes and populates results.
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+            "shared_token".to_owned(),
+        )));
+        wait_for_search(&mut app, &ctx);
+        assert_eq!(app.global_search.results.total_matches, 3);
+
+        // Start a second search, then immediately cancel it.
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+            "helper".to_owned(),
+        )));
+        let cancel_flag = std::sync::Arc::clone(
+            &app.search_wait
+                .as_ref()
+                .expect("second search should start")
+                .cancel,
+        );
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Cancel));
+        assert!(
+            cancel_flag.load(std::sync::atomic::Ordering::Relaxed),
+            "cancel must signal cooperative cancellation"
+        );
+        assert!(
+            app.search_wait.is_none(),
+            "cancel must dismiss the progress UI immediately"
+        );
+
+        let after_cancel = run_frame(&mut app, &ctx, 0.2, Vec::new());
+        assert!(
+            !after_cancel.iter().any(|text| text == "Searching project"),
+            "progress banner must not paint after cancel"
+        );
+        assert_eq!(
+            app.global_search.results.total_matches, 3,
+            "previous results must stay intact when a subsequent search is cancelled"
+        );
+        assert!(app.session.is_some());
     }
 }

@@ -9,6 +9,8 @@ use super::commits::HistoryTail;
 use super::file_icons::EntryKind;
 use super::file_icons::file_icon;
 use super::file_icons::icon_label;
+use super::global_search::GlobalSearchProps;
+use super::global_search::GlobalSearchReport;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
 use crate::git::FileListMark;
@@ -19,6 +21,7 @@ use std::collections::HashMap;
 pub(in crate::ui) enum SideTab {
     Git,
     Files,
+    Search,
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
@@ -27,6 +30,8 @@ pub(in crate::ui) struct SidebarProps<'a> {
     pub git_split_ratio: f32,
     /// Absent until a repository is open.
     pub repo: Option<SidebarRepo<'a>>,
+    /// Global project search panel props.
+    pub search: GlobalSearchProps<'a>,
 }
 
 pub(in crate::ui) struct SidebarRepo<'a> {
@@ -60,13 +65,22 @@ pub(in crate::ui) enum SidebarEvent {
     GitSplitRatio(f32),
 }
 
-pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Option<SidebarEvent> {
+/// Output from one frame of [`show`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::ui) struct SidebarReport {
+    pub event: Option<SidebarEvent>,
+    pub search: GlobalSearchReport,
+}
+
+pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> SidebarReport {
     let mut tab = props.tab;
     ui.horizontal(|ui| {
         ui.selectable_value(&mut tab, SideTab::Git, "Git");
         ui.selectable_value(&mut tab, SideTab::Files, "Files");
+        ui.selectable_value(&mut tab, SideTab::Search, "Search");
     });
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
+    let mut search = GlobalSearchReport::default();
     match tab {
         SideTab::Git => {
             show_git(ui, props.repo.as_ref(), props.git_split_ratio, &mut event);
@@ -77,8 +91,11 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Option
                 .auto_shrink([false, false])
                 .show(ui, |ui| show_files(ui, props.repo.as_ref(), &mut event));
         }
+        SideTab::Search => {
+            search = super::global_search::show(ui, &props.search);
+        }
     }
-    event
+    SidebarReport { event, search }
 }
 
 fn show_git(
@@ -1110,6 +1127,7 @@ mod tests {
                 commit_selection: &selection,
                 selected: None,
             }),
+            search: super::GlobalSearchProps { repo: None },
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 560.0));
         let mut target_pos = None;
@@ -1158,7 +1176,7 @@ mod tests {
                 ..Default::default()
             };
             let output = ctx.run_ui(input, |ui| {
-                if let Some(event) = super::show(ui, &props) {
+                if let Some(event) = super::show(ui, &props).event {
                     clicked_event = Some(event);
                 }
             });

@@ -12,6 +12,7 @@ mod drop_overlay;
 mod explain;
 mod find;
 mod folder_picker;
+mod global_search;
 mod hover_toolbar;
 mod hunk_bar;
 mod notes;
@@ -51,6 +52,7 @@ pub fn all() -> Vec<Story> {
     [
         sidebar::stories(),
         commits::stories(),
+        global_search::stories(),
         tab_bar::stories(),
         hunk_bar::stories(),
         find::stories(),

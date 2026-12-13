@@ -10,7 +10,10 @@ use crate::shell::file_click_opens_new_tab;
 use crate::ui::Center;
 use crate::ui::CliDialog;
 use crate::ui::Cmd;
+use crate::ui::GlobalSearchCmd;
+use crate::ui::GlobalSearchState;
 use crate::ui::Hover;
+use crate::ui::SearchWait;
 use crate::ui::Session;
 use crate::ui::about::AboutEvent;
 use crate::ui::about::AboutProps;
@@ -26,6 +29,11 @@ use crate::ui::explain::ExplainRepo;
 use crate::ui::explain::ExplainUiState;
 use crate::ui::folder_picker::FolderPickerEvent;
 use crate::ui::folder_picker::FolderPickerProps;
+use crate::ui::global_search::ActiveHitRef;
+use crate::ui::global_search::GlobalSearchEvent;
+use crate::ui::global_search::GlobalSearchProps;
+use crate::ui::global_search::GlobalSearchRepo;
+use crate::ui::global_search::SearchProgressView;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
@@ -176,14 +184,22 @@ pub(in crate::ui) fn tab_bar(
     });
 }
 
-/// Draws the Git view (branch switcher, commit history, changed files) or file tree.
+/// Focus state reported by the left sidebar on this frame.
+pub(in crate::ui) struct SidebarFocus {
+    pub(in crate::ui) took_search_focus: bool,
+    pub(in crate::ui) search_input_focused: bool,
+}
+
+/// Draws the Git view (branch switcher, commit history, changed files), file tree, or global search.
 pub(in crate::ui) fn sidebar(
     ui: &mut egui::Ui,
     tab: SideTab,
     git_split_ratio: f32,
     session: Option<&Session>,
+    search: &GlobalSearchState,
+    search_wait: Option<&SearchWait>,
     cmds: &mut Vec<Cmd>,
-) {
+) -> SidebarFocus {
     let props = SidebarProps {
         tab,
         git_split_ratio,
@@ -205,11 +221,45 @@ pub(in crate::ui) fn sidebar(
             commit_selection: &session.history.selection,
             selected: super::selected_path(session),
         }),
+        search: GlobalSearchProps {
+            repo: session.map(|_| GlobalSearchRepo {
+                query: &search.query,
+                case: search.case,
+                word: search.word,
+                filters: search.filters,
+                include: &search.include,
+                exclude: &search.exclude,
+                results: &search.results,
+                searched_query: &search.searched_query,
+                collapsed: &search.collapsed,
+                active_hit: search.active_hit.as_ref().map(|hit| ActiveHitRef {
+                    path: &hit.path,
+                    line: hit.line,
+                    start: hit.start,
+                }),
+                searching: search_wait.map(|wait| SearchProgressView {
+                    detail: &wait.detail,
+                    fraction: wait.fraction,
+                }),
+                focus: search.focus,
+            }),
+        },
     };
-    let Some(event) = crate::ui::sidebar::show(ui, &props) else {
-        return;
-    };
-    cmds.push(match event {
+    let report = crate::ui::sidebar::show(ui, &props);
+    if let Some(event) = report.event {
+        cmds.push(sidebar_event_to_cmd(event));
+    }
+    for search_event in report.search.events {
+        cmds.push(Cmd::GlobalSearch(global_search_event_to_cmd(search_event)));
+    }
+    SidebarFocus {
+        took_search_focus: report.search.took_focus,
+        search_input_focused: report.search.focused_input,
+    }
+}
+
+fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
+    match event {
         SidebarEvent::Tab(tab) => Cmd::SideTab(tab),
         SidebarEvent::Change { path, command } => {
             let modifiers = if command {
@@ -240,7 +290,44 @@ pub(in crate::ui) fn sidebar(
         SidebarEvent::ClearCommitSelection => Cmd::ClearCommitSelection,
         SidebarEvent::LoadMoreCommits => Cmd::LoadMoreCommits,
         SidebarEvent::GitSplitRatio(ratio) => Cmd::GitSplitRatio(ratio),
-    });
+    }
+}
+
+fn global_search_event_to_cmd(event: GlobalSearchEvent) -> GlobalSearchCmd {
+    match event {
+        GlobalSearchEvent::QueryChanged(query) => GlobalSearchCmd::QueryChanged(query),
+        GlobalSearchEvent::ToggleCase => GlobalSearchCmd::ToggleCase,
+        GlobalSearchEvent::ToggleWord => GlobalSearchCmd::ToggleWord,
+        GlobalSearchEvent::ToggleFilters => GlobalSearchCmd::ToggleFilters,
+        GlobalSearchEvent::IncludeChanged(include) => GlobalSearchCmd::IncludeChanged(include),
+        GlobalSearchEvent::ExcludeChanged(exclude) => GlobalSearchCmd::ExcludeChanged(exclude),
+        GlobalSearchEvent::Submit => GlobalSearchCmd::Submit,
+        GlobalSearchEvent::Clear => GlobalSearchCmd::Clear,
+        GlobalSearchEvent::Cancel => GlobalSearchCmd::Cancel,
+        GlobalSearchEvent::ToggleFileCollapsed(path) => GlobalSearchCmd::ToggleFileCollapsed(path),
+        GlobalSearchEvent::CollapseAll => GlobalSearchCmd::CollapseAll,
+        GlobalSearchEvent::ExpandAll => GlobalSearchCmd::ExpandAll,
+        GlobalSearchEvent::OpenHit {
+            path,
+            line,
+            start,
+            end,
+            command,
+        } => {
+            let modifiers = if command {
+                crate::shell::ClickModifiers::CtrlOrCmd
+            } else {
+                crate::shell::ClickModifiers::None
+            };
+            GlobalSearchCmd::OpenHit {
+                path,
+                line,
+                start,
+                end,
+                new_tab: file_click_opens_new_tab(modifiers),
+            }
+        }
+    }
 }
 
 /// Draws the Explain panel. Its own events apply to `state` at once, so the rest
@@ -316,6 +403,25 @@ pub(in crate::ui) fn open_progress_banner(
     };
     if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
         cmds.push(Cmd::CancelOpen);
+    }
+}
+
+/// Draws the background project-search progress banner and queues cancellation when requested.
+pub(in crate::ui) fn search_progress_banner(
+    ui: &mut egui::Ui,
+    title: &str,
+    detail: &str,
+    fraction: Option<f32>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let props = crate::ui::progress::ProgressProps {
+        title,
+        detail,
+        fraction,
+        cancel_label: Some("Cancel"),
+    };
+    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
+        cmds.push(Cmd::GlobalSearch(GlobalSearchCmd::Cancel));
     }
 }
 

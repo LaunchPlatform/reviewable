@@ -195,7 +195,170 @@ fn open_progress_title(path: &std::path::Path) -> String {
     format!("Opening {name}")
 }
 
+fn format_search_progress(progress: crate::search::SearchProgress) -> (String, Option<f32>) {
+    match progress.stage {
+        crate::search::SearchStage::Collecting => ("Collecting files…".to_owned(), None),
+        crate::search::SearchStage::Scanning => {
+            let total = progress.total.unwrap_or(0);
+            let detail = if total > 0 {
+                let match_word = if progress.matches == 1 {
+                    "match"
+                } else {
+                    "matches"
+                };
+                format!(
+                    "{} / {total} files · {} {match_word}",
+                    progress.scanned, progress.matches
+                )
+            } else {
+                "Scanning files…".to_owned()
+            };
+            let fraction = if total > 0 {
+                let ratio = crate::count_f32(progress.scanned) / crate::count_f32(total);
+                Some(ratio.clamp(0.0, 1.0))
+            } else {
+                None
+            };
+            (detail, fraction)
+        }
+    }
+}
+
 impl crate::ui::ReviewApp {
+    pub(super) fn cancel_global_search(&mut self) {
+        if let Some(wait) = self.search_wait.take() {
+            wait.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.search_generation = self.search_generation.saturating_add(1);
+    }
+
+    pub(super) fn start_global_search(&mut self) {
+        if let Some(previous) = self.search_wait.take() {
+            previous
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.search_generation = self.search_generation.saturating_add(1);
+        let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
+            return;
+        };
+        let query = self.global_search.search_query();
+        if query.text.is_empty() {
+            self.global_search.clear_results();
+            return;
+        }
+        let generation = self.search_generation;
+        let query_text = query.text.clone();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = std::sync::Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let notify = self.repaint_ctx.clone();
+        match std::thread::Builder::new()
+            .name("reviewable-search".to_owned())
+            .spawn(move || {
+                let progress_tx = tx.clone();
+                let progress_notify = notify.clone();
+                let outcome = crate::search::search_project_with_progress(
+                    &root,
+                    &query,
+                    &worker_cancel,
+                    |progress| {
+                        let _ = progress_tx.send(crate::ui::SearchUpdate::Progress(progress));
+                        if let Some(ctx) = &progress_notify {
+                            ctx.request_repaint();
+                        }
+                    },
+                );
+                let final_msg = match outcome {
+                    crate::search::SearchOutcome::Ready(results) => crate::ui::SearchUpdate::Done {
+                        query: query_text,
+                        results,
+                    },
+                    crate::search::SearchOutcome::Cancelled => crate::ui::SearchUpdate::Cancelled,
+                };
+                let _ = tx.send(final_msg);
+                if let Some(ctx) = notify {
+                    ctx.request_repaint();
+                }
+            }) {
+            Ok(_) => {
+                self.search_wait = Some(crate::ui::SearchWait {
+                    generation,
+                    title: "Searching project".to_owned(),
+                    detail: "Collecting files…".to_owned(),
+                    fraction: None,
+                    cancel,
+                    rx,
+                });
+            }
+            Err(err) => {
+                self.search_wait = None;
+                self.error = Some(format!("Could not start project search: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn poll_search(&mut self, ctx: &egui::Context) {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
+            let Some(wait) = &self.search_wait else {
+                return;
+            };
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(update) => updates.push(update),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            wait.generation
+        };
+
+        for update in updates {
+            match update {
+                crate::ui::SearchUpdate::Progress(progress) => {
+                    if let Some(wait) = &mut self.search_wait
+                        && wait.generation == generation
+                    {
+                        let (detail, fraction) = format_search_progress(progress);
+                        wait.detail = detail;
+                        wait.fraction = fraction;
+                    }
+                }
+                crate::ui::SearchUpdate::Done { query, results } => {
+                    self.search_wait = None;
+                    if generation == self.search_generation {
+                        self.global_search.results = results;
+                        self.global_search.searched_query = query;
+                        self.global_search.collapsed.clear();
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+                crate::ui::SearchUpdate::Cancelled => {
+                    self.search_wait = None;
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+
+        if disconnected {
+            self.search_wait = None;
+            ctx.request_repaint();
+            return;
+        }
+
+        if self.search_wait.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(40));
+        }
+    }
+
     pub(super) fn cancel_open_repo(&mut self) {
         if let Some(wait) = self.open_wait.take() {
             wait.cancel

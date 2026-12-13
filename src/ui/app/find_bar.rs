@@ -70,6 +70,33 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    pub(super) fn take_global_search_shortcut(&mut self, ctx: &egui::Context) {
+        let shift_cmd = egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT);
+        let shift_ctrl = egui::Modifiers::CTRL.plus(egui::Modifiers::SHIFT);
+        let pressed = ctx.input_mut(|input| {
+            input.consume_key(shift_cmd, egui::Key::F)
+                || input.consume_key(shift_ctrl, egui::Key::F)
+        });
+        if !pressed {
+            return;
+        }
+        self.side_tab = crate::ui::sidebar::SideTab::Search;
+        self.explain_ui.expanded = false;
+        self.global_search.focus = crate::ui::global_search::FocusRequest::Query;
+        self.code.focused = false;
+        if let Some(selection) = self.find_selection_query()
+            && self.global_search.query != selection
+        {
+            self.global_search.query = selection;
+            self.start_global_search();
+        } else if !self.global_search.query.is_empty()
+            && self.global_search.searched_query != self.global_search.query
+            && self.search_wait.is_none()
+        {
+            self.start_global_search();
+        }
+    }
+
     pub(super) fn take_find_shortcut(&mut self, ctx: &egui::Context) {
         let pressed = ctx.input_mut(|input| {
             input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
