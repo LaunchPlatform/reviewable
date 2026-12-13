@@ -1,6 +1,8 @@
 //! Component events to `Cmd`. Components report what the user did; this is the
 //! only place that turns those reports into review-window commands.
 
+use std::path::PathBuf;
+
 use crate::diff::DiffLine;
 use crate::diff::HunkMark;
 use crate::diff::UnifiedModel;
@@ -16,6 +18,8 @@ use crate::ui::about::VersionBadgeEvent;
 use crate::ui::app::FolderBrowse;
 use crate::ui::cli_install::CliInstallEvent;
 use crate::ui::cli_install::CliInstallProps;
+use crate::ui::drop_overlay::DropOverlayProps;
+use crate::ui::drop_overlay::DropPreview;
 use crate::ui::explain::ExplainEvent;
 use crate::ui::explain::ExplainProps;
 use crate::ui::explain::ExplainRepo;
@@ -289,6 +293,47 @@ pub(in crate::ui) fn explain(
         }
     }
     report.node_hover
+}
+
+/// Draws the drop overlay covering `rect` while OS-dragged items hover over the window.
+pub(in crate::ui) fn drop_overlay(ui: &egui::Ui, rect: egui::Rect, preview: &DropPreview) {
+    crate::ui::drop_overlay::show(ui, &DropOverlayProps { rect, preview });
+}
+
+/// Draws the background repository-open progress banner and queues cancellation when requested.
+pub(in crate::ui) fn open_progress_banner(
+    ui: &mut egui::Ui,
+    title: &str,
+    detail: &str,
+    fraction: Option<f32>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let props = crate::ui::progress::ProgressProps {
+        title,
+        detail,
+        fraction,
+        cancel_label: Some("Cancel"),
+    };
+    if crate::ui::progress::show(ui, &props) == Some(crate::ui::progress::ProgressEvent::Cancel) {
+        cmds.push(Cmd::CancelOpen);
+    }
+}
+
+/// Maps paths released onto the window into the matching open or error command
+/// without performing filesystem I/O on the UI thread.
+pub(in crate::ui) fn dropped_files(paths: &[PathBuf], cmds: &mut Vec<Cmd>) {
+    let Some(candidate) = crate::ui::drop_overlay::resolve_dropped_paths(paths) else {
+        return;
+    };
+    let outcome = match candidate {
+        crate::ui::drop_overlay::DroppedCandidate::Single(path) => {
+            crate::ui::drop_overlay::DropOutcome::OpenFolder(path)
+        }
+        crate::ui::drop_overlay::DroppedCandidate::Rejected(message) => {
+            crate::ui::drop_overlay::DropOutcome::Rejected(message)
+        }
+    };
+    cmds.push(Cmd::Drop(outcome));
 }
 
 /// Draws the open notes list.

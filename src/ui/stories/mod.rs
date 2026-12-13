@@ -8,12 +8,14 @@ mod about;
 mod call_path;
 mod cli_install;
 mod commits;
+mod drop_overlay;
 mod explain;
 mod find;
 mod folder_picker;
 mod hover_toolbar;
 mod hunk_bar;
 mod notes;
+mod progress;
 mod sidebar;
 mod tab_bar;
 mod trust;
@@ -57,6 +59,8 @@ pub fn all() -> Vec<Story> {
         call_path::stories(),
         notes::stories(),
         folder_picker::stories(),
+        drop_overlay::stories(),
+        progress::stories(),
         cli_install::stories(),
         about::stories(),
         trust::stories(),

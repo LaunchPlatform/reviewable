@@ -8,6 +8,7 @@ mod branch_picker;
 mod call_path;
 mod cli_install;
 mod commits;
+mod drop_overlay;
 mod explain;
 mod file_icons;
 pub mod find;
@@ -18,6 +19,7 @@ mod hover_toolbar;
 mod hunk_bar;
 pub mod kit;
 mod notes;
+mod progress;
 mod sidebar;
 #[cfg(feature = "storybook")]
 pub mod stories;
@@ -103,6 +105,66 @@ pub struct ReviewApp {
     analysis_note: String,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
     pins: Vec<SymbolPin>,
+    /// Cached classification for OS-dragged items currently hovering over the window.
+    hover_drop: Option<HoverDropCache>,
+    hover_probe: Option<HoverProbeWait>,
+    hover_probe_generation: u64,
+    open_wait: Option<OpenWait>,
+    open_generation: u64,
+    repaint_ctx: Option<egui::Context>,
+}
+
+struct HoverDropCache {
+    raw_paths: Vec<Option<PathBuf>>,
+    preview: drop_overlay::DropPreview,
+}
+
+struct HoverProbeWait {
+    generation: u64,
+    path: PathBuf,
+    rx: mpsc::Receiver<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenKind {
+    AnyPath,
+    DroppedFolder,
+}
+
+struct InitialDiff {
+    path: String,
+    parsed: ParsedDiff,
+    fallback: bool,
+}
+
+struct PreparedRepo {
+    repo: crate::git::Repo,
+    changes: Vec<ChangedFile>,
+    three_dot: bool,
+    compare_note: String,
+    compare_error: Option<String>,
+    history: CommitHistory,
+    review_oid: String,
+    base_oid: String,
+    branch_review_oid: Option<String>,
+    branch_merge_base_oid: Option<String>,
+    trust: crate::analysis::TrustChoice,
+    initial_diff: Option<Result<InitialDiff, String>>,
+}
+
+enum OpenUpdate {
+    Progress { stage: &'static str, fraction: f32 },
+    Done(Result<Box<PreparedRepo>, String>),
+    Cancelled,
+}
+
+struct OpenWait {
+    generation: u64,
+    title: String,
+    stage: &'static str,
+    fraction: Option<f32>,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<OpenUpdate>,
 }
 
 impl std::fmt::Debug for ReviewApp {
@@ -552,6 +614,8 @@ enum DiffMode {
 
 enum Cmd {
     OpenPath,
+    Drop(drop_overlay::DropOutcome),
+    CancelOpen,
     Browse,
     Refresh,
     SelectBranch(String),
