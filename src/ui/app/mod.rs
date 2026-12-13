@@ -184,6 +184,7 @@ impl super::ReviewApp {
             nav: super::nav::NavState::new(),
             nav_notice: None,
             nav_line_pulse: None,
+            line_border_fade: None,
             minimap_hunk_flash: None,
             frame_time: 0.0,
         };
@@ -1054,6 +1055,7 @@ impl super::ReviewApp {
         let scroll = self.scroll_for_open_layout(scroll);
         self.code.split_reveal = Some(self.split_reveal.shown());
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
+        let pulse = pulse.max(self.line_border_arrival(ui.ctx()));
         let (minimap_flash_line, hunk_flash) = self.active_minimap_hunk_flash(ui.ctx());
         let nav_split_focus = self.nav_split_focus();
         let find_hits = self

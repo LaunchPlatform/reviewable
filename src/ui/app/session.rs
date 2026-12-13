@@ -1430,6 +1430,7 @@ impl crate::ui::ReviewApp {
         }
         self.jump = None;
         self.nav_line_pulse = None;
+        self.line_border_fade = None;
         self.jump_span = diff.jump_span;
         if diff.scroll_to.is_some() && !self.restoring {
             self.nav.sync_diff_layout_for_side(self.diff_mode, None);
@@ -1469,6 +1470,7 @@ impl crate::ui::ReviewApp {
         }
         self.jump = None;
         self.nav_line_pulse = None;
+        self.line_border_fade = None;
         self.jump_span = file.jump_span;
         if file.scroll_to.is_none() && !self.restoring {
             self.hunk_index = None;
