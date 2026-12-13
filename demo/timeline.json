@@ -1,0 +1,222 @@
+{
+  "duration_s": 86.0,
+  "fps": 30,
+  "height": 1080,
+  "key_hold_s": 1.5,
+  "music_offset_s": 0.0,
+  "music_volume": 0.2,
+  "scenes": [
+    {
+      "actions": [
+        {
+          "at_s": 3.0,
+          "kind": "click",
+          "x": 1102,
+          "y": 52
+        }
+      ],
+      "caption": "Open a local repository. The review branch diff is already on screen.",
+      "card": false,
+      "duration_s": 10.0,
+      "extras": [],
+      "feature": "open-diff",
+      "id": "open-the-diff",
+      "screenshot": "01-open-the-diff.png",
+      "start_s": 0.0,
+      "still_at_s": 8.0
+    },
+    {
+      "actions": [
+        {
+          "at_s": 11.5,
+          "kind": "move",
+          "x": 440,
+          "y": 131
+        },
+        {
+          "at_s": 13.2,
+          "kind": "click",
+          "x": 470,
+          "y": 105
+        }
+      ],
+      "caption": "Call path to here draws every caller of this function.",
+      "card": false,
+      "duration_s": 12.0,
+      "extras": [],
+      "feature": "call-path",
+      "id": "call-path",
+      "screenshot": "02-call-path.png",
+      "start_s": 10.0,
+      "still_at_s": 17.0
+    },
+    {
+      "actions": [
+        {
+          "at_s": 24.0,
+          "kind": "move",
+          "x": 1740,
+          "y": 284
+        },
+        {
+          "at_s": 25.2,
+          "kind": "click",
+          "x": 1740,
+          "y": 284
+        },
+        {
+          "at_s": 28.0,
+          "kind": "move",
+          "x": 1834,
+          "y": 324
+        },
+        {
+          "at_s": 29.2,
+          "kind": "click",
+          "x": 1834,
+          "y": 324
+        }
+      ],
+      "caption": "Click an edge to land on the next call site.",
+      "card": false,
+      "duration_s": 11.0,
+      "extras": [],
+      "feature": "call-sites",
+      "id": "call-sites",
+      "screenshot": "03-call-sites.png",
+      "start_s": 22.0,
+      "still_at_s": 30.0
+    },
+    {
+      "actions": [
+        {
+          "at_s": 34.0,
+          "key": "Alt+Z",
+          "kind": "key"
+        },
+        {
+          "at_s": 37.0,
+          "key": "J",
+          "kind": "key"
+        },
+        {
+          "at_s": 40.0,
+          "key": "K",
+          "kind": "key"
+        },
+        {
+          "at_s": 43.0,
+          "key": "L",
+          "kind": "key"
+        }
+      ],
+      "caption": "Zen mode shows the nav map. J, K, and L move like vim.",
+      "card": false,
+      "duration_s": 14.0,
+      "extras": [],
+      "feature": "zen-nav",
+      "id": "zen-nav",
+      "screenshot": "04-zen-nav.png",
+      "start_s": 33.0,
+      "still_at_s": 43.4
+    },
+    {
+      "actions": [
+        {
+          "at_s": 49.0,
+          "key": "Alt+Left",
+          "kind": "key"
+        },
+        {
+          "at_s": 53.0,
+          "key": "Alt+Right",
+          "kind": "key"
+        }
+      ],
+      "caption": "Alt+Left and Alt+Right walk this tab's jump history.",
+      "card": false,
+      "duration_s": 10.0,
+      "extras": [],
+      "feature": "jump-history",
+      "id": "jump-history",
+      "screenshot": "05-jump-history.png",
+      "start_s": 47.0,
+      "still_at_s": 53.4
+    },
+    {
+      "actions": [
+        {
+          "at_s": 58.2,
+          "kind": "move",
+          "x": 492,
+          "y": 131
+        }
+      ],
+      "caption": "Hover a name. Every use of that symbol lights up.",
+      "card": false,
+      "duration_s": 9.0,
+      "extras": [],
+      "feature": "variable-highlight",
+      "id": "variable-hover",
+      "screenshot": "06-variable-hover.png",
+      "start_s": 57.0,
+      "still_at_s": 61.0
+    },
+    {
+      "actions": [
+        {
+          "at_s": 67.2,
+          "kind": "right_click",
+          "x": 492,
+          "y": 131
+        },
+        {
+          "at_s": 69.2,
+          "kind": "click",
+          "x": 607,
+          "y": 243
+        },
+        {
+          "at_s": 72.0,
+          "kind": "right_click",
+          "x": 548,
+          "y": 131
+        },
+        {
+          "at_s": 74.0,
+          "kind": "click",
+          "x": 682,
+          "y": 243
+        }
+      ],
+      "caption": "Keep highlight pins a color on that symbol.",
+      "card": false,
+      "duration_s": 12.0,
+      "extras": [
+        {
+          "at_s": 68.2,
+          "filename": "07-keep-highlight-menu.png"
+        }
+      ],
+      "feature": "color-labels",
+      "id": "color-labels",
+      "screenshot": "07-color-labels.png",
+      "start_s": 66.0,
+      "still_at_s": 76.0
+    },
+    {
+      "actions": [],
+      "caption": "Explain code and deeper LLM help, coming soon.",
+      "card": true,
+      "duration_s": 8.0,
+      "extras": [],
+      "feature": "coming-soon",
+      "id": "coming-soon",
+      "screenshot": "08-coming-soon.png",
+      "start_s": 78.0,
+      "still_at_s": 80.0
+    }
+  ],
+  "source": "scenes.md",
+  "width": 1920
+}
