@@ -365,6 +365,17 @@ pub(in crate::ui) struct MapOverflow {
     pub(in crate::ui) bottom: EdgeOverflow,
 }
 
+/// Cross-file boundary marker that rolls smoothly along the 3D wheel drum between hunks
+/// of the current file and an adjacent changed file.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::ui) struct WheelBoundary {
+    /// Fractional slot offset on the wheel (for example `+0.5` directly below the current item,
+    /// `-0.5` directly above it).
+    pub(in crate::ui) slot: f32,
+    /// Compact path label drawn on the left side of the boundary rule (for example `…/next.rs`).
+    pub(in crate::ui) path_label: String,
+}
+
 /// Complete view model painted by [`super::show`].
 #[derive(Clone, Debug)]
 pub(in crate::ui) struct NavMapModel<'a> {
@@ -374,6 +385,7 @@ pub(in crate::ui) struct NavMapModel<'a> {
     pub(in crate::ui) siblings_above: Vec<NavNodeLabel>,
     pub(in crate::ui) current: NavNodeLabel,
     pub(in crate::ui) siblings_below: Vec<NavNodeLabel>,
+    pub(in crate::ui) wheel_boundaries: Vec<WheelBoundary>,
     pub(in crate::ui) view_stack: Option<ViewStack>,
     pub(in crate::ui) child: Option<NavNodeLabel>,
     pub(in crate::ui) overflow: MapOverflow,
@@ -688,8 +700,14 @@ impl NavState {
         } else {
             all_ancestors
         };
-        let (siblings_above, has_more_above, current, siblings_below, has_more_below) =
-            self.center_column(ctx);
+        let (
+            siblings_above,
+            has_more_above,
+            current,
+            siblings_below,
+            has_more_below,
+            wheel_boundaries,
+        ) = self.center_column(ctx);
         let view_stack = self.view_stack();
         let (child, has_more_right) = self.child_preview(ctx);
         let extra_hint = self.extra_hint();
@@ -701,6 +719,7 @@ impl NavState {
             siblings_above,
             current,
             siblings_below,
+            wheel_boundaries,
             view_stack,
             child,
             overflow: MapOverflow {
@@ -1256,6 +1275,7 @@ impl NavState {
         NavNodeLabel,
         Vec<NavNodeLabel>,
         bool,
+        Vec<WheelBoundary>,
     ) {
         match self.level {
             NavLevel::Project => (
@@ -1268,34 +1288,38 @@ impl NavState {
                 },
                 Vec::new(),
                 false,
+                Vec::new(),
             ),
-            NavLevel::Target => match self.target_view {
-                TargetView::Branches => {
-                    let items: Vec<(String, Option<String>)> = ctx
-                        .branches
-                        .iter()
-                        .map(|b| (format!("PR {b}"), None))
-                        .collect();
-                    let active = ctx
-                        .branches
-                        .iter()
-                        .position(|b| b == ctx.active_branch)
-                        .unwrap_or(0);
-                    slice_window(&items, active, "No branches")
-                }
-                TargetView::Commits => {
-                    let items: Vec<(String, Option<String>)> = ctx
-                        .commits
-                        .iter()
-                        .map(|c| (c.short_oid.to_owned(), Some(short_text(c.subject, 24))))
-                        .collect();
-                    let active = ctx
-                        .active_commit_oid
-                        .and_then(|oid| ctx.commits.iter().position(|c| c.oid == oid))
-                        .unwrap_or(0);
-                    slice_window(&items, active, "No commits")
-                }
-            },
+            NavLevel::Target => {
+                let (above, more_above, cur, below, more_below) = match self.target_view {
+                    TargetView::Branches => {
+                        let items: Vec<(String, Option<String>)> = ctx
+                            .branches
+                            .iter()
+                            .map(|b| (format!("PR {b}"), None))
+                            .collect();
+                        let active = ctx
+                            .branches
+                            .iter()
+                            .position(|b| b == ctx.active_branch)
+                            .unwrap_or(0);
+                        slice_window(&items, active, "No branches")
+                    }
+                    TargetView::Commits => {
+                        let items: Vec<(String, Option<String>)> = ctx
+                            .commits
+                            .iter()
+                            .map(|c| (c.short_oid.to_owned(), Some(short_text(c.subject, 24))))
+                            .collect();
+                        let active = ctx
+                            .active_commit_oid
+                            .and_then(|oid| ctx.commits.iter().position(|c| c.oid == oid))
+                            .unwrap_or(0);
+                        slice_window(&items, active, "No commits")
+                    }
+                };
+                (above, more_above, cur, below, more_below, Vec::new())
+            }
             NavLevel::File => {
                 let items: Vec<(String, Option<String>)> = ctx
                     .files
@@ -1306,10 +1330,15 @@ impl NavState {
                     .active_file
                     .and_then(|cur| ctx.files.iter().position(|f| *f == cur))
                     .unwrap_or(0);
-                slice_window(&items, active, "No changed files")
+                let (above, more_above, cur, below, more_below) =
+                    slice_window(&items, active, "No changed files");
+                (above, more_above, cur, below, more_below, Vec::new())
             }
             NavLevel::Hunk => Self::center_hunks(ctx),
-            NavLevel::Line => self.center_lines(ctx),
+            NavLevel::Line => {
+                let (above, more_above, cur, below, more_below) = self.center_lines(ctx);
+                (above, more_above, cur, below, more_below, Vec::new())
+            }
             NavLevel::Selection => {
                 let items: Vec<(String, Option<String>)> = SelectionAction::ALL
                     .iter()
@@ -1324,7 +1353,9 @@ impl NavState {
                     .iter()
                     .position(|a| *a == self.selection_action)
                     .unwrap_or(0);
-                slice_window(&items, active, "No actions")
+                let (above, more_above, cur, below, more_below) =
+                    slice_window(&items, active, "No actions");
+                (above, more_above, cur, below, more_below, Vec::new())
             }
         }
     }
@@ -1337,6 +1368,7 @@ impl NavState {
         NavNodeLabel,
         Vec<NavNodeLabel>,
         bool,
+        Vec<WheelBoundary>,
     ) {
         let file_prefix = ctx.active_file.map(short_file_name);
         let items: Vec<(String, Option<String>)> = ctx
@@ -1354,27 +1386,43 @@ impl NavState {
         let active = ctx.active_hunk.unwrap_or(0);
         let (mut above, more_above, cur, mut below, more_below) =
             slice_window(&items, active, "No changes");
-        if above.is_empty()
+        let mut boundaries = Vec::new();
+        if !more_above
+            && above.len() < MAX_SIBLINGS_EACH_SIDE
             && let Some(prev) =
                 step_slice(ctx.files, |f| Some(*f) == ctx.active_file, SiblingDir::Prev)
         {
-            above.push(NavNodeLabel {
-                title: format!("← {}", short_file_name(prev)),
-                detail: Some("previous file".to_owned()),
-                key_hint: Some(NavKey::K),
+            let prev_slot = -narrow_f32(f64::from(u32::try_from(above.len()).unwrap_or(3))) - 0.5;
+            boundaries.push(WheelBoundary {
+                slot: prev_slot,
+                path_label: compact_boundary_path(prev),
             });
+            above.insert(
+                0,
+                NavNodeLabel {
+                    title: short_file_name(prev).to_owned(),
+                    detail: None,
+                    key_hint: above.is_empty().then_some(NavKey::K),
+                },
+            );
         }
-        if below.is_empty()
+        if !more_below
+            && below.len() < MAX_SIBLINGS_EACH_SIDE
             && let Some(next) =
                 step_slice(ctx.files, |f| Some(*f) == ctx.active_file, SiblingDir::Next)
         {
+            let next_slot = narrow_f32(f64::from(u32::try_from(below.len()).unwrap_or(3))) + 0.5;
+            boundaries.push(WheelBoundary {
+                slot: next_slot,
+                path_label: compact_boundary_path(next),
+            });
             below.push(NavNodeLabel {
-                title: format!("→ {}", short_file_name(next)),
-                detail: Some("next file".to_owned()),
-                key_hint: Some(NavKey::J),
+                title: short_file_name(next).to_owned(),
+                detail: None,
+                key_hint: below.is_empty().then_some(NavKey::J),
             });
         }
-        (above, more_above, cur, below, more_below)
+        (above, more_above, cur, below, more_below, boundaries)
     }
 
     fn center_lines(
@@ -1707,6 +1755,18 @@ fn slice_window(
 
 fn short_file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Formats a cross-file wheel boundary path on the left side of the divider line:
+/// top-level files stay as `Cargo.toml`, single-dir paths stay as `src/next.rs`,
+/// and deeper paths compact to `…/next.rs`.
+fn compact_boundary_path(path: &str) -> String {
+    let slash_count = path.matches('/').count();
+    if slash_count >= 2 {
+        format!("…/{}", short_file_name(path))
+    } else {
+        path.to_owned()
+    }
 }
 
 fn parent_dir_hint(path: &str) -> Option<String> {
@@ -2142,6 +2202,83 @@ mod tests {
             model.overflow.bottom,
             super::EdgeOverflow::Clipped,
             "signals bottom overflow fade"
+        );
+    }
+
+    #[test]
+    fn hunk_wheel_marks_cross_file_boundaries_with_compact_paths_and_rolling_slots() {
+        let branches = vec!["main".to_owned()];
+        let files = [
+            "src/ui/nav/prev.rs",
+            "src/ui/nav/main.rs",
+            "src/ui/nav/next.rs",
+        ];
+        let hunks = [
+            HunkItem {
+                line: 12,
+                summary: "fn first()",
+            },
+            HunkItem {
+                line: 48,
+                summary: "fn second()",
+            },
+        ];
+        let ctx_first = NavContext {
+            project_name: "reviewable",
+            branches: &branches,
+            active_branch: "main",
+            commits: &[],
+            active_commit_oid: None,
+            files: &files,
+            active_file: Some("src/ui/nav/main.rs"),
+            hunks: &hunks,
+            active_hunk: Some(0),
+            line_count: 100,
+            active_line: 12,
+        };
+        let mut nav = NavState::new();
+        nav.on_key(NavKey::L, &ctx_first, 1.0);
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let model = nav
+            .model(&ctx_first, 1.05, anchor, None)
+            .expect("hud visible");
+
+        assert_eq!(
+            model.wheel_boundaries,
+            vec![
+                super::WheelBoundary {
+                    slot: -0.5,
+                    path_label: "…/prev.rs".to_owned(),
+                },
+                super::WheelBoundary {
+                    slot: 1.5,
+                    path_label: "…/next.rs".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(model.siblings_above[0].title, "prev.rs");
+        assert_eq!(model.siblings_above[0].detail, None);
+        assert_eq!(model.siblings_below[1].title, "next.rs");
+        assert_eq!(model.siblings_below[1].detail, None);
+
+        // Moving to the last hunk shifts the next-file boundary directly below the active row (+0.5).
+        let mut ctx_last = ctx_first;
+        ctx_last.active_hunk = Some(1);
+        let model_last = nav
+            .model(&ctx_last, 1.1, anchor, None)
+            .expect("hud visible");
+        assert_eq!(
+            model_last.wheel_boundaries,
+            vec![
+                super::WheelBoundary {
+                    slot: -1.5,
+                    path_label: "…/prev.rs".to_owned(),
+                },
+                super::WheelBoundary {
+                    slot: 0.5,
+                    path_label: "…/next.rs".to_owned(),
+                },
+            ]
         );
     }
 }

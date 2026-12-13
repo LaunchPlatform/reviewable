@@ -32,3 +32,4 @@ pub(in crate::ui) use state::TargetView;
 pub(in crate::ui) use state::TransitionView;
 pub(in crate::ui) use state::ViewStack;
 pub(in crate::ui) use state::ViewStep;
+pub(in crate::ui) use state::WheelBoundary;

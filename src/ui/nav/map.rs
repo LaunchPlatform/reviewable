@@ -12,6 +12,7 @@ use super::StackedViewTab;
 use super::TransitionView;
 use super::ViewStack;
 use super::ViewStep;
+use super::WheelBoundary;
 use super::state::TransitionKind;
 use crate::ui::kit::clamped_u8;
 
@@ -613,9 +614,85 @@ fn paint_rolling_wheel(
         );
     }
 
+    for boundary in &model.wheel_boundaries {
+        paint_wheel_boundary(
+            &clipped,
+            wheel_rect,
+            center,
+            radius,
+            boundary,
+            wheel_phase,
+            level_fade,
+            palette,
+        );
+    }
+
     // Subtle curved glass fade ONLY inside the top/bottom lip of wheel_rect so edge items dissolve
     // smoothly around the back of the cylinder without painting anything outside the card.
     paint_wheel_lip_fade(&clipped, wheel_rect, model.overflow, palette);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "projects one cross-file boundary line and left-aligned path label onto the 3D drum"
+)]
+fn paint_wheel_boundary(
+    clipped: &egui::Painter,
+    wheel_rect: egui::Rect,
+    center: egui::Pos2,
+    radius: f32,
+    boundary: &WheelBoundary,
+    wheel_phase: f32,
+    level_fade: f32,
+    palette: &Palette,
+) {
+    let continuous_slot = boundary.slot + wheel_phase;
+    let angle = continuous_slot * WHEEL_STEP_RAD;
+    if angle.abs() >= FRAC_PI_2 {
+        return;
+    }
+    let depth = angle.cos().clamp(0.0, 1.0);
+    let alpha = (depth * depth * level_fade).clamp(0.0, 1.0);
+    if alpha <= 0.03 {
+        return;
+    }
+
+    let y = center.y + radius * angle.sin();
+    let width_scale = 0.78 + 0.22 * depth;
+    let row_w = (wheel_rect.width() - 16.0) * width_scale;
+    let left_x = center.x - row_w * 0.5;
+    let right_x = center.x + row_w * 0.5;
+
+    let font_size = 9.0 + 1.5 * depth;
+    let label_color = Palette::faded(palette.accent, alpha * 0.88);
+    let max_label_w = (row_w * 0.58).max(48.0);
+    let galley = layout_single_line(
+        clipped,
+        &boundary.path_label,
+        egui::FontId::monospace(font_size),
+        label_color,
+        max_label_w,
+    );
+    let label_w = galley.size().x;
+    let label_h = galley.size().y;
+    let label_pos = egui::pos2(left_x, y - label_h * 0.5);
+    let label_bg = egui::Rect::from_min_size(label_pos, egui::vec2(label_w, label_h))
+        .expand2(egui::vec2(3.0, 1.0));
+    clipped.rect_filled(
+        label_bg,
+        3.0,
+        Palette::faded(palette.wheel_bg, alpha * 0.92),
+    );
+    clipped.galley(label_pos, galley, label_color);
+
+    let rule_start = label_bg.right() + 5.0;
+    if rule_start + 8.0 < right_x {
+        let rule_color = Palette::faded(palette.accent, alpha * 0.46);
+        clipped.line_segment(
+            [egui::pos2(rule_start, y), egui::pos2(right_x, y)],
+            egui::Stroke::new(1.0, rule_color),
+        );
+    }
 }
 
 #[expect(
