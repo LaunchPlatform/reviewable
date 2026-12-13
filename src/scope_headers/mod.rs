@@ -3,6 +3,8 @@
 //! The scan is lexical and linear. The review window asks which scopes contain
 //! the first visible line, then pins at most the three innermost names.
 
+use std::sync::atomic::AtomicBool;
+
 mod classify;
 mod scan;
 
@@ -27,6 +29,8 @@ pub(crate) struct Scope {
     pub(crate) start_line: u32,
     pub(crate) end_line: u32,
     pub(crate) label: String,
+    /// Raw header lines beginning at [`Self::start_line`], for syntax color.
+    pub(crate) header_lines: Vec<String>,
 }
 
 /// Which file a pinned name was taken from.
@@ -52,6 +56,8 @@ pub(crate) struct StickyHeader {
     /// Last line of the scope, inclusive.
     pub(crate) end_line: u32,
     pub(crate) side: HeaderSide,
+    /// Raw header lines beginning at `target_line`, for syntax color.
+    pub(crate) header_lines: Vec<String>,
 }
 
 /// One rendered diff row. `None` means that side has no source line on the row.
@@ -86,12 +92,17 @@ pub(crate) fn family_for_path(path: &str) -> Family {
     }
 }
 
-/// Scopes in `source`, or nothing when a line is too long to scan safely.
-pub(crate) fn scan_scopes(source: &str, family: Family) -> Vec<Scope> {
+/// Scopes in `source`. A line over a few kilobytes is skipped. `None` means the
+/// scan was cancelled.
+pub(crate) fn scan_scopes_with(
+    source: &str,
+    family: Family,
+    cancel: &AtomicBool,
+) -> Option<Vec<Scope>> {
     if source.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let mut scopes = scan::scan_family(source, family);
+    let mut scopes = scan::scan_family(source, family, cancel)?;
     scopes.retain(|scope| {
         !scope.label.trim().is_empty()
             && scope.start_line >= 1
@@ -102,12 +113,18 @@ pub(crate) fn scan_scopes(source: &str, family: Family) -> Vec<Scope> {
             .cmp(&right.start_line)
             .then(left.end_line.cmp(&right.end_line))
     });
-    scopes
+    Some(scopes)
 }
 
-/// Scopes in one repository file.
-pub(crate) fn scan_file(path: &str, source: &str) -> Vec<Scope> {
-    scan_scopes(source, family_for_path(path))
+/// Scopes in `source`.
+#[cfg(test)]
+pub(crate) fn scan_scopes(source: &str, family: Family) -> Vec<Scope> {
+    scan_scopes_with(source, family, &AtomicBool::new(false)).unwrap_or_default()
+}
+
+/// Scopes in one repository file. `None` means the scan was cancelled.
+pub(crate) fn scan_file_with(path: &str, source: &str, cancel: &AtomicBool) -> Option<Vec<Scope>> {
+    scan_scopes_with(source, family_for_path(path), cancel)
 }
 
 /// Innermost scopes whose definition is above `first_visible_line` and that
@@ -136,12 +153,13 @@ pub(crate) fn sticky_headers(scopes: &[Scope], first_visible_line: u32) -> Vec<S
             target_line: scope.start_line,
             end_line: scope.end_line,
             side: HeaderSide::File,
+            header_lines: scope.header_lines.clone(),
         })
         .collect()
 }
 
-/// Pins for a diff row. A deletion uses the base file. A changed row prefers
-/// the review file and fills remaining slots from the base file.
+/// Pins for one diff row. Context and added rows use the review file.
+/// A deleted row uses the base file. The other side is not appended.
 pub(crate) fn diff_sticky_headers(
     old_scopes: &[Scope],
     new_scopes: &[Scope],
@@ -158,36 +176,7 @@ pub(crate) fn diff_sticky_headers(
             .collect::<Vec<_>>()
     };
     match (old_line, new_line) {
-        (Some(old_no), Some(new_no)) => {
-            let newer = take(new_scopes, new_no, HeaderSide::New);
-            let older = take(old_scopes, old_no, HeaderSide::Old);
-            let same = newer.len() == older.len()
-                && newer
-                    .iter()
-                    .zip(&older)
-                    .all(|(left, right)| left.name == right.name);
-            if same {
-                return newer;
-            }
-            let mut merged = Vec::new();
-            for header in newer {
-                if merged.len() >= MAX_STICKY_SCOPES {
-                    break;
-                }
-                merged.push(header);
-            }
-            for header in older {
-                if merged.len() >= MAX_STICKY_SCOPES {
-                    break;
-                }
-                if merged.iter().any(|item| item.name == header.name) {
-                    continue;
-                }
-                merged.push(header);
-            }
-            merged
-        }
-        (None, Some(new_no)) => take(new_scopes, new_no, HeaderSide::New),
+        (_, Some(new_no)) => take(new_scopes, new_no, HeaderSide::New),
         (Some(old_no), None) => take(old_scopes, old_no, HeaderSide::Old),
         (None, None) => Vec::new(),
     }
@@ -252,6 +241,7 @@ mod tests {
             start_line: start,
             end_line: end,
             label: label.to_owned(),
+            header_lines: Vec::new(),
         }
     }
 
@@ -586,5 +576,126 @@ mod tests {
             vec!["impl Trait for Type", "fn method(&self)"]
         );
         assert_eq!(headers[1].target_line, line_of(&source, "fn method"));
+    }
+
+    #[test]
+    fn an_escaped_newline_in_a_string_keeps_later_scopes() {
+        let source = "fn a() {\n let s = \"\\\nx\";\n let n = 1;\n}\nfn b() {\n let m = 2;\n}";
+        let scopes = scan_scopes(source, Family::Rust);
+        let a = scope_named(&scopes, "fn a");
+        let b = scope_named(&scopes, "fn b");
+        assert_eq!(a.start_line, 1);
+        assert_eq!(a.end_line, 5);
+        assert_eq!(b.start_line, 6);
+        assert_eq!(b.end_line, 8);
+    }
+
+    #[test]
+    fn object_literal_lines_return_quickly() {
+        let line = format!("{{ id: 1, v: \"{}\" }},", "x".repeat(6_000));
+        let source = (0..300)
+            .map(|_| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let started = std::time::Instant::now();
+        let scopes = scan_scopes(&source, Family::Js);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "object-literal scan took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            scopes.iter().all(|scope| !scope.label.contains("id:")),
+            "data lines must not become pins, got {scopes:?}"
+        );
+    }
+
+    #[test]
+    fn a_changed_row_uses_only_the_new_side() {
+        let old = [scope(1, 40, "fn draw(&self)")];
+        let changed = [scope(1, 40, "fn draw(&self, scale: f32)")];
+        let headers = diff_sticky_headers(&old, &changed, Some(10), Some(10));
+        assert_eq!(
+            headers
+                .iter()
+                .map(|header| header.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["fn draw(&self, scale: f32)"]
+        );
+        assert!(headers.iter().all(|header| header.side == HeaderSide::New));
+
+        let old_class = [scope(1, 80, "class Foo"), scope(2, 40, "def m(self):")];
+        let new_class = [scope(1, 80, "class Bar"), scope(2, 40, "def m(self):")];
+        let renamed = diff_sticky_headers(&old_class, &new_class, Some(10), Some(10));
+        assert_eq!(
+            renamed
+                .iter()
+                .map(|header| header.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["class Bar", "def m(self):"]
+        );
+        assert!(renamed.iter().all(|header| header.side == HeaderSide::New));
+    }
+
+    #[test]
+    fn a_black_style_signature_includes_the_body() {
+        let source = "def foo(\n a,\n b,\n):\n x = 1\n";
+        let scopes = scan_scopes(source, Family::Python);
+        let foo = scope_named(&scopes, "def foo");
+        assert_eq!(foo.start_line, 1);
+        assert!(
+            foo.end_line >= line_of(source, "x = 1"),
+            "body was dropped, scope ends at {}",
+            foo.end_line
+        );
+    }
+
+    #[test]
+    fn where_clauses_and_parameter_defaults_are_scopes() {
+        let rust = [
+            "fn prev() {",
+            "    let n = 1;",
+            "}",
+            "fn foo<T>(x: T) -> T",
+            "where",
+            " T: Clone,",
+            "{",
+            "    let n = 2;",
+            "}",
+            "impl<T> Foo for Bar<T>",
+            "where",
+            "    T: Clone",
+            "{",
+            "    fn m(&self) {}",
+            "}",
+        ]
+        .join("\n");
+        let scopes = scan_scopes(&rust, Family::Rust);
+        let prev = scope_named(&scopes, "fn prev");
+        let foo = scope_named(&scopes, "fn foo");
+        assert!(foo.label.contains("where"), "label was {}", foo.label);
+        assert!(!foo.label.contains("fn prev"));
+        assert!(prev.end_line < foo.start_line);
+        assert_eq!(foo.start_line, line_of(&rust, "fn foo"));
+        assert!(foo.end_line >= line_of(&rust, "let n = 2"));
+        let impl_scope = scope_named(&scopes, "impl<T> Foo for Bar<T>");
+        assert!(impl_scope.label.contains("where"));
+        assert!(impl_scope.end_line >= line_of(&rust, "fn m"));
+
+        let js = "function f(\n a = 1,\n b = 2\n) {\n  return 1;\n}\n";
+        let js_scopes = scan_scopes(js, Family::Js);
+        let function = scope_named(&js_scopes, "function f");
+        assert!(function.label.contains("function f"));
+        assert!(function.end_line >= line_of(js, "return 1"));
+    }
+
+    #[test]
+    fn one_long_line_does_not_drop_later_scopes() {
+        let long = "x".repeat(9_000);
+        let source = format!("{long}\nfn kept() {{\n    let n = 1;\n}}\n");
+        let scopes = scan_scopes(&source, Family::Rust);
+        let kept = scope_named(&scopes, "fn kept");
+        assert_eq!(kept.start_line, line_of(&source, "fn kept"));
+        assert!(kept.end_line >= line_of(&source, "let n = 1"));
     }
 }

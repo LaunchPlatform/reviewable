@@ -765,6 +765,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         center,
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
+        scope_cache: None,
         minimap: None,
         highlight_line: None,
         highlight_side: None,
@@ -1266,6 +1267,7 @@ impl crate::ui::ReviewApp {
             return;
         }
         self.highlight_wait = None;
+        self.stop_scope_scan();
         self.cancel_minimap();
     }
 
@@ -1337,6 +1339,7 @@ impl crate::ui::ReviewApp {
                             session.highlights = None;
                         }
                         self.highlight_wait = None;
+                        self.stop_scope_scan();
                         self.cancel_minimap();
                         self.jump = None;
                         self.jump_span = None;

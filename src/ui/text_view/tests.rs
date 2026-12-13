@@ -1042,6 +1042,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         ),
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
+        scope_cache: None,
         minimap: None,
         highlight_line: None,
         highlight_side: None,

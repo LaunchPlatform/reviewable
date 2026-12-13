@@ -836,7 +836,7 @@ fn menu_offers_call_path(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool
     )
 }
 
-pub(super) fn code_job(
+pub(in crate::ui) fn code_job(
     text: &str,
     tokens: &[TokenSpan],
     fallback: egui::Color32,

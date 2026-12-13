@@ -445,6 +445,7 @@ impl super::ReviewApp {
             session.highlights = None;
         }
         self.highlight_wait = None;
+        self.stop_scope_scan();
         if let Some(session) = &self.session {
             self.code.view_key = super::text_view::view_key(session, self.diff_mode);
         }

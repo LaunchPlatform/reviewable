@@ -67,6 +67,7 @@ pub(super) use pointer::ctrl_or_cmd;
 pub(super) use pointer::jump_modifiers;
 #[cfg(test)]
 pub(super) use pointer::pointer_wants_jump;
+pub(in crate::ui) use row::code_job;
 pub(in crate::ui) use row::token_color;
 #[cfg(test)]
 pub(super) use selection::range_text;
@@ -636,10 +637,10 @@ fn open_scopes<'a>(
     empty: &'a crate::scope_headers::SideScopes,
 ) -> &'a crate::scope_headers::SideScopes {
     session
-        .highlights
+        .scope_cache
         .as_ref()
-        .filter(|highlight| highlight.path == path)
-        .map_or(empty, |highlight| &highlight.scopes)
+        .filter(|cached| cached.path == path)
+        .map_or(empty, |cached| &cached.scopes)
 }
 
 #[expect(
@@ -654,6 +655,7 @@ fn pinned_diff_rect(
     unified: Option<&crate::diff::UnifiedModel>,
     rows: &[SplitRow],
     scopes: &crate::scope_headers::SideScopes,
+    highlights: DiffHighlights<'_>,
     env: &PaintEnv<'_>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<egui::Rect> {
@@ -671,6 +673,10 @@ fn pinned_diff_rect(
         &scopes.old,
         &scopes.new,
         env.gutter_extra,
+        sticky::PinColors {
+            old: highlights.old_side,
+            new: highlights.new_side,
+        },
         env.find_bar,
         cmds,
     )
@@ -762,6 +768,7 @@ pub(super) fn show_diff(
         unified,
         &parsed.rows,
         scopes,
+        highlights,
         env,
         cmds,
     );
@@ -947,6 +954,7 @@ pub(super) fn show_file(
         offset,
         viewport,
         &scopes.file,
+        colored,
         env.find_bar,
         cmds,
     );

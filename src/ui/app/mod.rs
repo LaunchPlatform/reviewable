@@ -110,10 +110,12 @@ impl super::ReviewApp {
             code: CodeState::default(),
             index_wait: None,
             highlight_wait: None,
+            scope_wait: None,
             minimap_wait: None,
             index_generation: 0,
             analysis_generation: 0,
             highlight_generation: 0,
+            scope_generation: 0,
             minimap_generation: 0,
             minimap_source: None,
             minimap_cancelled_doc: None,
@@ -1375,6 +1377,7 @@ impl super::ReviewApp {
         self.poll_index(ctx);
         self.poll_analysis(ctx);
         self.poll_highlight(ctx);
+        self.poll_scopes(ctx);
         self.poll_minimap(ctx);
         self.poll_cli(ctx);
         self.poll_commits(ctx);

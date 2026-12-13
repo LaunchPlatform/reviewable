@@ -99,7 +99,10 @@ impl crate::ui::ReviewApp {
         // The bars sit on top of a code row. That press is the toolbar or find control, not a drag.
         let over_toolbar = pointer_over_toolbar(self.hover.as_ref(), input.pos);
         let over_find = input.pos.is_some_and(|pos| self.find.covers_pointer(pos));
-        self.code.frame.suppress_press = over_toolbar || over_find;
+        let over_pins = input
+            .pos
+            .is_some_and(|pos| self.code.sticky_rect.is_some_and(|rect| rect.contains(pos)));
+        self.code.frame.suppress_press = over_toolbar || over_find || over_pins;
         if let Some(pos) = input.pos {
             let near_left =
                 self.left_handle_x.is_finite() && (pos.x - self.left_handle_x).abs() <= 4.0;
@@ -108,6 +111,7 @@ impl crate::ui::ReviewApp {
                 .is_some_and(|handle| (pos.x - handle).abs() <= 4.0);
             let on_divider = !over_toolbar
                 && !over_find
+                && !over_pins
                 && self
                     .split_divider
                     .is_some_and(|divider| divider.contains(pos));
@@ -320,7 +324,15 @@ impl crate::ui::ReviewApp {
 
     pub(in crate::ui) fn finish_frame_selection(&mut self, ctx: &egui::Context) {
         let input = pointer_frame(ctx);
-        if input.button.pressed && !input.modifiers.jump && !self.code.frame.pressed_inside {
+        let over_pin_or_find = input.pos.is_some_and(|pos| {
+            self.code.sticky_rect.is_some_and(|rect| rect.contains(pos))
+                || self.find.covers_pointer(pos)
+        });
+        if input.button.pressed
+            && !input.modifiers.jump
+            && !self.code.frame.pressed_inside
+            && !over_pin_or_find
+        {
             self.code.focused = false;
         }
         if self.code.frame.pressed_inside {

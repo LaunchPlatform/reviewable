@@ -8,6 +8,30 @@
 pub(in crate::ui) struct StickyScopeLine<'a> {
     /// Signature shown on the pin. The host trims the source indent.
     pub label: &'a str,
+    /// Highlight spans in `label`, from the same tokens as the code row.
+    /// Empty when the language has no highlight query.
+    pub tokens: &'a [crate::highlight::TokenSpan],
+}
+
+/// Screen Y where the stack starts: the top of the code viewport, or just
+/// below a find bar that covers that top edge.
+pub(in crate::ui) fn stack_screen_top(
+    viewport: egui::Rect,
+    avoid: Option<egui::Rect>,
+    row_height: f32,
+) -> f32 {
+    let top = viewport.top();
+    let Some(avoid) = avoid.filter(|rect| rect.intersects(viewport)) else {
+        return top;
+    };
+    let stack = row_height * crate::count_f32(crate::scope_headers::MAX_STICKY_SCOPES);
+    let overlaps = avoid.bottom() > top && avoid.top() < top + stack;
+    let beside = avoid.left() - viewport.left();
+    if overlaps && beside < 120.0 {
+        top.max(avoid.bottom())
+    } else {
+        top
+    }
 }
 
 /// Where the pins sit for one frame.
@@ -38,7 +62,6 @@ pub(in crate::ui) struct StickyScopeReport {
     pub event: Option<StickyScopeEvent>,
 }
 
-const CODE_FONT: f32 = 13.0;
 const SCROLLBAR_GAP: f32 = 14.0;
 
 /// Paints the pins and reports a click. Nothing is drawn when `lines` is empty.
@@ -49,15 +72,17 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
     {
         return StickyScopeReport::default();
     }
-    let mut top = props.viewport.top();
-    if let Some(avoid) = props.avoid
-        && avoid.intersects(props.viewport)
-    {
-        top = top.max(avoid.bottom());
-    }
+    let top = stack_screen_top(props.viewport, props.avoid, props.row_height);
     let height = props.row_height * crate::count_f32(props.lines.len());
     let bottom = (top + height).min(props.viewport.bottom());
-    let right = (props.viewport.right() - SCROLLBAR_GAP).max(props.viewport.left() + 1.0);
+    let mut right = (props.viewport.right() - SCROLLBAR_GAP).max(props.viewport.left() + 1.0);
+    if let Some(avoid) = props.avoid
+        && avoid.intersects(props.viewport)
+        && top < avoid.bottom()
+        && avoid.left() > props.viewport.left() + 120.0
+    {
+        right = right.min(avoid.left() - 4.0);
+    }
     let rect = egui::Rect::from_min_max(
         egui::pos2(props.viewport.left(), top),
         egui::pos2(right.min(props.viewport.right()), bottom),
@@ -67,10 +92,14 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
     }
     let mut activated = None;
     let fill_idle = ui.visuals().extreme_bg_color;
+    let limit = egui::Rect::from_min_max(
+        egui::pos2(props.viewport.left(), top),
+        props.viewport.right_bottom(),
+    );
     egui::Area::new(ui.make_persistent_id("sticky-scopes"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.left_top())
-        .constrain_to(props.viewport)
+        .constrain_to(limit)
         .movable(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
@@ -102,12 +131,17 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
                     row_rect.right_bottom(),
                 );
                 if text_rect.width() > 4.0 {
-                    ui.painter().with_clip_rect(text_rect).text(
+                    let fallback = if response.hovered() {
+                        egui::Color32::from_gray(230)
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    let job = crate::ui::text_view::code_job(line.label, line.tokens, fallback);
+                    let galley = ui.painter().layout_job(job);
+                    ui.painter().with_clip_rect(text_rect).galley(
                         text_rect.left_top() + egui::vec2(0.0, 1.0),
-                        egui::Align2::LEFT_TOP,
-                        line.label,
-                        egui::FontId::monospace(CODE_FONT),
-                        egui::Color32::from_gray(220),
+                        galley,
+                        fallback,
                     );
                 }
                 if response.clicked() {

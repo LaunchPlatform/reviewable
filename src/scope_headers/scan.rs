@@ -1,4 +1,8 @@
-//! Linear scope scan. A line longer than a few kilobytes is abandoned.
+//! Linear scope scan. A line longer than a few kilobytes is skipped.
+//! The rest of the file is still scanned.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use super::Family;
 use super::Scope;
@@ -7,6 +11,8 @@ use super::classify::extract_header;
 use super::classify::is_scope_header;
 use super::classify::leading_whitespace;
 use super::classify::normalize_label;
+
+const CANCEL_STRIDE: usize = 4_096;
 
 const REGEX_BEFORE: &[&str] = &[
     "return",
@@ -22,15 +28,33 @@ const REGEX_BEFORE: &[&str] = &[
     "instanceof",
 ];
 
-pub(super) fn scan_family(source: &str, family: Family) -> Vec<Scope> {
-    let lines = split_source_lines(source);
-    if lines.iter().any(|line| line.len() > MAX_SCOPE_LINE) {
-        return Vec::new();
+pub(super) fn scan_family(source: &str, family: Family, cancel: &AtomicBool) -> Option<Vec<Scope>> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
     }
+    let source = scan_prefix(source);
+    let lines = split_source_lines(source);
     if family == Family::Python {
-        scan_python(&lines)
+        scan_python(&lines, cancel)
     } else {
-        scan_braces(source, &lines, family)
+        scan_braces(source, &lines, family, cancel)
+    }
+}
+
+/// Highlighting refuses files past this size. The scope scan stops there too,
+/// on a line boundary, so a huge blob cannot stall the worker.
+fn scan_prefix(source: &str) -> &str {
+    let cap = usize::try_from(reviewable_model::MAX_FILE_BYTES).unwrap_or(source.len());
+    if source.len() <= cap {
+        return source;
+    }
+    let mut end = cap.min(source.len());
+    while end > 0 && !source.is_char_boundary(end) {
+        end -= 1;
+    }
+    match source[..end].rfind('\n') {
+        Some(at) => &source[..=at],
+        None => "",
     }
 }
 
@@ -61,11 +85,18 @@ pub(super) fn split_source_lines(source: &str) -> Vec<&str> {
     lines
 }
 
-fn scan_python(lines: &[&str]) -> Vec<Scope> {
+fn scan_python(lines: &[&str], cancel: &AtomicBool) -> Option<Vec<Scope>> {
     let mut scopes = Vec::new();
     let mut stack: Vec<PyFrame> = Vec::new();
     let mut triple: Option<String> = None;
+    let mut brackets = 0i32;
     for (index, line) in lines.iter().enumerate() {
+        if index.is_multiple_of(64) && cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if line.len() > MAX_SCOPE_LINE {
+            continue;
+        }
         let line_no = line_number(index);
         let started_inside = triple.is_some();
         let masked = mask_python_line(line, triple.as_deref());
@@ -74,21 +105,27 @@ fn scan_python(lines: &[&str]) -> Vec<Scope> {
             continue;
         }
         let indent = indent_of(line);
-        while stack.last().is_some_and(|frame| frame.indent >= indent) {
-            let closed = stack.pop().expect("frame was just checked");
-            scopes.push(Scope {
-                start_line: closed.start_line,
-                end_line: line_no.saturating_sub(1).max(1),
-                label: closed.label,
-            });
+        if brackets == 0 {
+            while stack.last().is_some_and(|frame| frame.indent >= indent) {
+                let closed = stack.pop().expect("frame was just checked");
+                scopes.push(Scope {
+                    start_line: closed.start_line,
+                    end_line: line_no.saturating_sub(1).max(1),
+                    label: closed.label,
+                    header_lines: closed.header_lines,
+                });
+            }
         }
-        if is_python_header(masked.code.trim()) {
+        if brackets == 0 && is_python_header(masked.code.trim()) {
+            let (label, header_lines) = python_signature(lines, index);
             stack.push(PyFrame {
                 indent,
                 start_line: line_no,
-                label: python_signature(lines, index),
+                label,
+                header_lines,
             });
         }
+        brackets = (brackets + bracket_delta(&masked.code)).max(0);
     }
     let end = line_number(lines.len().saturating_sub(1));
     while let Some(closed) = stack.pop() {
@@ -96,15 +133,29 @@ fn scan_python(lines: &[&str]) -> Vec<Scope> {
             start_line: closed.start_line,
             end_line: end,
             label: closed.label,
+            header_lines: closed.header_lines,
         });
     }
-    scopes
+    Some(scopes)
+}
+
+fn bracket_delta(code: &str) -> i32 {
+    let mut depth = 0i32;
+    for ch in code.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
 }
 
 struct PyFrame {
     indent: usize,
     start_line: u32,
     label: String,
+    header_lines: Vec<String>,
 }
 
 fn is_python_header(code: &str) -> bool {
@@ -128,16 +179,21 @@ fn is_python_header(code: &str) -> bool {
     false
 }
 
-fn python_signature(lines: &[&str], start: usize) -> String {
+fn python_signature(lines: &[&str], start: usize) -> (String, Vec<String>) {
     let lead = leading_whitespace(lines[start]);
     let mut parts = Vec::new();
+    let mut header_lines = Vec::new();
     let mut triple = None;
     let mut paren = 0i32;
     let last = (start + 16).min(lines.len());
     for line in &lines[start..last] {
+        if line.len() > MAX_SCOPE_LINE {
+            break;
+        }
         let masked = mask_python_line(line, triple.as_deref());
         triple = masked.triple;
         parts.push(line.trim());
+        header_lines.push((*line).to_owned());
         if triple.is_some() {
             continue;
         }
@@ -157,7 +213,10 @@ fn python_signature(lines: &[&str], start: usize) -> String {
             break;
         }
     }
-    format!("{lead}{}", normalize_label(&parts.join(" ")))
+    (
+        format!("{lead}{}", normalize_label(&parts.join(" "))),
+        header_lines,
+    )
 }
 
 struct Masked {
@@ -299,7 +358,11 @@ enum OpenText {
 }
 
 enum Frame {
-    Scope { start_line: u32, label: String },
+    Scope {
+        start_line: u32,
+        label: String,
+        header_lines: Vec<String>,
+    },
     Block,
     Template,
 }
@@ -308,6 +371,7 @@ struct BraceScan<'a> {
     source: &'a str,
     lines: &'a [&'a str],
     family: Family,
+    cancel: &'a AtomicBool,
     scopes: Vec<Scope>,
     braces: Vec<Frame>,
     strings: Vec<OpenText>,
@@ -318,13 +382,20 @@ struct BraceScan<'a> {
     last_code: Option<char>,
     last_word: String,
     ident: String,
+    next_cancel: usize,
 }
 
-fn scan_braces(source: &str, lines: &[&str], family: Family) -> Vec<Scope> {
+fn scan_braces(
+    source: &str,
+    lines: &[&str],
+    family: Family,
+    cancel: &AtomicBool,
+) -> Option<Vec<Scope>> {
     let mut scan = BraceScan {
         source,
         lines,
         family,
+        cancel,
         scopes: Vec::new(),
         braces: Vec::new(),
         strings: Vec::new(),
@@ -335,14 +406,27 @@ fn scan_braces(source: &str, lines: &[&str], family: Family) -> Vec<Scope> {
         last_code: None,
         last_word: String::new(),
         ident: String::new(),
+        next_cancel: CANCEL_STRIDE,
     };
-    scan.drive();
-    scan.scopes
+    if scan.drive() {
+        Some(scan.scopes)
+    } else {
+        None
+    }
 }
 
 impl BraceScan<'_> {
-    fn drive(&mut self) {
+    fn drive(&mut self) -> bool {
         while self.index < self.source.len() {
+            if self.index >= self.next_cancel {
+                self.next_cancel = self.index.saturating_add(CANCEL_STRIDE);
+                if self.cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+            }
+            if self.skip_opaque_line() {
+                continue;
+            }
             if self.consume_newline() || self.consume_open_string() || self.consume_special() {
                 continue;
             }
@@ -367,14 +451,40 @@ impl BraceScan<'_> {
         }
         let end = line_number(self.lines.len().saturating_sub(1));
         for frame in self.braces.drain(..).rev() {
-            if let Frame::Scope { start_line, label } = frame {
+            if let Frame::Scope {
+                start_line,
+                label,
+                header_lines,
+            } = frame
+            {
                 self.scopes.push(Scope {
                     start_line,
                     end_line: end,
                     label,
+                    header_lines,
                 });
             }
         }
+        true
+    }
+
+    /// A line past the per-line cap is opaque: skip its bytes and keep going.
+    fn skip_opaque_line(&mut self) -> bool {
+        if self.index != self.line_start {
+            return false;
+        }
+        let idx = usize::try_from(self.line.saturating_sub(1)).unwrap_or(0);
+        let Some(line) = self.lines.get(idx) else {
+            return false;
+        };
+        if line.len() <= MAX_SCOPE_LINE {
+            return false;
+        }
+        self.index = self
+            .line_start
+            .saturating_add(line.len())
+            .min(self.source.len());
+        true
     }
 
     fn peek(&self) -> Option<char> {
@@ -438,9 +548,7 @@ impl BraceScan<'_> {
             _ => None,
         };
         if let Some(quote) = quote {
-            if self.peek() == Some('\\') {
-                self.index += 1;
-                self.bump();
+            if self.take_escaped() {
                 return true;
             }
             if self.peek() == Some(quote) {
@@ -453,9 +561,7 @@ impl BraceScan<'_> {
             return true;
         }
         if matches!(self.strings.last(), Some(OpenText::Template)) {
-            if self.peek() == Some('\\') {
-                self.index += 1;
-                self.bump();
+            if self.take_escaped() {
                 return true;
             }
             if self.peek() == Some('`') {
@@ -781,6 +887,35 @@ impl BraceScan<'_> {
         self.flush_ident();
     }
 
+    /// A backslash in a quote or template. An escaped newline counts as a line.
+    fn take_escaped(&mut self) -> bool {
+        if self.peek() != Some('\\') {
+            return false;
+        }
+        let next = self.char_after(1);
+        self.index += 1;
+        if matches!(next, Some('\n' | '\r')) {
+            self.count_line_break();
+        } else {
+            self.bump();
+        }
+        true
+    }
+
+    fn count_line_break(&mut self) {
+        let Some(ch) = self.peek() else {
+            return;
+        };
+        if ch == '\r' && self.source.as_bytes().get(self.index + 1) == Some(&b'\n') {
+            self.index += 1;
+        }
+        if ch == '\n' || ch == '\r' {
+            self.line = self.line.saturating_add(1);
+            self.index += 1;
+            self.line_start = self.index;
+        }
+    }
+
     fn push_scope(&mut self, col: usize) {
         let line_index = usize::try_from(self.line.saturating_sub(1)).unwrap_or(0);
         if let Some(header) = extract_header(self.lines, line_index, col, self.family)
@@ -788,13 +923,28 @@ impl BraceScan<'_> {
         {
             let mut label = header.lead;
             label.push_str(&normalize_label(&header.text));
+            let header_lines = self.header_lines_from(header.start_line);
             self.braces.push(Frame::Scope {
                 start_line: header.start_line,
                 label,
+                header_lines,
             });
         } else {
             self.braces.push(Frame::Block);
         }
+    }
+
+    fn header_lines_from(&self, start_line: u32) -> Vec<String> {
+        let start = usize::try_from(start_line.saturating_sub(1)).unwrap_or(0);
+        let end = usize::try_from(self.line).unwrap_or(start);
+        let end = end.max(start).min(self.lines.len());
+        self.lines
+            .get(start..end)
+            .unwrap_or(&[])
+            .iter()
+            .take(8)
+            .map(|line| clip_header_line(line))
+            .collect()
     }
 
     fn close_brace(&mut self) {
@@ -803,12 +953,17 @@ impl BraceScan<'_> {
         };
         match frame {
             Frame::Template => self.strings.push(OpenText::Template),
-            Frame::Scope { start_line, label } => {
+            Frame::Scope {
+                start_line,
+                label,
+                header_lines,
+            } => {
                 let len = line_number(self.lines.len().saturating_sub(1));
                 self.scopes.push(Scope {
                     start_line,
                     end_line: self.line.max(1).min(len),
                     label,
+                    header_lines,
                 });
             }
             Frame::Block => {}
@@ -882,6 +1037,17 @@ impl BraceScan<'_> {
         }
         self.source[at..].chars().next()
     }
+}
+
+fn clip_header_line(line: &str) -> String {
+    if line.len() <= 512 {
+        return line.to_owned();
+    }
+    let mut end = 512.min(line.len());
+    while end > 0 && !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].to_owned()
 }
 
 fn is_ident_char(ch: char) -> bool {

@@ -2,12 +2,17 @@
 
 use super::GUTTER_W;
 use super::ROW_H;
+use super::line_tokens;
 use crate::diff::LineKind;
 use crate::diff::SplitRow;
 use crate::diff::UnifiedModel;
+use crate::highlight::Highlighted;
+use crate::highlight::TokenKind;
+use crate::highlight::TokenSpan;
 use crate::scope_headers::HeaderSide;
 use crate::scope_headers::RenderedLine;
 use crate::scope_headers::Scope;
+use crate::scope_headers::StickyHeader;
 use crate::scope_headers::diff_sticky_headers;
 use crate::scope_headers::scroll_target_line;
 use crate::scope_headers::sticky_headers;
@@ -15,9 +20,15 @@ use crate::ui::Cmd;
 use crate::ui::sticky_scope::StickyScopeEvent;
 use crate::ui::sticky_scope::StickyScopeLine;
 use crate::ui::sticky_scope::StickyScopeProps;
-use crate::ui::viewer::PlacedStrip;
 use crate::ui::viewer::Strip;
 use crate::ui::viewer::ViewerLayout;
+
+/// Highlight sides already cached for the open view. File view uses `new`.
+#[derive(Clone, Copy)]
+pub(super) struct PinColors<'a> {
+    pub(super) old: Option<&'a Highlighted>,
+    pub(super) new: Option<&'a Highlighted>,
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum DiffBody<'a> {
@@ -25,12 +36,17 @@ pub(super) enum DiffBody<'a> {
     Split(&'a [SplitRow]),
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the layout, cached scopes, highlight, and the command buffer"
+)]
 pub(super) fn paint_file_scopes(
     ui: &mut egui::Ui,
     layout: &ViewerLayout,
     offset: Option<egui::Vec2>,
     viewport: Option<egui::Rect>,
     scopes: &[Scope],
+    colors: Option<&Highlighted>,
     avoid: Option<egui::Rect>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<egui::Rect> {
@@ -38,14 +54,17 @@ pub(super) fn paint_file_scopes(
         return None;
     }
     let viewport = viewport?;
-    let row = first_code_row(layout, scroll_y(offset))?;
-    let line = u32::try_from(row).unwrap_or(u32::MAX).saturating_add(1);
+    let scroll = scroll_y(offset);
+    let origin = pin_document_y(scroll, viewport, avoid);
+    let line = settled_file_line(layout, origin, scopes)?;
     let headers = sticky_headers(scopes, line);
-    let pins: Vec<(u32, &str)> = headers
-        .iter()
-        .map(|header| (header.target_line, header.name.as_str()))
-        .collect();
-    show_pins(ui, viewport, GUTTER_W, avoid, &pins, cmds)
+    let painted = paint_headers(ui, viewport, GUTTER_W, avoid, &headers, colors, None);
+    if let Some(index) = painted.activated
+        && let Some(header) = headers.get(index)
+    {
+        cmds.push(Cmd::ScrollToRow(header.target_line));
+    }
+    painted.rect
 }
 
 #[expect(
@@ -61,6 +80,7 @@ pub(super) fn paint_diff_scopes(
     old_scopes: &[Scope],
     new_scopes: &[Scope],
     gutter_extra: f32,
+    colors: PinColors<'_>,
     avoid: Option<egui::Rect>,
     cmds: &mut Vec<Cmd>,
 ) -> Option<egui::Rect> {
@@ -68,39 +88,71 @@ pub(super) fn paint_diff_scopes(
         return None;
     }
     let viewport = viewport?;
-    let (old_line, new_line) = first_diff_lines(layout, scroll_y(offset), body)?;
+    let scroll = scroll_y(offset);
+    let origin = pin_document_y(scroll, viewport, avoid);
+    let (old_line, new_line) = settled_diff_lines(layout, origin, body, old_scopes, new_scopes)?;
     let headers = diff_sticky_headers(old_scopes, new_scopes, old_line, new_line);
     if headers.is_empty() {
         return None;
     }
-    let rendered = rendered_lines(body);
-    let mut pins = Vec::new();
-    for header in &headers {
-        let Some(source_line) = scroll_target_line(header, &rendered) else {
-            continue;
-        };
-        let Some(row) = row_for_source(body, header.side, source_line) else {
-            continue;
-        };
-        pins.push((row, header.name.as_str()));
+    let painted = paint_headers(
+        ui,
+        viewport,
+        GUTTER_W + gutter_extra,
+        avoid,
+        &headers,
+        colors.new,
+        colors.old,
+    );
+    if let Some(index) = painted.activated
+        && let Some(header) = headers.get(index)
+        && let Some(row) = diff_scroll_row(body, header)
+    {
+        cmds.push(Cmd::ScrollToRow(row));
     }
-    show_pins(ui, viewport, GUTTER_W + gutter_extra, avoid, &pins, cmds)
+    painted.rect
 }
 
-fn show_pins(
+struct PaintedPins {
+    rect: Option<egui::Rect>,
+    activated: Option<usize>,
+}
+
+fn paint_headers(
     ui: &mut egui::Ui,
     viewport: egui::Rect,
     text_inset: f32,
     avoid: Option<egui::Rect>,
-    pins: &[(u32, &str)],
-    cmds: &mut Vec<Cmd>,
-) -> Option<egui::Rect> {
-    if pins.is_empty() {
-        return None;
+    headers: &[StickyHeader],
+    new_side: Option<&Highlighted>,
+    old_side: Option<&Highlighted>,
+) -> PaintedPins {
+    if headers.is_empty() {
+        return PaintedPins {
+            rect: None,
+            activated: None,
+        };
     }
-    let lines: Vec<StickyScopeLine<'_>> = pins
+    let mut token_rows = Vec::with_capacity(headers.len());
+    for header in headers {
+        let colored = match header.side {
+            HeaderSide::Old => old_side,
+            HeaderSide::New | HeaderSide::File => new_side,
+        };
+        token_rows.push(label_tokens(
+            &header.name,
+            &header.header_lines,
+            colored,
+            header.target_line,
+        ));
+    }
+    let lines: Vec<StickyScopeLine<'_>> = headers
         .iter()
-        .map(|(_, label)| StickyScopeLine { label })
+        .zip(&token_rows)
+        .map(|(header, tokens)| StickyScopeLine {
+            label: header.name.as_str(),
+            tokens,
+        })
         .collect();
     let report = crate::ui::sticky_scope::show(
         ui,
@@ -112,28 +164,158 @@ fn show_pins(
             avoid,
         },
     );
-    if let Some(StickyScopeEvent::Activate { index }) = report.event
-        && let Some((row, _)) = pins.get(index)
-    {
-        cmds.push(Cmd::ScrollToRow(*row));
+    let activated = report
+        .event
+        .map(|StickyScopeEvent::Activate { index }| index);
+    PaintedPins {
+        rect: report.rect,
+        activated,
     }
-    report.rect
+}
+
+/// Map highlight tokens from the header's source lines onto the pinned label.
+fn label_tokens(
+    label: &str,
+    header_lines: &[String],
+    colored: Option<&Highlighted>,
+    start_line: u32,
+) -> Vec<TokenSpan> {
+    let Some(colored) = colored else {
+        return Vec::new();
+    };
+    let mut cursor = 0usize;
+    let mut out = Vec::new();
+    for (offset, line) in header_lines.iter().enumerate() {
+        let line_no = start_line.saturating_add(u32::try_from(offset).unwrap_or(0));
+        for token in line_tokens(Some(colored), Some(line_no)) {
+            let start = usize::try_from(token.start).unwrap_or(0).min(line.len());
+            let end = usize::try_from(token.end).unwrap_or(0).min(line.len());
+            if start >= end || !line.is_char_boundary(start) || !line.is_char_boundary(end) {
+                continue;
+            }
+            let slice = line[start..end].trim();
+            if slice.is_empty() {
+                continue;
+            }
+            let Some(found) = label[cursor..].find(slice) else {
+                continue;
+            };
+            let at = cursor + found;
+            if !token_edge(label, at, slice) {
+                continue;
+            }
+            let end_at = at + slice.len();
+            push_span(&mut out, at, end_at, token.kind);
+            cursor = end_at;
+        }
+    }
+    out
+}
+
+fn token_edge(label: &str, at: usize, slice: &str) -> bool {
+    let word = slice
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    if !word {
+        return true;
+    }
+    let before = at > 0
+        && label[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    let after = label[at + slice.len()..]
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+    !before && !after
+}
+
+fn push_span(out: &mut Vec<TokenSpan>, start: usize, end: usize, kind: TokenKind) {
+    let start = u32::try_from(start).unwrap_or(u32::MAX);
+    let end = u32::try_from(end).unwrap_or(u32::MAX);
+    if let Some(last) = out.last_mut()
+        && last.kind == kind
+        && last.end == start
+    {
+        last.end = end;
+        return;
+    }
+    out.push(TokenSpan { start, end, kind });
+}
+
+/// Scroll target for a pin click. Not called while painting the stack.
+fn diff_scroll_row(body: DiffBody<'_>, header: &StickyHeader) -> Option<u32> {
+    let rendered = rendered_lines(body);
+    let source = scroll_target_line(header, &rendered)?;
+    row_for_source(body, header.side, source)
 }
 
 fn scroll_y(offset: Option<egui::Vec2>) -> f32 {
     offset.map_or(0.0, |offset| offset.y.max(0.0))
 }
 
-fn first_code_row(layout: &ViewerLayout, scroll_y: f32) -> Option<usize> {
-    visible_rows(layout, scroll_y).next()
+fn pin_document_y(scroll_y: f32, viewport: egui::Rect, avoid: Option<egui::Rect>) -> f32 {
+    let screen = crate::ui::sticky_scope::stack_screen_top(viewport, avoid, ROW_H);
+    scroll_y + (screen - viewport.top()).max(0.0)
+}
+
+fn settled_file_line(layout: &ViewerLayout, origin: f32, scopes: &[Scope]) -> Option<u32> {
+    let mut line = file_line_at(layout, origin)?;
+    for _ in 0..6 {
+        let headers = sticky_headers(scopes, line);
+        let under = origin + crate::count_f32(headers.len()) * ROW_H;
+        let Some(next) = file_line_at(layout, under) else {
+            break;
+        };
+        if next == line {
+            break;
+        }
+        line = next;
+    }
+    Some(line)
+}
+
+fn settled_diff_lines(
+    layout: &ViewerLayout,
+    origin: f32,
+    body: DiffBody<'_>,
+    old_scopes: &[Scope],
+    new_scopes: &[Scope],
+) -> Option<(Option<u32>, Option<u32>)> {
+    let mut pair = first_diff_lines(layout, origin, body)?;
+    for _ in 0..6 {
+        let headers = diff_sticky_headers(old_scopes, new_scopes, pair.0, pair.1);
+        let under = origin + crate::count_f32(headers.len()) * ROW_H;
+        let Some(next) = first_diff_lines(layout, under, body) else {
+            break;
+        };
+        if next == pair {
+            break;
+        }
+        pair = next;
+    }
+    Some(pair)
+}
+
+fn file_line_at(layout: &ViewerLayout, doc_y: f32) -> Option<u32> {
+    let row = code_row_at(layout, doc_y)?;
+    u32::try_from(row).ok().map(|row| row.saturating_add(1))
 }
 
 fn first_diff_lines(
     layout: &ViewerLayout,
-    scroll_y: f32,
+    doc_y: f32,
     body: DiffBody<'_>,
 ) -> Option<(Option<u32>, Option<u32>)> {
-    for row in visible_rows(layout, scroll_y) {
+    let start = strip_at(layout, doc_y);
+    for placed in layout.strips.get(start..)? {
+        let Strip::Code {
+            row, folded: false, ..
+        } = placed.strip
+        else {
+            continue;
+        };
         if let Some(pair) = content_pair(body, row) {
             return Some(pair);
         }
@@ -141,23 +323,24 @@ fn first_diff_lines(
     None
 }
 
-fn visible_rows(layout: &ViewerLayout, scroll_y: f32) -> impl Iterator<Item = usize> + '_ {
+fn code_row_at(layout: &ViewerLayout, doc_y: f32) -> Option<usize> {
+    let start = strip_at(layout, doc_y);
     layout
         .strips
+        .get(start..)?
         .iter()
-        .filter_map(move |placed| code_row(placed, scroll_y))
+        .find_map(|placed| match placed.strip {
+            Strip::Code {
+                row, folded: false, ..
+            } => Some(row),
+            _ => None,
+        })
 }
 
-fn code_row(placed: &PlacedStrip, scroll_y: f32) -> Option<usize> {
-    if placed.y + placed.height <= scroll_y + 0.5 {
-        return None;
-    }
-    match placed.strip {
-        Strip::Code {
-            row, folded: false, ..
-        } => Some(row),
-        _ => None,
-    }
+fn strip_at(layout: &ViewerLayout, doc_y: f32) -> usize {
+    layout
+        .strips
+        .partition_point(|placed| placed.y + placed.height <= doc_y + 0.5)
 }
 
 fn content_pair(body: DiffBody<'_>, row: usize) -> Option<(Option<u32>, Option<u32>)> {

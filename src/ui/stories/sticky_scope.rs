@@ -34,12 +34,15 @@ impl StoryState for Fixture {
         let lines = [
             StickyScopeLine {
                 label: "namespace company",
+                tokens: &[],
             },
             StickyScopeLine {
                 label: "class Widget",
+                tokens: &[],
             },
             StickyScopeLine {
                 label: "void Widget::draw()",
+                tokens: &[],
             },
         ];
         let report = crate::ui::sticky_scope::show(

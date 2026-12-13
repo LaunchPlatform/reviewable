@@ -70,10 +70,12 @@ pub struct ReviewApp {
     code: CodeState,
     index_wait: Option<IndexWait>,
     highlight_wait: Option<HighlightWait>,
+    scope_wait: Option<ScopeWait>,
     minimap_wait: Option<MinimapWait>,
     index_generation: u64,
     analysis_generation: u64,
     highlight_generation: u64,
+    scope_generation: u64,
     minimap_generation: u64,
     minimap_source: Option<MinimapSourceKey>,
     minimap_cancelled_doc: Option<MinimapSourceKey>,
@@ -614,13 +616,40 @@ struct HighlightDone {
     file_lines: Option<std::sync::Arc<[String]>>,
     new_side: Option<std::sync::Arc<Highlighted>>,
     old_side: Option<std::sync::Arc<Highlighted>>,
-    scopes: crate::scope_headers::SideScopes,
 }
 
 struct FileHighlights {
     path: String,
     new_side: Option<std::sync::Arc<Highlighted>>,
     old_side: Option<std::sync::Arc<Highlighted>>,
+}
+
+struct ScopeWait {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<ScopeDone>,
+}
+
+struct ScopeJob {
+    generation: u64,
+    root: PathBuf,
+    path: String,
+    base: String,
+    review: String,
+    three_dot: bool,
+    file_lines: Option<std::sync::Arc<[String]>>,
+}
+
+struct ScopeDone {
+    generation: u64,
+    path: String,
+    base: String,
+    review: String,
+    file_lines: Option<std::sync::Arc<[String]>>,
+    scopes: crate::scope_headers::SideScopes,
+}
+
+struct ScopeCache {
+    path: String,
     scopes: crate::scope_headers::SideScopes,
 }
 
@@ -821,6 +850,7 @@ struct Session {
     center: Center,
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
+    scope_cache: Option<ScopeCache>,
     minimap: Option<minimap::MinimapData>,
     highlight_line: Option<u32>,
     /// Active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) for `highlight_line`.

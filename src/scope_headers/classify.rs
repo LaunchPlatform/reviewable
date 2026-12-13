@@ -6,6 +6,9 @@ const LABEL_LIMIT: usize = 140;
 pub(super) const MAX_SCOPE_LINE: usize = 8192;
 const HEADER_WINDOW: usize = 240;
 const HEADER_WALK: usize = 12;
+/// Bytes of header text the backward walk may copy. A data line of `{ ... },`
+/// stops at this budget instead of re-joining every previous line.
+const HEADER_BYTE_BUDGET: usize = 2_048;
 
 const CONTROL: &[&str] = &[
     "if",
@@ -174,45 +177,61 @@ pub(super) fn extract_header(
     if !before.is_empty() && is_control_header(&before) {
         return None;
     }
+    let mut budget = HEADER_BYTE_BUDGET;
     let mut parts = Vec::new();
     let mut decl = line_index;
     if !before.is_empty() {
+        if before.len() > budget {
+            return None;
+        }
+        budget -= before.len();
         parts.push(before);
     }
-    let mut cursor = line_index;
-    let mut steps = 0usize;
-    while cursor > 0 && steps < HEADER_WALK {
-        let so_far = parts.join(" ");
-        if !so_far.is_empty() && is_scope_header(&so_far, family) && !is_continuation_line(&so_far)
-        {
-            break;
-        }
-        cursor -= 1;
-        let prev = lines.get(cursor)?;
-        if prev.is_empty() || prev.len() > MAX_SCOPE_LINE {
-            break;
-        }
-        let trimmed = prev.trim();
-        if trimmed.is_empty() {
-            break;
-        }
-        if is_ignorable_header_line(trimmed) {
-            continue;
-        }
-        let stripped = clean_header_fragment(trimmed, family);
-        if stripped.is_empty() {
-            continue;
-        }
-        if is_decorator_line(&stripped) {
+    // `{` after `, ( [ = : ?` on this line is an expression, not a signature
+    // that continues upward. A `{` that starts the line still walks, so a
+    // `where` clause or a parameter list can sit on the lines above.
+    if !same_line_blocks_walk(raw, col) {
+        let mut cursor = line_index;
+        let mut steps = 0usize;
+        while cursor > 0 && steps < HEADER_WALK && budget > 0 {
+            let so_far = parts.join(" ");
+            if !so_far.is_empty() && is_scope_header(&so_far, family) {
+                break;
+            }
+            let inside_header = !so_far.is_empty() && !parens_balanced(&so_far, family);
+            cursor -= 1;
+            let prev = lines.get(cursor)?;
+            if prev.is_empty() || prev.len() > MAX_SCOPE_LINE || prev.len() > budget {
+                break;
+            }
+            let trimmed = prev.trim();
+            if trimmed.is_empty() || closes_previous_item(trimmed, family) {
+                break;
+            }
+            if is_ignorable_header_line(trimmed) {
+                continue;
+            }
+            let stripped = clean_header_fragment(trimmed, family);
+            if stripped.is_empty() {
+                continue;
+            }
+            if is_decorator_line(&stripped) {
+                steps += 1;
+                continue;
+            }
+            if !inside_header
+                && (trimmed.starts_with('#') || is_finished_statement(&stripped, family))
+            {
+                break;
+            }
+            if stripped.len() > budget {
+                break;
+            }
+            budget -= stripped.len();
+            parts.insert(0, stripped);
+            decl = cursor;
             steps += 1;
-            continue;
         }
-        if trimmed.starts_with('#') || is_finished_statement(&stripped, family) {
-            break;
-        }
-        parts.insert(0, stripped);
-        decl = cursor;
-        steps += 1;
     }
     if parts.is_empty() || parts.join(" ").trim().is_empty() {
         return None;
@@ -223,6 +242,24 @@ pub(super) fn extract_header(
         text: parts.join(" "),
         lead,
     })
+}
+
+/// The non-whitespace character before `{` on this line opens an expression.
+fn same_line_blocks_walk(line: &str, col: usize) -> bool {
+    let end = col.min(line.len());
+    let Some(token) = line[..end].chars().rev().find(|ch| !ch.is_whitespace()) else {
+        return false;
+    };
+    matches!(token, ',' | '(' | '[' | '=' | ':' | '?')
+}
+
+/// A bare `}` ends the previous item. Skipping it lets the walk swallow that item.
+fn closes_previous_item(trimmed: &str, family: Family) -> bool {
+    if matches!(trimmed, "}" | "};") {
+        return true;
+    }
+    let code = strip_line_comment(trimmed, family);
+    matches!(code.trim(), "}" | "};")
 }
 
 pub(super) fn leading_whitespace(line: &str) -> &str {
