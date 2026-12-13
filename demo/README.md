@@ -56,17 +56,17 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 
 | Scene | Seconds | Feature |
 | --- | ---: | --- |
-| open-the-diff | 1.0 | Open the local diff and choose Names only |
-| call-path | 2.0 | Call path to here |
-| call-sites | 3.0 | Click an edge, then the path arrow, to cycle call sites |
-| zen-nav | 4.0 | Zen mode, the nav map, and Alt+Z, J, K, L |
-| jump-history | 2.0 | Alt+Left and Alt+Right |
-| variable-hover | 1.5 | Hover highlight for one symbol |
-| color-labels | 7.5 | Keep highlight, a hold on the two colors, then scroll down and back |
-| minimap | 4.0 | Click a mini-map hunk mark to jump the view |
-| coming-soon | 3.5 | Explain code, coming soon |
+| open-the-diff | 3.2 | Open the local diff and choose Names only |
+| call-path | 4.5 | Call path to here |
+| call-sites | 6.0 | Click an edge, then the path arrow, to cycle call sites |
+| zen-nav | 8.0 | Zen mode, the nav map, and Alt+Z, J, K, L |
+| jump-history | 5.0 | Alt+Left and Alt+Right |
+| variable-hover | 3.2 | Hover highlight for one symbol |
+| color-labels | 12.0 | Keep highlight, a hold on the two colors, then scroll down and back |
+| minimap | 5.0 | Click a mini-map hunk mark to jump the view |
+| coming-soon | 4.5 | Explain code, coming soon |
 
-The total is 28.5 seconds. The hard cap in the producer is 60 seconds. A pressed key stays on screen for 0.5 seconds. The next key follows about one second later, so the nav map or the view can move and the chords do not stack. The color scene is the exception: after both colors are pinned, the wash holds for about 1.7 seconds, then the code scrolls for about one second down and one second back.
+The total is 51.4 seconds. The hard cap in the producer is 60 seconds. After each click or key, the result stays for about two seconds before the next action. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 

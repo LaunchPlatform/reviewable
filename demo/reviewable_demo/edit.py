@@ -21,11 +21,16 @@ def find_font(override: str | None) -> Path:
     )
 
 
+RIPPLE_S = 0.6
+RIPPLE_SIZE = 160
+
+
 def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
     text_dir.mkdir(parents=True, exist_ok=True)
     font_path = _filter_path(font)
     parts = [f"scale={timeline['width']}:{timeline['height']}", f"fps={timeline['fps']}"]
     hold = float(timeline["key_hold_s"])
+    clicks: list[tuple[float, int, int]] = []
     for scene in timeline["scenes"]:
         start = float(scene["start_s"])
         end = start + float(scene["duration_s"])
@@ -51,7 +56,10 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
         )
         key_index = 0
         for action in scene["actions"]:
-            if action["kind"] != "key":
+            kind = action["kind"]
+            if kind in {"click", "right_click"}:
+                clicks.append((float(action["at_s"]), int(action["x"]), int(action["y"])))
+            if kind != "key":
                 continue
             key_file = _write_text(
                 text_dir,
@@ -67,7 +75,23 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
                 "fontsize=36:fontcolor=white:box=1:boxcolor=black@0.8:boxborderw=18:"
                 f"x=36:y=96:enable='{_between(key_at, key_end)}'"
             )
-    return "[0:v]" + ",".join(parts) + "[v]"
+    graph = ["[0:v]" + ",".join(parts) + "[base]"]
+    label = "base"
+    half = RIPPLE_SIZE // 2
+    duration = float(timeline["duration_s"])
+    fps = int(timeline["fps"])
+    for index, (at, x, y) in enumerate(clicks):
+        ripple = f"rip{index}"
+        out = "v" if index == len(clicks) - 1 else f"step{index}"
+        graph.append(_ripple_source(ripple, at, fps, duration))
+        graph.append(
+            f"[{label}][{ripple}]overlay="
+            f"x={x - half}:y={y - half}:format=auto:eof_action=pass:shortest=0[{out}]"
+        )
+        label = out
+    if not clicks:
+        graph[0] = graph[0].replace("[base]", "[v]")
+    return ";".join(graph)
 
 
 def ffmpeg_command(
@@ -131,6 +155,22 @@ def grab_command(display: str, timeline: dict, raw: Path) -> list[str]:
         "zerolatency",
         str(raw),
     ]
+
+
+def _ripple_source(label: str, at: float, fps: int, duration: float) -> str:
+    """A ring that grows from the click for RIPPLE_S, then disappears."""
+    half = RIPPLE_SIZE // 2
+    end = at + RIPPLE_S
+    distance = f"sqrt((X-{half})*(X-{half})+(Y-{half})*(Y-{half}))"
+    radius = f"(8+(T-{at:.3f})*150)"
+    alpha = (
+        f"if(gt(T\\,{at:.3f})*lt(T\\,{end:.3f})*lt(abs({distance}-{radius})\\,5)\\,"
+        f"230*(1-(T-{at:.3f})/{RIPPLE_S})\\,0)"
+    )
+    return (
+        f"color=c=black:s={RIPPLE_SIZE}x{RIPPLE_SIZE}:r={fps}:d={duration:.3f},"
+        f"format=rgba,geq=r=170:g=225:b=255:a='{alpha}'[{label}]"
+    )
 
 
 def _bold_font(font: Path) -> Path:

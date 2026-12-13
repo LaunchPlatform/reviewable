@@ -14,11 +14,13 @@ The example calls are plain function names in one file: `show` calls `header` an
 
 The video is silent. Music is added later.
 
+After each click or key, the result stays on screen for about two seconds before the next action. That pause is for reading the title and seeing what changed. A ring expands from every mouse click so the click itself is visible. Scroll-wheel steps do not draw a ring.
+
 ```timeline
 fps: 30
 width: 1920
 height: 1080
-key_hold_s: 0.5
+key_hold_s: 0.7
 ```
 
 ## Scene open-the-diff
@@ -27,18 +29,18 @@ The viewer sees Reviewable open on the example, with the trust banner across the
 
 After the banner closes, the review branch is checked out against main. The diff of `src/main.rs` is in the center. `src/summary.rs` is the other changed file. `src/theme.rs` is unchanged, so it stays off the changed-file list.
 
-The feature is opening a local diff. No keys are pressed. The scene ends once the diff is on screen.
+The feature is opening a local diff. No keys are pressed. After Names only, the diff stays on screen long enough to read the title and see the file.
 
 Caption: Open a local diff
 
 ```timeline
 id: open-the-diff
-duration_s: 1.0
+duration_s: 3.2
 feature: open-diff
 screenshot: 01-open-the-diff.png
-still_at: 0.65
+still_at: 2.6
 caption: Open a local diff
-click: 0.1 1101 55
+click: 0.25 1101 55
 ```
 
 ## Scene call-path
@@ -47,26 +49,26 @@ The viewer sees the pointer on the function name `row` in `fn row`. The hover to
 
 Explain then shows the heading How code reaches row, with a box diagram. `show` calls `header` and `body`. `body` calls `row` from two sites. `header` calls `row` as well, so both `show` and `header` reach `row`.
 
-The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name.
+The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name. The diagram stays up for about two seconds after the click.
 
 Caption: Call path to here
 
 ```timeline
 id: call-path
-duration_s: 2.0
+duration_s: 4.5
 feature: call-path
 screenshot: 02-call-path.png
-still_at: 1.4
+still_at: 3.4
 caption: Call path to here
-move: 0.2 412 580
-click: 0.7 461 553
+move: 0.4 412 580
+click: 1.1 461 553
 ```
 
 ## Scene call-sites
 
 The viewer sees the pointer move onto the edge under `body` in the call diagram, in the explain column on the right. The edge brightens, and so does every path that uses it. The producer clicks the edge. Reviewable jumps to `row(ui, "Files", hint)` inside `body`. The arrow on the `show → body → row` path then jumps to the other site, `row(ui, "Diff", hint)`.
 
-The pointer then moves to the arrow on a path row. That arrow continues the same call-site cycle. The producer clicks it. The scene ends about 0.8 seconds after that highlight lands.
+The pointer then moves to the arrow on a path row. That arrow continues the same call-site cycle. The producer clicks it. Each landing stays highlighted for about two seconds before the next move.
 
 The feature is finding the call sites. No keys are pressed. The edge and the arrow coordinates sit in the explain column, which starts at x = 1560.
 
@@ -74,22 +76,22 @@ Caption: Jump to the call site
 
 ```timeline
 id: call-sites
-duration_s: 3.0
+duration_s: 6.0
 feature: call-sites
 screenshot: 03-call-sites.png
-still_at: 2.6
+still_at: 5.4
 caption: Jump to the call site
-move: 0.2 1662 284
-click: 0.6 1662 284
-move: 1.45 1755 344
-click: 2.2 1755 344
+move: 0.4 1662 284
+click: 1.0 1662 284
+move: 3.0 1755 344
+click: 3.6 1755 344
 ```
 
 ## Scene zen-nav
 
 The viewer sees the Zen button in the top bar. The producer presses Alt+Z, which is the shortcut printed on that button. The button reads Zen with a dot, and the floating nav map appears at the bottom center. The map is the product's own key hints. The producer also draws the pressed key in the corner so the chord stays readable.
 
-The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about one second so the map or the view can be seen. The overlay shows Alt+Z, then J, then K, then L. The still is taken while L is on screen, with the map still up.
+The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L. The still is taken while L is on screen, with the map still up.
 
 H steps out to the parent level, and Tab switches the view. The map labels those keys. This scene does not press them.
 
@@ -99,20 +101,20 @@ Caption: Zen mode with vim-like navigation
 
 ```timeline
 id: zen-nav
-duration_s: 4.0
+duration_s: 8.0
 feature: zen-nav
 screenshot: 04-zen-nav.png
-still_at: 3.4
+still_at: 6.2
 caption: Zen mode with vim-like navigation
-key: 0.2 Alt+Z
-key: 1.15 J
-key: 2.1 K
-key: 3.05 L
+key: 0.4 Alt+Z
+key: 2.2 J
+key: 4.0 K
+key: 5.8 L
 ```
 
 ## Scene jump-history
 
-Each tab has Back and Forward. Each is a button with a small menu. The mouse back button does the same step. The producer presses Alt+Left, then Alt+Right, which are the shortcuts in the window. About one second passes after each chord so the view can move. The overlay shows those chords. The view steps back one jump, then forward again.
+Each tab has Back and Forward. Each is a button with a small menu. The mouse back button does the same step. The producer presses Alt+Left, then Alt+Right, which are the shortcuts in the window. About two seconds pass after each chord so the view can move and the step can be read. The overlay shows those chords. The view steps back one jump, then forward again.
 
 Call path to here already recorded the function in this tab's history, so there is a jump to return to.
 
@@ -122,13 +124,13 @@ Caption: Back and forward
 
 ```timeline
 id: jump-history
-duration_s: 2.0
+duration_s: 5.0
 feature: jump-history
 screenshot: 05-jump-history.png
-still_at: 1.5
+still_at: 3.0
 caption: Back and forward
-key: 0.2 Alt+Left
-key: 1.15 Alt+Right
+key: 0.4 Alt+Left
+key: 2.6 Alt+Right
 ```
 
 ## Scene variable-hover
@@ -141,21 +143,21 @@ Caption: Highlight a variable
 
 ```timeline
 id: variable-hover
-duration_s: 1.5
+duration_s: 3.2
 feature: variable-highlight
 screenshot: 06-variable-hover.png
-still_at: 0.8
+still_at: 2.2
 caption: Highlight a variable
-move: 0.2 602 580
+move: 0.4 602 580
 ```
 
 ## Scene color-labels
 
 The viewer sees a right-click on that same `title`. The menu says Keep highlight and shows nine color boxes. The producer clicks teal. The uses of that binding keep a teal wash after the pointer leaves.
 
-The pointer then right-clicks `hint` on the same line. The producer clicks violet. `title` stays teal and `hint` is violet. The pointer then leaves the menu, and the wash sits on screen long enough to read which symbol has which color.
+The pointer then right-clicks `hint` on the same line. The producer clicks violet. `title` stays teal and `hint` is violet. The pointer then leaves the menu, and the wash sits for about two seconds so the two colors can be told apart.
 
-The code then scrolls down and back up, about one second each way. The colored names travel with the text and are still colored when the view returns. The menu still is taken while the first menu is open. The scene still is taken after the scroll returns, with the menu closed.
+The code then scrolls down and back up, about one second each way, with a short pause at the bottom. The colored names travel with the text and are still colored when the view returns. The menu still is taken while the first menu is open. The scene still is taken after the scroll returns, with the menu closed.
 
 The feature is color labeling. The product calls the control Keep highlight. No keys are pressed.
 
@@ -163,43 +165,43 @@ Caption: Pin a color on a variable
 
 ```timeline
 id: color-labels
-duration_s: 7.5
+duration_s: 12.0
 feature: color-labels
 screenshot: 07-color-labels.png
-still_at: 7.2
+still_at: 11.3
 caption: Pin a color on a variable
-right_click: 0.2 602 580
-extra: 07-keep-highlight-menu.png 0.7
-click: 1.0 716 691
-right_click: 1.85 700 580
-click: 2.6 834 691
-move: 2.9 320 460
-scroll: 4.6 down 700 420
-scroll: 4.9 down 700 420
-scroll: 5.2 down 700 420
-scroll: 5.5 down 700 420
-scroll: 5.7 up 700 420
-scroll: 6.0 up 700 420
-scroll: 6.3 up 700 420
-scroll: 6.6 up 700 420
+right_click: 0.4 602 580
+extra: 07-keep-highlight-menu.png 1.1
+click: 1.6 716 691
+right_click: 3.6 700 580
+click: 4.4 834 691
+move: 5.0 320 460
+scroll: 7.2 down 700 420
+scroll: 7.5 down 700 420
+scroll: 7.8 down 700 420
+scroll: 8.1 down 700 420
+scroll: 8.8 up 700 420
+scroll: 9.1 up 700 420
+scroll: 9.4 up 700 420
+scroll: 9.7 up 700 420
 ```
 
 ## Scene minimap
 
 The code mini-map is the rail on the right edge of the code. Each hunk is a colored mark on that rail, at least a few pixels tall, and a click on a mark jumps the view to that hunk. The producer waits until the marks are readable, then clicks the lower mark. The view moves to the changed lines at the bottom of `notes`. One click is the whole interaction.
 
-The feature is the mini-map jump. No keys are pressed. The still is taken after the view has moved.
+The feature is the mini-map jump. No keys are pressed. After the click, the jumped view stays put for about two seconds. The still is taken after the view has moved.
 
 Caption: Minimap
 
 ```timeline
 id: minimap
-duration_s: 4.0
+duration_s: 5.0
 feature: minimap
 screenshot: 09-minimap.png
-still_at: 2.8
+still_at: 3.6
 caption: Minimap
-move: 1.0 1512 357
+move: 0.8 1512 357
 click: 1.4 1512 357
 ```
 
@@ -213,10 +215,10 @@ Caption: Explain code, coming soon
 
 ```timeline
 id: coming-soon
-duration_s: 3.5
+duration_s: 4.5
 feature: coming-soon
 screenshot: 08-coming-soon.png
-still_at: 1.2
+still_at: 2.0
 caption: Explain code, coming soon
 card: true
 ```

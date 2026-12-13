@@ -7,7 +7,7 @@ from .script import ScriptError
 
 HARD_CAP_S = 60.0
 TARGET_MIN_S = 18.0
-TARGET_MAX_S = 45.0
+TARGET_MAX_S = 55.0
 
 
 def duration_s(script: Script) -> float:
