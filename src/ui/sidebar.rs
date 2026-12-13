@@ -17,11 +17,33 @@ use crate::git::FileListMark;
 use crate::worktree::TreeNode;
 use std::collections::HashMap;
 
+const GIT_TAB_ICON: &str = "git-branch";
+const FILES_TAB_ICON: &str = "files";
+const SEARCH_TAB_ICON: &str = "magnifying-glass";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum SideTab {
     Git,
     Files,
     Search,
+}
+
+impl SideTab {
+    const fn icon_name(self) -> &'static str {
+        match self {
+            Self::Git => GIT_TAB_ICON,
+            Self::Files => FILES_TAB_ICON,
+            Self::Search => SEARCH_TAB_ICON,
+        }
+    }
+
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Git => "Git",
+            Self::Files => "Files",
+            Self::Search => "Search",
+        }
+    }
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
@@ -74,11 +96,24 @@ pub(in crate::ui) struct SidebarReport {
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> SidebarReport {
     let mut tab = props.tab;
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut tab, SideTab::Git, "Git");
-        ui.selectable_value(&mut tab, SideTab::Files, "Files");
-        ui.selectable_value(&mut tab, SideTab::Search, "Search");
-    });
+    egui::Frame::NONE
+        .inner_margin(egui::Margin {
+            left: 6,
+            right: 6,
+            top: 4,
+            bottom: 2,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
+                for candidate in [SideTab::Git, SideTab::Files, SideTab::Search] {
+                    let label = side_tab_label(ui, candidate);
+                    ui.selectable_value(&mut tab, candidate, label)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
+            });
+        });
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
     let mut search = GlobalSearchReport::default();
     match tab {
@@ -96,6 +131,40 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
         }
     }
     SidebarReport { event, search }
+}
+
+fn side_tab_label(ui: &egui::Ui, tab: SideTab) -> egui::text::LayoutJob {
+    let text_font = egui::TextStyle::Button.resolve(ui.style());
+    let row_height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&text_font));
+    let mut job = egui::text::LayoutJob::default();
+    let mut leading_space = 0.0;
+    if let Some((glyph, mut icon_font)) = super::kit::phosphor_icon(tab.icon_name()) {
+        icon_font.size = text_font.size;
+        job.append(
+            &glyph.to_string(),
+            0.0,
+            egui::TextFormat {
+                font_id: icon_font,
+                color: egui::Color32::PLACEHOLDER,
+                valign: egui::Align::Center,
+                line_height: Some(row_height),
+                ..Default::default()
+            },
+        );
+        leading_space = 4.0;
+    }
+    job.append(
+        tab.title(),
+        leading_space,
+        egui::TextFormat {
+            font_id: text_font,
+            color: egui::Color32::PLACEHOLDER,
+            valign: egui::Align::Center,
+            line_height: Some(row_height),
+            ..Default::default()
+        },
+    );
+    job
 }
 
 fn show_git(
@@ -1189,6 +1258,129 @@ mod tests {
                 command: false,
             })
         );
+    }
+
+    #[test]
+    fn sidebar_tabs_paint_icons_before_labels_and_fit_at_min_width() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+
+        let expected: Vec<(super::SideTab, char, &str)> = [
+            super::SideTab::Git,
+            super::SideTab::Files,
+            super::SideTab::Search,
+        ]
+        .into_iter()
+        .map(|tab| {
+            let (glyph, _) = crate::ui::kit::phosphor_icon(tab.icon_name())
+                .unwrap_or_else(|| panic!("missing phosphor icon {}", tab.icon_name()));
+            (tab, glyph, tab.title())
+        })
+        .collect();
+
+        let props = super::SidebarProps {
+            tab: super::SideTab::Git,
+            git_split_ratio: 0.5,
+            repo: None,
+            search: super::GlobalSearchProps { repo: None },
+        };
+
+        let mut search_pos = None;
+        for width in [180.0_f32, 280.0] {
+            let found = paint_sidebar_tabs_at_width(&ctx, &props, &expected, width);
+            if (width - 280.0).abs() < 0.1 {
+                search_pos = found
+                    .iter()
+                    .find(|(tab, _)| *tab == super::SideTab::Search)
+                    .map(|(_, rect)| rect.center());
+            }
+        }
+
+        let pos = search_pos.expect("Search tab position at 280px");
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 320.0));
+        let mut clicked = None;
+        for pressed in [true, false] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(event) = super::show(ui, &props).event {
+                        clicked = Some(event);
+                    }
+                },
+            );
+            output.drop_without_applying_deltas();
+        }
+        assert_eq!(
+            clicked,
+            Some(super::SidebarEvent::Tab(super::SideTab::Search))
+        );
+    }
+
+    fn paint_sidebar_tabs_at_width(
+        ctx: &egui::Context,
+        props: &super::SidebarProps<'_>,
+        expected: &[(super::SideTab, char, &str)],
+        width: f32,
+    ) -> Vec<(super::SideTab, egui::Rect)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 320.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, props);
+            },
+        );
+        let shapes = output.shapes.clone();
+        output.drop_without_applying_deltas();
+
+        let mut found = Vec::new();
+        for clipped in &shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                let rendered = text.galley.text();
+                for &(tab, glyph, title) in expected {
+                    if rendered.ends_with(title) && rendered.starts_with(glyph) {
+                        let rect = text.galley.rect.translate(text.pos.to_vec2());
+                        assert_eq!(text.galley.rows.len(), 1, "tab {title} wrapped at {width}");
+                        assert!(
+                            rect.left() >= screen.left() + 4.0,
+                            "tab {title} jammed against left edge at {width}: {rect:?}"
+                        );
+                        assert!(
+                            rect.right() <= screen.right() - 4.0,
+                            "tab {title} overflowed right edge at {width}: {} > {}",
+                            rect.right(),
+                            screen.right() - 4.0
+                        );
+                        found.push((tab, rect));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            found.len(),
+            3,
+            "all three sidebar tabs should paint with icons before labels at {width}, found {found:?}"
+        );
+        assert!(
+            found[0].1.right() < found[1].1.left() && found[1].1.right() < found[2].1.left(),
+            "tabs should sit side by side without overlapping at {width}: {found:?}"
+        );
+        found
     }
 
     fn contrast(fg: egui::Color32, bg: egui::Color32) -> f32 {
