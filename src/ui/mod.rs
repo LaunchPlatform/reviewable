@@ -19,6 +19,7 @@ mod global_search;
 mod hover_toolbar;
 mod hunk_bar;
 pub mod kit;
+mod nav;
 mod notes;
 mod progress;
 mod sidebar;
@@ -117,6 +118,11 @@ pub struct ReviewApp {
     open_wait: Option<OpenWait>,
     open_generation: u64,
     repaint_ctx: Option<egui::Context>,
+    nav: nav::NavState,
+    /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
+    nav_notice: Option<(String, f64)>,
+    /// egui frame timestamp captured at the start of `ui()`.
+    frame_time: f64,
 }
 
 struct HoverDropCache {
@@ -677,7 +683,7 @@ struct EdgeCursor {
     next: usize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiffMode {
     Unified,
     Split,
@@ -796,6 +802,8 @@ enum Cmd {
     TrustProject,
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
+    NavKey(nav::NavKey),
+    NavG,
 }
 
 enum JumpLoad {

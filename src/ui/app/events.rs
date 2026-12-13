@@ -37,6 +37,10 @@ use crate::ui::global_search::SearchProgressView;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
 use crate::ui::hunk_bar::HunkBarProps;
+use crate::ui::nav::NavContext;
+use crate::ui::nav::NavHover;
+use crate::ui::nav::NavMapEvent;
+use crate::ui::nav::NavState;
 use crate::ui::notes::NotesEvent;
 use crate::ui::sidebar::SideTab;
 use crate::ui::sidebar::SidebarEvent;
@@ -436,6 +440,32 @@ pub(in crate::ui) fn notes_window(
             NotesEvent::MarkSubmitted(index) => Cmd::MarkSubmitted(index),
             NotesEvent::Close => Cmd::CloseNotes,
         });
+    }
+}
+
+/// Draws the floating bottom-center navigation map and queues any clicked node keys.
+pub(in crate::ui) fn nav_map(
+    ui: &mut egui::Ui,
+    nav: &NavState,
+    ctx: &NavContext<'_>,
+    now: f64,
+    anchor: egui::Rect,
+    notice: Option<&str>,
+    cmds: &mut Vec<Cmd>,
+) -> NavHover {
+    let Some(model) = nav.model(ctx, now, anchor, notice) else {
+        return NavHover::Away;
+    };
+    let report = crate::ui::nav::show(ui, &model);
+    for event in report.events {
+        match event {
+            NavMapEvent::Key(key) => cmds.push(Cmd::NavKey(key)),
+        }
+    }
+    if report.hovered {
+        NavHover::Hovered
+    } else {
+        NavHover::Away
     }
 }
 

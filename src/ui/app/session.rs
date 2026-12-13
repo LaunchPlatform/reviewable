@@ -341,6 +341,8 @@ impl crate::ui::ReviewApp {
         self.draft = None;
         self.note_flags.draft_scroll = false;
         self.note_flags.draft_focus = false;
+        self.nav = crate::ui::nav::NavState::new();
+        self.nav_notice = None;
         self.error = load_error.or(index_error);
         if let Some(path) = split_file {
             self.note_split_file(&path);

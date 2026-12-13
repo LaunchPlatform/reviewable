@@ -119,6 +119,8 @@ impl crate::ui::ReviewApp {
             Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
             Cmd::GlobalSearch(action) => self.apply_global_search(action),
+            Cmd::NavKey(key) => self.apply_nav_key(key, self.frame_time),
+            Cmd::NavG => self.apply_nav_g(self.frame_time),
         }
     }
 
@@ -313,7 +315,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn open_nav_target(&mut self, path: &str, source: JumpSource, target: TabTarget) {
+    pub(super) fn open_nav_target(&mut self, path: &str, source: JumpSource, target: TabTarget) {
         let dest = self.jumped_view(path, 0, "", source);
         self.navigate(&dest, target);
     }

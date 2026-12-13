@@ -25,6 +25,7 @@ pub(super) mod events;
 mod find_bar;
 mod jobs;
 mod layout;
+mod nav;
 mod picker;
 mod session;
 
@@ -106,6 +107,9 @@ impl super::ReviewApp {
             open_wait: None,
             open_generation: 0,
             repaint_ctx: None,
+            nav: super::nav::NavState::new(),
+            nav_notice: None,
+            frame_time: 0.0,
         };
         if !app.path_input.is_empty() {
             app.open_input_sync();
@@ -528,6 +532,7 @@ impl super::ReviewApp {
                 let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
                 (drag.side, start, end)
             })
+            .or_else(|| self.nav_visual_span())
             .or_else(|| {
                 self.draft.as_ref().and_then(|draft| {
                     if draft.file_level || open_path != Some(draft.path.as_str()) {
@@ -674,7 +679,14 @@ impl super::ReviewApp {
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
         });
-        self.diff_mode = mode;
+        if self.diff_mode != mode {
+            self.diff_mode = mode;
+            let view = match mode {
+                DiffMode::Unified => super::nav::FileView::UnifiedHunks,
+                DiffMode::Split => super::nav::FileView::SplitHunks,
+            };
+            self.nav.sync_hunk_view(view);
+        }
         if mode == DiffMode::Split {
             self.split_divider = divider;
             self.split_track = track;
@@ -945,6 +957,7 @@ impl super::ReviewApp {
             super::kit::install_fonts(ui.ctx());
             self.styled = true;
         }
+        self.frame_time = ui.ctx().input(|input| input.time);
         self.sync_find_view();
         self.take_global_search_shortcut(ui.ctx());
         self.take_find_shortcut(ui.ctx());
@@ -989,6 +1002,8 @@ impl super::ReviewApp {
             &mut cmds,
         );
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
+        self.take_nav_shortcuts(ui.ctx(), &mut cmds);
+        self.paint_nav_map(ui, area, &mut cmds);
         for cmd in cmds {
             self.apply(cmd);
         }
