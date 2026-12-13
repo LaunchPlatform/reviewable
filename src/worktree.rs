@@ -68,7 +68,9 @@ pub(crate) fn read_worktree_file(root: &Path, rel: &str) -> Result<LoadedFile, W
 
 fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> WorktreeError + '_ {
     move |source| WorktreeError::Read {
-        path: path.display().to_string(),
+        path: crate::paths::strip_verbatim_prefix(path)
+            .display()
+            .to_string(),
         source,
     }
 }

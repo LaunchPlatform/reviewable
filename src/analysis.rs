@@ -455,19 +455,7 @@ fn analyzer_root(path: &Path) -> PathBuf {
     } else {
         std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
     };
-    let canonical = absolute.canonicalize().unwrap_or(absolute);
-    strip_verbatim(&canonical)
-}
-
-fn strip_verbatim(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
-    }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return PathBuf::from(rest);
-    }
-    path.to_path_buf()
+    crate::paths::strip_verbatim_prefix_always(&absolute.canonicalize().unwrap_or(absolute))
 }
 
 fn drive<F>(

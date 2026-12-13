@@ -191,8 +191,8 @@ impl LaunchTarget {
     /// Returns [`CliError::CurrentExe`] if the executable path cannot be determined.
     pub fn current() -> Result<Self, CliError> {
         let exe = std::env::current_exe().map_err(CliError::CurrentExe)?;
-        let canonical = fs::canonicalize(&exe).unwrap_or(exe);
-        let executable = strip_windows_verbatim_prefix(canonical);
+        let executable =
+            crate::paths::strip_verbatim_prefix_always(&fs::canonicalize(&exe).unwrap_or(exe));
         Ok(Self::from_executable(executable))
     }
 
@@ -698,7 +698,10 @@ fn parse_managed_header(script_path: &Path, script: &str) -> Option<(PathBuf, u3
         }
         return Some((resolved, schema));
     }
-    Some((strip_windows_verbatim_prefix(PathBuf::from(raw)), schema))
+    Some((
+        crate::paths::strip_verbatim_prefix_always(Path::new(raw)),
+        schema,
+    ))
 }
 
 #[cfg(test)]
@@ -900,28 +903,13 @@ fn is_executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
-/// Strips Windows `\\?\` / `\\?\UNC\` verbatim prefixes returned by `fs::canonicalize`
-/// so generated scripts (`revw.cmd`, WSL `wslpath -u`) and UI labels see standard paths.
-fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
-    let Some(text) = path.to_str() else {
-        return path;
-    };
-    if let Some(unc_rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{unc_rest}"));
-    }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return PathBuf::from(rest);
-    }
-    path
-}
-
 fn paths_equivalent(left: &Path, right: &Path) -> bool {
     normalize_for_compare(left) == normalize_for_compare(right)
 }
 
 fn normalize_for_compare(path: &Path) -> OsString {
-    let resolved = strip_windows_verbatim_prefix(
-        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+    let resolved = crate::paths::strip_verbatim_prefix_always(
+        &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
     );
     #[cfg(windows)]
     {
@@ -1877,7 +1865,6 @@ mod tests {
     use super::render_windows_posix_script;
     use super::render_windows_script;
     use super::shell_single_quote;
-    use super::strip_windows_verbatim_prefix;
     use super::uninstall_at_path;
 
     #[test]
@@ -2005,24 +1992,6 @@ mod tests {
         assert_eq!(
             parse_managed_target(Path::new("/opt/Reviewable/bin/revw.cmd"), relative_script),
             Some(PathBuf::from("/opt/Reviewable/reviewable.exe"))
-        );
-    }
-
-    #[test]
-    fn strips_windows_verbatim_prefixes_from_canonical_paths() {
-        assert_eq!(
-            strip_windows_verbatim_prefix(PathBuf::from(
-                r"\\?\C:\Users\ada\Reviewable\reviewable.exe"
-            )),
-            PathBuf::from(r"C:\Users\ada\Reviewable\reviewable.exe")
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\reviewable.exe")),
-            PathBuf::from(r"\\server\share\reviewable.exe")
-        );
-        assert_eq!(
-            strip_windows_verbatim_prefix(PathBuf::from("/usr/bin/reviewable")),
-            PathBuf::from("/usr/bin/reviewable")
         );
     }
 
