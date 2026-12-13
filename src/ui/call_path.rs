@@ -1033,8 +1033,7 @@ impl super::ReviewApp {
         };
         let span = (site.start_col, site.end_col);
         let dest = self.jumped_view(&site.path, site.line, &site.callee, source);
-        self.navigate(&dest, super::tabs::TabTarget::Current);
-        self.jump_span = Some(span);
+        self.navigate_with_span(&dest, super::tabs::TabTarget::Current, Some(span));
     }
 
     pub(super) fn store_call_path(

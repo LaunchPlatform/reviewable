@@ -379,7 +379,23 @@ pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage
         .all()
         .map_err(gix_err)?;
     let mut pending = None;
-    next_walk_page(&mut walk, &branch_heads, &mut pending, limit)
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    match next_walk_page(&mut walk, &branch_heads, &mut pending, limit, &cancel)? {
+        WalkPage::Ready(page) => Ok(page),
+        WalkPage::Cancelled => Ok(CommitPage {
+            commits: Vec::new(),
+            has_more: false,
+        }),
+    }
+}
+
+enum WalkPage {
+    Ready(CommitPage),
+    Cancelled,
+}
+
+fn is_cancelled(cancel: &std::sync::atomic::AtomicBool) -> bool {
+    cancel.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Keeps a single `gix` revision walker alive across pages so subsequent pages
@@ -393,7 +409,12 @@ pub(super) fn stream_commits(
     initial_limit: usize,
     req_rx: &std::sync::mpsc::Receiver<usize>,
     page_tx: &std::sync::mpsc::Sender<Result<CommitPage, GitError>>,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_page: &(impl Fn() + ?Sized),
 ) -> Result<(), GitError> {
+    if is_cancelled(cancel) {
+        return Ok(());
+    }
     let mut repo = open(root)?;
     repo.object_cache_size_if_unset(4 * 1024 * 1024);
     let tip = repo
@@ -404,6 +425,9 @@ pub(super) fn stream_commits(
         .peel_to_commit()
         .map_err(gix_err)?
         .id;
+    if is_cancelled(cancel) {
+        return Ok(());
+    }
     let branch_heads = local_branch_heads(&repo)?;
     let mut walk = repo
         .rev_walk([tip])
@@ -413,15 +437,41 @@ pub(super) fn stream_commits(
         .all()
         .map_err(gix_err)?;
     let mut pending = None;
-    let first = next_walk_page(&mut walk, &branch_heads, &mut pending, initial_limit)?;
+    let first = match next_walk_page(
+        &mut walk,
+        &branch_heads,
+        &mut pending,
+        initial_limit,
+        cancel,
+    )? {
+        WalkPage::Ready(page) => page,
+        WalkPage::Cancelled => return Ok(()),
+    };
+    if is_cancelled(cancel) {
+        return Ok(());
+    }
     let more = first.has_more;
-    if page_tx.send(Ok(first)).is_err() || !more {
+    let sent = page_tx.send(Ok(first)).is_ok();
+    on_page();
+    if !sent || !more {
         return Ok(());
     }
     while let Ok(limit) = req_rx.recv() {
-        let next = next_walk_page(&mut walk, &branch_heads, &mut pending, limit);
+        if is_cancelled(cancel) {
+            break;
+        }
+        let next = match next_walk_page(&mut walk, &branch_heads, &mut pending, limit, cancel) {
+            Ok(WalkPage::Ready(page)) => Ok(page),
+            Ok(WalkPage::Cancelled) => break,
+            Err(err) => Err(err),
+        };
+        if is_cancelled(cancel) {
+            break;
+        }
         let more = next.as_ref().is_ok_and(|page| page.has_more);
-        if page_tx.send(next).is_err() || !more {
+        let sent = page_tx.send(next).is_ok();
+        on_page();
+        if !sent || !more {
             break;
         }
     }
@@ -433,7 +483,8 @@ fn next_walk_page(
     branch_heads: &HashMap<gix::ObjectId, Vec<String>>,
     pending: &mut Option<CommitSummary>,
     limit: usize,
-) -> Result<CommitPage, GitError> {
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<WalkPage, GitError> {
     let mut commits = Vec::with_capacity(limit.min(256));
     if limit > 0
         && let Some(first) = pending.take()
@@ -441,14 +492,20 @@ fn next_walk_page(
         commits.push(first);
     }
     while commits.len() < limit {
+        if is_cancelled(cancel) {
+            return Ok(WalkPage::Cancelled);
+        }
         let Some(entry) = walk.next() else {
-            return Ok(CommitPage {
+            return Ok(WalkPage::Ready(CommitPage {
                 commits,
                 has_more: false,
-            });
+            }));
         };
         let info = entry.map_err(gix_err)?;
         commits.push(decode_walk_entry(&info, branch_heads)?);
+    }
+    if is_cancelled(cancel) {
+        return Ok(WalkPage::Cancelled);
     }
     if pending.is_none()
         && let Some(entry) = walk.next()
@@ -456,10 +513,10 @@ fn next_walk_page(
         let info = entry.map_err(gix_err)?;
         *pending = Some(decode_walk_entry(&info, branch_heads)?);
     }
-    Ok(CommitPage {
+    Ok(WalkPage::Ready(CommitPage {
         commits,
         has_more: pending.is_some(),
-    })
+    }))
 }
 
 fn decode_walk_entry(

@@ -672,37 +672,74 @@ fn commit_stream_pages_incrementally_without_gaps_or_duplicates() {
     assert_eq!(expected.commits.len(), 23);
     assert!(!expected.has_more);
 
-    let (first, stream) = super::CommitStream::open(&root, "main", 7).unwrap();
-    assert!(first.has_more);
-    assert_eq!(first.commits.len(), 7);
-    let stream = stream.expect("stream stays open while more commits remain");
+    let wakeups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let wakeups_worker = std::sync::Arc::clone(&wakeups);
+    let stream = super::CommitStream::open(&root, "main", 7, move || {
+        wakeups_worker.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    })
+    .unwrap();
 
-    let mut collected = first.commits;
-    loop {
-        assert!(stream.request_more(7));
-        let page = loop {
+    let recv_page = |stream: &super::CommitStream| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
             match stream.try_recv() {
-                Ok(result) => break result.unwrap(),
+                Ok(result) => return result.unwrap(),
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "timed out waiting for commit page"
+                    );
                     std::thread::sleep(std::time::Duration::from_millis(2));
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     panic!("commit stream closed unexpectedly");
                 }
             }
-        };
+        }
+    };
+
+    let first = recv_page(&stream);
+    assert!(first.has_more);
+    assert_eq!(first.commits.len(), 7);
+    assert!(
+        wakeups.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+        "page 1 must invoke the wakeup callback"
+    );
+
+    let mut collected = first.commits;
+    loop {
+        assert!(stream.request_more(7));
+        let page = recv_page(&stream);
         collected.extend(page.commits);
         if !page.has_more {
             break;
         }
     }
     assert_eq!(collected, expected.commits);
+    assert!(
+        wakeups.load(std::sync::atomic::Ordering::Relaxed) >= 4,
+        "every streamed page must invoke the wakeup callback"
+    );
 
     // CLI stream produces the exact same sequence across pages.
     let (req_tx, req_rx) = std::sync::mpsc::channel();
     let (page_tx, page_rx) = std::sync::mpsc::channel();
+    let cli_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cli_cancel_worker = std::sync::Arc::clone(&cli_cancel);
+    let cli_wakeups = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cli_wakeups_worker = std::sync::Arc::clone(&cli_wakeups);
     let handle = std::thread::spawn(move || {
-        super::cli::stream_commits(&root, "main", 7, &req_rx, &page_tx);
+        super::cli::stream_commits(
+            &root,
+            "main",
+            7,
+            &req_rx,
+            &page_tx,
+            &cli_cancel_worker,
+            &move || {
+                cli_wakeups_worker.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+        );
     });
     let mut cli_collected = Vec::new();
     let mut first_page = page_rx.recv().unwrap().unwrap();
@@ -715,4 +752,39 @@ fn commit_stream_pages_incrementally_without_gaps_or_duplicates() {
     drop(req_tx);
     handle.join().unwrap();
     assert_eq!(cli_collected, expected.commits);
+    assert!(
+        cli_wakeups.load(std::sync::atomic::Ordering::Relaxed) >= 4,
+        "CLI stream must invoke wakeup callback for each page"
+    );
+}
+
+#[test]
+fn commit_stream_open_cancels_on_drop_and_respects_open_blocking_cancellation() {
+    let temp = temp_git();
+    init_repo(&temp);
+    for n in 1..=10 {
+        fs::write(temp.join("log.txt"), format!("commit {n}\n")).unwrap();
+        git(&temp, &["add", "log.txt"]);
+        git(&temp, &["commit", "-m", &format!("commit {n}")]);
+    }
+    let root = super::cli::toplevel(&temp).unwrap();
+
+    // Dropping a CommitStream signals cooperative cancellation to its worker.
+    let cancel_stream = super::CommitStream::open(&root, "main", 5, || {}).unwrap();
+    let cancel_flag = cancel_stream.cancel_flag();
+    assert!(!cancel_flag.load(std::sync::atomic::Ordering::Relaxed));
+    drop(cancel_stream);
+    assert!(
+        cancel_flag.load(std::sync::atomic::Ordering::Relaxed),
+        "dropping CommitStream must signal cooperative cancellation"
+    );
+
+    // Pre-cancelled open_blocking returns Ok(None) immediately.
+    let pre_cancelled = std::sync::atomic::AtomicBool::new(true);
+    let skipped =
+        super::CommitStream::open_blocking(&root, "main", 5, &pre_cancelled, || {}).unwrap();
+    assert!(
+        skipped.is_none(),
+        "open_blocking must return Ok(None) when cancelled"
+    );
 }

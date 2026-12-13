@@ -272,16 +272,31 @@ pub(super) fn stream_commits(
     initial_limit: usize,
     req_rx: &std::sync::mpsc::Receiver<usize>,
     page_tx: &std::sync::mpsc::Sender<Result<CommitPage, GitError>>,
+    cancel: &std::sync::atomic::AtomicBool,
+    on_page: &(impl Fn() + ?Sized),
 ) {
+    let is_cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+    if is_cancelled() {
+        return;
+    }
     let branch_heads = match local_branch_heads(root) {
         Ok(heads) => heads,
         Err(err) => {
-            let _ = page_tx.send(Err(err));
+            if !is_cancelled() {
+                let _ = page_tx.send(Err(err));
+                on_page();
+            }
             return;
         }
     };
+    if is_cancelled() {
+        return;
+    }
     let mut offset = 0usize;
     let first = commits_page(root, rev, offset, initial_limit, &branch_heads);
+    if is_cancelled() {
+        return;
+    }
     let more = match &first {
         Ok(page) => {
             offset = offset.saturating_add(page.commits.len());
@@ -289,11 +304,19 @@ pub(super) fn stream_commits(
         }
         Err(_) => false,
     };
-    if page_tx.send(first).is_err() || !more {
+    let sent = page_tx.send(first).is_ok();
+    on_page();
+    if !sent || !more {
         return;
     }
     while let Ok(limit) = req_rx.recv() {
+        if is_cancelled() {
+            break;
+        }
         let next = commits_page(root, rev, offset, limit, &branch_heads);
+        if is_cancelled() {
+            break;
+        }
         let more = match &next {
             Ok(page) => {
                 offset = offset.saturating_add(page.commits.len());
@@ -301,7 +324,9 @@ pub(super) fn stream_commits(
             }
             Err(_) => false,
         };
-        if page_tx.send(next).is_err() || !more {
+        let sent = page_tx.send(next).is_ok();
+        on_page();
+        if !sent || !more {
             break;
         }
     }

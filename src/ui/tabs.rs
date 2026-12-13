@@ -43,6 +43,121 @@ pub(super) fn jump_load(source: JumpSource, path: &str, line: u32, name: &str) -
     }
 }
 
+fn restore_compare_for(
+    session: &super::Session,
+    view: &crate::shell::ViewSnapshot,
+) -> Option<super::app::RestoreCompareRequest> {
+    let current_kind = if session.history.selection.is_active() {
+        crate::git::CompareKind::Commits
+    } else {
+        crate::git::CompareKind::Branches
+    };
+    if current_kind == view.compare
+        && session.diff_base == view.base
+        && session.diff_review == view.review
+    {
+        return None;
+    }
+    let (review_branch, base_branch, commit_selection, reload_commits) = match view.compare {
+        crate::git::CompareKind::Branches => {
+            let reload = if session.review_branch == view.review {
+                super::app::ReloadCommits::No
+            } else {
+                super::app::ReloadCommits::Yes
+            };
+            (
+                view.review.clone(),
+                view.base.clone(),
+                super::commits::CommitSelection::None,
+                reload,
+            )
+        }
+        crate::git::CompareKind::Commits => {
+            let sel = if crate::git::is_empty_tree(&view.base) {
+                super::commits::CommitSelection::One {
+                    oid: view.review.clone(),
+                }
+            } else {
+                super::commits::CommitSelection::Pair {
+                    anchor_oid: view.review.clone(),
+                    base_oid: view.base.clone(),
+                    review_oid: view.review.clone(),
+                }
+            };
+            (
+                session.review_branch.clone(),
+                session.base_branch.clone(),
+                sel,
+                super::app::ReloadCommits::No,
+            )
+        }
+    };
+    Some(super::app::RestoreCompareRequest {
+        compare_kind: view.compare,
+        diff_base: view.base.clone(),
+        diff_review: view.review.clone(),
+        review_branch,
+        base_branch,
+        selection: commit_selection,
+        reload_commits,
+    })
+}
+
+fn restore_target_for(
+    view: &crate::shell::ViewSnapshot,
+    scroll_mode: RestoreScroll,
+    jump_span: Option<(usize, usize)>,
+) -> super::app::RestoreTarget {
+    let force_scroll = matches!(scroll_mode, RestoreScroll::Force);
+    let scroll_to = (force_scroll && view.line > 0).then_some(view.line);
+    let highlight_only = (scroll_to.is_none() && view.line > 0).then_some(view.line);
+    match view.kind {
+        crate::shell::ViewKind::None => super::app::RestoreTarget::None,
+        crate::shell::ViewKind::Diff => {
+            if let Some(line) = scroll_to {
+                match jump_load(JumpSource::Diff, &view.path, line, &view.name) {
+                    JumpLoad::Diff {
+                        path,
+                        line,
+                        name,
+                        context,
+                    } => super::app::RestoreTarget::Diff {
+                        path,
+                        context,
+                        scroll_to: Some(line),
+                        highlight_only: None,
+                        name,
+                        jump_span,
+                    },
+                    JumpLoad::File { path, line, name } => super::app::RestoreTarget::File {
+                        path,
+                        scroll_to: Some(line),
+                        highlight_only: None,
+                        name,
+                        jump_span,
+                    },
+                }
+            } else {
+                super::app::RestoreTarget::Diff {
+                    path: view.path.clone(),
+                    context: crate::git::FULL_FILE_CONTEXT,
+                    scroll_to: None,
+                    highlight_only,
+                    name: view.name.clone(),
+                    jump_span,
+                }
+            }
+        }
+        crate::shell::ViewKind::File => super::app::RestoreTarget::File {
+            path: view.path.clone(),
+            scroll_to,
+            highlight_only,
+            name: view.name.clone(),
+            jump_span,
+        },
+    }
+}
+
 impl super::ReviewApp {
     pub(super) fn capture(&self) -> crate::shell::ViewSnapshot {
         let Some(session) = &self.session else {
@@ -79,7 +194,7 @@ impl super::ReviewApp {
     }
 
     pub(super) fn sync_tab(&mut self) {
-        if self.restoring {
+        if self.restoring || self.pending_tabs_rollback.is_some() {
             return;
         }
         let index = self.tabs.active_index();
@@ -184,16 +299,26 @@ impl super::ReviewApp {
     }
 
     pub(super) fn navigate(&mut self, dest: &crate::shell::ViewSnapshot, target: TabTarget) {
+        self.navigate_with_span(dest, target, None);
+    }
+
+    pub(super) fn navigate_with_span(
+        &mut self,
+        dest: &crate::shell::ViewSnapshot,
+        target: TabTarget,
+        jump_span: Option<(usize, usize)>,
+    ) {
         self.sync_tab();
+        self.ensure_tabs_rollback();
         match target {
             TabTarget::NewTab => {
                 self.tabs.open_new(dest.clone());
                 self.selections.push(None);
-                self.restore(dest, None, RestoreScroll::Force);
+                self.restore(dest, None, RestoreScroll::Force, jump_span);
             }
             TabTarget::Current => {
                 self.tabs.record_jump(dest.clone());
-                self.restore(dest, None, RestoreScroll::Force);
+                self.restore(dest, None, RestoreScroll::Force, jump_span);
             }
         }
     }
@@ -212,241 +337,201 @@ impl super::ReviewApp {
         view: &crate::shell::ViewSnapshot,
         selection: Option<CodeSelection>,
         scroll_mode: RestoreScroll,
+        jump_span: Option<(usize, usize)>,
     ) {
-        let force_scroll = matches!(scroll_mode, RestoreScroll::Force);
-        self.restoring = true;
         self.tab_sync = None;
-        self.diff_mode = if view.split {
-            DiffMode::Split
-        } else {
-            DiffMode::Unified
+        let layout = super::RestoreLayout {
+            diff_mode: if view.split {
+                DiffMode::Split
+            } else {
+                DiffMode::Unified
+            },
+            line: view.line,
+            highlight_side: view.highlight_side,
+            split_ratio: view.split_ratio,
+            split_path: view.path.clone(),
+            hunk_at: view.hunk_at,
+            hunk_index: view.hunk_index,
+            selection,
         };
+        let Some((root, current_base, current_review, current_range, compare)) =
+            self.session.as_ref().map(|session| {
+                let range = if session.three_dot {
+                    crate::git::DiffRange::ThreeDot
+                } else {
+                    crate::git::DiffRange::TwoDot
+                };
+                (
+                    session.root.clone(),
+                    session.diff_base.clone(),
+                    session.diff_review.clone(),
+                    range,
+                    restore_compare_for(session, view),
+                )
+            })
+        else {
+            self.pending_tabs_rollback = None;
+            self.apply_layout_only(&layout);
+            return;
+        };
+
+        let target = restore_target_for(view, scroll_mode, jump_span);
+        if compare.is_none() && matches!(target, super::app::RestoreTarget::None) {
+            self.apply_blank_restore(&layout);
+            return;
+        }
+
+        let title = if !view.path.is_empty() {
+            format!("Loading {}", super::app::path_title(&view.path))
+        } else if compare.is_some() {
+            format!("Restoring {}", view.review)
+        } else {
+            "Restoring view".to_owned()
+        };
+        let job = super::app::ViewJob::Restore(Box::new(super::app::RestoreJobRequest {
+            root,
+            compare,
+            current_base,
+            current_review,
+            current_range,
+            target,
+            layout,
+        }));
+        self.start_view_load(title, super::app::ViewLoadMode::TabRestore, None, job);
+    }
+
+    pub(super) fn apply_restore_layout(&mut self, layout: &super::RestoreLayout) {
+        self.diff_mode = layout.diff_mode;
         self.nav
-            .sync_diff_layout_for_side(self.diff_mode, view.highlight_side);
-        if view.line > 0 {
-            self.nav.reset_file_cursor(view.line);
+            .sync_diff_layout_for_side(self.diff_mode, layout.highlight_side);
+        if layout.line > 0 {
+            self.nav.reset_file_cursor(layout.line);
         } else {
             self.nav.clear_file_cursor();
         }
         self.nav_line_pulse = None;
-        self.split_ratio = view.split_ratio;
-        self.split_path.clone_from(&view.path);
-        self.hunk_at = view.hunk_at;
-        self.hunk_index = view.hunk_index;
+        self.split_ratio = layout.split_ratio;
+        self.split_path.clone_from(&layout.split_path);
+        self.hunk_at = layout.hunk_at;
+        self.hunk_index = layout.hunk_index;
+    }
+
+    fn apply_layout_only(&mut self, layout: &super::RestoreLayout) {
+        self.apply_restore_layout(layout);
         self.jump_span = None;
-        if self.session.is_some() {
-            self.assign_compare(&view.base, &view.review, view.compare);
-            let scroll = (force_scroll && view.line > 0).then_some(view.line);
-            match view.kind {
-                crate::shell::ViewKind::None => {
-                    if let Some(session) = &mut self.session {
-                        session.center = Center::None;
-                        session.highlight_line = None;
-                        session.highlight_side = None;
-                        session.scroll_line = None;
-                        session.scroll_row = None;
-                        session.land_name.clear();
-                    }
-                }
-                crate::shell::ViewKind::Diff => {
-                    if let Some(line) = scroll {
-                        match jump_load(JumpSource::Diff, &view.path, line, &view.name) {
-                            JumpLoad::Diff {
-                                path,
-                                line,
-                                name,
-                                context,
-                            } => {
-                                self.show_diff_at(&path, line, &name, context);
-                                if let Some(session) = &mut self.session {
-                                    session.highlight_side = view.highlight_side;
-                                }
-                            }
-                            JumpLoad::File { path, line, name } => {
-                                self.show_file(&path, Some(line), &name);
-                            }
-                        }
-                    } else {
-                        self.show_diff(&view.path);
-                        if view.line > 0
-                            && let Some(session) = &mut self.session
-                        {
-                            session.highlight_line = Some(view.line);
-                            session.highlight_side = view.highlight_side;
-                            session.land_name.clone_from(&view.name);
-                        }
-                    }
-                }
-                crate::shell::ViewKind::File => {
-                    self.show_file(&view.path, scroll, &view.name);
-                    if scroll.is_none()
-                        && view.line > 0
-                        && let Some(session) = &mut self.session
-                    {
-                        session.highlight_line = Some(view.line);
-                        session.highlight_side = None;
-                        session.land_name.clone_from(&view.name);
-                    }
-                }
-            }
+        self.code.selection = layout.selection;
+        self.code.focused = layout.selection.is_some();
+    }
+
+    fn apply_blank_restore(&mut self, layout: &super::RestoreLayout) {
+        if let Some(wait) = self.view_wait.take() {
+            wait.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
-        self.code.selection = selection;
-        self.code.focused = selection.is_some();
+        self.view_generation = self.view_generation.saturating_add(1);
+        self.pending_tabs_rollback = None;
+        self.restoring = true;
+        self.apply_layout_only(layout);
+        self.jump = None;
+        if let Some(session) = &mut self.session {
+            session.center = Center::None;
+            session.highlight_line = None;
+            session.highlight_side = None;
+            session.scroll_line = None;
+            session.scroll_row = None;
+            session.land_name.clear();
+            session.scroll_name.clear();
+            session.highlights = None;
+        }
+        self.highlight_wait = None;
         if let Some(session) = &self.session {
             self.code.view_key = super::text_view::view_key(session, self.diff_mode);
         }
         self.restoring = false;
     }
 
-    pub(super) fn assign_compare(
-        &mut self,
-        base: &str,
-        review: &str,
-        compare: crate::git::CompareKind,
-    ) {
-        let same = self.session.as_ref().is_some_and(|session| {
-            let current_kind = if session.history.selection.is_active() {
-                crate::git::CompareKind::Commits
-            } else {
-                crate::git::CompareKind::Branches
-            };
-            current_kind == compare && session.diff_base == base && session.diff_review == review
-        });
-        if same {
-            return;
-        }
-        let mut review_branch_changed = false;
-        if let Some(session) = &mut self.session {
-            base.clone_into(&mut session.diff_base);
-            review.clone_into(&mut session.diff_review);
-            match compare {
-                crate::git::CompareKind::Branches => {
-                    review_branch_changed = session.review_branch != review;
-                    base.clone_into(&mut session.base_branch);
-                    review.clone_into(&mut session.review_branch);
-                    session.history.selection = super::commits::CommitSelection::None;
-                }
-                crate::git::CompareKind::Commits => {
-                    session.history.selection = if crate::git::is_empty_tree(base) {
-                        super::commits::CommitSelection::One {
-                            oid: review.to_owned(),
-                        }
-                    } else {
-                        super::commits::CommitSelection::Pair {
-                            anchor_oid: review.to_owned(),
-                            base_oid: base.to_owned(),
-                            review_oid: review.to_owned(),
-                        }
-                    };
-                }
-            }
-        }
-        if review_branch_changed {
-            self.reload_commits();
-        }
-        let (root, base, review) = {
-            let Some(session) = &self.session else {
-                return;
-            };
-            (
-                session.root.clone(),
-                session.diff_base.clone(),
-                session.diff_review.clone(),
-            )
-        };
-        let result = match compare {
-            crate::git::CompareKind::Branches => crate::git::compare(&root, &base, &review),
-            crate::git::CompareKind::Commits => crate::git::compare_commits(&root, &base, &review),
-        };
-        match result {
-            Ok(compared) => {
-                if let Some(session) = &mut self.session {
-                    session.changes = compared.files;
-                    session.three_dot = compared.three_dot;
-                    session.compare_note = compared.note;
-                    session.review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
-                    session.base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
-                    if compare == crate::git::CompareKind::Branches {
-                        let (br, mb) = super::app::branch_diff_endpoints(
-                            &root,
-                            &session.base_branch,
-                            &session.review_branch,
-                        );
-                        session.branch_review_oid = br;
-                        session.branch_merge_base_oid = mb;
-                    }
-                }
-                self.error = None;
-            }
-            Err(err) => {
-                self.error = Some(err.to_string());
-                if let Some(session) = &mut self.session {
-                    session.changes.clear();
-                }
-            }
-        }
-    }
-
     pub(super) fn go_back_tab(&mut self) {
         self.sync_tab();
+        if !self.tabs.can_back() {
+            return;
+        }
+        self.ensure_tabs_rollback();
         let Some(previous) = self.tabs.go_back() else {
             return;
         };
-        self.restore(&previous, None, RestoreScroll::Force);
+        self.restore(&previous, None, RestoreScroll::Force, None);
     }
 
     pub(super) fn select_earlier_visit(&mut self, index: usize) {
         self.sync_tab();
+        if index >= self.tabs.earlier().len() {
+            return;
+        }
+        self.ensure_tabs_rollback();
         let Some(view) = self.tabs.select_earlier(index) else {
             return;
         };
-        self.restore(&view, None, RestoreScroll::Force);
+        self.restore(&view, None, RestoreScroll::Force, None);
     }
 
     pub(super) fn select_later_visit(&mut self, index: usize) {
         self.sync_tab();
+        if index >= self.tabs.later().len() {
+            return;
+        }
+        self.ensure_tabs_rollback();
         let Some(view) = self.tabs.select_later(index) else {
             return;
         };
-        self.restore(&view, None, RestoreScroll::Force);
+        self.restore(&view, None, RestoreScroll::Force, None);
     }
 
     pub(super) fn go_forward_tab(&mut self) {
         self.sync_tab();
+        if !self.tabs.can_forward() {
+            return;
+        }
+        self.ensure_tabs_rollback();
         let Some(next) = self.tabs.go_forward() else {
             return;
         };
-        self.restore(&next, None, RestoreScroll::Force);
+        self.restore(&next, None, RestoreScroll::Force, None);
     }
 
     pub(super) fn select_tab(&mut self, index: usize) {
-        if index == self.tabs.active_index() {
+        if index == self.tabs.active_index() || index >= self.tabs.tabs().len() {
             return;
         }
         self.sync_tab();
+        self.ensure_tabs_rollback();
         let Some(view) = self.tabs.select(index) else {
             return;
         };
         let selection = self.selections.get(index).copied().flatten();
-        self.restore(&view, selection, RestoreScroll::Keep);
+        self.restore(&view, selection, RestoreScroll::Keep, None);
     }
 
     pub(super) fn close_tab(&mut self, index: usize) {
         self.sync_tab();
-        let current_id = self.tabs.active().id;
+        if self.tabs.tabs().len() <= 1 || index >= self.tabs.tabs().len() {
+            return;
+        }
+        if index != self.tabs.active_index() {
+            let _ = self.tabs.close(index);
+            self.selections.remove(index);
+            return;
+        }
+        self.ensure_tabs_rollback();
         let Some(view) = self.tabs.close(index) else {
             return;
         };
         self.selections.remove(index);
-        if self.tabs.active().id == current_id {
-            return;
-        }
         let selection = self
             .selections
             .get(self.tabs.active_index())
             .copied()
             .flatten();
-        self.restore(&view, selection, RestoreScroll::Keep);
+        self.restore(&view, selection, RestoreScroll::Keep, None);
     }
 }
 

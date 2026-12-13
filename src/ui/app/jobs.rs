@@ -5,7 +5,6 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
-use std::time::Duration;
 
 use crate::ui::Center;
 use crate::ui::FileHighlights;
@@ -17,6 +16,12 @@ pub(super) fn wake_ui(notify: &OnceLock<egui::Context>) {
     if let Some(ctx) = notify.get() {
         ctx.request_repaint();
     }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::ui) enum ViewLoadMode {
+    Direct,
+    TabRestore,
 }
 
 #[derive(Clone, Copy)]
@@ -569,6 +574,7 @@ impl crate::ui::ReviewApp {
                     &path,
                     kind,
                     &worker_cancel,
+                    Arc::clone(&notify),
                     |stage, fraction| {
                         let _ =
                             progress_tx.send(crate::ui::OpenUpdate::Progress { stage, fraction });
@@ -666,6 +672,178 @@ impl crate::ui::ReviewApp {
 
         if let Some(wait) = &self.open_wait {
             self.schedule_progress_reveal(ctx, wait.started_at);
+        }
+    }
+
+    pub(in crate::ui) fn ensure_tabs_rollback(&mut self) {
+        if self.pending_tabs_rollback.is_none() {
+            self.pending_tabs_rollback = Some(crate::ui::TabsRollback {
+                tabs: self.tabs.clone(),
+                selections: self.selections.clone(),
+            });
+        }
+    }
+
+    pub(in crate::ui) fn rollback_pending_tabs(&mut self) {
+        if let Some(rollback) = self.pending_tabs_rollback.take() {
+            self.tabs = rollback.tabs;
+            self.selections = rollback.selections;
+            self.tab_sync = None;
+        }
+    }
+
+    pub(in crate::ui) fn cancel_view_load(&mut self) {
+        if let Some(wait) = self.view_wait.take() {
+            wait.cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.view_generation = self.view_generation.saturating_add(1);
+        self.rollback_pending_tabs();
+    }
+
+    pub(in crate::ui) fn start_view_load(
+        &mut self,
+        title: String,
+        mode: ViewLoadMode,
+        pending_selection: Option<crate::ui::commits::CommitSelection>,
+        job: super::session::ViewJob,
+    ) {
+        if let Some(previous) = self.view_wait.take() {
+            previous
+                .cancel
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if matches!(mode, ViewLoadMode::Direct) {
+            self.rollback_pending_tabs();
+        }
+        self.view_generation = self.view_generation.saturating_add(1);
+        let generation = self.view_generation;
+        let cancel_ui = job.cancel_ui();
+        self.error = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let notify = Arc::clone(&self.repaint_ctx);
+        match std::thread::Builder::new()
+            .name("reviewable-view".to_owned())
+            .spawn(move || {
+                let progress_tx = tx.clone();
+                let progress_notify = Arc::clone(&notify);
+                let outcome = super::session::run_view_job_with_progress(
+                    job,
+                    &worker_cancel,
+                    Arc::clone(&notify),
+                    |stage, fraction| {
+                        let _ =
+                            progress_tx.send(crate::ui::ViewUpdate::Progress { stage, fraction });
+                        wake_ui(&progress_notify);
+                    },
+                );
+                let final_msg = match outcome {
+                    super::session::ViewLoadOutcome::Ready(prepared) => {
+                        crate::ui::ViewUpdate::Done(Ok(prepared))
+                    }
+                    super::session::ViewLoadOutcome::Error(err) => {
+                        crate::ui::ViewUpdate::Done(Err(err))
+                    }
+                    super::session::ViewLoadOutcome::Cancelled => crate::ui::ViewUpdate::Cancelled,
+                };
+                let _ = tx.send(final_msg);
+                wake_ui(&notify);
+            }) {
+            Ok(_) => {
+                self.view_wait = Some(crate::ui::ViewWait {
+                    generation,
+                    started_at: std::time::Instant::now(),
+                    title,
+                    stage: "Starting…",
+                    fraction: Some(0.05),
+                    cancel_ui,
+                    pending_selection,
+                    pending_file_landing: None,
+                    cancel,
+                    rx,
+                });
+                self.schedule_initial_progress_reveal();
+            }
+            Err(err) => {
+                self.view_wait = None;
+                self.rollback_pending_tabs();
+                self.error = Some(format!("Could not start view loader: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn poll_view(&mut self, ctx: &egui::Context) {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
+            let Some(wait) = &self.view_wait else {
+                return;
+            };
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(update) => updates.push(update),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            wait.generation
+        };
+
+        for update in updates {
+            match update {
+                crate::ui::ViewUpdate::Progress { stage, fraction } => {
+                    if let Some(wait) = &mut self.view_wait
+                        && wait.generation == generation
+                    {
+                        wait.stage = stage;
+                        wait.fraction = Some(fraction);
+                    }
+                }
+                crate::ui::ViewUpdate::Done(result) => {
+                    let pending_landing = self
+                        .view_wait
+                        .take()
+                        .and_then(|wait| wait.pending_file_landing);
+                    if generation == self.view_generation {
+                        match result {
+                            Ok(prepared) => {
+                                self.install_prepared_view(*prepared);
+                                if let Some(pending) = pending_landing {
+                                    self.apply_pending_file_landing(pending);
+                                }
+                            }
+                            Err(err) => {
+                                self.rollback_pending_tabs();
+                                self.error = Some(err);
+                            }
+                        }
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+                crate::ui::ViewUpdate::Cancelled => {
+                    self.view_wait = None;
+                    if generation == self.view_generation {
+                        self.rollback_pending_tabs();
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+
+        if disconnected {
+            self.view_wait = None;
+            if generation == self.view_generation {
+                self.rollback_pending_tabs();
+                self.error = Some("View loader stopped unexpectedly.".to_owned());
+            }
+            ctx.request_repaint();
         }
     }
 
@@ -1425,15 +1603,15 @@ impl crate::ui::ReviewApp {
                     session.history.tail = crate::ui::commits::HistoryTail::Complete;
                     session.history.stream = None;
                 }
+                ctx.request_repaint();
             }
-            Err(mpsc::TryRecvError::Empty) => {
-                ctx.request_repaint_after(Duration::from_millis(40));
-            }
+            Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
                 if let Some(session) = &mut self.session {
                     session.history.tail = crate::ui::commits::HistoryTail::Complete;
                     session.history.stream = None;
                 }
+                ctx.request_repaint();
             }
         }
     }
