@@ -1,5 +1,10 @@
 //! Unified diff text from `git diff`, split into rows for both views.
 
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
+const CANCEL_STRIDE: usize = 256;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineKind {
     Context,
@@ -15,6 +20,9 @@ pub(crate) struct DiffLine {
     pub(crate) old_no: Option<u32>,
     pub(crate) new_no: Option<u32>,
     pub(crate) text: String,
+    /// True on the first line following a label-less `@@` hunk header so split-row
+    /// pairing and hunk region extraction stay synchronized with `parse_unified`.
+    pub(crate) hunk_break: bool,
 }
 
 /// Which side of a diff a line number or highlight belongs to.
@@ -285,6 +293,7 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
     let mut pending_del = Vec::new();
     let mut pending_add = Vec::new();
     let mut in_hunk = false;
+    let mut starts_hunk = false;
     let mut old_no = 1u32;
     let mut new_no = 1u32;
 
@@ -295,7 +304,10 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
             old_no = old_start;
             new_no = new_start;
             in_hunk = true;
-            if !label.is_empty() {
+            if label.is_empty() {
+                starts_hunk = true;
+            } else {
+                starts_hunk = false;
                 push_hunk(&mut lines, &mut rows, label);
             }
             continue;
@@ -303,6 +315,7 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
         if line.starts_with("diff --git ") {
             flush(&mut pending_del, &mut pending_add, &mut rows);
             in_hunk = false;
+            starts_hunk = false;
             continue;
         }
         if !in_hunk || line.is_empty() || line.starts_with('\\') {
@@ -316,6 +329,7 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
                     old_no: None,
                     new_no: Some(new_no),
                     text: text.to_owned(),
+                    hunk_break: std::mem::take(&mut starts_hunk),
                 };
                 lines.push(added.clone());
                 pending_add.push(added);
@@ -330,6 +344,7 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
                     old_no: Some(old_no),
                     new_no: None,
                     text: text.to_owned(),
+                    hunk_break: std::mem::take(&mut starts_hunk),
                 };
                 lines.push(removed.clone());
                 pending_del.push(removed);
@@ -342,21 +357,16 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
                     old_no: Some(old_no),
                     new_no: Some(new_no),
                     text: text.to_owned(),
+                    hunk_break: std::mem::take(&mut starts_hunk),
                 });
-                rows.push(SplitRow {
-                    left_kind: Some(LineKind::Context),
-                    left_no: Some(old_no),
-                    left_text: Some(text.to_owned()),
-                    right_kind: Some(LineKind::Context),
-                    right_no: Some(new_no),
-                    right_text: Some(text.to_owned()),
-                });
+                push_context_row(&mut rows, old_no, new_no, text);
                 old_no = old_no.saturating_add(1);
                 new_no = new_no.saturating_add(1);
             }
             _ => {
                 flush(&mut pending_del, &mut pending_add, &mut rows);
                 in_hunk = false;
+                starts_hunk = false;
             }
         }
     }
@@ -370,12 +380,24 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
     }
 }
 
+fn push_context_row(rows: &mut Vec<SplitRow>, old_no: u32, new_no: u32, text: &str) {
+    rows.push(SplitRow {
+        left_kind: Some(LineKind::Context),
+        left_no: Some(old_no),
+        left_text: Some(text.to_owned()),
+        right_kind: Some(LineKind::Context),
+        right_no: Some(new_no),
+        right_text: Some(text.to_owned()),
+    });
+}
+
 fn push_hunk(lines: &mut Vec<DiffLine>, rows: &mut Vec<SplitRow>, label: &str) {
     lines.push(DiffLine {
         kind: LineKind::Hunk,
         old_no: None,
         new_no: None,
         text: label.to_owned(),
+        hunk_break: false,
     });
     rows.push(SplitRow {
         left_kind: Some(LineKind::Hunk),
@@ -463,10 +485,14 @@ pub(crate) struct HunkRegion {
     pub(crate) split_left_start: Option<usize>,
     /// Row span on the left split pane covering this region's deletions (`0` when none).
     pub(crate) split_left_len: usize,
+    /// First old-side source line number among this region's deletions.
+    pub(crate) split_left_line: Option<u32>,
     /// First 0-based row in [`ParsedDiff::rows`] with an addition on the right pane.
     pub(crate) split_right_start: Option<usize>,
     /// Row span on the right split pane covering this region's additions (`0` when none).
     pub(crate) split_right_len: usize,
+    /// First new-side source line number among this region's additions.
+    pub(crate) split_right_line: Option<u32>,
 }
 
 /// One hunk per edit region, with line counts and row spans in both diff views.
@@ -479,9 +505,20 @@ pub(crate) struct HunkRegion {
 /// first source line. The rows are indexes into the painted columns, not
 /// `line - 1`.
 pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
+    let never_cancel = AtomicBool::new(false);
+    hunk_regions_cancellable(lines, &never_cancel, &mut || {}).unwrap_or_default()
+}
+
+/// Cancellable variant of [`hunk_regions`] for background workers.
+pub(crate) fn hunk_regions_cancellable<T: FnMut()>(
+    lines: &[DiffLine],
+    cancel: &AtomicBool,
+    on_tick: &mut T,
+) -> Option<Vec<HunkRegion>> {
+    let rows = visible_rows_cancellable(lines, cancel, on_tick)?;
     let mut build = HunkBuild {
         regions: Vec::new(),
-        rows: visible_rows(lines),
+        rows,
         last_new: None,
         last_old: None,
         pending_label: None,
@@ -490,6 +527,12 @@ pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
         context_only: None,
     };
     for (index, line) in lines.iter().enumerate() {
+        if index % CANCEL_STRIDE == 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            on_tick();
+        }
         if line.kind == LineKind::Hunk {
             build.begin_header(lines, line.text.clone());
             continue;
@@ -497,7 +540,7 @@ pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
         let Some(number) = line.new_no.or(line.old_no) else {
             continue;
         };
-        let broken = build.number_break(line);
+        let broken = line.hunk_break || build.number_break(line);
         if matches!(line.kind, LineKind::Added | LineKind::Removed) {
             let paired_with_removed = build.region == ChangeRegion::RemovedOnly
                 && line.new_no.is_some()
@@ -510,7 +553,7 @@ pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
                     last.mark.line = new_no;
                 }
                 build.region = ChangeRegion::HasNew;
-                build.extend_last(index, line.kind);
+                build.extend_last(index, line);
             } else if build.region == ChangeRegion::Outside
                 || broken
                 || (build.region == ChangeRegion::RemovedOnly && line.new_no.is_some())
@@ -530,9 +573,9 @@ pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
                     ChangeRegion::RemovedOnly
                 };
                 build.section_had_change = true;
-                build.extend_last(index, line.kind);
+                build.extend_last(index, line);
             } else {
-                build.extend_last(index, line.kind);
+                build.extend_last(index, line);
             }
         } else if line.kind == LineKind::Context {
             build.region = ChangeRegion::Outside;
@@ -546,7 +589,7 @@ pub(crate) fn hunk_regions(lines: &[DiffLine]) -> Vec<HunkRegion> {
         build.note_numbers(line);
     }
     build.flush_context_only(lines);
-    build.regions
+    Some(build.regions)
 }
 
 /// One hunk per edit region, plus the visible row in each diff view.
@@ -625,12 +668,14 @@ impl HunkBuild {
             unified_len: 0,
             split_left_start: None,
             split_left_len: 0,
+            split_left_line: None,
             split_right_start: None,
             split_right_len: 0,
+            split_right_line: None,
         });
     }
 
-    fn extend_last(&mut self, index: usize, kind: LineKind) {
+    fn extend_last(&mut self, index: usize, line: &DiffLine) {
         let Some(region) = self.regions.last_mut() else {
             return;
         };
@@ -640,11 +685,12 @@ impl HunkBuild {
         region.mark.unified_end_row = region.mark.unified_end_row.max(u_row);
         region.mark.split_row = region.mark.split_row.min(s_row);
         region.mark.split_end_row = region.mark.split_end_row.max(s_row);
-        match kind {
+        match line.kind {
             LineKind::Added => {
                 if region.added_lines == 0 {
                     region.unified_start = u_row;
                     region.unified_len = 1;
+                    region.split_right_line = line.new_no;
                 } else {
                     let prev_end = region.unified_start + region.unified_len;
                     let start = region.unified_start.min(u_row);
@@ -660,6 +706,9 @@ impl HunkBuild {
                 );
             }
             LineKind::Removed => {
+                if region.removed_lines == 0 {
+                    region.split_left_line = line.old_no;
+                }
                 region.removed_lines += 1;
                 extend_span(
                     &mut region.split_left_start,
@@ -868,9 +917,22 @@ impl RowCursor {
 
 /// Viewport row of every diff line. Unified omits pure deletions and anchors
 /// them on the review row that draws their gutter mark.
-fn visible_rows(lines: &[DiffLine]) -> VisibleRows {
+fn visible_rows_cancellable<T: FnMut()>(
+    lines: &[DiffLine],
+    cancel: &AtomicBool,
+    on_tick: &mut T,
+) -> Option<VisibleRows> {
     let mut cursor = RowCursor::new(lines.len());
     for (index, line) in lines.iter().enumerate() {
+        if index % CANCEL_STRIDE == 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            on_tick();
+        }
+        if line.hunk_break {
+            cursor.flush_split();
+        }
         match line.kind {
             LineKind::Hunk => {
                 cursor.flush_split();
@@ -909,10 +971,10 @@ fn visible_rows(lines: &[DiffLine]) -> VisibleRows {
         }
     }
     cursor.finish();
-    VisibleRows {
+    Some(VisibleRows {
         unified_row: cursor.unified_row,
         split_row: cursor.split_row,
-    }
+    })
 }
 
 /// One removed line carried by a gutter mark. It is not a row in the unified column.
@@ -969,10 +1031,31 @@ pub(crate) enum DeletionClick {
 /// becomes one gutter mark on the review line after the gap, or on the previous
 /// review line when the run ends the file.
 pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel {
+    let never_cancel = AtomicBool::new(false);
+    unified_model_cancellable(lines, &never_cancel, &mut || {}).unwrap_or(UnifiedModel {
+        rows: Vec::new(),
+        marks: Vec::new(),
+        max_row_marks: 0,
+        max_deleted_run: 0,
+    })
+}
+
+/// Cancellable variant of [`unified_model`] for background workers.
+pub(crate) fn unified_model_cancellable<T: FnMut()>(
+    lines: &[DiffLine],
+    cancel: &AtomicBool,
+    on_tick: &mut T,
+) -> Option<UnifiedModel> {
     let mut rows = Vec::new();
     let mut marks = Vec::new();
     let mut pending = Vec::new();
-    for line in lines {
+    for (index, line) in lines.iter().enumerate() {
+        if index % CANCEL_STRIDE == 0 {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            on_tick();
+        }
         match line.kind {
             LineKind::Removed => pending.push(DeletedLine {
                 old_no: line.old_no,
@@ -1020,12 +1103,12 @@ pub(crate) fn unified_model(lines: &[DiffLine]) -> UnifiedModel {
     }
     let max_row_marks = rows.iter().map(|row| row.marks.len()).max().unwrap_or(0);
     let max_deleted_run = marks.iter().map(|mark| mark.lines.len()).max().unwrap_or(0);
-    UnifiedModel {
+    Some(UnifiedModel {
         rows,
         marks,
         max_row_marks,
         max_deleted_run,
-    }
+    })
 }
 
 /// Row to reveal for a review line, or for a deleted line's old number.
@@ -1916,7 +1999,51 @@ diff --git a/a.rs b/a.rs
         assert_eq!(regions[2].unified_len, 3);
         assert_eq!(regions[2].split_left_start, Some(8));
         assert_eq!(regions[2].split_left_len, 1);
+        assert_eq!(regions[2].split_left_line, Some(7));
         assert_eq!(regions[2].split_right_start, Some(8));
         assert_eq!(regions[2].split_right_len, 3);
+        assert_eq!(regions[2].split_right_line, Some(6));
+    }
+
+    #[test]
+    fn consecutive_labelless_hunks_stay_separate_and_match_split_rows() {
+        let diff = "\
+@@ -1,2 +1,0 @@
+-gone a
+-gone b
+@@ -3,0 +1,2 @@
++new a
++new b
+@@ -3,1 +3,1 @@
+ tail
+";
+        let parsed = parse_unified(diff);
+        // parse_unified flushes at each `@@` header, so rows are:
+        // 0: -gone a | None
+        // 1: -gone b | None
+        // 2: None    | +new a
+        // 3: None    | +new b
+        // 4: tail    | tail
+        assert_eq!(parsed.rows.len(), 5);
+        assert_eq!(parsed.rows[0].left_text.as_deref(), Some("gone a"));
+        assert_eq!(parsed.rows[0].right_text, None);
+        assert_eq!(parsed.rows[2].left_text, None);
+        assert_eq!(parsed.rows[2].right_text.as_deref(), Some("new a"));
+        assert_eq!(parsed.rows[4].left_text.as_deref(), Some("tail"));
+
+        let regions = super::hunk_regions(&parsed.lines);
+        assert_eq!(regions.len(), 2);
+        assert_eq!(regions[0].removed_lines, 2);
+        assert_eq!(regions[0].added_lines, 0);
+        assert_eq!(regions[0].split_left_start, Some(0));
+        assert_eq!(regions[0].split_left_len, 2);
+        assert_eq!(regions[0].split_right_start, None);
+
+        assert_eq!(regions[1].removed_lines, 0);
+        assert_eq!(regions[1].added_lines, 2);
+        assert_eq!(regions[1].split_left_start, None);
+        assert_eq!(regions[1].split_right_start, Some(2));
+        assert_eq!(regions[1].split_right_len, 2);
+        assert_eq!(regions[1].mark.split_row, 2);
     }
 }

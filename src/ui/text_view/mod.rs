@@ -17,6 +17,7 @@ use crate::symbols::SymbolIndex;
 use deletions::deletion_gutter_extra;
 use deletions::paint_deletion_marks;
 use deletions::show_deletion_frame;
+use document::code_row_fraction_at_y;
 use document::draft_target;
 use document::note_layout;
 use document::paint_block_strip;
@@ -361,7 +362,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code.selection = None;
         code.focused = false;
         code.deletion_marks.clear();
-        code.pending_scroll_fraction = None;
+        code.pending_minimap_scroll = None;
         *open_deletion = None;
     }
     let mut env = PaintEnv {
@@ -526,12 +527,13 @@ pub(super) struct DiffHighlights<'a> {
     old_side: Option<&'a Highlighted>,
 }
 
-struct MinimapRailGeometry {
+struct MinimapRailGeometry<'a> {
     map_rect: egui::Rect,
     mode: super::minimap::MinimapMode,
     viewport: Option<egui::Rect>,
     offset: Option<egui::Vec2>,
-    doc_height: f32,
+    layout: &'a super::viewer::ViewerLayout,
+    total_rows: usize,
 }
 
 pub(super) fn show_diff(
@@ -563,10 +565,11 @@ pub(super) fn show_diff(
     } else {
         (super::LayoutKind::Unified, &cache.mapped_unified)
     };
+    let total_rows = mapped.rows.len();
     let layout = note_layout(center_id, layout_kind, path, mapped, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
-    let scrub_fraction = env.code.pending_scroll_fraction.take();
+    let minimap_scroll = env.code.pending_minimap_scroll.take();
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let minimap_mode = if split {
         super::minimap::MinimapMode::Split
@@ -586,7 +589,8 @@ pub(super) fn show_diff(
         &layout,
         scroll,
         scroll_target,
-        scrub_fraction,
+        minimap_scroll,
+        total_rows,
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
@@ -647,7 +651,8 @@ pub(super) fn show_diff(
                 mode: minimap_mode,
                 viewport,
                 offset,
-                doc_height: layout.height,
+                layout: &layout,
+                total_rows,
             },
             env,
             cmds,
@@ -690,14 +695,19 @@ pub(super) fn show_file(
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
+    let total_rows = lines.len();
     let layout = note_layout(center_id, super::LayoutKind::File, path, &cache.mapped, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
-    let scrub_fraction = env.code.pending_scroll_fraction.take();
+    let minimap_scroll = env.code.pending_minimap_scroll.take();
     let salt = format!("file:{}:{path}", env.tab_id);
     let minimap_mode = super::minimap::MinimapMode::Single;
-    let (full_rect, code_rect, map_rect) =
-        split_code_and_minimap(ui.available_rect_before_wrap(), minimap_mode);
+    let available = ui.available_rect_before_wrap();
+    let (full_rect, code_rect, map_rect) = if total_rows == 0 {
+        (available, available, None)
+    } else {
+        split_code_and_minimap(available, minimap_mode)
+    };
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("code-pane", &salt))
@@ -709,7 +719,8 @@ pub(super) fn show_file(
         &layout,
         scroll,
         scroll_target,
-        scrub_fraction,
+        minimap_scroll,
+        total_rows,
         CodeWheel {
             hover_bar: env.hover_bar,
             prior_viewport: env.prior_viewport,
@@ -749,7 +760,8 @@ pub(super) fn show_file(
                 mode: minimap_mode,
                 viewport,
                 offset,
-                doc_height: layout.height,
+                layout: &layout,
+                total_rows,
             },
             env,
             cmds,
@@ -781,7 +793,7 @@ fn split_code_and_minimap(
 
 fn paint_minimap_rail(
     ui: &mut egui::Ui,
-    geom: &MinimapRailGeometry,
+    geom: &MinimapRailGeometry<'_>,
     env: &mut PaintEnv<'_>,
     cmds: &mut Vec<Cmd>,
 ) {
@@ -795,14 +807,19 @@ fn paint_minimap_rail(
         ),
         None => geom.map_rect,
     };
-    let minimap_vp =
-        geom.viewport
-            .zip(geom.offset)
-            .map(|(vp, off)| super::minimap::MinimapViewport {
-                scroll_y: off.y.max(0.0),
-                viewport_height: vp.height().max(1.0),
-                doc_height: geom.doc_height.max(1.0),
-            });
+    let minimap_vp = geom.viewport.zip(geom.offset).map(|(vp, off)| {
+        let scroll_y = off.y.max(0.0);
+        let top_frac = code_row_fraction_at_y(geom.layout, geom.total_rows, scroll_y);
+        let bottom_frac = code_row_fraction_at_y(
+            geom.layout,
+            geom.total_rows,
+            scroll_y + vp.height().max(1.0),
+        );
+        super::minimap::MinimapViewport {
+            top_frac,
+            bottom_frac,
+        }
+    });
     let matching_data = env.minimap.filter(|data| data.mode == geom.mode);
     let props = super::minimap::MinimapProps {
         mode: geom.mode,

@@ -10,9 +10,9 @@ use crate::diff::LineKind;
 use crate::diff::ParsedDiff;
 use crate::diff::SplitRow;
 use crate::diff::UnifiedModel;
-use crate::diff::hunk_regions;
+use crate::diff::hunk_regions_cancellable;
 use crate::diff::hunk_scroll_row;
-use crate::diff::unified_model;
+use crate::diff::unified_model_cancellable;
 use crate::highlight::Highlighted;
 use crate::highlight::TokenSpan;
 use crate::ui::kit::narrow_f32;
@@ -30,6 +30,9 @@ const DOUBLE_HEIGHT_ROW_LIMIT: usize = 512;
 pub(super) const MAX_MINI_ROW_HEIGHT: f32 = 3.0;
 /// Minimum clickable screen height (in points) for every hunk marker.
 pub(super) const MIN_HUNK_HEIGHT: f32 = 8.0;
+/// Upper bound (in points) for unified-mode omitted-deletion markers so large pure
+/// deletions scale with line count without swallowing unrelated context rows.
+const MAX_OMITTED_DELETE_HEIGHT: f32 = 20.0;
 /// Check the cooperative cancel flag every N rows during rasterization.
 const CANCEL_STRIDE: usize = 64;
 
@@ -88,7 +91,9 @@ pub(in crate::ui) struct MinimapHunk {
     pub(in crate::ui) total_hunks: usize,
     /// 0-based starting row in the bar's painted row list.
     pub(in crate::ui) start_row: usize,
-    /// Line count determining the hunk's proportional height on the mini-map.
+    /// Number of painted rows occupied by this hunk in this bar (`0` for omitted unified deletions).
+    pub(in crate::ui) row_span: usize,
+    /// Changed line count represented by this hunk.
     pub(in crate::ui) line_count: usize,
     /// Added line count in this hunk (for tooltips and ratios).
     pub(in crate::ui) added_lines: usize,
@@ -98,6 +103,8 @@ pub(in crate::ui) struct MinimapHunk {
     pub(in crate::ui) kind: HunkColorKind,
     /// Source line identifier matching [`crate::diff::HunkMark::line`] / `hunk_at`.
     pub(in crate::ui) target_line: u32,
+    /// Source line shown in this bar's hover tooltip (side-specific in split mode).
+    pub(in crate::ui) display_line: u32,
     /// 1-based viewport scroll row matching [`crate::diff::hunk_scroll_row`].
     pub(in crate::ui) target_row: u32,
     /// Highlighted line number on jump, matching [`crate::ui::app::events::hunk_reveal`].
@@ -219,16 +226,8 @@ fn build_unified<T: FnMut()>(
     cancel: &AtomicBool,
     on_tick: &mut T,
 ) -> Option<MinimapData> {
-    let model = unified_model(&parsed.lines);
-    if is_cancelled(cancel) {
-        return None;
-    }
-    on_tick();
-    let regions = hunk_regions(&parsed.lines);
-    if is_cancelled(cancel) {
-        return None;
-    }
-    on_tick();
+    let model = unified_model_cancellable(&parsed.lines, cancel, on_tick)?;
+    let regions = hunk_regions_cancellable(&parsed.lines, cancel, on_tick)?;
     let hunks = unified_hunks(&regions, &model);
     let image = rasterize_rows(
         model.rows.len(),
@@ -273,11 +272,7 @@ fn build_split<T: FnMut()>(
     cancel: &AtomicBool,
     on_tick: &mut T,
 ) -> Option<MinimapData> {
-    let regions = hunk_regions(&parsed.lines);
-    if is_cancelled(cancel) {
-        return None;
-    }
-    on_tick();
+    let regions = hunk_regions_cancellable(&parsed.lines, cancel, on_tick)?;
     let (left_hunks, right_hunks) = split_hunks(&regions);
     let left_image = rasterize_rows(
         parsed.rows.len(),
@@ -385,16 +380,19 @@ fn unified_hunks(regions: &[HunkRegion], model: &UnifiedModel) -> Vec<MinimapHun
         .iter()
         .enumerate()
         .map(|(index, region)| {
-            let (kind, line_count) = match (region.added_lines, region.removed_lines) {
+            let (kind, row_span, line_count) = match (region.added_lines, region.removed_lines) {
                 (added, removed) if added > 0 && removed > 0 => (
                     HunkColorKind::Modified { added, removed },
-                    region.unified_len.max(added.max(removed)).max(1),
+                    region.unified_len.max(1),
+                    added.saturating_add(removed),
                 ),
-                (added, 0) if added > 0 => {
-                    (HunkColorKind::Add, region.unified_len.max(added).max(1))
-                }
-                (0, removed) if removed > 0 => (HunkColorKind::Delete, removed.max(1)),
-                _ => (HunkColorKind::Context, region.unified_len.max(1)),
+                (added, 0) if added > 0 => (
+                    HunkColorKind::Add,
+                    region.unified_len.max(added).max(1),
+                    added,
+                ),
+                (0, removed) if removed > 0 => (HunkColorKind::Delete, 0, removed),
+                _ => (HunkColorKind::Context, region.unified_len.max(1), 1),
             };
             let target_nav = model
                 .rows
@@ -404,11 +402,13 @@ fn unified_hunks(regions: &[HunkRegion], model: &UnifiedModel) -> Vec<MinimapHun
                 index,
                 total_hunks,
                 start_row: region.unified_start,
+                row_span,
                 line_count,
                 added_lines: region.added_lines,
                 removed_lines: region.removed_lines,
                 kind,
                 target_line: region.mark.line,
+                display_line: region.mark.line,
                 target_row: hunk_scroll_row(&region.mark, DiffLayout::Unified),
                 target_nav,
             }
@@ -426,15 +426,18 @@ fn split_hunks(regions: &[HunkRegion]) -> (Vec<MinimapHunk>, Vec<MinimapHunk>) {
         if region.removed_lines > 0
             && let Some(start_row) = region.split_left_start
         {
+            let span = region.split_left_len.max(region.removed_lines).max(1);
             left.push(MinimapHunk {
                 index,
                 total_hunks,
                 start_row,
-                line_count: region.split_left_len.max(region.removed_lines).max(1),
+                row_span: span,
+                line_count: region.removed_lines,
                 added_lines: region.added_lines,
                 removed_lines: region.removed_lines,
                 kind: HunkColorKind::Delete,
                 target_line: region.mark.line,
+                display_line: region.split_left_line.unwrap_or(region.mark.line),
                 target_row,
                 target_nav,
             });
@@ -442,15 +445,18 @@ fn split_hunks(regions: &[HunkRegion]) -> (Vec<MinimapHunk>, Vec<MinimapHunk>) {
         if region.added_lines > 0
             && let Some(start_row) = region.split_right_start
         {
+            let span = region.split_right_len.max(region.added_lines).max(1);
             right.push(MinimapHunk {
                 index,
                 total_hunks,
                 start_row,
-                line_count: region.split_right_len.max(region.added_lines).max(1),
+                row_span: span,
+                line_count: region.added_lines,
                 added_lines: region.added_lines,
                 removed_lines: region.removed_lines,
                 kind: HunkColorKind::Add,
                 target_line: region.mark.line,
+                display_line: region.split_right_line.unwrap_or(region.mark.line),
                 target_row,
                 target_nav,
             });
@@ -460,11 +466,13 @@ fn split_hunks(regions: &[HunkRegion]) -> (Vec<MinimapHunk>, Vec<MinimapHunk>) {
                 index,
                 total_hunks,
                 start_row: region.mark.split_row,
+                row_span: 1,
                 line_count: 1,
                 added_lines: 0,
                 removed_lines: 0,
                 kind: HunkColorKind::Context,
                 target_line: region.mark.line,
+                display_line: region.mark.line,
                 target_row,
                 target_nav,
             };
@@ -587,11 +595,6 @@ fn paint_pixel_row(dest: &mut [egui::Color32], visual: &RowVisual<'_>, chars_per
     let fallback_fg = row_fallback_fg(visual.kind);
     dest.fill(bg);
 
-    if visual.marker == RowMarker::DeletionAnchor {
-        let tick = width.min(2);
-        dest[..tick].fill(UNIFIED_DELETION_TICK);
-    }
-
     let max_visual_col = width.saturating_mul(chars_per_col);
     let mut visual_col = 0usize;
     let mut tok_idx = 0usize;
@@ -624,6 +627,11 @@ fn paint_pixel_row(dest: &mut [egui::Color32], visual: &RowVisual<'_>, chars_per
             }
         }
         visual_col = visual_col.saturating_add(1);
+    }
+
+    if visual.marker == RowMarker::DeletionAnchor {
+        let tick = width.min(2);
+        dest[..tick].fill(UNIFIED_DELETION_TICK);
     }
 }
 
@@ -707,12 +715,35 @@ pub(super) fn rows_f32(count: usize) -> f32 {
 /// Height occupied by the mini-map content inside a rail of `track_height` points.
 ///
 /// Short files cap per-line height at [`MAX_MINI_ROW_HEIGHT`] so they render as a crisp
-/// miniature preview at the top; longer files fill the entire rail height.
+/// miniature preview at the top while staying at least [`MIN_HUNK_HEIGHT`] tall so
+/// 1–2 line and fully-deleted files remain clickable; longer files fill the entire rail.
 pub(super) fn minimap_content_height(total_rows: usize, track_height: f32) -> f32 {
     if total_rows == 0 || track_height <= 0.0 {
         return 0.0;
     }
-    (rows_f32(total_rows) * MAX_MINI_ROW_HEIGHT).min(track_height)
+    let natural = rows_f32(total_rows) * MAX_MINI_ROW_HEIGHT;
+    natural.max(MIN_HUNK_HEIGHT).min(track_height)
+}
+
+fn omitted_delete_height(removed_lines: usize, effective_min: f32) -> f32 {
+    if removed_lines <= 1 {
+        return effective_min;
+    }
+    let bonus = 3.0 * rows_f32(removed_lines).ln();
+    (effective_min + bonus).min(MAX_OMITTED_DELETE_HEIGHT.max(effective_min))
+}
+
+fn natural_hunk_height(hunk: &MinimapHunk, row_px: f32, effective_min: f32) -> f32 {
+    let surviving_h = rows_f32(hunk.row_span) * row_px;
+    match hunk.kind {
+        HunkColorKind::Delete if hunk.row_span == 0 => {
+            omitted_delete_height(hunk.removed_lines, effective_min)
+        }
+        HunkColorKind::Modified { removed, .. } => {
+            surviving_h.max(omitted_delete_height(removed, effective_min))
+        }
+        _ => surviving_h,
+    }
 }
 
 /// Lays out every hunk on one mini-map bar with proportional height, a clickable minimum,
@@ -729,13 +760,13 @@ pub(super) fn layout_hunk_rects(
     }
     let content_bottom = content_top + content_height;
     let count_f = rows_f32(hunks.len()).max(1.0);
-    let effective_min = min_height.min(content_height / count_f).max(1.0);
+    let effective_min = min_height.min(content_height / count_f);
     let row_px = content_height / rows_f32(total_rows).max(1.0);
 
     let mut heights: Vec<f32> = hunks
         .iter()
         .map(|hunk| {
-            let natural = rows_f32(hunk.line_count.max(1)) * row_px;
+            let natural = natural_hunk_height(hunk, row_px, effective_min);
             natural.max(effective_min).min(content_height)
         })
         .collect();
@@ -747,7 +778,7 @@ pub(super) fn layout_hunk_rects(
         let base_total = effective_min * count_f;
         let spare_avail = (content_height - base_total).max(0.0);
         let spare_wanted = (total_h - base_total).max(0.0);
-        if spare_wanted > f32::EPSILON {
+        if spare_avail > 0.0 && spare_wanted > f32::EPSILON {
             let scale = (spare_avail / spare_wanted).clamp(0.0, 1.0);
             for height in &mut heights {
                 *height = effective_min + (*height - effective_min).max(0.0) * scale;
@@ -758,16 +789,16 @@ pub(super) fn layout_hunk_rects(
         }
     }
 
-    // Place each hunk at its natural position (centered on its lines when expanded to min_height).
+    // Place each hunk at its natural position (centered on its lines when expanded above row_span).
     let mut laid: Vec<LaidOutHunk> = hunks
         .iter()
         .zip(&heights)
         .enumerate()
         .map(|(hunk_index, (hunk, &height))| {
             let natural_top = content_top + rows_f32(hunk.start_row.min(total_rows)) * row_px;
-            let natural_h = rows_f32(hunk.line_count.max(1)) * row_px;
-            let ideal_top = if height > natural_h {
-                natural_top + (natural_h - height) * 0.5
+            let natural_span_h = rows_f32(hunk.row_span) * row_px;
+            let ideal_top = if height > natural_span_h {
+                natural_top + (natural_span_h - height) * 0.5
             } else {
                 natural_top
             };
@@ -835,22 +866,22 @@ pub(super) fn fraction_for_y(y: f32, content_top: f32, content_height: f32) -> f
     ((y - content_top) / content_height).clamp(0.0, 1.0)
 }
 
-/// Computes the screen Y interval of the visible viewport lens over the mini-map.
+/// Computes the screen Y interval of the visible viewport lens over the mini-map from
+/// code-row fractions in `0.0..=1.0`.
 pub(super) fn viewport_band(
-    scroll_y: f32,
-    viewport_height: f32,
-    doc_height: f32,
+    top_frac: f32,
+    bottom_frac: f32,
     content_top: f32,
     content_height: f32,
 ) -> Option<(f32, f32)> {
-    if doc_height <= 0.0 || content_height <= 0.0 || viewport_height <= 0.0 {
+    if content_height <= 0.0 || !top_frac.is_finite() || !bottom_frac.is_finite() {
         return None;
     }
-    let top_frac = (scroll_y / doc_height).clamp(0.0, 1.0);
-    let bottom_frac = ((scroll_y + viewport_height) / doc_height).clamp(top_frac, 1.0);
+    let top_clamped = top_frac.clamp(0.0, 1.0);
+    let bottom_clamped = bottom_frac.clamp(top_clamped, 1.0);
     let min_lens = 12.0f32.min(content_height);
-    let mut top = content_top + top_frac * content_height;
-    let mut bottom = content_top + bottom_frac * content_height;
+    let mut top = content_top + top_clamped * content_height;
+    let mut bottom = content_top + bottom_clamped * content_height;
     if bottom - top < min_lens {
         let mid = f32::midpoint(top, bottom);
         top = (mid - min_lens * 0.5).clamp(content_top, content_top + content_height - min_lens);
@@ -938,8 +969,10 @@ mod tests {
         assert_eq!(hunks.len(), 3);
         assert_eq!(hunks[0].kind, HunkColorKind::Add);
         assert_eq!(hunks[0].line_count, 2);
+        assert_eq!(hunks[0].row_span, 2);
         assert_eq!(hunks[1].kind, HunkColorKind::Delete);
         assert_eq!(hunks[1].line_count, 3);
+        assert_eq!(hunks[1].row_span, 0);
         assert_eq!(
             hunks[2].kind,
             HunkColorKind::Modified {
@@ -947,7 +980,8 @@ mod tests {
                 removed: 1,
             }
         );
-        assert_eq!(hunks[2].line_count, 3);
+        assert_eq!(hunks[2].line_count, 4);
+        assert_eq!(hunks[2].row_span, 3);
     }
 
     #[test]
@@ -981,8 +1015,11 @@ mod tests {
         assert_eq!(right_hunks[0].line_count, 2);
         assert_eq!(right_hunks[1].line_count, 3);
 
-        // Replacement hunk shares the same start_row on both bars.
+        // Replacement hunk shares the same start_row on both bars, while each bar's
+        // display_line reflects its own side (Base old_no vs Change new_no).
         assert_eq!(left_hunks[1].start_row, right_hunks[1].start_row);
+        assert_eq!(left_hunks[1].display_line, 8);
+        assert_eq!(right_hunks[1].display_line, 7);
     }
 
     #[test]
@@ -1096,11 +1133,13 @@ mod tests {
             index,
             total_hunks: 2,
             start_row,
+            row_span: line_count,
             line_count,
             added_lines: line_count,
             removed_lines: 0,
             kind: HunkColorKind::Add,
             target_line: u32::try_from(start_row + 1).unwrap(),
+            display_line: u32::try_from(start_row + 1).unwrap(),
             target_row: u32::try_from(start_row + 1).unwrap(),
             target_nav: Some(u32::try_from(start_row + 1).unwrap()),
         };
@@ -1114,17 +1153,68 @@ mod tests {
     }
 
     #[test]
+    fn unified_large_pure_deletion_stays_bounded_and_preserves_following_hunk_position() {
+        let mut diff = String::from("@@ -1,130 +1,32 @@\n");
+        for i in 0..10 {
+            let _ = writeln!(diff, " before {i}");
+        }
+        // 100 deleted lines omitted from UnifiedModel::rows.
+        for i in 0..100 {
+            let _ = writeln!(diff, "-gone {i}");
+        }
+        for i in 0..20 {
+            let _ = writeln!(diff, " after {i}");
+        }
+        diff.push_str("+tail add 1\n+tail add 2\n");
+
+        let parsed = Arc::new(parse_unified(&diff));
+        let cancel = AtomicBool::new(false);
+        let data = build_minimap(
+            7,
+            &MinimapInput::Diff {
+                parsed,
+                layout: DiffLayout::Unified,
+                new_side: None,
+                old_side: None,
+            },
+            &cancel,
+        )
+        .expect("unified minimap builds");
+        let hunks = &data.bars[0].hunks;
+        assert_eq!(hunks.len(), 2);
+        assert_eq!(hunks[0].kind, HunkColorKind::Delete);
+        assert_eq!(hunks[0].row_span, 0);
+
+        let content_h = minimap_content_height(data.total_rows, 300.0);
+        let laid = layout_hunk_rects(hunks, data.total_rows, 0.0, content_h, MIN_HUNK_HEIGHT);
+        // Large omitted deletion scales above MIN_HUNK_HEIGHT but stays bounded so it does
+        // not paint solid red over unrelated unchanged context lines.
+        assert!(laid[0].height() > MIN_HUNK_HEIGHT);
+        assert!(laid[0].height() <= super::MAX_OMITTED_DELETE_HEIGHT + 0.01);
+        // Following hunk stays aligned with its actual row near the bottom of the file.
+        let row_px = content_h / super::rows_f32(data.total_rows);
+        let expected_tail_top = super::rows_f32(hunks[1].start_row) * row_px;
+        assert!(
+            (laid[1].top - expected_tail_top).abs() <= MIN_HUNK_HEIGHT,
+            "tail hunk drifted from actual row: top={} expected={expected_tail_top}",
+            laid[1].top
+        );
+    }
+
+    #[test]
     fn crowded_adjacent_hunks_never_overlap_or_overflow_track() {
         let hunks: Vec<MinimapHunk> = (0..120)
             .map(|i| MinimapHunk {
                 index: i,
                 total_hunks: 120,
                 start_row: i * 2,
+                row_span: 1,
                 line_count: 1,
                 added_lines: 1,
                 removed_lines: 0,
                 kind: HunkColorKind::Add,
                 target_line: u32::try_from(i * 2 + 1).unwrap(),
+                display_line: u32::try_from(i * 2 + 1).unwrap(),
                 target_row: u32::try_from(i * 2 + 1).unwrap(),
                 target_nav: Some(u32::try_from(i * 2 + 1).unwrap()),
             })
@@ -1147,13 +1237,78 @@ mod tests {
     }
 
     #[test]
+    fn ultra_crowded_hunks_exceeding_pixel_height_never_collapse_to_zero() {
+        let hunks: Vec<MinimapHunk> = (0..150)
+            .map(|i| MinimapHunk {
+                index: i,
+                total_hunks: 150,
+                start_row: i * 3,
+                row_span: if i % 10 == 0 { 20 } else { 1 },
+                line_count: if i % 10 == 0 { 20 } else { 1 },
+                added_lines: if i % 10 == 0 { 20 } else { 1 },
+                removed_lines: 0,
+                kind: HunkColorKind::Add,
+                target_line: u32::try_from(i * 3 + 1).unwrap(),
+                display_line: u32::try_from(i * 3 + 1).unwrap(),
+                target_row: u32::try_from(i * 3 + 1).unwrap(),
+                target_nav: Some(u32::try_from(i * 3 + 1).unwrap()),
+            })
+            .collect();
+        let laid = layout_hunk_rects(&hunks, 600, 10.0, 100.0, MIN_HUNK_HEIGHT);
+        assert_eq!(laid.len(), 150);
+        for item in &laid {
+            assert!(item.top >= 10.0 - 0.01);
+            assert!(item.bottom <= 110.0 + 0.01);
+            assert!(
+                item.height() > 0.5,
+                "early hunk collapsed to zero height: {item:?}"
+            );
+        }
+        for pair in laid.windows(2) {
+            assert!(pair[0].bottom <= pair[1].top + 0.05);
+        }
+    }
+
+    #[test]
+    fn short_and_fully_deleted_files_keep_minimum_clickable_content_height() {
+        assert!((minimap_content_height(1, 400.0) - MIN_HUNK_HEIGHT).abs() < 0.01);
+        assert!((minimap_content_height(2, 400.0) - MIN_HUNK_HEIGHT).abs() < 0.01);
+        assert!((minimap_content_height(1, 5.0) - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn unified_deletion_anchor_tick_stays_visible_on_unindented_lines() {
+        let diff = "\
+@@ -1,2 +1,1 @@
+-deleted line
+unindented_code();
+";
+        let parsed = Arc::new(parse_unified(diff));
+        let cancel = AtomicBool::new(false);
+        let data = build_minimap(
+            8,
+            &MinimapInput::Diff {
+                parsed,
+                layout: DiffLayout::Unified,
+                new_side: None,
+                old_side: None,
+            },
+            &cancel,
+        )
+        .expect("minimap builds");
+        let img = &data.bars[0].image;
+        assert_eq!(img.pixels[0], super::UNIFIED_DELETION_TICK);
+        assert_eq!(img.pixels[1], super::UNIFIED_DELETION_TICK);
+    }
+
+    #[test]
     fn row_for_y_and_viewport_band_clamp_within_track() {
         assert_eq!(row_for_y(0.0, 0.0, 500.0, 100), Some(1));
         assert_eq!(row_for_y(500.0, 0.0, 500.0, 100), Some(100));
         assert_eq!(row_for_y(250.0, 0.0, 500.0, 100), Some(51));
         assert_eq!(row_for_y(0.0, 0.0, 500.0, 0), None);
 
-        let (top, bottom) = viewport_band(500.0, 200.0, 2000.0, 10.0, 400.0).unwrap();
+        let (top, bottom) = viewport_band(0.25, 0.35, 10.0, 400.0).unwrap();
         assert!((top - 110.0).abs() < 0.01);
         assert!((bottom - 150.0).abs() < 0.01);
     }

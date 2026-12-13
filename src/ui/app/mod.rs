@@ -112,6 +112,7 @@ impl super::ReviewApp {
             highlight_generation: 0,
             minimap_generation: 0,
             minimap_source: None,
+            minimap_cancelled_doc: None,
             styled: false,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,

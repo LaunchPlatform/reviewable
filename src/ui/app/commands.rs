@@ -505,7 +505,7 @@ impl crate::ui::ReviewApp {
         self.hunk_at = line;
         self.hunk_index = index;
         self.jump_span = None;
-        self.code.pending_scroll_fraction = None;
+        self.code.pending_minimap_scroll = None;
         if let Some(session) = &mut self.session {
             session.highlight_line = nav;
             session.highlight_side = side;
@@ -518,11 +518,11 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_scroll_to_row(&mut self, row: u32) {
+        self.jump = None;
         self.jump_span = None;
-        self.code.pending_scroll_fraction = None;
+        self.code.pending_minimap_scroll = Some(crate::ui::PendingMinimapScroll::Row(row));
         if let Some(session) = &mut self.session {
-            session.scroll_row = Some((row, row));
-            session.scroll_policy = crate::ui::ScrollPolicy::Center;
+            session.scroll_row = None;
             session.scroll_line = None;
             session.scroll_name.clear();
             session.land_name.clear();
@@ -532,7 +532,9 @@ impl crate::ui::ReviewApp {
     fn apply_scrub_minimap(&mut self, fraction: f32) {
         self.jump = None;
         self.jump_span = None;
-        self.code.pending_scroll_fraction = Some(fraction.clamp(0.0, 1.0));
+        self.code.pending_minimap_scroll = Some(crate::ui::PendingMinimapScroll::Fraction(
+            fraction.clamp(0.0, 1.0),
+        ));
         if let Some(session) = &mut self.session {
             session.scroll_row = None;
             session.scroll_line = None;

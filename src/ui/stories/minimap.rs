@@ -147,10 +147,9 @@ impl StoryState for Fixture {
             .data
             .as_ref()
             .map_or(100, |data| data.total_rows.max(1));
-        let doc_height = crate::count_f32(total_rows) * 18.0;
-        let viewport_height = 420.0;
-        let max_scroll = (doc_height - viewport_height).max(0.0);
-        let scroll_y = (self.scroll_fraction * max_scroll).clamp(0.0, max_scroll);
+        let visible_frac = (24.0 / crate::count_f32(total_rows)).clamp(0.05, 1.0);
+        let top_frac = (self.scroll_fraction * (1.0 - visible_frac)).clamp(0.0, 1.0);
+        let bottom_frac = (top_frac + visible_frac).clamp(top_frac, 1.0);
 
         ui.horizontal(|ui| {
             let frame_rect = egui::Rect::from_min_size(
@@ -163,9 +162,8 @@ impl StoryState for Fixture {
                 data: self.data.as_ref(),
                 load_state: self.load_state,
                 viewport: Some(MinimapViewport {
-                    scroll_y,
-                    viewport_height,
-                    doc_height,
+                    top_frac,
+                    bottom_frac,
                 }),
                 active_hunk_line: self.active_hunk_line,
             };

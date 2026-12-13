@@ -74,6 +74,7 @@ pub struct ReviewApp {
     highlight_generation: u64,
     minimap_generation: u64,
     minimap_source: Option<MinimapSourceKey>,
+    minimap_cancelled_doc: Option<MinimapSourceKey>,
     styled: bool,
     sidebar_width: f32,
     git_split_ratio: f32,
@@ -1177,6 +1178,14 @@ struct CachedViewerLayout {
     layout: std::sync::Arc<viewer::ViewerLayout>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PendingMinimapScroll {
+    /// Clicked outside a hunk: center this 1-based code row without altering selection or focus.
+    Row(u32),
+    /// Dragged on the mini-map: scrub immediately to this code-row fraction (`0.0..=1.0`).
+    Fraction(f32),
+}
+
 #[derive(Default)]
 struct CodeState {
     selection: Option<CodeSelection>,
@@ -1197,8 +1206,7 @@ struct CodeState {
     menu_pick: Option<MenuPick>,
     viewer_layout: Option<CachedViewerLayout>,
     minimap_textures: minimap::MinimapTextureCache,
-    /// Requested vertical document fraction (`0.0..=1.0`) from dragging on the mini-map.
-    pending_scroll_fraction: Option<f32>,
+    pending_minimap_scroll: Option<PendingMinimapScroll>,
 }
 
 struct JumpMotion {

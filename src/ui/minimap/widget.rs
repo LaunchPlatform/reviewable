@@ -91,12 +91,11 @@ pub(in crate::ui) enum MinimapLoadState {
     Loading,
 }
 
-/// Scroll state of the adjacent code viewport for painting the visible lens.
+/// Scroll state of the adjacent code viewport in fractional code-row coordinates (`0.0..=1.0`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::ui) struct MinimapViewport {
-    pub(in crate::ui) scroll_y: f32,
-    pub(in crate::ui) viewport_height: f32,
-    pub(in crate::ui) doc_height: f32,
+    pub(in crate::ui) top_frac: f32,
+    pub(in crate::ui) bottom_frac: f32,
 }
 
 /// Borrowed inputs for [`show`].
@@ -237,7 +236,7 @@ fn paint_minimap_content(
         let divider_x = f32::midpoint(bar_rects[0].right(), bar_rects[1].left());
         painter.vline(
             divider_x,
-            track_rect.y_range(),
+            content_rect.y_range(),
             egui::Stroke::new(1.0, COLOR_RAIL_BORDER),
         );
     }
@@ -363,9 +362,8 @@ fn paint_viewport_lens(
         return;
     };
     let Some((lens_top, lens_bottom)) = viewport_band(
-        vp.scroll_y,
-        vp.viewport_height,
-        vp.doc_height,
+        vp.top_frac,
+        vp.bottom_frac,
         content_rect.top(),
         content_rect.height(),
     ) else {
@@ -423,8 +421,16 @@ fn paint_bar(
     hovered_hunk_index: Option<usize>,
     active_hunk_line: u32,
 ) {
-    let stripe_w = HUNK_STRIPE_WIDTH.min((bar_rect.width() * 0.35).max(2.0));
-    let code_left = (bar_rect.left() + stripe_w + HUNK_STRIPE_GAP).min(bar_rect.right());
+    let stripe_w = if bar.hunks.is_empty() {
+        0.0
+    } else {
+        HUNK_STRIPE_WIDTH.min((bar_rect.width() * 0.35).max(2.0))
+    };
+    let code_left = if bar.hunks.is_empty() {
+        bar_rect.left()
+    } else {
+        (bar_rect.left() + stripe_w + HUNK_STRIPE_GAP).min(bar_rect.right())
+    };
     let code_rect = egui::Rect::from_min_max(
         egui::pos2(code_left, bar_rect.top()),
         bar_rect.right_bottom(),
@@ -628,7 +634,7 @@ fn format_hunk_tooltip(side_prefix: &str, hunk: &MinimapHunk) -> String {
     };
     format!(
         "{side_prefix}Hunk {ordinal} / {total} · {delta} · line {}",
-        hunk.target_line
+        hunk.display_line
     )
 }
 
@@ -760,9 +766,8 @@ mod tests {
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
             viewport: Some(MinimapViewport {
-                scroll_y: 0.0,
-                viewport_height: 600.0,
-                doc_height: 1201.0 * 18.0,
+                top_frac: 0.0,
+                bottom_frac: 0.03,
             }),
             active_hunk_line: 0,
         };

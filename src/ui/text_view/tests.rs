@@ -2548,3 +2548,83 @@ fn minimap_renders_next_to_scrollbar_and_clicking_hunk_jumps_in_unified_and_spli
     assert!(app.hunk_at > 0);
     assert!(app.session.as_ref().and_then(|s| s.scroll_row).is_some());
 }
+
+#[test]
+fn inline_notes_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
+    let total_rows = 100usize;
+    let mapped = crate::ui::viewer::map_file(total_rows);
+    let attachments = vec![crate::ui::viewer::LineAttachment {
+        side: 0,
+        end_line: 10,
+        file_level: false,
+        lines: crate::shell::LineOrigin::Review,
+        order: 0,
+        key: 1,
+        editing: false,
+        body_lines: 40,
+        question: false,
+    }];
+    let layout = crate::ui::viewer::layout_document(
+        &mapped,
+        &attachments,
+        super::ROW_H,
+        crate::ui::viewer::review_block_height,
+    );
+    // Find row 50's actual pixel Y, which is shifted down by the large note block after line 10.
+    let row50 = layout
+        .strips
+        .iter()
+        .find(|strip| matches!(strip.strip, crate::ui::viewer::Strip::Code { row: 50, .. }))
+        .expect("row 50 strip");
+    assert!(row50.y > 50.0 * super::ROW_H + 100.0);
+
+    let frac = super::document::code_row_fraction_at_y(&layout, total_rows, row50.y);
+    assert!(
+        (frac - 0.5).abs() < 0.005,
+        "row 50 must map to 0.50 on mini-map despite inline note above it, got {frac}"
+    );
+    let back_y = super::document::document_y_for_fraction(&layout, total_rows, 0.5);
+    assert!(
+        (back_y - row50.y).abs() < 0.5,
+        "scrubbing to 0.50 must land on row 50's pixel Y ({}), got {back_y}",
+        row50.y
+    );
+}
+
+#[test]
+fn minimap_scroll_to_row_preserves_selection_and_does_not_flash_highlight() {
+    let mut app = crate::ui::ReviewApp::new(None);
+    let mut session = crate::ui::fixtures::file_session(
+        std::path::PathBuf::from("/tmp/reviewable-minimap-scroll"),
+        crate::symbols::SymbolIndex::default(),
+        "src/lib.rs",
+        "fn a() {}\nfn b() {}\nfn c() {}\n",
+    );
+    session.highlight_line = Some(1);
+    app.session = Some(session);
+    let selection = crate::ui::CodeSelection {
+        anchor: crate::ui::TextLoc { row: 0, col: 0 },
+        head: crate::ui::TextLoc { row: 0, col: 4 },
+        side: 0,
+        dragging: false,
+    };
+    app.code.selection = Some(selection);
+    app.code.focused = true;
+
+    app.apply(crate::ui::Cmd::ScrollToRow(3));
+
+    assert_eq!(
+        app.code.pending_minimap_scroll,
+        Some(crate::ui::PendingMinimapScroll::Row(3))
+    );
+    assert!(
+        app.session.as_ref().and_then(|s| s.scroll_row).is_none(),
+        "ScrollToRow must not route through session.scroll_row / JumpMotion"
+    );
+    assert_eq!(
+        app.code.selection,
+        Some(selection),
+        "ScrollToRow must preserve existing code selection"
+    );
+    assert!(app.code.focused);
+}

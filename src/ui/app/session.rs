@@ -898,6 +898,7 @@ impl crate::ui::ReviewApp {
             self.start_highlight();
         }
         self.start_branch_stats();
+        self.sync_minimap();
         self.sync_tab();
     }
 
@@ -1275,12 +1276,18 @@ impl crate::ui::ReviewApp {
                 match prepared.center {
                     crate::ui::CompareCenterResult::Keep => {}
                     crate::ui::CompareCenterResult::ClearIfDiff => {
-                        if let Some(session) = &mut self.session
+                        let cleared = if let Some(session) = &mut self.session
                             && matches!(session.center, Center::Diff { .. })
                         {
                             session.center = Center::None;
                             session.highlights = None;
                             self.highlight_wait = None;
+                            true
+                        } else {
+                            false
+                        };
+                        if cleared {
+                            self.cancel_minimap();
                         }
                     }
                     crate::ui::CompareCenterResult::Diff(Ok(diff)) => {
@@ -1327,6 +1334,7 @@ impl crate::ui::ReviewApp {
                             session.highlights = None;
                         }
                         self.highlight_wait = None;
+                        self.cancel_minimap();
                         self.jump = None;
                         self.jump_span = None;
                     }
@@ -1428,6 +1436,7 @@ impl crate::ui::ReviewApp {
             self.hunk_index = None;
         }
         self.start_highlight();
+        self.sync_minimap();
     }
 
     fn apply_loaded_file(&mut self, file: crate::ui::LoadedFileView) {
@@ -1462,6 +1471,7 @@ impl crate::ui::ReviewApp {
             self.hunk_index = None;
         }
         self.start_highlight();
+        self.sync_minimap();
     }
 
     pub(in crate::ui) fn diff_commit_oid(&self, side: u8) -> Option<String> {

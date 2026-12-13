@@ -1662,6 +1662,7 @@ impl crate::ui::ReviewApp {
         }
         self.minimap_generation = self.minimap_generation.saturating_add(1);
         self.minimap_source = None;
+        self.minimap_cancelled_doc = None;
         if let Some(session) = &mut self.session {
             session.minimap = None;
         }
@@ -1672,6 +1673,9 @@ impl crate::ui::ReviewApp {
             wait.cancel.store(true, Ordering::Relaxed);
         }
         self.minimap_generation = self.minimap_generation.saturating_add(1);
+        self.minimap_cancelled_doc = self
+            .current_minimap_source()
+            .or_else(|| self.minimap_source.clone());
     }
 
     fn current_minimap_source(&self) -> Option<crate::ui::MinimapSourceKey> {
@@ -1726,6 +1730,15 @@ impl crate::ui::ReviewApp {
             self.cancel_minimap();
             return;
         };
+        if self
+            .minimap_cancelled_doc
+            .as_ref()
+            .is_some_and(|cancelled| cancelled.same_document(&next))
+        {
+            self.minimap_source = Some(next);
+            return;
+        }
+        self.minimap_cancelled_doc = None;
         if self
             .minimap_source
             .as_ref()
@@ -2418,7 +2431,6 @@ mod tests {
 
     #[test]
     fn poll_minimap_delivers_async_result_drops_stale_and_switches_single_to_split() {
-        use std::sync::atomic::Ordering;
         use std::sync::mpsc;
         use std::time::Duration;
         use std::time::Instant;
@@ -2503,15 +2515,43 @@ mod tests {
             .expect("split minimap completed");
         assert_eq!(split_mm.mode, MinimapMode::Split);
         assert_eq!(split_mm.bars.len(), 2);
+    }
 
-        // Manual cancel sets cancel flag, clears wait, and does not respawn for the same source.
-        let (_tx2, rx2) = mpsc::channel();
+    #[test]
+    fn manual_minimap_cancel_survives_late_highlights_until_layout_changes() {
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc;
+
+        use crate::symbols::SymbolIndex;
+        use crate::ui::Center;
+        use crate::ui::DiffMode;
+        use crate::ui::MinimapWait;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files("mm-cancel", &[("src/lib.rs", "fn a() {}\n")]);
+        let mut app = ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            SymbolIndex::default(),
+            "src/lib.rs",
+            "fn a() {}\n",
+        );
+        let diff = "@@ -1,3 +1,3 @@\n fn keep() {}\n-let old = 1;\n+let new = 2;\n";
+        session.center = Center::diff(
+            "src/lib.rs".to_owned(),
+            crate::diff::parse_unified(diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        app.session = Some(session);
+        app.diff_mode = DiffMode::Split;
+
+        let (_tx, rx) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         app.minimap_wait = Some(MinimapWait {
             generation: app.minimap_generation,
             progress_visible: false,
             cancel: Arc::clone(&cancel_flag),
-            rx: rx2,
+            rx,
         });
         app.cancel_minimap_by_user();
         assert!(cancel_flag.load(Ordering::Relaxed));
@@ -2520,6 +2560,30 @@ mod tests {
         assert!(
             app.minimap_wait.is_none(),
             "manual cancel must not immediately respawn for the same unchanged source"
+        );
+
+        // Late-arriving syntax highlighting for the same document must not override a manual cancel.
+        let hl = crate::highlight::highlight_source("src/lib.rs", "fn keep() {}\nlet new = 2;\n")
+            .map(Arc::new);
+        if let Some(session) = &mut app.session {
+            session.highlights = Some(crate::ui::FileHighlights {
+                path: "src/lib.rs".to_owned(),
+                new_side: hl,
+                old_side: None,
+            });
+        }
+        app.sync_minimap();
+        assert!(
+            app.minimap_wait.is_none(),
+            "late syntax highlighting must not respawn a user-cancelled mini-map on the same document"
+        );
+
+        // Switching layout clears the manual cancel marker and builds the new layout's mini-map.
+        app.diff_mode = DiffMode::Unified;
+        app.sync_minimap();
+        assert!(
+            app.minimap_wait.is_some(),
+            "switching diff layout must clear manual cancel and spawn a fresh mini-map"
         );
     }
 }
