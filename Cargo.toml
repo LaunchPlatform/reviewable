@@ -3,6 +3,7 @@ name = "reviewable"
 version = "0.0.3"
 edition.workspace = true
 rust-version.workspace = true
+authors.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
@@ -15,6 +16,7 @@ members = [".", "reviewable-model"]
 [workspace.package]
 edition = "2024"
 rust-version = "1.99.1"
+authors = ["Launch Platform LLC"]
 license = "MIT"
 repository = "https://github.com/LaunchPlatform/reviewable"
 

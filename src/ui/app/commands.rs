@@ -101,6 +101,8 @@ impl crate::ui::ReviewApp {
             Cmd::PickerEnter(path) => self.picker = Some(FolderBrowse::at(path)),
             Cmd::PickerChoose => self.picker_choose(),
             Cmd::PickerClose => self.picker = None,
+            Cmd::ToggleAbout => self.toggle_about(),
+            Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
             Cmd::Cli(action) => self.apply_cli(action),
             Cmd::SideTab(tab) => self.side_tab = tab,
             Cmd::Back => self.go_back_tab(),
@@ -142,6 +144,13 @@ impl crate::ui::ReviewApp {
 
     fn open_picker(&mut self) {
         self.picker = Some(FolderBrowse::at(browse_start(&self.path_input)));
+    }
+
+    fn toggle_about(&mut self) {
+        self.about = match self.about {
+            crate::ui::AboutState::Closed => crate::ui::AboutState::Open,
+            crate::ui::AboutState::Open => crate::ui::AboutState::Closed,
+        };
     }
 
     fn apply_cli(&mut self, action: crate::ui::CliAction) {

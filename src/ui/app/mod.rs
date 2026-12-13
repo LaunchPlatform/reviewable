@@ -45,6 +45,7 @@ impl super::ReviewApp {
             path_edit_id: None,
             jump: None,
             picker: None,
+            about: super::AboutState::Closed,
             cli_dialog: None,
             cli_wait: None,
             cli_added_path_dir: None,
@@ -131,44 +132,58 @@ impl super::ReviewApp {
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let analysis_note = self.analysis_note.clone();
         let analysis_running = self.analysis_wait.is_some();
-        ui.horizontal(|ui| {
-            if let Some(error) = &self.error {
-                ui.label(egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)));
-            } else if let Some(session) = &self.session {
-                let trust = session.trust;
-                let truncated = session.tree_truncated;
-                ui.label(&session.compare_note);
-                if truncated {
-                    ui.label("Some folders are not listed.");
+        let (left_cmd, right_cmd) = egui::Sides::new().shrink_left().show(
+            ui,
+            |ui| {
+                let mut cmd = None;
+                if let Some(error) = &self.error {
+                    ui.label(
+                        egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)),
+                    );
+                } else if let Some(session) = &self.session {
+                    let trust = session.trust;
+                    let truncated = session.tree_truncated;
+                    ui.label(&session.compare_note);
+                    if truncated {
+                        ui.label("Some folders are not listed.");
+                    }
+                    match trust {
+                        crate::analysis::TrustChoice::Ask => {
+                            ui.label("Choose whether to trust this project.");
+                        }
+                        crate::analysis::TrustChoice::Syntax => {
+                            ui.label("Names only");
+                            if ui.button("Trust project").clicked() {
+                                cmd = Some(Cmd::TrustProject);
+                            }
+                        }
+                        crate::analysis::TrustChoice::Trusted => {
+                            if !analysis_note.is_empty() {
+                                let activity = if analysis_running {
+                                    AnalysisActivity::Running
+                                } else {
+                                    AnalysisActivity::Idle
+                                };
+                                resolving_status(ui, &analysis_note, activity);
+                            }
+                            if ui.button("Names only").clicked() {
+                                cmd = Some(Cmd::SyntaxOnly);
+                            }
+                        }
+                    }
+                } else {
+                    ui.label("No repository open.");
                 }
-                match trust {
-                    crate::analysis::TrustChoice::Ask => {
-                        ui.label("Choose whether to trust this project.");
-                    }
-                    crate::analysis::TrustChoice::Syntax => {
-                        ui.label("Names only");
-                        if ui.button("Trust project").clicked() {
-                            cmds.push(Cmd::TrustProject);
-                        }
-                    }
-                    crate::analysis::TrustChoice::Trusted => {
-                        if !analysis_note.is_empty() {
-                            let activity = if analysis_running {
-                                AnalysisActivity::Running
-                            } else {
-                                AnalysisActivity::Idle
-                            };
-                            resolving_status(ui, &analysis_note, activity);
-                        }
-                        if ui.button("Names only").clicked() {
-                            cmds.push(Cmd::SyntaxOnly);
-                        }
-                    }
-                }
-            } else {
-                ui.label("No repository open.");
-            }
-        });
+                cmd
+            },
+            events::version_badge,
+        );
+        if let Some(cmd) = left_cmd {
+            cmds.push(cmd);
+        }
+        if let Some(cmd) = right_cmd {
+            cmds.push(cmd);
+        }
     }
 
     /// Move the hover to the symbol's current row, or drop it when that row
@@ -729,6 +744,9 @@ impl super::ReviewApp {
         self.update_hover_toolbar(ui, pointer, hit, drag, cmds);
         events::folder_picker(ui, self.picker.as_ref(), cmds);
         events::cli_install(ui, self.cli_dialog.as_ref(), cmds);
+        if self.about == super::AboutState::Open {
+            events::about_window(ui, cmds);
+        }
         if self.note_flags.open {
             events::notes_window(ui, &self.notes, cmds);
         }
@@ -1380,5 +1398,198 @@ fn push_washes(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod status_bar_about_tests {
+    use crate::ui::AboutState;
+    use crate::ui::ReviewApp;
+    use crate::ui::about::AboutProps;
+    use crate::ui::about::version_label;
+
+    const WIDTH: f32 = 960.0;
+    const HEIGHT: f32 = 600.0;
+
+    fn collect_texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                let rect = text.galley.rect.translate(text.pos.to_vec2());
+                out.push((text.galley.text().to_owned(), rect));
+            }
+            egui::Shape::Vec(list) => {
+                for item in list {
+                    collect_texts(item, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        app: &mut ReviewApp,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WIDTH, HEIGHT),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut cmds = Vec::new();
+        let output = ctx.run_ui(input, |ui| {
+            egui::Panel::bottom("status").show(ui, |ui| app.status_bar(ui, &mut cmds));
+            if app.about == AboutState::Open {
+                super::events::about_window(ui, &mut cmds);
+            }
+        });
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_texts(&clipped.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        for cmd in cmds {
+            app.apply(cmd);
+        }
+        texts
+    }
+
+    fn click_at(ctx: &egui::Context, app: &mut ReviewApp, pos: egui::Pos2, base_time: f64) {
+        let _ = run_frame(
+            ctx,
+            app,
+            base_time,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            ctx,
+            app,
+            base_time + 0.05,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+
+    #[test]
+    fn version_badge_sits_at_rightmost_edge_of_status_bar() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let version = version_label(env!("CARGO_PKG_VERSION"));
+
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let left_rect = texts
+            .iter()
+            .find(|(text, _)| text == "No repository open.")
+            .map(|(_, rect)| *rect)
+            .expect("left status label is painted");
+        let version_rect = texts
+            .iter()
+            .find(|(text, _)| text == &version)
+            .map(|(_, rect)| *rect)
+            .expect("version badge is painted in the bottom bar");
+
+        assert!(
+            left_rect.left() < 40.0,
+            "status text sits on the left, got {left_rect:?}"
+        );
+        assert!(
+            version_rect.right() > WIDTH - 32.0 && version_rect.right() <= WIDTH,
+            "version badge sits at the rightmost edge, got {version_rect:?}"
+        );
+        assert!(
+            version_rect.left() > left_rect.right(),
+            "version badge stays to the right of status text"
+        );
+
+        app.error = Some("Repository error: ".repeat(12));
+        let error_texts = run_frame(&ctx, &mut app, 0.1, Vec::new());
+        let version_after_error = error_texts
+            .iter()
+            .find(|(text, _)| text == &version)
+            .map(|(_, rect)| *rect)
+            .expect("version badge remains painted with a long error");
+        assert!(
+            version_after_error.right() > WIDTH - 32.0 && version_after_error.right() <= WIDTH,
+            "version badge stays pinned to the far right even with a long error, got {version_after_error:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_version_badge_opens_about_dialog_and_close_dismisses_it() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let props = AboutProps::current();
+        let version = version_label(props.version);
+
+        assert_eq!(app.about, AboutState::Closed);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let badge_rect = texts
+            .iter()
+            .find(|(text, _)| text == &version)
+            .map(|(_, rect)| *rect)
+            .expect("version badge is painted");
+
+        click_at(&ctx, &mut app, badge_rect.center(), 0.1);
+        assert_eq!(
+            app.about,
+            AboutState::Open,
+            "clicking the version badge opens the About dialog"
+        );
+
+        // Paint two frames so the newly opened window finishes laying out its contents.
+        let _ = run_frame(&ctx, &mut app, 0.2, Vec::new());
+        let about_texts = run_frame(&ctx, &mut app, 0.25, Vec::new());
+        let combined: String = about_texts
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            combined.contains("About Reviewable"),
+            "window title missing"
+        );
+        assert!(combined.contains(&version), "version missing");
+        assert!(combined.contains(props.author), "author missing");
+        assert!(combined.contains(props.copyright), "copyright missing");
+        assert!(combined.contains(props.license), "license missing");
+        assert!(combined.contains(props.repository), "git repo URL missing");
+        assert!(
+            combined.contains("code review"),
+            "app overview explaining what Reviewable is about missing"
+        );
+        assert!(combined.contains(props.stack), "tech stack info missing");
+
+        let close_rect = about_texts
+            .iter()
+            .find(|(text, _)| text == "Close")
+            .map(|(_, rect)| *rect)
+            .expect("Close button is painted in the About dialog");
+        click_at(&ctx, &mut app, close_rect.center(), 0.3);
+        assert_eq!(
+            app.about,
+            AboutState::Closed,
+            "clicking Close dismisses the About dialog"
+        );
     }
 }
