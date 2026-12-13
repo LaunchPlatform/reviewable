@@ -114,6 +114,9 @@ impl super::ReviewApp {
             edge_cursor: None,
             before_edge: None,
             tabs: crate::shell::TabStrip::new(crate::shell::ViewSnapshot::blank()),
+            tab_sync: None,
+            #[cfg(test)]
+            tab_sync_recomputes: 0,
             selections: vec![None],
             restoring: false,
             hunk_at: 0,
@@ -126,6 +129,9 @@ impl super::ReviewApp {
             occurrence: None,
             note_edit_id: None,
             find: super::find::FindState::default(),
+            find_cache: None,
+            #[cfg(test)]
+            find_recomputes: 0,
             find_frame: None,
             global_search: super::GlobalSearchState::default(),
             search_debounce: None,
@@ -605,10 +611,14 @@ impl super::ReviewApp {
             }
             let line = session.scroll_line.take()?;
             let row = match &session.center {
-                Center::Diff { parsed, .. } => {
-                    super::text_view::diff_row_for_side_line(parsed, line, mode_now, preferred_side)
-                        .unwrap_or(1)
-                }
+                Center::Diff { parsed, cache, .. } => super::text_view::diff_row_for_side_line(
+                    parsed,
+                    &cache.unified,
+                    line,
+                    mode_now,
+                    preferred_side,
+                )
+                .unwrap_or(1),
                 _ => line,
             };
             Some((row, row, name, policy))
@@ -769,13 +779,17 @@ impl super::ReviewApp {
         let note_count = self.notes.len();
         let mut editor_symbol = None;
         self.show_find_bar(ui);
-        let (find_hits, find_active, find_scroll) = self.find_scroll();
+        let (find_active, find_scroll) = self.prepare_find_scroll();
         let scroll = scroll.or_else(|| {
             find_scroll
                 .map(|line| super::ScrollRequest::row(line, super::ScrollPolicy::IfOffscreen))
         });
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let nav_split_focus = self.nav_split_focus();
+        let find_hits = self
+            .find_cache
+            .as_ref()
+            .map_or(&[][..], |cached| cached.matches.hits.as_slice());
         column_ui(ui, rect, "col-center", |ui| {
             events::tab_bar(ui, &self.tabs, cmds);
             hit = super::text_view::paint_center(
@@ -801,7 +815,7 @@ impl super::ReviewApp {
                     gutter_span,
                     hunk_at,
                     note_count,
-                    find_hits: &find_hits,
+                    find_hits,
                     find_active,
                     find_frame: &mut self.find_frame,
                     open_deletion: &mut self.open_deletion,
@@ -1376,11 +1390,11 @@ mod occurrence_hover_tests {
             PATH,
             &source,
         ));
-        app.session.as_mut().expect("session").center = crate::ui::Center::Diff {
-            path: PATH.to_owned(),
-            parsed: crate::diff::parse_unified(&diff),
-            fallback: false,
-        };
+        app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+            PATH.to_owned(),
+            crate::diff::parse_unified(&diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
         (app, source, dir)
     }
 

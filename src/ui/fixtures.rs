@@ -366,11 +366,11 @@ pub(in crate::ui) fn file_session(
         index,
         index_ready: true,
         trust: crate::analysis::TrustChoice::Syntax,
-        center: crate::ui::Center::File {
-            path: path.to_owned(),
-            lines: std::sync::Arc::from(source.lines().map(str::to_owned).collect::<Vec<String>>()),
-            truncated: false,
-        },
+        center: crate::ui::Center::file(
+            path.to_owned(),
+            source.lines().map(str::to_owned).collect::<Vec<String>>(),
+            crate::ui::FileExtent::Full,
+        ),
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
         highlight_line: None,

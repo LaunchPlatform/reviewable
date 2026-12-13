@@ -88,6 +88,9 @@ pub struct ReviewApp {
     /// Edge cycle for the graph from before the commit.
     before_edge: Option<EdgeCursor>,
     tabs: crate::shell::TabStrip,
+    tab_sync: Option<TabSyncCache>,
+    #[cfg(test)]
+    tab_sync_recomputes: u64,
     /// Selection for each tab, in the same order as `tabs`.
     selections: Vec<Option<CodeSelection>>,
     restoring: bool,
@@ -104,6 +107,9 @@ pub struct ReviewApp {
     occurrence: Option<String>,
     note_edit_id: Option<egui::Id>,
     find: find::FindState,
+    find_cache: Option<FindCache>,
+    #[cfg(test)]
+    find_recomputes: u64,
     /// Code viewport from the last paint, so the find bar can float on it.
     find_frame: Option<text_view::PaneFrame>,
     global_search: GlobalSearchState,
@@ -588,19 +594,105 @@ impl ScrollRequest {
     }
 }
 
+struct DiffCache {
+    hunk_marks: Vec<crate::diff::HunkMark>,
+    unified: crate::diff::UnifiedModel,
+    mapped_unified: viewer::MappedRows,
+    mapped_split: viewer::MappedRows,
+}
+
+impl DiffCache {
+    fn new(parsed: &ParsedDiff) -> Self {
+        let hunk_marks = crate::diff::hunk_marks(&parsed.lines);
+        let unified = crate::diff::unified_model(&parsed.lines);
+        let mapped_unified = viewer::map_unified_model(&unified);
+        let mapped_split = viewer::map_split(&parsed.rows);
+        Self {
+            hunk_marks,
+            unified,
+            mapped_unified,
+            mapped_split,
+        }
+    }
+}
+
+struct FileCache {
+    mapped: viewer::MappedRows,
+}
+
+impl FileCache {
+    fn new(line_count: usize) -> Self {
+        Self {
+            mapped: viewer::map_file(line_count),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiffOrigin {
+    Gitoxide,
+    GitBinary,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FileExtent {
+    Full,
+    Truncated,
+}
 enum Center {
     None,
     Diff {
+        id: u64,
         path: String,
         parsed: ParsedDiff,
         /// The system git binary produced this diff after gitoxide failed.
         fallback: bool,
+        cache: Box<DiffCache>,
     },
     File {
+        id: u64,
         path: String,
         lines: std::sync::Arc<[String]>,
         truncated: bool,
+        cache: FileCache,
     },
+}
+
+impl Center {
+    fn next_id() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn diff(path: String, parsed: ParsedDiff, origin: DiffOrigin) -> Self {
+        let cache = Box::new(DiffCache::new(&parsed));
+        Self::Diff {
+            id: Self::next_id(),
+            path,
+            parsed,
+            fallback: origin == DiffOrigin::GitBinary,
+            cache,
+        }
+    }
+
+    fn file(path: String, lines: impl Into<std::sync::Arc<[String]>>, extent: FileExtent) -> Self {
+        let lines = lines.into();
+        let cache = FileCache::new(lines.len());
+        Self::File {
+            id: Self::next_id(),
+            path,
+            lines,
+            truncated: extent == FileExtent::Truncated,
+            cache,
+        }
+    }
+
+    fn id(&self) -> u64 {
+        match self {
+            Self::None => 0,
+            Self::Diff { id, .. } | Self::File { id, .. } => *id,
+        }
+    }
 }
 
 struct CursorInfo {
@@ -813,6 +905,27 @@ struct CodeFrameFlags {
     suppress_press: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayoutKind {
+    Unified,
+    Split,
+    File,
+    LooseNotes,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ViewerLayoutKey {
+    center_id: u64,
+    kind: LayoutKind,
+    row_height_bits: u32,
+    attachments: Vec<viewer::LineAttachment>,
+}
+
+struct CachedViewerLayout {
+    key: ViewerLayoutKey,
+    layout: std::sync::Arc<viewer::ViewerLayout>,
+}
+
 #[derive(Default)]
 struct CodeState {
     selection: Option<CodeSelection>,
@@ -831,6 +944,7 @@ struct CodeState {
     copy_menu: bool,
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
+    viewer_layout: Option<CachedViewerLayout>,
 }
 
 struct JumpMotion {
@@ -851,6 +965,39 @@ struct EdgeCursor {
     next: usize,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct TabSyncKey {
+    tab_id: u64,
+    center_id: u64,
+    line: u32,
+    compare: crate::git::CompareKind,
+    mode: DiffMode,
+    split_ratio_bits: u32,
+    hunk_at: u32,
+    index_generation: u64,
+    index_ready: bool,
+    index_symbols_len: usize,
+    index_revision: u64,
+}
+
+struct TabSyncCache {
+    key: TabSyncKey,
+    review_oid: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FindCacheKey {
+    center_id: u64,
+    mode: DiffMode,
+    place: find::FindPlace,
+    query: String,
+    case: find::CaseMatching,
+}
+
+struct FindCache {
+    key: FindCacheKey,
+    matches: find::SearchMatches,
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiffMode {
     Unified,

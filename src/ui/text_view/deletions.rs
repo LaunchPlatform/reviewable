@@ -10,21 +10,12 @@ use crate::diff::UnifiedModel;
 use crate::symbols::NameRole;
 use crate::ui::IdentHit;
 
-pub(super) fn deletion_gutter_extra(ui: &egui::Ui, model: &UnifiedModel<'_>) -> f32 {
-    let slots = model
-        .rows
-        .iter()
-        .map(|row| row.marks.len())
-        .max()
-        .unwrap_or(0);
-    if slots == 0 {
+pub(super) fn deletion_gutter_extra(ui: &egui::Ui, model: &UnifiedModel) -> f32 {
+    let slots = model.max_row_marks;
+    if slots == 0 || model.max_deleted_run == 0 {
         return 0.0;
     }
-    let chip = model
-        .marks
-        .iter()
-        .map(|mark| deletion_chip_width(ui, &crate::diff::deletion_mark_label(mark.lines.len())))
-        .fold(0.0_f32, f32::max);
+    let chip = deletion_chip_width(ui, &crate::diff::deletion_mark_label(model.max_deleted_run));
     let gaps = 2.0 * crate::count_f32(slots.saturating_sub(1));
     chip * crate::count_f32(slots) + gaps + 4.0
 }
@@ -51,7 +42,7 @@ pub(super) fn paint_deletion_marks(
     ui: &mut egui::Ui,
     env: &mut PaintEnv<'_>,
     row_marks: &[usize],
-    marks: &[DeletionMark<'_>],
+    marks: &[DeletionMark],
 ) {
     if row_marks.is_empty() {
         return;
@@ -111,7 +102,7 @@ pub(super) fn paint_deletion_marks(
 pub(super) fn show_deletion_frame(
     ui: &egui::Ui,
     anchor: egui::Rect,
-    mark: &DeletionMark<'_>,
+    mark: &DeletionMark,
     tab_id: u64,
     mark_index: usize,
     file: &str,
@@ -169,7 +160,7 @@ pub(super) fn show_deletion_frame(
                                 );
                                 if response.clicked()
                                     && let Some(name) =
-                                        crate::ui::explain::deleted_line_query(line.text)
+                                        crate::ui::explain::deleted_line_query(&line.text)
                                 {
                                     let byte = line.text.find(&name);
                                     let start =
@@ -191,7 +182,7 @@ pub(super) fn show_deletion_frame(
                                             0,
                                             Some(LineKind::Removed),
                                         ),
-                                        removed_line: Some(line.text.to_owned()),
+                                        removed_line: Some(line.text.clone()),
                                     });
                                 }
                             }

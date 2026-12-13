@@ -2,42 +2,30 @@
 
 use crate::ui::Center;
 use crate::ui::DiffMode;
+use crate::ui::FindCache;
+use crate::ui::FindCacheKey;
 use crate::ui::find::CaseMatching;
 use crate::ui::find::FindAction;
 use crate::ui::find::FindMatch;
 use crate::ui::find::FindPlace;
-use crate::ui::find::TextHit;
-use crate::ui::text_view::line_at;
+use crate::ui::find::FindReport;
+use crate::ui::find::SearchMatches;
 use crate::ui::text_view::painted_cells;
 
-struct FindSnap<'a> {
-    key: String,
-    split: bool,
-    hits: Vec<TextHit>,
-    labels: Vec<&'a str>,
-}
-
 impl crate::ui::ReviewApp {
-    /// The only Session read for the find bar. Hits and labels borrow the open file.
-    fn find_model(&self) -> FindSnap<'_> {
-        let split = self.diff_mode == DiffMode::Split;
-        let Some(session) = &self.session else {
-            return FindSnap {
-                key: String::new(),
-                split,
-                hits: Vec::new(),
-                labels: Vec::new(),
-            };
-        };
-        let key = crate::ui::text_view::view_key(session, self.diff_mode);
+    /// Ensures `self.find_cache` matches the current open find query, view,
+    /// diff mode, and pane. Returns `true` when cached results are ready.
+    pub(super) fn ensure_find_cache(&mut self) -> bool {
         if !self.find.is_open() {
-            return FindSnap {
-                key,
-                split,
-                hits: Vec::new(),
-                labels: Vec::new(),
-            };
+            self.find_cache = None;
+            return false;
         }
+        let Some(session) = &self.session else {
+            self.find_cache = None;
+            return false;
+        };
+        let center_id = session.center.id();
+        let mode = self.diff_mode;
         let place = self.find.bar_place();
         let query = self.find.query_on(place);
         let case = if self.find.case_on(place) {
@@ -45,27 +33,40 @@ impl crate::ui::ReviewApp {
         } else {
             CaseMatching::Insensitive
         };
-        let hits = hits_on_side(&session.center, self.diff_mode, query, case, place.side());
-        let mode = self.diff_mode;
-        let labels = hits
-            .iter()
-            .map(|hit| line_at(&session.center, mode, hit.row, hit.side))
-            .collect();
-        FindSnap {
-            key,
-            split,
-            hits,
-            labels,
+        let cache_hit = self.find_cache.as_ref().is_some_and(|cached| {
+            cached.key.center_id == center_id
+                && cached.key.mode == mode
+                && cached.key.place == place
+                && cached.key.case == case
+                && cached.key.query == query
+        });
+        if cache_hit {
+            return true;
         }
+        let matches = search_on_side(&session.center, mode, query, case, place.side());
+        self.find_cache = Some(FindCache {
+            key: FindCacheKey {
+                center_id,
+                mode,
+                place,
+                query: query.to_owned(),
+                case,
+            },
+            matches,
+        });
+        #[cfg(test)]
+        {
+            self.find_recomputes += 1;
+        }
+        true
     }
 
     pub(super) fn sync_find_view(&mut self) {
-        let (key, split, changed) = {
-            let snap = self.find_model();
-            let changed = !self.find.same_view(&snap.key);
-            (snap.key, snap.split, changed)
-        };
-        if changed {
+        let split = self.diff_mode == DiffMode::Split;
+        let key = self.session.as_ref().map_or_else(String::new, |session| {
+            crate::ui::text_view::view_key(session, self.diff_mode)
+        });
+        if !self.find.same_view(&key) {
             self.find.on_action(&FindAction::View { key, split });
         }
     }
@@ -138,14 +139,22 @@ impl crate::ui::ReviewApp {
 
     /// Paints the open bar over its pane and applies what it reports.
     pub(super) fn show_find_bar(&mut self, ui: &mut egui::Ui) {
+        if !self.ensure_find_cache() {
+            self.find.on_report(&FindReport::default(), 0);
+            return;
+        }
         let (report, count) = {
-            let snap = self.find_model();
-            let matches: Vec<FindMatch<'_>> = snap
-                .labels
-                .iter()
-                .copied()
-                .map(|label| FindMatch { label })
-                .collect();
+            let matches: Vec<FindMatch<'_>> = self
+                .find_cache
+                .as_ref()
+                .map(|cached| {
+                    (0..cached.matches.hits.len())
+                        .map(|index| FindMatch {
+                            label: cached.matches.label(index),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let place = self.find.bar_place();
             let anchor = self.find_frame.map(|frame| frame.pane(place.side()));
             let model = anchor.and_then(|anchor| self.find.model(&matches, anchor));
@@ -160,14 +169,22 @@ impl crate::ui::ReviewApp {
         self.find.on_report(&report, count);
     }
 
-    /// Next and previous update the cursor through `apply`. Scroll uses the row the text view already takes.
-    pub(super) fn find_scroll(&mut self) -> (Vec<TextHit>, Option<usize>, Option<u32>) {
-        let hits = self.find_model().hits;
+    /// Next and previous update the cursor through `apply`. Scroll uses the row
+    /// the text view already takes. Callers borrow `self.find_cache` for hits.
+    pub(super) fn prepare_find_scroll(&mut self) -> (Option<usize>, Option<u32>) {
+        if !self.ensure_find_cache() {
+            self.find.clamp_cursor(0);
+            return (None, None);
+        }
+        let hits = self
+            .find_cache
+            .as_ref()
+            .map_or(&[][..], |cached| cached.matches.hits.as_slice());
         let count = hits.len();
         self.find.clamp_cursor(count);
         let active = self.find.paint_active(count);
-        let scroll_row = self.find.take_scroll_row(&hits);
-        (hits, active, scroll_row)
+        let scroll_row = self.find.take_scroll_row(hits);
+        (active, scroll_row)
     }
 
     pub(in crate::ui) fn find_has_focus(&self, ctx: &egui::Context) -> bool {
@@ -179,24 +196,36 @@ impl crate::ui::ReviewApp {
     }
 }
 
-/// Matches on the side the bar is open on. Split view drops the other pane.
+/// Matches and captured line labels on the side the bar is open on. Split view drops the other pane.
+fn search_on_side(
+    center: &Center,
+    mode: DiffMode,
+    query: &str,
+    case: CaseMatching,
+    side: u8,
+) -> SearchMatches {
+    let side = u8::from(side == 1);
+    let cells =
+        painted_cells(center, mode).filter(|cell| mode != DiffMode::Split || cell.1 == side);
+    crate::ui::find::search_with_lines(cells, query, case)
+}
+
+#[cfg(test)]
 fn hits_on_side(
     center: &Center,
     mode: DiffMode,
     query: &str,
     case: CaseMatching,
     side: u8,
-) -> Vec<TextHit> {
-    let side = u8::from(side == 1);
-    let cells =
-        painted_cells(center, mode).filter(|cell| mode != DiffMode::Split || cell.1 == side);
-    crate::ui::find::search(cells, query, case)
+) -> Vec<crate::ui::find::TextHit> {
+    search_on_side(center, mode, query, case, side).hits
 }
 
 #[cfg(test)]
 mod tests {
     use super::CaseMatching;
     use super::hits_on_side;
+    use super::search_on_side;
     use crate::ui::Center;
     use crate::ui::DiffMode;
     use crate::ui::find::FindAction;
@@ -206,24 +235,22 @@ mod tests {
     use crate::ui::text_view::line_at;
 
     fn file(lines: &[&str]) -> Center {
-        Center::File {
-            path: "src/a.rs".to_owned(),
-            lines: std::sync::Arc::from(
-                lines
-                    .iter()
-                    .map(|line| (*line).to_owned())
-                    .collect::<Vec<_>>(),
-            ),
-            truncated: false,
-        }
+        Center::file(
+            "src/a.rs".to_owned(),
+            lines
+                .iter()
+                .map(|line| (*line).to_owned())
+                .collect::<Vec<_>>(),
+            crate::ui::FileExtent::Full,
+        )
     }
 
     fn diff(text: &str) -> Center {
-        Center::Diff {
-            path: "src/a.rs".to_owned(),
-            parsed: crate::diff::parse_unified(text),
-            fallback: false,
-        }
+        Center::diff(
+            "src/a.rs".to_owned(),
+            crate::diff::parse_unified(text),
+            crate::ui::DiffOrigin::Gitoxide,
+        )
     }
 
     fn char_slice(text: &str, start: usize, end: usize) -> String {
@@ -371,5 +398,131 @@ mod tests {
             ),
             "alpha"
         );
+        let captured = search_on_side(&center, mode, "alpha", CaseMatching::Sensitive, 0);
+        assert_eq!(captured.hits, hits);
+        for (index, hit) in captured.hits.iter().enumerate() {
+            assert_eq!(
+                captured.label(index),
+                line_at(&center, mode, hit.row, hit.side)
+            );
+        }
+    }
+
+    #[test]
+    fn find_cache_reuses_results_across_frames_and_invalidates_on_input_change() {
+        let diff_a = "\
+@@ -1,4 +1,4 @@
+ keep alpha
+-old Alpha left
++new Alpha right
+ tail alpha
+";
+        let diff_b = "\
+@@ -1,2 +1,2 @@
+ alpha only
+-removed
++beta
+";
+        let mut app = crate::ui::ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            std::path::PathBuf::from("."),
+            crate::symbols::SymbolIndex::default(),
+            "src/a.rs",
+            "",
+        );
+        session.center = diff(diff_a);
+        app.session = Some(session);
+        app.diff_mode = DiffMode::Unified;
+
+        // Closed find bar never runs a search.
+        app.sync_find_view();
+        let _ = app.prepare_find_scroll();
+        assert_eq!(app.find_recomputes, 0);
+
+        // Open find bar and enter a query: first frame computes once, subsequent
+        // frames reuse the cached result across sync_find_view + prepare_find_scroll.
+        app.find.on_action(&FindAction::Open {
+            place: FindPlace::Single,
+            selection: Some("alpha".to_owned()),
+        });
+        app.sync_find_view();
+        assert!(app.ensure_find_cache());
+        let _ = app.prepare_find_scroll();
+        assert_eq!(app.find_recomputes, 1);
+
+        let expected_unified = app.find_cache.as_ref().expect("cached").matches.hits.len();
+        assert_eq!(expected_unified, 3);
+
+        for _ in 0..5 {
+            app.sync_find_view();
+            assert!(app.ensure_find_cache());
+            let _ = app.prepare_find_scroll();
+        }
+        assert_eq!(app.find_recomputes, 1);
+
+        // Case-sensitivity toggle invalidates cache once.
+        app.find.on_event(&FindEvent::Case(true), expected_unified);
+        let _ = app.prepare_find_scroll();
+        assert_eq!(app.find_recomputes, 2);
+        assert_eq!(
+            app.find_cache.as_ref().expect("cached").matches.hits.len(),
+            2
+        );
+
+        // Query edit invalidates cache once.
+        app.find.on_event(&FindEvent::Query("Alpha".to_owned()), 2);
+        let _ = app.prepare_find_scroll();
+        assert_eq!(app.find_recomputes, 3);
+        assert_eq!(
+            app.find_cache.as_ref().expect("cached").matches.hits.len(),
+            1
+        );
+
+        // Switching to split mode and searching each pane invalidates cleanly.
+        app.diff_mode = DiffMode::Split;
+        app.sync_find_view();
+        app.find.on_action(&FindAction::Open {
+            place: FindPlace::Left,
+            selection: Some("left".to_owned()),
+        });
+        let _ = app.prepare_find_scroll();
+        assert_eq!(app.find_recomputes, 4);
+        assert_eq!(
+            app.find_cache.as_ref().expect("cached").matches.hits.len(),
+            1
+        );
+        app.find.on_action(&FindAction::Open {
+            place: FindPlace::Right,
+            selection: Some("left".to_owned()),
+        });
+        let _ = app.prepare_find_scroll();
+        assert_eq!(app.find_recomputes, 5);
+        assert_eq!(
+            app.find_cache.as_ref().expect("cached").matches.hits.len(),
+            0
+        );
+
+        // Replacing center content on the same path bumps center_id and invalidates.
+        app.diff_mode = DiffMode::Unified;
+        app.sync_find_view();
+        app.find.on_action(&FindAction::Open {
+            place: FindPlace::Single,
+            selection: Some("alpha".to_owned()),
+        });
+        let _ = app.prepare_find_scroll();
+        let before_reload = app.find_recomputes;
+        app.session.as_mut().expect("session").center = diff(diff_b);
+        let _ = app.prepare_find_scroll();
+        assert_eq!(app.find_recomputes, before_reload + 1);
+        assert_eq!(
+            app.find_cache.as_ref().expect("cached").matches.hits.len(),
+            1
+        );
+
+        // Closing find clears the cache and stops recomputing.
+        app.find.on_event(&FindEvent::Close, 1);
+        let _ = app.prepare_find_scroll();
+        assert!(app.find_cache.is_none());
+        assert_eq!(app.find_recomputes, before_reload + 1);
     }
 }

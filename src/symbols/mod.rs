@@ -190,9 +190,136 @@ fn same_chain(left: &[CallSite], right: &[CallSite]) -> bool {
 }
 
 #[derive(Debug, Default)]
+struct CallGraphIndex {
+    /// Target function symbol index -> deduplicated caller function indices
+    /// from `tree.calls` (cross-file) and typed/semantic extra calls.
+    extra_callers: HashMap<usize, Vec<usize>>,
+    /// Origin function symbol index -> deduplicated callee function indices
+    /// from `tree.calls` and typed/semantic extra calls.
+    extra_callees: HashMap<usize, Vec<usize>>,
+    /// `(caller_symbol_index, target_symbol_index)` -> byte spans `(start, end)`
+    /// from `tree.calls` and typed/semantic extra calls.
+    edge_spans: HashMap<(usize, usize), Vec<(u32, u32)>>,
+    /// `(caller_symbol_index, target_symbol_index)` -> precomputed edge kind (`Direct` vs `Value`).
+    edge_kinds: HashMap<(usize, usize), CallEdgeKind>,
+}
+
+impl CallGraphIndex {
+    fn build(symbols: &[Symbol], tree: &TreeModel, extra_calls: &[&modules::ResolvedCall]) -> Self {
+        let mut out = Self::default();
+        if symbols.is_empty() {
+            return out;
+        }
+        if !tree.calls.is_empty() {
+            let mut fn_by_locator: HashMap<(&str, &str), usize> = HashMap::new();
+            for (index, symbol) in symbols.iter().enumerate() {
+                if !symbol.is_function() {
+                    continue;
+                }
+                if let Some((_, fragment)) = symbol.address.split_once('#') {
+                    fn_by_locator
+                        .entry((symbol.path.as_str(), fragment))
+                        .or_insert(index);
+                }
+            }
+            if !fn_by_locator.is_empty() {
+                for call in &tree.calls {
+                    let Some((target_path, target_fragment)) = call.target.split_once('#') else {
+                        continue;
+                    };
+                    let Some(&target_index) = fn_by_locator.get(&(target_path, target_fragment))
+                    else {
+                        continue;
+                    };
+                    let Some(origin_path) = tree.paths.get(crate::idx(call.path_index)) else {
+                        continue;
+                    };
+                    let Some(origin_fragment) = call.origin.strip_prefix('#') else {
+                        continue;
+                    };
+                    let Some(&origin_index) =
+                        fn_by_locator.get(&(origin_path.as_str(), origin_fragment))
+                    else {
+                        continue;
+                    };
+                    if origin_path != target_path {
+                        out.push_caller(target_index, origin_index);
+                    }
+                    let kind = if call.value {
+                        CallEdgeKind::Value
+                    } else {
+                        CallEdgeKind::Direct
+                    };
+                    out.record_edge(origin_index, target_index, (call.start, call.end), kind);
+                }
+            }
+        }
+        for call in extra_calls {
+            if symbols.get(call.caller_index).is_none() || symbols.get(call.target_index).is_none()
+            {
+                continue;
+            }
+            out.push_caller(call.target_index, call.caller_index);
+            let kind = if call.value {
+                CallEdgeKind::Value
+            } else {
+                CallEdgeKind::Direct
+            };
+            out.record_edge(
+                call.caller_index,
+                call.target_index,
+                (call.start, call.end),
+                kind,
+            );
+        }
+        out
+    }
+
+    fn push_caller(&mut self, target_index: usize, caller_index: usize) {
+        let entries = self.extra_callers.entry(target_index).or_default();
+        if !entries.contains(&caller_index) {
+            entries.push(caller_index);
+        }
+    }
+
+    fn record_edge(
+        &mut self,
+        caller_index: usize,
+        target_index: usize,
+        span: (u32, u32),
+        kind: CallEdgeKind,
+    ) {
+        if target_index != caller_index {
+            let entries = self.extra_callees.entry(caller_index).or_default();
+            if !entries.contains(&target_index) {
+                entries.push(target_index);
+            }
+        }
+        let edge = (caller_index, target_index);
+        self.edge_spans.entry(edge).or_default().push(span);
+        match kind {
+            CallEdgeKind::Value => {
+                self.edge_kinds.entry(edge).or_insert(CallEdgeKind::Value);
+            }
+            CallEdgeKind::Direct => {
+                self.edge_kinds.insert(edge, CallEdgeKind::Direct);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct SymbolIndex {
     pub(crate) symbols: Vec<Symbol>,
     by_name: HashMap<String, Vec<usize>>,
+    by_address: HashMap<String, usize>,
+    fn_by_address: HashMap<String, usize>,
+    fn_by_location: HashMap<String, HashMap<u32, usize>>,
+    call_graph: CallGraphIndex,
+    /// `symbols.len()` at the last [`Self::rebuild`], so tests that push directly
+    /// into `symbols` without rebuilding still fall back safely.
+    indexed_symbols_len: usize,
+    revision: u64,
     files: Vec<IndexedSource>,
     file_at: HashMap<String, usize>,
     /// Parallel to `symbols`: file index and packed symbol id.
@@ -214,6 +341,86 @@ pub(crate) struct Resolved<'a> {
 }
 
 impl SymbolIndex {
+    fn indices_fresh(&self) -> bool {
+        self.indexed_symbols_len == self.symbols.len()
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn symbol_index_by_address(&self, address: &str) -> Option<usize> {
+        if address.is_empty() {
+            return None;
+        }
+        if self.indices_fresh() {
+            return self.by_address.get(address).copied();
+        }
+        self.symbols
+            .iter()
+            .position(|symbol| symbol.address == address)
+    }
+
+    pub(crate) fn symbol_by_address(&self, address: &str) -> Option<&Symbol> {
+        self.symbols.get(self.symbol_index_by_address(address)?)
+    }
+
+    pub(crate) fn symbol_at(&self, path: &str, line: u32, name: &str) -> Option<&Symbol> {
+        if self.indices_fresh() {
+            let indices = self.by_name.get(name)?;
+            return indices.iter().find_map(|&index| {
+                let symbol = self.symbols.get(index)?;
+                (symbol.path == path && symbol.start_line == line).then_some(symbol)
+            });
+        }
+        self.symbols
+            .iter()
+            .find(|symbol| symbol.path == path && symbol.name == name && symbol.start_line == line)
+    }
+
+    pub(super) fn function_index_by_address(&self, address: &str) -> Option<usize> {
+        if address.is_empty() {
+            return None;
+        }
+        if self.indices_fresh() {
+            return self.fn_by_address.get(address).copied();
+        }
+        self.symbols
+            .iter()
+            .position(|symbol| symbol.address == address && symbol.is_function())
+    }
+
+    pub(super) fn function_index_at(&self, path: &str, line: u32) -> Option<usize> {
+        if self.indices_fresh() {
+            return self.fn_by_location.get(path)?.get(&line).copied();
+        }
+        self.symbols.iter().position(|symbol| {
+            symbol.path == path && symbol.start_line == line && symbol.is_function()
+        })
+    }
+
+    pub(super) fn function_index_matching(
+        &self,
+        path: &str,
+        line: u32,
+        name: &str,
+    ) -> Option<usize> {
+        if self.indices_fresh() {
+            let indices = self.by_name.get(name)?;
+            return indices.iter().copied().find(|&index| {
+                self.symbols.get(index).is_some_and(|symbol| {
+                    symbol.is_function() && symbol.path == path && symbol.start_line == line
+                })
+            });
+        }
+        self.symbols.iter().position(|symbol| {
+            symbol.is_function()
+                && symbol.name == name
+                && symbol.path == path
+                && symbol.start_line == line
+        })
+    }
+
     pub(crate) fn enclosing_function(&self, path: &str, line: u32) -> Option<&Symbol> {
         self.symbols
             .iter()
@@ -310,12 +517,40 @@ impl SymbolIndex {
 
     fn rebuild(&mut self) {
         self.by_name.clear();
+        self.by_address.clear();
+        self.fn_by_address.clear();
+        self.fn_by_location.clear();
         for (index, symbol) in self.symbols.iter().enumerate() {
             self.by_name
                 .entry(symbol.name.clone())
                 .or_default()
                 .push(index);
+            if !symbol.address.is_empty() {
+                self.by_address
+                    .entry(symbol.address.clone())
+                    .or_insert(index);
+                if symbol.is_function() {
+                    self.fn_by_address
+                        .entry(symbol.address.clone())
+                        .or_insert(index);
+                }
+            }
+            if symbol.is_function() {
+                self.fn_by_location
+                    .entry(symbol.path.clone())
+                    .or_default()
+                    .entry(symbol.start_line)
+                    .or_insert(index);
+            }
         }
+        self.rebuild_call_graph();
+        self.indexed_symbols_len = self.symbols.len();
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    pub(super) fn rebuild_call_graph(&mut self) {
+        let extra = self.extra_calls();
+        self.call_graph = CallGraphIndex::build(&self.symbols, &self.tree, &extra);
     }
 }
 
@@ -507,14 +742,4 @@ fn call_targets_symbol(call_target: &str, symbol: &Symbol) -> bool {
         return false;
     };
     fragment == address_fragment
-}
-
-fn origin_is(origin: &str, symbol: &Symbol) -> bool {
-    let Some(fragment) = origin.strip_prefix('#') else {
-        return false;
-    };
-    symbol
-        .address
-        .split_once('#')
-        .is_some_and(|(_, address_fragment)| address_fragment == fragment)
 }

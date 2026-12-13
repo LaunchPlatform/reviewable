@@ -896,11 +896,11 @@ fn open_file_app() -> crate::ui::ReviewApp {
         index: crate::symbols::SymbolIndex::default(),
         index_ready: false,
         trust: crate::analysis::TrustChoice::Syntax,
-        center: crate::ui::Center::File {
-            path: "src/demo.rs".to_owned(),
-            lines: std::sync::Arc::from(lines),
-            truncated: false,
-        },
+        center: crate::ui::Center::file(
+            "src/demo.rs".to_owned(),
+            lines,
+            crate::ui::FileExtent::Full,
+        ),
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
         highlight_line: None,
@@ -2187,4 +2187,88 @@ pub fn read_file(path: &Path) -> bool {
         added.tokens,
         super::line_tokens(Some(&new_hl), changed_row.right_no)
     );
+}
+
+#[test]
+fn diff_cache_matches_fresh_models_and_viewer_layout_reuses_cache_across_frames() {
+    let diff = "\
+@@ -1,5 +1,4 @@ fn demo()
+ keep_one
+-removed_one
+-removed_two
++added_one
+ keep_two
+";
+    let parsed = crate::diff::parse_unified(diff);
+    let center = crate::ui::Center::diff(
+        "src/demo.rs".to_owned(),
+        parsed.clone(),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    let crate::ui::Center::Diff { cache, .. } = &center else {
+        panic!("expected Center::Diff");
+    };
+    assert_eq!(cache.hunk_marks, crate::diff::hunk_marks(&parsed.lines));
+    let fresh_unified = crate::diff::unified_model(&parsed.lines);
+    assert_eq!(cache.unified, fresh_unified);
+    assert_eq!(cache.unified.max_row_marks, 1);
+    assert_eq!(cache.unified.max_deleted_run, 2);
+    assert_eq!(
+        cache.mapped_unified,
+        crate::ui::viewer::map_unified_model(&fresh_unified)
+    );
+    assert_eq!(
+        cache.mapped_split,
+        crate::ui::viewer::map_split(&parsed.rows)
+    );
+
+    let mut app = open_file_app();
+    app.session.as_mut().expect("session").center = center;
+    app.diff_mode = crate::ui::DiffMode::Unified;
+
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_open_file(app, ui);
+        });
+        output.textures_delta.clear();
+    };
+
+    paint(&mut app);
+    let first = std::sync::Arc::clone(&app.code.viewer_layout.as_ref().expect("cached").layout);
+
+    // Steady frame reuses the exact cached Arc<ViewerLayout>.
+    paint(&mut app);
+    let second = std::sync::Arc::clone(&app.code.viewer_layout.as_ref().expect("cached").layout);
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+    // Switching diff mode invalidates the layout cache.
+    app.diff_mode = crate::ui::DiffMode::Split;
+    paint(&mut app);
+    let split = std::sync::Arc::clone(&app.code.viewer_layout.as_ref().expect("cached").layout);
+    assert!(!std::sync::Arc::ptr_eq(&second, &split));
+
+    // Steady split frame hits the cache again.
+    paint(&mut app);
+    let split_again =
+        std::sync::Arc::clone(&app.code.viewer_layout.as_ref().expect("cached").layout);
+    assert!(std::sync::Arc::ptr_eq(&split, &split_again));
+
+    // Adding a note on the file invalidates the layout cache.
+    app.notes
+        .push(crate::ui::fixtures::note("src/demo.rs", 1, 1, "check this"));
+    paint(&mut app);
+    let with_note = std::sync::Arc::clone(&app.code.viewer_layout.as_ref().expect("cached").layout);
+    assert!(!std::sync::Arc::ptr_eq(&split_again, &with_note));
+
+    // Loading a new center invalidates the layout cache even for the same path.
+    app.session.as_mut().expect("session").center = crate::ui::Center::file(
+        "src/demo.rs".to_owned(),
+        vec!["line one".to_owned(), "line two".to_owned()],
+        crate::ui::FileExtent::Full,
+    );
+    paint(&mut app);
+    let file_layout =
+        std::sync::Arc::clone(&app.code.viewer_layout.as_ref().expect("cached").layout);
+    assert!(!std::sync::Arc::ptr_eq(&with_note, &file_layout));
 }

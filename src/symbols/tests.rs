@@ -2773,3 +2773,110 @@ fn run(nav: NavState) {
         "semantic non-function resolution must override syntax call edge"
     );
 }
+
+#[test]
+fn indexed_call_graph_queries_match_cross_file_direct_value_and_legacy_ids() {
+    let temp = TempDir::with_files(
+        "indexed-call-graph",
+        &[
+            (
+                "src/leaf.rs",
+                "pub fn leaf_target() {}\npub fn leaf_other() {}\n",
+            ),
+            (
+                "src/mid.rs",
+                "\
+pub fn direct_caller() {
+    leaf_target();
+    leaf_target();
+}
+
+pub fn value_only_caller(items: &[i32]) {
+    let _ = items.iter().map(leaf_target);
+}
+
+pub fn mixed_caller(items: &[i32]) {
+    let _ = items.iter().map(leaf_target);
+    leaf_target();
+}
+",
+            ),
+            (
+                "src/entry.rs",
+                "pub fn entry() {\n    direct_caller();\n}\n",
+            ),
+        ],
+    );
+    let index = index_repo(&temp);
+    let target = index
+        .symbol_at("src/leaf.rs", 1, "leaf_target")
+        .expect("leaf_target");
+    let direct = index
+        .symbol_at("src/mid.rs", 1, "direct_caller")
+        .expect("direct_caller");
+    let value_only = index
+        .symbol_at("src/mid.rs", 6, "value_only_caller")
+        .expect("value_only_caller");
+    let mixed = index
+        .symbol_at("src/mid.rs", 10, "mixed_caller")
+        .expect("mixed_caller");
+
+    let path = index.call_path_for(&target.address);
+    assert_eq!(path.target, "leaf_target");
+    assert_eq!(path.definitions, 1);
+    let chain_names: Vec<Vec<&str>> = path
+        .chains
+        .iter()
+        .map(|chain| chain.iter().map(|site| site.name.as_str()).collect())
+        .collect();
+    assert!(chain_names.contains(&vec!["entry", "direct_caller", "leaf_target"]));
+    assert!(chain_names.contains(&vec!["value_only_caller", "leaf_target"]));
+    assert!(chain_names.contains(&vec!["mixed_caller", "leaf_target"]));
+
+    // Callees on direct_caller include leaf_target via cross-file index.
+    let direct_path = index.call_path_for(&direct.address);
+    assert!(
+        direct_path
+            .callees
+            .iter()
+            .any(|callee| callee.address == target.address)
+    );
+
+    // Edge kinds: direct, value-only, mixed (direct wins), and legacy path:line:name id.
+    assert_eq!(
+        index.call_edge_kind(&direct.address, &target.address),
+        super::CallEdgeKind::Direct
+    );
+    assert_eq!(
+        index.call_edge_kind(&value_only.address, &target.address),
+        super::CallEdgeKind::Value
+    );
+    assert_eq!(
+        index.call_edge_kind(&mixed.address, &target.address),
+        super::CallEdgeKind::Direct
+    );
+    let legacy_value = format!(
+        "{}:{}:{}",
+        value_only.path, value_only.start_line, value_only.name
+    );
+    let legacy_target = format!("{}:{}:{}", target.path, target.start_line, target.name);
+    assert_eq!(
+        index.call_edge_kind(&legacy_value, &legacy_target),
+        super::CallEdgeKind::Value
+    );
+
+    // Indexed sites_for_edge returns both call sites in source order for address and legacy ids.
+    let sites = super::sites_for_edge(&index, &direct.address, &target.address);
+    assert_eq!(sites.len(), 2);
+    assert_eq!(sites[0].line, 2);
+    assert_eq!(sites[1].line, 3);
+    let legacy_direct = format!("{}:{}:{}", direct.path, direct.start_line, direct.name);
+    assert_eq!(
+        super::sites_for_edge(&index, &legacy_direct, &legacy_target),
+        sites
+    );
+    assert_eq!(
+        super::sites_for_edge(&index, &value_only.address, &target.address).len(),
+        1
+    );
+}

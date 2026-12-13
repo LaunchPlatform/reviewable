@@ -80,11 +80,54 @@ impl super::ReviewApp {
         if self.restoring {
             return;
         }
-        let view = self.capture();
         let index = self.tabs.active_index();
-        self.tabs.active_mut().view = view;
         if let Some(slot) = self.selections.get_mut(index) {
             *slot = self.code.selection;
+        }
+        let Some(session) = &self.session else {
+            self.tab_sync = None;
+            return;
+        };
+        let key = super::TabSyncKey {
+            tab_id: self.tabs.active().id,
+            center_id: session.center.id(),
+            line: session.highlight_line.unwrap_or(0),
+            compare: if session.history.selection.is_active() {
+                crate::git::CompareKind::Commits
+            } else {
+                crate::git::CompareKind::Branches
+            },
+            mode: self.diff_mode,
+            split_ratio_bits: self.split_ratio.to_bits(),
+            hunk_at: self.hunk_at,
+            index_generation: self.index_generation,
+            index_ready: session.index_ready,
+            index_symbols_len: session.index.symbols.len(),
+            index_revision: session.index.revision(),
+        };
+        let active_view = &self.tabs.active().view;
+        let center_path = match &session.center {
+            Center::None => "",
+            Center::Diff { path, .. } | Center::File { path, .. } => path.as_str(),
+        };
+        let unchanged = self.tab_sync.as_ref().is_some_and(|cached| {
+            cached.key == key
+                && cached.review_oid == session.review_oid
+                && active_view.path == center_path
+                && active_view.name == session.land_name
+                && active_view.review == session.diff_review
+                && active_view.base == session.diff_base
+        });
+        if unchanged {
+            return;
+        }
+        let review_oid = session.review_oid.clone();
+        let view = self.capture();
+        self.tabs.active_mut().view = view;
+        self.tab_sync = Some(super::TabSyncCache { key, review_oid });
+        #[cfg(test)]
+        {
+            self.tab_sync_recomputes += 1;
         }
     }
 
@@ -117,9 +160,7 @@ impl super::ReviewApp {
         }
         if !name.is_empty()
             && let Some(session) = &self.session
-            && let Some(symbol) = session.index.symbols.iter().find(|symbol| {
-                symbol.path == path && symbol.name == name && symbol.start_line == line
-            })
+            && let Some(symbol) = session.index.symbol_at(path, line, name)
         {
             return symbol.address.clone();
         }
@@ -170,6 +211,7 @@ impl super::ReviewApp {
     ) {
         let force_scroll = matches!(scroll_mode, RestoreScroll::Force);
         self.restoring = true;
+        self.tab_sync = None;
         self.diff_mode = if view.split {
             DiffMode::Split
         } else {
@@ -416,9 +458,88 @@ mod tests {
             super::super::JumpLoad::Diff { .. } => panic!("a file jump stays in the file"),
         }
         let parsed = crate::diff::parse_unified("@@ -1,1 +1,2 @@\n kept\n+fn added() {}\n");
+        let unified = crate::diff::unified_model(&parsed.lines);
         assert_eq!(
-            super::super::text_view::diff_row_for_line(&parsed, 2, super::super::DiffMode::Unified),
+            super::super::text_view::diff_row_for_line(
+                &parsed,
+                &unified,
+                2,
+                super::super::DiffMode::Unified,
+            ),
             Some(2)
         );
+    }
+
+    #[test]
+    fn sync_tab_skips_redundant_captures_and_invalidates_on_view_change() {
+        let dir = crate::test_support::TempDir::with_files(
+            "sync-tab-cache",
+            &[("src/lib.rs", "fn alpha() {}\nfn beta() {}\n")],
+        );
+        let index = crate::symbols::index_repo(&dir);
+        let alpha_addr = index
+            .symbol_at("src/lib.rs", 1, "alpha")
+            .expect("alpha symbol")
+            .address
+            .clone();
+        let beta_addr = index
+            .symbol_at("src/lib.rs", 2, "beta")
+            .expect("beta symbol")
+            .address
+            .clone();
+
+        let mut app = crate::ui::ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "src/lib.rs",
+            "fn alpha() {}\nfn beta() {}\n",
+        );
+        session.highlight_line = Some(1);
+        session.land_name = "alpha".to_owned();
+        app.session = Some(session);
+
+        app.sync_tab();
+        assert_eq!(app.tab_sync_recomputes, 1);
+        assert_eq!(app.tabs.active().view.address, alpha_addr);
+
+        // Steady frames do not recompute capture/view_address, while still syncing selection.
+        let sel = crate::ui::CodeSelection {
+            anchor: crate::ui::TextLoc { row: 0, col: 0 },
+            head: crate::ui::TextLoc { row: 0, col: 5 },
+            side: 0,
+            dragging: false,
+        };
+        app.code.selection = Some(sel);
+        for _ in 0..5 {
+            app.sync_tab();
+        }
+        assert_eq!(app.tab_sync_recomputes, 1);
+        assert_eq!(app.selections[0], Some(sel));
+
+        // Changing highlight_line + land_name invalidates and resolves the new symbol via index.
+        {
+            let session = app.session.as_mut().expect("session");
+            session.highlight_line = Some(2);
+            session.land_name = "beta".to_owned();
+        }
+        app.sync_tab();
+        assert_eq!(app.tab_sync_recomputes, 2);
+        assert_eq!(app.tabs.active().view.address, beta_addr);
+
+        // Changing diff_mode invalidates once.
+        app.diff_mode = crate::ui::DiffMode::Split;
+        app.sync_tab();
+        assert_eq!(app.tab_sync_recomputes, 3);
+        assert!(app.tabs.active().view.split);
+
+        // Replacing center on the same path invalidates once.
+        app.session.as_mut().expect("session").center = crate::ui::Center::file(
+            "src/lib.rs".to_owned(),
+            vec!["fn alpha() {}".to_owned(), "fn beta() {}".to_owned()],
+            crate::ui::FileExtent::Full,
+        );
+        app.sync_tab();
+        assert_eq!(app.tab_sync_recomputes, 4);
     }
 }

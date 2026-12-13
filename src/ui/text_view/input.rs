@@ -362,9 +362,16 @@ impl crate::ui::ReviewApp {
                     None => caret_on(text, &jump.name, row, 0),
                 })
             }
-            Center::Diff { parsed, .. } => {
+            Center::Diff { parsed, cache, .. } => {
                 let row = crate::idx(jump.line.saturating_sub(1));
-                Some(jump_caret(parsed, mode, row, &jump.name, jump.span))
+                Some(jump_caret(
+                    parsed,
+                    &cache.unified,
+                    mode,
+                    row,
+                    &jump.name,
+                    jump.span,
+                ))
             }
             Center::None => None,
         };

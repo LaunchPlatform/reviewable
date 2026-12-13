@@ -42,6 +42,7 @@ mod tests;
 mod wheel;
 
 pub(super) use cells::PaneFrame;
+#[cfg(test)]
 pub(super) use cells::line_at;
 pub(super) use cells::painted_cells;
 pub(super) use hover::DragState;
@@ -230,11 +231,17 @@ fn paint_center_body(
             ui.label("Pick a changed file, or open one from the file list.");
             None
         }
-        Center::Diff { path, parsed, .. } => {
+        Center::Diff {
+            id,
+            path,
+            parsed,
+            cache,
+            ..
+        } => {
             if let Some(message) = crate::diff::empty_diff_message(parsed) {
                 env.code.viewport = None;
                 ui.label(message);
-                paint_loose_notes(ui, path, env);
+                paint_loose_notes(ui, *id, path, env);
                 return None;
             }
             if let Some(note) = &parsed.note {
@@ -246,21 +253,40 @@ fn paint_center_body(
             } else {
                 crate::diff::DiffLayout::Unified
             };
-            crate::ui::app::events::hunk_bar(ui, &parsed.lines, hunk_at, diff_layout, cmds);
+            let unified_for_hunk =
+                (diff_layout == crate::diff::DiffLayout::Unified).then_some(&cache.unified);
+            crate::ui::app::events::hunk_bar(
+                ui,
+                &cache.hunk_marks,
+                unified_for_hunk,
+                hunk_at,
+                diff_layout,
+                cmds,
+            );
             show_diff(
                 ui,
+                *id,
                 path,
                 parsed,
+                cache,
                 diff_layout,
                 side(session.highlights.as_ref(), path, HighlightSide::New),
                 side(session.highlights.as_ref(), path, HighlightSide::Old),
                 env,
             )
         }
-        Center::File { path, lines, .. } => show_file(
-            ui,
+        Center::File {
+            id,
             path,
             lines,
+            cache,
+            ..
+        } => show_file(
+            ui,
+            *id,
+            path,
+            lines,
+            cache,
             side(session.highlights.as_ref(), path, HighlightSide::New),
             env,
         ),
@@ -469,18 +495,24 @@ pub(super) fn split_pane_rect(viewport: egui::Rect, split_ratio: f32, side: u8) 
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
+)]
 pub(super) fn show_diff(
     ui: &mut egui::Ui,
+    center_id: u64,
     path: &str,
     parsed: &ParsedDiff,
+    cache: &super::DiffCache,
     diff_layout: crate::diff::DiffLayout,
     new_side: Option<&Highlighted>,
     old_side: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let split = diff_layout == crate::diff::DiffLayout::Split;
-    let unified = (!split).then(|| crate::diff::unified_model(&parsed.lines));
-    if let Some(model) = &unified {
+    let unified = (!split).then_some(&cache.unified);
+    if let Some(model) = unified {
         let stale = env
             .open_deletion
             .is_some_and(|index| model.marks.get(index).is_none());
@@ -491,12 +523,12 @@ pub(super) fn show_diff(
     } else {
         env.gutter_extra = 0.0;
     }
-    let mapped = if split {
-        super::viewer::map_split(&parsed.rows)
+    let (layout_kind, mapped) = if split {
+        (super::LayoutKind::Split, &cache.mapped_split)
     } else {
-        super::viewer::map_unified(&parsed.lines)
+        (super::LayoutKind::Unified, &cache.mapped_unified)
     };
-    let layout = note_layout(path, &mapped, env);
+    let layout = note_layout(center_id, layout_kind, path, mapped, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
@@ -522,7 +554,7 @@ pub(super) fn show_diff(
                 if bookmarks > 0 {
                     // A gutter bookmark would paint beside this line.
                 }
-                if let Some(model) = &unified {
+                if let Some(model) = unified {
                     let row = &model.rows[index];
                     let hit = paint_row(ui, path, index, &unified_spans(row, new_side), env);
                     paint_deletion_marks(ui, env, &row.marks, &model.marks);
@@ -546,7 +578,7 @@ pub(super) fn show_diff(
     );
     remember_scroll(env.code, viewport, offset);
     update_diff_viewport(ui, viewport, diff_layout, env);
-    if let Some(model) = &unified
+    if let Some(model) = unified
         && let Some(index) = *env.open_deletion
         && let Some(anchor) = env
             .code
@@ -567,13 +599,14 @@ pub(super) fn show_diff(
 
 pub(super) fn show_file(
     ui: &mut egui::Ui,
+    center_id: u64,
     path: &str,
     lines: &[String],
+    cache: &super::FileCache,
     colored: Option<&Highlighted>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let mapped = super::viewer::map_file(lines.len());
-    let layout = note_layout(path, &mapped, env);
+    let layout = note_layout(center_id, super::LayoutKind::File, path, &cache.mapped, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
     let salt = format!("file:{}:{path}", env.tab_id);
@@ -623,7 +656,7 @@ pub(super) fn show_file(
 }
 
 pub(super) fn unified_spans<'a>(
-    line: &'a UnifiedRow<'a>,
+    line: &'a UnifiedRow,
     new_side: Option<&'a Highlighted>,
 ) -> [Span<'a>; 1] {
     let (no, tokens) = match line.kind {
@@ -633,7 +666,7 @@ pub(super) fn unified_spans<'a>(
     [Span {
         kind: Some(line.kind),
         no,
-        text: line.text,
+        text: line.text.as_str(),
         nav_line: no,
         tokens,
     }]
@@ -743,12 +776,18 @@ pub(super) fn view_key(session: &Session, mode: DiffMode) -> String {
 }
 
 #[cfg(test)]
-pub(super) fn diff_row_for_line(parsed: &ParsedDiff, line: u32, mode: DiffMode) -> Option<u32> {
-    diff_row_for_side_line(parsed, line, mode, None)
+pub(super) fn diff_row_for_line(
+    parsed: &ParsedDiff,
+    unified: &crate::diff::UnifiedModel,
+    line: u32,
+    mode: DiffMode,
+) -> Option<u32> {
+    diff_row_for_side_line(parsed, unified, line, mode, None)
 }
 
 pub(super) fn diff_row_for_side_line(
     parsed: &ParsedDiff,
+    unified: &crate::diff::UnifiedModel,
     line: u32,
     mode: DiffMode,
     preferred_side: Option<u8>,
@@ -773,8 +812,7 @@ pub(super) fn diff_row_for_side_line(
                 .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line)))
         }
     } else {
-        let model = crate::diff::unified_model(&parsed.lines);
-        crate::diff::unified_row_for_line(&model, line)
+        crate::diff::unified_row_for_line(unified, line)
     }?;
     u32::try_from(index)
         .ok()

@@ -26,6 +26,28 @@ pub struct TextHit {
     pub end: usize,
 }
 
+/// Matches and the deduplicated cell texts that produced them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchMatches {
+    /// Every match in cell order, left to right within each cell.
+    pub hits: Vec<TextHit>,
+    /// Distinct matching cell texts, indexed by [`Self::line_for_hit`].
+    pub line_texts: Vec<String>,
+    /// Index into [`Self::line_texts`] for each entry in [`Self::hits`].
+    pub line_for_hit: Vec<usize>,
+}
+
+impl SearchMatches {
+    /// Borrow the matching cell text for hit `index`.
+    #[must_use]
+    pub fn label(&self, index: usize) -> &str {
+        self.line_for_hit
+            .get(index)
+            .and_then(|&line| self.line_texts.get(line))
+            .map_or("", String::as_str)
+    }
+}
+
 /// Every match of `query` in `cells`, in cell order and left to right inside a cell.
 pub fn search<'a>(
     cells: impl IntoIterator<Item = (usize, u8, &'a str)>,
@@ -33,55 +55,170 @@ pub fn search<'a>(
     case: CaseMatching,
 ) -> Vec<TextHit> {
     let mut hits = Vec::new();
-    if query.is_empty() {
+    let Some(mut prepared) = PreparedQuery::new(query, case) else {
         return hits;
-    }
+    };
     for (row, side, text) in cells {
-        for (start, end) in find_in_line(text, query, case) {
-            hits.push(TextHit {
-                row,
-                side,
-                start,
-                end,
-            });
-        }
+        prepared.find_into(text, row, side, &mut hits);
     }
     hits
+}
+
+/// Every match of `query` in `cells`, capturing each matching cell's text in
+/// the same pass so callers do not need to re-scan the source per hit.
+pub fn search_with_lines<'a>(
+    cells: impl IntoIterator<Item = (usize, u8, &'a str)>,
+    query: &str,
+    case: CaseMatching,
+) -> SearchMatches {
+    let mut out = SearchMatches::default();
+    let Some(mut prepared) = PreparedQuery::new(query, case) else {
+        return out;
+    };
+    for (row, side, text) in cells {
+        let before = out.hits.len();
+        prepared.find_into(text, row, side, &mut out.hits);
+        let added = out.hits.len() - before;
+        if added > 0 {
+            let line_index = out.line_texts.len();
+            out.line_texts.push(text.to_owned());
+            out.line_for_hit
+                .resize(out.line_for_hit.len() + added, line_index);
+        }
+    }
+    out
 }
 
 /// Literal matches of `query` in `text`. Indexes are Unicode scalar values.
 /// An empty query matches nothing. Matches do not overlap. Under
 /// [`CaseMatching::Insensitive`], only ASCII letters fold.
 pub fn find_in_line(text: &str, query: &str, case: CaseMatching) -> Vec<(usize, usize)> {
-    if query.is_empty() {
+    let Some(mut prepared) = PreparedQuery::new(query, case) else {
         return Vec::new();
-    }
-    let hay: Vec<char> = text.chars().collect();
-    let needle: Vec<char> = query.chars().collect();
-    if needle.len() > hay.len() {
-        return Vec::new();
-    }
+    };
     let mut hits = Vec::new();
-    let mut index = 0;
-    while index + needle.len() <= hay.len() {
-        let matched = hay[index..index + needle.len()]
-            .iter()
-            .zip(&needle)
-            .all(|(left, right)| same_char(*left, *right, case));
-        if matched {
-            hits.push((index, index + needle.len()));
-            index += needle.len();
-        } else {
-            index += 1;
-        }
-    }
+    prepared.find_spans(text, |start, end| hits.push((start, end)));
     hits
 }
 
-fn same_char(left: char, right: char, case: CaseMatching) -> bool {
-    match case {
-        CaseMatching::Sensitive => left == right,
-        CaseMatching::Insensitive => left.eq_ignore_ascii_case(&right),
+/// Query state hoisted outside the per-line search loop.
+struct PreparedQuery<'a> {
+    raw: &'a str,
+    case: CaseMatching,
+    needle_chars: usize,
+    needle: Vec<char>,
+    hay_buf: Vec<char>,
+}
+
+impl<'a> PreparedQuery<'a> {
+    fn new(raw: &'a str, case: CaseMatching) -> Option<Self> {
+        if raw.is_empty() {
+            return None;
+        }
+        let needs_chars = matches!(case, CaseMatching::Insensitive) && !raw.is_ascii();
+        let (needle, needle_chars) = if needs_chars {
+            let chars: Vec<char> = raw.chars().collect();
+            let len = chars.len();
+            (chars, len)
+        } else {
+            (Vec::new(), raw.chars().count())
+        };
+        Some(Self {
+            raw,
+            case,
+            needle_chars,
+            needle,
+            hay_buf: Vec::new(),
+        })
+    }
+
+    fn find_into(&mut self, text: &str, row: usize, side: u8, out: &mut Vec<TextHit>) {
+        self.find_spans(text, |start, end| {
+            out.push(TextHit {
+                row,
+                side,
+                start,
+                end,
+            });
+        });
+    }
+
+    fn find_spans(&mut self, text: &str, mut push: impl FnMut(usize, usize)) {
+        // ASCII case folding preserves UTF-8 byte lengths, so any match requires
+        // the haystack to have at least as many bytes as the query.
+        if text.len() < self.raw.len() {
+            return;
+        }
+        match self.case {
+            CaseMatching::Sensitive => {
+                if text.is_ascii() {
+                    let len = self.raw.len();
+                    for (start, _) in text.match_indices(self.raw) {
+                        push(start, start + len);
+                    }
+                    return;
+                }
+                let mut prev_byte = 0;
+                let mut prev_char = 0;
+                for (byte_start, _) in text.match_indices(self.raw) {
+                    prev_char += text[prev_byte..byte_start].chars().count();
+                    let start = prev_char;
+                    let end = start + self.needle_chars;
+                    push(start, end);
+                    prev_byte = byte_start + self.raw.len();
+                    prev_char = end;
+                }
+            }
+            CaseMatching::Insensitive if self.raw.is_ascii() => {
+                let hay = text.as_bytes();
+                let needle = self.raw.as_bytes();
+                let limit = hay.len() - needle.len();
+                let ascii_text = text.is_ascii();
+                let mut prev_byte = 0;
+                let mut prev_char = 0;
+                let mut index = 0;
+                while index <= limit {
+                    if hay[index..index + needle.len()].eq_ignore_ascii_case(needle) {
+                        let start = if ascii_text {
+                            index
+                        } else {
+                            // Every ASCII byte is a standalone UTF-8 scalar value,
+                            // so `index` is guaranteed to lie on a char boundary.
+                            prev_char += text[prev_byte..index].chars().count();
+                            prev_byte = index + needle.len();
+                            let hit_start = prev_char;
+                            prev_char += needle.len();
+                            hit_start
+                        };
+                        push(start, start + needle.len());
+                        index += needle.len();
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+            CaseMatching::Insensitive => {
+                self.hay_buf.clear();
+                self.hay_buf.extend(text.chars());
+                let nlen = self.needle.len();
+                if nlen > self.hay_buf.len() {
+                    return;
+                }
+                let mut index = 0;
+                while index + nlen <= self.hay_buf.len() {
+                    let matched = self.hay_buf[index..index + nlen]
+                        .iter()
+                        .zip(&self.needle)
+                        .all(|(left, right)| left.eq_ignore_ascii_case(right));
+                    if matched {
+                        push(index, index + nlen);
+                        index += nlen;
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -91,6 +228,7 @@ mod tests {
     use super::TextHit;
     use super::find_in_line;
     use super::search;
+    use super::search_with_lines;
 
     #[test]
     fn find_start_reports_two_hits() {
@@ -146,5 +284,41 @@ mod tests {
             hits.iter().map(|hit| hit.start).collect::<Vec<_>>(),
             vec![0, 2]
         );
+    }
+
+    #[test]
+    fn search_with_lines_captures_labels_and_handles_unicode_case_folding() {
+        let cells = [
+            (0, 0, "let café = ALPHA + alpha;"),
+            (1, 0, "no match here"),
+            (2, 1, "ÉCOLE école éCoLe"),
+        ];
+        let ascii = search_with_lines(cells, "alpha", CaseMatching::Insensitive);
+        assert_eq!(ascii.hits.len(), 2);
+        assert_eq!(ascii.line_texts.len(), 1);
+        assert_eq!(ascii.label(0), "let café = ALPHA + alpha;");
+        assert_eq!(ascii.label(1), "let café = ALPHA + alpha;");
+        assert_eq!(ascii.hits[0].start, 11);
+        assert_eq!(ascii.hits[0].end, 16);
+        assert_eq!(ascii.hits[1].start, 19);
+        assert_eq!(ascii.hits[1].end, 24);
+
+        let accented = search_with_lines(cells, "école", CaseMatching::Insensitive);
+        assert_eq!(accented.hits.len(), 2);
+        assert_eq!(accented.line_texts.len(), 1);
+        assert_eq!(accented.label(0), "ÉCOLE école éCoLe");
+        assert_eq!(accented.hits[0].start, 6);
+        assert_eq!(accented.hits[0].end, 11);
+        assert_eq!(accented.hits[1].start, 12);
+        assert_eq!(accented.hits[1].end, 17);
+
+        let sensitive = search_with_lines(cells, "alpha", CaseMatching::Sensitive);
+        assert_eq!(sensitive.hits.len(), 1);
+        assert_eq!(sensitive.hits[0].start, 19);
+        assert_eq!(sensitive.label(0), "let café = ALPHA + alpha;");
+
+        let empty = search_with_lines(cells, "", CaseMatching::Insensitive);
+        assert_eq!(empty.hits, Vec::new());
+        assert_eq!(empty.line_texts, Vec::<String>::new());
     }
 }
