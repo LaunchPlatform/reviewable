@@ -22,6 +22,8 @@ impl crate::ui::ReviewApp {
     pub(in crate::ui) fn apply(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::OpenPath => self.open_input(),
+            Cmd::OpenDropped(path) => self.open_folder(&path),
+            Cmd::DropError(message) => self.error = Some(message),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
             Cmd::SelectBranch(branch) => self.select_branch(branch),

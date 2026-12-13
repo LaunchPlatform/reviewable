@@ -328,7 +328,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
 pub(super) fn empty_state(ui: &mut egui::Ui) {
     ui.add_space(24.0);
     ui.label("Open a repository.");
-    ui.label("Type a path above, or use Browse.");
+    ui.label("Drop a folder here, type a path above, or use Browse.");
 }
 
 fn update_diff_viewport(

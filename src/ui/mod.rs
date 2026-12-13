@@ -8,6 +8,7 @@ mod branch_picker;
 mod call_path;
 mod cli_install;
 mod commits;
+mod drop_overlay;
 mod explain;
 mod file_icons;
 pub mod find;
@@ -103,6 +104,13 @@ pub struct ReviewApp {
     analysis_note: String,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
     pins: Vec<SymbolPin>,
+    /// Cached classification for OS-dragged items currently hovering over the window.
+    hover_drop: Option<HoverDropCache>,
+}
+
+struct HoverDropCache {
+    raw_paths: Vec<Option<PathBuf>>,
+    preview: drop_overlay::DropPreview,
 }
 
 impl std::fmt::Debug for ReviewApp {
@@ -552,6 +560,8 @@ enum DiffMode {
 
 enum Cmd {
     OpenPath,
+    OpenDropped(PathBuf),
+    DropError(String),
     Browse,
     Refresh,
     SelectBranch(String),

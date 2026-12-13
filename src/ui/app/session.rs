@@ -82,12 +82,16 @@ pub(super) fn ensure_jump_diff(root: &Path, review: &str, path: &str, raw: &str)
 
 impl crate::ui::ReviewApp {
     pub(super) fn open_input(&mut self) {
-        let text = self.path_input.trim();
+        let text = self.path_input.trim().to_owned();
         if text.is_empty() {
             self.error = Some("Enter a path to a repository.".to_owned());
             return;
         }
-        match crate::git::open_repo(Path::new(text)) {
+        self.open_folder(Path::new(&text));
+    }
+
+    pub(super) fn open_folder(&mut self, path: &Path) {
+        match crate::git::open_repo(path) {
             Ok(repo) => self.install_repo(repo),
             Err(err) => self.error = Some(err.to_string()),
         }
@@ -138,6 +142,9 @@ impl crate::ui::ReviewApp {
             self.notes.clear();
             self.note_flags.open = false;
             self.pins.clear();
+            self.hover = None;
+            self.open_deletion = None;
+            self.deletion_popup = None;
         }
         self.session = Some(Session {
             root: root.clone(),
