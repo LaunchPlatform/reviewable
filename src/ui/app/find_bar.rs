@@ -25,7 +25,7 @@ impl crate::ui::ReviewApp {
             return false;
         };
         let center_id = session.center.id();
-        let mode = self.diff_mode;
+        let mode = self.painted_diff_mode();
         let place = self.find.bar_place();
         let query = self.find.query_on(place);
         let case = if self.find.case_on(place) {
@@ -62,9 +62,10 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn sync_find_view(&mut self) {
-        let split = self.diff_mode == DiffMode::Split;
+        let mode = self.painted_diff_mode();
+        let split = mode == DiffMode::Split;
         let key = self.session.as_ref().map_or_else(String::new, |session| {
-            crate::ui::text_view::view_key(session, self.diff_mode)
+            crate::ui::text_view::view_key(session, mode)
         });
         if !self.find.same_view(&key) {
             self.find.on_action(&FindAction::View { key, split });
@@ -160,7 +161,7 @@ impl crate::ui::ReviewApp {
             let model = anchor.and_then(|anchor| self.find.model(&matches, anchor));
             let report = model.map(|mut model| {
                 model.clear_scrollbar =
-                    self.diff_mode != DiffMode::Split || model.place == FindPlace::Right;
+                    self.painted_diff_mode() != DiffMode::Split || model.place == FindPlace::Right;
                 ui.push_id(model.place, |ui| crate::ui::find::show(ui, &model))
                     .inner
             });

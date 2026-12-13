@@ -122,6 +122,8 @@ impl super::ReviewApp {
             git_split_ratio: 0.5,
             explain_width: 360.0,
             split_ratio: 0.5,
+            split_reveal: super::text_view::SplitReveal::default(),
+            deferred_layout_scroll: None,
             split_path: String::new(),
             split_divider: None,
             split_track: None,
@@ -636,47 +638,196 @@ fn shown_hover_line<'a>(
     }
 }
 
+struct TakenJump {
+    rows: Option<(u32, u32)>,
+    line: Option<u32>,
+    side: Option<u8>,
+    policy: super::ScrollPolicy,
+    name: String,
+}
+
 impl super::ReviewApp {
+    fn paints_split(&self) -> bool {
+        self.diff_mode == DiffMode::Split || self.split_reveal.shown() > 0.0
+    }
+
+    /// Layout whose rows are on screen, including while the left pane is closing.
+    pub(super) fn painted_diff_mode(&self) -> DiffMode {
+        if self.paints_split() {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        }
+    }
+
+    fn layouts_differ(&self) -> bool {
+        self.paints_split() != (self.diff_mode == DiffMode::Split)
+    }
+
+    fn advance_split_reveal(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        let target = if self.diff_mode == DiffMode::Split {
+            1.0
+        } else {
+            0.0
+        };
+        self.split_reveal.advance(now, target);
+        if self.split_reveal.moving(now) {
+            ctx.request_repaint();
+        }
+    }
+
+    /// While the left pane is shrinking, the rows on screen are still the split
+    /// rows. An instant land waits for the unified rows. An ease already uses
+    /// the painted rows; its matching land replaces the one saved at the switch
+    /// so the unified view opens where the user moved, not where the switch started.
+    fn scroll_for_open_layout(
+        &mut self,
+        scroll: Option<super::ScrollRequest>,
+    ) -> Option<super::ScrollRequest> {
+        if self.layouts_differ() {
+            match scroll {
+                Some(request) if request.motion.instant() => Some(request),
+                Some(request) => {
+                    self.note_painted_ease(request);
+                    Some(request)
+                }
+                None => None,
+            }
+        } else if scroll.is_some() {
+            self.deferred_layout_scroll = None;
+            scroll
+        } else {
+            self.deferred_layout_scroll.take()
+        }
+    }
+
+    /// Remember a painted-row ease as a land in the layout the switch is opening.
+    fn note_painted_ease(&mut self, request: super::ScrollRequest) {
+        let Some((line, side)) = self.line_on_painted_row(request.line) else {
+            return;
+        };
+        let target = self.row_in_mode(line, self.diff_mode, side);
+        if self
+            .deferred_layout_scroll
+            .is_some_and(|pending| pending.motion.instant() && pending.line == target)
+        {
+            return;
+        }
+        self.deferred_layout_scroll = Some(
+            super::ScrollRequest::range(target, target, request.policy)
+                .with_motion(super::ScrollMotion::Land { from_top: None }),
+        );
+    }
+
+    fn row_in_mode(&self, line: u32, mode: DiffMode, side: Option<u8>) -> u32 {
+        let Some(session) = &self.session else {
+            return line.max(1);
+        };
+        let Center::Diff { parsed, cache, .. } = &session.center else {
+            return line.max(1);
+        };
+        super::text_view::diff_row_for_side_line(parsed, &cache.unified, line, mode, side)
+            .unwrap_or(1)
+    }
+
+    /// Source line under a 1-based row of the layout currently painted.
+    fn line_on_painted_row(&self, row_1based: u32) -> Option<(u32, Option<u8>)> {
+        let session = self.session.as_ref()?;
+        let Center::Diff { parsed, cache, .. } = &session.center else {
+            return Some((row_1based, None));
+        };
+        let index = crate::idx(row_1based.saturating_sub(1));
+        if self.paints_split() {
+            let row = parsed.rows.get(index)?;
+            if let Some(side) = session.highlight_side {
+                let line = if side == 0 { row.left_no } else { row.right_no };
+                if let Some(line) = line {
+                    return Some((line, Some(side)));
+                }
+            }
+            if let Some(line) = row.right_no {
+                return Some((line, Some(1)));
+            }
+            return row.left_no.map(|line| (line, Some(0)));
+        }
+        let row = cache.unified.rows.get(index)?;
+        if let Some(line) = row.new_no {
+            Some((line, Some(1)))
+        } else {
+            row.old_no.map(|line| (line, Some(0)))
+        }
+    }
+
+    /// Painted hunk span when `target_row` is the open hunk in the target layout.
+    fn painted_span_for_target_row(&self, target_row: u32) -> Option<(u32, u32)> {
+        let session = self.session.as_ref()?;
+        let Center::Diff { cache, .. } = &session.center else {
+            return None;
+        };
+        let mark = cache.hunk_marks.get(self.hunk_index?)?;
+        let target_layout = if self.diff_mode == DiffMode::Split {
+            crate::diff::DiffLayout::Split
+        } else {
+            crate::diff::DiffLayout::Unified
+        };
+        if crate::diff::hunk_scroll_row(mark, target_layout) != target_row {
+            return None;
+        }
+        let painted_layout = if self.paints_split() {
+            crate::diff::DiffLayout::Split
+        } else {
+            crate::diff::DiffLayout::Unified
+        };
+        Some((
+            crate::diff::hunk_scroll_row(mark, painted_layout),
+            crate::diff::hunk_scroll_end_row(mark, painted_layout),
+        ))
+    }
+
+    fn hold_scroll() -> super::ScrollRequest {
+        super::ScrollRequest::range(1, 1, super::ScrollPolicy::IfOffscreen)
+            .with_motion(super::ScrollMotion::Hold)
+    }
+
     fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<super::ScrollRequest>, f32) {
-        let mode_now = self.diff_mode;
         let mut motion = super::ScrollMotion::Ease;
-        let jump_request = self.session.as_mut().and_then(|session| {
-            let preferred_side = session.highlight_side;
+        let taken = self.session.as_mut().and_then(|session| {
+            let side = session.highlight_side;
             let name = std::mem::take(&mut session.scroll_name);
             let policy = std::mem::take(&mut session.scroll_policy);
             motion = std::mem::take(&mut session.scroll_motion);
-            if let Some((row, end_row)) = session.scroll_row.take() {
+            let rows = session.scroll_row.take();
+            let line = if rows.is_some() {
                 session.scroll_line = None;
-                return Some((row, end_row, name, policy));
-            }
-            let line = session.scroll_line.take()?;
-            let row = match &session.center {
-                Center::Diff { parsed, cache, .. } => super::text_view::diff_row_for_side_line(
-                    parsed,
-                    &cache.unified,
-                    line,
-                    mode_now,
-                    preferred_side,
-                )
-                .unwrap_or(1),
-                _ => line,
+                None
+            } else {
+                session.scroll_line.take()
             };
-            Some((row, row, name, policy))
+            (rows.is_some() || line.is_some()).then_some(TakenJump {
+                rows,
+                line,
+                side,
+                policy,
+                name,
+            })
         });
+        let request = self.screen_scroll(taken.as_ref(), motion);
         let jump_key = self
             .session
             .as_ref()
-            .map(|session| super::text_view::view_key(session, self.diff_mode));
+            .map(|session| super::text_view::view_key(session, self.painted_diff_mode()));
         self.begin_frame_selection(ctx);
         // A view switch is already on the line. Do not ease, and do not flash
         // the jump highlight that rides along with an eased scroll.
         if motion.instant() {
             self.jump = None;
-        } else if let Some((line, _, name, _)) = jump_request.clone() {
+        } else if let Some(request) = request {
             let now = ctx.input(|input| input.time);
+            let name = taken.map_or_else(String::new, |jump| jump.name);
             self.jump = Some(JumpMotion {
                 view_key: jump_key.unwrap_or_default(),
-                line,
+                line: request.line,
                 name,
                 started: now,
                 duration: JUMP_SECS,
@@ -686,19 +837,71 @@ impl super::ReviewApp {
         }
         self.settle_jump(ctx);
         let now = ctx.input(|input| input.time);
-        // A switch that has no row still has to wipe a leftover ease. `Hold`
-        // keeps the offset on screen instead of easing toward a dummy row.
-        let request = if let Some((line, end_line, _, policy)) = jump_request {
-            Some(super::ScrollRequest::range(line, end_line, policy).with_motion(motion))
-        } else if motion.instant() {
-            Some(
-                super::ScrollRequest::range(1, 1, super::ScrollPolicy::IfOffscreen)
-                    .with_motion(super::ScrollMotion::Hold),
-            )
-        } else {
-            None
-        };
         (request, jump_pulse(self.jump.as_ref(), now))
+    }
+
+    /// Scroll request for the rows on screen.
+    ///
+    /// A row index belongs to one layout. While the left pane is still closing,
+    /// an instant land is saved for the unified rows and the split scroller
+    /// holds. An ease moves the split rows, and the saved land follows it.
+    fn screen_scroll(
+        &mut self,
+        taken: Option<&TakenJump>,
+        motion: super::ScrollMotion,
+    ) -> Option<super::ScrollRequest> {
+        let Some(taken) = taken else {
+            if motion.instant() {
+                let hold = Self::hold_scroll();
+                if self.layouts_differ() {
+                    self.deferred_layout_scroll = Some(hold);
+                }
+                return Some(hold);
+            }
+            return None;
+        };
+        let paint_mode = self.painted_diff_mode();
+        let target_mode = self.diff_mode;
+        if !self.layouts_differ() {
+            let (row, end) = taken.rows.unwrap_or_else(|| {
+                let line = taken.line.unwrap_or(1);
+                let row = self.row_in_mode(line, target_mode, taken.side);
+                (row, row)
+            });
+            return Some(super::ScrollRequest::range(row, end, taken.policy).with_motion(motion));
+        }
+        if motion.instant() {
+            let (row, end) = if let Some(rows) = taken.rows {
+                rows
+            } else {
+                let line = taken.line.unwrap_or(1);
+                let row = self.row_in_mode(line, target_mode, taken.side);
+                (row, row)
+            };
+            self.deferred_layout_scroll =
+                Some(super::ScrollRequest::range(row, end, taken.policy).with_motion(motion));
+            return Some(Self::hold_scroll());
+        }
+        if let Some(line) = taken.line {
+            let painted = self.row_in_mode(line, paint_mode, taken.side);
+            let target = self.row_in_mode(line, target_mode, taken.side);
+            self.deferred_layout_scroll = Some(
+                super::ScrollRequest::range(target, target, taken.policy)
+                    .with_motion(super::ScrollMotion::Land { from_top: None }),
+            );
+            return Some(super::ScrollRequest::row(painted, taken.policy));
+        }
+        let (row, end) = taken.rows?;
+        self.deferred_layout_scroll = Some(
+            super::ScrollRequest::range(row, end, taken.policy)
+                .with_motion(super::ScrollMotion::Land { from_top: None }),
+        );
+        Some(
+            self.painted_span_for_target_row(row)
+                .map_or_else(Self::hold_scroll, |(prow, pend)| {
+                    super::ScrollRequest::range(prow, pend, taken.policy)
+                }),
+        )
     }
 
     fn gutter_span_for(&self, open_path: Option<&str>) -> Option<(u8, u32, u32)> {
@@ -848,6 +1051,8 @@ impl super::ReviewApp {
             find_scroll
                 .map(|line| super::ScrollRequest::row(line, super::ScrollPolicy::IfOffscreen))
         });
+        let scroll = self.scroll_for_open_layout(scroll);
+        self.code.split_reveal = Some(self.split_reveal.shown());
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let (minimap_flash_line, hunk_flash) = self.active_minimap_hunk_flash(ui.ctx());
         let nav_split_focus = self.nav_split_focus();
@@ -1183,6 +1388,7 @@ impl super::ReviewApp {
         self.frame_time = ui.ctx().input(|input| input.time);
         self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
+        self.advance_split_reveal(ui.ctx());
         self.sync_minimap();
         self.take_global_search_shortcut(ui.ctx());
         let mut cmds = Vec::new();

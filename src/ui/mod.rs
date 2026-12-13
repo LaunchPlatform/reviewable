@@ -80,6 +80,10 @@ pub struct ReviewApp {
     git_split_ratio: f32,
     explain_width: f32,
     split_ratio: f32,
+    /// Left-pane open amount while Unified and Split trade places.
+    split_reveal: text_view::SplitReveal,
+    /// Instant scroll kept until the painted rows match `diff_mode`.
+    deferred_layout_scroll: Option<ScrollRequest>,
     split_path: String,
     split_divider: Option<egui::Rect>,
     split_track: Option<egui::Rect>,
@@ -1244,6 +1248,9 @@ struct CodeState {
     viewer_layout: Option<CachedViewerLayout>,
     minimap_textures: minimap::MinimapTextureCache,
     pending_minimap_scroll: Option<PendingMinimapScroll>,
+    /// Animated split width for this frame. `None` follows the layout being
+    /// painted, so a direct `paint_center` call draws the resting panes.
+    split_reveal: Option<f32>,
 }
 
 struct JumpMotion {

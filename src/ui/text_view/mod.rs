@@ -111,6 +111,8 @@ pub(super) struct PaintEnv<'a> {
     nav_split_focus: Option<u8>,
     scroll: Option<crate::ui::ScrollRequest>,
     split_ratio: f32,
+    /// `0.0` hides the left pane. `1.0` is the resting split. Above `1.0` is the small settle past the end.
+    split_reveal: f32,
     divider_drag: SplitDividerState,
     divider: &'a mut Option<egui::Rect>,
     track: &'a mut Option<egui::Rect>,
@@ -381,14 +383,13 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     code.frame.scrolled = false;
     code.viewport = None;
     // The header can switch Unified / Split before this column returns.
-    // Painting that layout now would open it at the other view's scroll, then
-    // ease. Keep this frame on the layout already on screen. The switch is
-    // applied after paint and the next frame opens already on the same row.
-    let draw_mode = *mode;
+    // Keep this frame on the layout already on screen. Later frames open the
+    // left pane, or close it, while the scroll lands on the same row.
+    let (paint_mode, reveal) = painted_split(*mode, code.split_reveal);
     if chrome == CenterChrome::Full {
         paint_center_header(ui, &session.center, mode, note_count, cmds);
     }
-    reset_code_for_view(code, view_key(session, draw_mode), open_deletion);
+    reset_code_for_view(code, view_key(session, paint_mode), open_deletion);
     let mut env = PaintEnv {
         code,
         pointer: pointer_frame(ui.ctx()),
@@ -400,6 +401,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         nav_split_focus,
         scroll,
         split_ratio,
+        split_reveal: reveal,
         divider_drag,
         divider,
         track,
@@ -428,7 +430,25 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         hunk_flash,
         chrome,
     };
-    paint_center_body(ui, session, draw_mode, hunk_at, hunk_index, cmds, &mut env)
+    paint_center_body(ui, session, paint_mode, hunk_at, hunk_index, cmds, &mut env)
+}
+
+/// Layout to paint, and how far the left pane is open.
+///
+/// `stored` of `None` is the resting width for `draw_mode`. A stored value
+/// keeps the split rows on screen while the left pane shrinks away.
+fn painted_split(draw_mode: DiffMode, stored: Option<f32>) -> (DiffMode, f32) {
+    let reveal = stored.unwrap_or(if draw_mode == DiffMode::Split {
+        1.0
+    } else {
+        0.0
+    });
+    let mode = if draw_mode == DiffMode::Split || reveal > 0.0 {
+        DiffMode::Split
+    } else {
+        DiffMode::Unified
+    };
+    (mode, reveal)
 }
 
 /// A new file or layout starts with a clear selection and no leftover mini-map scroll.
@@ -463,72 +483,25 @@ fn update_diff_viewport(
     };
     if diff_layout == crate::diff::DiffLayout::Split {
         const SPLIT_DIVIDER_HALF_W: f32 = 6.0;
-        let inner = (viewport.width() - SPLIT_GAP).max(1.0);
-        let left_w = split_left_width(inner, env.split_ratio);
-        *env.find_frame = Some(PaneFrame::split(viewport, left_w));
-        let x = viewport.left() + left_w + SPLIT_GAP * 0.5;
+        const DIVIDER_MIN_LEFT: f32 = 40.0;
+        let columns = split_columns(viewport.width(), env.split_ratio, env.split_reveal);
+        let frame = PaneFrame::split_gap(viewport, columns.left, columns.gap);
+        *env.find_frame = Some(frame);
+        let x = viewport.left() + columns.left + columns.gap * 0.5;
         let divider_rect = egui::Rect::from_min_max(
             egui::pos2(x - SPLIT_DIVIDER_HALF_W, viewport.top()),
             egui::pos2(x + SPLIT_DIVIDER_HALF_W, viewport.bottom()),
         )
         .intersect(viewport);
         *env.track = Some(viewport);
-        *env.divider = Some(divider_rect);
         let dragging = env.divider_drag == SplitDividerState::Dragging;
-        let hovered = !dragging
-            && env.pointer.pos.is_some_and(|pos| {
-                divider_rect.contains(pos) && env.hover_bar.is_none_or(|bar| !bar.contains(pos))
-            });
-        if dragging || hovered {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        }
-        let (line_width, line_color, grip_color) = if dragging {
-            (
-                2.5,
-                egui::Color32::from_rgb(110, 175, 255),
-                egui::Color32::from_rgb(150, 205, 255),
-            )
-        } else if hovered {
-            (
-                2.0,
-                egui::Color32::from_gray(175),
-                egui::Color32::from_gray(215),
-            )
-        } else {
-            (
-                1.0,
-                egui::Color32::from_gray(96),
-                egui::Color32::from_gray(135),
-            )
-        };
-        ui.painter().vline(
-            x,
-            viewport.y_range(),
-            egui::Stroke::new(line_width, line_color),
-        );
-        let grip =
-            egui::Rect::from_center_size(egui::pos2(x, viewport.center().y), egui::vec2(4.0, 28.0));
-        if viewport.height() >= 48.0 {
-            ui.painter()
-                .rect_filled(grip, egui::CornerRadius::same(2), grip_color);
+        let show_grip = columns.left >= DIVIDER_MIN_LEFT || dragging;
+        *env.divider = show_grip.then_some(divider_rect);
+        if show_grip {
+            paint_split_grip(ui, viewport, divider_rect, x, env);
         }
         if let Some(side) = env.nav_split_focus {
-            let pane_rect = split_pane_rect(viewport, env.split_ratio, side);
-            ui.painter().rect_stroke(
-                pane_rect,
-                4.0,
-                egui::Stroke::new(4.0, egui::Color32::from_rgba_unmultiplied(92, 162, 255, 42)),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().rect_stroke(
-                pane_rect,
-                3.0,
-                egui::Stroke::new(
-                    2.0,
-                    egui::Color32::from_rgba_unmultiplied(110, 175, 255, 220),
-                ),
-                egui::StrokeKind::Inside,
-            );
+            paint_split_focus(ui, frame.pane(side));
         }
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
@@ -537,7 +510,73 @@ fn update_diff_viewport(
     }
 }
 
-/// Returns the screen rect for the left (`0`) or right (`1`) pane of a split diff viewport.
+fn paint_split_grip(
+    ui: &egui::Ui,
+    viewport: egui::Rect,
+    divider_rect: egui::Rect,
+    x: f32,
+    env: &PaintEnv<'_>,
+) {
+    let dragging = env.divider_drag == SplitDividerState::Dragging;
+    let hovered = !dragging
+        && env.pointer.pos.is_some_and(|pos| {
+            divider_rect.contains(pos) && env.hover_bar.is_none_or(|bar| !bar.contains(pos))
+        });
+    if dragging || hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let (line_width, line_color, grip_color) = if dragging {
+        (
+            2.5,
+            egui::Color32::from_rgb(110, 175, 255),
+            egui::Color32::from_rgb(150, 205, 255),
+        )
+    } else if hovered {
+        (
+            2.0,
+            egui::Color32::from_gray(175),
+            egui::Color32::from_gray(215),
+        )
+    } else {
+        (
+            1.0,
+            egui::Color32::from_gray(96),
+            egui::Color32::from_gray(135),
+        )
+    };
+    ui.painter().vline(
+        x,
+        viewport.y_range(),
+        egui::Stroke::new(line_width, line_color),
+    );
+    let grip =
+        egui::Rect::from_center_size(egui::pos2(x, viewport.center().y), egui::vec2(4.0, 28.0));
+    if viewport.height() >= 48.0 {
+        ui.painter()
+            .rect_filled(grip, egui::CornerRadius::same(2), grip_color);
+    }
+}
+
+fn paint_split_focus(ui: &egui::Ui, pane_rect: egui::Rect) {
+    ui.painter().rect_stroke(
+        pane_rect,
+        4.0,
+        egui::Stroke::new(4.0, egui::Color32::from_rgba_unmultiplied(92, 162, 255, 42)),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().rect_stroke(
+        pane_rect,
+        3.0,
+        egui::Stroke::new(
+            2.0,
+            egui::Color32::from_rgba_unmultiplied(110, 175, 255, 220),
+        ),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Returns the screen rect for the left (`0`) or right (`1`) pane of a resting split diff.
+#[cfg(test)]
 pub(super) fn split_pane_rect(viewport: egui::Rect, split_ratio: f32, side: u8) -> egui::Rect {
     let inner = (viewport.width() - SPLIT_GAP).max(1.0);
     let left_w = split_left_width(inner, split_ratio);
@@ -1086,4 +1125,165 @@ pub(super) fn split_left_width(inner: f32, ratio: f32) -> f32 {
         return inner * 0.5;
     }
     (inner * ratio).clamp(48.0, inner - 48.0)
+}
+
+/// How long the left pane takes to open or close.
+pub(super) const SPLIT_REVEAL_SECS: f32 = 0.38;
+
+/// Ease-out with a small overshoot.
+///
+/// Fast at the start, then a short settle past the end. `c1` is `1.4`, so the
+/// peak is about `1.07`. A larger overshoot reads as a bounce.
+fn lively_ease(t: f32) -> f32 {
+    const C1: f32 = 1.4;
+    const C3: f32 = C1 + 1.0;
+    let t = t.clamp(0.0, 1.0);
+    let f = t - 1.0;
+    1.0 + C3 * f * f * f + C1 * f * f
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum RevealPhase {
+    #[default]
+    Unseen,
+    Tracking {
+        from: f32,
+        target: f32,
+        started: f64,
+    },
+}
+
+/// How far the left split pane has opened.
+///
+/// `0.0` is closed. `1.0` is the resting split. The curve runs a little past
+/// `1.0` and settles, and a reverse starts from the width already on screen.
+/// The first [`Self::advance`] snaps to the target so a view that is already
+/// split does not play the expand.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SplitReveal {
+    phase: RevealPhase,
+    shown: f32,
+}
+
+impl SplitReveal {
+    /// Moves toward `target` (`1.0` open, `0.0` closed) and returns the width factor.
+    pub(super) fn advance(&mut self, now: f64, target: f32) -> f32 {
+        let target = if target.is_finite() {
+            target.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        match self.phase {
+            RevealPhase::Unseen => {
+                self.phase = RevealPhase::Tracking {
+                    from: target,
+                    target,
+                    started: now,
+                };
+                self.shown = target;
+            }
+            RevealPhase::Tracking {
+                target: current, ..
+            } if (current - target).abs() > f32::EPSILON => {
+                let from = self.sample(now);
+                self.phase = RevealPhase::Tracking {
+                    from,
+                    target,
+                    started: now,
+                };
+                self.shown = from;
+            }
+            RevealPhase::Tracking { .. } => {
+                self.shown = self.sample(now);
+            }
+        }
+        self.shown
+    }
+
+    /// Width factor after the last [`Self::advance`].
+    pub(super) const fn shown(self) -> f32 {
+        self.shown
+    }
+
+    /// True until the current move has reached its end.
+    pub(super) fn moving(&self, now: f64) -> bool {
+        let RevealPhase::Tracking {
+            from,
+            target,
+            started,
+        } = self.phase
+        else {
+            return false;
+        };
+        if (from - target).abs() <= f32::EPSILON {
+            return false;
+        }
+        let span = f64::from(SPLIT_REVEAL_SECS);
+        span > f64::EPSILON && now < started + span
+    }
+
+    fn sample(&self, now: f64) -> f32 {
+        let RevealPhase::Tracking {
+            from,
+            target,
+            started,
+        } = self.phase
+        else {
+            return self.shown;
+        };
+        let span = f64::from(SPLIT_REVEAL_SECS);
+        if span <= f64::EPSILON || (from - target).abs() <= f32::EPSILON {
+            return target;
+        }
+        let t = ((now - started) / span).clamp(0.0, 1.0);
+        let eased = lively_ease(super::kit::narrow_f32(t));
+        from + (target - from) * eased
+    }
+}
+
+struct SplitColumns {
+    left: f32,
+    gap: f32,
+    right: f32,
+}
+
+/// Left pane, gap, and right pane for one split row of `full` pixels.
+///
+/// `reveal` of `0.0` gives the whole row to the right pane. `1.0` matches
+/// [`split_left_width`]. Above `1.0` the left pane borrows a little of the
+/// right pane and still leaves it a sliver.
+fn split_columns(full: f32, ratio: f32, reveal: f32) -> SplitColumns {
+    let full = full.max(0.0);
+    let reveal = if reveal.is_finite() {
+        reveal.max(0.0)
+    } else {
+        0.0
+    };
+    let inner = (full - SPLIT_GAP).max(1.0);
+    let resting_left = split_left_width(inner, ratio);
+    if reveal <= f32::EPSILON || full <= 1.0 {
+        return SplitColumns {
+            left: 0.0,
+            gap: 0.0,
+            right: full,
+        };
+    }
+    if reveal <= 1.0 {
+        let gap = SPLIT_GAP * reveal;
+        let left = resting_left * reveal;
+        return SplitColumns {
+            left,
+            gap,
+            right: (full - gap - left).max(0.0),
+        };
+    }
+    let resting_right = (inner - resting_left).max(1.0);
+    let min_right = 24.0_f32.min(resting_right);
+    let room = (resting_right - min_right).max(0.0);
+    let grow = (resting_left * (reveal - 1.0)).min(room);
+    SplitColumns {
+        left: resting_left + grow,
+        gap: SPLIT_GAP,
+        right: resting_right - grow,
+    }
 }

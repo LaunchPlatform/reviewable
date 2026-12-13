@@ -4,7 +4,6 @@ use super::CODE_SIZE;
 use super::GUTTER_W;
 use super::PaintEnv;
 use super::ROW_H;
-use super::SPLIT_GAP;
 use super::Span;
 use super::document::note_line_band;
 use super::idents::column_byte;
@@ -36,7 +35,7 @@ use super::selection::char_at;
 use super::selection::paint_text_selection;
 use super::selection::selection_nonempty;
 use super::selection::word_selection;
-use super::split_left_width;
+use super::split_columns;
 use crate::diff::LineKind;
 use crate::highlight::TokenKind;
 use crate::highlight::TokenSpan;
@@ -537,7 +536,8 @@ fn layout_row_spans(
     available: f32,
     gutter_extra: f32,
     split_ratio: f32,
-) -> (Vec<Arc<egui::Galley>>, Vec<f32>, f32) {
+    reveal: f32,
+) -> (Vec<Arc<egui::Galley>>, Vec<f32>, f32, f32) {
     let split = spans.len() > 1;
     let galleys: Vec<_> = spans
         .iter()
@@ -547,22 +547,22 @@ fn layout_row_spans(
                 .layout_job(code_job(span.text, span.tokens, fg))
         })
         .collect();
-    let widths: Vec<f32> = if split {
-        let inner = (available - SPLIT_GAP).max(1.0);
-        let left = split_left_width(inner, split_ratio);
-        vec![left, (inner - left).max(1.0)]
+    let (widths, gap) = if split {
+        let columns = split_columns(available, split_ratio, reveal);
+        (vec![columns.left, columns.right], columns.gap)
     } else {
-        galleys
+        let widths = galleys
             .iter()
             .map(|galley| (GUTTER_W + gutter_extra + galley.rect.width() + 16.0).max(available))
-            .collect()
+            .collect();
+        (widths, 0.0)
     };
     let total = if split {
         available
     } else {
         widths.iter().copied().sum::<f32>().max(available)
     };
-    (galleys, widths, total)
+    (galleys, widths, total, gap)
 }
 
 pub(super) fn paint_row(
@@ -575,8 +575,14 @@ pub(super) fn paint_row(
     let available = ui.available_width().max(1.0);
     let split = spans.len() > 1;
     let gutter_extra = env.gutter_extra;
-    let (galleys, widths, total) =
-        layout_row_spans(ui, spans, available, gutter_extra, env.split_ratio);
+    let (galleys, widths, total, gap) = layout_row_spans(
+        ui,
+        spans,
+        available,
+        gutter_extra,
+        env.split_ratio,
+        env.split_reveal,
+    );
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click_and_drag());
     let row_owns = response_owns_pointer(&response);
@@ -653,7 +659,7 @@ pub(super) fn paint_row(
         }
         x += width;
         if split && index == 0 {
-            x += SPLIT_GAP;
+            x += gap;
         }
     }
     if response.secondary_clicked() && !saw_secondary_ident {
