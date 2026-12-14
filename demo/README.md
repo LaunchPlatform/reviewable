@@ -56,17 +56,17 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 
 | Scene | Seconds | Feature |
 | --- | ---: | --- |
-| intro | 3.0 | Title fades in over the still diff, then fades out |
+| intro | 4.5 | Large title fades in over the still diff, then fades out |
 | call-path | 4.5 | Call path to here |
 | call-sites | 6.0 | Click an edge, then the path arrow, to cycle call sites |
-| zen-nav | 11.2 | Zen mode, the nav map, J K L, then F for fullscreen |
+| zen-nav | 15.0 | Zen mode, the nav map, J K L, fullscreen, then Tab into split |
 | jump-history | 5.0 | Alt+Left and Alt+Right |
 | variable-hover | 3.2 | Hover highlight for one symbol |
 | color-labels | 12.0 | Keep highlight, a hold on the two colors, then scroll down and back |
 | minimap | 5.0 | Click a mini-map hunk mark to jump the view |
-| coming-soon | 4.5 | Explain code, coming soon |
+| coming-soon | 4.0 | Explain code, coming soon |
 
-The total is 54.4 seconds. The hard cap in the producer is 60 seconds. The intro fades in over the still UI and fades out into the first feature. The product name is large. The smaller tag line is "Makes your review so enjoyable, you'll beg for more code." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays for about two seconds before the next action. Zen ends in fullscreen (F), then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
+The total is 59.2 seconds. The hard cap in the producer is 60 seconds. The intro fades in over the still UI and fades out into the first feature. The product name is a very large face in the center and holds there. The smaller tag line is "Makes your review so enjoyable, you'll beg for more code." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays for about two seconds before the next action. Zen fills the screen with F, Tab opens the split panes, Shift+Tab returns to one pane, then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 

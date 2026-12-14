@@ -184,8 +184,8 @@ def _intro_source(scene: dict, font: Path, text_dir: Path, timeline: dict) -> st
     """Dim and title that fade in, hold, and fade out over the UI."""
     start = float(scene["start_s"])
     end = start + float(scene["duration_s"])
-    fade_in = 0.35
-    fade_out = 0.7
+    fade_in = 0.25
+    fade_out = 0.5
     title_font = _filter_path(_bold_font(font))
     lines = _caption_lines(scene["caption"])
     headline = _filter_path(text_dir / f"{scene['id']}-headline.txt")
@@ -199,8 +199,8 @@ def _intro_source(scene: dict, font: Path, text_dir: Path, timeline: dict) -> st
         (
             "drawtext="
             f"fontfile='{title_font}':textfile='{headline}':"
-            "fontsize=84:fontcolor=white:"
-            "x=(w-text_w)/2:y=(h/2)-88"
+            "fontsize=132:fontcolor=white:"
+            "x=(w-text_w)/2:y=(h/2)-150"
         ),
     ]
     if len(lines) > 1:

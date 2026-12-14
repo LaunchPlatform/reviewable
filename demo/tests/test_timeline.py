@@ -22,7 +22,7 @@ def test_committed_script_stays_inside_the_target_and_under_the_cap():
     total = duration_s(script)
     assert TARGET_MIN_S <= total <= TARGET_MAX_S
     assert total <= HARD_CAP_S
-    assert total == 54.4
+    assert total == 59.2
 
 
 def test_timeline_file_matches_the_scene_script():
@@ -58,7 +58,7 @@ def test_zen_keys_are_the_overlay_inputs(tmp_path):
     timeline = build_timeline(load_script(SCENES))
     zen = next(scene for scene in timeline["scenes"] if scene["id"] == "zen-nav")
     keys = [action["key"] for action in zen["actions"]]
-    assert keys == ["Alt+Z", "J", "K", "L", "F", "F"]
+    assert keys == ["Alt+Z", "J", "K", "L", "F", "Tab", "Shift+Tab", "F"]
     font = Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf")
     graph = build_filter(timeline, font, tmp_path)
     for index, key in enumerate(keys):
@@ -73,6 +73,7 @@ def test_zen_keys_are_the_overlay_inputs(tmp_path):
     intro = next(scene for scene in timeline["scenes"] if scene["id"] == "intro")
     assert intro["intro"] is True
     assert "Reviewable" in (tmp_path / "intro-headline.txt").read_text(encoding="utf-8")
+    assert "fontsize=132" in graph
     assert "fontsize=44" in graph
     assert "fontsize=26" in graph
     assert "fade=t=out" in graph

@@ -27,16 +27,16 @@ key_hold_s: 0.7
 
 The viewer sees the diff already open. Names only was chosen before the recording, so the trust banner is gone and the textual index is what call path uses. The window does not move. A dim sits over the UI, and the title is centered in a large face.
 
-The name is large. The tag line under it is smaller. Both fade in, hold long enough to read, and fade out into the first feature. No keys are pressed.
+The name is a very large face in the center. The tag line under it is smaller. Both fade in, hold, and fade out into the first feature. No keys are pressed.
 
 Caption: Reviewable. Makes your review so enjoyable, you'll beg for more code.
 
 ```timeline
 id: intro
-duration_s: 3.0
+duration_s: 4.5
 feature: intro
 screenshot: 00-intro.png
-still_at: 1.3
+still_at: 2.2
 caption: Reviewable\nMakes your review so enjoyable, you'll beg for more code
 intro: true
 ```
@@ -91,30 +91,32 @@ click: 3.6 1755 344
 
 The viewer sees the Zen button in the top bar. The producer presses Alt+Z, which is the shortcut printed on that button. The button reads Zen with a dot, and the floating nav map appears at the bottom center. The map is the product's own key hints. The producer also draws the pressed key in the corner so the chord stays readable.
 
-The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L.
+The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L, then F, then Tab, then Shift+Tab, then F.
 
-F then turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. The still is this fullscreen view. A second F leaves fullscreen before the scene ends, so the later clicks still match the windowed layout.
+F then turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. Tab switches that fullscreen view to Split, so both panes are on screen. Shift+Tab returns to Unified before a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
 
 H steps out to the parent level, and Tab switches the view. The map labels those keys. This scene does not press them.
 
 The features are Zen mode, the nav map, vim-like keys, and fullscreen.
 
-Caption: Want the code, the keyboard, and nothing else? Zen mode has you. F fills the screen.
+Caption: The code fills the screen. Tab opens both panes, then Shift+Tab returns to one.
 
 ```timeline
 id: zen-nav
-duration_s: 11.2
+duration_s: 15.0
 feature: zen-nav
 screenshot: 04-zen-nav.png
-still_at: 9.0
+still_at: 11.0
 name: Zen mode
-caption: The code, the keyboard, and nothing else. F fills the screen.
+caption: The code fills the screen. Tab opens both panes.
 key: 0.4 Alt+Z
 key: 2.2 J
 key: 4.0 K
 key: 5.8 L
 key: 7.6 F
-key: 10.2 F
+key: 9.8 Tab
+key: 12.0 Shift+Tab
+key: 13.6 F
 ```
 
 ## Scene jump-history
@@ -224,7 +226,7 @@ Caption: Explain code, coming soon. Deeper AI help is on the way.
 
 ```timeline
 id: coming-soon
-duration_s: 4.5
+duration_s: 4.0
 feature: coming-soon
 screenshot: 08-coming-soon.png
 still_at: 2.0

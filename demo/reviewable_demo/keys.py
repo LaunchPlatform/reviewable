@@ -8,6 +8,8 @@ KEY_TO_XDOTOOL: dict[str, str] = {
     "K": "k",
     "L": "l",
     "F": "f",
+    "Tab": "Tab",
+    "Shift+Tab": "shift+Tab",
     "Alt+Left": "alt+Left",
     "Alt+Right": "alt+Right",
 }
