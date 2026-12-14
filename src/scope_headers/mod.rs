@@ -706,6 +706,45 @@ mod tests {
     }
 
     #[test]
+    fn a_struct_literal_does_not_pin_the_enclosing_function_twice() {
+        let source = "\
+pub(in crate::ui) fn file_session(
+    root: PathBuf,
+    source: &str,
+) -> crate::ui::Session {
+    crate::ui::Session {
+        review_branch: String::new(),
+    }
+}
+";
+        let scopes = scan_scopes(source, Family::Rust);
+        let line = line_of(source, "review_branch");
+        let headers = sticky_headers(&scopes, line);
+        let pins: Vec<_> = headers
+            .iter()
+            .filter(|header| header.label.contains("file_session"))
+            .collect();
+        assert_eq!(pins.len(), 1, "active pins: {headers:?}");
+        assert!(
+            !pins[0].label.contains("review_branch"),
+            "the struct literal was folded into the pin: {}",
+            pins[0].label
+        );
+        let fixtures = std::fs::read_to_string("src/ui/fixtures.rs").expect("fixtures");
+        let fixtures_scopes = scan_scopes(&fixtures, Family::Rust);
+        let body = line_of(&fixtures, "review_branch: String::new()");
+        let fixtures_pins = sticky_headers(&fixtures_scopes, body);
+        assert_eq!(
+            fixtures_pins
+                .iter()
+                .filter(|header| header.label.contains("file_session"))
+                .count(),
+            1,
+            "fixtures.rs still pins file_session twice: {fixtures_pins:?}"
+        );
+    }
+
+    #[test]
     fn one_long_line_does_not_drop_later_scopes() {
         let long = "x".repeat(9_000);
         let source = format!("{long}\nfn kept() {{\n    let n = 1;\n}}\n");

@@ -205,7 +205,10 @@ pub(super) fn extract_header(
                 break;
             }
             let trimmed = prev.trim();
-            if trimmed.is_empty() || closes_previous_item(trimmed, family) {
+            if trimmed.is_empty()
+                || closes_previous_item(trimmed, family)
+                || already_opened_scope(trimmed, family)
+            {
                 break;
             }
             if is_ignorable_header_line(trimmed) {
@@ -251,6 +254,14 @@ fn same_line_blocks_walk(line: &str, col: usize) -> bool {
         return false;
     };
     matches!(token, ',' | '(' | '[' | '=' | ':' | '?')
+}
+
+/// A line that already ends in a brace opened or closed a scope. Walking through
+/// it lets a later `{`, such as a struct literal, claim the signature above.
+fn already_opened_scope(trimmed: &str, family: Family) -> bool {
+    let code = strip_line_comment(trimmed, family);
+    let code = code.trim_end();
+    code.ends_with('{') || code.ends_with('}') || code.ends_with("};")
 }
 
 /// A bare `}` ends the previous item. Skipping it lets the walk swallow that item.
