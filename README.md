@@ -1,10 +1,32 @@
-![Call path to here, pinned highlight colors, and the nav map.](docs/readme-hero.png)
-
 # Reviewable
 
-A small desktop app for reading a local Git diff. It is a prototype of the stack in [docs/design.md](docs/design.md): Rust, egui, and Tree-sitter. It does not talk to GitHub, GitLab, or the Amendable API, and it does not call a language model.
+![Call path to here, pinned highlight colors, and the nav map.](docs/readme-hero.png)
 
-The Explain panel is a local structural reading of the working tree (kind, name, signature span, enclosing function). Go to definition and "Call path to here" match identifier names. They are not typechecked.
+Makes code review so enjoyable, you'll beg for more.
+
+Navigate through code changes like a piece of cake, without touching the mouse.
+
+Attention is all you need, and code is where you put it.
+
+Reviewable is a desktop app for reading a local Git diff. The window is Rust, egui, and Tree-sitter. The stack is described in [docs/design.md](docs/design.md).
+
+## Features
+
+- **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
+- **Jump to the call.** Click a path and land on the line that called it.
+- **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
+- **Zen fullscreen.** F fills the screen. Tab opens the two panes, and they stay until you switch back.
+- **Back and forward.** Each tab keeps its own history.
+- **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
+- **Minimap.** On a long file the change is a small mark. Click it to jump there.
+
+## Coming soon
+
+- **Explain code.** Deeper help for a selection. Coming soon.
+- **Ask AI, Wait what, and custom skills.** The labels are in Zen. Coming soon.
+- **GitHub, GitLab, and Amendable.** A review already runs on a local checkout. Connecting a forge is coming soon.
+
+This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.
 
 ## Windows
 
