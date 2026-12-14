@@ -29,7 +29,7 @@ The viewer sees the diff already open. Names only was chosen before the recordin
 
 The name is large. The tag line under it is smaller. Both fade in, hold long enough to read, and fade out into the first feature. No keys are pressed.
 
-Caption: Reviewable. AI powered code review that makes you beg for more.
+Caption: Reviewable. Makes your review so enjoyable, you'll beg for more code.
 
 ```timeline
 id: intro
@@ -37,7 +37,7 @@ duration_s: 3.0
 feature: intro
 screenshot: 00-intro.png
 still_at: 1.3
-caption: Reviewable\nAI powered code review that makes you beg for more
+caption: Reviewable\nMakes your review so enjoyable, you'll beg for more code
 intro: true
 ```
 
