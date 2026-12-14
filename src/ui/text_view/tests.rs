@@ -2759,6 +2759,10 @@ fn minimap_scroll_to_row_preserves_selection_and_does_not_flash_highlight() {
         app.session.as_ref().and_then(|s| s.scroll_row).is_none(),
         "ScrollToRow must not route through session.scroll_row / JumpMotion"
     );
+    assert!(
+        app.nav_line_pulse.is_none(),
+        "ScrollToRow must not flash a line"
+    );
     assert_eq!(
         app.code.selection,
         Some(selection),

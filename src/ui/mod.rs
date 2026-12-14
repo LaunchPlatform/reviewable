@@ -158,7 +158,7 @@ pub struct ReviewApp {
     nav: nav::NavState,
     /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
     nav_notice: Option<(String, f64)>,
-    /// Brief highlight-and-fade pulse on the current line after switching file views.
+    /// Brief highlight-and-fade pulse on a line after switching views or revealing a scope.
     nav_line_pulse: Option<NavLinePulse>,
     /// Arrival flash for the current-line border. It eases to a quieter outline.
     line_border_fade: Option<LineBorderFade>,
@@ -1527,6 +1527,15 @@ enum Cmd {
     },
     /// Scroll smoothly to a 1-based viewport row (e.g. clicking the mini-map track).
     ScrollToRow(u32),
+    /// Scroll to a 1-based viewport row and flash `line` until the highlight fades.
+    ///
+    /// `side` is `Some(0)` for the left split pane, `Some(1)` for the right, and
+    /// `None` for a file or a unified row.
+    RevealScope {
+        row: u32,
+        line: u32,
+        side: Option<u8>,
+    },
     /// Scrub directly to a normalized vertical position (`0.0..=1.0`) while dragging the mini-map.
     ScrubMinimap(f32),
     /// Cancel in-flight asynchronous mini-map generation.

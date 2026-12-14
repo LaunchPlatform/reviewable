@@ -77,6 +77,7 @@ impl crate::ui::ReviewApp {
                 index,
             } => self.apply_hunk_click(line, row, end_row, nav, side, index),
             Cmd::ScrollToRow(row) => self.apply_scroll_to_row(row),
+            Cmd::RevealScope { row, line, side } => self.apply_reveal_scope(row, line, side),
             Cmd::ScrubMinimap(fraction) => self.apply_scrub_minimap(fraction),
             Cmd::CancelMinimap => self.cancel_minimap_by_user(),
             Cmd::FileNote => self.open_file_note_draft(),
@@ -527,6 +528,14 @@ impl crate::ui::ReviewApp {
             session.scroll_line = None;
             session.scroll_name.clear();
             session.land_name.clear();
+        }
+    }
+
+    /// Scrolls to the scope and starts the same fade-out flash used after a view switch.
+    fn apply_reveal_scope(&mut self, row: u32, line: u32, side: Option<u8>) {
+        self.apply_scroll_to_row(row);
+        if line > 0 {
+            self.start_nav_line_pulse(side, line, self.frame_time);
         }
     }
 

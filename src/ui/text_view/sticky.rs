@@ -62,7 +62,11 @@ pub(super) fn paint_file_scopes(
     if let Some(index) = painted.activated
         && let Some(header) = headers.get(index)
     {
-        cmds.push(Cmd::ScrollToRow(header.target_line));
+        cmds.push(Cmd::RevealScope {
+            row: header.target_line,
+            line: header.target_line,
+            side: None,
+        });
     }
     painted.rect
 }
@@ -106,9 +110,13 @@ pub(super) fn paint_diff_scopes(
     );
     if let Some(index) = painted.activated
         && let Some(header) = headers.get(index)
-        && let Some(row) = diff_scroll_row(body, header)
+        && let Some((row, line)) = diff_reveal(body, header)
     {
-        cmds.push(Cmd::ScrollToRow(row));
+        cmds.push(Cmd::RevealScope {
+            row,
+            line,
+            side: pulse_side(header.side),
+        });
     }
     painted.rect
 }
@@ -244,11 +252,20 @@ fn push_span(out: &mut Vec<TokenSpan>, start: usize, end: usize, kind: TokenKind
     out.push(TokenSpan { start, end, kind });
 }
 
-/// Scroll target for a pin click. Not called while painting the stack.
-fn diff_scroll_row(body: DiffBody<'_>, header: &StickyHeader) -> Option<u32> {
-    let rendered = rendered_lines(body);
-    let source = scroll_target_line(header, &rendered)?;
-    row_for_source(body, header.side, source)
+/// Viewport row and source line a pin click should reveal.
+fn diff_reveal(body: DiffBody<'_>, header: &StickyHeader) -> Option<(u32, u32)> {
+    let source = scroll_target_line(header, &rendered_lines(body))?;
+    let row = row_for_source(body, header.side, source)?;
+    Some((row, source))
+}
+
+/// Split pane the flash belongs to. A file or unified row has no pane.
+fn pulse_side(side: HeaderSide) -> Option<u8> {
+    match side {
+        HeaderSide::Old => Some(0),
+        HeaderSide::New => Some(1),
+        HeaderSide::File => None,
+    }
 }
 
 fn scroll_y(offset: Option<egui::Vec2>) -> f32 {
@@ -460,5 +477,20 @@ mod tests {
         let source = new_line.or(old_line).expect("source line");
         let row = row_for_source(DiffBody::Unified(&model), HeaderSide::New, source);
         assert_eq!(row, Some(2));
+        let header = crate::scope_headers::StickyHeader {
+            name: "context".to_owned(),
+            label: "context".to_owned(),
+            target_line: source,
+            end_line: source,
+            side: HeaderSide::New,
+            header_lines: Vec::new(),
+        };
+        let (revealed_row, revealed_line) =
+            super::diff_reveal(DiffBody::Unified(&model), &header).expect("reveal");
+        assert_eq!(revealed_row, 2);
+        assert_eq!(revealed_line, source);
+        assert_eq!(super::pulse_side(HeaderSide::New), Some(1));
+        assert_eq!(super::pulse_side(HeaderSide::Old), Some(0));
+        assert_eq!(super::pulse_side(HeaderSide::File), None);
     }
 }
