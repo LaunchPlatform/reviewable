@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Shared by release.sh and sign-release.sh.
-# A cached PIN plus a touch policy of off or cached lets a plugged-in
-# YubiKey sign with no prompt. Drop that cache, and refuse a card that
-# will not ask for a PIN and a tap on every signature.
+# A cached PIN lets a plugged-in YubiKey sign with no prompt. Drop that
+# cache around a release signature. Refuse a card whose touch policy is
+# off. cached is accepted: one tap covers about 15 seconds, so a signed
+# rebase is not one tap per commit. on would be.
 
 if [ -z "${GPG_SIGN_GUARD_GRIPS+x}" ]; then
   GPG_SIGN_GUARD_GRIPS=()
@@ -43,36 +44,21 @@ gpg_sign_guard_uif_name() {
   esac
 }
 
-# Prints the refusal, and returns 1, when the card would sign without a
-# fresh PIN or without a tap. Mode 1 is "on" and mode 2 is "fixed".
-# Mode 3 is "cached", which skips the tap for about 15 seconds.
+# Prints the refusal, and returns 1, when the card can sign with no tap.
+# 1 on, 2 fixed, 3 cached, 4 cached-fixed. 0 is off.
+# cached asks for a tap, then allows more signatures for about 15 seconds.
 gpg_sign_guard_check_card() {
-  local forcepin="$1"
-  local mode="$2"
-  local bad=0
+  local mode="$1"
   local name
 
-  if [ "$forcepin" != "1" ]; then
-    echo "The card keeps the signature PIN verified while it stays plugged in." >&2
-    echo "Force a PIN for every signature. forcesig toggles, so run list afterwards and confirm it says 'Signature PIN ....: forced':" >&2
-    echo "  gpg --edit-card" >&2
-    echo "  admin" >&2
-    echo "  forcesig" >&2
-    bad=1
-  fi
   case "$mode" in
-    1 | 2) ;;
-    *)
-      name="$(gpg_sign_guard_uif_name "$mode")"
-      echo "The signature touch policy is ${name}. A plugged-in YubiKey can sign without a tap." >&2
-      echo "Require a tap for every signature. Do not use cached:" >&2
-      echo "  gpg --edit-card" >&2
-      echo "  admin" >&2
-      echo "  uif 1 on" >&2
-      bad=1
-      ;;
+    1 | 2 | 3 | 4) return 0 ;;
   esac
-  return "$bad"
+  name="$(gpg_sign_guard_uif_name "$mode")"
+  echo "The signature touch policy is ${name}. A plugged-in YubiKey can sign without a tap." >&2
+  echo "Set it to cached. One tap then covers about 15 seconds. on asks for a tap on every signature, including each commit in a rebase:" >&2
+  echo "  ykman openpgp keys set-touch sig cached" >&2
+  return 1
 }
 
 # stdin: `gpg --with-colons --list-secret-keys --with-keygrip` output.
@@ -160,7 +146,7 @@ gpg_sign_guard_clear() {
 
 gpg_sign_guard_prepare() {
   local fpr="$1"
-  local listing selected kind grip card forcepin payload mode
+  local listing selected kind grip payload mode
 
   if ! command -v gpg-connect-agent >/dev/null 2>&1; then
     echo "gpg-connect-agent is required to drop a cached signing PIN." >&2
@@ -185,26 +171,21 @@ gpg_sign_guard_prepare() {
   done <<<"$selected"
 
   if [ "$GPG_SIGN_GUARD_CARD" = "1" ]; then
-    if ! card="$(gpg --batch --with-colons --card-status 2>/dev/null)"; then
+    if ! gpg --batch --with-colons --card-status >/dev/null 2>&1; then
       echo "The signing key is on a card, but no card is available. Insert the YubiKey and run this again." >&2
       return 1
     fi
-    forcepin="$(printf '%s\n' "$card" | awk -F: '/^forcepin:/{print $2; exit}')"
     payload="$(gpg-connect-agent --quiet 'SCD GETATTR UIF-1' /bye | gpg_sign_guard_uif_payload)"
     if [ -z "$payload" ]; then
       echo "Could not read the signature touch policy from the card." >&2
       return 1
     fi
     mode="$(gpg_sign_guard_uif_mode "$payload")"
-    gpg_sign_guard_check_card "$forcepin" "$mode"
+    gpg_sign_guard_check_card "$mode"
   fi
 
   gpg_sign_guard_clear
-  if [ "$GPG_SIGN_GUARD_CARD" = "1" ]; then
-    echo "Dropped the cached signing PIN. This signature asks for the PIN and a tap."
-  else
-    echo "Dropped the cached signing passphrase."
-  fi
+  echo "Dropped the cached signing PIN."
 }
 
 gpg_sign_guard_test() {
@@ -230,17 +211,11 @@ gpg_sign_guard_test() {
   mode="$(gpg_sign_guard_uif_mode "$(printf '\001\040')")"
   [ "$mode" = "1" ] || { echo "raw on parsed as ${mode}" >&2; failed=1; }
 
-  gpg_sign_guard_check_card 1 1 >/dev/null || { echo "on + forced was refused" >&2; failed=1; }
-  gpg_sign_guard_check_card 1 2 >/dev/null || { echo "fixed + forced was refused" >&2; failed=1; }
-  if gpg_sign_guard_check_card 0 1 >/dev/null 2>&1; then
-    echo "unforced PIN was accepted" >&2
-    failed=1
-  fi
-  if gpg_sign_guard_check_card 1 3 >/dev/null 2>&1; then
-    echo "cached touch was accepted" >&2
-    failed=1
-  fi
-  if gpg_sign_guard_check_card 1 0 >/dev/null 2>&1; then
+  gpg_sign_guard_check_card 1 >/dev/null || { echo "on was refused" >&2; failed=1; }
+  gpg_sign_guard_check_card 2 >/dev/null || { echo "fixed was refused" >&2; failed=1; }
+  gpg_sign_guard_check_card 3 >/dev/null || { echo "cached was refused" >&2; failed=1; }
+  gpg_sign_guard_check_card 4 >/dev/null || { echo "cached-fixed was refused" >&2; failed=1; }
+  if gpg_sign_guard_check_card 0 >/dev/null 2>&1; then
     echo "touch off was accepted" >&2
     failed=1
   fi
