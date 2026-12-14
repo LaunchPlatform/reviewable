@@ -33,13 +33,42 @@ fn main() -> ExitCode {
     }
 }
 
+/// `REVIEWABLE_VIEWPORT=1920x1080` opens an undecorated window at that size.
+///
+/// The demo producer sets this so the capture matches the scene file. A normal
+/// launch leaves the variable unset and keeps the 1280 by 800 window.
+fn demo_viewport() -> Option<[f32; 2]> {
+    let Ok(raw) = std::env::var("REVIEWABLE_VIEWPORT") else {
+        return None;
+    };
+    parse_viewport(raw.trim())
+}
+
+/// Parses `WIDTHxHEIGHT`. Sizes under the window minimum are rejected.
+fn parse_viewport(raw: &str) -> Option<[f32; 2]> {
+    let (width, height) = raw.split_once('x')?;
+    let width = width.parse::<f32>().ok()?;
+    let height = height.parse::<f32>().ok()?;
+    if !width.is_finite() || !height.is_finite() || width < 880.0 || height < 560.0 {
+        return None;
+    }
+    Some([width, height])
+}
+
 fn run_gui(path: Option<String>) -> ExitCode {
+    let demo = demo_viewport();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Reviewable")
+        .with_inner_size(demo.unwrap_or([1280.0, 800.0]))
+        .with_min_inner_size([880.0, 560.0])
+        .with_drag_and_drop(true);
+    if demo.is_some() {
+        viewport = viewport
+            .with_decorations(false)
+            .with_position(egui::pos2(0.0, 0.0));
+    }
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Reviewable")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([880.0, 560.0])
-            .with_drag_and_drop(true),
+        viewport,
         ..Default::default()
     };
     match eframe::run_native(
@@ -140,4 +169,35 @@ fn write_stdout(message: &str) {
 fn write_stderr(message: &str) {
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "{message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_viewport;
+
+    #[test]
+    fn parse_viewport_accepts_a_demo_size_and_rejects_a_short_one() {
+        let parsed = parse_viewport("1920x1080").expect("a 1920 by 1080 viewport should parse");
+        let expected = [1920.0f32, 1080.0];
+        assert_eq!(
+            parsed[0].to_bits(),
+            expected[0].to_bits(),
+            "width should be 1920"
+        );
+        assert_eq!(
+            parsed[1].to_bits(),
+            expected[1].to_bits(),
+            "height should be 1080"
+        );
+        assert_eq!(
+            parse_viewport("100x100"),
+            None,
+            "a viewport under the window minimum should be rejected"
+        );
+        assert_eq!(
+            parse_viewport("wide"),
+            None,
+            "a viewport without an x should be rejected"
+        );
+    }
 }

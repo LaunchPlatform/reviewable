@@ -1,0 +1,367 @@
+{
+  "duration_s": 59.1,
+  "fps": 30,
+  "height": 1080,
+  "key_hold_s": 0.7,
+  "scenes": [
+    {
+      "actions": [],
+      "caption": "Reviewable\\nMakes code review so enjoyable, you'll beg for more",
+      "card": false,
+      "duration_s": 2.0,
+      "extras": [],
+      "feature": "intro",
+      "id": "intro",
+      "intro": true,
+      "name": "",
+      "screenshot": "00-intro.png",
+      "start_s": 0.0,
+      "still_at_s": 1.0
+    },
+    {
+      "actions": [
+        {
+          "at_s": 2.4,
+          "kind": "move",
+          "x": 412,
+          "y": 580
+        },
+        {
+          "at_s": 3.1,
+          "kind": "click",
+          "x": 461,
+          "y": 553
+        }
+      ],
+      "caption": "Lost in how the code got here? This walks you back.",
+      "card": false,
+      "duration_s": 4.5,
+      "extras": [],
+      "feature": "call-path",
+      "id": "call-path",
+      "intro": false,
+      "name": "Call path to here",
+      "screenshot": "02-call-path.png",
+      "start_s": 2.0,
+      "still_at_s": 5.4
+    },
+    {
+      "actions": [
+        {
+          "at_s": 6.9,
+          "kind": "move",
+          "x": 1662,
+          "y": 284
+        },
+        {
+          "at_s": 7.5,
+          "kind": "click",
+          "x": 1662,
+          "y": 284
+        },
+        {
+          "at_s": 9.5,
+          "kind": "move",
+          "x": 1755,
+          "y": 344
+        },
+        {
+          "at_s": 10.1,
+          "kind": "click",
+          "x": 1755,
+          "y": 344
+        }
+      ],
+      "caption": "Want the exact line that called this? Click the path and land on it.",
+      "card": false,
+      "duration_s": 6.0,
+      "extras": [],
+      "feature": "call-sites",
+      "id": "call-sites",
+      "intro": false,
+      "name": "Jump to the call",
+      "screenshot": "03-call-sites.png",
+      "start_s": 6.5,
+      "still_at_s": 11.9
+    },
+    {
+      "actions": [
+        {
+          "at_s": 12.9,
+          "key": "Alt+Z",
+          "kind": "key"
+        },
+        {
+          "at_s": 14.7,
+          "key": "J",
+          "kind": "key"
+        },
+        {
+          "at_s": 16.5,
+          "key": "K",
+          "kind": "key"
+        },
+        {
+          "at_s": 18.3,
+          "key": "L",
+          "kind": "key"
+        }
+      ],
+      "caption": "Navigate through code changes like a piece of cake, without touching the mouse.",
+      "card": false,
+      "duration_s": 7.4,
+      "extras": [],
+      "feature": "zen-nav",
+      "id": "zen-nav",
+      "intro": false,
+      "name": "Zen mode",
+      "screenshot": "04-zen-nav.png",
+      "start_s": 12.5,
+      "still_at_s": 19.1
+    },
+    {
+      "actions": [
+        {
+          "at_s": 20.099999999999998,
+          "key": "F",
+          "kind": "key"
+        },
+        {
+          "at_s": 22.299999999999997,
+          "key": "Tab",
+          "kind": "key"
+        },
+        {
+          "at_s": 26.7,
+          "key": "Shift+Tab",
+          "kind": "key"
+        },
+        {
+          "at_s": 28.299999999999997,
+          "key": "F",
+          "kind": "key"
+        }
+      ],
+      "caption": "Attention is all you need, and code is where you put it.",
+      "card": false,
+      "duration_s": 10.0,
+      "extras": [],
+      "feature": "zen-fullscreen",
+      "id": "zen-fullscreen",
+      "intro": false,
+      "name": "Zen fullscreen",
+      "screenshot": "04-zen-fullscreen.png",
+      "start_s": 19.9,
+      "still_at_s": 24.7
+    },
+    {
+      "actions": [
+        {
+          "at_s": 30.2,
+          "kind": "move",
+          "x": 298,
+          "y": 38
+        },
+        {
+          "at_s": 30.599999999999998,
+          "kind": "click",
+          "x": 298,
+          "y": 38
+        },
+        {
+          "at_s": 32.5,
+          "kind": "move",
+          "x": 351,
+          "y": 38
+        },
+        {
+          "at_s": 32.9,
+          "kind": "click",
+          "x": 351,
+          "y": 38
+        }
+      ],
+      "caption": "One step too far? Step back, then forward again.",
+      "card": false,
+      "duration_s": 5.0,
+      "extras": [],
+      "feature": "jump-history",
+      "id": "jump-history",
+      "intro": false,
+      "name": "Back and forward",
+      "screenshot": "05-jump-history.png",
+      "start_s": 29.9,
+      "still_at_s": 31.9
+    },
+    {
+      "actions": [
+        {
+          "at_s": 35.3,
+          "kind": "move",
+          "x": 602,
+          "y": 580
+        }
+      ],
+      "caption": "Same name, different bindings. Only this one lights up.",
+      "card": false,
+      "duration_s": 3.2,
+      "extras": [],
+      "feature": "variable-highlight",
+      "id": "variable-hover",
+      "intro": false,
+      "name": "Highlight a variable",
+      "screenshot": "06-variable-hover.png",
+      "start_s": 34.9,
+      "still_at_s": 37.1
+    },
+    {
+      "actions": [
+        {
+          "at_s": 38.5,
+          "kind": "right_click",
+          "x": 602,
+          "y": 580
+        },
+        {
+          "at_s": 39.7,
+          "kind": "click",
+          "x": 716,
+          "y": 691
+        },
+        {
+          "at_s": 41.7,
+          "kind": "right_click",
+          "x": 700,
+          "y": 580
+        },
+        {
+          "at_s": 42.5,
+          "kind": "click",
+          "x": 834,
+          "y": 691
+        },
+        {
+          "at_s": 43.1,
+          "kind": "move",
+          "x": 320,
+          "y": 460
+        },
+        {
+          "at_s": 45.300000000000004,
+          "direction": "down",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 45.6,
+          "direction": "down",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 45.9,
+          "direction": "down",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 46.2,
+          "direction": "down",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 46.900000000000006,
+          "direction": "up",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 47.2,
+          "direction": "up",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 47.5,
+          "direction": "up",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        },
+        {
+          "at_s": 47.8,
+          "direction": "up",
+          "kind": "scroll",
+          "x": 700,
+          "y": 420
+        }
+      ],
+      "caption": "It stays on that symbol while you scroll.",
+      "card": false,
+      "duration_s": 12.0,
+      "extras": [
+        {
+          "at_s": 39.2,
+          "filename": "07-keep-highlight-menu.png"
+        }
+      ],
+      "feature": "color-labels",
+      "id": "color-labels",
+      "intro": false,
+      "name": "Pin a color",
+      "screenshot": "07-color-labels.png",
+      "start_s": 38.1,
+      "still_at_s": 49.400000000000006
+    },
+    {
+      "actions": [
+        {
+          "at_s": 50.9,
+          "kind": "move",
+          "x": 1512,
+          "y": 357
+        },
+        {
+          "at_s": 51.5,
+          "kind": "click",
+          "x": 1512,
+          "y": 357
+        }
+      ],
+      "caption": "A long file. The change is a small mark. Jump straight to it.",
+      "card": false,
+      "duration_s": 5.0,
+      "extras": [],
+      "feature": "minimap",
+      "id": "minimap",
+      "intro": false,
+      "name": "Minimap",
+      "screenshot": "09-minimap.png",
+      "start_s": 50.1,
+      "still_at_s": 53.7
+    },
+    {
+      "actions": [],
+      "caption": "Deeper AI help is on the way.",
+      "card": true,
+      "duration_s": 4.0,
+      "extras": [],
+      "feature": "coming-soon",
+      "id": "coming-soon",
+      "intro": false,
+      "name": "Explain code, coming soon",
+      "screenshot": "08-coming-soon.png",
+      "start_s": 55.1,
+      "still_at_s": 57.1
+    }
+  ],
+  "source": "scenes.md",
+  "width": 1920
+}

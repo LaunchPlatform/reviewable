@@ -1,0 +1,254 @@
+# Reviewable demo
+
+This is the source of truth for the demo video and the stills. The producer reads each timeline fence. It refuses to record when `timeline.json` does not match those fences. Edit a fence, then run `uv run python -m reviewable_demo --write-timeline` before a video run.
+
+The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Names only closes the trust banner. The example is a small Rust egui app. The diff opens on `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. The explain column starts at x = 1560.
+
+Reviewable is a desktop app. There is no page to open. The producer starts the `reviewable` binary on the example repo it builds under `demo/work/repo`.
+
+The structural Explain panel is in the product. Call path fills it from the Tree-sitter index. It does not call a language model. Ask AI, Wait what, and Custom skill are labels on the Zen selection node. Choosing one only posts a notice that LLM skills are not wired. This video does not select them. The last scene is a card the producer draws. It is not a control in the app.
+
+The example calls are plain function names in one file: `show` calls `header` and `body`, and `body` calls `row` from two sites. `header` also calls `row`, so `show` and `header` both reach `row`. Names only keeps the textual index, and that index draws this path. The video does not start rust-analyzer.
+
+`docs/navigation.md` still says the keyboard design is not implemented. The window implements Zen, the nav map, and the H J K L keys. The scenes follow the window.
+
+The video is silent. Music is added later.
+
+After each click or key, the result stays on screen for about two seconds before the next action. That pause is for reading the title and seeing what changed. A ring expands from every mouse click so the click itself is visible. Scroll-wheel steps do not draw a ring.
+
+```timeline
+fps: 30
+width: 1920
+height: 1080
+key_hold_s: 0.7
+```
+
+## Scene intro
+
+The viewer sees the diff already open. Names only was chosen before the recording, so the trust banner is gone and the textual index is what call path uses. The window does not move. A dim sits over the UI, and the title is centered in a large face.
+
+The name is a very large face in the center, fully drawn on the first frame. The tag line under it is smaller, and it says code review. The title holds, then fades out into the first feature. The whole intro is two seconds. No keys are pressed.
+
+Caption: Reviewable. Makes code review so enjoyable, you'll beg for more.
+
+```timeline
+id: intro
+duration_s: 2.0
+feature: intro
+screenshot: 00-intro.png
+still_at: 1.0
+caption: Reviewable\nMakes code review so enjoyable, you'll beg for more
+intro: true
+```
+
+## Scene call-path
+
+The viewer sees the pointer on the function name `row` in `fn row`. The hover toolbar shows the button Call path to here. The producer clicks that button.
+
+Explain then shows the heading How code reaches row, with a box diagram. `show` calls `header` and `body`. `body` calls `row` from two sites. `header` calls `row` as well, so both `show` and `header` reach `row`.
+
+The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name. The diagram stays up for about two seconds after the click.
+
+Caption: Lost in how the code got here? Call path to here walks you back.
+
+```timeline
+id: call-path
+duration_s: 4.5
+feature: call-path
+screenshot: 02-call-path.png
+still_at: 3.4
+name: Call path to here
+caption: Lost in how the code got here? This walks you back.
+move: 0.4 412 580
+click: 1.1 461 553
+```
+
+## Scene call-sites
+
+The viewer sees the pointer move onto the edge under `body` in the call diagram, in the explain column on the right. The edge brightens, and so does every path that uses it. The producer clicks the edge. Reviewable jumps to `row(ui, "Files", hint)` inside `body`. The arrow on the `show → body → row` path then jumps to the other site, `row(ui, "Diff", hint)`.
+
+The pointer then moves to the arrow on a path row. That arrow continues the same call-site cycle. The producer clicks it. Each landing stays highlighted for about two seconds before the next move.
+
+The feature is finding the call sites. No keys are pressed. The edge and the arrow coordinates sit in the explain column, which starts at x = 1560.
+
+Caption: Want the exact line that called this? Click the path and land on that call.
+
+```timeline
+id: call-sites
+duration_s: 6.0
+feature: call-sites
+screenshot: 03-call-sites.png
+still_at: 5.4
+name: Jump to the call
+caption: Want the exact line that called this? Click the path and land on it.
+move: 0.4 1662 284
+click: 1.0 1662 284
+move: 3.0 1755 344
+click: 3.6 1755 344
+```
+
+## Scene zen-nav
+
+The viewer sees the Zen button in the top bar. The producer presses Alt+Z, which is the shortcut printed on that button. The button reads Zen with a dot, and the floating nav map appears at the bottom center. The map is the product's own key hints. The producer also draws the pressed key in the corner so the chord stays readable.
+
+The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L. The still is this keyboard view, before fullscreen.
+
+H steps out to the parent level. This scene does not press H.
+
+The feature is Zen mode with vim-like keys.
+
+Caption: Navigate through code changes like a piece of cake, without touching the mouse.
+
+```timeline
+id: zen-nav
+duration_s: 7.4
+feature: zen-nav
+screenshot: 04-zen-nav.png
+still_at: 6.6
+name: Zen mode
+caption: Navigate through code changes like a piece of cake, without touching the mouse.
+key: 0.4 Alt+Z
+key: 2.2 J
+key: 4.0 K
+key: 5.8 L
+```
+
+## Scene zen-fullscreen
+
+F turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. Tab switches that fullscreen view to Split, so both panes are on screen. Those panes stay for about four seconds. Shift+Tab then returns to Unified, and a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
+
+The feature is Zen fullscreen.
+
+Caption: Attention is all you need, and code is where you put it.
+
+```timeline
+id: zen-fullscreen
+duration_s: 10.0
+feature: zen-fullscreen
+screenshot: 04-zen-fullscreen.png
+still_at: 4.8
+name: Zen fullscreen
+caption: Attention is all you need, and code is where you put it.
+key: 0.2 F
+key: 2.4 Tab
+key: 6.8 Shift+Tab
+key: 8.4 F
+```
+
+## Scene jump-history
+
+Each tab has Back and Forward. Each is a button with a small menu. The producer clicks the Back arrow, then the Forward arrow. The menu marks beside those arrows are not clicked. About two seconds pass after each click so the view can move and the step can be read. A ring marks each click. The view steps back one jump, then forward again.
+
+Call path to here already recorded the function in this tab's history, so there is a jump to return to.
+
+The feature is next and previous jump points.
+
+Caption: One step too far? Back and forward return you.
+
+```timeline
+id: jump-history
+duration_s: 5.0
+feature: jump-history
+screenshot: 05-jump-history.png
+still_at: 2.0
+name: Back and forward
+caption: One step too far? Step back, then forward again.
+move: 0.3 298 38
+click: 0.7 298 38
+move: 2.6 351 38
+click: 3.0 351 38
+```
+
+## Scene variable-hover
+
+The viewer sees the pointer on the parameter `title` in `fn row`. That binding is also used in `ui.label(title)` and `ui.button(title)`. Those uses light up. A different `title` in `header` is another binding, so it stays dark. The parameter does not open the call-path toolbar.
+
+The feature is variable highlight on hover. No keys are pressed. The still is this hover.
+
+Caption: Same name, different bindings. Hover one, and only its uses light up.
+
+```timeline
+id: variable-hover
+duration_s: 3.2
+feature: variable-highlight
+screenshot: 06-variable-hover.png
+still_at: 2.2
+name: Highlight a variable
+caption: Same name, different bindings. Only this one lights up.
+move: 0.4 602 580
+```
+
+## Scene color-labels
+
+The viewer sees a right-click on that same `title`. The menu says Keep highlight and shows nine color boxes. The producer clicks teal. The uses of that binding keep a teal wash after the pointer leaves.
+
+The pointer then right-clicks `hint` on the same line. The producer clicks violet. `title` stays teal and `hint` is violet. The pointer then leaves the menu, and the wash sits for about two seconds so the two colors can be told apart.
+
+The code then scrolls down and back up, about one second each way, with a short pause at the bottom. The colored names travel with the text and are still colored when the view returns. The menu still is taken while the first menu is open. The scene still is taken after the scroll returns, with the menu closed.
+
+The feature is color labeling. The product calls the control Keep highlight. No keys are pressed.
+
+Caption: Pin a color on the name you care about. It stays with that symbol while you scroll.
+
+```timeline
+id: color-labels
+duration_s: 12.0
+feature: color-labels
+screenshot: 07-color-labels.png
+still_at: 11.3
+name: Pin a color
+caption: It stays on that symbol while you scroll.
+right_click: 0.4 602 580
+extra: 07-keep-highlight-menu.png 1.1
+click: 1.6 716 691
+right_click: 3.6 700 580
+click: 4.4 834 691
+move: 5.0 320 460
+scroll: 7.2 down 700 420
+scroll: 7.5 down 700 420
+scroll: 7.8 down 700 420
+scroll: 8.1 down 700 420
+scroll: 8.8 up 700 420
+scroll: 9.1 up 700 420
+scroll: 9.4 up 700 420
+scroll: 9.7 up 700 420
+```
+
+## Scene minimap
+
+The code mini-map is the rail on the right edge of the code. Each hunk is a colored mark on that rail, at least a few pixels tall, and a click on a mark jumps the view to that hunk. The producer waits until the marks are readable, then clicks the lower mark. The view moves to the changed lines at the bottom of `notes`. One click is the whole interaction.
+
+The feature is the mini-map jump. No keys are pressed. After the click, the jumped view stays put for about two seconds. The still is taken after the view has moved.
+
+Caption: A long file, and the change is a small mark. The minimap jumps you there.
+
+```timeline
+id: minimap
+duration_s: 5.0
+feature: minimap
+screenshot: 09-minimap.png
+still_at: 3.6
+name: Minimap
+caption: A long file. The change is a small mark. Jump straight to it.
+move: 0.8 1512 357
+click: 1.4 1512 357
+```
+
+## Scene coming-soon
+
+The viewer sees a full-frame card. The lines are "Explain code, coming soon." and "Deeper AI help is on the way." The producer draws this card over the recording. Reviewable does not have an explain-code action that calls a model, and this scene does not pretend to click one.
+
+The feature is the upcoming LLM work, marked as coming soon. The still is this card. The video has no soundtrack.
+
+Caption: Explain code, coming soon. Deeper AI help is on the way.
+
+```timeline
+id: coming-soon
+duration_s: 4.0
+feature: coming-soon
+screenshot: 08-coming-soon.png
+still_at: 2.0
+name: Explain code, coming soon
+caption: Deeper AI help is on the way.
+card: true
+```

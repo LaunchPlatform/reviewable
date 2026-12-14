@@ -1,8 +1,42 @@
 # Reviewable
 
-A small desktop app for reading a local Git diff. It is a prototype of the stack in [docs/design.md](docs/design.md): Rust, egui, and Tree-sitter. It does not talk to GitHub, GitLab, or the Amendable API, and it does not call a language model.
+<!--
+Placeholder for the demo player. After this merges, edit this file on github.com
+and drag docs/reviewable-demo.mp4 onto the blank line below. Leave the URL
+GitHub inserts on its own line, then delete this comment.
+-->
 
-The Explain panel is a local structural reading of the working tree (kind, name, signature span, enclosing function). Go to definition and "Call path to here" match identifier names. They are not typechecked.
+Makes code review so enjoyable, you'll beg for more.
+
+## Features
+
+- **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
+- **Jump to the call.** Click a path and land on the line that called it.
+- **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
+- **Zen fullscreen.** F fills the screen. Tab opens the two panes, and they stay until you switch back.
+- **Back and forward.** Each tab keeps its own history.
+- **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
+- **Minimap.** On a long file the change is a small mark. Click it to jump there.
+
+## Coming soon
+
+- **Explain code.** Deeper help for a selection. Coming soon.
+- **Ask AI, Wait what, and custom skills.** The labels are in Zen. Coming soon.
+- **GitHub, GitLab, and Amendable.** A review already runs on a local checkout. Connecting a forge is coming soon.
+
+This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.
+
+## Sponsor
+
+Reviewable is built by [Launch Platform LLC](https://launchplatform.com) for
+
+<p align="center">
+  <a href="https://amendable.io"><img src="assets/amendable.png" alt="Amendable" width="280" /></a>
+</p>
+
+[Amendable](https://amendable.io) is Git storage for the AI era. It gives you on-demand repositories, an HTTP API, and a simple web UI for browsing code. Agents and products create repositories when they need them.
+
+The code still has to be read. Reviewable is the desktop app for that reading, and it is open source under the MIT license.
 
 ## Windows
 
