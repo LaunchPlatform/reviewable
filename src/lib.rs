@@ -7,6 +7,7 @@ mod git;
 mod graph;
 mod highlight;
 mod paths;
+mod scope_headers;
 mod search;
 mod shell;
 mod symbols;

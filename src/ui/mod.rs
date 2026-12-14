@@ -25,6 +25,7 @@ mod nav;
 mod notes;
 mod progress;
 mod sidebar;
+mod sticky_scope;
 #[cfg(feature = "storybook")]
 pub mod stories;
 mod tab_bar;
@@ -69,10 +70,12 @@ pub struct ReviewApp {
     code: CodeState,
     index_wait: Option<IndexWait>,
     highlight_wait: Option<HighlightWait>,
+    scope_wait: Option<ScopeWait>,
     minimap_wait: Option<MinimapWait>,
     index_generation: u64,
     analysis_generation: u64,
     highlight_generation: u64,
+    scope_generation: u64,
     minimap_generation: u64,
     minimap_source: Option<MinimapSourceKey>,
     minimap_cancelled_doc: Option<MinimapSourceKey>,
@@ -155,7 +158,7 @@ pub struct ReviewApp {
     nav: nav::NavState,
     /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
     nav_notice: Option<(String, f64)>,
-    /// Brief highlight-and-fade pulse on the current line after switching file views.
+    /// Brief highlight-and-fade pulse on a line after switching views or revealing a scope.
     nav_line_pulse: Option<NavLinePulse>,
     /// Arrival flash for the current-line border. It eases to a quieter outline.
     line_border_fade: Option<LineBorderFade>,
@@ -621,6 +624,35 @@ struct FileHighlights {
     old_side: Option<std::sync::Arc<Highlighted>>,
 }
 
+struct ScopeWait {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<ScopeDone>,
+}
+
+struct ScopeJob {
+    generation: u64,
+    root: PathBuf,
+    path: String,
+    base: String,
+    review: String,
+    three_dot: bool,
+    file_lines: Option<std::sync::Arc<[String]>>,
+}
+
+struct ScopeDone {
+    generation: u64,
+    path: String,
+    base: String,
+    review: String,
+    file_lines: Option<std::sync::Arc<[String]>>,
+    scopes: crate::scope_headers::SideScopes,
+}
+
+struct ScopeCache {
+    path: String,
+    scopes: crate::scope_headers::SideScopes,
+}
+
 enum MinimapUpdate {
     Slow,
     Done(minimap::MinimapData),
@@ -818,6 +850,7 @@ struct Session {
     center: Center,
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
+    scope_cache: Option<ScopeCache>,
     minimap: Option<minimap::MinimapData>,
     highlight_line: Option<u32>,
     /// Active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) for `highlight_line`.
@@ -1271,6 +1304,8 @@ struct CodeState {
     /// Animated split width for this frame. `None` follows the layout being
     /// painted, so a direct `paint_center` call draws the resting panes.
     split_reveal: Option<f32>,
+    /// Pinned scope stack from the last frame. A wheel over it still scrolls the code.
+    sticky_rect: Option<egui::Rect>,
 }
 
 struct JumpMotion {
@@ -1492,6 +1527,15 @@ enum Cmd {
     },
     /// Scroll smoothly to a 1-based viewport row (e.g. clicking the mini-map track).
     ScrollToRow(u32),
+    /// Scroll to a 1-based viewport row and flash `line` until the highlight fades.
+    ///
+    /// `side` is `Some(0)` for the left split pane, `Some(1)` for the right, and
+    /// `None` for a file or a unified row.
+    RevealScope {
+        row: u32,
+        line: u32,
+        side: Option<u8>,
+    },
     /// Scrub directly to a normalized vertical position (`0.0..=1.0`) while dragging the mini-map.
     ScrubMinimap(f32),
     /// Cancel in-flight asynchronous mini-map generation.

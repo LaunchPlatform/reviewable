@@ -11,6 +11,9 @@ use crate::ui::FileHighlights;
 use crate::ui::HighlightDone;
 use crate::ui::HighlightJob;
 use crate::ui::HighlightWait;
+use crate::ui::ScopeDone;
+use crate::ui::ScopeJob;
+use crate::ui::ScopeWait;
 
 pub(super) fn wake_ui(notify: &OnceLock<egui::Context>) {
     if let Some(ctx) = notify.get() {
@@ -217,7 +220,11 @@ pub(super) fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<Hi
             old_side: None,
         });
     }
-    let new_side = crate::git::show_blob(&job.root, &job.review, &job.path)
+    let new_blob = crate::git::show_blob(&job.root, &job.review, &job.path);
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let new_side = new_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|text| crate::highlight::highlight_source(&job.path, &text))
         .map(Arc::new);
@@ -233,7 +240,11 @@ pub(super) fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<Hi
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let old_side = crate::git::show_blob(&job.root, &old_rev, &job.path)
+    let old_blob = crate::git::show_blob(&job.root, &old_rev, &job.path);
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let old_side = old_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|text| crate::highlight::highlight_source(&job.path, &text))
         .map(Arc::new);
@@ -248,6 +259,67 @@ pub(super) fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<Hi
         file_lines: None,
         new_side,
         old_side,
+    })
+}
+
+pub(super) fn run_scopes(job: ScopeJob, cancel: &AtomicBool) -> Option<ScopeDone> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    if let Some(lines) = job.file_lines {
+        let text = join_lines(&lines);
+        let file = crate::scope_headers::scan_file_with(&job.path, &text, cancel)?;
+        return Some(ScopeDone {
+            generation: job.generation,
+            path: job.path,
+            base: job.base,
+            review: job.review,
+            file_lines: Some(lines),
+            scopes: crate::scope_headers::SideScopes {
+                file,
+                ..crate::scope_headers::SideScopes::default()
+            },
+        });
+    }
+    let new_blob = crate::git::show_blob(&job.root, &job.review, &job.path);
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let new_scopes = match new_blob.as_deref() {
+        Some(text) => crate::scope_headers::scan_file_with(&job.path, text, cancel)?,
+        None => Vec::new(),
+    };
+    let old_rev = if job.three_dot {
+        crate::git::merge_base_commit(&job.root, &job.base, &job.review)
+            .unwrap_or_else(|| job.base.clone())
+    } else {
+        job.base.clone()
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let old_blob = crate::git::show_blob(&job.root, &old_rev, &job.path);
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let old_scopes = match old_blob.as_deref() {
+        Some(text) => crate::scope_headers::scan_file_with(&job.path, text, cancel)?,
+        None => Vec::new(),
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(ScopeDone {
+        generation: job.generation,
+        path: job.path,
+        base: job.base,
+        review: job.review,
+        file_lines: None,
+        scopes: crate::scope_headers::SideScopes {
+            new: new_scopes,
+            old: old_scopes,
+            ..crate::scope_headers::SideScopes::default()
+        },
     })
 }
 
@@ -1883,8 +1955,121 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    pub(super) fn poll_scopes(&mut self, ctx: &egui::Context) {
+        let received = {
+            let Some(wait) = &self.scope_wait else {
+                return;
+            };
+            wait.rx.try_recv()
+        };
+        match received {
+            Ok(done) => {
+                self.scope_wait = None;
+                self.store_scopes(done);
+                ctx.request_repaint();
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.scope_wait = None;
+            }
+        }
+    }
+
+    pub(in crate::ui) fn stop_scope_scan(&mut self) {
+        if let Some(wait) = self.scope_wait.take() {
+            wait.cancel.store(true, Ordering::Relaxed);
+        }
+        self.scope_generation = self.scope_generation.saturating_add(1);
+        if let Some(session) = &mut self.session {
+            session.scope_cache = None;
+        }
+    }
+
+    pub(super) fn store_scopes(&mut self, done: ScopeDone) {
+        if done.generation != self.scope_generation {
+            return;
+        }
+        let Some(session) = &self.session else {
+            return;
+        };
+        let target_matches = match (&done.file_lines, &session.center) {
+            (Some(expected_lines), Center::File { path, lines, .. }) => {
+                path == &done.path && Arc::ptr_eq(lines, expected_lines)
+            }
+            (None, Center::Diff { path, .. }) => {
+                path == &done.path
+                    && session.diff_base == done.base
+                    && session.diff_review == done.review
+            }
+            _ => false,
+        };
+        if !target_matches {
+            return;
+        }
+        if let Some(session) = &mut self.session {
+            session.scope_cache = Some(crate::ui::ScopeCache {
+                path: done.path,
+                scopes: done.scopes,
+            });
+        }
+    }
+
+    pub(super) fn start_scopes(&mut self) {
+        self.stop_scope_scan();
+        let Some(mut job) = self.prepare_scopes() else {
+            return;
+        };
+        job.generation = self.scope_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let notify = Arc::clone(&self.repaint_ctx);
+        match std::thread::Builder::new()
+            .name("reviewable-scopes".to_owned())
+            .spawn(move || {
+                if let Some(done) = run_scopes(job, &worker_cancel) {
+                    let _ = tx.send(done);
+                }
+                wake_ui(&notify);
+            }) {
+            Ok(_) => {
+                self.scope_wait = Some(ScopeWait { cancel, rx });
+            }
+            Err(err) => {
+                self.scope_wait = None;
+                self.error = Some(format!("Could not start scope scan: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn prepare_scopes(&self) -> Option<ScopeJob> {
+        let session = self.session.as_ref()?;
+        match &session.center {
+            Center::Diff { path, .. } => Some(ScopeJob {
+                generation: 0,
+                root: session.root.clone(),
+                path: path.clone(),
+                base: session.diff_base.clone(),
+                review: session.diff_review.clone(),
+                three_dot: session.three_dot,
+                file_lines: None,
+            }),
+            Center::File { path, lines, .. } if !lines.is_empty() => Some(ScopeJob {
+                generation: 0,
+                root: session.root.clone(),
+                path: path.clone(),
+                base: session.diff_base.clone(),
+                review: session.diff_review.clone(),
+                three_dot: session.three_dot,
+                file_lines: Some(Arc::clone(lines)),
+            }),
+            Center::None | Center::File { .. } => None,
+        }
+    }
+
     pub(super) fn start_highlight(&mut self) {
         self.cancel_highlight();
+        self.start_scopes();
         let prepared = self.prepare_highlight();
         let Some(mut job) = prepared else {
             if let Some(session) = &mut self.session {
@@ -2055,6 +2240,7 @@ mod tests {
     use crate::test_support::TempDir;
     use crate::test_support::git;
     use crate::ui::HighlightJob;
+    use crate::ui::ScopeJob;
 
     use super::run_highlight;
 
@@ -2064,6 +2250,18 @@ mod tests {
 
     fn job(root: &Path, range: DiffRange, file_lines: Option<Arc<[String]>>) -> HighlightJob {
         HighlightJob {
+            generation: 7,
+            root: root.to_path_buf(),
+            path: "lib.rs".to_owned(),
+            base: "main".to_owned(),
+            review: "feature".to_owned(),
+            three_dot: matches!(range, DiffRange::ThreeDot),
+            file_lines,
+        }
+    }
+
+    fn scope_job(root: &Path, range: DiffRange, file_lines: Option<Arc<[String]>>) -> ScopeJob {
+        ScopeJob {
             generation: 7,
             root: root.to_path_buf(),
             path: "lib.rs".to_owned(),
@@ -2127,6 +2325,79 @@ mod tests {
             done.new_side.as_deref(),
             crate::highlight::highlight_source("lib.rs", "fn unsaved() {}").as_ref()
         );
+    }
+
+    #[test]
+    fn a_scope_scan_is_not_gated_on_highlighting() {
+        use crate::symbols::SymbolIndex;
+        use crate::ui::Center;
+        use crate::ui::ReviewApp;
+
+        let temp = diverged();
+        let cancel = AtomicBool::new(false);
+        let done = super::run_scopes(scope_job(&temp, DiffRange::ThreeDot, None), &cancel)
+            .expect("un-cancelled scope scan completes");
+        assert!(
+            done.scopes
+                .new
+                .iter()
+                .any(|scope| scope.label.contains("fn feature"))
+        );
+        assert!(
+            done.scopes
+                .old
+                .iter()
+                .any(|scope| scope.label.contains("fn shared"))
+        );
+        assert!(
+            done.scopes
+                .old
+                .iter()
+                .all(|scope| !scope.label.contains("fn feature"))
+        );
+
+        let lines: Arc<[String]> = Arc::from([
+            "namespace company {".to_owned(),
+            "void draw() {".to_owned(),
+            "  int n = 1;".to_owned(),
+            "}".to_owned(),
+            "}".to_owned(),
+        ]);
+        let mut cpp = scope_job(&temp, DiffRange::ThreeDot, Some(Arc::clone(&lines)));
+        cpp.path = "widget.cpp".to_owned();
+        let scanned = super::run_scopes(cpp, &cancel).expect("cpp scopes");
+        assert!(
+            scanned
+                .scopes
+                .file
+                .iter()
+                .any(|scope| scope.label.contains("void draw")),
+            "a language without a highlight query still gets pins, got {:?}",
+            scanned.scopes.file
+        );
+
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            temp.to_path_buf(),
+            SymbolIndex::default(),
+            "widget.cpp",
+            "void draw() {}\n",
+        ));
+        let session = app.session.as_mut().expect("session");
+        session.center = Center::file(
+            "widget.cpp".to_owned(),
+            lines,
+            crate::ui::FileExtent::Truncated,
+        );
+        assert!(
+            app.prepare_highlight().is_none(),
+            "truncated C++ is not highlighted"
+        );
+        let queued = app
+            .prepare_scopes()
+            .expect("truncated text still queues a scan");
+        assert!(queued.file_lines.is_some());
+        assert_eq!(queued.path, "widget.cpp");
     }
 
     #[test]

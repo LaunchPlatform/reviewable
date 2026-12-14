@@ -1891,6 +1891,37 @@ mod tests {
     }
 
     #[test]
+    fn revealing_a_scope_scrolls_to_the_row_and_flashes_the_line() {
+        let mut app = test_app();
+        app.frame_time = 4.0;
+        app.apply(crate::ui::Cmd::RevealScope {
+            row: 12,
+            line: 40,
+            side: Some(1),
+        });
+        assert_eq!(
+            app.code.pending_minimap_scroll,
+            Some(crate::ui::PendingMinimapScroll::Row(12))
+        );
+        let pulse = app.nav_line_pulse.expect("scope click starts a flash");
+        assert_eq!(pulse.line, 40);
+        assert_eq!(pulse.side, Some(1));
+        assert_eq!(pulse.started, 4.0);
+        assert_eq!(super::nav_line_pulse_intensity(pulse, 4.0), 1.0);
+        assert_eq!(
+            super::nav_line_pulse_intensity(pulse, 4.0 + super::VIEW_SWITCH_PULSE_SECS + 0.05),
+            0.0
+        );
+
+        app.nav_line_pulse = None;
+        app.apply(crate::ui::Cmd::ScrollToRow(3));
+        assert!(
+            app.nav_line_pulse.is_none(),
+            "a plain row scroll does not flash"
+        );
+    }
+
+    #[test]
     fn current_line_border_flashes_then_fades_to_rest() {
         let ctx = egui::Context::default();
         let mut app = test_app();

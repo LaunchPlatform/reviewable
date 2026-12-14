@@ -167,6 +167,12 @@ fn paint_nav_line_pulse(
         return;
     }
     let level = intensity.clamp(0.0, 1.0);
+    let wash = super::super::kit::clamped_u8(level * 130.0);
+    painter.rect_filled(
+        ctx.span_rect,
+        0.0,
+        egui::Color32::from_rgba_unmultiplied(150, 205, 255, wash),
+    );
     let alpha = super::super::kit::clamped_u8(90.0 + level * 165.0);
     painter.rect_stroke(
         ctx.span_rect,
@@ -836,7 +842,7 @@ fn menu_offers_call_path(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool
     )
 }
 
-pub(super) fn code_job(
+pub(in crate::ui) fn code_job(
     text: &str,
     tokens: &[TokenSpan],
     fallback: egui::Color32,

@@ -110,10 +110,12 @@ impl super::ReviewApp {
             code: CodeState::default(),
             index_wait: None,
             highlight_wait: None,
+            scope_wait: None,
             minimap_wait: None,
             index_generation: 0,
             analysis_generation: 0,
             highlight_generation: 0,
+            scope_generation: 0,
             minimap_generation: 0,
             minimap_source: None,
             minimap_cancelled_doc: None,
@@ -1108,12 +1110,23 @@ impl super::ReviewApp {
                         open_list: &mut self.note_flags.open,
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
+                    find_bar: self.find.bar_rect(),
                     minimap_load_state,
                     chrome,
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
         });
+        self.keep_split_layout(mode, divider, track);
+        (hit, editor_symbol)
+    }
+
+    fn keep_split_layout(
+        &mut self,
+        mode: DiffMode,
+        divider: Option<egui::Rect>,
+        track: Option<egui::Rect>,
+    ) {
         if self.diff_mode != mode {
             self.preserve_position_after_mode_button(mode);
             self.sync_minimap();
@@ -1125,7 +1138,6 @@ impl super::ReviewApp {
             self.split_divider = None;
             self.split_track = None;
         }
-        (hit, editor_symbol)
     }
 
     /// Zen Fullscreen is the code rows alone. Every other layout keeps the tab and hunk bar.
@@ -1374,6 +1386,7 @@ impl super::ReviewApp {
         self.poll_index(ctx);
         self.poll_analysis(ctx);
         self.poll_highlight(ctx);
+        self.poll_scopes(ctx);
         self.poll_minimap(ctx);
         self.poll_cli(ctx);
         self.poll_commits(ctx);
@@ -1868,6 +1881,7 @@ fn paint_washes(
                     open_list: &mut app.note_flags.open,
                 },
                 hover_bar: None,
+                find_bar: None,
                 minimap_load_state: super::minimap::MinimapLoadState::Idle,
                 hunk_flash: 0.0,
                 minimap_flash_line: 0,

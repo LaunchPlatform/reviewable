@@ -11,13 +11,13 @@ pub(super) fn code_scroll_after_wheel(
     offset: egui::Vec2,
     delta: egui::Vec2,
     pointer: egui::Pos2,
-    toolbar: egui::Rect,
+    overlays: &[egui::Rect],
     scrollbars: &[egui::Rect],
 ) -> egui::Vec2 {
     if scrollbars.iter().any(|bar| bar.contains(pointer)) {
         return offset;
     }
-    if toolbar.contains(pointer) {
+    if overlays.iter().any(|overlay| overlay.contains(pointer)) {
         return offset - delta;
     }
     offset
@@ -43,10 +43,12 @@ fn scrollbar_rects(viewport: Option<egui::Rect>, width: f32) -> Vec<egui::Rect> 
 pub(super) fn toolbar_scroll_offset(
     ui: &egui::Ui,
     scroll_id: egui::Id,
-    toolbar: Option<egui::Rect>,
+    overlays: &[egui::Rect],
     prior_viewport: Option<egui::Rect>,
 ) -> Option<egui::Vec2> {
-    let toolbar = toolbar?;
+    if overlays.is_empty() {
+        return None;
+    }
     let pointer = ui.input(|input| input.pointer.hover_pos())?;
     let delta = ui.input(|input| input.smooth_scroll_delta);
     if delta == egui::Vec2::ZERO {
@@ -55,7 +57,7 @@ pub(super) fn toolbar_scroll_offset(
     let offset = egui::scroll_area::State::load(ui.ctx(), scroll_id)
         .map_or(egui::Vec2::ZERO, |state| state.unclamped_offset());
     let bars = scrollbar_rects(prior_viewport, ui.spacing().scroll.bar_width);
-    let next = code_scroll_after_wheel(offset, delta, pointer, toolbar, &bars);
+    let next = code_scroll_after_wheel(offset, delta, pointer, overlays, &bars);
     (next != offset).then_some(next)
 }
 
@@ -66,5 +68,7 @@ pub(super) fn toolbar_scroll_offset(
 #[derive(Clone, Copy)]
 pub(super) struct CodeWheel {
     pub(super) hover_bar: Option<egui::Rect>,
+    /// Pinned scope stack from the previous frame.
+    pub(super) sticky: Option<egui::Rect>,
     pub(super) prior_viewport: Option<egui::Rect>,
 }

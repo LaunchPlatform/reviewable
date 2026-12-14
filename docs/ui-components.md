@@ -16,6 +16,7 @@ src/ui/minimap/            async code mini-map rail (single or dual split bars) 
 src/ui/find/               find bar: search engine, FindState reducer, bar widget
 src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
+src/ui/sticky_scope.rs     pinned scope names over the code viewport
 src/ui/explain.rs          Explain panel, ExplainUiState, the change classifiers
 src/ui/call_path.rs        call-path diagram and path rows, CallPathView
 src/ui/notes.rs            notes window, inline note blocks
@@ -56,6 +57,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
 | Navigation map (`nav::show`) | `NavMapModel` from `NavState::model` | `NavMapReport` (`NavMapEvent::Key`, rect, hover) | Interactive sandbox; Hunk view; Visual line selection; Selection actions; Branches and commits |
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous }` | `HoverToolbarReport { rect, event: CallPath }` | Above the name; Below the name at the top edge |
+| Sticky scopes (`sticky_scope::show`) | `StickyScopeProps { viewport, lines, text_inset, row_height, avoid }` | `StickyScopeReport { rect, event: Activate { index } }` | Three innermost scopes |
 | Explain (`explain::show`) | `ExplainUiState`, `ExplainProps`, `ExplainRepo` | `ExplainReport` (`ExplainEvent`s, node hover) | Empty; Single; Stacked; Expanded; With graph; Many definitions |
 | Call path (`call_path::show`) | `CallPathProps { view: &CallPathView, editor_symbol }` | `CallPathReport` (`CallPathEvent::{Open, CycleEdge}`, node hover) | One caller; Several paths; Shared edge; Recursive visit; No callers; Scan stopped early |
 | Notes window (`notes::notes_window`) | `&[Note]` | `NotesEvent::{MarkSubmitted, Close}` | Notes window; Empty notes window |
