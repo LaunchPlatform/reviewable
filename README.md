@@ -1,6 +1,8 @@
 # Reviewable
 
-![Call path to here, pinned highlight colors, and the nav map.](docs/readme-hero.png)
+[![Call path to here, pinned highlight colors, and the nav map.](docs/readme-hero.png)](docs/reviewable-demo.mp4)
+
+[Watch the demo](docs/reviewable-demo.mp4)
 
 Makes code review so enjoyable, you'll beg for more.
 
@@ -21,6 +23,18 @@ Makes code review so enjoyable, you'll beg for more.
 - **GitHub, GitLab, and Amendable.** A review already runs on a local checkout. Connecting a forge is coming soon.
 
 This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.
+
+## Sponsor
+
+Reviewable is built by [Launch Platform LLC](https://launchplatform.com) for
+
+<p align="center">
+  <a href="https://amendable.io"><img src="assets/amendable.png" alt="Amendable" width="280" /></a>
+</p>
+
+[Amendable](https://amendable.io) is Git storage for the AI era. It gives you on-demand repositories, an HTTP API, and a simple web UI for browsing code. Agents and products create repositories when they need them.
+
+The code still has to be read. Reviewable is the desktop app for that reading, and it is open source under the MIT license.
 
 ## Windows
 
