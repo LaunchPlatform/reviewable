@@ -278,9 +278,6 @@ fn paint_center_body(
                 ui.label(note);
             }
             let diff_layout = if mode == DiffMode::Split {
-                if env.chrome == CenterChrome::Full {
-                    ui.label("Base on the left. Change on the right.");
-                }
                 crate::diff::DiffLayout::Split
             } else {
                 crate::diff::DiffLayout::Unified
