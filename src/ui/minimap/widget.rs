@@ -80,11 +80,58 @@ fn color_active_stroke() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(255, 255, 255, 185)
 }
 
-/// Total rail width in points for `mode`.
+/// Total rail width in points for a resting `mode`.
 pub(in crate::ui) fn widget_width(mode: MinimapMode) -> f32 {
-    match mode {
-        MinimapMode::Single => OUTER_PAD_X * 2.0 + SINGLE_BAR_WIDTH,
-        MinimapMode::Split => OUTER_PAD_X * 2.0 + SPLIT_BAR_WIDTH * 2.0 + SPLIT_BAR_GAP,
+    rail_width(mode.resting_reveal())
+}
+
+/// Rail width while the split bars are opening or closing.
+///
+/// `0.0` is the single bar. `1.0` is the resting pair. Above `1.0` the base
+/// bar borrows a little of the change bar, matching the code panes.
+pub(in crate::ui) fn rail_width(reveal: f32) -> f32 {
+    let columns = bar_columns(reveal);
+    OUTER_PAD_X * 2.0 + columns.left + columns.gap + columns.right
+}
+
+struct BarColumns {
+    left: f32,
+    gap: f32,
+    right: f32,
+}
+
+/// Base bar, gap, and change bar inside the rail.
+///
+/// A closed reveal gives the whole track to the change bar. Opening grows the
+/// base bar and the gap, and narrows the change bar to its split width.
+fn bar_columns(reveal: f32) -> BarColumns {
+    let reveal = if reveal.is_finite() {
+        reveal.max(0.0)
+    } else {
+        0.0
+    };
+    if reveal <= f32::EPSILON {
+        return BarColumns {
+            left: 0.0,
+            gap: 0.0,
+            right: SINGLE_BAR_WIDTH,
+        };
+    }
+    if reveal <= 1.0 {
+        return BarColumns {
+            left: SPLIT_BAR_WIDTH * reveal,
+            gap: SPLIT_BAR_GAP * reveal,
+            right: SINGLE_BAR_WIDTH + (SPLIT_BAR_WIDTH - SINGLE_BAR_WIDTH) * reveal,
+        };
+    }
+    let extra = SPLIT_BAR_WIDTH * (reveal - 1.0);
+    let min_right = 12.0_f32.min(SPLIT_BAR_WIDTH);
+    let room = (SPLIT_BAR_WIDTH - min_right).max(0.0);
+    let grow = extra.min(room);
+    BarColumns {
+        left: SPLIT_BAR_WIDTH + grow,
+        gap: SPLIT_BAR_GAP,
+        right: SPLIT_BAR_WIDTH - grow,
     }
 }
 
@@ -105,7 +152,8 @@ pub(in crate::ui) struct MinimapViewport {
 
 /// Borrowed inputs for [`show`].
 pub(in crate::ui) struct MinimapProps<'a> {
-    pub(in crate::ui) mode: MinimapMode,
+    /// `0.0` is one bar. `1.0` is the resting split pair. The open curve may pass `1.0`.
+    pub(in crate::ui) reveal: f32,
     pub(in crate::ui) data: Option<&'a MinimapData>,
     pub(in crate::ui) load_state: MinimapLoadState,
     pub(in crate::ui) viewport: Option<MinimapViewport>,
@@ -179,7 +227,7 @@ pub(in crate::ui) fn show(
     if available.width() < 8.0 || available.height() < 8.0 {
         return None;
     }
-    let width = widget_width(props.mode).min(available.width());
+    let width = rail_width(props.reveal).min(available.width());
     let rail_rect =
         egui::Rect::from_min_size(available.left_top(), egui::vec2(width, available.height()));
     let painter = ui.painter_at(rail_rect);
@@ -238,8 +286,12 @@ fn paint_minimap_content(
         egui::vec2(track_rect.width(), content_h),
     );
 
-    let bar_rects = split_bar_rects(content_rect, data.bars.len());
-    if data.bars.len() == 2 {
+    let bar_count = match data.mode {
+        MinimapMode::Single => 1,
+        MinimapMode::Split => 2,
+    };
+    let bar_rects = bar_rects(content_rect, props.reveal, bar_count);
+    if bar_rects.len() == 2 && bar_rects[0].width() > 0.5 {
         let divider_x = f32::midpoint(bar_rects[0].right(), bar_rects[1].left());
         painter.vline(
             divider_x,
@@ -265,6 +317,9 @@ fn paint_minimap_content(
     let mut clicked_hunk: Option<&MinimapHunk> = None;
 
     for (bar_index, (bar_rect, bar)) in bar_rects.iter().zip(&data.bars).enumerate() {
+        if bar_rect.width() < 1.0 {
+            continue;
+        }
         let laid = layout_hunk_rects(
             &bar.hunks,
             data.total_rows,
@@ -309,7 +364,7 @@ fn paint_minimap_content(
     }
 
     if let Some((bar_index, hunk)) = hovered_hunk {
-        let side_label = if data.bars.len() == 2 {
+        let side_label = if data.mode == MinimapMode::Split {
             if bar_index == 0 {
                 "Base · "
             } else {
@@ -414,22 +469,25 @@ fn paint_viewport_lens(
     );
 }
 
-fn split_bar_rects(content_rect: egui::Rect, bar_count: usize) -> Vec<egui::Rect> {
-    if bar_count <= 1 {
-        return vec![content_rect];
-    }
-    let gap = SPLIT_BAR_GAP.min((content_rect.width() - 4.0).max(0.0));
-    let each_w = ((content_rect.width() - gap) * 0.5).max(1.0);
-    let left = egui::Rect::from_min_size(
-        content_rect.left_top(),
-        egui::vec2(each_w, content_rect.height()),
-    );
+fn bar_rects(content_rect: egui::Rect, reveal: f32, bar_count: usize) -> Vec<egui::Rect> {
+    let columns = bar_columns(reveal);
+    let natural = (columns.left + columns.gap + columns.right).max(1.0);
+    let scale = content_rect.width() / natural;
+    let left_w = columns.left * scale;
+    let gap = columns.gap * scale;
     let right = egui::Rect::from_min_size(
-        egui::pos2(left.right() + gap, content_rect.top()),
+        egui::pos2(content_rect.left() + left_w + gap, content_rect.top()),
         egui::vec2(
-            (content_rect.right() - (left.right() + gap)).max(1.0),
+            (content_rect.width() - left_w - gap).max(0.0),
             content_rect.height(),
         ),
+    );
+    if bar_count <= 1 {
+        return vec![right];
+    }
+    let left = egui::Rect::from_min_size(
+        content_rect.left_top(),
+        egui::vec2(left_w, content_rect.height()),
     );
     vec![left, right]
 }
@@ -459,6 +517,7 @@ fn paint_bar(
     hovered_hunk_index: Option<usize>,
     arrival: HunkArrival,
 ) {
+    let painter = &painter.with_clip_rect(bar_rect);
     let gutter = deletion_gutter(&bar.hunks);
     let stripe_w = if bar.hunks.is_empty() {
         0.0
@@ -764,8 +823,12 @@ mod tests {
     use super::MinimapTextureCache;
     use super::MinimapViewport;
     use super::OUTER_PAD_X;
+    use super::SINGLE_BAR_WIDTH;
     use super::SPLIT_BAR_GAP;
     use super::SPLIT_BAR_WIDTH;
+    use super::bar_columns;
+    use super::bar_rects;
+    use super::rail_width;
     use super::show;
     use super::widget_width;
     use crate::ui::minimap::model::MIN_HUNK_HEIGHT;
@@ -830,6 +893,57 @@ mod tests {
     }
 
     #[test]
+    fn bar_columns_follow_the_split_reveal() {
+        let closed = bar_columns(0.0);
+        assert_eq!(closed.left, 0.0);
+        assert_eq!(closed.gap, 0.0);
+        assert_eq!(closed.right, SINGLE_BAR_WIDTH);
+        assert!((rail_width(0.0) - widget_width(MinimapMode::Single)).abs() < 0.01);
+
+        let mid = bar_columns(0.5);
+        assert!((mid.left - SPLIT_BAR_WIDTH * 0.5).abs() < 0.01);
+        assert!((mid.gap - SPLIT_BAR_GAP * 0.5).abs() < 0.01);
+        let mid_right = SINGLE_BAR_WIDTH + (SPLIT_BAR_WIDTH - SINGLE_BAR_WIDTH) * 0.5;
+        assert!((mid.right - mid_right).abs() < 0.01);
+        let sum = mid.left + mid.gap + mid.right;
+        let grown =
+            SINGLE_BAR_WIDTH + (SPLIT_BAR_WIDTH * 2.0 + SPLIT_BAR_GAP - SINGLE_BAR_WIDTH) * 0.5;
+        assert!((sum - grown).abs() < 0.01);
+
+        let open = bar_columns(1.0);
+        assert!((open.left - SPLIT_BAR_WIDTH).abs() < 0.01);
+        assert!((open.right - SPLIT_BAR_WIDTH).abs() < 0.01);
+        assert!((open.gap - SPLIT_BAR_GAP).abs() < 0.01);
+        assert!((rail_width(1.0) - widget_width(MinimapMode::Split)).abs() < 0.01);
+
+        let over = bar_columns(1.07);
+        assert!(over.left > open.left);
+        assert!(over.right < open.right);
+        assert!(over.right >= 12.0);
+        assert!((over.gap - open.gap).abs() < 0.01);
+        let open_sum = open.left + open.gap + open.right;
+        let over_sum = over.left + over.gap + over.right;
+        assert!(
+            (open_sum - over_sum).abs() < 0.01,
+            "the overshoot borrows inside the same track"
+        );
+
+        let track = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(sum, 80.0));
+        let one = bar_rects(track, 0.5, 1);
+        assert_eq!(one.len(), 1);
+        assert!(
+            one[0].left() > mid.left,
+            "one bar stays in the change column while the base slot opens"
+        );
+        let two = bar_rects(track, 0.5, 2);
+        assert!(two[0].width() > 8.0);
+        assert!(two[1].left() > two[0].right());
+        let shut = bar_rects(track, 0.0, 2);
+        assert!(shut[0].width() < 1.0);
+        assert!((shut[1].width() - track.width()).abs() < 0.5);
+    }
+
+    #[test]
     fn clicking_tiny_hunk_in_large_unified_diff_jumps_to_that_hunk() {
         let mut diff = String::from("@@ -1,1200 +1,1201 @@\n");
         for i in 0..600 {
@@ -872,7 +986,7 @@ mod tests {
         );
 
         let props = MinimapProps {
-            mode: MinimapMode::Single,
+            reveal: MinimapMode::Single.resting_reveal(),
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
             viewport: Some(MinimapViewport {
@@ -942,7 +1056,7 @@ mod tests {
         );
 
         let props = MinimapProps {
-            mode: MinimapMode::Split,
+            reveal: MinimapMode::Split.resting_reveal(),
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
             viewport: None,
@@ -1001,7 +1115,7 @@ mod tests {
             egui::vec2(widget_width(MinimapMode::Single), 500.0),
         );
         let props = MinimapProps {
-            mode: MinimapMode::Single,
+            reveal: MinimapMode::Single.resting_reveal(),
             data: Some(&data),
             load_state: MinimapLoadState::Idle,
             viewport: None,
@@ -1022,7 +1136,7 @@ mod tests {
         let width = widget_width(MinimapMode::Single);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 300.0));
         let props = MinimapProps {
-            mode: MinimapMode::Single,
+            reveal: MinimapMode::Single.resting_reveal(),
             data: None,
             load_state: MinimapLoadState::Loading,
             viewport: None,
