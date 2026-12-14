@@ -1,7 +1,7 @@
 # Reviewable
 
 
-https://github.com/user-attachments/assets/c90d6084-8640-4036-9269-0d89783d6634
+<video src="https://github.com/user-attachments/assets/c90d6084-8640-4036-9269-0d89783d6634" width="100%" autoplay loop muted playsinline></video>
 
 
 Makes code review so enjoyable, you'll beg for more.
