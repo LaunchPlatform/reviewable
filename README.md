@@ -1,8 +1,10 @@
 # Reviewable
 
-[![Call path to here, pinned highlight colors, and the nav map.](docs/readme-hero.png)](docs/reviewable-demo.mp4)
-
-[Watch the demo](docs/reviewable-demo.mp4)
+<!--
+Placeholder for the demo player. After this merges, edit this file on github.com
+and drag docs/reviewable-demo.mp4 onto the blank line below. Leave the URL
+GitHub inserts on its own line, then delete this comment.
+-->
 
 Makes code review so enjoyable, you'll beg for more.
 
