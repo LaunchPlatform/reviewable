@@ -33,6 +33,10 @@ const NOTICE_SECS: f64 = 4.0;
 const VIEW_SWITCH_PULSE_SECS: f64 = 0.95;
 /// Fraction of `VIEW_SWITCH_PULSE_SECS` held at peak brightness before smoothly fading out.
 const VIEW_SWITCH_PULSE_HOLD: f64 = 0.16;
+/// How long the current-line flash stays up before the row tint is gone.
+const LINE_BORDER_FADE_SECS: f64 = 1.15;
+/// Fraction of [`LINE_BORDER_FADE_SECS`] held at full brightness before the fade.
+const LINE_BORDER_FADE_HOLD: f64 = 0.2;
 /// How long a navigated hunk stays lit on the mini-map before the highlight is gone.
 const MINIMAP_HUNK_FLASH_SECS: f64 = 0.8;
 /// Fraction of [`MINIMAP_HUNK_FLASH_SECS`] held at full brightness before the fade.
@@ -363,6 +367,11 @@ fn take_zen_toggle_shortcut(ctx: &egui::Context) -> bool {
 /// holds full brightness briefly so the eye locks onto the line, then smoothly eases out to zero.
 fn nav_line_pulse_intensity(pulse: crate::ui::NavLinePulse, now: f64) -> f32 {
     held_fade(pulse.started, pulse.duration, VIEW_SWITCH_PULSE_HOLD, now)
+}
+
+/// Extra brightness on the current-line border. `1` is the arrival flash; `0` is the resting outline.
+fn line_border_emphasis(started: f64, now: f64) -> f32 {
+    held_fade(started, LINE_BORDER_FADE_SECS, LINE_BORDER_FADE_HOLD, now)
 }
 
 fn minimap_hunk_flash_intensity(flash: crate::ui::MinimapHunkFlash, now: f64) -> f32 {
@@ -710,6 +719,53 @@ impl crate::ui::ReviewApp {
         }
         ctx.request_repaint();
         Some((pulse.side, pulse.line, intensity))
+    }
+
+    /// Brightness above the resting outline for the current line.
+    ///
+    /// Landing on a line, jumping, or switching views restarts a short hold, then the
+    /// border eases down. The outline stays, quieter, after the flash is gone.
+    pub(super) fn line_border_arrival(&mut self, ctx: &egui::Context) -> f32 {
+        let current = self.session.as_ref().and_then(|session| {
+            session
+                .highlight_line
+                .map(|line| (line, session.highlight_side))
+        });
+        let Some((line, side)) = current else {
+            self.line_border_fade = None;
+            return 0.0;
+        };
+        let now = ctx.input(|input| input.time);
+        let restart = match self.line_border_fade {
+            None => true,
+            Some(fade) => {
+                fade.line != line
+                    || fade.side != side
+                    || self
+                        .jump
+                        .as_ref()
+                        .is_some_and(|jump| jump.started > fade.started)
+                    || self
+                        .nav_line_pulse
+                        .as_ref()
+                        .is_some_and(|pulse| pulse.started > fade.started)
+            }
+        };
+        if restart {
+            self.line_border_fade = Some(crate::ui::LineBorderFade {
+                line,
+                side,
+                started: now,
+            });
+        }
+        let Some(fade) = self.line_border_fade else {
+            return 0.0;
+        };
+        let emphasis = line_border_emphasis(fade.started, now);
+        if emphasis > 0.0 {
+            ctx.request_repaint();
+        }
+        emphasis
     }
 
     /// Lights `line` on the mini-map. The highlight holds, then fades out.
@@ -1142,6 +1198,7 @@ impl crate::ui::ReviewApp {
             } else {
                 self.nav.clear_file_cursor();
                 self.nav_line_pulse = None;
+                self.line_border_fade = None;
             }
             return;
         }
@@ -1181,6 +1238,7 @@ impl crate::ui::ReviewApp {
                 session.land_name.clear();
             }
             self.nav_line_pulse = None;
+            self.line_border_fade = None;
         }
         // Split panes share one scroller. A mapped neighbor can sit many rows
         // away, and an empty side has no line to scroll to. Either one would
@@ -1382,6 +1440,7 @@ impl crate::ui::ReviewApp {
             });
         let Some(actual) = resolved else {
             self.nav.clear_file_cursor();
+            self.line_border_fade = None;
             if let Some(session) = &mut self.session {
                 session.highlight_line = None;
                 session.highlight_side = pulse_side;
@@ -1829,6 +1888,119 @@ mod tests {
         });
         output.textures_delta.clear();
         assert!(app.nav_line_pulse.is_none());
+    }
+
+    #[test]
+    fn current_line_border_flashes_then_fades_to_rest() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let session = app.session.as_mut().expect("session");
+        session.highlight_line = Some(4);
+        session.highlight_side = Some(1);
+
+        let sample = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 240.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut emphasis = 0.0;
+            let mut output = ctx.run_ui(input, |ui| {
+                emphasis = app.line_border_arrival(ui.ctx());
+            });
+            output.textures_delta.clear();
+            emphasis
+        };
+
+        assert_eq!(sample(&mut app, 1.0), 1.0);
+        let mid = sample(&mut app, 1.0 + super::LINE_BORDER_FADE_SECS * 0.55);
+        assert!(
+            mid > 0.0 && mid < 1.0,
+            "border emphasis should be fading, got {mid}"
+        );
+        assert_eq!(
+            sample(&mut app, 1.0 + super::LINE_BORDER_FADE_SECS + 0.05),
+            0.0
+        );
+        assert_eq!(sample(&mut app, 3.0), 0.0, "the same line stays at rest");
+
+        app.session.as_mut().expect("session").highlight_line = Some(9);
+        assert_eq!(sample(&mut app, 3.2), 1.0, "a new line restarts the flash");
+
+        app.session.as_mut().expect("session").highlight_line = None;
+        assert_eq!(sample(&mut app, 4.0), 0.0);
+        app.session.as_mut().expect("session").highlight_line = Some(9);
+        assert_eq!(
+            sample(&mut app, 4.1),
+            1.0,
+            "returning to a line flashes again"
+        );
+    }
+
+    #[test]
+    fn current_line_flash_is_painted_then_fades_off_the_row() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        let session = app.session.as_mut().expect("session");
+        session.highlight_line = Some(2);
+        session.highlight_side = None;
+
+        let paint = |app: &mut ReviewApp, time: f64| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+            let mut stroke_alpha = 0_u8;
+            let mut wash_alpha = 0_u8;
+            for clipped in &output.shapes {
+                sample_line_flash(&clipped.shape, &mut stroke_alpha, &mut wash_alpha);
+            }
+            (stroke_alpha, wash_alpha)
+        };
+
+        let (stroke, wash) = paint(&mut app, 1.0);
+        assert!(
+            stroke >= 240 && wash >= 80,
+            "arrival should tint the row and brighten the border, stroke {stroke} wash {wash}"
+        );
+        let (later_stroke, later_wash) = paint(&mut app, 1.0 + super::LINE_BORDER_FADE_SECS + 0.05);
+        assert!(
+            later_wash < 8 && later_stroke > 0 && later_stroke < stroke,
+            "the tint should leave and the border should quiet down, stroke {later_stroke} wash {later_wash}"
+        );
+    }
+
+    fn sample_line_flash(shape: &egui::Shape, stroke_alpha: &mut u8, wash_alpha: &mut u8) {
+        match shape {
+            egui::Shape::Rect(rect)
+                if (rect.rect.height() - crate::ui::text_view::ROW_H).abs() < 1.5 =>
+            {
+                let color = rect.stroke.color;
+                if rect.stroke.width >= 1.5 && color.a() >= 150 && color.b() > color.g() {
+                    *stroke_alpha = (*stroke_alpha).max(color.a());
+                }
+                let fill = rect.fill;
+                // The arrival tint is stored premultiplied, so the channels are darker than the source blue.
+                if (100..=160).contains(&fill.a()) && fill.b() > fill.g() && fill.g() > fill.r() {
+                    *wash_alpha = (*wash_alpha).max(fill.a());
+                }
+            }
+            egui::Shape::Vec(list) => {
+                for item in list {
+                    sample_line_flash(item, stroke_alpha, wash_alpha);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Switching Unified to Split while a hunk is on screen must open Split
@@ -3150,17 +3322,15 @@ mod tests {
     }
 
     fn collect_active_line_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
-        let base_active = egui::Color32::from_rgb(36, 64, 112);
         match shape {
             egui::Shape::Rect(rect)
-                if rect.fill == base_active
-                    || (rect.fill.r() >= 36
-                        && rect.fill.r() <= 84
-                        && rect.fill.g() >= 64
-                        && rect.fill.g() <= 88
-                        && rect.fill.b() >= 112
-                        && rect.fill.b() <= 148
-                        && rect.fill.a() == 255) =>
+                if rect.stroke.width >= 1.5
+                    && (rect.rect.height() - crate::ui::text_view::ROW_H).abs() < 1.5
+                    && rect.stroke.color.r() >= 60
+                    && rect.stroke.color.r() <= 160
+                    && rect.stroke.color.g() >= 130
+                    && rect.stroke.color.g() <= 220
+                    && rect.stroke.color.b() >= 210 =>
             {
                 out.push(rect.rect);
             }

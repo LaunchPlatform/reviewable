@@ -166,23 +166,45 @@ fn paint_nav_line_pulse(
     {
         return;
     }
-    let span_rect = ctx.span_rect;
     let level = intensity.clamp(0.0, 1.0);
-    let wash_alpha = super::super::kit::clamped_u8(level * 145.0);
-    painter.rect_filled(
-        span_rect,
+    let alpha = super::super::kit::clamped_u8(90.0 + level * 165.0);
+    painter.rect_stroke(
+        ctx.span_rect,
         0.0,
-        egui::Color32::from_rgba_unmultiplied(88, 178, 255, wash_alpha),
+        egui::Stroke::new(
+            2.0,
+            egui::Color32::from_rgba_unmultiplied(132, 208, 255, alpha),
+        ),
+        egui::StrokeKind::Inside,
     );
-    let bar_alpha = super::super::kit::clamped_u8(level * 235.0);
-    let bar_rect = egui::Rect::from_min_max(
-        span_rect.left_top(),
-        egui::pos2(span_rect.left() + 3.0, span_rect.bottom()),
-    );
-    painter.rect_filled(
-        bar_rect,
+}
+
+/// Outline around the current line. A solid fill would hide the green or red diff color.
+///
+/// `emphasis` is 1 when the line just became current and eases to 0. The arrival is a
+/// tint over the whole row plus a thicker stroke. Both fade, and a thin outline stays.
+fn paint_active_line_border(painter: &egui::Painter, rect: egui::Rect, emphasis: f32) {
+    let emphasis = emphasis.clamp(0.0, 1.0);
+    if emphasis > 0.02 {
+        let wash = super::super::kit::clamped_u8(emphasis * 130.0);
+        painter.rect_filled(
+            rect,
+            0.0,
+            egui::Color32::from_rgba_unmultiplied(150, 205, 255, wash),
+        );
+    }
+    let alpha = super::super::kit::clamped_u8(176.0 + emphasis * 79.0);
+    let red = super::super::kit::clamped_u8(72.0 + emphasis * 58.0);
+    let green = super::super::kit::clamped_u8(148.0 + emphasis * 62.0);
+    let blue = super::super::kit::clamped_u8(232.0 + emphasis * 23.0);
+    painter.rect_stroke(
+        rect,
         0.0,
-        egui::Color32::from_rgba_unmultiplied(132, 208, 255, bar_alpha),
+        egui::Stroke::new(
+            2.0 + emphasis * 1.5,
+            egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha),
+        ),
+        egui::StrokeKind::Inside,
     );
 }
 
@@ -227,9 +249,12 @@ fn paint_span_visuals(
     env: &PaintEnv<'_>,
 ) {
     let highlight = span_line_highlight(ctx, span, env);
-    let (bg, fg) = line_colors(span.kind, highlight);
+    let (bg, fg) = line_colors(span.kind);
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
+    }
+    if let LineHighlight::Active { pulse } = highlight {
+        paint_active_line_border(painter, ctx.span_rect, pulse);
     }
     paint_nav_line_pulse(painter, ctx, span.nav_line, env.nav_line_pulse);
     if let Some((marked_side, start, end)) = env.gutter_span
@@ -542,7 +567,7 @@ fn layout_row_spans(
     let galleys: Vec<_> = spans
         .iter()
         .map(|span| {
-            let (_bg, fg) = line_colors(span.kind, LineHighlight::Normal);
+            let (_bg, fg) = line_colors(span.kind);
             ui.painter()
                 .layout_job(code_job(span.text, span.tokens, fg))
         })
@@ -1169,17 +1194,7 @@ pub(super) fn token_rect(
     )
 }
 
-pub(super) fn line_colors(
-    kind: Option<LineKind>,
-    highlight: LineHighlight,
-) -> (egui::Color32, egui::Color32) {
-    if let LineHighlight::Active { pulse } = highlight {
-        let boost = super::super::kit::clamped_u8(pulse.clamp(0.0, 1.0) * 48.0);
-        return (
-            egui::Color32::from_rgb(36 + boost, 64 + boost / 2, 112 + boost.min(36)),
-            egui::Color32::from_rgb(232, 238, 255),
-        );
-    }
+pub(super) fn line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
     match kind {
         Some(LineKind::Added) => (
             egui::Color32::from_rgb(22, 72, 44),

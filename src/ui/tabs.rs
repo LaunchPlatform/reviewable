@@ -410,6 +410,7 @@ impl super::ReviewApp {
             self.nav.clear_file_cursor();
         }
         self.nav_line_pulse = None;
+        self.line_border_fade = None;
         self.split_ratio = layout.split_ratio;
         self.split_path.clone_from(&layout.split_path);
         self.hunk_at = layout.hunk_at;

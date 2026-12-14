@@ -157,6 +157,8 @@ pub struct ReviewApp {
     nav_notice: Option<(String, f64)>,
     /// Brief highlight-and-fade pulse on the current line after switching file views.
     nav_line_pulse: Option<NavLinePulse>,
+    /// Arrival flash for the current-line border. It eases to a quieter outline.
+    line_border_fade: Option<LineBorderFade>,
     /// Brief highlight on the mini-map stripe for the hunk just jumped to.
     minimap_hunk_flash: Option<MinimapHunkFlash>,
     /// egui frame timestamp captured at the start of `ui()`.
@@ -1356,6 +1358,14 @@ enum OsFullscreenSync {
     Entered,
     PreExisting,
     Exiting,
+}
+
+/// Clock for the current-line border. A new line, side, jump, or view switch restarts it.
+#[derive(Clone, Copy, Debug)]
+struct LineBorderFade {
+    line: u32,
+    side: Option<u8>,
+    started: f64,
 }
 
 #[derive(Clone, Copy, Debug)]

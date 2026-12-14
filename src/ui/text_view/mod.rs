@@ -102,9 +102,10 @@ pub(super) struct PaintEnv<'a> {
     /// Pins in this review, so the menu can clear one or all of them.
     pins: &'a [super::SymbolPin],
     gutter_span: Option<(u8, u32, u32)>,
-    /// 0..1 brightness added to the jump target while the scroll eases in.
+    /// 0..1 extra brightness on the current-line border. 1 is a fresh arrival
+    /// or the middle of a jump. 0 is the quieter resting outline.
     pulse: f32,
-    /// Optional `(side, line, intensity)` wash that flashes and fades out after switching layouts.
+    /// Optional `(side, line, intensity)` border that flashes and fades out after switching layouts.
     nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     /// Optional active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) whose border
     /// is highlighted during Zen split navigation.
