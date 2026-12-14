@@ -142,14 +142,28 @@
     {
       "actions": [
         {
-          "at_s": 30.4,
-          "key": "Alt+Left",
-          "kind": "key"
+          "at_s": 30.3,
+          "kind": "move",
+          "x": 298,
+          "y": 38
+        },
+        {
+          "at_s": 30.7,
+          "kind": "click",
+          "x": 298,
+          "y": 38
         },
         {
           "at_s": 32.6,
-          "key": "Alt+Right",
-          "kind": "key"
+          "kind": "move",
+          "x": 351,
+          "y": 38
+        },
+        {
+          "at_s": 33.0,
+          "kind": "click",
+          "x": 351,
+          "y": 38
         }
       ],
       "caption": "One step too far? Step back, then forward again.",
@@ -162,7 +176,7 @@
       "name": "Back and forward",
       "screenshot": "05-jump-history.png",
       "start_s": 30.0,
-      "still_at_s": 33.0
+      "still_at_s": 32.0
     },
     {
       "actions": [

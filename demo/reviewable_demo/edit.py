@@ -181,10 +181,9 @@ def _write_intro_text(text_dir: Path, scene: dict):
 
 
 def _intro_source(scene: dict, font: Path, text_dir: Path, timeline: dict) -> str:
-    """Dim and title that fade in, hold, and fade out over the UI."""
+    """Dim and title that are on from the first frame, then fade out."""
     start = float(scene["start_s"])
     end = start + float(scene["duration_s"])
-    fade_in = 0.25
     fade_out = 0.5
     title_font = _filter_path(_bold_font(font))
     lines = _caption_lines(scene["caption"])
@@ -211,7 +210,8 @@ def _intro_source(scene: dict, font: Path, text_dir: Path, timeline: dict) -> st
             "fontsize=36:fontcolor=white:line_spacing=10:"
             "x=(w-text_w)/2:y=(h/2)+12"
         )
-    filters.append(f"fade=t=in:st={start:.3f}:d={fade_in}:alpha=1")
+    # No fade-in. A player shows frame 0 before play, and a fade-in leaves
+    # that frame without the title.
     filters.append(f"fade=t=out:st={max(start, end - fade_out):.3f}:d={fade_out}:alpha=1")
     return ",".join(filters) + "[intro]"
 

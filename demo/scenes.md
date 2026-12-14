@@ -27,7 +27,7 @@ key_hold_s: 0.7
 
 The viewer sees the diff already open. Names only was chosen before the recording, so the trust banner is gone and the textual index is what call path uses. The window does not move. A dim sits over the UI, and the title is centered in a large face.
 
-The name is a very large face in the center. The tag line under it is smaller. Both fade in, hold, and fade out into the first feature. No keys are pressed.
+The name is a very large face in the center, fully drawn on the first frame. The tag line under it is smaller. The title holds, then fades out into the first feature. No keys are pressed.
 
 Caption: Reviewable. Makes your review so enjoyable, you'll beg for more code.
 
@@ -121,7 +121,7 @@ key: 13.6 F
 
 ## Scene jump-history
 
-Each tab has Back and Forward. Each is a button with a small menu. The mouse back button does the same step. The producer presses Alt+Left, then Alt+Right, which are the shortcuts in the window. About two seconds pass after each chord so the view can move and the step can be read. The overlay shows those chords. The view steps back one jump, then forward again.
+Each tab has Back and Forward. Each is a button with a small menu. The producer clicks the Back arrow, then the Forward arrow. The menu marks beside those arrows are not clicked. About two seconds pass after each click so the view can move and the step can be read. A ring marks each click. The view steps back one jump, then forward again.
 
 Call path to here already recorded the function in this tab's history, so there is a jump to return to.
 
@@ -134,11 +134,13 @@ id: jump-history
 duration_s: 5.0
 feature: jump-history
 screenshot: 05-jump-history.png
-still_at: 3.0
+still_at: 2.0
 name: Back and forward
 caption: One step too far? Step back, then forward again.
-key: 0.4 Alt+Left
-key: 2.6 Alt+Right
+move: 0.3 298 38
+click: 0.7 298 38
+move: 2.6 351 38
+click: 3.0 351 38
 ```
 
 ## Scene variable-hover
