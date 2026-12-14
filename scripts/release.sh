@@ -24,6 +24,8 @@ EOF
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"
+# shellcheck source=gpg-sign-guard.sh
+source "$repo_root/scripts/gpg-sign-guard.sh"
 
 version=""
 bump_mode="ask"
@@ -408,6 +410,8 @@ if [ "$reuse_local_tag" != "true" ]; then
     export GPG_TTY
   fi
 
+  gpg_sign_guard_prepare "$allowed_fpr"
+  trap 'gpg_sign_guard_clear || true' EXIT
   echo "Creating GPG-signed annotated tag '${version}'..."
   git -c gpg.format=openpgp -c "user.signingkey=${allowed_fpr}" tag -s "$version" -m "Release ${version}"
 
@@ -418,6 +422,8 @@ if [ "$reuse_local_tag" != "true" ]; then
     exit 1
   fi
   echo "Tag signature verified."
+  gpg_sign_guard_clear
+  trap - EXIT
 fi
 
 echo "Pushing tag '${version}' to origin..."
