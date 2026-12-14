@@ -6,7 +6,7 @@
 /// One pinned scope, already limited to the innermost few.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct StickyScopeLine<'a> {
-    /// Signature shown on the pin. The host trims the source indent.
+    /// Signature shown on the pin, including the source indent.
     pub label: &'a str,
     /// Highlight spans in `label`, from the same tokens as the code row.
     /// Empty when the language has no highlight query.

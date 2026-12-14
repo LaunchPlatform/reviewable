@@ -37,11 +37,11 @@ impl StoryState for Fixture {
                 tokens: &[],
             },
             StickyScopeLine {
-                label: "class Widget",
+                label: "    class Widget",
                 tokens: &[],
             },
             StickyScopeLine {
-                label: "void Widget::draw()",
+                label: "        void Widget::draw()",
                 tokens: &[],
             },
         ];

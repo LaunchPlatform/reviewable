@@ -47,9 +47,9 @@ pub(crate) enum HeaderSide {
 /// A scope whose definition has scrolled above the viewport.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StickyHeader {
-    /// Label including the source indent.
+    /// Text on the pin, including the definition's leading spaces or tabs.
     pub(crate) label: String,
-    /// Trimmed label shown on the pinned line.
+    /// Same text with that indent removed.
     pub(crate) name: String,
     /// Definition line. Clicking the pin scrolls here when that line is rendered.
     pub(crate) target_line: u32,
@@ -538,6 +538,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["namespace product", "class Widget", "void draw()"]
         );
+        assert_eq!(headers[2].label, "    void draw()");
         assert_eq!(headers[2].target_line, line_of(&source, "void draw"));
         assert!(
             !headers
@@ -575,7 +576,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["impl Trait for Type", "fn method(&self)"]
         );
+        assert_eq!(headers[1].label, "    fn method(&self)");
         assert_eq!(headers[1].target_line, line_of(&source, "fn method"));
+    }
+
+    #[test]
+    fn a_pinned_header_keeps_a_tab_indent() {
+        let source = "impl Type {\n\tfn method(&self) {\n\t\tlet x = 1;\n\t}\n}\n";
+        let headers = sticky_headers(
+            &scan_scopes(source, Family::Rust),
+            line_of(source, "let x = 1"),
+        );
+        let method = headers
+            .iter()
+            .find(|header| header.name.contains("fn method"))
+            .expect("method");
+        assert_eq!(method.label, "\tfn method(&self)");
     }
 
     #[test]

@@ -140,7 +140,7 @@ fn paint_headers(
             HeaderSide::New | HeaderSide::File => new_side,
         };
         token_rows.push(label_tokens(
-            &header.name,
+            &header.label,
             &header.header_lines,
             colored,
             header.target_line,
@@ -150,7 +150,7 @@ fn paint_headers(
         .iter()
         .zip(&token_rows)
         .map(|(header, tokens)| StickyScopeLine {
-            label: header.name.as_str(),
+            label: header.label.as_str(),
             tokens,
         })
         .collect();
