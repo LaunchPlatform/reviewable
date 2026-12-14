@@ -56,8 +56,11 @@ pub(super) fn paint_file_scopes(
     let viewport = viewport?;
     let scroll = scroll_y(offset);
     let origin = pin_document_y(scroll, viewport, avoid);
-    let line = settled_file_line(layout, origin, scopes)?;
-    let headers = sticky_headers(scopes, line);
+    let line = file_line_at(layout, origin)?;
+    let headers = off_screen_headers(
+        sticky_headers(scopes, line),
+        &lines_on_screen(layout, scroll, viewport.height(), None),
+    );
     let painted = paint_headers(ui, viewport, GUTTER_W, avoid, &headers, colors, None);
     if let Some(index) = painted.activated
         && let Some(header) = headers.get(index)
@@ -94,8 +97,11 @@ pub(super) fn paint_diff_scopes(
     let viewport = viewport?;
     let scroll = scroll_y(offset);
     let origin = pin_document_y(scroll, viewport, avoid);
-    let (old_line, new_line) = settled_diff_lines(layout, origin, body, old_scopes, new_scopes)?;
-    let headers = diff_sticky_headers(old_scopes, new_scopes, old_line, new_line);
+    let (old_line, new_line) = first_diff_lines(layout, origin, body)?;
+    let headers = off_screen_headers(
+        diff_sticky_headers(old_scopes, new_scopes, old_line, new_line),
+        &lines_on_screen(layout, scroll, viewport.height(), Some(body)),
+    );
     if headers.is_empty() {
         return None;
     }
@@ -277,42 +283,74 @@ fn pin_document_y(scroll_y: f32, viewport: egui::Rect, avoid: Option<egui::Rect>
     scroll_y + (screen - viewport.top()).max(0.0)
 }
 
-fn settled_file_line(layout: &ViewerLayout, origin: f32, scopes: &[Scope]) -> Option<u32> {
-    let mut line = file_line_at(layout, origin)?;
-    for _ in 0..6 {
-        let headers = sticky_headers(scopes, line);
-        let under = origin + crate::count_f32(headers.len()) * ROW_H;
-        let Some(next) = file_line_at(layout, under) else {
-            break;
-        };
-        if next == line {
-            break;
-        }
-        line = next;
-    }
-    Some(line)
+/// Source lines whose rows still intersect the viewport.
+struct OnScreen {
+    /// File lines, or the review side of a diff.
+    current: Vec<u32>,
+    old: Vec<u32>,
 }
 
-fn settled_diff_lines(
+/// Drop a pin when its definition row is still painted. The bar floats, so that
+/// row is readable and a second copy is the duplicate.
+fn off_screen_headers(headers: Vec<StickyHeader>, screen: &OnScreen) -> Vec<StickyHeader> {
+    headers
+        .into_iter()
+        .filter(|header| !definition_on_screen(header, screen))
+        .collect()
+}
+
+fn definition_on_screen(header: &StickyHeader, screen: &OnScreen) -> bool {
+    let lines = match header.side {
+        HeaderSide::Old => &screen.old,
+        HeaderSide::New | HeaderSide::File => &screen.current,
+    };
+    lines.contains(&header.target_line)
+}
+
+fn lines_on_screen(
     layout: &ViewerLayout,
-    origin: f32,
-    body: DiffBody<'_>,
-    old_scopes: &[Scope],
-    new_scopes: &[Scope],
-) -> Option<(Option<u32>, Option<u32>)> {
-    let mut pair = first_diff_lines(layout, origin, body)?;
-    for _ in 0..6 {
-        let headers = diff_sticky_headers(old_scopes, new_scopes, pair.0, pair.1);
-        let under = origin + crate::count_f32(headers.len()) * ROW_H;
-        let Some(next) = first_diff_lines(layout, under, body) else {
-            break;
-        };
-        if next == pair {
+    top: f32,
+    height: f32,
+    body: Option<DiffBody<'_>>,
+) -> OnScreen {
+    let bottom = top + height;
+    let start = strip_at(layout, top);
+    let mut screen = OnScreen {
+        current: Vec::new(),
+        old: Vec::new(),
+    };
+    let Some(strips) = layout.strips.get(start..) else {
+        return screen;
+    };
+    for placed in strips {
+        if placed.y >= bottom {
             break;
         }
-        pair = next;
+        let Strip::Code {
+            row, folded: false, ..
+        } = placed.strip
+        else {
+            continue;
+        };
+        match body {
+            None => {
+                if let Ok(row) = u32::try_from(row) {
+                    screen.current.push(row.saturating_add(1));
+                }
+            }
+            Some(body) => {
+                if let Some((old, new)) = content_pair(body, row) {
+                    if let Some(line) = old {
+                        screen.old.push(line);
+                    }
+                    if let Some(line) = new {
+                        screen.current.push(line);
+                    }
+                }
+            }
+        }
     }
-    Some(pair)
+    screen
 }
 
 fn file_line_at(layout: &ViewerLayout, doc_y: f32) -> Option<u32> {
@@ -492,5 +530,100 @@ mod tests {
         assert_eq!(super::pulse_side(HeaderSide::New), Some(1));
         assert_eq!(super::pulse_side(HeaderSide::Old), Some(0));
         assert_eq!(super::pulse_side(HeaderSide::File), None);
+    }
+
+    fn scope(start: u32, end: u32, label: &str) -> crate::scope_headers::Scope {
+        crate::scope_headers::Scope {
+            start_line: start,
+            end_line: end,
+            label: label.to_owned(),
+            header_lines: Vec::new(),
+        }
+    }
+
+    fn file_pins(
+        layout: &crate::ui::viewer::ViewerLayout,
+        scroll: f32,
+        height: f32,
+        scopes: &[crate::scope_headers::Scope],
+    ) -> Vec<crate::scope_headers::StickyHeader> {
+        let line = super::file_line_at(layout, scroll).expect("visible line");
+        super::off_screen_headers(
+            crate::scope_headers::sticky_headers(scopes, line),
+            &super::lines_on_screen(layout, scroll, height, None),
+        )
+    }
+
+    #[test]
+    fn a_definition_still_on_screen_is_not_pinned() {
+        let mapped = crate::ui::viewer::map_file(40);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let scopes = vec![
+            scope(1, 40, "mod fixtures"),
+            scope(10, 30, "fn file_session()"),
+        ];
+        // Line 10 is the top row. An outer scope used to pull the sample into
+        // the body, which pinned this function while its row was still visible.
+        let visible = file_pins(&layout, 9.0 * 18.0, 18.0 * 24.0, &scopes);
+        assert_eq!(
+            visible
+                .iter()
+                .map(|header| header.target_line)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+
+        let above = file_pins(&layout, 10.0 * 18.0, 18.0 * 24.0, &scopes);
+        assert_eq!(
+            above
+                .iter()
+                .map(|header| header.target_line)
+                .collect::<Vec<_>>(),
+            vec![1, 10]
+        );
+    }
+
+    #[test]
+    fn a_visible_diff_definition_is_not_pinned() {
+        let parsed = crate::diff::parse_unified(
+            "@@ -1,6 +1,6 @@\n fn file_session() {\n     let a = 1;\n     let b = 2;\n     let c = 3;\n     let d = 4;\n }\n",
+        );
+        let model = crate::diff::unified_model(&parsed.lines);
+        let mapped = crate::ui::viewer::map_unified_model(&model);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let body = DiffBody::Unified(&model);
+        let scopes = vec![scope(1, 6, "fn file_session()")];
+        let fn_y = layout
+            .strips
+            .iter()
+            .find(|placed| {
+                matches!(
+                    placed.strip,
+                    crate::ui::viewer::Strip::Code { row, .. } if row == 1
+                )
+            })
+            .expect("function row")
+            .y;
+        // The sample point is the body, which is what the old pin-height walk
+        // did, while the definition row is still inside the viewport.
+        let (old_line, new_line) = first_diff_lines(&layout, fn_y + 18.0, body).expect("body line");
+        let headers = super::off_screen_headers(
+            crate::scope_headers::diff_sticky_headers(&[], &scopes, old_line, new_line),
+            &super::lines_on_screen(&layout, 0.0, fn_y + 18.0 * 8.0, Some(body)),
+        );
+        assert!(
+            headers.iter().all(|header| header.target_line != 1),
+            "the definition row is on screen, got {headers:?}"
+        );
+
+        let (old_line, new_line) = first_diff_lines(&layout, fn_y + 18.0, body).expect("body line");
+        let headers = super::off_screen_headers(
+            crate::scope_headers::diff_sticky_headers(&[], &scopes, old_line, new_line),
+            &super::lines_on_screen(&layout, fn_y + 18.0, 18.0 * 20.0, Some(body)),
+        );
+        assert!(
+            headers.iter().any(|header| header.target_line == 1),
+            "the definition has left the viewport, got {headers:?}"
+        );
     }
 }
