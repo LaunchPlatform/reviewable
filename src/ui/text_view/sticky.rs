@@ -290,8 +290,8 @@ struct OnScreen {
     old: Vec<u32>,
 }
 
-/// Drop a pin when its definition row is still painted. The bar floats, so that
-/// row is readable and a second copy is the duplicate.
+/// Drop a pin while any line of its signature is still painted. The bar floats,
+/// and a wrapped signature stays readable after its first line scrolls away.
 fn off_screen_headers(headers: Vec<StickyHeader>, screen: &OnScreen) -> Vec<StickyHeader> {
     headers
         .into_iter()
@@ -304,7 +304,18 @@ fn definition_on_screen(header: &StickyHeader, screen: &OnScreen) -> bool {
         HeaderSide::Old => &screen.old,
         HeaderSide::New | HeaderSide::File => &screen.current,
     };
-    lines.contains(&header.target_line)
+    let last = header_last_line(header);
+    lines
+        .iter()
+        .any(|line| (header.target_line..=last).contains(line))
+}
+
+/// Last source line collapsed into the pin. A one-line definition is only
+/// `target_line`. A wrapped signature covers each stored header line.
+fn header_last_line(header: &StickyHeader) -> u32 {
+    let count = u32::try_from(header.header_lines.len()).unwrap_or(0);
+    let last = header.target_line.saturating_add(count.saturating_sub(1));
+    last.min(header.end_line.max(header.target_line))
 }
 
 fn lines_on_screen(
@@ -624,6 +635,115 @@ mod tests {
         assert!(
             headers.iter().any(|header| header.target_line == 1),
             "the definition has left the viewport, got {headers:?}"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_signature_is_not_pinned_while_a_later_line_is_visible() {
+        let source = "\
+pub(in crate::ui) fn file_session(
+    root: PathBuf,
+    index: SymbolIndex,
+    path: &str,
+    source: &str,
+) -> Session {
+    let body = 1;
+    let more = 2;
+}
+";
+        let scopes = crate::scope_headers::scan_scopes(source, crate::scope_headers::Family::Rust);
+        let function = scopes
+            .iter()
+            .find(|scope| scope.label.contains("file_session"))
+            .expect("function");
+        assert!(
+            function.header_lines.len() > 1
+                && function
+                    .header_lines
+                    .iter()
+                    .any(|line| line.contains("source: &str")),
+            "the parameter lines belong to the signature, got {:?}",
+            function.header_lines
+        );
+        let mapped = crate::ui::viewer::map_file(source.lines().count());
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let span = u32::try_from(function.header_lines.len().saturating_sub(1)).unwrap_or(0);
+        let tail = function.start_line.saturating_add(span);
+        let row_top =
+            |line: u32| f32::from(u16::try_from(line.saturating_sub(1)).unwrap_or(0)) * 18.0;
+        let still_reading = file_pins(&layout, row_top(tail), 18.0 * 12.0, &scopes);
+        assert!(
+            still_reading
+                .iter()
+                .all(|header| header.target_line != function.start_line),
+            "a later signature line is on screen, got {still_reading:?}"
+        );
+        let past = file_pins(
+            &layout,
+            row_top(tail.saturating_add(1)),
+            18.0 * 12.0,
+            &scopes,
+        );
+        assert!(
+            past.iter()
+                .any(|header| header.target_line == function.start_line),
+            "the signature has left the viewport, got {past:?}"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_diff_signature_is_not_pinned_while_a_later_line_is_visible() {
+        let parsed = crate::diff::parse_unified(
+            "@@ -1,7 +1,7 @@\n pub fn file_session(\n     root: PathBuf,\n     source: &str,\n ) -> Session {\n     let body = 1;\n     let more = 2;\n }\n",
+        );
+        let model = crate::diff::unified_model(&parsed.lines);
+        let mapped = crate::ui::viewer::map_unified_model(&model);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let body = DiffBody::Unified(&model);
+        let scopes = vec![crate::scope_headers::Scope {
+            start_line: 1,
+            end_line: 7,
+            label: "pub fn file_session(root: PathBuf, source: &str) -> Session".to_owned(),
+            header_lines: vec![
+                "pub fn file_session(".to_owned(),
+                "    root: PathBuf,".to_owned(),
+                "    source: &str,".to_owned(),
+                ") -> Session {".to_owned(),
+            ],
+        }];
+        let row_y = |line: u32| {
+            layout
+                .strips
+                .iter()
+                .find_map(|placed| {
+                    let crate::ui::viewer::Strip::Code {
+                        row, folded: false, ..
+                    } = placed.strip
+                    else {
+                        return None;
+                    };
+                    let (_, new) = content_pair(body, row)?;
+                    (new == Some(line)).then_some(placed.y)
+                })
+                .expect("source row")
+        };
+        let pins_at = |line: u32| {
+            let top = row_y(line);
+            let (old_line, new_line) = first_diff_lines(&layout, top, body).expect("visible line");
+            super::off_screen_headers(
+                crate::scope_headers::diff_sticky_headers(&[], &scopes, old_line, new_line),
+                &super::lines_on_screen(&layout, top, 18.0 * 12.0, Some(body)),
+            )
+        };
+        let still_reading = pins_at(3);
+        assert!(
+            still_reading.iter().all(|header| header.target_line != 1),
+            "the parameter line is still on screen, got {still_reading:?}"
+        );
+        let past = pins_at(5);
+        assert!(
+            past.iter().any(|header| header.target_line == 1),
+            "the signature has left the diff, got {past:?}"
         );
     }
 }
