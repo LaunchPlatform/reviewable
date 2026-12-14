@@ -356,7 +356,8 @@ echo "  Signing key:  ${allowed_fpr}"
 echo ""
 echo "Recent commits:"
 if [ -n "$prev_tag" ]; then
-  git --no-pager log --oneline "${prev_tag}..HEAD" | head -n 20
+  # Limit in git. A pipe to head exits 141 under pipefail and aborts the release.
+  git --no-pager log --oneline -n 20 "${prev_tag}..HEAD"
 else
   git --no-pager log --oneline -n 10
 fi
