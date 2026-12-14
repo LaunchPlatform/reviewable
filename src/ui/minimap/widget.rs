@@ -10,6 +10,7 @@ use super::model::MinimapHunk;
 use super::model::MinimapMode;
 use super::model::fraction_for_y;
 use super::model::layout_hunk_rects;
+use super::model::layout_split_bars;
 use super::model::minimap_content_height;
 use super::model::row_for_y;
 use super::model::viewport_band;
@@ -315,21 +316,18 @@ fn paint_minimap_content(
 
     let mut hovered_hunk: Option<(usize, &MinimapHunk)> = None;
     let mut clicked_hunk: Option<&MinimapHunk> = None;
+    let laid_bars = laid_bar_rects(data, content_rect);
 
     for (bar_index, (bar_rect, bar)) in bar_rects.iter().zip(&data.bars).enumerate() {
         if bar_rect.width() < 1.0 {
             continue;
         }
-        let laid = layout_hunk_rects(
-            &bar.hunks,
-            data.total_rows,
-            bar_rect.top(),
-            bar_rect.height(),
-            MIN_HUNK_HEIGHT,
-        );
+        let Some(laid) = laid_bars.get(bar_index) else {
+            continue;
+        };
         if let Some(pos) = hover_pos
             && bar_rect.contains(pos)
-            && let Some(found) = hunk_at_y(&laid, &bar.hunks, pos.y)
+            && let Some(found) = hunk_at_y(laid, &bar.hunks, pos.y)
         {
             hovered_hunk = Some((bar_index, found));
         }
@@ -337,7 +335,7 @@ fn paint_minimap_content(
             && !decidedly_dragging
             && let Some(pos) = click_pos
             && bar_rect.contains(pos)
-            && let Some(found) = hunk_at_y(&laid, &bar.hunks, pos.y)
+            && let Some(found) = hunk_at_y(laid, &bar.hunks, pos.y)
         {
             clicked_hunk = Some(found);
         }
@@ -346,7 +344,7 @@ fn paint_minimap_content(
             *bar_rect,
             bar,
             cache.handles.get(bar_index),
-            &laid,
+            laid,
             hovered_hunk
                 .filter(|(idx, _)| *idx == bar_index)
                 .map(|(_, hunk)| hunk.index),
@@ -467,6 +465,34 @@ fn paint_viewport_lens(
         egui::Stroke::new(1.0 + flash, stroke),
         egui::StrokeKind::Inside,
     );
+}
+
+/// One laid-out band list per bar. Split bars share a push so a short edit stays
+/// clickable and the two arrival flashes start on the same row.
+fn laid_bar_rects(data: &MinimapData, content_rect: egui::Rect) -> Vec<Vec<LaidOutHunk>> {
+    if data.mode == MinimapMode::Split && data.bars.len() >= 2 {
+        let (left, right) = layout_split_bars(
+            &data.bars[0].hunks,
+            &data.bars[1].hunks,
+            data.total_rows,
+            content_rect.top(),
+            content_rect.height(),
+            MIN_HUNK_HEIGHT,
+        );
+        return vec![left, right];
+    }
+    data.bars
+        .iter()
+        .map(|bar| {
+            layout_hunk_rects(
+                &bar.hunks,
+                data.total_rows,
+                content_rect.top(),
+                content_rect.height(),
+                MIN_HUNK_HEIGHT,
+            )
+        })
+        .collect()
 }
 
 fn bar_rects(content_rect: egui::Rect, reveal: f32, bar_count: usize) -> Vec<egui::Rect> {
@@ -835,6 +861,7 @@ mod tests {
     use crate::ui::minimap::model::MinimapInput;
     use crate::ui::minimap::model::build_minimap;
     use crate::ui::minimap::model::layout_hunk_rects;
+    use crate::ui::minimap::model::layout_split_bars;
     use crate::ui::minimap::model::minimap_content_height;
 
     fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
@@ -1040,14 +1067,8 @@ mod tests {
         let width = widget_width(MinimapMode::Split);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0));
         let content_h = minimap_content_height(data.total_rows, 400.0 - 4.0);
-        let left_laid = layout_hunk_rects(
+        let (left_laid, right_laid) = layout_split_bars(
             &data.bars[0].hunks,
-            data.total_rows,
-            2.0,
-            content_h,
-            MIN_HUNK_HEIGHT,
-        );
-        let right_laid = layout_hunk_rects(
             &data.bars[1].hunks,
             data.total_rows,
             2.0,
