@@ -56,7 +56,7 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 
 | Scene | Seconds | Feature |
 | --- | ---: | --- |
-| intro | 5.5 | Title over the still diff |
+| intro | 3.0 | Title fades in over the still diff, then fades out |
 | call-path | 4.5 | Call path to here |
 | call-sites | 6.0 | Click an edge, then the path arrow, to cycle call sites |
 | zen-nav | 11.2 | Zen mode, the nav map, J K L, then F for fullscreen |
@@ -66,7 +66,7 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 | minimap | 5.0 | Click a mini-map hunk mark to jump the view |
 | coming-soon | 4.5 | Explain code, coming soon |
 
-The total is 56.9 seconds. The hard cap in the producer is 60 seconds. The intro is a large centered title over the UI, which sits still. Names only is chosen before the recording, so the video does not show that click. Each later scene carries a two-line line of copy. After each click or key, the result stays for about two seconds before the next action. Zen ends in fullscreen (F), then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
+The total is 54.4 seconds. The hard cap in the producer is 60 seconds. The intro fades in over the still UI and fades out into the first feature. The product name is large. The tag line under it is smaller. Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays for about two seconds before the next action. Zen ends in fullscreen (F), then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 

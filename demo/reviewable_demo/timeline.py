@@ -32,6 +32,7 @@ def build_timeline(script: Script) -> dict:
                 "actions": [_action(start, action) for action in scene.actions],
                 "caption": scene.caption,
                 "card": scene.card,
+                "name": scene.name,
                 "intro": scene.intro,
                 "duration_s": scene.duration_s,
                 "extras": [

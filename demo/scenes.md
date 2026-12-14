@@ -27,17 +27,17 @@ key_hold_s: 0.7
 
 The viewer sees the diff already open. Names only was chosen before the recording, so the trust banner is gone and the textual index is what call path uses. The window does not move. A dim sits over the UI, and the title is centered in a large face.
 
-The line is the product intro. No keys are pressed.
+The name is large. The tag line under it is smaller. Both fade in, hold long enough to read, and fade out into the first feature. No keys are pressed.
 
-Caption: Reviewable. AI powered code reviewing app that makes code review enjoyable!
+Caption: Reviewable. AI powered code review that makes you beg for more.
 
 ```timeline
 id: intro
-duration_s: 5.5
+duration_s: 3.0
 feature: intro
 screenshot: 00-intro.png
-still_at: 2.2
-caption: Reviewable\nAI powered code reviewing app\nthat makes code review enjoyable!
+still_at: 1.3
+caption: Reviewable\nAI powered code review that makes you beg for more
 intro: true
 ```
 
@@ -57,7 +57,8 @@ duration_s: 4.5
 feature: call-path
 screenshot: 02-call-path.png
 still_at: 3.4
-caption: Lost in how the code got here?\nCall path to here walks you back.
+name: Call path to here
+caption: Lost in how the code got here? This walks you back.
 move: 0.4 412 580
 click: 1.1 461 553
 ```
@@ -78,7 +79,8 @@ duration_s: 6.0
 feature: call-sites
 screenshot: 03-call-sites.png
 still_at: 5.4
-caption: Want the exact line that called this?\nClick the path and land on that call.
+name: Jump to the call
+caption: Want the exact line that called this? Click the path and land on it.
 move: 0.4 1662 284
 click: 1.0 1662 284
 move: 3.0 1755 344
@@ -105,7 +107,8 @@ duration_s: 11.2
 feature: zen-nav
 screenshot: 04-zen-nav.png
 still_at: 9.0
-caption: Want the code, the keyboard, and nothing else?\nZen mode has you. F fills the screen.
+name: Zen mode
+caption: The code, the keyboard, and nothing else. F fills the screen.
 key: 0.4 Alt+Z
 key: 2.2 J
 key: 4.0 K
@@ -130,7 +133,8 @@ duration_s: 5.0
 feature: jump-history
 screenshot: 05-jump-history.png
 still_at: 3.0
-caption: One step too far?\nBack and forward return you.
+name: Back and forward
+caption: One step too far? Step back, then forward again.
 key: 0.4 Alt+Left
 key: 2.6 Alt+Right
 ```
@@ -149,7 +153,8 @@ duration_s: 3.2
 feature: variable-highlight
 screenshot: 06-variable-hover.png
 still_at: 2.2
-caption: Same name, different bindings.\nHover one, and only its uses light up.
+name: Highlight a variable
+caption: Same name, different bindings. Only this one lights up.
 move: 0.4 602 580
 ```
 
@@ -171,7 +176,8 @@ duration_s: 12.0
 feature: color-labels
 screenshot: 07-color-labels.png
 still_at: 11.3
-caption: Pin a color on the name you care about.\nIt stays with that symbol while you scroll.
+name: Pin a color
+caption: It stays on that symbol while you scroll.
 right_click: 0.4 602 580
 extra: 07-keep-highlight-menu.png 1.1
 click: 1.6 716 691
@@ -202,7 +208,8 @@ duration_s: 5.0
 feature: minimap
 screenshot: 09-minimap.png
 still_at: 3.6
-caption: A long file, and the change is a small mark.\nThe minimap jumps you there.
+name: Minimap
+caption: A long file. The change is a small mark. Jump straight to it.
 move: 0.8 1512 357
 click: 1.4 1512 357
 ```
@@ -221,6 +228,7 @@ duration_s: 4.5
 feature: coming-soon
 screenshot: 08-coming-soon.png
 still_at: 2.0
-caption: Explain code, coming soon.\nDeeper AI help is on the way.
+name: Explain code, coming soon
+caption: Deeper AI help is on the way.
 card: true
 ```

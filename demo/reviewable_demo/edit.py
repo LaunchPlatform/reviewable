@@ -34,53 +34,11 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
     for scene in timeline["scenes"]:
         start = float(scene["start_s"])
         end = start + float(scene["duration_s"])
-        lines = _caption_lines(scene["caption"])
-        caption_file = _write_text(text_dir, f"{scene['id']}-caption.txt", "\n".join(lines))
         title_font = _filter_path(_bold_font(font))
-        if scene["card"]:
-            parts.append(
-                "drawbox=x=0:y=0:w=iw:h=ih:color=0x12151c:t=fill:"
-                f"enable='{_between(start, end)}'"
-            )
-            parts.append(
-                "drawtext="
-                f"fontfile='{title_font}':textfile='{caption_file}':"
-                "fontsize=48:fontcolor=white:line_spacing=16:"
-                "x=(w-text_w)/2:y=(h-text_h)/2:"
-                f"enable='{_between(start, end)}'"
-            )
-            continue
         if scene.get("intro"):
-            parts.append(
-                "drawbox=x=0:y=0:w=iw:h=ih:color=black@0.45:t=fill:"
-                f"enable='{_between(start, end)}'"
-            )
-            headline = _write_text(text_dir, f"{scene['id']}-headline.txt", lines[0])
-            parts.append(
-                "drawtext="
-                f"fontfile='{title_font}':textfile='{headline}':"
-                "fontsize=84:fontcolor=white:"
-                "x=(w-text_w)/2:y=(h/2)-100:"
-                f"enable='{_between(start, end)}'"
-            )
-            if len(lines) > 1:
-                sub = _write_text(text_dir, f"{scene['id']}-sub.txt", "\n".join(lines[1:]))
-                parts.append(
-                    "drawtext="
-                    f"fontfile='{title_font}':textfile='{sub}':"
-                    "fontsize=40:fontcolor=white:line_spacing=12:"
-                    "x=(w-text_w)/2:y=(h/2)+8:"
-                    f"enable='{_between(start, end)}'"
-                )
+            _write_intro_text(text_dir, scene)
             continue
-        size = 34 if len(lines) > 1 else 46
-        parts.append(
-            "drawtext="
-            f"fontfile='{title_font}':textfile='{caption_file}':"
-            f"fontsize={size}:fontcolor=white:line_spacing=8:"
-            "box=1:boxcolor=0x12151c@0.94:boxborderw=14:"
-            f"x=(w-text_w)/2:y=16:enable='{_between(start, end)}'"
-        )
+        _append_scene_title(parts, text_dir, scene, title_font, start, end)
         key_index = 0
         for action in scene["actions"]:
             kind = action["kind"]
@@ -100,10 +58,15 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
                 "drawtext="
                 f"fontfile='{font_path}':textfile='{key_file}':"
                 "fontsize=36:fontcolor=white:box=1:boxcolor=black@0.8:boxborderw=18:"
-                f"x=36:y=96:enable='{_between(key_at, key_end)}'"
+                f"x=36:y=140:enable='{_between(key_at, key_end)}'"
             )
     graph = ["[0:v]" + ",".join(parts) + "[base]"]
     label = "base"
+    intro = next((scene for scene in timeline["scenes"] if scene.get("intro")), None)
+    if intro is not None:
+        graph.append(_intro_source(intro, font, text_dir, timeline))
+        graph.append(f"[{label}][intro]overlay=format=auto:eof_action=pass:shortest=0[titled]")
+        label = "titled"
     half = RIPPLE_SIZE // 2
     duration = float(timeline["duration_s"])
     fps = int(timeline["fps"])
@@ -117,7 +80,10 @@ def build_filter(timeline: dict, font: Path, text_dir: Path) -> str:
         )
         label = out
     if not clicks:
-        graph[0] = graph[0].replace("[base]", "[v]")
+        if label == "base":
+            graph[0] = graph[0].replace("[base]", "[v]")
+        else:
+            graph[-1] = graph[-1].replace(f"[{label}]", "[v]")
     return ";".join(graph)
 
 
@@ -205,6 +171,117 @@ def _bold_font(font: Path) -> Path:
     if bold.is_file():
         return bold
     return font
+
+
+def _write_intro_text(text_dir: Path, scene: dict):
+    lines = _caption_lines(scene["caption"])
+    _write_text(text_dir, f"{scene['id']}-headline.txt", lines[0])
+    if len(lines) > 1:
+        _write_text(text_dir, f"{scene['id']}-sub.txt", "\n".join(lines[1:]))
+
+
+def _intro_source(scene: dict, font: Path, text_dir: Path, timeline: dict) -> str:
+    """Dim and title that fade in, hold, and fade out over the UI."""
+    start = float(scene["start_s"])
+    end = start + float(scene["duration_s"])
+    fade_in = 0.35
+    fade_out = 0.7
+    title_font = _filter_path(_bold_font(font))
+    lines = _caption_lines(scene["caption"])
+    headline = _filter_path(text_dir / f"{scene['id']}-headline.txt")
+    filters = [
+        (
+            f"color=c=black:s={timeline['width']}x{timeline['height']}:"
+            f"r={int(timeline['fps'])}:d={float(timeline['duration_s']):.3f}"
+        ),
+        "format=rgba",
+        "colorchannelmixer=aa=0.5",
+        (
+            "drawtext="
+            f"fontfile='{title_font}':textfile='{headline}':"
+            "fontsize=84:fontcolor=white:"
+            "x=(w-text_w)/2:y=(h/2)-88"
+        ),
+    ]
+    if len(lines) > 1:
+        sub = _filter_path(text_dir / f"{scene['id']}-sub.txt")
+        filters.append(
+            "drawtext="
+            f"fontfile='{title_font}':textfile='{sub}':"
+            "fontsize=36:fontcolor=white:line_spacing=10:"
+            "x=(w-text_w)/2:y=(h/2)+12"
+        )
+    filters.append(f"fade=t=in:st={start:.3f}:d={fade_in}:alpha=1")
+    filters.append(f"fade=t=out:st={max(start, end - fade_out):.3f}:d={fade_out}:alpha=1")
+    return ",".join(filters) + "[intro]"
+
+
+def _append_scene_title(
+    parts: list[str],
+    text_dir: Path,
+    scene: dict,
+    title_font: str,
+    start: float,
+    end: float,
+):
+    """Feature name is large. The marketing line under it is smaller."""
+    caption_file = _write_text(
+        text_dir,
+        f"{scene['id']}-caption.txt",
+        "\n".join(_caption_lines(scene["caption"])),
+    )
+    name = str(scene.get("name") or "").strip()
+    if scene["card"]:
+        parts.append(
+            "drawbox=x=0:y=0:w=iw:h=ih:color=0x12151c:t=fill:"
+            f"enable='{_between(start, end)}'"
+        )
+        if name:
+            name_file = _write_text(text_dir, f"{scene['id']}-name.txt", name)
+            parts.append(
+                "drawtext="
+                f"fontfile='{title_font}':textfile='{name_file}':"
+                "fontsize=60:fontcolor=white:"
+                "x=(w-text_w)/2:y=(h/2)-78:"
+                f"enable='{_between(start, end)}'"
+            )
+            parts.append(
+                "drawtext="
+                f"fontfile='{title_font}':textfile='{caption_file}':"
+                "fontsize=32:fontcolor=white:"
+                "x=(w-text_w)/2:y=(h/2)+16:"
+                f"enable='{_between(start, end)}'"
+            )
+            return
+        parts.append(
+            "drawtext="
+            f"fontfile='{title_font}':textfile='{caption_file}':"
+            "fontsize=48:fontcolor=white:line_spacing=16:"
+            "x=(w-text_w)/2:y=(h-text_h)/2:"
+            f"enable='{_between(start, end)}'"
+        )
+        return
+    if name:
+        name_file = _write_text(text_dir, f"{scene['id']}-name.txt", name)
+        parts.append(
+            "drawtext="
+            f"fontfile='{title_font}':textfile='{name_file}':"
+            "fontsize=44:fontcolor=white:box=1:boxcolor=0x12151c@0.94:boxborderw=12:"
+            f"x=(w-text_w)/2:y=14:enable='{_between(start, end)}'"
+        )
+        parts.append(
+            "drawtext="
+            f"fontfile='{title_font}':textfile='{caption_file}':"
+            "fontsize=26:fontcolor=white:box=1:boxcolor=0x12151c@0.94:boxborderw=10:"
+            f"x=(w-text_w)/2:y=78:enable='{_between(start, end)}'"
+        )
+        return
+    parts.append(
+        "drawtext="
+        f"fontfile='{title_font}':textfile='{caption_file}':"
+        "fontsize=40:fontcolor=white:box=1:boxcolor=0x12151c@0.94:boxborderw=14:"
+        f"x=(w-text_w)/2:y=16:enable='{_between(start, end)}'"
+    )
 
 
 def _caption_lines(caption: str) -> list[str]:
