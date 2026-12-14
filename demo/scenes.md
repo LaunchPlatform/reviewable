@@ -27,17 +27,17 @@ key_hold_s: 0.7
 
 The viewer sees the diff already open. Names only was chosen before the recording, so the trust banner is gone and the textual index is what call path uses. The window does not move. A dim sits over the UI, and the title is centered in a large face.
 
-The name is a very large face in the center, fully drawn on the first frame. The tag line under it is smaller. The title holds, then fades out into the first feature. No keys are pressed.
+The name is a very large face in the center, fully drawn on the first frame. The tag line under it is smaller, and it says code review. The title holds, then fades out into the first feature. The whole intro is two seconds. No keys are pressed.
 
-Caption: Reviewable. Makes your review so enjoyable, you'll beg for more code.
+Caption: Reviewable. Makes code review so enjoyable, you'll beg for more.
 
 ```timeline
 id: intro
-duration_s: 4.5
+duration_s: 2.0
 feature: intro
 screenshot: 00-intro.png
-still_at: 2.2
-caption: Reviewable\nMakes your review so enjoyable, you'll beg for more code
+still_at: 1.0
+caption: Reviewable\nMakes code review so enjoyable, you'll beg for more
 intro: true
 ```
 
@@ -91,32 +91,48 @@ click: 3.6 1755 344
 
 The viewer sees the Zen button in the top bar. The producer presses Alt+Z, which is the shortcut printed on that button. The button reads Zen with a dot, and the floating nav map appears at the bottom center. The map is the product's own key hints. The producer also draws the pressed key in the corner so the chord stays readable.
 
-The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L, then F, then Tab, then Shift+Tab, then F.
+The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L. The still is this keyboard view, before fullscreen.
 
-F then turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. Tab switches that fullscreen view to Split, so both panes are on screen. Shift+Tab returns to Unified before a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
+H steps out to the parent level. This scene does not press H.
 
-H steps out to the parent level, and Tab switches the view. The map labels those keys. This scene does not press them.
+The feature is Zen mode with vim-like keys.
 
-The features are Zen mode, the nav map, vim-like keys, and fullscreen.
-
-Caption: The code fills the screen. Tab opens both panes, then Shift+Tab returns to one.
+Caption: Navigate through code changes like a piece of cake, without touching the mouse.
 
 ```timeline
 id: zen-nav
-duration_s: 15.0
+duration_s: 7.4
 feature: zen-nav
 screenshot: 04-zen-nav.png
-still_at: 11.0
+still_at: 6.6
 name: Zen mode
-caption: The code fills the screen. Tab opens both panes.
+caption: Navigate through code changes like a piece of cake, without touching the mouse.
 key: 0.4 Alt+Z
 key: 2.2 J
 key: 4.0 K
 key: 5.8 L
-key: 7.6 F
-key: 9.8 Tab
-key: 12.0 Shift+Tab
-key: 13.6 F
+```
+
+## Scene zen-fullscreen
+
+F turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. Tab switches that fullscreen view to Split, so both panes are on screen. Those panes stay for about four seconds. Shift+Tab then returns to Unified, and a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
+
+The feature is Zen fullscreen.
+
+Caption: Attention is all you need, and code is where you put it.
+
+```timeline
+id: zen-fullscreen
+duration_s: 10.0
+feature: zen-fullscreen
+screenshot: 04-zen-fullscreen.png
+still_at: 4.8
+name: Zen fullscreen
+caption: Attention is all you need, and code is where you put it.
+key: 0.2 F
+key: 2.4 Tab
+key: 6.8 Shift+Tab
+key: 8.4 F
 ```
 
 ## Scene jump-history

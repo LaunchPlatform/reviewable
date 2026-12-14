@@ -22,7 +22,7 @@ def test_committed_script_stays_inside_the_target_and_under_the_cap():
     total = duration_s(script)
     assert TARGET_MIN_S <= total <= TARGET_MAX_S
     assert total <= HARD_CAP_S
-    assert total == 59.2
+    assert total == 59.1
 
 
 def test_timeline_file_matches_the_scene_script():
@@ -42,6 +42,7 @@ def test_every_scene_has_a_still_and_the_coming_soon_card_is_included():
         "02-call-path.png",
         "03-call-sites.png",
         "04-zen-nav.png",
+        "04-zen-fullscreen.png",
         "05-jump-history.png",
         "06-variable-hover.png",
         "07-color-labels.png",
@@ -58,12 +59,16 @@ def test_zen_keys_are_the_overlay_inputs(tmp_path):
     timeline = build_timeline(load_script(SCENES))
     zen = next(scene for scene in timeline["scenes"] if scene["id"] == "zen-nav")
     keys = [action["key"] for action in zen["actions"]]
-    assert keys == ["Alt+Z", "J", "K", "L", "F", "Tab", "Shift+Tab", "F"]
+    assert keys == ["Alt+Z", "J", "K", "L"]
+    full = next(scene for scene in timeline["scenes"] if scene["id"] == "zen-fullscreen")
+    full_keys = [action["key"] for action in full["actions"]]
+    assert full_keys == ["F", "Tab", "Shift+Tab", "F"]
     font = Path("/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf")
     graph = build_filter(timeline, font, tmp_path)
-    for index, key in enumerate(keys):
-        assert (tmp_path / f"zen-nav-key-{index}.txt").read_text(encoding="utf-8") == key
-        assert f"zen-nav-key-{index}.txt" in graph
+    for scene_id, scene_keys in (("zen-nav", keys), ("zen-fullscreen", full_keys)):
+        for index, key in enumerate(scene_keys):
+            assert (tmp_path / f"{scene_id}-key-{index}.txt").read_text(encoding="utf-8") == key
+            assert f"{scene_id}-key-{index}.txt" in graph
     coming = next(scene for scene in timeline["scenes"] if scene["id"] == "coming-soon")
     from reviewable_demo.edit import _caption_lines
 
