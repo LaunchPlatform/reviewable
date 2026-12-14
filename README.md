@@ -1,10 +1,8 @@
 # Reviewable
 
-<!--
-Placeholder for the demo player. After this merges, edit this file on github.com
-and drag docs/reviewable-demo.mp4 onto the blank line below. Leave the URL
-GitHub inserts on its own line, then delete this comment.
--->
+
+https://github.com/user-attachments/assets/c90d6084-8640-4036-9269-0d89783d6634
+
 
 Makes code review so enjoyable, you'll beg for more.
 
