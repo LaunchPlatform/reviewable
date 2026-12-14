@@ -1117,6 +1117,16 @@ impl super::ReviewApp {
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
         });
+        self.keep_split_layout(mode, divider, track);
+        (hit, editor_symbol)
+    }
+
+    fn keep_split_layout(
+        &mut self,
+        mode: DiffMode,
+        divider: Option<egui::Rect>,
+        track: Option<egui::Rect>,
+    ) {
         if self.diff_mode != mode {
             self.preserve_position_after_mode_button(mode);
             self.sync_minimap();
@@ -1128,7 +1138,6 @@ impl super::ReviewApp {
             self.split_divider = None;
             self.split_track = None;
         }
-        (hit, editor_symbol)
     }
 
     /// Zen Fullscreen is the code rows alone. Every other layout keeps the tab and hunk bar.
