@@ -4,12 +4,6 @@
 
 Makes code review so enjoyable, you'll beg for more.
 
-Navigate through code changes like a piece of cake, without touching the mouse.
-
-Attention is all you need, and code is where you put it.
-
-Reviewable is a desktop app for reading a local Git diff. The window is Rust, egui, and Tree-sitter. The stack is described in [docs/design.md](docs/design.md).
-
 ## Features
 
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
