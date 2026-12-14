@@ -720,14 +720,36 @@ fn natural_hunk_height(hunk: &MinimapHunk, row_px: f32, effective_min: f32) -> f
     rows_f32(hunk.row_span) * row_px
 }
 
+/// Where extra pixels go when a band is taller than its row span.
+///
+/// [`MIN_HUNK_HEIGHT`] keeps a short hunk clickable. The two split bars share a
+/// start row and not a span, so centering that extra height on each bar lifts
+/// the shorter side (a 3-line deletion) above the longer side (a 10-line addition).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HunkAnchor {
+    /// Split the extra height above and below the natural span.
+    ///
+    /// The single bar has no paired column, so the click target stays on the line.
+    Center,
+    /// Keep the top on `start_row` and grow downward.
+    ///
+    /// Split panes then flash from the same screen Y as the aligned code rows.
+    Start,
+}
+
 /// Lays out every hunk on one mini-map bar with proportional height, a clickable minimum,
 /// and non-overlapping screen intervals clamped inside `[content_top, content_top + content_height]`.
+///
+/// `anchor` decides where height added by the clickable minimum sits. Split bars
+/// pass [`HunkAnchor::Start`] so a short deletion and a long addition that share
+/// a row flash from the same Y.
 pub(super) fn layout_hunk_rects(
     hunks: &[MinimapHunk],
     total_rows: usize,
     content_top: f32,
     content_height: f32,
     min_height: f32,
+    anchor: HunkAnchor,
 ) -> Vec<LaidOutHunk> {
     if hunks.is_empty() || total_rows == 0 || content_height <= 0.0 {
         return Vec::new();
@@ -763,7 +785,19 @@ pub(super) fn layout_hunk_rects(
         }
     }
 
-    // Place each hunk at its natural position (centered on its lines when expanded above row_span).
+    if anchor == HunkAnchor::Start {
+        return place_start_anchored(
+            hunks,
+            &heights,
+            content_top,
+            content_bottom,
+            total_rows,
+            row_px,
+        );
+    }
+
+    // Place each hunk on its lines, centered when the clickable minimum is taller
+    // than the span. The single bar has no paired column to stay aligned with.
     let mut laid: Vec<LaidOutHunk> = hunks
         .iter()
         .zip(&heights)
@@ -814,6 +848,39 @@ pub(super) fn layout_hunk_rects(
     }
 
     laid
+}
+
+/// Split-bar placement. Tops stay on `start_row`.
+///
+/// Extra pixels from [`MIN_HUNK_HEIGHT`] grow downward only until the next hunk
+/// or the bottom of the track. Sliding a band to preserve that minimum would
+/// put one pane's arrival flash on a different row from the other pane.
+fn place_start_anchored(
+    hunks: &[MinimapHunk],
+    heights: &[f32],
+    content_top: f32,
+    content_bottom: f32,
+    total_rows: usize,
+    row_px: f32,
+) -> Vec<LaidOutHunk> {
+    let row_top = |start_row: usize| content_top + rows_f32(start_row.min(total_rows)) * row_px;
+    hunks
+        .iter()
+        .zip(heights)
+        .enumerate()
+        .map(|(hunk_index, (hunk, &height))| {
+            let top = row_top(hunk.start_row).clamp(content_top, content_bottom);
+            let mut bottom = (top + height).min(content_bottom);
+            if let Some(next) = hunks.get(hunk_index + 1) {
+                bottom = bottom.min(row_top(next.start_row).max(top));
+            }
+            LaidOutHunk {
+                hunk_index,
+                top,
+                bottom: bottom.max(top),
+            }
+        })
+        .collect()
 }
 
 /// Maps a screen Y position inside the mini-map content area to a 1-based viewport row.
@@ -890,6 +957,7 @@ mod tests {
     use super::BG_ADDED;
     use super::BG_REMOVED;
     use super::BG_SURFACE;
+    use super::HunkAnchor;
     use super::HunkColorKind;
     use super::MIN_HUNK_HEIGHT;
     use super::MinimapHunk;
@@ -997,6 +1065,141 @@ mod tests {
     }
 
     #[test]
+    fn split_uneven_replacement_stays_top_aligned_when_min_height_expands_the_short_side() {
+        // 200 context lines, then -3/+10, then 190 context lines.
+        // Split rows: 200 + max(3, 10) + 190 = 400. At a 600px track that is
+        // 1.5px per row, so 3 lines (4.5px) grow to the 8px minimum and 10
+        // lines (15px) do not.
+        let mut diff = String::from("@@ -1,393 +1,400 @@\n");
+        for i in 0..200 {
+            let _ = writeln!(diff, " head {i}");
+        }
+        for i in 0..3 {
+            let _ = writeln!(diff, "-old {i}");
+        }
+        for i in 0..10 {
+            let _ = writeln!(diff, "+new {i}");
+        }
+        for i in 0..190 {
+            let _ = writeln!(diff, " tail {i}");
+        }
+        let parsed = Arc::new(parse_unified(&diff));
+        let cancel = AtomicBool::new(false);
+        let data = build_minimap(
+            9,
+            &MinimapInput::Diff {
+                parsed,
+                layout: DiffLayout::Split,
+                new_side: None,
+                old_side: None,
+            },
+            &cancel,
+        )
+        .expect("split minimap builds");
+        let left = &data.bars[0].hunks;
+        let right = &data.bars[1].hunks;
+        assert_eq!(left.len(), 1);
+        assert_eq!(right.len(), 1);
+        assert_eq!(left[0].row_span, 3);
+        assert_eq!(right[0].row_span, 10);
+        assert_eq!(left[0].start_row, right[0].start_row);
+        assert_eq!(data.total_rows, 400);
+
+        let content_h = minimap_content_height(data.total_rows, 600.0);
+        assert!((content_h - 600.0).abs() < 0.01);
+        let row_px = content_h / super::rows_f32(data.total_rows);
+        assert!(
+            super::rows_f32(left[0].row_span) * row_px < MIN_HUNK_HEIGHT,
+            "the short side must be under the clickable minimum"
+        );
+        assert!(
+            super::rows_f32(right[0].row_span) * row_px > MIN_HUNK_HEIGHT,
+            "the long side must keep its natural height"
+        );
+
+        let natural_top = super::rows_f32(left[0].start_row) * row_px;
+        let laid = |hunks: &[MinimapHunk], anchor: HunkAnchor| {
+            layout_hunk_rects(
+                hunks,
+                data.total_rows,
+                0.0,
+                content_h,
+                MIN_HUNK_HEIGHT,
+                anchor,
+            )
+        };
+        let left_start = laid(left, HunkAnchor::Start);
+        let right_start = laid(right, HunkAnchor::Start);
+        assert!((left_start[0].top - natural_top).abs() < 0.05);
+        assert!((right_start[0].top - natural_top).abs() < 0.05);
+        assert!((left_start[0].top - right_start[0].top).abs() < 0.05);
+        assert!((left_start[0].height() - MIN_HUNK_HEIGHT).abs() < 0.05);
+        assert!((right_start[0].height() - 10.0 * row_px).abs() < 0.05);
+
+        // Centering each bar on its own span is the offset the arrival flash showed.
+        let left_center = laid(left, HunkAnchor::Center);
+        let right_center = laid(right, HunkAnchor::Center);
+        let offset = (left_center[0].top - right_center[0].top).abs();
+        assert!(
+            offset > 1.0,
+            "centered layout should still separate the pair, offset={offset}"
+        );
+    }
+
+    #[test]
+    fn split_min_height_yields_instead_of_sliding_the_paired_hunk() {
+        let hunk = |index, start_row, row_span| MinimapHunk {
+            index,
+            total_hunks: 2,
+            start_row,
+            row_span,
+            line_count: row_span,
+            added_lines: row_span,
+            removed_lines: row_span,
+            kind: HunkColorKind::Delete,
+            target_line: 1,
+            display_line: 1,
+            target_row: 1,
+            target_nav: Some(1),
+        };
+        // 1.5px per row. A 1-line band expands to 8px and would otherwise cover
+        // the replacement four rows later, on the left bar only.
+        let left = [hunk(0, 40, 1), hunk(1, 44, 3)];
+        let right = [hunk(1, 44, 10)];
+        let total_rows = 400;
+        let content_h = 600.0;
+        let row_px = content_h / super::rows_f32(total_rows);
+        let pair_top = super::rows_f32(44) * row_px;
+        let laid = |hunks: &[MinimapHunk]| {
+            layout_hunk_rects(
+                hunks,
+                total_rows,
+                0.0,
+                content_h,
+                MIN_HUNK_HEIGHT,
+                HunkAnchor::Start,
+            )
+        };
+        let left_laid = laid(&left);
+        let right_laid = laid(&right);
+        assert!(left_laid[0].bottom <= left_laid[1].top + 0.01);
+        assert!((left_laid[1].top - pair_top).abs() < 0.05);
+        assert!((right_laid[0].top - pair_top).abs() < 0.05);
+
+        // A pair sitting on the last rows stays on that row. The taller side
+        // is clipped at the track bottom instead of being pulled upward.
+        let end = total_rows - 4;
+        let end_top = super::rows_f32(end) * row_px;
+        let left_end = laid(&[hunk(0, end, 3)]);
+        let right_end = laid(&[hunk(0, end, 10)]);
+        assert!((left_end[0].top - end_top).abs() < 0.05);
+        assert!((right_end[0].top - end_top).abs() < 0.05);
+        assert!(left_end[0].bottom <= content_h + 0.01);
+        assert!(right_end[0].bottom <= content_h + 0.01);
+        assert!(right_end[0].height() + 0.05 < 10.0 * row_px);
+    }
+
+    #[test]
     fn bitmap_reflects_syntax_and_diff_line_colors() {
         let diff = "\
 @@ -1,3 +1,3 @@
@@ -1092,7 +1295,14 @@ mod tests {
 
         let content_h = minimap_content_height(data.total_rows, 600.0);
         assert!((content_h - 600.0).abs() < 0.01);
-        let laid = layout_hunk_rects(hunks, data.total_rows, 0.0, content_h, MIN_HUNK_HEIGHT);
+        let laid = layout_hunk_rects(
+            hunks,
+            data.total_rows,
+            0.0,
+            content_h,
+            MIN_HUNK_HEIGHT,
+            HunkAnchor::Center,
+        );
         assert_eq!(laid.len(), 2);
         // Tiny 1-line hunk gets at least MIN_HUNK_HEIGHT so it stays clickable.
         assert!(laid[0].height() >= MIN_HUNK_HEIGHT - 0.01);
@@ -1118,7 +1328,7 @@ mod tests {
             target_nav: Some(u32::try_from(start_row + 1).unwrap()),
         };
         let hunks = [make_hunk(0, 10, 1), make_hunk(1, 50, 40)];
-        let laid = layout_hunk_rects(&hunks, 200, 0.0, 600.0, MIN_HUNK_HEIGHT);
+        let laid = layout_hunk_rects(&hunks, 200, 0.0, 600.0, MIN_HUNK_HEIGHT, HunkAnchor::Center);
         assert_eq!(laid.len(), 2);
         assert!((laid[0].height() - MIN_HUNK_HEIGHT).abs() < 0.01);
         // 40 / 200 * 600 = 120px, much taller than the 1-line hunk.
@@ -1160,7 +1370,14 @@ mod tests {
         assert_eq!(hunks[0].row_span, 0);
 
         let content_h = minimap_content_height(data.total_rows, 300.0);
-        let laid = layout_hunk_rects(hunks, data.total_rows, 0.0, content_h, MIN_HUNK_HEIGHT);
+        let laid = layout_hunk_rects(
+            hunks,
+            data.total_rows,
+            0.0,
+            content_h,
+            MIN_HUNK_HEIGHT,
+            HunkAnchor::Center,
+        );
         // A large omitted deletion is one margin square, so it stays at the clickable
         // minimum instead of growing into a block over the following context lines.
         assert!((laid[0].height() - MIN_HUNK_HEIGHT).abs() < 0.01);
@@ -1192,7 +1409,14 @@ mod tests {
                 target_nav: Some(u32::try_from(i * 2 + 1).unwrap()),
             })
             .collect();
-        let laid = layout_hunk_rects(&hunks, 300, 10.0, 400.0, MIN_HUNK_HEIGHT);
+        let laid = layout_hunk_rects(
+            &hunks,
+            300,
+            10.0,
+            400.0,
+            MIN_HUNK_HEIGHT,
+            HunkAnchor::Center,
+        );
         assert_eq!(laid.len(), 120);
         for item in &laid {
             assert!(item.top >= 10.0 - 0.01);
@@ -1227,7 +1451,14 @@ mod tests {
                 target_nav: Some(u32::try_from(i * 3 + 1).unwrap()),
             })
             .collect();
-        let laid = layout_hunk_rects(&hunks, 600, 10.0, 100.0, MIN_HUNK_HEIGHT);
+        let laid = layout_hunk_rects(
+            &hunks,
+            600,
+            10.0,
+            100.0,
+            MIN_HUNK_HEIGHT,
+            HunkAnchor::Center,
+        );
         assert_eq!(laid.len(), 150);
         for item in &laid {
             assert!(item.top >= 10.0 - 0.01);
@@ -1268,7 +1499,7 @@ mod tests {
             target_row: 21,
             target_nav: Some(21),
         }];
-        let laid = layout_hunk_rects(&hunks, 200, 0.0, 600.0, MIN_HUNK_HEIGHT);
+        let laid = layout_hunk_rects(&hunks, 200, 0.0, 600.0, MIN_HUNK_HEIGHT, HunkAnchor::Center);
         assert_eq!(laid.len(), 1);
         // 4 / 200 * 600 = 12. The 40 deleted lines do not add height above the additions.
         assert!((laid[0].height() - 12.0).abs() < 0.01);

@@ -1,6 +1,7 @@
 //! Mini-map widget: renders one bar (unified/file) or two bars (split) with clickable hunks.
 
 use super::model::BG_SURFACE;
+use super::model::HunkAnchor;
 use super::model::HunkColorKind;
 use super::model::LaidOutHunk;
 use super::model::MIN_HUNK_HEIGHT;
@@ -272,6 +273,15 @@ pub(in crate::ui) fn show(
     event.or(track_event)
 }
 
+/// Single-bar hunks stay centered on their lines. Split bars share a start row,
+/// so the shorter side grows downward instead of sliding above its pair.
+fn hunk_anchor(mode: MinimapMode) -> HunkAnchor {
+    match mode {
+        MinimapMode::Single => HunkAnchor::Center,
+        MinimapMode::Split => HunkAnchor::Start,
+    }
+}
+
 fn paint_minimap_content(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -326,6 +336,7 @@ fn paint_minimap_content(
             bar_rect.top(),
             bar_rect.height(),
             MIN_HUNK_HEIGHT,
+            hunk_anchor(data.mode),
         );
         if let Some(pos) = hover_pos
             && bar_rect.contains(pos)
@@ -828,6 +839,7 @@ mod tests {
     use super::SPLIT_BAR_WIDTH;
     use super::bar_columns;
     use super::bar_rects;
+    use super::hunk_anchor;
     use super::rail_width;
     use super::show;
     use super::widget_width;
@@ -978,6 +990,7 @@ mod tests {
             2.0,
             content_h,
             MIN_HUNK_HEIGHT,
+            hunk_anchor(MinimapMode::Single),
         );
         assert!(laid[0].height() >= MIN_HUNK_HEIGHT - 0.01);
         let click_pos = egui::pos2(
@@ -1040,12 +1053,14 @@ mod tests {
         let width = widget_width(MinimapMode::Split);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 400.0));
         let content_h = minimap_content_height(data.total_rows, 400.0 - 4.0);
+        let anchor = hunk_anchor(MinimapMode::Split);
         let left_laid = layout_hunk_rects(
             &data.bars[0].hunks,
             data.total_rows,
             2.0,
             content_h,
             MIN_HUNK_HEIGHT,
+            anchor,
         );
         let right_laid = layout_hunk_rects(
             &data.bars[1].hunks,
@@ -1053,6 +1068,7 @@ mod tests {
             2.0,
             content_h,
             MIN_HUNK_HEIGHT,
+            anchor,
         );
 
         let props = MinimapProps {
