@@ -1413,8 +1413,18 @@ impl super::ReviewApp {
         // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
         // before in-file Find and before any widget paints so egui's Tab focus traversal
         // never moves focus into inputs while Zen mode is active.
-        self.sync_zen_composer(ui.ctx());
         self.take_nav_shortcuts(ui.ctx(), &mut cmds);
+        // Apply the key before the composer and the map paint, so Tab changes both this frame.
+        let mut later = Vec::new();
+        for cmd in cmds.drain(..) {
+            if matches!(cmd, Cmd::NavKey(_)) {
+                self.apply(cmd);
+            } else {
+                later.push(cmd);
+            }
+        }
+        cmds = later;
+        self.sync_zen_composer();
         self.take_find_shortcut(ui.ctx());
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
