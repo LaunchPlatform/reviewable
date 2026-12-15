@@ -153,7 +153,7 @@ fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
             ui.allocate_exact_size(egui::vec2(width, field_h), egui::Sense::hover());
         let (tab_rect, _) =
             ui.allocate_exact_size(egui::vec2(width, COMPOSER_TABS_H), egui::Sense::hover());
-        paint_input_chrome(ui.painter(), input_rect, draft.mode);
+        paint_input_chrome(ui.painter(), input_rect);
         let hint = if draft.file_level {
             draft.mode.file_hint()
         } else {
@@ -194,17 +194,19 @@ fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
         );
         *state.edit_id = Some(edit.id);
         let had_focus = focused || edit.has_focus();
-        if let Some(mode) = paint_mode_tabs(ui, tab_rect, draft.mode) {
-            draft.set_mode(mode);
-            if had_focus {
-                edit.request_focus();
-            }
-        } else if shift_tab {
-            draft.set_mode(draft.mode.prev());
+        let mode_before = draft.mode;
+        let key = if shift_tab {
+            ModeKey::Previous
         } else if tab {
-            draft.set_mode(draft.mode.next());
+            ModeKey::Next
+        } else {
+            ModeKey::None
+        };
+        let store = paint_composer_bar(ui, tab_rect, draft, key);
+        if had_focus && draft.mode != mode_before {
+            edit.request_focus();
         }
-        save = submit && !draft.body.trim().is_empty();
+        save = (submit || store) && !draft.body.trim().is_empty();
         cancel = escape;
     }
     if save && let Some(draft) = state.draft.take() {
@@ -225,13 +227,12 @@ const TAB_INACTIVE_TEXT: egui::Color32 = egui::Color32::from_rgb(170, 184, 206);
 
 const FIELD_RADIUS: u8 = 8;
 
-fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect, mode: ComposerMode) {
-    // The leftmost tab continues the field's left edge, so that corner lives on the tab.
-    let flush_left = mode == ComposerMode::ALL[0];
+fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect) {
+    // The leftmost tab is always flush with this edge, so that corner lives on the tab.
     let radius = egui::CornerRadius {
         nw: FIELD_RADIUS,
         ne: FIELD_RADIUS,
-        sw: if flush_left { 0 } else { FIELD_RADIUS },
+        sw: 0,
         se: FIELD_RADIUS,
     };
     painter.rect(
@@ -243,7 +244,50 @@ fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect, mode: ComposerM
     );
 }
 
-/// Upside-down tabs along the bottom of the field. The active tab shares the field's fill.
+#[derive(Clone, Copy)]
+enum ModeKey {
+    Previous,
+    Next,
+    None,
+}
+
+/// Tabs share the field's bottom edge. Submit sits at the right of that row.
+fn paint_composer_bar(
+    ui: &mut egui::Ui,
+    row: egui::Rect,
+    draft: &mut crate::shell::NoteDraft,
+    key: ModeKey,
+) -> bool {
+    let submit_w = submit_width(ui).min((row.width() * 0.28).max(1.0));
+    let tabs = egui::Rect::from_min_max(
+        row.min,
+        egui::pos2((row.right() - submit_w - 8.0).max(row.left()), row.bottom()),
+    );
+    let submit = egui::Rect::from_min_max(
+        egui::pos2(row.right() - submit_w, row.top() + 2.0),
+        egui::pos2(row.right(), row.bottom() - 2.0),
+    );
+    if let Some(mode) = paint_mode_tabs(ui, tabs, draft.mode) {
+        draft.set_mode(mode);
+    } else {
+        match key {
+            ModeKey::Previous => draft.set_mode(draft.mode.prev()),
+            ModeKey::Next => draft.set_mode(draft.mode.next()),
+            ModeKey::None => {}
+        }
+    }
+    paint_submit(ui, submit, &draft.body)
+}
+
+fn submit_width(ui: &egui::Ui) -> f32 {
+    let font = egui::FontId::proportional(13.0);
+    let galley = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_no_wrap("Submit".to_owned(), font, TAB_ACTIVE_TEXT));
+    galley.size().x + 28.0
+}
+
+/// Upside-down tabs along the bottom of the field. Every tab meets that edge.
 fn paint_mode_tabs(
     ui: &mut egui::Ui,
     row: egui::Rect,
@@ -269,17 +313,11 @@ fn paint_mode_tabs(
     for (mode, width) in ComposerMode::ALL.into_iter().zip(widths) {
         let width = width * scale;
         let active = mode == current;
-        let rect = if active {
-            egui::Rect::from_min_size(
-                egui::pos2(x, row.top() - 1.0),
-                egui::vec2(width, row.height() + 1.0),
-            )
-        } else {
-            egui::Rect::from_min_size(
-                egui::pos2(x, row.top() + 5.0),
-                egui::vec2(width, (row.height() - 5.0).max(1.0)),
-            )
-        };
+        // Overlap the field's bottom stroke so the tab and the box share one edge.
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, row.top() - 1.0),
+            egui::vec2(width, row.height() + 1.0),
+        );
         let response = ui
             .interact(
                 rect,
@@ -296,15 +334,11 @@ fn paint_mode_tabs(
         } else {
             (TAB_INACTIVE_FILL, TAB_INACTIVE_STROKE, TAB_INACTIVE_TEXT)
         };
-        let radius = if active {
-            egui::CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: FIELD_RADIUS,
-                se: FIELD_RADIUS,
-            }
-        } else {
-            egui::CornerRadius::same(6)
+        let radius = egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: FIELD_RADIUS,
+            se: FIELD_RADIUS,
         };
         ui.painter().rect(
             rect,
@@ -314,8 +348,8 @@ fn paint_mode_tabs(
             egui::StrokeKind::Inside,
         );
         if active {
-            // Cover the field's bottom stroke so the tab reads as attached.
-            // The leftmost tab keeps its left stroke, which continues the field.
+            // Cover the field's bottom stroke so the open tab reads as part of the field.
+            // The left stroke stays, and on the first tab it continues the field.
             let seam_left = rect.left() + 1.0;
             let seam = egui::Rect::from_min_size(
                 egui::pos2(seam_left, row.top() - 1.0),
@@ -335,6 +369,54 @@ fn paint_mode_tabs(
         x += width + gap * scale;
     }
     clicked
+}
+
+fn paint_submit(ui: &mut egui::Ui, rect: egui::Rect, body: &str) -> bool {
+    let ready = !body.trim().is_empty();
+    let fill = if ready {
+        egui::Color32::from_rgb(46, 102, 176)
+    } else {
+        TAB_INACTIVE_FILL
+    };
+    let text = if ready {
+        TAB_ACTIVE_TEXT
+    } else {
+        TAB_INACTIVE_TEXT
+    };
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id("composer-submit"),
+        egui::Sense::click(),
+    );
+    let response = if ready {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    ui.painter().rect(
+        rect,
+        egui::CornerRadius::same(6),
+        fill,
+        egui::Stroke::new(
+            1.0,
+            if ready {
+                INPUT_STROKE
+            } else {
+                TAB_INACTIVE_STROKE
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let font = egui::FontId::proportional(13.0);
+    let galley = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_no_wrap("Submit".to_owned(), font, text));
+    let text_pos = egui::pos2(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter_at(rect).galley(text_pos, galley, text);
+    response.clicked() && ready
 }
 
 fn paint_saved(ui: &mut egui::Ui, key: u64, state: &mut NoteUi<'_>) {

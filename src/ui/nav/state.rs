@@ -198,7 +198,7 @@ impl SelectionAction {
     pub(in crate::ui) const fn subtitle(self) -> &'static str {
         match self {
             Self::AskQuestion => "ask about these lines",
-            Self::Prompt => "prompt for these lines",
+            Self::Prompt => "instruction saved here",
             Self::Comment => "review note",
             Self::WaitWhat => "re-pitch context",
             Self::CustomSkill => "user template",
@@ -545,6 +545,17 @@ impl NavState {
 
     pub(in crate::ui) fn set_composer_mode(&mut self, mode: crate::shell::ComposerMode) {
         self.selection_action = SelectionAction::from_composer(mode);
+    }
+
+    /// Points the visual line range at a mouse selection without changing the mode.
+    pub(in crate::ui) fn adopt_line_selection(&mut self, start: u32, end: u32) {
+        let start = start.max(1);
+        let end = end.max(1);
+        self.visual_anchor = Some(start.min(end));
+        self.line_cursor = start.max(end);
+        if !matches!(self.level, NavLevel::Line | NavLevel::Selection) {
+            self.level = NavLevel::Line;
+        }
     }
 
     /// Drops a visual line range. A Selection node steps back to Line.

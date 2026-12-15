@@ -35,7 +35,7 @@ impl ComposerMode {
     pub(crate) const fn hint(self) -> &'static str {
         match self {
             Self::AskQuestion => "Ask about these lines",
-            Self::Prompt => "Prompt for these lines",
+            Self::Prompt => "Instruction for these lines",
             Self::Comment => "Comment on these lines",
             Self::WaitWhat => "What should be explained again",
             Self::CustomSkill => "Note for a skill",
@@ -45,7 +45,7 @@ impl ComposerMode {
     pub(crate) const fn file_hint(self) -> &'static str {
         match self {
             Self::AskQuestion => "Ask about this file",
-            Self::Prompt => "Prompt for this file",
+            Self::Prompt => "Instruction for this file",
             Self::Comment => "Comment on this file",
             Self::WaitWhat => "What should be explained again",
             Self::CustomSkill => "Note for a skill",
