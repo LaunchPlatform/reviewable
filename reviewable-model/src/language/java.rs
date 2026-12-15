@@ -44,6 +44,10 @@ impl Language for Java {
         tree_sitter_java::LANGUAGE.into()
     }
 
+    fn highlight_query(&self) -> Option<&'static str> {
+        Some(tree_sitter_java::HIGHLIGHTS_QUERY)
+    }
+
     fn define<'a>(&self, node: Node<'a>, _scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
             "class_declaration" | "record_declaration" => {
