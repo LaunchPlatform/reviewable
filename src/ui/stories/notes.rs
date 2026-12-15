@@ -64,7 +64,7 @@ struct Modes;
 
 impl StoryState for Modes {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label("Tab cycles the modes. Enter stores the field. Escape closes it.");
+        ui.label("Tab cycles the modes. Enter adds a line. Ctrl+Enter or Cmd+Enter stores it.");
         for (index, (mode, body)) in [
             (crate::shell::ComposerMode::AskQuestion, ""),
             (
