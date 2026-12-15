@@ -1285,6 +1285,7 @@ impl crate::ui::ReviewApp {
             .is_none_or(|session| &session.root != target_root)
         {
             self.pending_tabs_rollback = None;
+            self.nav.clear_branch_preview();
             return;
         }
         match prepared {
@@ -1364,7 +1365,20 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_compare_data(&mut self, data: crate::ui::PreparedCompareData) -> Option<String> {
-        let session = self.session.as_mut()?;
+        let (stream_error, review_branch) = {
+            let session = self.session.as_mut()?;
+            let stream_error = Self::apply_compare_data_in(session, data);
+            let review_branch = session.review_branch.clone();
+            (stream_error, review_branch)
+        };
+        self.nav.settle_branch_preview(&review_branch);
+        stream_error
+    }
+
+    fn apply_compare_data_in(
+        session: &mut crate::ui::Session,
+        data: crate::ui::PreparedCompareData,
+    ) -> Option<String> {
         session.diff_base = data.diff_base;
         session.diff_review = data.diff_review;
         session.changes = data.changes;

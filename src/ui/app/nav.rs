@@ -3357,6 +3357,84 @@ mod tests {
         );
     }
 
+    #[test]
+    fn j_holds_the_branch_wheel_while_the_compare_is_still_loading() {
+        let temp = crate::test_support::TempDir::new("branch-j-preview");
+        crate::test_support::git(&temp, &["init", "-q", "-b", "alpha"]);
+        crate::test_support::git(&temp, &["config", "user.email", "test@example.com"]);
+        crate::test_support::git(&temp, &["config", "user.name", "Test"]);
+        temp.write("lib.rs", "fn alpha() {}\n");
+        crate::test_support::git(&temp, &["add", "lib.rs"]);
+        crate::test_support::git(&temp, &["commit", "-qm", "alpha"]);
+        crate::test_support::git(&temp, &["switch", "-qc", "beta"]);
+        temp.write("lib.rs", "fn beta() {}\n");
+        crate::test_support::git(&temp, &["commit", "-qam", "beta"]);
+        crate::test_support::git(&temp, &["switch", "-qc", "gamma"]);
+        temp.write("lib.rs", "fn gamma() {}\n");
+        crate::test_support::git(&temp, &["commit", "-qam", "gamma"]);
+        crate::test_support::git(&temp, &["switch", "-q", "alpha"]);
+
+        let mut app = ReviewApp::open_sync_for_test(temp.display().to_string());
+        let ctx = egui::Context::default();
+        assert_eq!(
+            app.session
+                .as_ref()
+                .map(|session| session.review_branch.as_str()),
+            Some("alpha")
+        );
+
+        app.apply_nav_key(NavKey::H, 1.0);
+        assert_eq!(app.nav.level(), NavLevel::Target);
+        app.apply_nav_key(NavKey::J, 1.1);
+        assert!(
+            app.view_wait.is_some(),
+            "J starts the branch compare without waiting for it"
+        );
+        assert_eq!(
+            app.session
+                .as_ref()
+                .map(|session| session.review_branch.as_str()),
+            Some("alpha"),
+            "the loaded branch stays put until the compare finishes"
+        );
+        assert_eq!(hud_snapshot(&app, 1.15).current.title, "PR beta");
+
+        // Another J before the first compare finishes steps from beta, not alpha.
+        app.apply_nav_key(NavKey::J, 1.2);
+        assert_eq!(hud_snapshot(&app, 1.25).current.title, "PR gamma");
+        assert_eq!(
+            app.session
+                .as_ref()
+                .map(|session| session.review_branch.as_str()),
+            Some("alpha")
+        );
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.view_wait.is_some() && std::time::Instant::now() < deadline {
+            app.poll_background(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.view_wait.is_none(), "branch compare finished");
+        assert_eq!(
+            app.session
+                .as_ref()
+                .map(|session| session.review_branch.as_str()),
+            Some("gamma")
+        );
+        assert_eq!(hud_snapshot(&app, 2.0).current.title, "PR gamma");
+
+        let commit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app
+            .session
+            .as_ref()
+            .is_some_and(|session| session.history.tail == crate::ui::commits::HistoryTail::Loading)
+            && std::time::Instant::now() < commit_deadline
+        {
+            app.poll_background(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     fn collect_active_line_rects(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
         match shape {
             egui::Shape::Rect(rect)

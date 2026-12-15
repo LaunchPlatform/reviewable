@@ -494,6 +494,13 @@ pub(in crate::ui) struct NavState {
     key_flash: Option<KeyFlash>,
     /// Keep the map visible while the user hovers over it.
     hovered_at: Option<f64>,
+    /// Destination branch while a branch compare is still loading.
+    ///
+    /// The wheel animation treats offset 0 as the branch just moved to, but
+    /// `review_branch` changes only when that compare finishes. Holding the
+    /// destination here keeps `J`/`K` from springing back onto the branch
+    /// that is still on screen, and lets a second key step from there.
+    pending_branch: Option<String>,
 }
 
 impl NavState {
@@ -619,6 +626,23 @@ impl NavState {
             (crate::ui::DiffMode::Split, Some(0)) => FileView::SplitLeft,
             (crate::ui::DiffMode::Split, _) => FileView::SplitRight,
         };
+    }
+
+    /// Shows `branch` on the wheel until the session's review branch catches up.
+    pub(in crate::ui) fn preview_branch(&mut self, branch: &str) {
+        self.pending_branch = Some(branch.to_owned());
+    }
+
+    /// Drops a branch preview after the compare is cancelled or fails.
+    pub(in crate::ui) fn clear_branch_preview(&mut self) {
+        self.pending_branch = None;
+    }
+
+    /// Drops the preview once `active_branch` is the branch the wheel is already showing.
+    pub(in crate::ui) fn settle_branch_preview(&mut self, active_branch: &str) {
+        if self.pending_branch.as_deref() == Some(active_branch) {
+            self.pending_branch = None;
+        }
     }
 
     /// Syncs navigation state after a mouse-driven branch selection.
@@ -998,7 +1022,8 @@ impl NavState {
             NavLevel::Project => None,
             NavLevel::Target => match self.target_view {
                 TargetView::Branches => {
-                    let next = step_slice(ctx.branches, |b| b.name == ctx.active_branch, dir)?;
+                    let focus = self.shown_branch(ctx);
+                    let next = step_slice(ctx.branches, |b| b.name == focus, dir)?;
                     self.start_transition(tr, now);
                     Some(NavEffect::SelectBranch(next.name.to_owned()))
                 }
@@ -1269,10 +1294,8 @@ impl NavState {
             NavLevel::Project => None,
             NavLevel::Target => match self.target_view {
                 TargetView::Branches => {
-                    let current = ctx
-                        .branches
-                        .iter()
-                        .position(|b| b.name == ctx.active_branch);
+                    let focus = self.shown_branch(ctx);
+                    let current = ctx.branches.iter().position(|b| b.name == focus);
                     let target = jump_index(ctx.branches.len(), current, jump)?;
                     let tr = target.transition?;
                     self.start_transition(tr, now);
@@ -1395,10 +1418,11 @@ impl NavState {
     fn target_label(&self, ctx: &NavContext<'_>) -> String {
         match self.target_view {
             TargetView::Branches => {
-                if ctx.active_branch.is_empty() {
+                let branch = self.shown_branch(ctx);
+                if branch.is_empty() {
                     "Branches".to_owned()
                 } else {
-                    format!("PR {}", ctx.active_branch)
+                    format!("PR {branch}")
                 }
             }
             TargetView::Commits => {
@@ -1528,10 +1552,11 @@ impl NavState {
                             .iter()
                             .map(|b| WindowItem::with_stat(format!("PR {}", b.name), None, b.stat))
                             .collect();
+                        let focus = self.shown_branch(ctx);
                         let active = ctx
                             .branches
                             .iter()
-                            .position(|b| b.name == ctx.active_branch)
+                            .position(|b| b.name == focus)
                             .unwrap_or(0);
                         slice_window(&items, active, "No branches")
                     }
@@ -1855,6 +1880,15 @@ impl NavState {
                 }
             }
         }
+    }
+
+    /// Branch the wheel and branch keys use: the in-flight destination when it
+    /// is still in the list, otherwise the branch the session has loaded.
+    fn shown_branch<'a>(&'a self, ctx: &'a NavContext<'_>) -> &'a str {
+        self.pending_branch
+            .as_deref()
+            .filter(|name| ctx.branches.iter().any(|branch| branch.name == *name))
+            .unwrap_or(ctx.active_branch)
     }
 
     fn short_target_context(&self, ctx: &NavContext<'_>) -> Option<String> {
@@ -2923,6 +2957,47 @@ mod tests {
                 removed: 0,
             })
         );
+    }
+
+    #[test]
+    fn branch_preview_holds_the_wheel_until_the_loaded_branch_catches_up() {
+        let branches = plain_branches(&["alpha", "beta", "gamma"]);
+        let files = plain_files(&["src/main.rs"]);
+        let mut ctx = sample_ctx(&branches, &[], &files);
+        ctx.active_branch = "alpha";
+        let mut nav = NavState::new();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+
+        nav.on_key(NavKey::H, &ctx, 1.0);
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 1.1),
+            Some(NavEffect::SelectBranch("beta".to_owned()))
+        );
+        // The session has not switched yet. Without a preview the wheel springs back to alpha.
+        nav.preview_branch("beta");
+        let loading = nav.model(&ctx, 1.15, anchor, None).expect("hud visible");
+        assert_eq!(loading.current.title, "PR beta");
+        assert_eq!(loading.siblings_above[0].title, "PR alpha");
+        assert_eq!(loading.siblings_below[0].title, "PR gamma");
+
+        // A second J steps from the preview, not from the branch still on screen.
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 1.2),
+            Some(NavEffect::SelectBranch("gamma".to_owned()))
+        );
+        nav.preview_branch("gamma");
+        let further = nav.model(&ctx, 1.25, anchor, None).expect("hud visible");
+        assert_eq!(further.current.title, "PR gamma");
+
+        ctx.active_branch = "gamma";
+        nav.settle_branch_preview(ctx.active_branch);
+        let settled = nav.model(&ctx, 1.3, anchor, None).expect("hud visible");
+        assert_eq!(settled.current.title, "PR gamma");
+
+        nav.preview_branch("beta");
+        nav.clear_branch_preview();
+        let cancelled = nav.model(&ctx, 1.35, anchor, None).expect("hud visible");
+        assert_eq!(cancelled.current.title, "PR gamma");
     }
 
     #[test]

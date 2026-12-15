@@ -15,6 +15,26 @@ use crate::ui::ScopeDone;
 use crate::ui::ScopeJob;
 use crate::ui::ScopeWait;
 
+/// Branch the wheel should show for `job`, when the job switches branches.
+///
+/// Other loads clear the preview: they superseded the branch compare, so the
+/// wheel returns to the branch the session still has loaded.
+fn branch_preview_target(
+    job: &super::session::ViewJob,
+    current_branch: Option<&str>,
+) -> Option<String> {
+    let super::session::ViewJob::Compare(req) = job else {
+        return None;
+    };
+    if req.compare_kind != crate::git::CompareKind::Branches {
+        return None;
+    }
+    if current_branch == Some(req.review_branch.as_str()) {
+        return None;
+    }
+    Some(req.review_branch.clone())
+}
+
 pub(super) fn wake_ui(notify: &OnceLock<egui::Context>) {
     if let Some(ctx) = notify.get() {
         ctx.request_repaint();
@@ -772,7 +792,15 @@ impl crate::ui::ReviewApp {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.view_generation = self.view_generation.saturating_add(1);
+        self.nav.clear_branch_preview();
         self.rollback_pending_tabs();
+    }
+
+    fn apply_branch_preview(&mut self, branch: Option<String>) {
+        match branch {
+            Some(branch) => self.nav.preview_branch(&branch),
+            None => self.nav.clear_branch_preview(),
+        }
     }
 
     pub(in crate::ui) fn start_view_load(
@@ -793,6 +821,12 @@ impl crate::ui::ReviewApp {
         self.view_generation = self.view_generation.saturating_add(1);
         let generation = self.view_generation;
         let cancel_ui = job.cancel_ui();
+        let branch_preview = branch_preview_target(
+            &job,
+            self.session
+                .as_ref()
+                .map(|session| session.review_branch.as_str()),
+        );
         self.error = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -838,10 +872,12 @@ impl crate::ui::ReviewApp {
                     cancel,
                     rx,
                 });
+                self.apply_branch_preview(branch_preview);
                 self.schedule_initial_progress_reveal();
             }
             Err(err) => {
                 self.view_wait = None;
+                self.nav.clear_branch_preview();
                 self.rollback_pending_tabs();
                 self.error = Some(format!("Could not start view loader: {err}"));
             }
@@ -894,6 +930,7 @@ impl crate::ui::ReviewApp {
                             Err(err) => {
                                 self.rollback_pending_tabs();
                                 self.error = Some(err);
+                                self.nav.clear_branch_preview();
                             }
                         }
                     }
@@ -904,6 +941,7 @@ impl crate::ui::ReviewApp {
                     self.view_wait = None;
                     if generation == self.view_generation {
                         self.rollback_pending_tabs();
+                        self.nav.clear_branch_preview();
                     }
                     ctx.request_repaint();
                     return;
@@ -915,6 +953,7 @@ impl crate::ui::ReviewApp {
             self.view_wait = None;
             if generation == self.view_generation {
                 self.rollback_pending_tabs();
+                self.nav.clear_branch_preview();
                 self.error = Some("View loader stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();
