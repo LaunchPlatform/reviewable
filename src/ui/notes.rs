@@ -2,9 +2,12 @@
 //!
 //! A range note is a block between code lines. The list is those notes in one place.
 
+use super::viewer::COMPOSER_INPUT_H;
+use super::viewer::COMPOSER_TABS_H;
 use super::viewer::DRAFT_KEY;
 use super::viewer::LineAttachment;
 use super::viewer::note_text_rows;
+use crate::shell::ComposerMode;
 use crate::shell::Note;
 use crate::shell::NoteDraft;
 
@@ -35,8 +38,8 @@ pub(in crate::ui) fn notes_window(ui: &egui::Ui, notes: &[Note]) -> Vec<NotesEve
                     for (index, note) in notes.iter().enumerate() {
                         ui.separator();
                         ui.label(place_label(note));
-                        if note.question {
-                            ui.label("Question");
+                        if note.mode.shows_caption() {
+                            ui.label(note.mode.label());
                         }
                         if !note.body.is_empty() {
                             ui.label(&note.body);
@@ -85,7 +88,7 @@ pub(super) fn inline_attachments(
             key: u64::try_from(index).unwrap_or(0),
             editing: false,
             body_lines: note_text_rows(&note.body),
-            question: note.question,
+            question: note.mode.shows_caption(),
         });
     }
     if let Some(draft) = draft.filter(|draft| draft.path == path) {
@@ -97,8 +100,8 @@ pub(super) fn inline_attachments(
             order: u32::MAX,
             key: DRAFT_KEY,
             editing: true,
-            body_lines: note_text_rows(&draft.body),
-            question: draft.question,
+            body_lines: 1,
+            question: false,
         });
     }
     attachments
@@ -117,10 +120,12 @@ pub(super) fn paint_inline_block(
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         let mut frame = egui::Frame::NONE;
-        frame.fill = egui::Color32::from_rgb(22, 32, 48);
-        frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(72, 120, 184));
         frame.inner_margin = egui::Margin::same(8);
-        frame.corner_radius = egui::CornerRadius::same(4);
+        if key != DRAFT_KEY {
+            frame.fill = egui::Color32::from_rgb(22, 32, 48);
+            frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(72, 120, 184));
+            frame.corner_radius = egui::CornerRadius::same(4);
+        }
         let response = frame.show(ui, |ui| {
             ui.set_width((rect.width() - 16.0).max(1.0));
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -138,39 +143,176 @@ pub(super) fn paint_inline_block(
 fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
     let mut save = false;
     let mut cancel = false;
+    ui.spacing_mut().item_spacing.y = 0.0;
     if let Some(draft) = state.draft.as_mut() {
-        ui.label(draft_place(draft));
-        ui.checkbox(&mut draft.question, "Question");
-        let rows = note_text_rows(&draft.body).max(1);
-        let edit = ui.add(
-            egui::TextEdit::multiline(&mut draft.body)
-                .desired_width(ui.available_width())
-                .desired_rows(rows)
-                .hint_text("Note"),
-        );
-        *state.edit_id = Some(edit.id);
+        let width = ui.available_width();
+        let (input_rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, COMPOSER_INPUT_H), egui::Sense::hover());
+        let (tab_rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, COMPOSER_TABS_H), egui::Sense::hover());
+        paint_input_chrome(ui.painter(), input_rect);
+        let hint = if draft.file_level {
+            draft.mode.file_hint()
+        } else {
+            draft.mode.hint()
+        };
+        let edit_id = ui.make_persistent_id("composer-field");
         if *state.draft_focus {
-            edit.request_focus();
+            ui.memory_mut(|mem| mem.request_focus(edit_id));
             *state.draft_focus = false;
         }
-        ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
-                save = true;
+        let text_rect = input_rect.shrink2(egui::vec2(10.0, 6.0));
+        let edit = ui.put(
+            text_rect,
+            egui::TextEdit::singleline(&mut draft.body)
+                .id(edit_id)
+                .desired_width(text_rect.width())
+                .hint_text(hint)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .align(egui::Align2::LEFT_CENTER)
+                .lock_focus(true)
+                .return_key(None),
+        );
+        *state.edit_id = Some(edit.id);
+        let had_focus = edit.has_focus();
+        let shift_tab = had_focus
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+        let tab = had_focus
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let enter = had_focus
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        let escape = had_focus
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if let Some(mode) = paint_mode_tabs(ui, tab_rect, draft.mode) {
+            draft.set_mode(mode);
+            if had_focus {
+                edit.request_focus();
             }
-            if ui.button("Cancel").clicked() {
-                cancel = true;
-            }
-        });
-    }
-    if save {
-        if let Some(draft) = state.draft.take() {
-            crate::shell::store_range_note(state.notes, &draft);
-            *state.open_list = true;
+        } else if shift_tab {
+            draft.set_mode(draft.mode.prev());
+        } else if tab {
+            draft.set_mode(draft.mode.next());
         }
+        save = enter && !draft.body.trim().is_empty();
+        cancel = escape;
+    }
+    if save && let Some(draft) = state.draft.take() {
+        crate::shell::store_range_note(state.notes, &draft);
+        *state.open_list = true;
     } else if cancel {
         *state.draft = None;
         *state.draft_focus = false;
     }
+}
+
+const INPUT_FILL: egui::Color32 = egui::Color32::from_rgb(12, 16, 24);
+const INPUT_STROKE: egui::Color32 = egui::Color32::from_rgb(120, 168, 220);
+const TAB_INACTIVE_FILL: egui::Color32 = egui::Color32::from_rgb(36, 48, 68);
+const TAB_INACTIVE_STROKE: egui::Color32 = egui::Color32::from_rgb(70, 90, 120);
+const TAB_ACTIVE_TEXT: egui::Color32 = egui::Color32::from_rgb(244, 248, 255);
+const TAB_INACTIVE_TEXT: egui::Color32 = egui::Color32::from_rgb(170, 184, 206);
+
+fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect(
+        rect,
+        egui::CornerRadius::same(8),
+        INPUT_FILL,
+        egui::Stroke::new(1.0, INPUT_STROKE),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// Upside-down tabs along the bottom of the field. The active tab shares the field's fill.
+fn paint_mode_tabs(
+    ui: &mut egui::Ui,
+    row: egui::Rect,
+    current: ComposerMode,
+) -> Option<ComposerMode> {
+    let font = egui::FontId::proportional(13.0);
+    let mut widths = Vec::new();
+    for mode in ComposerMode::ALL {
+        let galley = ui.ctx().fonts_mut(|fonts| {
+            fonts.layout_no_wrap(mode.label().to_owned(), font.clone(), TAB_ACTIVE_TEXT)
+        });
+        widths.push(galley.size().x + 22.0);
+    }
+    let gap = 4.0;
+    let natural: f32 = widths.iter().sum::<f32>() + gap * 4.0;
+    let scale = if natural > row.width() && natural > 0.0 {
+        row.width() / natural
+    } else {
+        1.0
+    };
+    let mut clicked = None;
+    let mut x = row.left();
+    for (mode, width) in ComposerMode::ALL.into_iter().zip(widths) {
+        let width = width * scale;
+        let active = mode == current;
+        let rect = if active {
+            egui::Rect::from_min_size(
+                egui::pos2(x, row.top() - 1.0),
+                egui::vec2(width, row.height() + 1.0),
+            )
+        } else {
+            egui::Rect::from_min_size(
+                egui::pos2(x, row.top() + 5.0),
+                egui::vec2(width, (row.height() - 5.0).max(1.0)),
+            )
+        };
+        let response = ui
+            .interact(
+                rect,
+                ui.make_persistent_id(mode.label()),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            clicked = Some(mode);
+            ui.memory_mut(|mem| mem.surrender_focus(response.id));
+        }
+        let (fill, stroke, text) = if active {
+            (INPUT_FILL, INPUT_STROKE, TAB_ACTIVE_TEXT)
+        } else {
+            (TAB_INACTIVE_FILL, TAB_INACTIVE_STROKE, TAB_INACTIVE_TEXT)
+        };
+        let radius = if active {
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 8,
+                se: 8,
+            }
+        } else {
+            egui::CornerRadius::same(6)
+        };
+        ui.painter().rect(
+            rect,
+            radius,
+            fill,
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        if active {
+            // Cover the field's bottom stroke so the tab reads as attached.
+            let seam = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 1.0, row.top() - 1.0),
+                egui::vec2((rect.width() - 2.0).max(1.0), 2.0),
+            );
+            ui.painter()
+                .rect_filled(seam, egui::CornerRadius::ZERO, INPUT_FILL);
+        }
+        let galley = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.layout_no_wrap(mode.label().to_owned(), font.clone(), text));
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter_at(rect).galley(text_pos, galley, text);
+        x += width + gap * scale;
+    }
+    clicked
 }
 
 fn paint_saved(ui: &mut egui::Ui, key: u64, state: &mut NoteUi<'_>) {
@@ -180,8 +322,8 @@ fn paint_saved(ui: &mut egui::Ui, key: u64, state: &mut NoteUi<'_>) {
     let mut mark = false;
     if let Some(note) = state.notes.get(index) {
         ui.label(place_label(note));
-        if note.question {
-            ui.label("Question");
+        if note.mode.shows_caption() {
+            ui.label(note.mode.label());
         }
         if !note.body.is_empty() {
             ui.label(&note.body);
@@ -206,19 +348,6 @@ fn place_label(note: &Note) -> String {
         format!(
             "{} · lines {}-{}",
             note.path, note.start_line, note.end_line
-        )
-    }
-}
-
-fn draft_place(draft: &NoteDraft) -> String {
-    if draft.file_level {
-        format!("{} · whole file", draft.path)
-    } else if draft.start_line == draft.end_line {
-        format!("{} · line {}", draft.path, draft.start_line)
-    } else {
-        format!(
-            "{} · lines {}-{}",
-            draft.path, draft.start_line, draft.end_line
         )
     }
 }

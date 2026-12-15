@@ -19,7 +19,7 @@ Makes code review so enjoyable, you'll beg for more.
 ## Coming soon
 
 - **Explain code.** Deeper help for a selection. Coming soon.
-- **Ask AI, Wait what, and custom skills.** The labels are in Zen. Coming soon.
+- **A language model for Ask question, Prompt, Wait what, and custom skills.** The composer tabs are in the app. They store a note on this machine. Calling a model is coming soon.
 - **GitHub, GitLab, and Amendable.** A review already runs on a local checkout. Connecting a forge is coming soon.
 
 This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.

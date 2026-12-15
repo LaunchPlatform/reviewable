@@ -683,6 +683,14 @@ impl crate::ui::ReviewApp {
                 self.zen_fullscreen = ZenFullscreen::Off;
                 self.nav.exit_zen();
                 self.nav_notice = None;
+                if self
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen)
+                {
+                    self.draft = None;
+                    self.note_flags.draft_focus = false;
+                }
             }
         }
     }
@@ -1212,35 +1220,8 @@ impl crate::ui::ReviewApp {
                     self.start_nav_line_pulse(self.nav.file_view().pulse_side(), actual, now);
                 }
             }
-            NavEffect::OpenComment {
-                start_line,
-                end_line,
-            } => {
-                self.open_nav_comment_draft(start_line, end_line);
-            }
-            NavEffect::InvokeSkill {
-                action,
-                start_line,
-                end_line,
-            } => {
-                let path = self
-                    .session
-                    .as_ref()
-                    .and_then(super::session::selected_path)
-                    .unwrap_or("file");
-                let short = path.rsplit('/').next().unwrap_or(path);
-                let range = if start_line == end_line {
-                    format!("L{start_line}")
-                } else {
-                    format!("L{start_line}-L{end_line}")
-                };
-                self.nav_notice = Some((
-                    format!(
-                        "{} queued on {short}:{range} (prototype: LLM skills not wired yet)",
-                        action.label()
-                    ),
-                    now,
-                ));
+            NavEffect::FocusComposer => {
+                self.focus_nav_composer();
             }
         }
     }
@@ -1623,6 +1604,8 @@ impl crate::ui::ReviewApp {
         let origin = self.nav_line_origin();
         let mut draft =
             crate::shell::NoteDraft::from_lines(&path, start_line, end_line, side, origin);
+        draft.source = crate::shell::DraftSource::Zen;
+        draft.set_mode(self.nav.selection_action().composer());
         if let Some(oid) = self.diff_commit_oid(side) {
             draft.address = crate::symbols::line_note_address(
                 Some(&oid),
@@ -1634,6 +1617,122 @@ impl crate::ui::ReviewApp {
         self.draft = Some(draft);
         self.note_flags.draft_scroll = true;
         self.note_flags.draft_focus = true;
+    }
+
+    /// Shows the Ask question composer while a Zen visual line range is active.
+    ///
+    /// The field stays unfocused so J and K still extend the range. Enter focuses it.
+    pub(super) fn sync_zen_composer(&mut self, ctx: &egui::Context) {
+        if self.nav_mode != NavMode::Zen {
+            return;
+        }
+        if self.composer_has_focus(ctx) {
+            return;
+        }
+        let on_lines = matches!(self.nav.level(), NavLevel::Line | NavLevel::Selection);
+        if on_lines && let Some((start, end)) = self.nav.visual_line_range() {
+            self.ensure_zen_draft(start, end);
+            return;
+        }
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen)
+        {
+            self.draft = None;
+            self.note_flags.draft_focus = false;
+        }
+    }
+
+    /// Copies a focused composer's mode onto the Zen map so Tab and the HUD agree.
+    pub(super) fn mirror_composer_mode_to_nav(&mut self) {
+        if self.nav_mode != NavMode::Zen {
+            return;
+        }
+        let Some(mode) = self
+            .draft
+            .as_ref()
+            .filter(|draft| draft.source == crate::shell::DraftSource::Zen)
+            .map(|draft| draft.mode)
+        else {
+            return;
+        };
+        self.nav.set_composer_mode(mode);
+    }
+
+    fn composer_has_focus(&self, ctx: &egui::Context) -> bool {
+        self.note_edit_id
+            .is_some_and(|id| ctx.memory(|mem| mem.has_focus(id)))
+    }
+
+    fn focus_nav_composer(&mut self) {
+        if self.draft.is_none()
+            && let Some((start, end)) = self.nav.visual_line_range()
+        {
+            self.open_nav_comment_draft(start, end);
+        }
+        if let Some(draft) = &mut self.draft
+            && draft.source == crate::shell::DraftSource::Zen
+        {
+            draft.set_mode(self.nav.selection_action().composer());
+        }
+        self.note_flags.draft_focus = true;
+    }
+
+    fn ensure_zen_draft(&mut self, start_line: u32, end_line: u32) {
+        let Some(path) = self
+            .session
+            .as_ref()
+            .and_then(super::session::selected_path)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let side = self.nav_active_side();
+        let origin = self.nav_line_origin();
+        let mode = self.nav.selection_action().composer();
+        let (start_line, end_line) = crate::shell::ordered_lines(start_line, end_line);
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.source != crate::shell::DraftSource::Zen)
+        {
+            return;
+        }
+        let mut draft = match self.draft.take() {
+            Some(mut draft)
+                if draft.source == crate::shell::DraftSource::Zen
+                    && draft.path == path
+                    && draft.side == side =>
+            {
+                let moved = draft.start_line != start_line || draft.end_line != end_line;
+                draft.start_line = start_line;
+                draft.end_line = end_line;
+                draft.lines = origin;
+                draft.set_mode(mode);
+                if moved {
+                    self.note_flags.draft_scroll = true;
+                }
+                draft
+            }
+            _ => {
+                let mut draft =
+                    crate::shell::NoteDraft::from_lines(&path, start_line, end_line, side, origin);
+                draft.source = crate::shell::DraftSource::Zen;
+                draft.set_mode(mode);
+                self.note_flags.draft_scroll = true;
+                draft
+            }
+        };
+        if let Some(oid) = self.diff_commit_oid(side) {
+            draft.address = crate::symbols::line_note_address(
+                Some(&oid),
+                &path,
+                draft.start_line,
+                draft.end_line,
+            );
+        }
+        self.draft = Some(draft);
     }
 }
 
@@ -1799,6 +1898,40 @@ mod tests {
             }
         });
         output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn zen_visual_lines_open_the_ask_question_composer() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::L, 1.1);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        app.apply_nav_key(NavKey::V, 1.2);
+        app.apply_nav_key(NavKey::J, 1.3);
+        app.sync_zen_composer(&ctx);
+        let draft = app.draft.as_ref().expect("composer follows the selection");
+        assert_eq!(draft.mode, crate::shell::ComposerMode::AskQuestion);
+        assert_eq!(draft.source, crate::shell::DraftSource::Zen);
+        assert!(!app.note_flags.draft_focus);
+        let range = app.nav.visual_line_range().expect("visual range");
+        assert_eq!((draft.start_line, draft.end_line), range);
+
+        app.apply_nav_key(NavKey::Tab, 1.4);
+        app.sync_zen_composer(&ctx);
+        let draft = app.draft.as_ref().expect("composer stays open");
+        assert_eq!(draft.mode, crate::shell::ComposerMode::Prompt);
+        assert_eq!(app.nav.visual_line_range(), Some(range));
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        assert_eq!(draft.body, "");
+
+        app.apply_nav_key(NavKey::Enter, 1.5);
+        assert!(app.note_flags.draft_focus);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        assert_eq!(
+            app.draft.as_ref().map(|draft| draft.mode),
+            Some(crate::shell::ComposerMode::Prompt)
+        );
     }
 
     #[test]

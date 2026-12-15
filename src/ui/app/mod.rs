@@ -1413,6 +1413,7 @@ impl super::ReviewApp {
         // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
         // before in-file Find and before any widget paints so egui's Tab focus traversal
         // never moves focus into inputs while Zen mode is active.
+        self.sync_zen_composer(ui.ctx());
         self.take_nav_shortcuts(ui.ctx(), &mut cmds);
         self.take_find_shortcut(ui.ctx());
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
@@ -1440,6 +1441,10 @@ impl super::ReviewApp {
             .as_ref()
             .and_then(session::selected_path)
             .map(str::to_owned);
+        let composer_was_zen = self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
@@ -1447,6 +1452,15 @@ impl super::ReviewApp {
             if let Some(progress) = self.active_background_progress() {
                 events::overlay_progress(ui, area, &progress, &mut cmds);
             }
+        }
+        self.mirror_composer_mode_to_nav();
+        if composer_was_zen
+            && self
+                .draft
+                .as_ref()
+                .is_none_or(|draft| draft.source != crate::shell::DraftSource::Zen)
+        {
+            self.nav.clear_visual_lines();
         }
         self.paint_nav_map(ui, area, &mut cmds);
         for cmd in cmds {
