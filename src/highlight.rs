@@ -45,8 +45,9 @@ struct RawSpan {
 }
 
 pub(crate) fn can_highlight(path: &str) -> bool {
-    reviewable_model::for_path(Path::new(path))
-        .is_some_and(|lang| !lang.highlight_query().is_empty())
+    reviewable_model::for_path(Path::new(path)).is_some_and(|lang| {
+        lang.highlight_query().is_some() || !lang.extra_highlight_queries().is_empty()
+    })
 }
 
 /// `None` means the view should stay plain text: unknown language, a file past
@@ -58,7 +59,11 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
         return None;
     }
     let lang = reviewable_model::for_path(Path::new(path))?;
-    let queries = lang.highlight_query();
+    let mut queries = Vec::new();
+    if let Some(query) = lang.highlight_query() {
+        queries.push(query);
+    }
+    queries.extend(lang.extra_highlight_queries().iter().copied());
     if queries.is_empty() {
         return None;
     }
