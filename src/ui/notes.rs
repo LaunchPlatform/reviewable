@@ -251,21 +251,20 @@ enum ModeKey {
     None,
 }
 
-/// Tabs share the field's bottom edge. Submit sits at the right of that row.
+/// Tabs share the field's bottom edge. A send icon sits at the right of that row.
 fn paint_composer_bar(
     ui: &mut egui::Ui,
     row: egui::Rect,
     draft: &mut crate::shell::NoteDraft,
     key: ModeKey,
 ) -> bool {
-    let submit_w = submit_width(ui).min((row.width() * 0.28).max(1.0));
+    let submit = egui::Rect::from_center_size(
+        egui::pos2(row.right() - SUBMIT_ICON * 0.5, row.center().y),
+        egui::vec2(SUBMIT_ICON, SUBMIT_ICON),
+    );
     let tabs = egui::Rect::from_min_max(
         row.min,
-        egui::pos2((row.right() - submit_w - 8.0).max(row.left()), row.bottom()),
-    );
-    let submit = egui::Rect::from_min_max(
-        egui::pos2(row.right() - submit_w, row.top() + 2.0),
-        egui::pos2(row.right(), row.bottom() - 2.0),
+        egui::pos2((submit.left() - 8.0).max(row.left()), row.bottom()),
     );
     if let Some(mode) = paint_mode_tabs(ui, tabs, draft.mode) {
         draft.set_mode(mode);
@@ -279,13 +278,7 @@ fn paint_composer_bar(
     paint_submit(ui, submit, &draft.body)
 }
 
-fn submit_width(ui: &egui::Ui) -> f32 {
-    let font = egui::FontId::proportional(13.0);
-    let galley = ui
-        .ctx()
-        .fonts_mut(|fonts| fonts.layout_no_wrap("Submit".to_owned(), font, TAB_ACTIVE_TEXT));
-    galley.size().x + 28.0
-}
+const SUBMIT_ICON: f32 = 22.0;
 
 /// Upside-down tabs along the bottom of the field. Every tab meets that edge.
 fn paint_mode_tabs(
@@ -373,12 +366,7 @@ fn paint_mode_tabs(
 
 fn paint_submit(ui: &mut egui::Ui, rect: egui::Rect, body: &str) -> bool {
     let ready = !body.trim().is_empty();
-    let fill = if ready {
-        egui::Color32::from_rgb(46, 102, 176)
-    } else {
-        TAB_INACTIVE_FILL
-    };
-    let text = if ready {
+    let color = if ready {
         TAB_ACTIVE_TEXT
     } else {
         TAB_INACTIVE_TEXT
@@ -389,33 +377,22 @@ fn paint_submit(ui: &mut egui::Ui, rect: egui::Rect, body: &str) -> bool {
         egui::Sense::click(),
     );
     let response = if ready {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+        response
+            .on_hover_text("Submit")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         response
     };
-    ui.painter().rect(
-        rect,
-        egui::CornerRadius::same(6),
-        fill,
-        egui::Stroke::new(
-            1.0,
-            if ready {
-                INPUT_STROKE
-            } else {
-                TAB_INACTIVE_STROKE
-            },
-        ),
-        egui::StrokeKind::Inside,
+    let (glyph, mut font) = super::kit::phosphor_icon("paper-plane-tilt")
+        .unwrap_or(('↑', egui::FontId::proportional(16.0)));
+    font.size = 18.0;
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph.to_string(),
+        font,
+        color,
     );
-    let font = egui::FontId::proportional(13.0);
-    let galley = ui
-        .ctx()
-        .fonts_mut(|fonts| fonts.layout_no_wrap("Submit".to_owned(), font, text));
-    let text_pos = egui::pos2(
-        rect.center().x - galley.size().x * 0.5,
-        rect.center().y - galley.size().y * 0.5,
-    );
-    ui.painter_at(rect).galley(text_pos, galley, text);
     response.clicked() && ready
 }
 

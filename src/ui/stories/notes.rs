@@ -65,7 +65,7 @@ struct Modes;
 impl StoryState for Modes {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label(
-            "Every tab meets the field. Submit stores the note. Enter adds a line. Ctrl+Enter or Cmd+Enter stores it too.",
+            "Every tab meets the field. The send icon stores the note. Enter adds a line. Ctrl+Enter or Cmd+Enter stores it too.",
         );
         for (index, (mode, body)) in [
             (crate::shell::ComposerMode::AskQuestion, ""),
