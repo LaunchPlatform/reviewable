@@ -39,8 +39,9 @@ impl Language for Python {
         tree_sitter_python::LANGUAGE.into()
     }
 
-    fn highlight_query(&self) -> Option<&'static str> {
-        Some(tree_sitter_python::HIGHLIGHTS_QUERY)
+    fn highlight_query(&self) -> &'static [&'static str] {
+        const QUERIES: &[&str] = &[tree_sitter_python::HIGHLIGHTS_QUERY];
+        QUERIES
     }
 
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {

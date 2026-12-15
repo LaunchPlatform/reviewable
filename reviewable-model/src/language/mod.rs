@@ -203,9 +203,13 @@ pub trait Language: Send + Sync {
     /// Tree-sitter grammar used to parse source files for this language.
     fn grammar(&self) -> tree_sitter::Language;
 
-    /// Optional Tree-sitter syntax-highlighting query for this language.
-    fn highlight_query(&self) -> Option<&'static str> {
-        None
+    /// Tree-sitter highlight queries compiled separately against [`grammar`](Self::grammar).
+    ///
+    /// An empty slice leaves the file plain. Captures from every query that
+    /// compiles are merged. A query that fails to compile is skipped, so one
+    /// incompatible overlay cannot blank the rest of the file.
+    fn highlight_query(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// A definition introduced by this named node, or `None` to keep walking.

@@ -46,12 +46,11 @@ struct RawSpan {
 
 pub(crate) fn can_highlight(path: &str) -> bool {
     reviewable_model::for_path(Path::new(path))
-        .and_then(reviewable_model::Language::highlight_query)
-        .is_some()
+        .is_some_and(|lang| !lang.highlight_query().is_empty())
 }
 
 /// `None` means the view should stay plain text: unknown language, a file past
-/// the index size cap, or a query that did not compile.
+/// the index size cap, or no highlight query that compiled.
 pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> {
     if u64::try_from(source.len()).map_or(true, |len| len > MAX_FILE_BYTES)
         || source.as_bytes().contains(&0)
@@ -59,15 +58,39 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
         return None;
     }
     let lang = reviewable_model::for_path(Path::new(path))?;
-    let query_src = lang.highlight_query()?;
+    let queries = lang.highlight_query();
+    if queries.is_empty() {
+        return None;
+    }
+    let grammar = lang.grammar();
     let mut parser = Parser::new();
-    parser.set_language(&lang.grammar()).ok()?;
+    parser.set_language(&grammar).ok()?;
     let tree = parser.parse(source, None)?;
-    let query = Query::new(&lang.grammar(), query_src).ok()?;
-    let mut cursor = QueryCursor::new();
-    let mut captures = cursor.captures(&query, tree.root_node(), source.as_bytes());
     let mut raw = Vec::new();
     let mut order = 0u32;
+    let mut compiled = false;
+    for query_src in queries {
+        let Ok(query) = Query::new(&grammar, query_src) else {
+            continue;
+        };
+        compiled = true;
+        collect_captures(&query, tree.root_node(), source, &mut raw, &mut order);
+    }
+    if !compiled {
+        return None;
+    }
+    Some(paint_lines(source, &mut raw))
+}
+
+fn collect_captures(
+    query: &Query,
+    root: tree_sitter::Node<'_>,
+    source: &str,
+    raw: &mut Vec<RawSpan>,
+    order: &mut u32,
+) {
+    let mut cursor = QueryCursor::new();
+    let mut captures = cursor.captures(query, root, source.as_bytes());
     while let Some((query_match, capture_index)) = captures.next() {
         let Some(capture) = query_match.captures().get(*capture_index) else {
             continue;
@@ -85,12 +108,11 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
                 start,
                 end,
                 kind,
-                order,
+                order: *order,
             });
-            order = order.saturating_add(1);
+            *order = order.saturating_add(1);
         }
     }
-    Some(paint_lines(source, &mut raw))
 }
 
 fn paint_lines(source: &str, raw: &mut [RawSpan]) -> Highlighted {
@@ -173,7 +195,8 @@ fn token_kind(name: &str) -> Option<TokenKind> {
             Some(TokenKind::Keyword)
         }
         "function" | "method" => Some(TokenKind::Function),
-        "type" | "namespace" | "module" => Some(TokenKind::Type),
+        // `tag` is a JSX intrinsic element. Unmapped, it stays a generic variable.
+        "type" | "namespace" | "module" | "tag" => Some(TokenKind::Type),
         "string" | "character" => Some(TokenKind::String),
         "number" | "float" => Some(TokenKind::Number),
         "constant" | "constructor" => Some(TokenKind::Constant),
@@ -228,6 +251,61 @@ mod tests {
         assert!(highlighted.lines[0].iter().any(|span| {
             span.kind == TokenKind::Function && slice(first, span.start, span.end) == "greet"
         }));
+    }
+
+    fn assert_span(line: &str, spans: &[super::TokenSpan], kind: TokenKind, text: &str) {
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.kind == kind && slice(line, span.start, span.end) == text),
+            "expected {kind:?} {text:?} on {line:?}, spans={spans:?}"
+        );
+    }
+
+    #[test]
+    fn typescript_tags_return_string_and_comment() {
+        let source = "function greet(): string {\n    return \"hello\"; // note\n}\n";
+        let highlighted = highlight_source("app.ts", source).expect("typescript query");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(
+            lines[0],
+            &highlighted.lines[0],
+            TokenKind::Keyword,
+            "function",
+        );
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Type, "string");
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Keyword,
+            "return",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::String,
+            "\"hello\"",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Comment,
+            "// note",
+        );
+    }
+
+    #[test]
+    fn jsx_and_tsx_tag_intrinsic_elements() {
+        let source = "const panel = <div>{\"hello\"}</div>; // note\n";
+        for path in ["view.jsx", "view.tsx"] {
+            let highlighted = highlight_source(path, source).expect(path);
+            let line = source.lines().next().expect("line");
+            let spans = &highlighted.lines[0];
+            assert_span(line, spans, TokenKind::Keyword, "const");
+            assert_span(line, spans, TokenKind::Type, "div");
+            assert_span(line, spans, TokenKind::String, "\"hello\"");
+            assert_span(line, spans, TokenKind::Comment, "// note");
+        }
     }
 
     #[test]

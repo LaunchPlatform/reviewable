@@ -49,8 +49,9 @@ impl Language for Rust {
         tree_sitter_rust::LANGUAGE.into()
     }
 
-    fn highlight_query(&self) -> Option<&'static str> {
-        Some(tree_sitter_rust::HIGHLIGHTS_QUERY)
+    fn highlight_query(&self) -> &'static [&'static str] {
+        const QUERIES: &[&str] = &[tree_sitter_rust::HIGHLIGHTS_QUERY];
+        QUERIES
     }
 
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
