@@ -1285,7 +1285,7 @@ impl crate::ui::ReviewApp {
             .is_none_or(|session| &session.root != target_root)
         {
             self.pending_tabs_rollback = None;
-            self.nav.clear_branch_preview();
+            self.nav.clear_list_cursors();
             return;
         }
         match prepared {
@@ -1372,6 +1372,20 @@ impl crate::ui::ReviewApp {
             (stream_error, review_branch)
         };
         self.nav.settle_branch_preview(&review_branch);
+        let loaded_commit =
+            self.session
+                .as_ref()
+                .and_then(|session| match &session.history.selection {
+                    crate::ui::commits::CommitSelection::None => None,
+                    crate::ui::commits::CommitSelection::One { oid } => Some(oid.clone()),
+                    crate::ui::commits::CommitSelection::Pair { review_oid, .. } => {
+                        Some(review_oid.clone())
+                    }
+                });
+        self.nav.settle_commit_preview(loaded_commit.as_deref());
+        if let Some(path) = self.session.as_ref().and_then(selected_path) {
+            self.nav.settle_file_preview(path);
+        }
         stream_error
     }
 
@@ -1421,6 +1435,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_loaded_diff(&mut self, diff: crate::ui::LoadedDiffView) {
+        let path = diff.path.clone();
         self.note_split_file(&diff.path);
         if let Some(session) = &mut self.session {
             let origin = if diff.fallback {
@@ -1458,9 +1473,11 @@ impl crate::ui::ReviewApp {
         }
         self.start_highlight();
         self.sync_minimap();
+        self.nav.settle_file_preview(&path);
     }
 
     fn apply_loaded_file(&mut self, file: crate::ui::LoadedFileView) {
+        let path = file.path.clone();
         self.note_split_file(&file.path);
         if let Some(session) = &mut self.session {
             let extent = if file.loaded.truncated {
@@ -1494,6 +1511,7 @@ impl crate::ui::ReviewApp {
         }
         self.start_highlight();
         self.sync_minimap();
+        self.nav.settle_file_preview(&path);
     }
 
     pub(in crate::ui) fn diff_commit_oid(&self, side: u8) -> Option<String> {

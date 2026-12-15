@@ -142,6 +142,9 @@ pub struct ReviewApp {
     open_generation: u64,
     view_wait: Option<ViewWait>,
     view_generation: u64,
+    /// Keyboard list load waiting out a held key. The cursor already moved;
+    /// this is the one compare or file open that follows the latest key.
+    deferred_nav: Option<(std::time::Instant, app::DeferredNavLoad)>,
     pending_tabs_rollback: Option<TabsRollback>,
     trust_worker: Option<TrustPersistWorker>,
     trust_generation: u64,

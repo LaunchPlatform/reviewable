@@ -154,7 +154,7 @@ Views switched with `Tab` / `Shift+Tab` are orthogonal to both `H`/`L` (horizont
 
 ### Transitions and keystroke feedback
 
-The HUD frame and cards stay stationary on keystrokes so nothing shakes or jitters. Moving vertically (`J`/`K`) rotates items smoothly along the 3D rolling wheel inside the center card, switching depth (`H`/`L`) crossfades the wheel contents, and switching views (`Tab` / `Shift+Tab`) settles the Z-space tabs. When a navigation key is pressed, its in-map keycap badge highlights briefly and fades back to its resting state in place, without repeating the key press in a separate corner indicator.
+The HUD frame and cards stay stationary on keystrokes so nothing shakes or jitters. A single `J`/`K` rotates the new row onto the reticle. A held key, or several presses in one frame, moves the cursor on every press and keeps the reticle on that row; the spring does not restart and does not block the next key. Switching depth (`H`/`L`) crossfades the wheel contents, and switching views (`Tab` / `Shift+Tab`) settles the Z-space tabs. When a navigation key is pressed, its in-map keycap badge highlights briefly and fades back to its resting state in place, without repeating the key press in a separate corner indicator. The list load follows the latest cursor. A tap starts it immediately; a hold coalesces into one load.
 
 ## Open questions
 

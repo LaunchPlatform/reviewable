@@ -45,6 +45,25 @@ const MINIMAP_HUNK_FLASH_HOLD: f64 = 0.22;
 const ZEN_HUD_CLEARANCE: f32 = 210.0;
 /// Fraction of the split diff viewport moved per `[` / `]` keypress in Zen Split mode.
 const SPLIT_KEY_STEP: f32 = 0.05;
+/// How long a held list key waits before the compare or file open follows it.
+/// A single tap still starts immediately. Further keys only move the cursor
+/// and replace this one pending load, so a hold does not spawn a git job per repeat.
+const NAV_LOAD_COALESCE: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// One keyboard-driven load. The nav cursor is already on this destination.
+pub(in crate::ui) enum DeferredNavLoad {
+    Branch(String),
+    Commit(String),
+    CommitRange {
+        anchor_oid: String,
+        target_oid: String,
+    },
+    RestoreBranch,
+    File {
+        path: String,
+        landing: FileLanding,
+    },
+}
 
 struct OwnedNavSnapshot {
     project_name: String,
@@ -919,8 +938,11 @@ impl crate::ui::ReviewApp {
             split_ratio: self.split_ratio,
         };
 
+        // Every press in this frame, including OS key-repeat. Leaving later
+        // presses in `events` drops them: egui replaces the event list next pass.
+        // The cursor updates on each key; the wheel spring does not gate them.
         let captured = ctx.input_mut(|input| {
-            let mut found = None;
+            let mut found = Vec::new();
             input.events.retain(|event| {
                 let egui::Event::Key {
                     key,
@@ -931,11 +953,8 @@ impl crate::ui::ReviewApp {
                 else {
                     return true;
                 };
-                if found.is_some() {
-                    return true;
-                }
                 if let Some(cmd) = map_zen_shortcut(*key, *modifiers, &shortcut_ctx) {
-                    found = Some(cmd);
+                    found.push(cmd);
                     false
                 } else {
                     true
@@ -943,8 +962,70 @@ impl crate::ui::ReviewApp {
             });
             found
         });
-        if let Some(cmd) = captured {
-            cmds.push(cmd);
+        cmds.extend(captured);
+    }
+
+    /// Starts a keyboard list load, or replaces the one already following a hold.
+    /// The first tap starts at once. Repeats while that load (or a queued one)
+    /// is outstanding wait out [`NAV_LOAD_COALESCE`] and then load the latest row.
+    fn follow_nav_load(&mut self, load: DeferredNavLoad) {
+        if self.view_wait.is_some() || self.deferred_nav.is_some() {
+            // The in-flight job is an older row. Let it finish and it would
+            // install that row under a cursor that has already moved on.
+            self.drop_in_flight_view_load();
+            self.deferred_nav = Some((std::time::Instant::now() + NAV_LOAD_COALESCE, load));
+            if let Some(ctx) = self.repaint_ctx.get() {
+                ctx.request_repaint_after(NAV_LOAD_COALESCE);
+            }
+            return;
+        }
+        self.dispatch_nav_load(load);
+    }
+
+    pub(super) fn poll_deferred_nav_load(&mut self, ctx: &egui::Context) {
+        let Some(due) = self.deferred_nav.as_ref().map(|(due, _)| *due) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now < due {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
+            return;
+        }
+        let Some((_, load)) = self.deferred_nav.take() else {
+            return;
+        };
+        self.dispatch_nav_load(load);
+    }
+
+    #[cfg(test)]
+    pub(super) fn flush_deferred_nav_load(&mut self) {
+        if let Some((_, load)) = self.deferred_nav.take() {
+            self.dispatch_nav_load(load);
+        }
+    }
+
+    fn dispatch_nav_load(&mut self, load: DeferredNavLoad) {
+        match load {
+            DeferredNavLoad::Branch(branch) => self.select_branch(branch),
+            DeferredNavLoad::Commit(oid) => self.click_commit(&oid, CommitClick::Single),
+            DeferredNavLoad::CommitRange {
+                anchor_oid,
+                target_oid,
+            } => self.select_commit_range(&anchor_oid, &target_oid),
+            DeferredNavLoad::RestoreBranch => self.clear_commit_selection(),
+            DeferredNavLoad::File { path, landing } => {
+                // J/K across a file boundary reopens the diff. Keep the pane the
+                // user already chose; a fresh jump snapshot has no side and would
+                // otherwise land on Split right.
+                let kept_side = self.nav.file_view().pulse_side();
+                self.open_nav_target(&path, JumpSource::Diff, TabTarget::Current);
+                let pending = crate::ui::PendingFileLanding { landing, kept_side };
+                if let Some(wait) = &mut self.view_wait {
+                    wait.pending_file_landing = Some(pending);
+                } else {
+                    self.apply_pending_file_landing(pending);
+                }
+            }
         }
     }
 
@@ -1084,32 +1165,25 @@ impl crate::ui::ReviewApp {
         self.frame_time = now;
         match effect {
             NavEffect::SelectBranch(branch) => {
-                self.select_branch(branch);
+                self.follow_nav_load(DeferredNavLoad::Branch(branch));
             }
             NavEffect::SelectCommit(oid) => {
-                self.click_commit(&oid, CommitClick::Single);
+                self.follow_nav_load(DeferredNavLoad::Commit(oid));
             }
             NavEffect::SelectCommitRange {
                 anchor_oid,
                 target_oid,
             } => {
-                self.select_commit_range(&anchor_oid, &target_oid);
+                self.follow_nav_load(DeferredNavLoad::CommitRange {
+                    anchor_oid,
+                    target_oid,
+                });
             }
             NavEffect::RestoreBranchCompare => {
-                self.clear_commit_selection();
+                self.follow_nav_load(DeferredNavLoad::RestoreBranch);
             }
             NavEffect::OpenFile { path, landing } => {
-                // J/K across a file boundary reopens the diff. Keep the pane the
-                // user already chose; a fresh jump snapshot has no side and would
-                // otherwise land on Split right.
-                let kept_side = self.nav.file_view().pulse_side();
-                self.open_nav_target(&path, JumpSource::Diff, TabTarget::Current);
-                let pending = crate::ui::PendingFileLanding { landing, kept_side };
-                if let Some(wait) = &mut self.view_wait {
-                    wait.pending_file_landing = Some(pending);
-                } else {
-                    self.apply_pending_file_landing(pending);
-                }
+                self.follow_nav_load(DeferredNavLoad::File { path, landing });
             }
             NavEffect::SetFileView {
                 view,
@@ -1655,6 +1729,48 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    #[test]
+    fn one_frame_keeps_every_repeated_j() {
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::L, 1.05);
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        let start = app.nav.line_cursor();
+        assert!(start > 0, "entering lines places the cursor");
+        app.frame_time = 1.2;
+        let mut cmds = Vec::new();
+        let press = |repeat: bool| egui::Event::Key {
+            key: egui::Key::J,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let input = egui::RawInput {
+            time: Some(1.2),
+            events: vec![press(false), press(true), press(true)],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            app.take_nav_shortcuts(ui.ctx(), &mut cmds);
+        });
+        output.textures_delta.clear();
+        assert_eq!(
+            cmds.len(),
+            3,
+            "repeats in one frame must all become nav keys"
+        );
+        for cmd in cmds {
+            app.apply(cmd);
+        }
+        assert_eq!(
+            app.nav.line_cursor(),
+            start + 3,
+            "each press walks one line, including repeats"
+        );
     }
 
     fn run_top_bar_frame(
@@ -3400,13 +3516,23 @@ mod tests {
         assert_eq!(hud_snapshot(&app, 1.15).current.title, "PR beta");
 
         // Another J before the first compare finishes steps from beta, not alpha.
+        // The compare follows gamma; it does not start a second git job in this frame.
         app.apply_nav_key(NavKey::J, 1.2);
         assert_eq!(hud_snapshot(&app, 1.25).current.title, "PR gamma");
+        assert!(
+            app.view_wait.is_none(),
+            "the second J drops the beta compare instead of letting it finish under the cursor"
+        );
         assert_eq!(
             app.session
                 .as_ref()
                 .map(|session| session.review_branch.as_str()),
             Some("alpha")
+        );
+        app.flush_deferred_nav_load();
+        assert!(
+            app.view_wait.is_some(),
+            "the coalesced load follows the latest branch"
         );
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

@@ -786,14 +786,34 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    /// Drops a list load that a newer key has already replaced.
+    /// The cursor stays where that key put it. The coalesced load starts later.
+    pub(in crate::ui) fn drop_in_flight_view_load(&mut self) {
+        let Some(wait) = self.view_wait.take() else {
+            return;
+        };
+        wait.cancel.store(true, Ordering::Relaxed);
+        self.view_generation = self.view_generation.saturating_add(1);
+    }
+
     pub(in crate::ui) fn cancel_view_load(&mut self) {
         if let Some(wait) = self.view_wait.take() {
             wait.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.view_generation = self.view_generation.saturating_add(1);
-        self.nav.clear_branch_preview();
+        self.deferred_nav = None;
+        self.nav.clear_list_cursors();
         self.rollback_pending_tabs();
+    }
+
+    /// Drops list cursors after the load that was supposed to reach them fails.
+    /// A newer key already queued in `deferred_nav` still owns those cursors.
+    fn note_view_load_failed(&mut self) {
+        if self.deferred_nav.is_some() {
+            return;
+        }
+        self.nav.clear_list_cursors();
     }
 
     fn apply_branch_preview(&mut self, branch: Option<String>) {
@@ -877,7 +897,7 @@ impl crate::ui::ReviewApp {
             }
             Err(err) => {
                 self.view_wait = None;
-                self.nav.clear_branch_preview();
+                self.note_view_load_failed();
                 self.rollback_pending_tabs();
                 self.error = Some(format!("Could not start view loader: {err}"));
             }
@@ -930,7 +950,7 @@ impl crate::ui::ReviewApp {
                             Err(err) => {
                                 self.rollback_pending_tabs();
                                 self.error = Some(err);
-                                self.nav.clear_branch_preview();
+                                self.note_view_load_failed();
                             }
                         }
                     }
@@ -941,7 +961,7 @@ impl crate::ui::ReviewApp {
                     self.view_wait = None;
                     if generation == self.view_generation {
                         self.rollback_pending_tabs();
-                        self.nav.clear_branch_preview();
+                        self.note_view_load_failed();
                     }
                     ctx.request_repaint();
                     return;
@@ -953,7 +973,7 @@ impl crate::ui::ReviewApp {
             self.view_wait = None;
             if generation == self.view_generation {
                 self.rollback_pending_tabs();
-                self.nav.clear_branch_preview();
+                self.note_view_load_failed();
                 self.error = Some("View loader stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();
