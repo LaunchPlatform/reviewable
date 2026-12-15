@@ -208,7 +208,7 @@ pub trait Language: Send + Sync {
         None
     }
 
-    /// Further highlight queries compiled separately and merged with [`highlight_query`].
+    /// Further highlight queries compiled separately and merged with [`highlight_query`](Self::highlight_query).
     ///
     /// A query that fails to compile against [`grammar`](Self::grammar) is
     /// skipped, so one incompatible overlay cannot blank the file.
