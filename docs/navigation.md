@@ -30,7 +30,7 @@ At the **File**, **Hunk**, and **Line** levels, views switch the diff layout and
 2. **Split right** (`Tab`): side-by-side split diff focused on the right pane (after modification / review side). The Zen map labels it `Split right - Review` plus a short id of that commit.
 3. **Split left** (`Tab`, or `Shift+Tab` from Unified): side-by-side split diff focused on the left pane (before modification / base side), enabling line navigation and comments on removed/base lines. The Zen map labels it `Split left - Original` plus a short id of that pane's commit (the merge base on a three-dot branch diff, otherwise the base commit). A pane with no commit keeps the plain name.
 
-Once `L` reaches a line, the same cards lead with `Lines`, then the layout: `Lines · Unified`, `Lines · Split left - Original`, or `Lines · Split right - Review`, plus that short id. Tab still switches the layout and stays on the line.
+Once `L` reaches a line, the same cards lead with `Lines`, then the layout: `Lines · Unified`, `Lines · Split left - Original`, or `Lines · Split right - Review`, plus that short id. Tab still switches the layout and stays on the line. After `V` selects lines, Tab cycles the composer modes instead, and the field opens on Ask question.
 
 Every layout supports drilling down from **File** (`L`) -> **Hunk** (`L`) -> **Line** (`V` -> `L`) -> **Selection**. Switching between **Unified**, **Split right**, and **Split left** preserves the exact visual row/position (mapping right-side and left-side line numbers across the same split row) and flashes a side-specific arrival highlight that smoothly fades away.
 
@@ -45,8 +45,8 @@ Project (current root)
 │       └── File  (e.g. main.rs)  [Tab: Unified -> Split right -> Split left]
 │           └── Hunks  (J / K between hunks, crossing file boundaries)
 │               └── Lines  (Vim-like line / page motion on the active pane; V to select)
-│                   └── Selection node  (V -> J/K -> L)
-│                       └── Comment  <--[Tab]-->  Ask AI  <--[Tab]-->  Wait what  <--[Tab]-->  Custom skills
+│                   └── Lines selected with V (composer opens on Ask question)
+│                       └── Ask question  <--[Tab]-->  Prompt  <--[Tab]-->  Comment  <--[Tab]-->  Wait what  <--[Tab]-->  Custom skill
 ```
 
 ## Keybindings overview
@@ -59,7 +59,7 @@ Project (current root)
 | `gg` / `G` (`Home` / `End`) | Jump to the first / last item in the current list (branches, commits, files, hunks, lines, or selection actions), extending visual range when active. |
 | `Ctrl+F` / `Ctrl+B` (`PageDown` / `PageUp`) | Jump a full page forward / backward in the current list (visible window lines minus 2 lines of overlap at Line level, matching Vim), extending visual range when active. In Zen mode on a list level while the Find bar is closed, `Ctrl+F` pages forward first (use `Cmd+F` on macOS, or exit Zen / step to Project level, for Find). |
 | `Ctrl+D` / `Ctrl+U` | Jump half a page down / up in the current list (half the visible window lines at Line level), extending visual range when active. |
-| `Tab` / `Shift+Tab` | Cycle forward / backward through views at the current level, wrapping at both ends. |
+| `Tab` / `Shift+Tab` | Cycle forward / backward through views at the current level, wrapping at both ends. While a line range is selected, Tab cycles composer modes instead of the file layout. |
 | `V` | Toggle visual range selection where supported (commit range in Commits view; line range at Line level). |
 
 All list motions (`J` / `K`, `Ctrl+F` / `Ctrl+B`, `Ctrl+D` / `Ctrl+U`, `gg` / `G`, `Home` / `End`, `PageDown` / `PageUp`) apply consistently to every list level while staying aligned with the level/view model.
@@ -76,14 +76,10 @@ In **Commits** view (`Target` level):
 
 At the **Line** level (under Unified, Split right, or Split left):
 
-1. Press `V` (like Vim's visual-line mode) to enter line selection mode on the active pane.
+1. Press `V` (like Vim's visual-line mode) to enter line selection mode on the active pane. The composer opens under the selection on **Ask question**. It stays unfocused, so `J` and `K` still extend the range.
 2. Use `J` and `K` to select the desired range of lines.
-3. Press `L` to step right into the **Selection node** for that range.
-4. Use `Tab` inside the Selection node to switch between available actions:
-   - **Comment** (add a review note on the selection, targeting the active pane's base or review side)
-   - **Ask AI**
-   - **Wait what**
-   - Other user-defined custom skills (see [MCP and skills](design.md#mcp-and-skills))
+3. Use `Tab` and `Shift+Tab` to cycle the mode. The choices are **Ask question**, **Prompt**, **Comment**, **Wait what**, and **Custom skill**.
+4. Press `Enter` to write in the field. `Enter` again stores it. `Escape` closes it. `L` still steps into the selection node, where `Tab` cycles the same modes.
 
 ## Zen mode and mouse synchronization
 

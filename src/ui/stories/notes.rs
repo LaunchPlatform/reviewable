@@ -30,6 +30,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Mode tabs",
+            make: || Box::new(Modes),
+        },
+        Story {
+            group: GROUP,
             name: "Inline draft",
             make: || {
                 let draft = NoteDraft {
@@ -44,6 +49,7 @@ pub(super) fn stories() -> Vec<Story> {
 
 fn sample_notes() -> Vec<Note> {
     let mut question = fixtures::note(PATH, 12, 12, "Why is the draft key the max u64?");
+    question.mode = crate::shell::ComposerMode::AskQuestion;
     question.question = true;
     let mut submitted = fixtures::note(PATH, 80, 96, "Split this into a component.");
     submitted.submitted = true;
@@ -52,6 +58,76 @@ fn sample_notes() -> Vec<Note> {
         question,
         submitted,
     ]
+}
+
+struct Modes;
+
+impl StoryState for Modes {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label("Tab cycles the modes. Enter stores the field. Escape closes it.");
+        for (index, (mode, body)) in [
+            (crate::shell::ComposerMode::AskQuestion, ""),
+            (
+                crate::shell::ComposerMode::Prompt,
+                "Rewrite this so the lock is not held across the await.",
+            ),
+            (
+                crate::shell::ComposerMode::Comment,
+                "Name this after the range it covers.",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new("    let selection = lines;\n    publish(selection);")
+                    .monospace()
+                    .weak(),
+            );
+            let mut draft = crate::shell::NoteDraft {
+                body: body.to_owned(),
+                ..crate::shell::NoteDraft::from_lines(
+                    PATH,
+                    40,
+                    44,
+                    0,
+                    crate::shell::LineOrigin::Review,
+                )
+            };
+            draft.set_mode(mode);
+            ui.push_id((index, mode.label()), |ui| {
+                paint_one(ui, &mut Vec::new(), &mut Some(draft));
+            });
+        }
+    }
+}
+
+fn paint_one(
+    ui: &mut egui::Ui,
+    notes: &mut Vec<Note>,
+    draft: &mut Option<crate::shell::NoteDraft>,
+) {
+    let blocks = crate::ui::notes::inline_attachments(PATH, notes, draft.as_ref());
+    for block in blocks {
+        let height = crate::ui::viewer::review_block_height(&block) - 4.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(640.0, height), egui::Sense::hover());
+        let mut edit_id = None;
+        let mut draft_scroll = false;
+        let mut draft_focus = false;
+        let mut open_list = false;
+        let mut state = NoteUi {
+            notes,
+            draft,
+            edit_id: &mut edit_id,
+            draft_scroll: &mut draft_scroll,
+            draft_focus: &mut draft_focus,
+            open_list: &mut open_list,
+        };
+        ui.push_id(block.key, |ui| {
+            crate::ui::notes::paint_inline_block(ui, rect, block.key, &mut state);
+        });
+    }
 }
 
 struct Window {
