@@ -19,8 +19,23 @@ use crate::diff::unified_model;
 /// Widget id for the note that is still being written.
 pub(super) const DRAFT_KEY: u64 = u64::MAX;
 
-/// Height of the composer's text field, inside the note frame.
-pub(super) const COMPOSER_INPUT_H: f32 = 36.0;
+/// Height of one text row inside the composer field.
+const COMPOSER_LINE_H: f32 = 18.0;
+
+/// Padding above the first line and below the last, inside the field chrome.
+pub(super) const COMPOSER_PAD_Y: f32 = 8.0;
+
+/// The field is at least this many lines, and grows with the draft.
+pub(super) const COMPOSER_MIN_LINES: usize = 2;
+
+/// Height of the composer's text field for a draft of `body_lines` rows.
+///
+/// An empty draft still reserves two lines.
+pub(super) fn composer_field_height(body_lines: usize) -> f32 {
+    let lines = body_lines.max(COMPOSER_MIN_LINES);
+    let lines = u16::try_from(lines).unwrap_or(u16::MAX);
+    f32::from(lines) * COMPOSER_LINE_H + COMPOSER_PAD_Y * 2.0
+}
 
 /// Height of the mode tabs that hang under the text field.
 pub(super) const COMPOSER_TABS_H: f32 = 28.0;
@@ -212,7 +227,11 @@ pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
     const INSET: f32 = 2.0;
     if note.editing {
         // The field and the tabs under it. No checkbox, label, or button row.
-        return FRAME * 2.0 + INSET * 2.0 + COMPOSER_INPUT_H + COMPOSER_TABS_H + 2.0;
+        return FRAME * 2.0
+            + INSET * 2.0
+            + composer_field_height(note.body_lines)
+            + COMPOSER_TABS_H
+            + 2.0;
     }
     let mut items = 1u32;
     if note.question {

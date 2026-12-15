@@ -79,7 +79,7 @@ At the **Line** level (under Unified, Split right, or Split left):
 1. Press `V` (like Vim's visual-line mode) to enter line selection mode on the active pane. The composer opens under the selection on **Ask question**. It stays unfocused, so `J` and `K` still extend the range.
 2. Use `J` and `K` to select the desired range of lines.
 3. Use `Tab` and `Shift+Tab` to cycle the mode. The choices are **Ask question**, **Prompt**, **Comment**, **Wait what**, and **Custom skill**.
-4. Press `Enter` to write in the field. `Enter` again stores it. `Escape` closes it. `L` still steps into the selection node, where `Tab` cycles the same modes.
+4. Press `Enter` to write in the field. `Enter` adds a line. `Ctrl+Enter` or `Cmd+Enter` stores it. `Escape` closes it. `L` still steps into the selection node, where `Tab` cycles the same modes.
 
 ## Zen mode and mouse synchronization
 

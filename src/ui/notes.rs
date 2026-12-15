@@ -2,10 +2,12 @@
 //!
 //! A range note is a block between code lines. The list is those notes in one place.
 
-use super::viewer::COMPOSER_INPUT_H;
+use super::viewer::COMPOSER_MIN_LINES;
+use super::viewer::COMPOSER_PAD_Y;
 use super::viewer::COMPOSER_TABS_H;
 use super::viewer::DRAFT_KEY;
 use super::viewer::LineAttachment;
+use super::viewer::composer_field_height;
 use super::viewer::note_text_rows;
 use crate::shell::ComposerMode;
 use crate::shell::Note;
@@ -100,7 +102,7 @@ pub(super) fn inline_attachments(
             order: u32::MAX,
             key: DRAFT_KEY,
             editing: true,
-            body_lines: 1,
+            body_lines: note_text_rows(&draft.body),
             question: false,
         });
     }
@@ -146,11 +148,12 @@ fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
     ui.spacing_mut().item_spacing.y = 0.0;
     if let Some(draft) = state.draft.as_mut() {
         let width = ui.available_width();
+        let field_h = composer_field_height(note_text_rows(&draft.body));
         let (input_rect, _) =
-            ui.allocate_exact_size(egui::vec2(width, COMPOSER_INPUT_H), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(width, field_h), egui::Sense::hover());
         let (tab_rect, _) =
             ui.allocate_exact_size(egui::vec2(width, COMPOSER_TABS_H), egui::Sense::hover());
-        paint_input_chrome(ui.painter(), input_rect);
+        paint_input_chrome(ui.painter(), input_rect, draft.mode);
         let hint = if draft.file_level {
             draft.mode.file_hint()
         } else {
@@ -161,29 +164,36 @@ fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
             ui.memory_mut(|mem| mem.request_focus(edit_id));
             *state.draft_focus = false;
         }
-        let text_rect = input_rect.shrink2(egui::vec2(10.0, 6.0));
+        let focused = ui.memory(|mem| mem.has_focus(edit_id));
+        let shift_tab = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+        let tab = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let submit = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        let escape = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let text_rect = input_rect.shrink2(egui::vec2(10.0, COMPOSER_PAD_Y));
+        let rows = note_text_rows(&draft.body).max(COMPOSER_MIN_LINES);
         let edit = ui.put(
             text_rect,
-            egui::TextEdit::singleline(&mut draft.body)
+            egui::TextEdit::multiline(&mut draft.body)
                 .id(edit_id)
                 .desired_width(text_rect.width())
+                .desired_rows(rows)
                 .hint_text(hint)
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin::ZERO)
-                .align(egui::Align2::LEFT_CENTER)
-                .lock_focus(true)
-                .return_key(None),
+                .align(egui::Align2::LEFT_TOP)
+                .event_filter(egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                }),
         );
         *state.edit_id = Some(edit.id);
-        let had_focus = edit.has_focus();
-        let shift_tab = had_focus
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
-        let tab = had_focus
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
-        let enter = had_focus
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let escape = had_focus
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let had_focus = focused || edit.has_focus();
         if let Some(mode) = paint_mode_tabs(ui, tab_rect, draft.mode) {
             draft.set_mode(mode);
             if had_focus {
@@ -194,7 +204,7 @@ fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
         } else if tab {
             draft.set_mode(draft.mode.next());
         }
-        save = enter && !draft.body.trim().is_empty();
+        save = submit && !draft.body.trim().is_empty();
         cancel = escape;
     }
     if save && let Some(draft) = state.draft.take() {
@@ -213,10 +223,20 @@ const TAB_INACTIVE_STROKE: egui::Color32 = egui::Color32::from_rgb(70, 90, 120);
 const TAB_ACTIVE_TEXT: egui::Color32 = egui::Color32::from_rgb(244, 248, 255);
 const TAB_INACTIVE_TEXT: egui::Color32 = egui::Color32::from_rgb(170, 184, 206);
 
-fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect) {
+const FIELD_RADIUS: u8 = 8;
+
+fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect, mode: ComposerMode) {
+    // The leftmost tab continues the field's left edge, so that corner lives on the tab.
+    let flush_left = mode == ComposerMode::ALL[0];
+    let radius = egui::CornerRadius {
+        nw: FIELD_RADIUS,
+        ne: FIELD_RADIUS,
+        sw: if flush_left { 0 } else { FIELD_RADIUS },
+        se: FIELD_RADIUS,
+    };
     painter.rect(
         rect,
-        egui::CornerRadius::same(8),
+        radius,
         INPUT_FILL,
         egui::Stroke::new(1.0, INPUT_STROKE),
         egui::StrokeKind::Inside,
@@ -280,8 +300,8 @@ fn paint_mode_tabs(
             egui::CornerRadius {
                 nw: 0,
                 ne: 0,
-                sw: 8,
-                se: 8,
+                sw: FIELD_RADIUS,
+                se: FIELD_RADIUS,
             }
         } else {
             egui::CornerRadius::same(6)
@@ -295,9 +315,11 @@ fn paint_mode_tabs(
         );
         if active {
             // Cover the field's bottom stroke so the tab reads as attached.
+            // The leftmost tab keeps its left stroke, which continues the field.
+            let seam_left = rect.left() + 1.0;
             let seam = egui::Rect::from_min_size(
-                egui::pos2(rect.left() + 1.0, row.top() - 1.0),
-                egui::vec2((rect.width() - 2.0).max(1.0), 2.0),
+                egui::pos2(seam_left, row.top() - 1.0),
+                egui::vec2((rect.right() - 1.0 - seam_left).max(1.0), 2.0),
             );
             ui.painter()
                 .rect_filled(seam, egui::CornerRadius::ZERO, INPUT_FILL);
@@ -465,6 +487,28 @@ mod tests {
         assert!(
             reserved < 200.0,
             "an empty draft reserved {reserved}, which is a hole under the buttons"
+        );
+    }
+
+    #[test]
+    fn a_draft_grows_past_the_two_line_field() {
+        let empty = NoteDraft::from_lines(
+            "src/ui/notes.rs",
+            38,
+            38,
+            0,
+            crate::shell::LineOrigin::Review,
+        );
+        let mut tall = empty.clone();
+        tall.body = "one\ntwo\nthree\nfour".to_owned();
+        let empty_h =
+            review_block_height(&inline_attachments("src/ui/notes.rs", &[], Some(&empty))[0]);
+        let tall_h =
+            review_block_height(&inline_attachments("src/ui/notes.rs", &[], Some(&tall))[0]);
+        let extra = tall_h - empty_h;
+        assert!(
+            (30.0..50.0).contains(&extra),
+            "two lines past the minimum changed the field by {extra}"
         );
     }
 
