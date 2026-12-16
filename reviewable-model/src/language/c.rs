@@ -46,6 +46,10 @@ impl Language for C {
         tree_sitter_c::LANGUAGE.into()
     }
 
+    fn highlight_query(&self) -> Option<&'static str> {
+        Some(tree_sitter_c::HIGHLIGHT_QUERY)
+    }
+
     fn define<'a>(&self, node: Node<'a>, _scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
             "function_definition" => function_definition(node),

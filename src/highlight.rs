@@ -207,7 +207,8 @@ fn token_kind(name: &str) -> Option<TokenKind> {
         "constant" | "constructor" => Some(TokenKind::Constant),
         "comment" => Some(TokenKind::Comment),
         "property" | "field" | "attribute" => Some(TokenKind::Property),
-        "punctuation" | "operator" => Some(TokenKind::Punct),
+        // C tags `.` and `;` as `@delimiter`. Unmapped, that punctuation stays plain.
+        "punctuation" | "operator" | "delimiter" => Some(TokenKind::Punct),
         "variable" | "parameter" | "label" => Some(TokenKind::Variable),
         _ => None,
     }
@@ -311,6 +312,85 @@ mod tests {
             assert_span(line, spans, TokenKind::String, "\"hello\"");
             assert_span(line, spans, TokenKind::Comment, "// note");
         }
+    }
+
+    #[test]
+    fn go_tags_keyword_string_and_comment() {
+        let source = "func greet() string {\n    return \"hello\" // note\n}\n";
+        let highlighted = highlight_source("greet.go", source).expect("go query");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Keyword, "func");
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Keyword,
+            "return",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::String,
+            "\"hello\"",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Comment,
+            "// note",
+        );
+    }
+
+    #[test]
+    fn java_tags_keyword_string_and_comment() {
+        let source = "class Greeter {\n    String greet() { return \"hello\"; } // note\n}\n";
+        let highlighted = highlight_source("Greeter.java", source).expect("java query");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Keyword, "class");
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Keyword,
+            "return",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::String,
+            "\"hello\"",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Comment,
+            "// note",
+        );
+    }
+
+    #[test]
+    fn c_tags_keyword_string_comment_and_delimiter() {
+        let source = "const char *greet(void) {\n    return \"hello\"; /* note */\n}\n";
+        let highlighted = highlight_source("greet.c", source).expect("c query");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Keyword, "const");
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Keyword,
+            "return",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::String,
+            "\"hello\"",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Comment,
+            "/* note */",
+        );
+        assert_span(lines[1], &highlighted.lines[1], TokenKind::Punct, ";");
     }
 
     #[test]

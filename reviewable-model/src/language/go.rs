@@ -49,6 +49,10 @@ impl Language for Go {
         tree_sitter_go::LANGUAGE.into()
     }
 
+    fn highlight_query(&self) -> Option<&'static str> {
+        Some(tree_sitter_go::HIGHLIGHTS_QUERY)
+    }
+
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
             "function_declaration" => named_container(KIND_FN, ROLE_ITEM, node),
