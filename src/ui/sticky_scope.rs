@@ -15,10 +15,16 @@ pub(in crate::ui) struct StickyScopeLine<'a> {
 
 /// Screen Y where the stack starts: the top of the code viewport, or just
 /// below a find bar that covers that top edge.
+///
+/// `column_left` is the left edge of the whole code column. A split pane is
+/// only part of that column. The find bar is right-aligned in its pane, so
+/// measuring the gap from the pane would treat a normal bar as covering the
+/// top line and would pin the row under the bar.
 pub(in crate::ui) fn stack_screen_top(
     viewport: egui::Rect,
     avoid: Option<egui::Rect>,
     row_height: f32,
+    column_left: f32,
 ) -> f32 {
     let top = viewport.top();
     let Some(avoid) = avoid.filter(|rect| rect.intersects(viewport)) else {
@@ -26,12 +32,17 @@ pub(in crate::ui) fn stack_screen_top(
     };
     let stack = row_height * crate::count_f32(crate::scope_headers::MAX_STICKY_SCOPES);
     let overlaps = avoid.bottom() > top && avoid.top() < top + stack;
-    let beside = avoid.left() - viewport.left();
-    if overlaps && beside < 120.0 {
+    if overlaps && bar_covers_left(avoid, column_left) {
         top.max(avoid.bottom())
     } else {
         top
     }
+}
+
+/// The find bar starts close enough to the code column's left edge that the
+/// pins must move below it. A bar further right only shortens the pins.
+fn bar_covers_left(avoid: egui::Rect, column_left: f32) -> bool {
+    avoid.left() - column_left < 120.0
 }
 
 /// Right edge of one pin stack.
@@ -56,6 +67,8 @@ pub(in crate::ui) struct StickyScopeProps<'a> {
     pub avoid: Option<egui::Rect>,
     /// Whether this stack shares its right edge with the scrollbar.
     pub edge: StickyEdge,
+    /// Left edge of the whole code column, for the find-bar overlap test.
+    pub column_left: f32,
 }
 
 /// The reviewer clicked a pin. `index` is into [`StickyScopeProps::lines`].
@@ -83,7 +96,12 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
     {
         return StickyScopeReport::default();
     }
-    let top = stack_screen_top(props.viewport, props.avoid, props.row_height);
+    let top = stack_screen_top(
+        props.viewport,
+        props.avoid,
+        props.row_height,
+        props.column_left,
+    );
     let height = props.row_height * crate::count_f32(props.lines.len());
     let bottom = (top + height).min(props.viewport.bottom());
     let mut right = props.viewport.right();
@@ -93,7 +111,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
     if let Some(avoid) = props.avoid
         && avoid.intersects(props.viewport)
         && top < avoid.bottom()
-        && avoid.left() > props.viewport.left() + 120.0
+        && !bar_covers_left(avoid, props.column_left)
     {
         right = right.min(avoid.left() - 4.0);
     }

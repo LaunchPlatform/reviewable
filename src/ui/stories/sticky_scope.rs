@@ -55,6 +55,7 @@ impl StoryState for Fixture {
                 row_height: 18.0,
                 avoid: None,
                 edge: StickyEdge::Scrollbar,
+                column_left: viewport.left(),
             },
         );
         if let Some(StickyScopeEvent::Activate { index }) = report.event {

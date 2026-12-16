@@ -93,6 +93,7 @@ pub(super) fn paint_file_scopes(
         colors,
         None,
         StickyEdge::Scrollbar,
+        viewport.left(),
         0,
     );
     if let Some(index) = painted.activated
@@ -154,6 +155,7 @@ pub(super) fn paint_diff_scopes(
         colors.new,
         colors.old,
         StickyEdge::Scrollbar,
+        viewport.left(),
         0,
     );
     reveal_pin(cmds, body, &headers, painted.activated);
@@ -274,7 +276,8 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
         return None;
     }
     let (pane, text_inset) = fitted_pane(pin.pane, pin.fit);
-    let pin_top = crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, ROW_H);
+    let pin_top =
+        crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, ROW_H, pin.viewport.left());
     let origin = document_y_at(pin.scroll, pin.viewport.top(), pin_top);
     let bottom = document_y_at(pin.scroll, pin.viewport.top(), pane.bottom());
     let headers = headers_for_side(
@@ -285,7 +288,16 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
         HeaderSide::New | HeaderSide::File => (pin.colored, None),
     };
     let painted = paint_headers(
-        ui, pane, text_inset, pin.avoid, &headers, new_side, old_side, pin.edge, pin.salt,
+        ui,
+        pane,
+        text_inset,
+        pin.avoid,
+        &headers,
+        new_side,
+        old_side,
+        pin.edge,
+        pin.viewport.left(),
+        pin.salt,
     );
     reveal_pin(cmds, pin.body, &headers, painted.activated);
     painted.rect
@@ -327,6 +339,7 @@ fn paint_headers(
     new_side: Option<&Highlighted>,
     old_side: Option<&Highlighted>,
     edge: StickyEdge,
+    column_left: f32,
     salt: u8,
 ) -> PaintedPins {
     if headers.is_empty() {
@@ -367,6 +380,7 @@ fn paint_headers(
                     row_height: ROW_H,
                     avoid,
                     edge,
+                    column_left,
                 },
             )
         })
@@ -472,7 +486,7 @@ fn scroll_y(offset: Option<egui::Vec2>) -> f32 {
 }
 
 fn pin_document_y(scroll_y: f32, viewport: egui::Rect, avoid: Option<egui::Rect>) -> f32 {
-    let screen = crate::ui::sticky_scope::stack_screen_top(viewport, avoid, ROW_H);
+    let screen = crate::ui::sticky_scope::stack_screen_top(viewport, avoid, ROW_H, viewport.left());
     document_y_at(scroll_y, viewport.top(), screen)
 }
 
@@ -499,6 +513,18 @@ fn headers_for_side(
     off_screen_headers(headers, screen)
 }
 
+fn is_hunk_row(body: DiffBody<'_>, row: usize) -> bool {
+    match body {
+        DiffBody::Split(rows) => rows
+            .get(row)
+            .is_some_and(|row| row.left_kind == Some(LineKind::Hunk)),
+        DiffBody::Unified(model) => model
+            .rows
+            .get(row)
+            .is_some_and(|row| row.kind == LineKind::Hunk),
+    }
+}
+
 fn side_anchor_line(
     layout: &ViewerLayout,
     top: f32,
@@ -506,11 +532,43 @@ fn side_anchor_line(
     body: DiffBody<'_>,
     side: HeaderSide,
 ) -> Option<u32> {
-    if let Some(line) = first_side_line(layout, top, bottom, body, side) {
-        return Some(line);
+    let start = strip_at(layout, top);
+    let mut entered = false;
+    let mut opened_next = false;
+    if let Some(strips) = layout.strips.get(start..) {
+        for placed in strips {
+            if placed.y >= bottom {
+                break;
+            }
+            let Strip::Code {
+                row, folded: false, ..
+            } = placed.strip
+            else {
+                continue;
+            };
+            if is_hunk_row(body, row) {
+                // A header under the pin is the section on screen. A header
+                // after blank rows closes the previous section.
+                if entered {
+                    break;
+                }
+                opened_next = true;
+                continue;
+            }
+            entered = true;
+            if let Some(pair) = content_pair(body, row)
+                && let Some(line) = side_of(pair, side)
+            {
+                return Some(line);
+            }
+        }
     }
-    // A run of blank rows (an insertion on the other side) is still inside the
-    // scope that continues past the last real line. A scope that ended there does not.
+    // The pin opened on a hunk and this side has no line in that section yet.
+    if opened_next {
+        return None;
+    }
+    // Blank rows are still inside the scope that continues past the last real
+    // line on this side. A scope that ended on that line does not.
     let start = strip_at(layout, top);
     let above = layout.strips.get(..start)?;
     for placed in above.iter().rev() {
@@ -525,35 +583,6 @@ fn side_anchor_line(
         };
         if let Some(line) = side_of(pair, side) {
             return Some(line.saturating_add(1));
-        }
-    }
-    None
-}
-
-fn first_side_line(
-    layout: &ViewerLayout,
-    top: f32,
-    bottom: f32,
-    body: DiffBody<'_>,
-    side: HeaderSide,
-) -> Option<u32> {
-    let start = strip_at(layout, top);
-    let strips = layout.strips.get(start..)?;
-    for placed in strips {
-        if placed.y >= bottom {
-            break;
-        }
-        let Strip::Code {
-            row, folded: false, ..
-        } = placed.strip
-        else {
-            continue;
-        };
-        let Some(pair) = content_pair(body, row) else {
-            continue;
-        };
-        if let Some(line) = side_of(pair, side) {
-            return Some(line);
         }
     }
     None
@@ -1041,6 +1070,17 @@ pub(in crate::ui) fn file_session(
         }
     }
 
+    fn hunk_row() -> crate::diff::SplitRow {
+        crate::diff::SplitRow {
+            left_kind: Some(LineKind::Hunk),
+            left_no: None,
+            left_text: Some("@@".to_owned()),
+            right_kind: None,
+            right_no: None,
+            right_text: None,
+        }
+    }
+
     #[test]
     fn split_panes_pin_the_scope_on_each_side() {
         let rows = vec![
@@ -1120,6 +1160,83 @@ pub(in crate::ui) fn file_session(
             ended.is_empty(),
             "a scope that ended on the last real line does not cover the gap, got {ended:?}"
         );
+    }
+
+    #[test]
+    fn a_blank_side_does_not_pin_the_next_hunk() {
+        let rows = vec![
+            split_line(Some(20), Some(20)),
+            split_line(None, Some(21)),
+            hunk_row(),
+            split_line(Some(80), Some(40)),
+        ];
+        let mapped = crate::ui::viewer::map_split(&rows);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let body = DiffBody::Split(&rows);
+        let top = 18.0;
+        let bottom = 18.0 * 4.0;
+        let screen = super::lines_on_screen(&layout, top, bottom - top, Some(body));
+        let names = |scopes: &[crate::scope_headers::Scope]| {
+            super::headers_for_side(&layout, top, bottom, body, scopes, HeaderSide::Old, &screen)
+                .into_iter()
+                .map(|header| header.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&[scope(1, 30, "fn alpha()")]), vec!["fn alpha()"]);
+        assert_eq!(
+            names(&[scope(70, 90, "fn beta()")]),
+            Vec::<String>::new(),
+            "the blank rows are the gap after alpha, not the start of beta"
+        );
+        assert_eq!(names(&[scope(1, 20, "fn alpha()")]), Vec::<String>::new());
+
+        let on_header = 18.0 * 2.0;
+        let following = super::headers_for_side(
+            &layout,
+            on_header,
+            18.0 * 4.0,
+            body,
+            &[scope(70, 90, "fn beta()")],
+            HeaderSide::Old,
+            &super::lines_on_screen(&layout, on_header, 18.0 * 2.0, Some(body)),
+        );
+        assert_eq!(
+            following
+                .iter()
+                .map(|header| header.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["fn beta()"]
+        );
+
+        let before_beta = 18.0 * 3.0;
+        let still_blank = super::headers_for_side(
+            &layout,
+            on_header,
+            before_beta,
+            body,
+            &[scope(1, 30, "fn alpha()")],
+            HeaderSide::Old,
+            &super::lines_on_screen(&layout, on_header, before_beta - on_header, Some(body)),
+        );
+        assert_eq!(
+            still_blank
+                .iter()
+                .map(|header| header.name.as_str())
+                .collect::<Vec<_>>(),
+            Vec::<&str>::new(),
+            "a hunk header starts the next section, even before that side has a line"
+        );
+    }
+
+    #[test]
+    fn a_find_bar_on_the_right_of_a_split_pane_does_not_drop_the_pin() {
+        let column = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(800.0, 400.0));
+        let pane = egui::Rect::from_min_max(egui::pos2(400.0, 0.0), egui::pos2(800.0, 400.0));
+        let bar = egui::Rect::from_min_max(egui::pos2(460.0, 0.0), egui::pos2(780.0, 22.0));
+        let held = crate::ui::sticky_scope::stack_screen_top(pane, Some(bar), 18.0, column.left());
+        assert!((held - pane.top()).abs() < 0.01);
+        let dropped = crate::ui::sticky_scope::stack_screen_top(pane, Some(bar), 18.0, pane.left());
+        assert!(dropped > pane.top() + 1.0);
     }
 
     #[test]
