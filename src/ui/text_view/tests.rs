@@ -1732,6 +1732,103 @@ fn third() -> bool {
     assert!(split.iter().all(|(color, _)| *color == quiet));
 }
 
+#[test]
+fn split_occurrence_ignores_a_base_line_that_reuses_the_number() {
+    let source = "\
+pub enum DeferredNavLoad {
+    Branch(String),
+}
+
+fn open(load: DeferredNavLoad) {
+    let _ = load;
+}
+";
+    let path = "src/shift.rs";
+    let dir = crate::test_support::TempDir::with_files("shift", &[(path, source)]);
+    let index = crate::symbols::index_repo(&dir);
+    let enum_line_text = "pub enum DeferredNavLoad {";
+    let enum_line = line_number(source, enum_line_text);
+    let column = u32::try_from(enum_line_text.find("DeferredNavLoad").unwrap()).unwrap();
+    let marks = index.occurrence_marks(path, enum_line, column, "DeferredNavLoad");
+    let definition = marks
+        .iter()
+        .find(|mark| mark.line == enum_line)
+        .expect("the enum name is a mark");
+    let width = definition.end - definition.start;
+    assert!(width > 0, "the name has a column range");
+    let mut reused: Vec<char> = vec![' '; definition.end];
+    let token: String = if width == "Option<String>,".chars().count() {
+        "Option<String>,".to_owned()
+    } else {
+        "x".repeat(width)
+    };
+    for (offset, ch) in token.chars().enumerate() {
+        reused[definition.start + offset] = ch;
+    }
+    let reused: String = reused.into_iter().collect();
+    assert_ne!(
+        index.line_text(path, enum_line),
+        Some(reused.as_str()),
+        "the reused number is a different line in the index"
+    );
+
+    let real = wash_fills_indexed(path, enum_line_text, enum_line, &marks, None, &index);
+    assert_eq!(
+        real.len(),
+        1,
+        "the working-tree line is washed, got {real:?}"
+    );
+
+    let collided = wash_fills_indexed(
+        path,
+        &reused,
+        enum_line,
+        &marks,
+        Some((&reused, enum_line + 40)),
+        &index,
+    );
+    assert!(
+        collided.is_empty(),
+        "columns {start}..{end} of a different line are not this symbol, got {collided:?}",
+        start = definition.start,
+        end = definition.end,
+    );
+
+    let checkout_on_the_left = wash_fills_indexed(
+        path,
+        enum_line_text,
+        enum_line,
+        &marks,
+        Some((enum_line_text, enum_line + 40)),
+        &index,
+    );
+    assert_eq!(
+        checkout_on_the_left.len(),
+        2,
+        "a left pane that is the indexed line stays washed, and the other pane borrows it, got {checkout_on_the_left:?}"
+    );
+
+    let shifted_number = enum_line + 19;
+    assert_ne!(
+        index.line_text(path, shifted_number),
+        Some(enum_line_text),
+        "the base pane's number is not the indexed line"
+    );
+    let both = wash_fills_indexed(
+        path,
+        enum_line_text,
+        shifted_number,
+        &marks,
+        Some((enum_line_text, enum_line)),
+        &index,
+    );
+    assert_eq!(
+        both.len(),
+        2,
+        "both panes of the indexed line stay washed, got {both:?}"
+    );
+}
+
 const DOC_COMMENT_TEST_SOURCE: &str = "\
 /// Pane a diff click should fill. `split` is the side-by-side code view.
 /// `side` 0 is the left pane. A context line updates the current commit only.
@@ -1971,7 +2068,7 @@ fn wash_frames(text: &str, line: u32, marks: &[crate::symbols::SymbolMark]) -> u
                 nav_line: Some(line),
                 tokens: &[],
             }];
-            paint_marked_row(ui, &spans, marks);
+            paint_marked_row(ui, "src/marks.rs", &spans, marks, None);
         },
     );
     for clipped in &output.shapes {
@@ -2035,7 +2132,64 @@ fn wash_fills(
                     tokens: &[],
                 }]
             };
-            paint_marked_row(ui, &spans, marks);
+            paint_marked_row(ui, "src/marks.rs", &spans, marks, None);
+        },
+    );
+    for clipped in &output.shapes {
+        push_fills(&clipped.shape, &mut fills);
+    }
+    output.drop_without_applying_deltas();
+    fills
+}
+
+/// Same as [`wash_fills`], matching marks against `index` line text.
+fn wash_fills_indexed(
+    file: &str,
+    text: &str,
+    line: u32,
+    marks: &[crate::symbols::SymbolMark],
+    twin: Option<(&str, u32)>,
+    index: &crate::symbols::SymbolIndex,
+) -> Vec<(egui::Color32, f32)> {
+    let ctx = egui::Context::default();
+    let mut fills = Vec::new();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 200.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            let spans = if let Some((other, other_line)) = twin {
+                vec![
+                    super::Span {
+                        kind: Some(crate::diff::LineKind::Context),
+                        no: Some(line),
+                        text,
+                        nav_line: Some(line),
+                        tokens: &[],
+                    },
+                    super::Span {
+                        kind: Some(crate::diff::LineKind::Context),
+                        no: Some(other_line),
+                        text: other,
+                        nav_line: Some(other_line),
+                        tokens: &[],
+                    },
+                ]
+            } else {
+                vec![super::Span {
+                    kind: None,
+                    no: Some(line),
+                    text,
+                    nav_line: Some(line),
+                    tokens: &[],
+                }]
+            };
+            paint_marked_row(ui, file, &spans, marks, Some(index));
         },
     );
     for clipped in &output.shapes {
@@ -2047,8 +2201,10 @@ fn wash_fills(
 
 fn paint_marked_row(
     ui: &mut egui::Ui,
+    file: &str,
     spans: &[super::Span<'_>],
     marks: &[crate::symbols::SymbolMark],
+    index: Option<&crate::symbols::SymbolIndex>,
 ) {
     let mut code = crate::ui::CodeState::default();
     let mut notes = Vec::new();
@@ -2067,7 +2223,7 @@ fn paint_marked_row(
         pointer: super::pointer::pointer_frame(ui.ctx()),
         line: None,
         line_side: None,
-        index: None,
+        index,
         tab_id: 1,
         occurrence: None,
         symbol_marks: marks,
@@ -2106,7 +2262,7 @@ fn paint_marked_row(
         hunk_flash: 0.0,
         chrome: super::CenterChrome::Full,
     };
-    super::row::paint_row(ui, "src/marks.rs", 0, spans, &mut env);
+    super::row::paint_row(ui, file, 0, spans, &mut env);
 }
 
 #[test]
