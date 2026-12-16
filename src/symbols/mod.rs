@@ -333,8 +333,11 @@ pub(crate) struct SymbolIndex {
     position: HashMap<(u32, u32), usize>,
     tree: TreeModel,
     modules: modules::ModuleIndex,
-    /// Parallel to `symbols`. Each pair is a file index and a site index for one use.
-    ref_sites: Vec<Vec<(u32, u32)>>,
+    /// Parallel to `symbols`. One entry per use, including the preview's syntax colors.
+    ref_sites: Vec<Vec<references::StoredRef>>,
+    /// Highlight of each indexed file. Built with the index, so a reference
+    /// click does not parse.
+    highlights: HashMap<String, crate::highlight::Highlighted>,
     pub(crate) files_indexed: usize,
     pub(crate) files_skipped: usize,
     pub(crate) truncated: bool,

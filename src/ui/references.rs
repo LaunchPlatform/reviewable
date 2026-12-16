@@ -1,7 +1,9 @@
 //! Uses of one symbol, listed in Explain.
 //!
-//! Opening the list does not move the editor. A row click jumps to that use
-//! and selects the name. A binding, a field, or a const can hide reads or writes.
+//! Files are a tree. The uses sit under the file. A read or a write is an
+//! icon, and the source line is drawn in that file's syntax colors. Opening
+//! the list does not move the editor. A row click jumps to that use and
+//! selects the name. A binding, a field, or a const can hide reads or writes.
 
 use crate::symbols::ReferenceAccess;
 use crate::symbols::ReferenceList;
@@ -69,34 +71,206 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ReferenceProps<'_>) -> Refe
     if list.omitted > 0 {
         ui.label(format!("{} more uses are not listed.", list.omitted));
     }
-    let mut shown = 0usize;
-    let mut previous = "";
-    for (index, site) in list.sites.iter().enumerate() {
-        if !include_site(site.access, mode) {
-            continue;
-        }
-        shown += 1;
-        if site.path != previous {
-            ui.label(egui::RichText::new(&site.path).strong());
-            previous = site.path.as_str();
-        }
-        let label = row_label(site);
-        if ui.push_id(index, |ui| ui.button(label)).inner.clicked() {
-            report.events.push(ReferenceEvent::OpenSite {
-                path: site.path.clone(),
-                line: site.line,
-                name: list.name.clone(),
-                start: site.start,
-                end: site.end,
-            });
-        }
-    }
+    let shown = show_file_tree(ui, list, mode, &mut report);
     if list.sites.is_empty() {
         ui.label("No references found.");
     } else if shown == 0 {
         ui.label("No uses shown.");
     }
     report
+}
+
+fn show_file_tree(
+    ui: &mut egui::Ui,
+    list: &ReferenceList,
+    mode: AccessMode,
+    report: &mut ReferenceReport,
+) -> usize {
+    let mut shown = 0usize;
+    let mut path = "";
+    let mut batch: Vec<(usize, &ReferenceSite)> = Vec::new();
+    for (index, site) in list.sites.iter().enumerate() {
+        if !include_site(site.access, mode) {
+            continue;
+        }
+        if site.path != path && !batch.is_empty() {
+            shown += show_file(ui, list, path, &batch, report);
+            batch.clear();
+        }
+        path = site.path.as_str();
+        batch.push((index, site));
+    }
+    if !batch.is_empty() {
+        shown += show_file(ui, list, path, &batch, report);
+    }
+    shown
+}
+
+fn show_file(
+    ui: &mut egui::Ui,
+    list: &ReferenceList,
+    path: &str,
+    sites: &[(usize, &ReferenceSite)],
+    report: &mut ReferenceReport,
+) -> usize {
+    let icon = super::file_icons::file_icon(path, super::file_icons::EntryKind::File);
+    let header = super::file_icons::icon_label(ui, icon, path);
+    egui::CollapsingHeader::new(header)
+        .id_salt((list.address.as_str(), path))
+        .default_open(true)
+        .show(ui, |ui| {
+            for (index, site) in sites {
+                if show_use(ui, list, *index, site).clicked() {
+                    report.events.push(ReferenceEvent::OpenSite {
+                        path: site.path.clone(),
+                        line: site.line,
+                        name: list.name.clone(),
+                        start: site.start,
+                        end: site.end,
+                    });
+                }
+            }
+        });
+    sites.len()
+}
+
+fn show_use(
+    ui: &mut egui::Ui,
+    list: &ReferenceList,
+    index: usize,
+    site: &ReferenceSite,
+) -> egui::Response {
+    let job = use_job(ui, site);
+    let available = ui.available_rect_before_wrap();
+    let galley = egui::WidgetText::from(job).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let pad = ui.spacing().button_padding;
+    let height = (galley.size().y + 2.0 * pad.y).max(ui.spacing().interact_size.y);
+    let (_, rect) = ui.allocate_space(egui::vec2(available.width().max(1.0), height));
+    let response = ui
+        .interact(
+            rect,
+            ui.make_persistent_id((list.address.as_str(), index)),
+            egui::Sense::click(),
+        )
+        .on_hover_text(site.access.label())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, false);
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect(
+                rect.expand(visuals.expansion),
+                visuals.corner_radius,
+                visuals.bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let pos = egui::pos2(rect.left() + pad.x, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, visuals.text_color());
+    }
+    response
+}
+
+fn use_job(ui: &egui::Ui, site: &ReferenceSite) -> egui::text::LayoutJob {
+    let text_size = egui::TextStyle::Body.resolve(ui.style()).size;
+    let code_font = egui::FontId::monospace(text_size);
+    let weak = ui.visuals().weak_text_color();
+    let mut job = egui::text::LayoutJob::default();
+    if let Some((glyph, mut font)) = super::kit::phosphor_icon(access_icon(site.access)) {
+        font.size = text_size;
+        job.append(
+            &glyph.to_string(),
+            0.0,
+            egui::TextFormat {
+                font_id: font,
+                color: access_color(site.access),
+                valign: egui::Align::Center,
+                ..Default::default()
+            },
+        );
+    }
+    job.append(
+        &format!("  {}", site.line),
+        ui.spacing().icon_spacing,
+        egui::TextFormat::simple(code_font.clone(), weak),
+    );
+    if !site.enclosing.is_empty() {
+        job.append(
+            &format!("  {}", site.enclosing),
+            0.0,
+            egui::TextFormat::simple(egui::FontId::proportional(text_size), weak),
+        );
+    }
+    job.append("  ", 0.0, egui::TextFormat::simple(code_font.clone(), weak));
+    append_preview(&mut job, site, &code_font, ui.visuals().text_color());
+    job
+}
+
+fn append_preview(
+    job: &mut egui::text::LayoutJob,
+    site: &ReferenceSite,
+    font: &egui::FontId,
+    fallback: egui::Color32,
+) {
+    let text = site.preview.as_str();
+    if text.is_empty() {
+        return;
+    }
+    let format = |color| egui::TextFormat::simple(font.clone(), color);
+    let mut cursor = 0usize;
+    for token in &site.colors {
+        let start = crate::idx(token.start).min(text.len());
+        let end = crate::idx(token.end).min(text.len());
+        if end <= cursor
+            || start >= text.len()
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+        {
+            continue;
+        }
+        let start = start.max(cursor);
+        if !text.is_char_boundary(start) {
+            continue;
+        }
+        if start > cursor {
+            job.append(&text[cursor..start], 0.0, format(fallback));
+        }
+        job.append(
+            &text[start..end],
+            0.0,
+            format(super::text_view::token_color(token.kind)),
+        );
+        cursor = end;
+    }
+    if cursor < text.len() && text.is_char_boundary(cursor) {
+        job.append(&text[cursor..], 0.0, format(fallback));
+    }
+}
+
+fn access_icon(access: ReferenceAccess) -> &'static str {
+    match access {
+        ReferenceAccess::Read => "eye",
+        ReferenceAccess::Write => "pencil-simple",
+        ReferenceAccess::Call => "arrow-right",
+        ReferenceAccess::Value => "arrow-bend-up-right",
+        ReferenceAccess::Type => "tag",
+        ReferenceAccess::Import => "package",
+    }
+}
+
+fn access_color(access: ReferenceAccess) -> egui::Color32 {
+    match access {
+        ReferenceAccess::Read => egui::Color32::from_rgb(130, 190, 255),
+        ReferenceAccess::Write => egui::Color32::from_rgb(255, 170, 110),
+        ReferenceAccess::Call => egui::Color32::from_rgb(198, 160, 246),
+        ReferenceAccess::Value | ReferenceAccess::Type => egui::Color32::from_rgb(120, 210, 190),
+        ReferenceAccess::Import => egui::Color32::from_rgb(230, 190, 120),
+    }
 }
 
 fn access_mode(ui: &mut egui::Ui, list: &ReferenceList) -> AccessMode {
@@ -108,9 +282,11 @@ fn access_mode(ui: &mut egui::Ui, list: &ReferenceList) -> AccessMode {
     let mut show_reads = ui.data(|data| data.get_temp(reads_id)).unwrap_or(true);
     let mut show_writes = ui.data(|data| data.get_temp(writes_id)).unwrap_or(true);
     ui.horizontal(|ui| {
+        access_mark(ui, ReferenceAccess::Read);
         if ui.checkbox(&mut show_reads, "Reads").changed() {
             ui.data_mut(|data| data.insert_temp(reads_id, show_reads));
         }
+        access_mark(ui, ReferenceAccess::Write);
         if ui.checkbox(&mut show_writes, "Writes").changed() {
             ui.data_mut(|data| data.insert_temp(writes_id, show_writes));
         }
@@ -166,18 +342,15 @@ fn count_word(count: usize, one: &str, many: &str) -> String {
     }
 }
 
-fn row_label(site: &ReferenceSite) -> String {
-    if site.enclosing.is_empty() {
-        format!("{}  {}  {}", site.access.label(), site.line, site.preview)
-    } else {
-        format!(
-            "{}  {}  {}  {}",
-            site.access.label(),
-            site.line,
-            site.enclosing,
-            site.preview
-        )
-    }
+fn access_mark(ui: &mut egui::Ui, access: ReferenceAccess) {
+    let Some((glyph, font)) = super::kit::phosphor_icon(access_icon(access)) else {
+        return;
+    };
+    ui.label(
+        egui::RichText::new(glyph.to_string())
+            .font(font)
+            .color(access_color(access)),
+    );
 }
 
 impl super::ReviewApp {

@@ -14,6 +14,10 @@
 
 use std::collections::HashMap;
 
+use crate::highlight::Highlighted;
+use crate::highlight::TokenSpan;
+use crate::highlight::highlight_source;
+
 use reviewable_model::NONE;
 use reviewable_model::model::PackedSite;
 use reviewable_model::model::REF_CALL;
@@ -85,6 +89,17 @@ pub(crate) struct ReferenceSite {
     /// Function that contains the use. Empty at file scope.
     pub(crate) enclosing: String,
     pub(crate) preview: String,
+    /// Syntax colors for [`Self::preview`], byte offsets into that string.
+    /// Empty when the file has no highlight query.
+    pub(crate) colors: Vec<TokenSpan>,
+}
+
+/// One use stored on the index. Colors are computed with the index.
+#[derive(Clone, Debug)]
+pub(super) struct StoredRef {
+    file_id: u32,
+    site_id: u32,
+    colors: Vec<TokenSpan>,
 }
 
 /// The symbol and the uses that point at it.
@@ -132,6 +147,7 @@ enum Cover {
 
 impl SymbolIndex {
     pub(super) fn rebuild_references(&mut self) {
+        self.fill_highlights();
         let refs = {
             let locators = locator_index(&self.symbols);
             let fields = sole_names(&self.symbols, Symbol::is_field);
@@ -155,6 +171,7 @@ impl SymbolIndex {
                     continue;
                 };
                 let spans = semantic.get(file.path.as_str()).map(Vec::as_slice);
+                let painted = self.highlights.get(file.path.as_str());
                 for (site_index, site) in file.model.sites.iter().enumerate() {
                     let Some(target) = site_target(self, file_id, &file.path, site, spans, &maps)
                     else {
@@ -166,7 +183,11 @@ impl SymbolIndex {
                     let Ok(site_id) = u32::try_from(site_index) else {
                         continue;
                     };
-                    bucket.push((file_id, site_id));
+                    bucket.push(StoredRef {
+                        file_id,
+                        site_id,
+                        colors: site_colors(file, painted, site.start),
+                    });
                 }
             }
             refs
@@ -214,13 +235,13 @@ impl SymbolIndex {
     fn list_for(&self, symbol_index: usize) -> ReferenceList {
         let symbol = &self.symbols[symbol_index];
         let mut sites = Vec::new();
-        let empty: &[(u32, u32)] = &[];
+        let empty: &[StoredRef] = &[];
         let records = self
             .ref_sites
             .get(symbol_index)
             .map_or(empty, Vec::as_slice);
-        for &(file_id, site_id) in records {
-            if let Some(site) = self.site_row(file_id, site_id) {
+        for record in records {
+            if let Some(site) = self.site_row(record.file_id, record.site_id, &record.colors) {
                 sites.push(site);
             }
         }
@@ -245,7 +266,22 @@ impl SymbolIndex {
         }
     }
 
-    fn site_row(&self, file_id: u32, site_id: u32) -> Option<ReferenceSite> {
+    fn fill_highlights(&mut self) {
+        let mut fresh = Vec::new();
+        for file in &self.files {
+            if self.highlights.contains_key(&file.path) {
+                continue;
+            }
+            let painted = highlight_source(&file.path, &file.source)
+                .unwrap_or(Highlighted { lines: Vec::new() });
+            fresh.push((file.path.clone(), painted));
+        }
+        for (path, painted) in fresh {
+            self.highlights.insert(path, painted);
+        }
+    }
+
+    fn site_row(&self, file_id: u32, site_id: u32, colors: &[TokenSpan]) -> Option<ReferenceSite> {
         let file_index = crate::idx(file_id);
         let file = self.files.get(file_index)?;
         let site = file.model.sites.get(crate::idx(site_id))?;
@@ -263,6 +299,7 @@ impl SymbolIndex {
             access: ReferenceAccess::from_kind(site.ref_kind),
             enclosing: self.enclosing_name(file_index, site.origin),
             preview: preview_line(source_line),
+            colors: colors.to_vec(),
         })
     }
 
@@ -556,15 +593,88 @@ fn floor_boundary(line: &str, byte: u32) -> usize {
 }
 
 fn preview_line(line: &str) -> String {
+    preview_body(line).text
+}
+
+struct PreviewBody {
+    text: String,
+    /// Bytes of `text` before a trailing ellipsis.
+    body_len: usize,
+    /// Bytes trimmed from the start of the source line.
+    lead: usize,
+}
+
+fn preview_body(line: &str) -> PreviewBody {
     let trimmed = line.trim();
-    let mut out = String::new();
+    let lead = line.find(trimmed).unwrap_or(0);
+    let mut text = String::new();
     for ch in trimmed.chars().take(120) {
-        out.push(ch);
+        text.push(ch);
     }
+    let body_len = text.len();
     if trimmed.chars().nth(120).is_some() {
-        out.push('…');
+        text.push('…');
     }
-    out
+    PreviewBody {
+        text,
+        body_len,
+        lead,
+    }
+}
+
+/// Highlight spans for the preview, in preview bytes.
+fn site_colors(
+    file: &super::index_files::IndexedSource,
+    painted: Option<&Highlighted>,
+    byte: u32,
+) -> Vec<TokenSpan> {
+    let Some(painted) = painted else {
+        return Vec::new();
+    };
+    let line = line_of_byte(&file.model, byte);
+    let line_at = usize::try_from(line_start(&file.model, line)).unwrap_or(0);
+    let mut line_end =
+        usize::try_from(super::packed::line_limit(&file.model, line)).unwrap_or(file.source.len());
+    line_end = line_end.min(file.source.len());
+    if line_at > line_end || !file.source.is_char_boundary(line_at) {
+        return Vec::new();
+    }
+    while line_end > line_at && !file.source.is_char_boundary(line_end) {
+        line_end -= 1;
+    }
+    let source_line = file.source[line_at..line_end].trim_end_matches(['\r', '\n']);
+    let body = preview_body(source_line);
+    let Some(tokens) = usize::try_from(line.saturating_sub(1))
+        .ok()
+        .and_then(|index| painted.lines.get(index))
+    else {
+        return Vec::new();
+    };
+    let mut colors = Vec::new();
+    for token in tokens {
+        let start = crate::idx(token.start);
+        let end = crate::idx(token.end);
+        if end <= body.lead {
+            continue;
+        }
+        let start = start.saturating_sub(body.lead);
+        let end = end.saturating_sub(body.lead).min(body.body_len);
+        if end <= start {
+            continue;
+        }
+        let Ok(start) = u32::try_from(start) else {
+            continue;
+        };
+        let Ok(end) = u32::try_from(end) else {
+            continue;
+        };
+        colors.push(TokenSpan {
+            start,
+            end,
+            kind: token.kind,
+        });
+    }
+    colors
 }
 
 #[cfg(test)]
@@ -728,6 +838,20 @@ fn destructure(nav: Nav) -> u8 {
                 .iter()
                 .any(|site| site.path == "other.rs" && site.access == ReferenceAccess::Read),
             "the other file's only field of this name is included, {:?}",
+            list.sites
+        );
+        assert!(
+            list.sites.iter().any(|site| {
+                site.access == ReferenceAccess::Write
+                    && site.colors.iter().any(|color| {
+                        matches!(
+                            color.kind,
+                            crate::highlight::TokenKind::Punct
+                                | crate::highlight::TokenKind::Number
+                        )
+                    })
+            }),
+            "a write keeps the line's syntax color, {:?}",
             list.sites
         );
         let peek = index.line_text("other.rs", 1).unwrap();

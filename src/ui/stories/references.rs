@@ -31,6 +31,9 @@ fn site(
     enclosing: &str,
     preview: &str,
 ) -> ReferenceSite {
+    let colors = crate::highlight::highlight_source(path, preview)
+        .and_then(|painted| painted.lines.into_iter().next())
+        .unwrap_or_default();
     ReferenceSite {
         path: path.to_owned(),
         line,
@@ -39,6 +42,7 @@ fn site(
         access,
         enclosing: enclosing.to_owned(),
         preview: preview.to_owned(),
+        colors,
     }
 }
 
