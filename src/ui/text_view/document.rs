@@ -94,7 +94,7 @@ pub(super) fn paint_loose_notes(
         },
         CodeWheel {
             hover_bar: env.hover_bar,
-            sticky: None,
+            sticky: [None, None],
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| {
@@ -183,9 +183,10 @@ pub(super) fn scroll_document(
         .id_salt(salt)
         .auto_shrink([false, false]);
     let instant = scroll.jump.is_some_and(|req| req.motion.instant());
-    let overlays: Vec<egui::Rect> = [wheel.hover_bar, wheel.sticky]
+    let overlays: Vec<egui::Rect> = wheel
+        .hover_bar
         .into_iter()
-        .flatten()
+        .chain(wheel.sticky.into_iter().flatten())
         .collect();
     if instant && let Some(req) = scroll.jump {
         // Drop a leftover ease on this scroll area, then open at the row.

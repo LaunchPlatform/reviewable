@@ -80,6 +80,8 @@ pub(super) const ROW_H: f32 = 18.0;
 pub(super) const GUTTER_W: f32 = 68.0;
 pub(super) const CODE_SIZE: f32 = 13.0;
 pub(super) const SPLIT_GAP: f32 = 6.0;
+/// Inside stroke of the Zen split-pane frame. Pins sit inside it.
+pub(super) const SPLIT_FOCUS_STROKE: f32 = 4.0;
 pub(super) const HOVER_PAD: f32 = 6.0;
 
 /// Whole code rows fitting inside `viewport`, or `None` when not yet measured.
@@ -262,7 +264,7 @@ fn paint_center_body(
     match &session.center {
         Center::None => {
             env.code.viewport = None;
-            env.code.sticky_rect = None;
+            env.code.sticky_rects = sticky::no_pins();
             ui.label("Pick a changed file, or open one from the file list.");
             None
         }
@@ -275,7 +277,7 @@ fn paint_center_body(
         } => {
             if let Some(message) = crate::diff::empty_diff_message(parsed) {
                 env.code.viewport = None;
-                env.code.sticky_rect = None;
+                env.code.sticky_rects = sticky::no_pins();
                 ui.label(message);
                 paint_loose_notes(ui, *id, path, env);
                 return None;
@@ -390,7 +392,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code.geoms.clear();
         code.deletion_marks.clear();
         code.viewport = None;
-        code.sticky_rect = None;
+        code.sticky_rects = sticky::no_pins();
         empty_state(ui);
         return None;
     };
@@ -518,6 +520,8 @@ fn update_diff_viewport(
             paint_split_grip(ui, viewport, divider_rect, x, env);
         }
         if let Some(side) = env.nav_split_focus {
+            // The pins for this pane are inset by SPLIT_FOCUS_STROKE, so this
+            // stroke stays outside the floating signature.
             paint_split_focus(ui, frame.pane(side));
         }
     } else {
@@ -577,8 +581,11 @@ fn paint_split_grip(
 fn paint_split_focus(ui: &egui::Ui, pane_rect: egui::Rect) {
     ui.painter().rect_stroke(
         pane_rect,
-        4.0,
-        egui::Stroke::new(4.0, egui::Color32::from_rgba_unmultiplied(92, 162, 255, 42)),
+        SPLIT_FOCUS_STROKE,
+        egui::Stroke::new(
+            SPLIT_FOCUS_STROKE,
+            egui::Color32::from_rgba_unmultiplied(92, 162, 255, 42),
+        ),
         egui::StrokeKind::Inside,
     );
     ui.painter().rect_stroke(
@@ -658,12 +665,17 @@ fn pinned_diff_rect(
     highlights: DiffHighlights<'_>,
     env: &PaintEnv<'_>,
     cmds: &mut Vec<Cmd>,
-) -> Option<egui::Rect> {
+) -> sticky::PinStack {
     let body = if let Some(model) = unified {
         sticky::DiffBody::Unified(model)
     } else {
         sticky::DiffBody::Split(rows)
     };
+    let split = unified.is_none().then_some(sticky::SplitPins {
+        ratio: env.split_ratio,
+        reveal: env.split_reveal,
+        focus: env.nav_split_focus,
+    });
     sticky::paint_diff_scopes(
         ui,
         layout,
@@ -678,6 +690,7 @@ fn pinned_diff_rect(
             new: highlights.new_side,
         },
         env.find_bar,
+        split,
         cmds,
     )
 }
@@ -743,7 +756,7 @@ pub(super) fn show_diff(
         },
         CodeWheel {
             hover_bar: env.hover_bar,
-            sticky: env.code.sticky_rect,
+            sticky: env.code.sticky_rects,
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| {
@@ -760,7 +773,7 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
-    env.code.sticky_rect = pinned_diff_rect(
+    env.code.sticky_rects = pinned_diff_rect(
         ui,
         &layout,
         offset,
@@ -921,7 +934,7 @@ pub(super) fn show_file(
         },
         CodeWheel {
             hover_bar: env.hover_bar,
-            sticky: env.code.sticky_rect,
+            sticky: env.code.sticky_rects,
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| match placed.strip {
@@ -948,16 +961,19 @@ pub(super) fn show_file(
         },
     );
     remember_scroll(env.code, viewport, offset);
-    env.code.sticky_rect = sticky::paint_file_scopes(
-        ui,
-        &layout,
-        offset,
-        viewport,
-        &scopes.file,
-        colored,
-        env.find_bar,
-        cmds,
-    );
+    env.code.sticky_rects = [
+        sticky::paint_file_scopes(
+            ui,
+            &layout,
+            offset,
+            viewport,
+            &scopes.file,
+            colored,
+            env.find_bar,
+            cmds,
+        ),
+        None,
+    ];
     if let Some(viewport) = viewport {
         *env.find_frame = Some(PaneFrame::unified(viewport));
     }

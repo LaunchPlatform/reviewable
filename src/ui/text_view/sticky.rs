@@ -1,4 +1,9 @@
 //! Choose which scopes to pin from the rows actually on screen.
+//!
+//! A unified diff has one stack. A split diff has one stack per pane: the
+//! parent and the commit can be inside different functions, and each stack
+//! stays inside that pane. In Zen mode the focused pane's stack sits inside
+//! the highlight frame.
 
 use super::GUTTER_W;
 use super::ROW_H;
@@ -17,6 +22,7 @@ use crate::scope_headers::diff_sticky_headers;
 use crate::scope_headers::scroll_target_line;
 use crate::scope_headers::sticky_headers;
 use crate::ui::Cmd;
+use crate::ui::sticky_scope::StickyEdge;
 use crate::ui::sticky_scope::StickyScopeEvent;
 use crate::ui::sticky_scope::StickyScopeLine;
 use crate::ui::sticky_scope::StickyScopeProps;
@@ -28,6 +34,23 @@ use crate::ui::viewer::ViewerLayout;
 pub(super) struct PinColors<'a> {
     pub(super) old: Option<&'a Highlighted>,
     pub(super) new: Option<&'a Highlighted>,
+}
+
+/// Pane geometry for a split diff. A unified diff has no split and one stack.
+#[derive(Clone, Copy)]
+pub(super) struct SplitPins {
+    pub(super) ratio: f32,
+    pub(super) reveal: f32,
+    /// Zen pane with a highlight frame. `0` is the parent, `1` is the commit.
+    pub(super) focus: Option<u8>,
+}
+
+/// Painted pin stacks. Index 0 is the only stack, or the left pane.
+pub(super) type PinStack = [Option<egui::Rect>; 2];
+
+/// No pin stacks. Used before the code viewport exists.
+pub(super) const fn no_pins() -> PinStack {
+    [None, None]
 }
 
 #[derive(Clone, Copy)]
@@ -61,7 +84,17 @@ pub(super) fn paint_file_scopes(
         sticky_headers(scopes, line),
         &lines_on_screen(layout, scroll, viewport.height(), None),
     );
-    let painted = paint_headers(ui, viewport, GUTTER_W, avoid, &headers, colors, None);
+    let painted = paint_headers(
+        ui,
+        viewport,
+        GUTTER_W,
+        avoid,
+        &headers,
+        colors,
+        None,
+        StickyEdge::Scrollbar,
+        0,
+    );
     if let Some(index) = painted.activated
         && let Some(header) = headers.get(index)
     {
@@ -89,22 +122,29 @@ pub(super) fn paint_diff_scopes(
     gutter_extra: f32,
     colors: PinColors<'_>,
     avoid: Option<egui::Rect>,
+    split: Option<SplitPins>,
     cmds: &mut Vec<Cmd>,
-) -> Option<egui::Rect> {
+) -> PinStack {
     if old_scopes.is_empty() && new_scopes.is_empty() {
-        return None;
+        return no_pins();
     }
-    let viewport = viewport?;
+    let Some(viewport) = viewport else {
+        return no_pins();
+    };
+    if let (DiffBody::Split(_), Some(split)) = (body, split) {
+        return paint_split_panes(
+            ui, layout, offset, viewport, body, old_scopes, new_scopes, colors, avoid, split, cmds,
+        );
+    }
     let scroll = scroll_y(offset);
     let origin = pin_document_y(scroll, viewport, avoid);
-    let (old_line, new_line) = first_diff_lines(layout, origin, body)?;
+    let Some((old_line, new_line)) = first_diff_lines(layout, origin, body) else {
+        return no_pins();
+    };
     let headers = off_screen_headers(
         diff_sticky_headers(old_scopes, new_scopes, old_line, new_line),
         &lines_on_screen(layout, scroll, viewport.height(), Some(body)),
     );
-    if headers.is_empty() {
-        return None;
-    }
     let painted = paint_headers(
         ui,
         viewport,
@@ -113,8 +153,151 @@ pub(super) fn paint_diff_scopes(
         &headers,
         colors.new,
         colors.old,
+        StickyEdge::Scrollbar,
+        0,
     );
-    if let Some(index) = painted.activated
+    reveal_pin(cmds, body, &headers, painted.activated);
+    [painted.rect, None]
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrows both scope lists, the split geometry, and the command buffer"
+)]
+fn paint_split_panes(
+    ui: &mut egui::Ui,
+    layout: &ViewerLayout,
+    offset: Option<egui::Vec2>,
+    viewport: egui::Rect,
+    body: DiffBody<'_>,
+    old_scopes: &[Scope],
+    new_scopes: &[Scope],
+    colors: PinColors<'_>,
+    avoid: Option<egui::Rect>,
+    split: SplitPins,
+    cmds: &mut Vec<Cmd>,
+) -> PinStack {
+    let columns = super::split_columns(viewport.width(), split.ratio, split.reveal);
+    let frame = super::PaneFrame::split_gap(viewport, columns.left, columns.gap);
+    let scroll = scroll_y(offset);
+    let screen = lines_on_screen(layout, scroll, viewport.height(), Some(body));
+    let left = paint_pane(
+        ui,
+        &PanePin {
+            layout,
+            viewport,
+            scroll,
+            pane: frame.pane(0),
+            body,
+            scopes: old_scopes,
+            side: HeaderSide::Old,
+            colored: colors.old,
+            avoid,
+            screen: &screen,
+            fit: frame_fit(split.focus, 0),
+            edge: StickyEdge::Pane,
+            salt: 0,
+        },
+        cmds,
+    );
+    let right = paint_pane(
+        ui,
+        &PanePin {
+            layout,
+            viewport,
+            scroll,
+            pane: frame.pane(1),
+            body,
+            scopes: new_scopes,
+            side: HeaderSide::New,
+            colored: colors.new,
+            avoid,
+            screen: &screen,
+            fit: frame_fit(split.focus, 1),
+            edge: StickyEdge::Scrollbar,
+            salt: 1,
+        },
+        cmds,
+    );
+    [left, right]
+}
+
+struct PanePin<'a> {
+    layout: &'a ViewerLayout,
+    /// Whole code viewport. Document Y is measured from its top.
+    viewport: egui::Rect,
+    scroll: f32,
+    pane: egui::Rect,
+    body: DiffBody<'a>,
+    scopes: &'a [Scope],
+    side: HeaderSide,
+    colored: Option<&'a Highlighted>,
+    avoid: Option<egui::Rect>,
+    screen: &'a OnScreen,
+    fit: FrameFit,
+    edge: StickyEdge,
+    salt: u8,
+}
+
+/// Zen draws a stroke inside the focused pane. The pins sit inside that stroke.
+#[derive(Clone, Copy)]
+enum FrameFit {
+    Flush,
+    InsideFrame,
+}
+
+fn frame_fit(focus: Option<u8>, side: u8) -> FrameFit {
+    if focus == Some(side) {
+        FrameFit::InsideFrame
+    } else {
+        FrameFit::Flush
+    }
+}
+
+/// Pane rect the pins may use, and the inset that lines the label up with the code.
+fn fitted_pane(pane: egui::Rect, fit: FrameFit) -> (egui::Rect, f32) {
+    match fit {
+        FrameFit::Flush => (pane, GUTTER_W),
+        FrameFit::InsideFrame => {
+            let stroke = super::SPLIT_FOCUS_STROKE;
+            let inner = egui::Rect::from_min_max(
+                egui::pos2(pane.left() + stroke, pane.top() + stroke),
+                egui::pos2((pane.right() - stroke).max(pane.left()), pane.bottom()),
+            );
+            (inner, (GUTTER_W - stroke).max(0.0))
+        }
+    }
+}
+
+fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Option<egui::Rect> {
+    if pin.scopes.is_empty() {
+        return None;
+    }
+    let (pane, text_inset) = fitted_pane(pin.pane, pin.fit);
+    let pin_top = crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, ROW_H);
+    let origin = document_y_at(pin.scroll, pin.viewport.top(), pin_top);
+    let bottom = document_y_at(pin.scroll, pin.viewport.top(), pane.bottom());
+    let headers = headers_for_side(
+        pin.layout, origin, bottom, pin.body, pin.scopes, pin.side, pin.screen,
+    );
+    let (new_side, old_side) = match pin.side {
+        HeaderSide::Old => (None, pin.colored),
+        HeaderSide::New | HeaderSide::File => (pin.colored, None),
+    };
+    let painted = paint_headers(
+        ui, pane, text_inset, pin.avoid, &headers, new_side, old_side, pin.edge, pin.salt,
+    );
+    reveal_pin(cmds, pin.body, &headers, painted.activated);
+    painted.rect
+}
+
+fn reveal_pin(
+    cmds: &mut Vec<Cmd>,
+    body: DiffBody<'_>,
+    headers: &[StickyHeader],
+    activated: Option<usize>,
+) {
+    if let Some(index) = activated
         && let Some(header) = headers.get(index)
         && let Some((row, line)) = diff_reveal(body, header)
     {
@@ -124,7 +307,6 @@ pub(super) fn paint_diff_scopes(
             side: pulse_side(header.side),
         });
     }
-    painted.rect
 }
 
 struct PaintedPins {
@@ -132,6 +314,10 @@ struct PaintedPins {
     activated: Option<usize>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pin stack borrows its viewport, both highlight sides, and the pane edge"
+)]
 fn paint_headers(
     ui: &mut egui::Ui,
     viewport: egui::Rect,
@@ -140,6 +326,8 @@ fn paint_headers(
     headers: &[StickyHeader],
     new_side: Option<&Highlighted>,
     old_side: Option<&Highlighted>,
+    edge: StickyEdge,
+    salt: u8,
 ) -> PaintedPins {
     if headers.is_empty() {
         return PaintedPins {
@@ -168,16 +356,21 @@ fn paint_headers(
             tokens,
         })
         .collect();
-    let report = crate::ui::sticky_scope::show(
-        ui,
-        &StickyScopeProps {
-            viewport,
-            lines: &lines,
-            text_inset,
-            row_height: ROW_H,
-            avoid,
-        },
-    );
+    let report = ui
+        .push_id(salt, |ui| {
+            crate::ui::sticky_scope::show(
+                ui,
+                &StickyScopeProps {
+                    viewport,
+                    lines: &lines,
+                    text_inset,
+                    row_height: ROW_H,
+                    avoid,
+                    edge,
+                },
+            )
+        })
+        .inner;
     let activated = report
         .event
         .map(|StickyScopeEvent::Activate { index }| index);
@@ -280,7 +473,97 @@ fn scroll_y(offset: Option<egui::Vec2>) -> f32 {
 
 fn pin_document_y(scroll_y: f32, viewport: egui::Rect, avoid: Option<egui::Rect>) -> f32 {
     let screen = crate::ui::sticky_scope::stack_screen_top(viewport, avoid, ROW_H);
-    scroll_y + (screen - viewport.top()).max(0.0)
+    document_y_at(scroll_y, viewport.top(), screen)
+}
+
+fn document_y_at(scroll_y: f32, code_top: f32, screen_y: f32) -> f32 {
+    scroll_y + (screen_y - code_top).max(0.0)
+}
+
+fn headers_for_side(
+    layout: &ViewerLayout,
+    origin: f32,
+    bottom: f32,
+    body: DiffBody<'_>,
+    scopes: &[Scope],
+    side: HeaderSide,
+    screen: &OnScreen,
+) -> Vec<StickyHeader> {
+    let Some(line) = side_anchor_line(layout, origin, bottom, body, side) else {
+        return Vec::new();
+    };
+    let mut headers = sticky_headers(scopes, line);
+    for header in &mut headers {
+        header.side = side;
+    }
+    off_screen_headers(headers, screen)
+}
+
+fn side_anchor_line(
+    layout: &ViewerLayout,
+    top: f32,
+    bottom: f32,
+    body: DiffBody<'_>,
+    side: HeaderSide,
+) -> Option<u32> {
+    if let Some(line) = first_side_line(layout, top, bottom, body, side) {
+        return Some(line);
+    }
+    // A run of blank rows (an insertion on the other side) is still inside the
+    // scope that continues past the last real line. A scope that ended there does not.
+    let start = strip_at(layout, top);
+    let above = layout.strips.get(..start)?;
+    for placed in above.iter().rev() {
+        let Strip::Code {
+            row, folded: false, ..
+        } = placed.strip
+        else {
+            continue;
+        };
+        let Some(pair) = content_pair(body, row) else {
+            continue;
+        };
+        if let Some(line) = side_of(pair, side) {
+            return Some(line.saturating_add(1));
+        }
+    }
+    None
+}
+
+fn first_side_line(
+    layout: &ViewerLayout,
+    top: f32,
+    bottom: f32,
+    body: DiffBody<'_>,
+    side: HeaderSide,
+) -> Option<u32> {
+    let start = strip_at(layout, top);
+    let strips = layout.strips.get(start..)?;
+    for placed in strips {
+        if placed.y >= bottom {
+            break;
+        }
+        let Strip::Code {
+            row, folded: false, ..
+        } = placed.strip
+        else {
+            continue;
+        };
+        let Some(pair) = content_pair(body, row) else {
+            continue;
+        };
+        if let Some(line) = side_of(pair, side) {
+            return Some(line);
+        }
+    }
+    None
+}
+
+fn side_of(pair: (Option<u32>, Option<u32>), side: HeaderSide) -> Option<u32> {
+    match side {
+        HeaderSide::Old => pair.0,
+        HeaderSide::New | HeaderSide::File => pair.1,
+    }
 }
 
 /// Source lines whose rows still intersect the viewport.
@@ -745,5 +1028,111 @@ pub(in crate::ui) fn file_session(
             past.iter().any(|header| header.target_line == 1),
             "the signature has left the diff, got {past:?}"
         );
+    }
+
+    fn split_line(left: Option<u32>, right: Option<u32>) -> crate::diff::SplitRow {
+        crate::diff::SplitRow {
+            left_kind: left.map(|_| LineKind::Context),
+            left_no: left,
+            left_text: left.map(|_| "left".to_owned()),
+            right_kind: right.map(|_| LineKind::Context),
+            right_no: right,
+            right_text: right.map(|_| "right".to_owned()),
+        }
+    }
+
+    #[test]
+    fn split_panes_pin_the_scope_on_each_side() {
+        let rows = vec![
+            split_line(Some(12), Some(42)),
+            split_line(Some(13), Some(43)),
+        ];
+        let mapped = crate::ui::viewer::map_split(&rows);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let body = DiffBody::Split(&rows);
+        let screen = super::lines_on_screen(&layout, 0.0, 18.0 * 8.0, Some(body));
+        let old = super::headers_for_side(
+            &layout,
+            0.0,
+            18.0 * 8.0,
+            body,
+            &[scope(1, 20, "fn alpha()")],
+            HeaderSide::Old,
+            &screen,
+        );
+        let new = super::headers_for_side(
+            &layout,
+            0.0,
+            18.0 * 8.0,
+            body,
+            &[scope(30, 50, "fn beta()")],
+            HeaderSide::New,
+            &screen,
+        );
+        let names = |headers: &[crate::scope_headers::StickyHeader]| -> Vec<String> {
+            headers.iter().map(|header| header.name.clone()).collect()
+        };
+        assert_eq!(names(&old), vec!["fn alpha()".to_owned()]);
+        assert_eq!(names(&new), vec!["fn beta()".to_owned()]);
+        assert_eq!(old[0].side, HeaderSide::Old);
+        assert_eq!(new[0].side, HeaderSide::New);
+    }
+
+    #[test]
+    fn a_blank_pane_keeps_only_the_scope_that_continues_through_the_gap() {
+        let rows = vec![
+            split_line(Some(10), Some(10)),
+            split_line(None, Some(11)),
+            split_line(None, Some(12)),
+        ];
+        let mapped = crate::ui::viewer::map_split(&rows);
+        let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
+        let body = DiffBody::Split(&rows);
+        let top = 18.0;
+        let bottom = 18.0 * 3.0;
+        let screen = super::lines_on_screen(&layout, top, bottom - top, Some(body));
+        let continuing = super::headers_for_side(
+            &layout,
+            top,
+            bottom,
+            body,
+            &[scope(1, 20, "fn alpha()")],
+            HeaderSide::Old,
+            &screen,
+        );
+        let ended = super::headers_for_side(
+            &layout,
+            top,
+            bottom,
+            body,
+            &[scope(1, 10, "fn alpha()")],
+            HeaderSide::Old,
+            &screen,
+        );
+        assert_eq!(
+            continuing
+                .iter()
+                .map(|header| header.target_line)
+                .collect::<Vec<_>>(),
+            vec![1]
+        );
+        assert!(
+            ended.is_empty(),
+            "a scope that ended on the last real line does not cover the gap, got {ended:?}"
+        );
+    }
+
+    #[test]
+    fn a_focused_pane_keeps_the_pin_inside_the_highlight_frame() {
+        let pane = egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(400.0, 500.0));
+        let (inner, inset) = super::fitted_pane(pane, super::FrameFit::InsideFrame);
+        let stroke = super::super::SPLIT_FOCUS_STROKE;
+        assert!((inner.top() - (pane.top() + stroke)).abs() < 0.01);
+        assert!((inner.left() - (pane.left() + stroke)).abs() < 0.01);
+        assert!((inner.right() - (pane.right() - stroke)).abs() < 0.01);
+        assert!((inner.left() + inset - (pane.left() + super::GUTTER_W)).abs() < 0.01);
+        let (flush, flush_inset) = super::fitted_pane(pane, super::FrameFit::Flush);
+        assert_eq!(flush, pane);
+        assert!((flush_inset - super::GUTTER_W).abs() < 0.01);
     }
 }

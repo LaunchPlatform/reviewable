@@ -34,6 +34,15 @@ pub(in crate::ui) fn stack_screen_top(
     }
 }
 
+/// Right edge of one pin stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum StickyEdge {
+    /// Leave a gap so the pins do not cover the code scrollbar.
+    Scrollbar,
+    /// Use the pane edge. The scrollbar belongs to the other pane.
+    Pane,
+}
+
 /// Where the pins sit for one frame.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct StickyScopeProps<'a> {
@@ -45,6 +54,8 @@ pub(in crate::ui) struct StickyScopeProps<'a> {
     pub row_height: f32,
     /// A toolbar that must remain visible above the pins.
     pub avoid: Option<egui::Rect>,
+    /// Whether this stack shares its right edge with the scrollbar.
+    pub edge: StickyEdge,
 }
 
 /// The reviewer clicked a pin. `index` is into [`StickyScopeProps::lines`].
@@ -75,7 +86,10 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
     let top = stack_screen_top(props.viewport, props.avoid, props.row_height);
     let height = props.row_height * crate::count_f32(props.lines.len());
     let bottom = (top + height).min(props.viewport.bottom());
-    let mut right = (props.viewport.right() - SCROLLBAR_GAP).max(props.viewport.left() + 1.0);
+    let mut right = props.viewport.right();
+    if props.edge == StickyEdge::Scrollbar {
+        right = (right - SCROLLBAR_GAP).max(props.viewport.left() + 1.0);
+    }
     if let Some(avoid) = props.avoid
         && avoid.intersects(props.viewport)
         && top < avoid.bottom()
