@@ -308,7 +308,7 @@ fn paint_span_visuals(
             );
         }
     }
-    for (start, end) in mark_ranges(env.symbol_marks, span, spans) {
+    for (start, end) in mark_ranges(env.index, ctx.file, env.symbol_marks, span, spans) {
         if in_string_or_comment(span.text, span.tokens, start, end) {
             continue;
         }
@@ -1013,6 +1013,46 @@ fn pin_ranges(
     let Some(index) = index else {
         return Vec::new();
     };
+    indexed_mark_ranges(index, file, marks, span, spans)
+}
+
+fn indexed_line(index: &SymbolIndex, file: &str, line: u32, text: &str) -> bool {
+    index.line_text(file, line) == Some(text)
+}
+
+/// Hover ranges on this span.
+///
+/// A mark is a working-tree line and a character range. Either pane of a
+/// split diff can be that checkout: the review commit is the right pane until
+/// the comparison is swapped, and a branch review can put the checkout on the
+/// left. A pane is marked only when its own number still has this text in the
+/// index. The other pane borrows that mark when it shows the same text.
+///
+/// Marks are built only after the index is ready, and the paint path passes
+/// that index. The number-only match remains for a row painted with marks and
+/// no index.
+fn mark_ranges(
+    index: Option<&SymbolIndex>,
+    file: &str,
+    marks: &[SymbolMark],
+    span: &Span<'_>,
+    spans: &[Span<'_>],
+) -> Vec<(usize, usize)> {
+    match index {
+        Some(index) => indexed_mark_ranges(index, file, marks, span, spans),
+        None => numbered_mark_ranges(marks, span, spans),
+    }
+}
+
+/// Ranges whose span text is the indexed line, including the other side of a
+/// split row that shows that same text.
+fn indexed_mark_ranges(
+    index: &SymbolIndex,
+    file: &str,
+    marks: &[SymbolMark],
+    span: &Span<'_>,
+    spans: &[Span<'_>],
+) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let line = span.no.or(span.nav_line);
     if line.is_some_and(|line| indexed_line(index, file, line, span.text)) {
@@ -1036,15 +1076,15 @@ fn pin_ranges(
     found
 }
 
-fn indexed_line(index: &SymbolIndex, file: &str, line: u32, text: &str) -> bool {
-    index.line_text(file, line) == Some(text)
-}
-
-/// Char ranges on this span. The other side of a split row is included when
-/// it shows the same text.
-fn mark_ranges(marks: &[SymbolMark], span: &Span<'_>, spans: &[Span<'_>]) -> Vec<(usize, usize)> {
+/// Line-number match, including the other side of a split row with the same text.
+fn numbered_mark_ranges(
+    marks: &[SymbolMark],
+    span: &Span<'_>,
+    spans: &[Span<'_>],
+) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
-    collect_marks(&mut found, marks, span.no.or(span.nav_line), span.text);
+    let line = span.no.or(span.nav_line);
+    collect_marks(&mut found, marks, line, span.text);
     if !found.is_empty() {
         return found;
     }
@@ -1053,7 +1093,7 @@ fn mark_ranges(marks: &[SymbolMark], span: &Span<'_>, spans: &[Span<'_>]) -> Vec
             continue;
         }
         let other_line = other.no.or(other.nav_line);
-        if other_line == span.no.or(span.nav_line) {
+        if other_line == line {
             continue;
         }
         collect_marks(&mut found, marks, other_line, span.text);
