@@ -494,15 +494,11 @@ pub(in crate::ui) struct NavState {
     key_flash: Option<KeyFlash>,
     /// Keep the map visible while the user hovers over it.
     hovered_at: Option<f64>,
-    /// Last sibling step that arrived before the previous spring finished.
-    ///
-    /// A held `J`/`K` must keep the reticle on the cursor. Restarting the
-    /// one-step spring on every repeat draws the new row one slot off center
-    /// for the whole hold, so the highlight looks stuck.
+    /// Time of the last `J` or `K` during a wheel move.
+    /// A new `J` or `K` in this time stops the move. The new row stays in the center.
     rapid_sibling_at: Option<f64>,
-    /// List row the last key moved to. The session catches up when its load
-    /// finishes. Until then the wheel and the next key read these, not the
-    /// row still on screen. Animation never gates a key.
+    /// Row from the last `J` or `K`.
+    /// The wheel and the next key use this row until the session shows the same row.
     pending_branch: Option<String>,
     pending_commit: Option<String>,
     pending_file: Option<String>,
@@ -653,8 +649,7 @@ impl NavState {
         self.pending_branch = None;
     }
 
-    /// Drops every list cursor after a cancelled or failed load, or a restore
-    /// that will not install the row the keys moved to.
+    /// Clears these rows when the load fails, when you cancel, or when a restore does not open the row.
     pub(in crate::ui) fn clear_list_cursors(&mut self) {
         self.pending_branch = None;
         self.pending_commit = None;
@@ -668,9 +663,8 @@ impl NavState {
         }
     }
 
-    /// Drops the commit cursor once the loaded selection is that commit.
-    /// `None` matches only an empty cursor, so an older compare finishing as
-    /// "no commit" does not snap a newer key back.
+    /// Clears the commit row when the session selects that commit.
+    /// No commit clears the row only when no commit is selected.
     pub(in crate::ui) fn settle_commit_preview(&mut self, loaded_oid: Option<&str>) {
         if self.pending_commit.as_deref() == loaded_oid {
             self.pending_commit = None;
@@ -933,9 +927,8 @@ impl NavState {
         });
     }
 
-    /// Plays the one-step sibling spring, unless another sibling step already
-    /// landed inside that window. The cursor has already moved; restarting the
-    /// spring would pin the reticle on the previous row until the key is released.
+    /// Moves the wheel for one `J` or `K`.
+    /// If the next `J` or `K` occurs before the move ends, the move stops. The new row stays in the center.
     fn begin_sibling_motion(&mut self, kind: TransitionKind, now: f64) {
         let spring_still_running = self.transition.as_ref().is_some_and(|tr| {
             matches!(
@@ -1142,9 +1135,8 @@ impl NavState {
         now: f64,
         tr: TransitionKind,
     ) -> Option<NavEffect> {
-        // Once a key has left the file on screen, further keys walk files.
-        // The loaded hunk list still belongs to the old file, so stepping it
-        // would re-select the same neighbor.
+        // The session shows the previous file. `J` and `K` select a file.
+        // They do not use the hunks of the open file.
         if !self.crossed_to_pending_file(ctx) {
             match dir {
                 SiblingDir::Next => {
@@ -1449,8 +1441,7 @@ impl NavState {
         }
     }
 
-    /// Page and home/end jumps after a hunk key has already left the open file.
-    /// The loaded hunk list belongs to that file, so the jump walks files.
+    /// Jumps between files. The open file is the previous file. Its hunks are not the target.
     fn jump_pending_file(
         &mut self,
         jump: ListJump,
@@ -1995,8 +1986,7 @@ impl NavState {
         }
     }
 
-    /// Branch the wheel and branch keys use: the key's destination when it is
-    /// still in the list, otherwise the branch the session has loaded.
+    /// Use the key's branch when that branch is in the list. If not, use the session branch.
     fn shown_branch<'a>(&'a self, ctx: &'a NavContext<'_>) -> &'a str {
         self.pending_branch
             .as_deref()
@@ -2004,8 +1994,7 @@ impl NavState {
             .unwrap_or(ctx.active_branch)
     }
 
-    /// Commit the wheel and commit keys use. A name that has left the list
-    /// falls back to the loaded selection.
+    /// Use the key's commit when that commit is in the list. If not, use the session commit.
     fn shown_commit<'a>(&'a self, ctx: &'a NavContext<'_>) -> Option<&'a str> {
         self.pending_commit
             .as_deref()
@@ -2013,8 +2002,7 @@ impl NavState {
             .or(ctx.active_commit_oid)
     }
 
-    /// File the wheel and file keys use. A path that has left the list falls
-    /// back to the file on screen.
+    /// Use the key's file when that file is in the list. If not, use the open file.
     fn shown_file<'a>(&'a self, ctx: &'a NavContext<'_>) -> Option<&'a str> {
         self.pending_file
             .as_deref()
@@ -2022,8 +2010,7 @@ impl NavState {
             .or(ctx.active_file)
     }
 
-    /// True once a key has moved to a file the session has not opened yet.
-    /// Hunk keys then walk files instead of the hunks of the file still open.
+    /// The key selected a file. The session has not opened that file.
     fn crossed_to_pending_file(&self, ctx: &NavContext<'_>) -> bool {
         self.pending_file.as_deref().is_some_and(|path| {
             ctx.active_file != Some(path) && ctx.files.iter().any(|file| file.path == path)

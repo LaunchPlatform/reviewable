@@ -15,10 +15,8 @@ use crate::ui::ScopeDone;
 use crate::ui::ScopeJob;
 use crate::ui::ScopeWait;
 
-/// Branch the wheel should show for `job`, when the job switches branches.
-///
-/// Other loads clear the preview: they superseded the branch compare, so the
-/// wheel returns to the branch the session still has loaded.
+/// Branch for the wheel when the job is a branch compare.
+/// A different job clears the branch. The wheel then shows the session branch.
 fn branch_preview_target(
     job: &super::session::ViewJob,
     current_branch: Option<&str>,
@@ -786,8 +784,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Drops a list load that a newer key has already replaced.
-    /// The cursor stays where that key put it. The coalesced load starts later.
+    /// Stops the active compare or file open. The selected row does not change.
     pub(in crate::ui) fn drop_in_flight_view_load(&mut self) {
         let Some(wait) = self.view_wait.take() else {
             return;
@@ -807,8 +804,8 @@ impl crate::ui::ReviewApp {
         self.rollback_pending_tabs();
     }
 
-    /// Drops list cursors after the load that was supposed to reach them fails.
-    /// A newer key already queued in `deferred_nav` still owns those cursors.
+    /// Clears the selected rows when the load fails.
+    /// If `deferred_nav` has a row, keep that row.
     fn note_view_load_failed(&mut self) {
         if self.deferred_nav.is_some() {
             return;

@@ -45,13 +45,11 @@ const MINIMAP_HUNK_FLASH_HOLD: f64 = 0.22;
 const ZEN_HUD_CLEARANCE: f32 = 210.0;
 /// Fraction of the split diff viewport moved per `[` / `]` keypress in Zen Split mode.
 const SPLIT_KEY_STEP: f32 = 0.05;
-/// How long a held list key waits before the compare or file open follows it.
-/// A single tap still starts immediately. Further keys only move the cursor
-/// and replace this one pending load, so a hold does not spawn a git job per repeat.
+/// Delay before a repeated `J` or `K` starts a compare or a file open.
+/// One tap does not wait.
 const NAV_LOAD_COALESCE: std::time::Duration = std::time::Duration::from_millis(120);
 
-/// Which row the held-key delay in `deferred_nav` will load: a branch, a
-/// commit, a commit range, a return to the branch diff, or a file.
+/// Row that `deferred_nav` opens: a branch, a commit, a commit range, the branch diff, or a file.
 pub(in crate::ui) enum DeferredNavLoad {
     Branch(String),
     Commit(String),
@@ -939,9 +937,8 @@ impl crate::ui::ReviewApp {
             split_ratio: self.split_ratio,
         };
 
-        // Every press in this frame, including OS key-repeat. Leaving later
-        // presses in `events` drops them: egui replaces the event list next pass.
-        // The cursor updates on each key; the wheel spring does not gate them.
+        // Use each key press in this frame. A repeat is a key press.
+        // A press that stays in `events` is lost on the next frame.
         let captured = ctx.input_mut(|input| {
             let mut found = Vec::new();
             input.events.retain(|event| {
@@ -966,13 +963,12 @@ impl crate::ui::ReviewApp {
         cmds.extend(captured);
     }
 
-    /// Starts a keyboard list load, or replaces the one already following a hold.
-    /// The first tap starts at once. Repeats while that load (or a queued one)
-    /// is outstanding wait out [`NAV_LOAD_COALESCE`] and then load the latest row.
+    /// Starts a compare or a file open for the selected row.
+    /// If a load is active, stop that load and wait [`NAV_LOAD_COALESCE`]. Then load the last row.
     fn follow_nav_load(&mut self, load: DeferredNavLoad) {
         if self.view_wait.is_some() || self.deferred_nav.is_some() {
-            // The in-flight job is an older row. Let it finish and it would
-            // install that row under a cursor that has already moved on.
+            // Stop the active load. It is for an old row.
+            // If it completes, the session shows that old row.
             self.drop_in_flight_view_load();
             self.deferred_nav = Some((std::time::Instant::now() + NAV_LOAD_COALESCE, load));
             if let Some(ctx) = self.repaint_ctx.get() {

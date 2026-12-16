@@ -142,11 +142,9 @@ pub struct ReviewApp {
     open_generation: u64,
     view_wait: Option<ViewWait>,
     view_generation: u64,
-    /// The git compare or file open we have not started yet while `J`/`K` is
-    /// held. The pair is `(when to start it, which row to load)`. Each new
-    /// repeat replaces the row and pushes the start 120ms later, so letting
-    /// go runs one load for the last row. A single tap never sets this; that
-    /// load starts immediately.
+    /// Compare or file open that waits while you hold `J` or `K`.
+    /// The values are the start time and the row. Each repeat selects a new row and adds 120 ms.
+    /// One tap does not set this field.
     deferred_nav: Option<(std::time::Instant, app::DeferredNavLoad)>,
     pending_tabs_rollback: Option<TabsRollback>,
     trust_worker: Option<TrustPersistWorker>,
