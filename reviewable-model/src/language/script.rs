@@ -82,10 +82,32 @@ impl Language for Script {
     }
 
     fn highlight_query(&self) -> Option<&'static str> {
-        Some(match self.grammar {
-            Grammar::JavaScript => tree_sitter_javascript::HIGHLIGHT_QUERY,
-            Grammar::TypeScript | Grammar::Tsx => tree_sitter_typescript::HIGHLIGHTS_QUERY,
-        })
+        // Base JavaScript query. It compiles on the TypeScript and TSX grammars
+        // and carries strings, comments, and ordinary keywords. The TypeScript
+        // crate's own query is only the type and TS-keyword overlay.
+        Some(tree_sitter_javascript::HIGHLIGHT_QUERY)
+    }
+
+    fn extra_highlight_queries(&self) -> &'static [&'static str] {
+        // The JSX query compiles on JavaScript and TSX. The TypeScript grammar
+        // has no JSX node types, so that query is omitted for `.ts`.
+        match self.grammar {
+            Grammar::JavaScript => {
+                const QUERIES: &[&str] = &[tree_sitter_javascript::JSX_HIGHLIGHT_QUERY];
+                QUERIES
+            }
+            Grammar::TypeScript => {
+                const QUERIES: &[&str] = &[tree_sitter_typescript::HIGHLIGHTS_QUERY];
+                QUERIES
+            }
+            Grammar::Tsx => {
+                const QUERIES: &[&str] = &[
+                    tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
+                    tree_sitter_typescript::HIGHLIGHTS_QUERY,
+                ];
+                QUERIES
+            }
+        }
     }
 
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {

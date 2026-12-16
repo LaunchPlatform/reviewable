@@ -208,6 +208,14 @@ pub trait Language: Send + Sync {
         None
     }
 
+    /// Further highlight queries compiled separately and merged with [`highlight_query`](Self::highlight_query).
+    ///
+    /// A query that fails to compile against [`grammar`](Self::grammar) is
+    /// skipped, so one incompatible overlay cannot blank the file.
+    fn extra_highlight_queries(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// A definition introduced by this named node, or `None` to keep walking.
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>>;
 
