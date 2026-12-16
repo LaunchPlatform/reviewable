@@ -430,6 +430,8 @@ impl super::ReviewApp {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.view_generation = self.view_generation.saturating_add(1);
+        self.deferred_nav = None;
+        self.nav.clear_list_cursors();
         self.pending_tabs_rollback = None;
         self.restoring = true;
         self.apply_layout_only(layout);

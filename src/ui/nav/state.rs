@@ -494,6 +494,14 @@ pub(in crate::ui) struct NavState {
     key_flash: Option<KeyFlash>,
     /// Keep the map visible while the user hovers over it.
     hovered_at: Option<f64>,
+    /// Time of the last `J` or `K` during a wheel move.
+    /// A new `J` or `K` in this time stops the move. The new row stays in the center.
+    rapid_sibling_at: Option<f64>,
+    /// Row from the last `J` or `K`.
+    /// The wheel and the next key use this row until the session shows the same row.
+    pending_branch: Option<String>,
+    pending_commit: Option<String>,
+    pending_file: Option<String>,
 }
 
 impl NavState {
@@ -619,6 +627,55 @@ impl NavState {
             (crate::ui::DiffMode::Split, Some(0)) => FileView::SplitLeft,
             (crate::ui::DiffMode::Split, _) => FileView::SplitRight,
         };
+    }
+
+    /// Shows `branch` on the wheel until the session's review branch catches up.
+    pub(in crate::ui) fn preview_branch(&mut self, branch: &str) {
+        self.pending_branch = Some(branch.to_owned());
+    }
+
+    /// Shows `oid` on the commit wheel until that commit is the loaded selection.
+    fn preview_commit(&mut self, oid: &str) {
+        self.pending_commit = Some(oid.to_owned());
+    }
+
+    /// Shows `path` on the file wheel until that file is the one on screen.
+    fn preview_file(&mut self, path: &str) {
+        self.pending_file = Some(path.to_owned());
+    }
+
+    /// Drops a branch preview after the compare is cancelled or fails.
+    pub(in crate::ui) fn clear_branch_preview(&mut self) {
+        self.pending_branch = None;
+    }
+
+    /// Clears these rows when the load fails, when you cancel, or when a restore does not open the row.
+    pub(in crate::ui) fn clear_list_cursors(&mut self) {
+        self.pending_branch = None;
+        self.pending_commit = None;
+        self.pending_file = None;
+    }
+
+    /// Drops the preview once `active_branch` is the branch the wheel is already showing.
+    pub(in crate::ui) fn settle_branch_preview(&mut self, active_branch: &str) {
+        if self.pending_branch.as_deref() == Some(active_branch) {
+            self.pending_branch = None;
+        }
+    }
+
+    /// Clears the commit row when the session selects that commit.
+    /// No commit clears the row only when no commit is selected.
+    pub(in crate::ui) fn settle_commit_preview(&mut self, loaded_oid: Option<&str>) {
+        if self.pending_commit.as_deref() == loaded_oid {
+            self.pending_commit = None;
+        }
+    }
+
+    /// Drops the file cursor once `path` is the file on screen.
+    pub(in crate::ui) fn settle_file_preview(&mut self, path: &str) {
+        if self.pending_file.as_deref() == Some(path) {
+            self.pending_file = None;
+        }
     }
 
     /// Syncs navigation state after a mouse-driven branch selection.
@@ -870,6 +927,27 @@ impl NavState {
         });
     }
 
+    /// Moves the wheel for one `J` or `K`.
+    /// If the next `J` or `K` occurs before the move ends, the move stops. The new row stays in the center.
+    fn begin_sibling_motion(&mut self, kind: TransitionKind, now: f64) {
+        let spring_still_running = self.transition.as_ref().is_some_and(|tr| {
+            matches!(
+                tr.kind,
+                TransitionKind::SiblingNext | TransitionKind::SiblingPrev
+            ) && now - tr.started_at < tr.duration
+        });
+        let inside_repeat = self
+            .rapid_sibling_at
+            .is_some_and(|at| now - at < MOVE_TRANSITION_SECS);
+        if spring_still_running || inside_repeat {
+            self.transition = None;
+            self.rapid_sibling_at = Some(now);
+            return;
+        }
+        self.rapid_sibling_at = None;
+        self.start_transition(kind, now);
+    }
+
     fn transition_view(&self, now: f64) -> Option<TransitionView> {
         let tr = self.transition?;
         let elapsed = (now - tr.started_at).max(0.0);
@@ -935,9 +1013,10 @@ impl NavState {
                 self.visual_commit_anchor = None;
                 self.level = NavLevel::File;
                 self.start_transition(TransitionKind::LevelIn, now);
-                if ctx.active_file.is_none()
+                if self.shown_file(ctx).is_none()
                     && let Some(first) = ctx.files.first()
                 {
+                    self.preview_file(first.path);
                     return Some(NavEffect::OpenFile {
                         path: first.path.to_owned(),
                         landing: FileLanding::Keep,
@@ -946,7 +1025,7 @@ impl NavState {
                 None
             }
             NavLevel::File => {
-                if ctx.active_file.is_none() && ctx.files.is_empty() {
+                if self.shown_file(ctx).is_none() && ctx.files.is_empty() {
                     return None;
                 }
                 if ctx.hunks.is_empty() {
@@ -998,14 +1077,17 @@ impl NavState {
             NavLevel::Project => None,
             NavLevel::Target => match self.target_view {
                 TargetView::Branches => {
-                    let next = step_slice(ctx.branches, |b| b.name == ctx.active_branch, dir)?;
-                    self.start_transition(tr, now);
+                    let focus = self.shown_branch(ctx);
+                    let next = step_slice(ctx.branches, |b| b.name == focus, dir)?;
+                    self.preview_branch(next.name);
+                    self.begin_sibling_motion(tr, now);
                     Some(NavEffect::SelectBranch(next.name.to_owned()))
                 }
                 TargetView::Commits => {
-                    let current_oid = ctx.active_commit_oid.unwrap_or("");
+                    let current_oid = self.shown_commit(ctx).unwrap_or("");
                     let next = step_slice(ctx.commits, |c| c.oid == current_oid, dir)?;
-                    self.start_transition(tr, now);
+                    self.preview_commit(next.oid);
+                    self.begin_sibling_motion(tr, now);
                     if let Some(anchor_oid) = self.visual_commit_anchor.clone() {
                         Some(NavEffect::SelectCommitRange {
                             anchor_oid,
@@ -1017,9 +1099,10 @@ impl NavState {
                 }
             },
             NavLevel::File => {
-                let current = ctx.active_file.unwrap_or("");
+                let current = self.shown_file(ctx).unwrap_or("");
                 let next = step_slice(ctx.files, |f| f.path == current, dir)?;
-                self.start_transition(tr, now);
+                self.preview_file(next.path);
+                self.begin_sibling_motion(tr, now);
                 Some(NavEffect::OpenFile {
                     path: next.path.to_owned(),
                     landing: FileLanding::Keep,
@@ -1039,7 +1122,7 @@ impl NavState {
                     SiblingDir::Prev => ViewStep::Prev,
                 };
                 self.selection_action = self.selection_action.step(step);
-                self.start_transition(tr, now);
+                self.begin_sibling_motion(tr, now);
                 None
             }
         }
@@ -1052,42 +1135,42 @@ impl NavState {
         now: f64,
         tr: TransitionKind,
     ) -> Option<NavEffect> {
-        match dir {
-            SiblingDir::Next => {
-                if !ctx.hunks.is_empty() {
-                    let next_idx = ctx.active_hunk.map_or(0, |idx| idx + 1);
-                    if next_idx < ctx.hunks.len() {
-                        self.start_transition(tr, now);
-                        return Some(NavEffect::RevealHunk(next_idx));
+        // The session shows the previous file. `J` and `K` select a file.
+        // They do not use the hunks of the open file.
+        if !self.crossed_to_pending_file(ctx) {
+            match dir {
+                SiblingDir::Next => {
+                    if !ctx.hunks.is_empty() {
+                        let next_idx = ctx.active_hunk.map_or(0, |idx| idx + 1);
+                        if next_idx < ctx.hunks.len() {
+                            self.begin_sibling_motion(tr, now);
+                            return Some(NavEffect::RevealHunk(next_idx));
+                        }
                     }
                 }
-                // Cross to the first change of the next changed file.
-                let current = ctx.active_file.unwrap_or("");
-                let next_file = step_slice(ctx.files, |f| f.path == current, SiblingDir::Next)?;
-                self.start_transition(tr, now);
-                Some(NavEffect::OpenFile {
-                    path: next_file.path.to_owned(),
-                    landing: FileLanding::FirstHunk,
-                })
-            }
-            SiblingDir::Prev => {
-                if !ctx.hunks.is_empty()
-                    && let Some(idx) = ctx.active_hunk
-                    && idx > 0
-                {
-                    self.start_transition(tr, now);
-                    return Some(NavEffect::RevealHunk(idx - 1));
+                SiblingDir::Prev => {
+                    if !ctx.hunks.is_empty()
+                        && let Some(idx) = ctx.active_hunk
+                        && idx > 0
+                    {
+                        self.begin_sibling_motion(tr, now);
+                        return Some(NavEffect::RevealHunk(idx - 1));
+                    }
                 }
-                // Cross to the last hunk of the previous changed file.
-                let current = ctx.active_file.unwrap_or("");
-                let prev_file = step_slice(ctx.files, |f| f.path == current, SiblingDir::Prev)?;
-                self.start_transition(tr, now);
-                Some(NavEffect::OpenFile {
-                    path: prev_file.path.to_owned(),
-                    landing: FileLanding::LastHunk,
-                })
             }
         }
+        let current = self.shown_file(ctx).unwrap_or("");
+        let landing = match dir {
+            SiblingDir::Next => FileLanding::FirstHunk,
+            SiblingDir::Prev => FileLanding::LastHunk,
+        };
+        let next_file = step_slice(ctx.files, |f| f.path == current, dir)?;
+        self.preview_file(next_file.path);
+        self.begin_sibling_motion(tr, now);
+        Some(NavEffect::OpenFile {
+            path: next_file.path.to_owned(),
+            landing,
+        })
     }
 
     fn active_hunk_anchor_line(ctx: &NavContext<'_>) -> u32 {
@@ -1127,11 +1210,14 @@ impl NavState {
                 self.visual_commit_anchor = None;
                 self.target_view = self.target_view.toggle();
                 match self.target_view {
-                    TargetView::Branches => Some(NavEffect::RestoreBranchCompare),
-                    TargetView::Commits => ctx
-                        .commits
-                        .first()
-                        .map(|c| NavEffect::SelectCommit(c.oid.to_owned())),
+                    TargetView::Branches => {
+                        self.pending_commit = None;
+                        Some(NavEffect::RestoreBranchCompare)
+                    }
+                    TargetView::Commits => ctx.commits.first().map(|c| {
+                        self.preview_commit(c.oid);
+                        NavEffect::SelectCommit(c.oid.to_owned())
+                    }),
                 }
             }
             NavLevel::File | NavLevel::Hunk | NavLevel::Line => {
@@ -1180,8 +1266,8 @@ impl NavState {
     fn toggle_visual(&mut self, ctx: &NavContext<'_>) -> Option<NavEffect> {
         match self.level {
             NavLevel::Target if self.target_view == TargetView::Commits => {
-                let current_oid = ctx
-                    .active_commit_oid
+                let current_oid = self
+                    .shown_commit(ctx)
                     .or_else(|| ctx.commits.first().map(|c| c.oid))?
                     .to_owned();
                 if self.visual_commit_anchor.is_some() {
@@ -1252,9 +1338,12 @@ impl NavState {
             }
             NavLevel::Target if self.visual_commit_anchor.is_some() => {
                 self.visual_commit_anchor = None;
-                ctx.active_commit_oid
+                let oid = self
+                    .shown_commit(ctx)
                     .or_else(|| ctx.commits.first().map(|c| c.oid))
-                    .map(|oid| NavEffect::SelectCommit(oid.to_owned()))
+                    .map(str::to_owned)?;
+                self.preview_commit(&oid);
+                Some(NavEffect::SelectCommit(oid))
             }
             _ => {
                 // Dismiss HUD quickly on Escape when nothing modal is active.
@@ -1269,25 +1358,25 @@ impl NavState {
             NavLevel::Project => None,
             NavLevel::Target => match self.target_view {
                 TargetView::Branches => {
-                    let current = ctx
-                        .branches
-                        .iter()
-                        .position(|b| b.name == ctx.active_branch);
+                    let focus = self.shown_branch(ctx);
+                    let current = ctx.branches.iter().position(|b| b.name == focus);
                     let target = jump_index(ctx.branches.len(), current, jump)?;
                     let tr = target.transition?;
-                    self.start_transition(tr, now);
-                    Some(NavEffect::SelectBranch(
-                        ctx.branches[target.index].name.to_owned(),
-                    ))
+                    let name = ctx.branches[target.index].name;
+                    self.preview_branch(name);
+                    self.begin_sibling_motion(tr, now);
+                    Some(NavEffect::SelectBranch(name.to_owned()))
                 }
                 TargetView::Commits => {
-                    let current = ctx
-                        .active_commit_oid
+                    let current = self
+                        .shown_commit(ctx)
                         .and_then(|oid| ctx.commits.iter().position(|c| c.oid == oid));
                     let target = jump_index(ctx.commits.len(), current, jump)?;
                     let tr = target.transition?;
-                    self.start_transition(tr, now);
-                    let oid = ctx.commits[target.index].oid.to_owned();
+                    let oid = ctx.commits[target.index].oid;
+                    self.preview_commit(oid);
+                    self.begin_sibling_motion(tr, now);
+                    let oid = oid.to_owned();
                     if let Some(anchor_oid) = self.visual_commit_anchor.clone() {
                         Some(NavEffect::SelectCommitRange {
                             anchor_oid,
@@ -1299,21 +1388,26 @@ impl NavState {
                 }
             },
             NavLevel::File => {
-                let current = ctx
-                    .active_file
+                let current = self
+                    .shown_file(ctx)
                     .and_then(|path| ctx.files.iter().position(|f| f.path == path));
                 let target = jump_index(ctx.files.len(), current, jump)?;
                 let tr = target.transition?;
-                self.start_transition(tr, now);
+                let path = ctx.files[target.index].path;
+                self.preview_file(path);
+                self.begin_sibling_motion(tr, now);
                 Some(NavEffect::OpenFile {
-                    path: ctx.files[target.index].path.to_owned(),
+                    path: path.to_owned(),
                     landing: FileLanding::Keep,
                 })
+            }
+            NavLevel::Hunk if self.crossed_to_pending_file(ctx) => {
+                self.jump_pending_file(jump, ctx, now)
             }
             NavLevel::Hunk => {
                 let target = jump_index(ctx.hunks.len(), ctx.active_hunk, jump)?;
                 if let Some(tr) = target.transition {
-                    self.start_transition(tr, now);
+                    self.begin_sibling_motion(tr, now);
                 }
                 Some(NavEffect::RevealHunk(target.index))
             }
@@ -1339,12 +1433,39 @@ impl NavState {
                     .position(|a| *a == self.selection_action);
                 let target = jump_index(SelectionAction::ALL.len(), current, jump)?;
                 if let Some(tr) = target.transition {
-                    self.start_transition(tr, now);
+                    self.begin_sibling_motion(tr, now);
                 }
                 self.selection_action = SelectionAction::ALL[target.index];
                 None
             }
         }
+    }
+
+    /// Jumps between files. The open file is the previous file. Its hunks are not the target.
+    fn jump_pending_file(
+        &mut self,
+        jump: ListJump,
+        ctx: &NavContext<'_>,
+        now: f64,
+    ) -> Option<NavEffect> {
+        let current = self
+            .shown_file(ctx)
+            .and_then(|path| ctx.files.iter().position(|f| f.path == path));
+        let target = jump_index(ctx.files.len(), current, jump)?;
+        let tr = target.transition?;
+        let path = ctx.files[target.index].path;
+        let landing = match jump {
+            ListJump::Top | ListJump::HalfPageUp | ListJump::PageUp => FileLanding::LastHunk,
+            ListJump::Bottom | ListJump::HalfPageDown | ListJump::PageDown => {
+                FileLanding::FirstHunk
+            }
+        };
+        self.preview_file(path);
+        self.begin_sibling_motion(tr, now);
+        Some(NavEffect::OpenFile {
+            path: path.to_owned(),
+            landing,
+        })
     }
 
     fn move_lines_by(&mut self, delta: i64, ctx: &NavContext<'_>, now: f64) -> Option<NavEffect> {
@@ -1373,7 +1494,7 @@ impl NavState {
             } else {
                 TransitionKind::SiblingPrev
             };
-            self.start_transition(tr, now);
+            self.begin_sibling_motion(tr, now);
         }
         self.line_cursor = clamped;
         Some(NavEffect::FocusLine(clamped))
@@ -1395,14 +1516,15 @@ impl NavState {
     fn target_label(&self, ctx: &NavContext<'_>) -> String {
         match self.target_view {
             TargetView::Branches => {
-                if ctx.active_branch.is_empty() {
+                let branch = self.shown_branch(ctx);
+                if branch.is_empty() {
                     "Branches".to_owned()
                 } else {
-                    format!("PR {}", ctx.active_branch)
+                    format!("PR {branch}")
                 }
             }
             TargetView::Commits => {
-                if let Some(oid) = ctx.active_commit_oid
+                if let Some(oid) = self.shown_commit(ctx)
                     && let Some(commit) = ctx.commits.iter().find(|c| c.oid == oid)
                 {
                     format!("{} {}", commit.short_oid, short_text(commit.subject, 22))
@@ -1428,7 +1550,7 @@ impl NavState {
             stat: None,
             key_hint: None,
         };
-        let file_name = ctx.active_file.map_or("No file", short_file_name);
+        let file_name = self.shown_file(ctx).map_or("No file", short_file_name);
         let file = NavNodeLabel {
             title: file_name.to_owned(),
             detail: Some(
@@ -1528,10 +1650,11 @@ impl NavState {
                             .iter()
                             .map(|b| WindowItem::with_stat(format!("PR {}", b.name), None, b.stat))
                             .collect();
+                        let focus = self.shown_branch(ctx);
                         let active = ctx
                             .branches
                             .iter()
-                            .position(|b| b.name == ctx.active_branch)
+                            .position(|b| b.name == focus)
                             .unwrap_or(0);
                         slice_window(&items, active, "No branches")
                     }
@@ -1546,8 +1669,8 @@ impl NavState {
                                 )
                             })
                             .collect();
-                        let active = ctx
-                            .active_commit_oid
+                        let active = self
+                            .shown_commit(ctx)
                             .and_then(|oid| ctx.commits.iter().position(|c| c.oid == oid))
                             .unwrap_or(0);
                         slice_window(&items, active, "No commits")
@@ -1555,27 +1678,9 @@ impl NavState {
                 };
                 (above, more_above, cur, below, more_below, Vec::new())
             }
-            NavLevel::File => {
-                let items: Vec<WindowItem> = ctx
-                    .files
-                    .iter()
-                    .map(|file| {
-                        WindowItem::with_stat(
-                            short_file_name(file.path).to_owned(),
-                            parent_dir_hint(file.path),
-                            file.stat,
-                        )
-                    })
-                    .collect();
-                let active = ctx
-                    .active_file
-                    .and_then(|cur| ctx.files.iter().position(|f| f.path == cur))
-                    .unwrap_or(0);
-                let (above, more_above, cur, below, more_below) =
-                    slice_window(&items, active, "No changed files");
-                (above, more_above, cur, below, more_below, Vec::new())
-            }
-            NavLevel::Hunk => Self::center_hunks(ctx),
+            NavLevel::File => self.file_column(ctx),
+            NavLevel::Hunk if self.crossed_to_pending_file(ctx) => self.file_column(ctx),
+            NavLevel::Hunk => Self::center_hunks(ctx, self.shown_file(ctx)),
             NavLevel::Line => {
                 let (above, more_above, cur, below, more_below) = self.center_lines(ctx);
                 (above, more_above, cur, below, more_below, Vec::new())
@@ -1601,7 +1706,8 @@ impl NavState {
         }
     }
 
-    fn center_hunks(
+    fn file_column(
+        &self,
         ctx: &NavContext<'_>,
     ) -> (
         Vec<NavNodeLabel>,
@@ -1611,7 +1717,38 @@ impl NavState {
         bool,
         Vec<WheelBoundary>,
     ) {
-        let file_prefix = ctx.active_file.map(short_file_name);
+        let items: Vec<WindowItem> = ctx
+            .files
+            .iter()
+            .map(|file| {
+                WindowItem::with_stat(
+                    short_file_name(file.path).to_owned(),
+                    parent_dir_hint(file.path),
+                    file.stat,
+                )
+            })
+            .collect();
+        let active = self
+            .shown_file(ctx)
+            .and_then(|cur| ctx.files.iter().position(|f| f.path == cur))
+            .unwrap_or(0);
+        let (above, more_above, cur, below, more_below) =
+            slice_window(&items, active, "No changed files");
+        (above, more_above, cur, below, more_below, Vec::new())
+    }
+
+    fn center_hunks(
+        ctx: &NavContext<'_>,
+        file: Option<&str>,
+    ) -> (
+        Vec<NavNodeLabel>,
+        bool,
+        NavNodeLabel,
+        Vec<NavNodeLabel>,
+        bool,
+        Vec<WheelBoundary>,
+    ) {
+        let file_prefix = file.map(short_file_name);
         let items: Vec<WindowItem> = ctx
             .hunks
             .iter()
@@ -1628,11 +1765,7 @@ impl NavState {
         let mut boundaries = Vec::new();
         if !more_above
             && above.len() < MAX_SIBLINGS_EACH_SIDE
-            && let Some(prev) = step_slice(
-                ctx.files,
-                |f| Some(f.path) == ctx.active_file,
-                SiblingDir::Prev,
-            )
+            && let Some(prev) = step_slice(ctx.files, |f| Some(f.path) == file, SiblingDir::Prev)
         {
             let prev_slot = -narrow_f32(f64::from(u32::try_from(above.len()).unwrap_or(3))) - 0.5;
             boundaries.push(WheelBoundary {
@@ -1651,11 +1784,7 @@ impl NavState {
         }
         if !more_below
             && below.len() < MAX_SIBLINGS_EACH_SIDE
-            && let Some(next) = step_slice(
-                ctx.files,
-                |f| Some(f.path) == ctx.active_file,
-                SiblingDir::Next,
-            )
+            && let Some(next) = step_slice(ctx.files, |f| Some(f.path) == file, SiblingDir::Next)
         {
             let next_slot = narrow_f32(f64::from(u32::try_from(below.len()).unwrap_or(3))) + 0.5;
             boundaries.push(WheelBoundary {
@@ -1842,8 +1971,8 @@ impl NavState {
                 }
             },
             NavLevel::File | NavLevel::Hunk | NavLevel::Line | NavLevel::Selection => {
-                let file_part = ctx
-                    .active_file
+                let file_part = self
+                    .shown_file(ctx)
                     .filter(|path| !path.is_empty())
                     .map(compact_context_path);
                 let target_part = self.short_target_context(ctx);
@@ -1857,9 +1986,40 @@ impl NavState {
         }
     }
 
+    /// Use the key's branch when that branch is in the list. If not, use the session branch.
+    fn shown_branch<'a>(&'a self, ctx: &'a NavContext<'_>) -> &'a str {
+        self.pending_branch
+            .as_deref()
+            .filter(|name| ctx.branches.iter().any(|branch| branch.name == *name))
+            .unwrap_or(ctx.active_branch)
+    }
+
+    /// Use the key's commit when that commit is in the list. If not, use the session commit.
+    fn shown_commit<'a>(&'a self, ctx: &'a NavContext<'_>) -> Option<&'a str> {
+        self.pending_commit
+            .as_deref()
+            .filter(|oid| ctx.commits.iter().any(|commit| commit.oid == *oid))
+            .or(ctx.active_commit_oid)
+    }
+
+    /// Use the key's file when that file is in the list. If not, use the open file.
+    fn shown_file<'a>(&'a self, ctx: &'a NavContext<'_>) -> Option<&'a str> {
+        self.pending_file
+            .as_deref()
+            .filter(|path| ctx.files.iter().any(|file| file.path == *path))
+            .or(ctx.active_file)
+    }
+
+    /// The key selected a file. The session has not opened that file.
+    fn crossed_to_pending_file(&self, ctx: &NavContext<'_>) -> bool {
+        self.pending_file.as_deref().is_some_and(|path| {
+            ctx.active_file != Some(path) && ctx.files.iter().any(|file| file.path == path)
+        })
+    }
+
     fn short_target_context(&self, ctx: &NavContext<'_>) -> Option<String> {
         if self.target_view == TargetView::Commits
-            && let Some(oid) = ctx.active_commit_oid
+            && let Some(oid) = self.shown_commit(ctx)
             && let Some(commit) = ctx.commits.iter().find(|c| c.oid == oid)
             && !commit.short_oid.is_empty()
         {
@@ -1880,12 +2040,11 @@ impl NavState {
                 !ctx.files.is_empty(),
             ),
             NavLevel::Target => {
-                let active_item = ctx
-                    .active_file
+                let shown = self.shown_file(ctx);
+                let active_item = shown
                     .and_then(|cur| ctx.files.iter().find(|f| f.path == cur))
                     .or_else(|| ctx.files.first());
-                let Some(file_path) = ctx.active_file.or_else(|| active_item.map(|f| f.path))
-                else {
+                let Some(file_path) = shown.or_else(|| active_item.map(|f| f.path)) else {
                     return (None, false);
                 };
                 (
@@ -1903,7 +2062,7 @@ impl NavState {
                 if ctx.line_count == 0 {
                     return (None, false);
                 }
-                let file_name = ctx.active_file.map(short_file_name);
+                let file_name = self.shown_file(ctx).map(short_file_name);
                 let line = Self::active_hunk_anchor_line(ctx);
                 let title = file_name
                     .map_or_else(|| format!("line {line}"), |name| format!("{name}:{line}"));
@@ -1945,11 +2104,11 @@ impl NavState {
     }
 
     fn file_child_preview(&self, ctx: &NavContext<'_>) -> (Option<NavNodeLabel>, bool) {
-        if ctx.active_file.is_none() && ctx.files.is_empty() {
+        let shown = self.shown_file(ctx);
+        if shown.is_none() && ctx.files.is_empty() {
             return (None, false);
         }
-        let file_name = ctx
-            .active_file
+        let file_name = shown
             .or_else(|| ctx.files.first().map(|f| f.path))
             .map(short_file_name);
         if ctx.hunks.is_empty() {
@@ -2434,11 +2593,21 @@ mod tests {
                 landing: FileLanding::FirstHunk,
             })
         );
-
-        // At first hunk (0 of 2), K jumps to previous file's last hunk.
-        ctx.active_hunk = Some(0);
+        // The loaded file is still main.rs. The next key steps from z.rs.
         assert_eq!(
-            nav.on_key(NavKey::K, &ctx, 1.2),
+            nav.on_key(NavKey::K, &ctx, 1.16),
+            Some(NavEffect::OpenFile {
+                path: "src/main.rs".to_owned(),
+                landing: FileLanding::LastHunk,
+            })
+        );
+
+        // At first hunk (0 of 2), K jumps to the previous file's last hunk.
+        ctx.active_hunk = Some(0);
+        let mut at_first = NavState::new();
+        at_first.on_key(NavKey::L, &ctx, 2.0);
+        assert_eq!(
+            at_first.on_key(NavKey::K, &ctx, 2.1),
             Some(NavEffect::OpenFile {
                 path: "src/a.rs".to_owned(),
                 landing: FileLanding::LastHunk,
@@ -2723,7 +2892,7 @@ mod tests {
         let mut ctx = sample_ctx(&branches, &[], &files);
         ctx.active_file = Some("src/4.rs");
         let mut nav = NavState::new();
-        nav.on_key(NavKey::J, &ctx, 5.0);
+        nav.reveal_at(5.0);
         let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
         let model = nav.model(&ctx, 5.2, anchor, None).expect("hud visible");
         assert_eq!(model.siblings_above.len(), 3, "at most 3 above");
@@ -2921,6 +3090,152 @@ mod tests {
             Some(FileStat::Lines {
                 added: 0,
                 removed: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn branch_preview_holds_the_wheel_until_the_loaded_branch_catches_up() {
+        let branches = plain_branches(&["alpha", "beta", "gamma"]);
+        let files = plain_files(&["src/main.rs"]);
+        let mut ctx = sample_ctx(&branches, &[], &files);
+        ctx.active_branch = "alpha";
+        let mut nav = NavState::new();
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+
+        nav.on_key(NavKey::H, &ctx, 1.0);
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 1.1),
+            Some(NavEffect::SelectBranch("beta".to_owned()))
+        );
+        // The session has not switched yet. Without a preview the wheel springs back to alpha.
+        nav.preview_branch("beta");
+        let loading = nav.model(&ctx, 1.15, anchor, None).expect("hud visible");
+        assert_eq!(loading.current.title, "PR beta");
+        assert_eq!(loading.siblings_above[0].title, "PR alpha");
+        assert_eq!(loading.siblings_below[0].title, "PR gamma");
+
+        // A second J steps from the preview, not from the branch still on screen.
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 1.2),
+            Some(NavEffect::SelectBranch("gamma".to_owned()))
+        );
+        nav.preview_branch("gamma");
+        let further = nav.model(&ctx, 1.25, anchor, None).expect("hud visible");
+        assert_eq!(further.current.title, "PR gamma");
+
+        ctx.active_branch = "gamma";
+        nav.settle_branch_preview(ctx.active_branch);
+        let settled = nav.model(&ctx, 1.3, anchor, None).expect("hud visible");
+        assert_eq!(settled.current.title, "PR gamma");
+
+        nav.preview_branch("beta");
+        nav.clear_branch_preview();
+        let cancelled = nav.model(&ctx, 1.35, anchor, None).expect("hud visible");
+        assert_eq!(cancelled.current.title, "PR gamma");
+    }
+
+    #[test]
+    fn held_steps_follow_the_cursor_and_do_not_restart_the_spring() {
+        let branches = plain_branches(&["alpha", "beta", "gamma"]);
+        let commits = [
+            CommitItem {
+                oid: "c1",
+                short_oid: "c1",
+                subject: "one",
+            },
+            CommitItem {
+                oid: "c2",
+                short_oid: "c2",
+                subject: "two",
+            },
+            CommitItem {
+                oid: "c3",
+                short_oid: "c3",
+                subject: "three",
+            },
+        ];
+        let files = plain_files(&["src/a.rs", "src/b.rs", "src/c.rs"]);
+        let mut ctx = sample_ctx(&branches, &commits, &files);
+        ctx.active_branch = "alpha";
+        ctx.active_commit_oid = None;
+        ctx.active_file = Some("src/a.rs");
+        ctx.hunks = &SAMPLE_HUNKS[..1];
+        ctx.active_hunk = Some(0);
+        let anchor = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let mut nav = NavState::new();
+
+        nav.on_key(NavKey::H, &ctx, 1.0);
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 1.1),
+            Some(NavEffect::SelectBranch("beta".to_owned()))
+        );
+        let tapped = nav.model(&ctx, 1.12, anchor, None).expect("hud visible");
+        assert_eq!(tapped.current.title, "PR beta");
+        assert!(
+            tapped.transition.is_some(),
+            "a single tap still springs the new row onto the reticle"
+        );
+
+        // The loaded branch is still alpha. The next key steps from beta, and
+        // the reticle stays on gamma instead of springing back a row.
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 1.16),
+            Some(NavEffect::SelectBranch("gamma".to_owned()))
+        );
+        let held = nav.model(&ctx, 1.18, anchor, None).expect("hud visible");
+        assert_eq!(held.current.title, "PR gamma");
+        assert!(
+            held.transition.is_none(),
+            "a repeat inside the spring must not pin the reticle on the previous row"
+        );
+
+        nav.on_key(NavKey::Tab, &ctx, 2.0);
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 2.4),
+            Some(NavEffect::SelectCommit("c2".to_owned()))
+        );
+        let commits_wheel = nav.model(&ctx, 2.45, anchor, None).expect("hud visible");
+        assert_eq!(commits_wheel.current.title, "c2");
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 2.5),
+            Some(NavEffect::SelectCommit("c3".to_owned()))
+        );
+
+        nav.on_key(NavKey::L, &ctx, 3.0);
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 3.1),
+            Some(NavEffect::OpenFile {
+                path: "src/b.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        assert_eq!(
+            nav.on_key(NavKey::J, &ctx, 3.16),
+            Some(NavEffect::OpenFile {
+                path: "src/c.rs".to_owned(),
+                landing: FileLanding::Keep,
+            })
+        );
+        let files_wheel = nav.model(&ctx, 3.2, anchor, None).expect("hud visible");
+        assert_eq!(files_wheel.current.title, "c.rs");
+
+        // Back on the loaded file, at the only hunk: the next J crosses files,
+        // and the one after that keeps walking instead of reopening b.rs.
+        let mut hunk_nav = NavState::new();
+        hunk_nav.on_key(NavKey::L, &ctx, 4.0);
+        assert_eq!(
+            hunk_nav.on_key(NavKey::J, &ctx, 4.1),
+            Some(NavEffect::OpenFile {
+                path: "src/b.rs".to_owned(),
+                landing: FileLanding::FirstHunk,
+            })
+        );
+        assert_eq!(
+            hunk_nav.on_key(NavKey::J, &ctx, 4.16),
+            Some(NavEffect::OpenFile {
+                path: "src/c.rs".to_owned(),
+                landing: FileLanding::FirstHunk,
             })
         );
     }

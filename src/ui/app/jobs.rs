@@ -15,6 +15,24 @@ use crate::ui::ScopeDone;
 use crate::ui::ScopeJob;
 use crate::ui::ScopeWait;
 
+/// Branch for the wheel when the job is a branch compare.
+/// A different job clears the branch. The wheel then shows the session branch.
+fn branch_preview_target(
+    job: &super::session::ViewJob,
+    current_branch: Option<&str>,
+) -> Option<String> {
+    let super::session::ViewJob::Compare(req) = job else {
+        return None;
+    };
+    if req.compare_kind != crate::git::CompareKind::Branches {
+        return None;
+    }
+    if current_branch == Some(req.review_branch.as_str()) {
+        return None;
+    }
+    Some(req.review_branch.clone())
+}
+
 pub(super) fn wake_ui(notify: &OnceLock<egui::Context>) {
     if let Some(ctx) = notify.get() {
         ctx.request_repaint();
@@ -766,13 +784,40 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    /// Stops the active compare or file open. The selected row does not change.
+    pub(in crate::ui) fn drop_in_flight_view_load(&mut self) {
+        let Some(wait) = self.view_wait.take() else {
+            return;
+        };
+        wait.cancel.store(true, Ordering::Relaxed);
+        self.view_generation = self.view_generation.saturating_add(1);
+    }
+
     pub(in crate::ui) fn cancel_view_load(&mut self) {
         if let Some(wait) = self.view_wait.take() {
             wait.cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.view_generation = self.view_generation.saturating_add(1);
+        self.deferred_nav = None;
+        self.nav.clear_list_cursors();
         self.rollback_pending_tabs();
+    }
+
+    /// Clears the selected rows when the load fails.
+    /// If `deferred_nav` has a row, keep that row.
+    fn note_view_load_failed(&mut self) {
+        if self.deferred_nav.is_some() {
+            return;
+        }
+        self.nav.clear_list_cursors();
+    }
+
+    fn apply_branch_preview(&mut self, branch: Option<String>) {
+        match branch {
+            Some(branch) => self.nav.preview_branch(&branch),
+            None => self.nav.clear_branch_preview(),
+        }
     }
 
     pub(in crate::ui) fn start_view_load(
@@ -793,6 +838,12 @@ impl crate::ui::ReviewApp {
         self.view_generation = self.view_generation.saturating_add(1);
         let generation = self.view_generation;
         let cancel_ui = job.cancel_ui();
+        let branch_preview = branch_preview_target(
+            &job,
+            self.session
+                .as_ref()
+                .map(|session| session.review_branch.as_str()),
+        );
         self.error = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -838,10 +889,12 @@ impl crate::ui::ReviewApp {
                     cancel,
                     rx,
                 });
+                self.apply_branch_preview(branch_preview);
                 self.schedule_initial_progress_reveal();
             }
             Err(err) => {
                 self.view_wait = None;
+                self.note_view_load_failed();
                 self.rollback_pending_tabs();
                 self.error = Some(format!("Could not start view loader: {err}"));
             }
@@ -894,6 +947,7 @@ impl crate::ui::ReviewApp {
                             Err(err) => {
                                 self.rollback_pending_tabs();
                                 self.error = Some(err);
+                                self.note_view_load_failed();
                             }
                         }
                     }
@@ -904,6 +958,7 @@ impl crate::ui::ReviewApp {
                     self.view_wait = None;
                     if generation == self.view_generation {
                         self.rollback_pending_tabs();
+                        self.note_view_load_failed();
                     }
                     ctx.request_repaint();
                     return;
@@ -915,6 +970,7 @@ impl crate::ui::ReviewApp {
             self.view_wait = None;
             if generation == self.view_generation {
                 self.rollback_pending_tabs();
+                self.note_view_load_failed();
                 self.error = Some("View loader stopped unexpectedly.".to_owned());
             }
             ctx.request_repaint();

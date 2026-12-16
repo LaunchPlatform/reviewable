@@ -30,6 +30,7 @@ mod picker;
 mod session;
 
 pub(super) use jobs::ViewLoadMode;
+pub(super) use nav::DeferredNavLoad;
 pub(super) use picker::FolderBrowse;
 pub(super) use session::ReloadCommits;
 pub(super) use session::RestoreCompareRequest;
@@ -170,6 +171,7 @@ impl super::ReviewApp {
             open_generation: 0,
             view_wait: None,
             view_generation: 0,
+            deferred_nav: None,
             pending_tabs_rollback: None,
             trust_worker: None,
             trust_generation: 0,
@@ -1377,6 +1379,7 @@ impl super::ReviewApp {
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
         let _ = self.repaint_ctx.set(ctx.clone());
+        self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
         self.poll_picker(ctx);
         self.poll_trust(ctx);

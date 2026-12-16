@@ -142,6 +142,11 @@ pub struct ReviewApp {
     open_generation: u64,
     view_wait: Option<ViewWait>,
     view_generation: u64,
+    /// This field holds a start time and a branch, commit, or file.
+    /// A second `J` or `K` sets the start time to 120 ms after that key.
+    /// When that time comes, the program loads the branch, commit, or file.
+    /// The first press loads it immediately and does not write this field.
+    deferred_nav: Option<(std::time::Instant, app::DeferredNavLoad)>,
     pending_tabs_rollback: Option<TabsRollback>,
     trust_worker: Option<TrustPersistWorker>,
     trust_generation: u64,
