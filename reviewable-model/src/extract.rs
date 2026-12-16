@@ -826,7 +826,8 @@ fn has_import_ancestor(lang: &dyn Language, node: Node<'_>) -> bool {
 /// `local = 1` writes `local`. `self.field = 1` and `self.field += 1` write
 /// `field` and do not write `self`. `Nav { field: 1 }` writes `field`. A
 /// pattern `Nav { field: local }` reads `field`. A dereference `*local = 1`
-/// reads `local`.
+/// reads `local`. Parentheses do not change the place: `(local) = 1` writes
+/// `local`, and `(self.field) = 1` writes `field`.
 fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
     if is_struct_field_init(node) {
         return true;
@@ -841,7 +842,7 @@ fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
                 left.start_byte() <= node.start_byte() && node.end_byte() <= left.end_byte()
             });
         }
-        if assigned_field(parent, cursor) {
+        if assigned_field(parent, cursor) || parent.kind() == "parenthesized_expression" {
             cursor = parent;
             continue;
         }
@@ -1388,6 +1389,8 @@ impl Nav {
         let _ = self.deferred_nav;
         self.deferred_nav = 4;
         self.deferred_nav += 5;
+        (local) = 4;
+        (self.deferred_nav) = 7;
         let built = Nav { deferred_nav: 6 };
         let Nav { deferred_nav: pulled } = built;
         let _ = pulled;
@@ -1407,14 +1410,14 @@ impl Nav {
         let write = crate::model::REF_WRITE;
         assert_eq!(
             uses("local"),
-            vec![read, write, write],
-            "local is read once, then assigned twice, {:?}",
+            vec![read, write, write, write],
+            "local is read once, then assigned three times, {:?}",
             dump_sites(&file, src)
         );
         assert_eq!(
             uses("deferred_nav"),
-            vec![read, write, write, write, read],
-            "field read, two assignments, a struct literal, then a pattern, {:?}",
+            vec![read, write, write, write, write, read],
+            "field read, three assignments, a struct literal, then a pattern, {:?}",
             dump_sites(&file, src)
         );
         assert_eq!(uses("pulled"), vec![read]);

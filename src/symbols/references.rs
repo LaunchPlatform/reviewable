@@ -4,11 +4,13 @@
 //! call, a function passed by value, a type mention, or an import. The
 //! definition itself is not a row. A binding, a field, or a const keeps the
 //! read or write the grammar recorded. Two locals that share a spelling stay
-//! apart because each use points at one symbol address. A field use in
-//! another file is included only when the repository has one field of that
-//! name. Several fields stay unresolved rather than guessing. A pattern
-//! `Nav { field: local }` reads `field`. A shorthand `Nav { field }` is one
-//! token, so it stays the local and is not also a field write or a field read.
+//! apart because each use points at one symbol address. A field, const, or
+//! type use in another file is included only when the repository has one
+//! symbol of that kind and name. Several stay unresolved rather than guessing.
+//! A type mention stays with a type. It does not attach to a function that
+//! shares the spelling. A pattern `Nav { field: local }` reads `field`. A
+//! shorthand `Nav { field }` is one token, so it stays the local and is not
+//! also a field write or a field read. `(local) = 1` writes `local`.
 
 use std::collections::HashMap;
 
@@ -133,6 +135,8 @@ impl SymbolIndex {
         let refs = {
             let locators = locator_index(&self.symbols);
             let fields = sole_names(&self.symbols, Symbol::is_field);
+            let consts = sole_names(&self.symbols, is_const_symbol);
+            let types = sole_names(&self.symbols, is_type_symbol);
             let named = sole_names(&self.symbols, |symbol| {
                 symbol.kind != "binding" && symbol.kind != "field"
             });
@@ -140,6 +144,8 @@ impl SymbolIndex {
             let semantic = spans_by_file(self.semantic_spans());
             let maps = TargetMaps {
                 fields: &fields,
+                consts: &consts,
+                types: &types,
                 named: &named,
                 calls: &calls,
             };
@@ -312,7 +318,14 @@ impl SymbolIndex {
             SourceAt::String | SourceAt::PlainComment => return Some(Pick::Missing),
             SourceAt::Code | SourceAt::OuterDoc { .. } | SourceAt::InnerDoc => {}
         }
-        if let Some(index) = self.hovered_symbol(path, line, byte_col, name) {
+        let hovered = self.hovered_symbol(path, line, byte_col, name);
+        if type_mention(&file.model, absolute, name) {
+            if hovered.is_some_and(|index| self.symbols.get(index).is_some_and(is_type_symbol)) {
+                return hovered.map(Pick::One);
+            }
+            return Some(self.sole_symbol(name, is_type_symbol));
+        }
+        if let Some(index) = hovered {
             return Some(Pick::One(index));
         }
         if role == NameRole::Field || span_hit(&file.model.field_spans, absolute) {
@@ -368,6 +381,8 @@ impl SymbolIndex {
 
 struct TargetMaps<'a> {
     fields: &'a HashMap<&'a str, usize>,
+    consts: &'a HashMap<&'a str, usize>,
+    types: &'a HashMap<&'a str, usize>,
     named: &'a HashMap<&'a str, usize>,
     calls: &'a HashMap<(&'a str, u32), usize>,
 }
@@ -388,7 +403,12 @@ fn site_target(
         }
     }
     if site.target != NONE {
-        return index.symbol_position(file_id, site.target);
+        let position = index.symbol_position(file_id, site.target);
+        let kept = site.ref_kind != REF_TYPE
+            || position.is_some_and(|at| index.symbols.get(at).is_some_and(is_type_symbol));
+        if kept {
+            return position;
+        }
     }
     let name = index
         .files
@@ -400,15 +420,42 @@ fn site_target(
         return maps.calls.get(&(path, site.start)).copied();
     }
     let file = index.files.get(crate::idx(file_id))?;
-    if matches!(site.ref_kind, REF_READ | REF_WRITE)
-        && span_hit(&file.model.field_spans, site.start)
-    {
-        return maps.fields.get(name.as_str()).copied();
+    if matches!(site.ref_kind, REF_READ | REF_WRITE) {
+        if span_hit(&file.model.field_spans, site.start) {
+            return maps.fields.get(name.as_str()).copied();
+        }
+        return maps.consts.get(name.as_str()).copied();
     }
-    if matches!(site.ref_kind, REF_TYPE | REF_IMPORT) {
+    if site.ref_kind == REF_TYPE {
+        return maps.types.get(name.as_str()).copied();
+    }
+    if site.ref_kind == REF_IMPORT {
         return maps.named.get(name.as_str()).copied();
     }
     None
+}
+
+fn is_const_symbol(symbol: &Symbol) -> bool {
+    symbol.kind == "const"
+}
+
+fn is_type_symbol(symbol: &Symbol) -> bool {
+    matches!(
+        symbol.kind.as_str(),
+        "struct" | "enum" | "union" | "trait" | "type" | "class" | "interface" | "iface"
+    )
+}
+
+fn type_mention(file: &reviewable_model::model::PackedFile, byte: u32, name: &str) -> bool {
+    file.sites.iter().any(|site| {
+        site.ref_kind == REF_TYPE
+            && site.start <= byte
+            && byte < site.end
+            && file
+                .strings
+                .get(crate::idx(site.name))
+                .is_some_and(|text| text == name)
+    })
 }
 
 fn cover(spans: &[&SpanHit], byte: u32) -> Option<Cover> {
@@ -756,6 +803,124 @@ fn callback(f: fn()) { f(); }
             vec![ReferenceAccess::Call, ReferenceAccess::Value],
             "{:?}",
             list.sites
+        );
+    }
+
+    #[test]
+    fn a_unique_const_lists_a_read_in_another_file() {
+        let temp = TempDir::new("refs-const");
+        fs::write(
+            temp.join("lib.rs"),
+            "const LIMIT: u8 = 1;\nfn here() -> u8 { LIMIT }\n",
+        )
+        .unwrap();
+        fs::write(temp.join("other.rs"), "fn there() -> u8 { LIMIT }\n").unwrap();
+        let index = index_repo(&temp);
+        let list = at(&index, "lib.rs", "LIMIT", NameRole::Value);
+        let ReferenceLookup::Ready(list) = list else {
+            panic!("{list:?}");
+        };
+        assert_eq!(list.kind, "const");
+        assert!(list.tracks_access());
+        assert!(
+            list.sites
+                .iter()
+                .any(|site| { site.path == "other.rs" && site.access == ReferenceAccess::Read }),
+            "{:?}",
+            list.sites
+        );
+        let text = index.line_text("other.rs", 1).unwrap();
+        let column = u32::try_from(text.find("LIMIT").unwrap()).unwrap();
+        assert!(index.offers_references(
+            "LIMIT",
+            "other.rs",
+            Some(1),
+            Some(column),
+            NameRole::Value
+        ));
+    }
+
+    #[test]
+    fn two_consts_do_not_share_an_unresolved_use() {
+        let temp = TempDir::new("refs-two-consts");
+        fs::write(temp.join("a.rs"), "const LIMIT: u8 = 1;\n").unwrap();
+        fs::write(temp.join("b.rs"), "const LIMIT: u8 = 2;\n").unwrap();
+        fs::write(temp.join("c.rs"), "fn read() -> u8 { LIMIT }\n").unwrap();
+        let index = index_repo(&temp);
+        for path in ["a.rs", "b.rs"] {
+            let list = at(&index, path, "LIMIT", NameRole::Value);
+            let ReferenceLookup::Ready(list) = list else {
+                panic!("{path} {list:?}");
+            };
+            assert!(
+                list.sites.iter().all(|site| site.path != "c.rs"),
+                "{path} {:?}",
+                list.sites
+            );
+        }
+        let text = index.line_text("c.rs", 1).unwrap();
+        let column = u32::try_from(text.find("LIMIT").unwrap()).unwrap();
+        assert!(!index.offers_references("LIMIT", "c.rs", Some(1), Some(column), NameRole::Value));
+    }
+
+    #[test]
+    fn a_type_mention_stays_with_the_type() {
+        let temp = TempDir::new("refs-type");
+        fs::write(
+            temp.join("lib.rs"),
+            "\
+struct Parser;
+fn parser() {}
+fn here(value: Parser) {}
+fn note(value: parser) {}
+",
+        )
+        .unwrap();
+        fs::write(temp.join("other.rs"), "fn abroad(value: Parser) {}\n").unwrap();
+        let index = index_repo(&temp);
+        let function = at(&index, "lib.rs", "parser", NameRole::Value);
+        let ReferenceLookup::Ready(function) = function else {
+            panic!("{function:?}");
+        };
+        assert!(
+            function
+                .sites
+                .iter()
+                .all(|site| site.access != ReferenceAccess::Type),
+            "{:?}",
+            function.sites
+        );
+        let kind = at(&index, "lib.rs", "Parser", NameRole::Value);
+        let ReferenceLookup::Ready(kind) = kind else {
+            panic!("{kind:?}");
+        };
+        assert_eq!(kind.kind, "struct");
+        assert!(
+            kind.sites
+                .iter()
+                .any(|site| { site.path == "other.rs" && site.access == ReferenceAccess::Type }),
+            "{:?}",
+            kind.sites
+        );
+        assert!(
+            kind.sites.iter().any(|site| {
+                site.path == "lib.rs"
+                    && site.access == ReferenceAccess::Type
+                    && site.preview.contains("Parser")
+            }),
+            "{:?}",
+            kind.sites
+        );
+        let note = index.line_text("lib.rs", 4).unwrap();
+        let column = u32::try_from(note.find("parser").unwrap()).unwrap();
+        let mention =
+            index.references_at("parser", "lib.rs", Some(4), Some(column), NameRole::Value);
+        assert!(
+            matches!(
+                mention,
+                ReferenceLookup::Missing | ReferenceLookup::Ambiguous
+            ),
+            "a type mention of a function name is not that function, {mention:?}"
         );
     }
 }

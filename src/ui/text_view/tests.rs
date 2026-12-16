@@ -2495,6 +2495,8 @@ pub fn read_file(path: &Path) -> bool {
     let [left, right] = super::split_spans(fn_row, Some(&new_hl), Some(&old_hl));
     assert_eq!(left.tokens, super::line_tokens(Some(&old_hl), Some(4)));
     assert_eq!(right.tokens, super::line_tokens(Some(&new_hl), Some(5)));
+    assert_eq!(left.nav_line, Some(5));
+    assert_eq!(right.nav_line, Some(5));
     assert_eq!(left.tokens, right.tokens);
     assert!(
         left.tokens

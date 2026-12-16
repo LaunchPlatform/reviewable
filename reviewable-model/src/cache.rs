@@ -17,10 +17,10 @@ use crate::tree::TreeModel;
 
 /// On-disk cache format generation embedded in cache paths.
 ///
-/// `v7` records `Nav { field: local }` as a read of `field`. `v6` stored that
-/// name as a binding, so the field had no use. `v6` also classifies a field on
-/// the left of an assignment, and a field name in a struct literal, as a write.
-pub const FORMAT_VERSION: &str = "v7";
+/// `v8` treats `(place) = …` as a write of `place`. `v7` recorded
+/// `Nav { field: local }` as a read of `field` and classified a field on the
+/// left of an assignment, and a field name in a struct literal, as a write.
+pub const FORMAT_VERSION: &str = "v8";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]

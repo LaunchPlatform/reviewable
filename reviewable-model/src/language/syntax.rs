@@ -75,7 +75,6 @@ pub(crate) fn is_write_node(kind: &str) -> bool {
         "assignment_expression"
             | "augmented_assignment_expression"
             | "compound_assignment_expr"
-            | "compound_assignment_expression"
             | "assignment"
             | "augmented_assignment"
             | "assign_expression"
