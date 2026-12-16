@@ -50,7 +50,8 @@ const SPLIT_KEY_STEP: f32 = 0.05;
 /// and replace this one pending load, so a hold does not spawn a git job per repeat.
 const NAV_LOAD_COALESCE: std::time::Duration = std::time::Duration::from_millis(120);
 
-/// One keyboard-driven load. The nav cursor is already on this destination.
+/// Which row the held-key delay in `deferred_nav` will load: a branch, a
+/// commit, a commit range, a return to the branch diff, or a file.
 pub(in crate::ui) enum DeferredNavLoad {
     Branch(String),
     Commit(String),

@@ -142,8 +142,11 @@ pub struct ReviewApp {
     open_generation: u64,
     view_wait: Option<ViewWait>,
     view_generation: u64,
-    /// Keyboard list load waiting out a held key. The cursor already moved;
-    /// this is the one compare or file open that follows the latest key.
+    /// The git compare or file open we have not started yet while `J`/`K` is
+    /// held. The pair is `(when to start it, which row to load)`. Each new
+    /// repeat replaces the row and pushes the start 120ms later, so letting
+    /// go runs one load for the last row. A single tap never sets this; that
+    /// load starts immediately.
     deferred_nav: Option<(std::time::Instant, app::DeferredNavLoad)>,
     pending_tabs_rollback: Option<TabsRollback>,
     trust_worker: Option<TrustPersistWorker>,
