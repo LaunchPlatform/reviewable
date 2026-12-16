@@ -8,8 +8,11 @@ use super::CursorInfo;
 use super::call_path::CallPathEvent;
 use super::call_path::CallPathProps;
 use super::call_path::CallPathView;
+use super::references::ReferenceEvent;
+use super::references::ReferenceProps;
 use crate::diff::DiffLine;
 use crate::diff::LineKind;
+use crate::symbols::ReferenceList;
 use crate::symbols::SymbolIndex;
 
 /// Padding inside the explain frame, in points. Body text stays off the edge.
@@ -74,6 +77,10 @@ pub(super) struct ExplainPanes {
     pub(super) current_path: Option<CallPathView>,
     /// Call path for the structure before the commit.
     pub(super) before_path: Option<CallPathView>,
+    /// References for the current commit. Opening this clears `current_path`.
+    pub(super) current_refs: Option<ReferenceList>,
+    /// References for the structure before the commit.
+    pub(super) before_refs: Option<ReferenceList>,
 }
 
 /// The symbol a link selected, after expanded mode has been left.
@@ -116,7 +123,9 @@ impl ExplainUiState {
             ExplainEvent::Expand => self.expanded = true,
             ExplainEvent::Restore => self.expanded = false,
             ExplainEvent::StackRatio(ratio) => self.stack_ratio = *ratio,
-            ExplainEvent::OpenSymbol { .. } | ExplainEvent::CycleEdge { .. } => return false,
+            ExplainEvent::OpenSymbol { .. }
+            | ExplainEvent::CycleEdge { .. }
+            | ExplainEvent::OpenReference { .. } => return false,
         }
         true
     }
@@ -156,6 +165,14 @@ pub(in crate::ui) enum ExplainEvent {
         from: String,
         to: String,
         pane: ExplainPane,
+    },
+    /// A row in the references list. `start` and `end` are char columns.
+    OpenReference {
+        path: String,
+        line: u32,
+        name: String,
+        start: usize,
+        end: usize,
     },
 }
 
@@ -246,11 +263,44 @@ pub(super) fn place_explain_focus(
     place_explain_click(panes, pane.unwrap_or(ExplainPane::Current), info);
 }
 
-/// Write one side's call path. The other side's graph stays.
+/// Write one side's call path and clear that side's references. The other side stays.
 pub(super) fn place_call_path(panes: &mut ExplainPanes, pane: ExplainPane, path: CallPathView) {
     match pane {
-        ExplainPane::Current => panes.current_path = Some(path),
-        ExplainPane::Before => panes.before_path = Some(path),
+        ExplainPane::Current => {
+            panes.current_path = Some(path);
+            panes.current_refs = None;
+        }
+        ExplainPane::Before => {
+            panes.before_path = Some(path);
+            panes.before_refs = None;
+        }
+    }
+}
+
+/// Write one side's references and clear that side's call path. The other side stays.
+pub(super) fn place_references(panes: &mut ExplainPanes, pane: ExplainPane, list: ReferenceList) {
+    match pane {
+        ExplainPane::Current => {
+            panes.current_refs = Some(list);
+            panes.current_path = None;
+        }
+        ExplainPane::Before => {
+            panes.before_refs = Some(list);
+            panes.before_path = None;
+        }
+    }
+}
+
+/// Rebuild open reference lists against `index` after semantic analysis finishes.
+pub(super) fn refresh_references(panes: &mut ExplainPanes, index: &crate::symbols::SymbolIndex) {
+    for slot in [&mut panes.current_refs, &mut panes.before_refs] {
+        let Some(list) = slot.as_ref() else {
+            continue;
+        };
+        if list.address.is_empty() {
+            continue;
+        }
+        *slot = index.references_for_address(&list.address);
     }
 }
 
@@ -273,6 +323,20 @@ pub(super) fn call_path_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&C
         ExplainPane::Current => panes.current_path.as_ref(),
         ExplainPane::Before => panes.before_path.as_ref(),
     }
+}
+
+pub(super) fn refs_in(panes: &ExplainPanes, pane: ExplainPane) -> Option<&ReferenceList> {
+    match pane {
+        ExplainPane::Current => panes.current_refs.as_ref(),
+        ExplainPane::Before => panes.before_refs.as_ref(),
+    }
+}
+
+fn inspection_open(panes: &ExplainPanes) -> bool {
+    panes.current_path.is_some()
+        || panes.before_path.is_some()
+        || panes.current_refs.is_some()
+        || panes.before_refs.is_some()
 }
 
 /// Salt for a pane's widgets, so two graphs of the same function can both be clicked.
@@ -708,6 +772,36 @@ impl ExplainEvent {
             CallPathEvent::CycleEdge { from, to } => Self::CycleEdge { from, to, pane },
         }
     }
+
+    fn from_reference(pane: ExplainPane, event: ReferenceEvent) -> Self {
+        match event {
+            ReferenceEvent::OpenDefinition {
+                path,
+                line,
+                name,
+                address,
+            } => Self::OpenSymbol {
+                path,
+                line,
+                name,
+                address,
+                pane,
+            },
+            ReferenceEvent::OpenSite {
+                path,
+                line,
+                name,
+                start,
+                end,
+            } => Self::OpenReference {
+                path,
+                line,
+                name,
+                start,
+                end,
+            },
+        }
+    }
 }
 
 /// One pane's diagram. Returns the box under the pointer.
@@ -732,6 +826,26 @@ fn show_call_path(
             .map(|event| ExplainEvent::from_call_path(pane, event)),
     );
     report.node_hover
+}
+
+fn show_references(
+    ui: &mut egui::Ui,
+    list: &ReferenceList,
+    pane: ExplainPane,
+    events: &mut Vec<ExplainEvent>,
+) {
+    let props = ReferenceProps { list };
+    let report = ui
+        .push_id(("references", pane_salt(pane)), |ui| {
+            super::references::show(ui, &props)
+        })
+        .inner;
+    events.extend(
+        report
+            .events
+            .into_iter()
+            .map(|event| ExplainEvent::from_reference(pane, event)),
+    );
 }
 
 fn pane_title(pane: ExplainPane) -> &'static str {
@@ -887,10 +1001,20 @@ fn paint_pane(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            match cursor_in(paint.panes, pane) {
-                Some(cursor) => show_cursor(ui, cursor, pane, paint.file, paint.lines, events),
-                None => {
-                    ui.label(empty_pane(pane));
+            if let Some(list) = refs_in(paint.panes, pane) {
+                show_references(ui, list, pane, events);
+                match cursor_in(paint.panes, pane) {
+                    Some(cursor) => show_cursor_line(ui, cursor),
+                    None => {
+                        ui.label(egui::RichText::new("Under cursor").small().weak());
+                    }
+                }
+            } else {
+                match cursor_in(paint.panes, pane) {
+                    Some(cursor) => show_cursor(ui, cursor, pane, paint.file, paint.lines, events),
+                    None => {
+                        ui.label(empty_pane(pane));
+                    }
                 }
             }
         });
@@ -1033,7 +1157,7 @@ fn show_frame(
         return None;
     };
     let panes = repo.panes;
-    let has_path = panes.current_path.is_some() || panes.before_path.is_some();
+    let has_path = inspection_open(panes);
     let (file, lines) = repo.diff.unwrap_or(("", &[]));
     if state.expanded || repo.diff.is_some() {
         if !has_path && paint_index_status(ui, repo) {
@@ -1054,12 +1178,22 @@ fn show_frame(
         );
     }
     let show_current_path = panes.current_path.is_some();
+    let show_refs = panes.current_refs.is_some();
     egui::ScrollArea::vertical()
         .id_salt("explain-scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             if !has_path && paint_index_status(ui, repo) {
                 ui.separator();
+            }
+            if let Some(list) = &panes.current_refs {
+                show_references(ui, list, ExplainPane::Current, events);
+                match &panes.current {
+                    Some(cursor) => show_cursor_line(ui, cursor),
+                    None => {
+                        ui.label(egui::RichText::new("Under cursor").small().weak());
+                    }
+                }
             }
             if let Some(path) = &panes.current_path {
                 node_hover =
@@ -1071,7 +1205,7 @@ fn show_frame(
                     }
                 }
             }
-            let presence = if show_current_path {
+            let presence = if show_current_path || show_refs {
                 CallPathPresence::Present
             } else {
                 CallPathPresence::Absent

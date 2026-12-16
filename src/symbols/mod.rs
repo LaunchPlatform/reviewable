@@ -23,6 +23,7 @@ mod index_files;
 mod modules;
 mod occurrences;
 mod packed;
+mod references;
 mod resolve;
 mod rust_types;
 #[cfg(test)]
@@ -55,6 +56,10 @@ pub(crate) use call_sites::LocatedCall;
 pub(crate) use call_sites::node_symbol_name;
 pub(crate) use call_sites::sites_for_edge;
 pub(crate) use occurrences::SymbolMark;
+pub(crate) use references::ReferenceAccess;
+pub(crate) use references::ReferenceList;
+pub(crate) use references::ReferenceLookup;
+pub(crate) use references::ReferenceSite;
 
 use packed::line_of_byte;
 
@@ -328,6 +333,8 @@ pub(crate) struct SymbolIndex {
     position: HashMap<(u32, u32), usize>,
     tree: TreeModel,
     modules: modules::ModuleIndex,
+    /// Parallel to `symbols`. Each pair is a file index and a site index for one use.
+    ref_sites: Vec<Vec<(u32, u32)>>,
     pub(crate) files_indexed: usize,
     pub(crate) files_skipped: usize,
     pub(crate) truncated: bool,
@@ -551,6 +558,7 @@ impl SymbolIndex {
     pub(super) fn rebuild_call_graph(&mut self) {
         let extra = self.extra_calls();
         self.call_graph = CallGraphIndex::build(&self.symbols, &self.tree, &extra);
+        self.rebuild_references();
     }
 }
 

@@ -19,6 +19,7 @@ mod minimap;
 mod nav;
 mod notes;
 mod progress;
+mod references;
 mod sidebar;
 mod sticky_scope;
 mod tab_bar;
@@ -65,6 +66,7 @@ pub fn all() -> Vec<Story> {
         sticky_scope::stories(),
         explain::stories(),
         call_path::stories(),
+        references::stories(),
         notes::stories(),
         folder_picker::stories(),
         drop_overlay::stories(),

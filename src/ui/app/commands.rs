@@ -49,6 +49,8 @@ impl crate::ui::ReviewApp {
             Cmd::Focus { .. }
             | Cmd::Goto { .. }
             | Cmd::CallPath { .. }
+            | Cmd::References { .. }
+            | Cmd::OpenReference { .. }
             | Cmd::OpenSymbol { .. }
             | Cmd::CycleEdge { .. } => self.apply_symbol_cmd(cmd),
             Cmd::Picker(action) => self.apply_picker(action),
@@ -140,6 +142,24 @@ impl crate::ui::ReviewApp {
                 line,
                 explain,
             } => self.store_call_path(&name, &file, line, explain),
+            Cmd::References {
+                name,
+                file,
+                line,
+                column,
+                role,
+                explain,
+            } => self.store_references(&name, &file, line, column, role, explain),
+            Cmd::OpenReference {
+                path,
+                line,
+                name,
+                start,
+                end,
+            } => {
+                self.open_reference(&path, line, &name, start, end);
+                self.nav_sync_file(Some(line));
+            }
             Cmd::OpenSymbol {
                 path,
                 line,

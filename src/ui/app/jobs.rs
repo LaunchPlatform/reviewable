@@ -1220,6 +1220,8 @@ impl crate::ui::ReviewApp {
                 self.cancel_analysis();
                 if let Some(session) = &mut self.session {
                     session.index.clear_semantic();
+                    super::super::explain::refresh_call_paths(&mut session.explain, &session.index);
+                    super::super::explain::refresh_references(&mut session.explain, &session.index);
                 }
                 self.analysis_note.clear();
             }
@@ -1449,6 +1451,10 @@ impl crate::ui::ReviewApp {
                             if let Some(session) = &mut self.session {
                                 session.index.set_semantic(links);
                                 super::super::explain::refresh_call_paths(
+                                    &mut session.explain,
+                                    &session.index,
+                                );
+                                super::super::explain::refresh_references(
                                     &mut session.explain,
                                     &session.index,
                                 );

@@ -1,4 +1,23 @@
-//! The floating toolbar over a hovered function: call path.
+//! The floating toolbar over a hovered name: call path and references.
+
+/// Which buttons the bar draws. Call path stays the left button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum ToolbarOffer {
+    /// Call path, then References.
+    Both,
+    CallPath,
+    References,
+}
+
+impl ToolbarOffer {
+    const fn calls(self) -> bool {
+        matches!(self, Self::Both | Self::CallPath)
+    }
+
+    const fn references(self) -> bool {
+        matches!(self, Self::Both | Self::References)
+    }
+}
 
 /// Where the name sits and where the bar painted last frame.
 #[derive(Clone, Copy, Debug)]
@@ -7,11 +26,13 @@ pub(in crate::ui) struct HoverToolbarProps {
     pub token: egui::Rect,
     /// Toolbar rect from the previous frame, if it was open.
     pub previous: Option<egui::Rect>,
+    pub offer: ToolbarOffer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum HoverToolbarEvent {
     CallPath,
+    References,
 }
 
 pub(in crate::ui) struct HoverToolbarReport {
@@ -34,8 +55,11 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &HoverToolbarProps) -> HoverTool
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button("Call path to here").clicked() {
+                    if props.offer.calls() && ui.button("Call path to here").clicked() {
                         event = Some(HoverToolbarEvent::CallPath);
+                    }
+                    if props.offer.references() && ui.button("References").clicked() {
+                        event = Some(HoverToolbarEvent::References);
                     }
                 });
             });
@@ -119,6 +143,7 @@ mod tests {
         let mut props = HoverToolbarProps {
             token,
             previous: None,
+            offer: super::ToolbarOffer::Both,
         };
         let _ = frame(&ctx, 0.0, Vec::new(), &props);
         let first = frame(&ctx, 0.05, Vec::new(), &props);
@@ -137,5 +162,30 @@ mod tests {
         let clicked = frame(&ctx, 0.3, vec![press(false)], &props);
         assert_eq!(clicked.event, Some(HoverToolbarEvent::CallPath));
         assert_eq!(clicked.rect, first.rect);
+    }
+
+    #[test]
+    fn clicking_references_reports_it_when_that_is_the_only_button() {
+        let ctx = egui::Context::default();
+        let token = egui::Rect::from_min_size(egui::pos2(200.0, 300.0), egui::vec2(60.0, 18.0));
+        let mut props = HoverToolbarProps {
+            token,
+            previous: None,
+            offer: super::ToolbarOffer::References,
+        };
+        let _ = frame(&ctx, 0.0, Vec::new(), &props);
+        let first = frame(&ctx, 0.05, Vec::new(), &props);
+        props.previous = Some(first.rect);
+        let at = egui::pos2(first.rect.left() + 24.0, first.rect.center().y);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let _ = frame(&ctx, 0.1, vec![egui::Event::PointerMoved(at)], &props);
+        let _ = frame(&ctx, 0.2, vec![press(true)], &props);
+        let clicked = frame(&ctx, 0.3, vec![press(false)], &props);
+        assert_eq!(clicked.event, Some(HoverToolbarEvent::References));
     }
 }

@@ -16,7 +16,11 @@ use crate::model::PackedFile;
 use crate::tree::TreeModel;
 
 /// On-disk cache format generation embedded in cache paths.
-pub const FORMAT_VERSION: &str = "v5";
+///
+/// `v7` records `Nav { field: local }` as a read of `field`. `v6` stored that
+/// name as a binding, so the field had no use. `v6` also classifies a field on
+/// the left of an assignment, and a field name in a struct literal, as a write.
+pub const FORMAT_VERSION: &str = "v7";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]

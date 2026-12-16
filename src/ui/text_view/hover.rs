@@ -2,6 +2,7 @@
 
 use super::HOVER_PAD;
 use super::row::token_rect;
+use crate::symbols::NameRole;
 use crate::ui::Hover;
 
 pub(super) fn pointer_over_toolbar(hover: Option<&Hover>, pos: Option<egui::Pos2>) -> bool {
@@ -33,6 +34,10 @@ pub(in crate::ui) struct HoverHit {
     pub side: u8,
     pub token: egui::Rect,
     pub toolbar_ok: bool,
+    pub calls: bool,
+    pub references: bool,
+    pub column: Option<u32>,
+    pub role: NameRole,
     pub explain: Option<crate::ui::explain::ExplainPane>,
 }
 
@@ -95,6 +100,10 @@ pub(in crate::ui) fn settle_hover(
             hover.side = hit.side;
             hover.explain = hit.explain;
             hover.toolbar = hit.toolbar_ok;
+            hover.calls = hit.calls;
+            hover.references = hit.references;
+            hover.column = hit.column;
+            hover.role = hit.role;
         }
         return current;
     }
@@ -109,6 +118,10 @@ pub(in crate::ui) fn settle_hover(
             token: hit.token,
             bar: None,
             toolbar: hit.toolbar_ok,
+            calls: hit.calls,
+            references: hit.references,
+            column: hit.column,
+            role: hit.role,
             explain: hit.explain,
         });
     }

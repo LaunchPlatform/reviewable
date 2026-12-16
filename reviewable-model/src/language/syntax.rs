@@ -20,6 +20,7 @@ pub(crate) fn is_ident(kind: &str) -> bool {
             | "field_identifier"
             | "property_identifier"
             | "type_identifier"
+            | "shorthand_field_identifier"
             | "shorthand_property_identifier"
             | "shorthand_property_identifier_pattern"
     )
@@ -73,6 +74,8 @@ pub(crate) fn is_write_node(kind: &str) -> bool {
         kind,
         "assignment_expression"
             | "augmented_assignment_expression"
+            | "compound_assignment_expr"
+            | "compound_assignment_expression"
             | "assignment"
             | "augmented_assignment"
             | "assign_expression"
@@ -171,8 +174,19 @@ pub(crate) fn collect_idents<'a>(node: Node<'a>, out: &mut Vec<Node<'a>>, depth:
     match node.kind() {
         "identifier"
         | "field_identifier"
+        | "shorthand_field_identifier"
         | "shorthand_property_identifier"
         | "shorthand_property_identifier_pattern" => out.push(node),
+        // `Nav { field: local }` binds `local`. The field name is a read of
+        // the field, not another binding. A shorthand `Nav { field }` keeps
+        // the one token as the binding.
+        "field_pattern" => {
+            if let Some(pattern) = node.child_by_field_name("pattern") {
+                collect_idents(pattern, out, depth + 1);
+            } else if let Some(name) = node.child_by_field_name("name") {
+                collect_idents(name, out, depth + 1);
+            }
+        }
         "type_identifier"
         | "primitive_type"
         | "scoped_type_identifier"
