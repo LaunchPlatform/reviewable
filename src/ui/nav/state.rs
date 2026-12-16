@@ -156,16 +156,14 @@ fn split_pane_nav_label(name: &str, role: &str, oid: &str) -> String {
 pub(in crate::ui) enum SelectionAction {
     #[default]
     AskQuestion,
-    Prompt,
     Comment,
     WaitWhat,
     CustomSkill,
 }
 
 impl SelectionAction {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 4] = [
         Self::AskQuestion,
-        Self::Prompt,
         Self::Comment,
         Self::WaitWhat,
         Self::CustomSkill,
@@ -174,7 +172,6 @@ impl SelectionAction {
     pub(in crate::ui) const fn composer(self) -> crate::shell::ComposerMode {
         match self {
             Self::AskQuestion => crate::shell::ComposerMode::AskQuestion,
-            Self::Prompt => crate::shell::ComposerMode::Prompt,
             Self::Comment => crate::shell::ComposerMode::Comment,
             Self::WaitWhat => crate::shell::ComposerMode::WaitWhat,
             Self::CustomSkill => crate::shell::ComposerMode::CustomSkill,
@@ -184,7 +181,6 @@ impl SelectionAction {
     pub(in crate::ui) const fn from_composer(mode: crate::shell::ComposerMode) -> Self {
         match mode {
             crate::shell::ComposerMode::AskQuestion => Self::AskQuestion,
-            crate::shell::ComposerMode::Prompt => Self::Prompt,
             crate::shell::ComposerMode::Comment => Self::Comment,
             crate::shell::ComposerMode::WaitWhat => Self::WaitWhat,
             crate::shell::ComposerMode::CustomSkill => Self::CustomSkill,
@@ -198,7 +194,6 @@ impl SelectionAction {
     pub(in crate::ui) const fn subtitle(self) -> &'static str {
         match self {
             Self::AskQuestion => "ask about these lines",
-            Self::Prompt => "instruction saved here",
             Self::Comment => "review note",
             Self::WaitWhat => "re-pitch context",
             Self::CustomSkill => "user template",
@@ -2824,11 +2819,11 @@ mod tests {
         // Tab cycles modes on the visual selection itself. The range stays put.
         assert_eq!(nav.selection_action(), SelectionAction::AskQuestion);
         nav.on_key(NavKey::Tab, &ctx, 1.5);
-        assert_eq!(nav.selection_action(), SelectionAction::Prompt);
+        assert_eq!(nav.selection_action(), SelectionAction::Comment);
         assert_eq!(nav.level(), NavLevel::Line);
         assert_eq!(nav.visual_line_range(), Some((31, 33)));
         nav.on_key(NavKey::Tab, &ctx, 1.6);
-        assert_eq!(nav.selection_action(), SelectionAction::Comment);
+        assert_eq!(nav.selection_action(), SelectionAction::WaitWhat);
         assert_eq!(
             nav.on_key(NavKey::Enter, &ctx, 1.7),
             Some(NavEffect::FocusComposer)
@@ -2840,7 +2835,7 @@ mod tests {
         nav.on_key(NavKey::L, &ctx, 1.8);
         assert_eq!(nav.level(), NavLevel::Selection);
         nav.on_key(NavKey::Tab, &ctx, 1.9);
-        assert_eq!(nav.selection_action(), SelectionAction::WaitWhat);
+        assert_eq!(nav.selection_action(), SelectionAction::CustomSkill);
         assert_eq!(
             nav.on_key(NavKey::Enter, &ctx, 2.0),
             Some(NavEffect::FocusComposer)

@@ -69,7 +69,7 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 
 The total is 59.1 seconds. The hard cap in the producer is 60 seconds. The intro is two seconds, on the first frame, over the still UI, and fades out into the first feature. The product name is a very large face in the center. The smaller tag line is "Makes code review so enjoyable, you'll beg for more." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays for about two seconds before the next action. Zen mode says you can move through the changes without the mouse. Zen fullscreen then says attention stays on the code. F fills the screen, Tab opens the split panes and they stay for about four seconds, Shift+Tab returns to one pane, then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
 
-Ask question, Prompt, Comment, Wait what, and Custom skill are composer modes. The field stores a note on this machine. It does not call a language model. The video does not open the composer. The Explain panel that call path fills is Tree-sitter structure.
+Ask question, Comment, Wait what, and Custom skill are composer modes. The field stores a note on this machine. It does not call a language model. The video does not open the composer. The Explain panel that call path fills is Tree-sitter structure.
 
 ## Soundtrack
 

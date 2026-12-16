@@ -7,16 +7,14 @@
 pub(crate) enum ComposerMode {
     #[default]
     AskQuestion,
-    Prompt,
     Comment,
     WaitWhat,
     CustomSkill,
 }
 
 impl ComposerMode {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 4] = [
         Self::AskQuestion,
-        Self::Prompt,
         Self::Comment,
         Self::WaitWhat,
         Self::CustomSkill,
@@ -25,7 +23,6 @@ impl ComposerMode {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::AskQuestion => "Ask question",
-            Self::Prompt => "Prompt",
             Self::Comment => "Comment",
             Self::WaitWhat => "Wait what",
             Self::CustomSkill => "Custom skill",
@@ -35,7 +32,6 @@ impl ComposerMode {
     pub(crate) const fn hint(self) -> &'static str {
         match self {
             Self::AskQuestion => "Ask about these lines",
-            Self::Prompt => "Instruction for these lines",
             Self::Comment => "Comment on these lines",
             Self::WaitWhat => "What should be explained again",
             Self::CustomSkill => "Note for a skill",
@@ -45,7 +41,6 @@ impl ComposerMode {
     pub(crate) const fn file_hint(self) -> &'static str {
         match self {
             Self::AskQuestion => "Ask about this file",
-            Self::Prompt => "Instruction for this file",
             Self::Comment => "Comment on this file",
             Self::WaitWhat => "What should be explained again",
             Self::CustomSkill => "Note for a skill",
@@ -72,10 +67,9 @@ impl ComposerMode {
     const fn index(self) -> usize {
         match self {
             Self::AskQuestion => 0,
-            Self::Prompt => 1,
-            Self::Comment => 2,
-            Self::WaitWhat => 3,
-            Self::CustomSkill => 4,
+            Self::Comment => 1,
+            Self::WaitWhat => 2,
+            Self::CustomSkill => 3,
         }
     }
 }
@@ -239,7 +233,7 @@ mod tests {
         assert_eq!(seen, ComposerMode::ALL.to_vec());
         assert_eq!(mode, ComposerMode::AskQuestion);
         assert_eq!(ComposerMode::AskQuestion.prev(), ComposerMode::CustomSkill);
-        assert_eq!(ComposerMode::Prompt.prev(), ComposerMode::AskQuestion);
+        assert_eq!(ComposerMode::Comment.prev(), ComposerMode::AskQuestion);
     }
 
     #[test]
@@ -251,7 +245,7 @@ mod tests {
         upward.start_line = 9;
         upward.end_line = 4;
         upward.address.clear();
-        upward.set_mode(ComposerMode::Prompt);
+        upward.set_mode(ComposerMode::Comment);
         upward.question = true;
         store_range_note(&mut notes, &upward);
         let stored = &notes[0];
@@ -264,7 +258,7 @@ mod tests {
             (stored.side, stored.lines, stored.submitted),
             (1, LineOrigin::Base, false)
         );
-        assert_eq!(stored.mode, ComposerMode::Prompt);
+        assert_eq!(stored.mode, ComposerMode::Comment);
         assert!(!stored.question);
 
         let mut whole = NoteDraft::on_file("src/lib.rs");

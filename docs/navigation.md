@@ -46,7 +46,7 @@ Project (current root)
 │           └── Hunks  (J / K between hunks, crossing file boundaries)
 │               └── Lines  (Vim-like line / page motion on the active pane; V to select)
 │                   └── Lines selected with V (composer opens on Ask question)
-│                       └── Ask question  <--[Tab]-->  Prompt  <--[Tab]-->  Comment  <--[Tab]-->  Wait what  <--[Tab]-->  Custom skill
+│                       └── Ask question  <--[Tab]-->  Comment  <--[Tab]-->  Wait what  <--[Tab]-->  Custom skill
 ```
 
 ## Keybindings overview
@@ -78,7 +78,7 @@ At the **Line** level (under Unified, Split right, or Split left):
 
 1. Press `V` (like Vim's visual-line mode) to enter line selection mode on the active pane. The composer opens under the selection on **Ask question**. It stays unfocused, so `J` and `K` still extend the range.
 2. Use `J` and `K` to select the desired range of lines.
-3. Use `Tab` and `Shift+Tab` to cycle the mode. The choices are **Ask question**, **Prompt**, **Comment**, **Wait what**, and **Custom skill**. The field's tab is that same card. Prompt stores an instruction for those lines on this machine. It does not call a model. Dragging the line-number margin while Zen is on selects those lines in the same mode.
+3. Use `Tab` and `Shift+Tab` to cycle the mode. The choices are **Ask question**, **Comment**, **Wait what**, and **Custom skill**. The field's tab is that same card. Dragging the line-number margin while Zen is on selects those lines in the same mode.
 4. Press `Enter` to write in the field. `Enter` adds a line. `Ctrl+Enter`, `Cmd+Enter`, or the send icon stores it. `Escape` closes it. `L` still steps into the selection node, where `Tab` cycles the same modes.
 
 ## Zen mode and mouse synchronization
