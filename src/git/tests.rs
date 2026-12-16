@@ -6,11 +6,13 @@ use reviewable_model::ObjectHash;
 use crate::test_support::TempDir;
 use crate::test_support::git;
 
+use super::ChangedFile;
 use super::DiffRange;
 use super::FileListMark;
 use super::FileStat;
 use super::compare;
 use super::open_repo;
+use super::sum_file_stats;
 
 fn temp_git() -> TempDir {
     TempDir::new("git")
@@ -786,5 +788,81 @@ fn commit_stream_open_cancels_on_drop_and_respects_open_blocking_cancellation() 
     assert!(
         skipped.is_none(),
         "open_blocking must return Ok(None) when cancelled"
+    );
+}
+
+fn stat_file(path: &str, stat: FileStat) -> ChangedFile {
+    ChangedFile {
+        status: "M".to_owned(),
+        path: path.to_owned(),
+        old_path: None,
+        stat,
+    }
+}
+
+#[test]
+fn sum_file_stats_adds_text_lines_and_skips_markers() {
+    let files = vec![
+        stat_file(
+            "a.rs",
+            FileStat::Lines {
+                added: 10,
+                removed: 2,
+            },
+        ),
+        stat_file(
+            "b.rs",
+            FileStat::Lines {
+                added: 3,
+                removed: 0,
+            },
+        ),
+        stat_file("c.rs", FileStat::Renamed),
+        stat_file("d.bin", FileStat::Binary),
+        stat_file("e.rs", FileStat::Copied),
+        stat_file("f.rs", FileStat::Unknown),
+    ];
+    assert_eq!(
+        sum_file_stats(&files),
+        FileStat::Lines {
+            added: 13,
+            removed: 2
+        }
+    );
+}
+
+#[test]
+fn sum_file_stats_is_binary_only_when_no_file_has_line_counts() {
+    let files = vec![
+        stat_file("a.bin", FileStat::Binary),
+        stat_file("b.rs", FileStat::Renamed),
+    ];
+    assert_eq!(sum_file_stats(&files), FileStat::Binary);
+}
+
+#[test]
+fn sum_file_stats_saturates_instead_of_wrapping() {
+    let files = vec![
+        stat_file(
+            "a.rs",
+            FileStat::Lines {
+                added: u32::MAX,
+                removed: 1,
+            },
+        ),
+        stat_file(
+            "b.rs",
+            FileStat::Lines {
+                added: 5,
+                removed: u32::MAX,
+            },
+        ),
+    ];
+    assert_eq!(
+        sum_file_stats(&files),
+        FileStat::Lines {
+            added: u32::MAX,
+            removed: u32::MAX,
+        }
     );
 }

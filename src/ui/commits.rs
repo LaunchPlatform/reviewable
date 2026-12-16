@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use crate::git::ChangedFile;
 use crate::git::CommitSummary;
 use crate::git::EMPTY_TREE_SHA1;
+use crate::git::FileListMark;
 use crate::git::short_oid;
 
 /// Minimum height of each stacked pane in the Git sidebar.
@@ -487,7 +488,6 @@ fn show_changes_pane(
     props: &CommitsProps<'_>,
     event: &mut Option<CommitsEvent>,
 ) {
-    let heading = format!("Changed files ({})", props.changes.len());
     let subtitle = match props.selection {
         CommitSelection::None => format!("{} vs {}", props.current_branch, props.base_branch),
         CommitSelection::One { oid } => format!("Commit {}", short_oid(oid)),
@@ -515,19 +515,7 @@ fn show_changes_pane(
             .fonts_mut(|fonts| fonts.row_height(&font))
             .max(18.0);
         let (_, rect) = ui.allocate_space(egui::vec2(left_budget, row_h));
-        if ui.is_rect_visible(rect) {
-            let fitted = truncate_single_line(ui, &heading, &font, left_budget);
-            let color = ui.visuals().strong_text_color();
-            let galley = ui
-                .ctx()
-                .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, font, color));
-            let clip = rect.intersect(ui.clip_rect());
-            ui.painter_at(clip).galley(
-                egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
-                galley,
-                color,
-            );
-        }
+        paint_changes_heading(ui, rect, props.changes, &font);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if show_clear && compact_icon_button(ui, "x", "Return to branch diff").clicked() {
                 *event = Some(CommitsEvent::ClearSelection);
@@ -561,6 +549,87 @@ fn show_changes_pane(
                 *event = Some(CommitsEvent::Change { path, command });
             }
         });
+}
+
+/// Label and line-count mark for the changed-files heading.
+///
+/// The mark is the sum of the files currently listed: the branch diff, one
+/// commit, or a commit pair. Binary, rename, and copy rows do not add lines.
+fn changes_heading(files: &[ChangedFile]) -> (String, Option<FileListMark>) {
+    (
+        format!("Changed files ({})", files.len()),
+        crate::git::sum_file_stats(files).list_mark(),
+    )
+}
+
+fn append_changes_stat(
+    job: &mut egui::text::LayoutJob,
+    mark: &FileListMark,
+    font: &egui::FontId,
+    ui: &egui::Ui,
+) {
+    let format = |color: egui::Color32| egui::TextFormat::simple(font.clone(), color);
+    match mark {
+        FileListMark::Counts { added, removed } => {
+            job.append(
+                &format!("  {added}"),
+                0.0,
+                format(super::sidebar::added_count_color(ui)),
+            );
+            job.append(
+                &format!(" {removed}"),
+                0.0,
+                format(super::sidebar::removed_count_color(ui)),
+            );
+        }
+        FileListMark::Marker(marker) => {
+            job.append(
+                &format!("  {marker}"),
+                0.0,
+                format(ui.visuals().weak_text_color()),
+            );
+        }
+    }
+}
+
+/// Paints `Changed files (N)` plus the total `+added −removed` for those files.
+///
+/// The counts stay visible when the pane is narrow: the label ellipsizes first.
+fn paint_changes_heading(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    changes: &[ChangedFile],
+    font: &egui::FontId,
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let (label, mark) = changes_heading(changes);
+    let stat_width = mark.as_ref().map_or(0.0, |mark| {
+        let mut job = egui::text::LayoutJob::default();
+        append_changes_stat(&mut job, mark, font, ui);
+        ui.painter().layout_job(job).size().x
+    });
+    let label_budget = (rect.width() - stat_width).max(0.0);
+    let fitted = truncate_single_line(ui, &label, font, label_budget);
+    let mut job = egui::text::LayoutJob::default();
+    if !fitted.is_empty() {
+        job.append(
+            &fitted,
+            0.0,
+            egui::TextFormat::simple(font.clone(), ui.visuals().strong_text_color()),
+        );
+    }
+    if let Some(mark) = &mark {
+        append_changes_stat(&mut job, mark, font, ui);
+    }
+    let galley = ui.painter().layout_job(job);
+    let clip = rect.intersect(ui.clip_rect());
+    ui.painter_at(clip).galley(
+        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        ui.visuals().strong_text_color(),
+    );
 }
 
 fn paint_single_line_weak(ui: &mut egui::Ui, text: &str) {
@@ -2083,5 +2152,136 @@ mod tests {
             super::column_tone(&placed, 0, super::RailTone::Active),
             super::RailTone::Muted
         );
+    }
+
+    #[test]
+    fn changed_files_heading_shows_the_listed_line_totals() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let commits = sample_commits();
+        let branches = vec!["feature/commits".to_owned(), "main".to_owned()];
+        let changes = crate::ui::fixtures::changes();
+        let selection = CommitSelection::None;
+        let props = CommitsProps {
+            branches: &branches,
+            current_branch: "feature/commits",
+            base_branch: "main",
+            checked_out: Some("feature/commits"),
+            commits: &commits,
+            commit_index: None,
+            branch_diff_range: None,
+            tail: HistoryTail::Complete,
+            selection: &selection,
+            changes: &changes,
+            selected_path: None,
+            split_ratio: 0.45,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 720.0));
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, &props);
+            },
+        );
+        let heading = painted_text(&output)
+            .into_iter()
+            .find(|text| text.contains("Changed files"))
+            .expect("changed-files heading should be painted");
+        assert!(
+            heading.contains("Changed files (8)"),
+            "file count: {heading}"
+        );
+        assert!(heading.contains("+1500"), "added lines: {heading}");
+        assert!(heading.contains("\u{2212}1166"), "removed lines: {heading}");
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn narrow_heading_ellipsizes_the_label_and_keeps_the_totals() {
+        let changes = crate::ui::fixtures::changes();
+        let width = 100.0;
+        let (text, galley_width) = paint_heading(&changes, width);
+        assert!(
+            text.contains('\u{2026}'),
+            "the label should ellipsize before the totals: {text}"
+        );
+        assert!(text.contains("+1500"), "{text}");
+        assert!(text.contains("\u{2212}1166"), "{text}");
+        assert!(
+            galley_width <= width + 0.5,
+            "heading galley {galley_width} is wider than the {width}px pane"
+        );
+    }
+
+    #[test]
+    fn binary_only_heading_uses_the_binary_marker() {
+        let changes = vec![crate::git::ChangedFile {
+            status: "M".to_owned(),
+            path: "assets/icon.png".to_owned(),
+            old_path: None,
+            stat: crate::git::FileStat::Binary,
+        }];
+        let (text, _) = paint_heading(&changes, 320.0);
+        assert!(text.contains("Changed files (1)"), "{text}");
+        assert!(text.contains("binary"), "{text}");
+        assert!(!text.contains('+'), "{text}");
+    }
+
+    fn paint_heading(changes: &[crate::git::ChangedFile], width: f32) -> (String, f32) {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 40.0));
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 24.0));
+        let mut found = None;
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                super::paint_changes_heading(ui, rect, changes, &font);
+            },
+        );
+        for clipped in &output.shapes {
+            if let Some((text, galley_width)) = heading_shape(&clipped.shape) {
+                found = Some((text, galley_width));
+            }
+        }
+        output.drop_without_applying_deltas();
+        found.expect("changed-files heading should be painted")
+    }
+
+    fn heading_shape(shape: &egui::Shape) -> Option<(String, f32)> {
+        match shape {
+            egui::Shape::Text(text) => Some((text.galley.text().to_owned(), text.galley.size().x)),
+            egui::Shape::Vec(children) => children.iter().find_map(heading_shape),
+            _ => None,
+        }
+    }
+
+    fn painted_text(output: &egui::FullOutput) -> Vec<String> {
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect_text(&clipped.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn collect_text(shape: &egui::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(children) => {
+                for child in children {
+                    collect_text(child, texts);
+                }
+            }
+            _ => {}
+        }
     }
 }
