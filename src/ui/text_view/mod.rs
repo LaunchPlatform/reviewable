@@ -1071,8 +1071,9 @@ pub(super) fn split_spans<'a>(
             kind: row.left_kind,
             no: row.left_no,
             text: row.left_text.as_deref().unwrap_or(""),
-            // Context text is the review file. `right_no` is that file's line.
-            // `left_no` is the base line, which is a different row after an insertion.
+            // The symbol index is the review file. A context row can show the
+            // same text on the base while `left_no` is a different line after
+            // an insertion. `right_no` is the review line for that text.
             // A removed line is not in the review index.
             nav_line: match row.left_kind {
                 Some(LineKind::Context) => row.right_no,
