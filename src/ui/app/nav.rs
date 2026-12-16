@@ -2014,7 +2014,7 @@ mod tests {
         app.apply_nav_key(NavKey::Tab, 1.4);
         app.sync_zen_composer();
         let draft = app.draft.as_ref().expect("composer stays open");
-        assert_eq!(draft.mode, crate::shell::ComposerMode::Prompt);
+        assert_eq!(draft.mode, crate::shell::ComposerMode::Comment);
         assert_eq!(app.nav.visual_line_range(), Some(range));
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(draft.body, "");
@@ -2024,7 +2024,7 @@ mod tests {
         assert_eq!(app.nav.level(), NavLevel::Line);
         assert_eq!(
             app.draft.as_ref().map(|draft| draft.mode),
-            Some(crate::shell::ComposerMode::Prompt)
+            Some(crate::shell::ComposerMode::Comment)
         );
     }
 
@@ -2035,7 +2035,7 @@ mod tests {
         app.apply_nav_key(NavKey::L, 1.1);
         app.apply_nav_key(NavKey::V, 1.2);
         app.sync_zen_composer();
-        for step in 0_u8..4 {
+        for step in 0_u8..3 {
             app.apply_nav_key(NavKey::Tab, 1.3 + f64::from(step) * 0.1);
         }
         let zen = app.draft.as_ref().expect("zen composer");

@@ -70,7 +70,7 @@ impl StoryState for Modes {
         for (index, (mode, body)) in [
             (crate::shell::ComposerMode::AskQuestion, ""),
             (
-                crate::shell::ComposerMode::Prompt,
+                crate::shell::ComposerMode::WaitWhat,
                 "Rewrite this so the lock is not held across the await.",
             ),
             (

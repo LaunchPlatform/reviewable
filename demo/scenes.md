@@ -6,7 +6,7 @@ The window is 1920 by 1080, undecorated, at the origin. Click targets in the fen
 
 Reviewable is a desktop app. There is no page to open. The producer starts the `reviewable` binary on the example repo it builds under `demo/work/repo`.
 
-The structural Explain panel is in the product. Call path fills it from the Tree-sitter index. It does not call a language model. Ask question, Prompt, Comment, Wait what, and Custom skill are composer modes under a line selection. The field stores a note on this machine. It does not call a language model. This video does not open the composer. The last scene is a card the producer draws. It is not a control in the app.
+The structural Explain panel is in the product. Call path fills it from the Tree-sitter index. It does not call a language model. Ask question, Comment, Wait what, and Custom skill are composer modes under a line selection. The field stores a note on this machine. It does not call a language model. This video does not open the composer. The last scene is a card the producer draws. It is not a control in the app.
 
 The example calls are plain function names in one file: `show` calls `header` and `body`, and `body` calls `row` from two sites. `header` also calls `row`, so `show` and `header` both reach `row`. Syntax only keeps the textual index, and that index draws this path. The video does not start rust-analyzer.
 

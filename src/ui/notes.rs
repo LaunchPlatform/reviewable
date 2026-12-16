@@ -295,7 +295,8 @@ fn paint_mode_tabs(
         widths.push(galley.size().x + 22.0);
     }
     let gap = 4.0;
-    let natural: f32 = widths.iter().sum::<f32>() + gap * 4.0;
+    let gaps = u8::try_from(ComposerMode::ALL.len().saturating_sub(1)).unwrap_or(0);
+    let natural: f32 = widths.iter().sum::<f32>() + gap * f32::from(gaps);
     let scale = if natural > row.width() && natural > 0.0 {
         row.width() / natural
     } else {
@@ -366,6 +367,11 @@ fn paint_mode_tabs(
 
 fn paint_submit(ui: &mut egui::Ui, rect: egui::Rect, body: &str) -> bool {
     let ready = !body.trim().is_empty();
+    let fill = if ready {
+        egui::Color32::from_rgb(46, 102, 176)
+    } else {
+        TAB_INACTIVE_FILL
+    };
     let color = if ready {
         TAB_ACTIVE_TEXT
     } else {
@@ -383,9 +389,11 @@ fn paint_submit(ui: &mut egui::Ui, rect: egui::Rect, body: &str) -> bool {
     } else {
         response
     };
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() * 0.5, fill);
     let (glyph, mut font) = super::kit::phosphor_icon("paper-plane-tilt")
-        .unwrap_or(('↑', egui::FontId::proportional(16.0)));
-    font.size = 18.0;
+        .unwrap_or(('↑', egui::FontId::proportional(14.0)));
+    font.size = 14.0;
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
