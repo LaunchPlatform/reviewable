@@ -21,6 +21,7 @@ The same command overwrites:
 - `screenshots/03-call-sites.png`
 - `screenshots/04-zen-nav.png`
 - `screenshots/05-jump-history.png`
+- `screenshots/05-history-menu.png`
 - `screenshots/06-variable-hover.png`
 - `screenshots/07-color-labels.png`
 - `screenshots/07-keep-highlight-menu.png`
@@ -57,17 +58,17 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 | Scene | Seconds | Feature |
 | --- | ---: | --- |
 | intro | 2.0 | Large title on the first frame, then it fades out |
-| call-path | 4.5 | Call path to here |
+| call-path | 4.1 | Call path to here |
 | call-sites | 6.0 | Click an edge, then the path arrow, to cycle call sites |
+| jump-history | 11.6 | Jump to header and show, then Back, Forward, and the earlier-views menu |
 | zen-nav | 7.4 | Zen mode and vim keys, without the mouse |
-| zen-fullscreen | 10.0 | Fullscreen, then split, held before it returns |
-| jump-history | 5.0 | Click the Back button, then the Forward button |
+| zen-fullscreen | 7.8 | Fullscreen, then split, held before it returns |
 | variable-hover | 3.2 | Hover highlight for one symbol |
-| color-labels | 12.0 | Keep highlight, a hold on the two colors, then scroll down and back |
-| minimap | 5.0 | Click a mini-map hunk mark to jump the view |
-| coming-soon | 4.0 | Explain code, coming soon |
+| color-labels | 10.0 | Keep highlight, a hold on the two colors, then scroll down and back |
+| minimap | 4.3 | Click a mini-map hunk mark to jump the view |
+| coming-soon | 3.2 | Explain code, coming soon |
 
-The total is 59.1 seconds. The hard cap in the producer is 60 seconds. The intro is two seconds, on the first frame, over the still UI, and fades out into the first feature. The product name is a very large face in the center. The smaller tag line is "Makes code review so enjoyable, you'll beg for more." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays for about two seconds before the next action. Zen mode says you can move through the changes without the mouse. Zen fullscreen then says attention stays on the code. F fills the screen, Tab opens the split panes and they stay for about four seconds, Shift+Tab returns to one pane, then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
+The total is 59.6 seconds. The hard cap in the producer is 60 seconds. The intro is two seconds, on the first frame, over the still UI, and fades out into the first feature. The product name is a very large face in the center. The smaller tag line is "Makes code review so enjoyable, you'll beg for more." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays on screen before the next action. Call path is followed by the call-site jumps, then two more stops (`header`, then `show`). Back returns to `header`, Forward returns to `show`, and the Back menu picks the `row` definition from the list. Zen mode says you can move through the changes without the mouse. Zen fullscreen then says attention stays on the code. F fills the screen, Tab opens the split panes and they stay for about three seconds, Shift+Tab returns to one pane, then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 

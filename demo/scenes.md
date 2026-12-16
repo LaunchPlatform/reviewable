@@ -53,10 +53,10 @@ Caption: Lost in how the code got here? Call path to here walks you back.
 
 ```timeline
 id: call-path
-duration_s: 4.5
+duration_s: 4.1
 feature: call-path
 screenshot: 02-call-path.png
-still_at: 3.4
+still_at: 3.2
 name: Call path to here
 caption: Lost in how the code got here? This walks you back.
 move: 0.4 412 580
@@ -87,6 +87,41 @@ move: 3.0 1755 344
 click: 3.6 1755 344
 ```
 
+## Scene jump-history
+
+The call-site jumps are already in this tab. The producer then jumps to two other stops in the same diagram: the `header` button on the first path row, then the `show` button on that row. Each landing stays up before the next move.
+
+Back and Forward sit at the left of the tab strip. Each is a step arrow with a menu beside it. The producer clicks Back, which returns to `header`, then Forward, which returns to `show`. It then opens the Back menu and clicks `row · src/main.rs:26 diff`. The view jumps to `fn row`. The pointer then clicks `row` on the path row, which keeps that definition selected. The menu still is taken while the list is open. The scene still is taken after that click, back on `fn row`, which is where the later hovers land.
+
+The feature is back, forward, and the jump list. No keys are pressed.
+
+Caption: One step too far? Step back, step forward, or pick the stop.
+
+```timeline
+id: jump-history
+duration_s: 11.6
+feature: jump-history
+screenshot: 05-jump-history.png
+still_at: 11.2
+name: Back and forward
+caption: One step too far? Step back, step forward, or pick the stop.
+move: 0.25 1717 321
+click: 0.60 1717 321
+move: 2.00 1622 321
+click: 2.35 1622 321
+move: 3.90 298 38
+click: 4.25 298 38
+move: 5.70 351 38
+click: 6.05 351 38
+move: 7.40 321 38
+click: 7.75 321 38
+extra: 05-history-menu.png 8.40
+move: 8.70 420 134
+click: 9.40 420 134
+move: 9.75 1808 321
+click: 10.15 1808 321
+```
+
 ## Scene zen-nav
 
 The viewer sees the Zen button in the top bar. The producer presses Alt+Z, which is the shortcut printed on that button. The button reads Zen with a dot, and the floating nav map appears at the bottom center. The map is the product's own key hints. The producer also draws the pressed key in the corner so the chord stays readable.
@@ -115,7 +150,7 @@ key: 5.8 L
 
 ## Scene zen-fullscreen
 
-F turns on Zen Fullscreen. The top bar and the left sidebar hide. The explain column stays, and the code fills the rest of the window. Tab switches that fullscreen view to Split, so both panes are on screen. Those panes stay for about four seconds. Shift+Tab then returns to Unified, and a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
+F turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. Tab switches that fullscreen view to Split, so both panes are on screen. Those panes stay for about three seconds. Shift+Tab then returns to Unified, and a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
 
 The feature is Zen fullscreen.
 
@@ -123,40 +158,16 @@ Caption: Attention is all you need, and code is where you put it.
 
 ```timeline
 id: zen-fullscreen
-duration_s: 10.0
+duration_s: 7.8
 feature: zen-fullscreen
 screenshot: 04-zen-fullscreen.png
-still_at: 4.8
+still_at: 3.6
 name: Zen fullscreen
 caption: Attention is all you need, and code is where you put it.
 key: 0.2 F
-key: 2.4 Tab
-key: 6.8 Shift+Tab
-key: 8.4 F
-```
-
-## Scene jump-history
-
-Each tab has Back and Forward. Each is a button with a small menu. The producer clicks the Back arrow, then the Forward arrow. The menu marks beside those arrows are not clicked. About two seconds pass after each click so the view can move and the step can be read. A ring marks each click. The view steps back one jump, then forward again.
-
-Call path to here already recorded the function in this tab's history, so there is a jump to return to.
-
-The feature is next and previous jump points.
-
-Caption: One step too far? Back and forward return you.
-
-```timeline
-id: jump-history
-duration_s: 5.0
-feature: jump-history
-screenshot: 05-jump-history.png
-still_at: 2.0
-name: Back and forward
-caption: One step too far? Step back, then forward again.
-move: 0.3 298 38
-click: 0.7 298 38
-move: 2.6 351 38
-click: 3.0 351 38
+key: 2.0 Tab
+key: 5.0 Shift+Tab
+key: 6.4 F
 ```
 
 ## Scene variable-hover
@@ -192,10 +203,10 @@ Caption: Pin a color on the name you care about. It stays with that symbol while
 
 ```timeline
 id: color-labels
-duration_s: 12.0
+duration_s: 10.0
 feature: color-labels
 screenshot: 07-color-labels.png
-still_at: 11.3
+still_at: 9.5
 name: Pin a color
 caption: It stays on that symbol while you scroll.
 right_click: 0.4 602 580
@@ -204,14 +215,14 @@ click: 1.6 716 691
 right_click: 3.6 700 580
 click: 4.4 834 691
 move: 5.0 320 460
-scroll: 7.2 down 700 420
-scroll: 7.5 down 700 420
-scroll: 7.8 down 700 420
-scroll: 8.1 down 700 420
-scroll: 8.8 up 700 420
-scroll: 9.1 up 700 420
-scroll: 9.4 up 700 420
-scroll: 9.7 up 700 420
+scroll: 6.4 down 700 420
+scroll: 6.7 down 700 420
+scroll: 7.0 down 700 420
+scroll: 7.3 down 700 420
+scroll: 8.0 up 700 420
+scroll: 8.3 up 700 420
+scroll: 8.6 up 700 420
+scroll: 8.9 up 700 420
 ```
 
 ## Scene minimap
@@ -224,10 +235,10 @@ Caption: A long file, and the change is a small mark. The minimap jumps you ther
 
 ```timeline
 id: minimap
-duration_s: 5.0
+duration_s: 4.3
 feature: minimap
 screenshot: 09-minimap.png
-still_at: 3.6
+still_at: 3.4
 name: Minimap
 caption: A long file. The change is a small mark. Jump straight to it.
 move: 0.8 1512 401
@@ -244,10 +255,10 @@ Caption: Explain code, coming soon. Deeper AI help is on the way.
 
 ```timeline
 id: coming-soon
-duration_s: 4.0
+duration_s: 3.2
 feature: coming-soon
 screenshot: 08-coming-soon.png
-still_at: 2.0
+still_at: 1.6
 name: Explain code, coming soon
 caption: Deeper AI help is on the way.
 card: true
