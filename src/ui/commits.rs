@@ -553,13 +553,29 @@ fn show_changes_pane(
 
 /// Label and line-count mark for the changed-files heading.
 ///
-/// The mark is the sum of the files currently listed: the branch diff, one
-/// commit, or a commit pair. Binary, rename, and copy rows do not add lines.
+/// The mark sums the files currently listed. An empty list, or one made only
+/// of renames, copies, and unknown stats, omits the mark so the heading does
+/// not invent `+0 −0`. A text file whose own stat is zero lines still shows
+/// `+0 −0`. A binary-only list keeps the `binary` marker.
 fn changes_heading(files: &[ChangedFile]) -> (String, Option<FileListMark>) {
-    (
-        format!("Changed files ({})", files.len()),
-        crate::git::sum_file_stats(files).list_mark(),
-    )
+    let label = format!("Changed files ({})", files.len());
+    let stat = crate::git::sum_file_stats(files);
+    let counted_lines = files
+        .iter()
+        .any(|file| matches!(file.stat, crate::git::FileStat::Lines { .. }));
+    let mark = if matches!(
+        stat,
+        crate::git::FileStat::Lines {
+            added: 0,
+            removed: 0
+        }
+    ) && !counted_lines
+    {
+        None
+    } else {
+        stat.list_mark()
+    };
+    (label, mark)
 }
 
 fn append_changes_stat(
@@ -2215,6 +2231,46 @@ mod tests {
             galley_width <= width + 0.5,
             "heading galley {galley_width} is wider than the {width}px pane"
         );
+    }
+
+    #[test]
+    fn heading_omits_a_zero_total_when_no_file_counted_lines() {
+        let (empty_label, empty_mark) = super::changes_heading(&[]);
+        assert_eq!(empty_label, "Changed files (0)");
+        assert_eq!(empty_mark, None);
+
+        let renamed = vec![changed_file(
+            "src/ui/tab_bar.rs",
+            crate::git::FileStat::Renamed,
+        )];
+        let (rename_label, rename_mark) = super::changes_heading(&renamed);
+        assert_eq!(rename_label, "Changed files (1)");
+        assert_eq!(rename_mark, None);
+
+        let zero = vec![changed_file(
+            "src/lib.rs",
+            crate::git::FileStat::Lines {
+                added: 0,
+                removed: 0,
+            },
+        )];
+        let (_, zero_mark) = super::changes_heading(&zero);
+        assert_eq!(
+            zero_mark,
+            Some(crate::git::FileListMark::Counts {
+                added: "+0".to_owned(),
+                removed: "\u{2212}0".to_owned(),
+            })
+        );
+    }
+
+    fn changed_file(path: &str, stat: crate::git::FileStat) -> crate::git::ChangedFile {
+        crate::git::ChangedFile {
+            status: "M".to_owned(),
+            path: path.to_owned(),
+            old_path: None,
+            stat,
+        }
     }
 
     #[test]
