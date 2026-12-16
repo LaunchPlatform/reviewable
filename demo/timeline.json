@@ -326,13 +326,13 @@
           "at_s": 50.9,
           "kind": "move",
           "x": 1512,
-          "y": 357
+          "y": 401
         },
         {
           "at_s": 51.5,
           "kind": "click",
           "x": 1512,
-          "y": 357
+          "y": 401
         }
       ],
       "caption": "A long file. The change is a small mark. Jump straight to it.",

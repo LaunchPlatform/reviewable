@@ -28,7 +28,12 @@ def test_body_calls_row_twice_and_show_reaches_it():
     header = source.split("fn header", 1)[1].split("fn body", 1)[0]
     assert "row(" in header
     row = source.split("fn row", 1)[1].split("struct DemoApp", 1)[0]
-    assert row.count("title") >= 2
+    assert row.count("title") >= 4
+    assert "ui.horizontal(|ui|" in row
+    assert "let title = hint" in row
+    assert row.count("rect") >= 3
+    assert row.count("response") >= 3
+    assert "let title = \"Demo\"" in header
     assert "ui.heading" in source
     assert "ui.button" in source
     assert "CentralPanel" in source

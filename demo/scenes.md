@@ -2,7 +2,7 @@
 
 This is the source of truth for the demo video and the stills. The producer reads each timeline fence. It refuses to record when `timeline.json` does not match those fences. Edit a fence, then run `uv run python -m reviewable_demo --write-timeline` before a video run.
 
-The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Names only closes the trust banner. The example is a small Rust egui app. The diff opens on `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. The explain column starts at x = 1560.
+The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Names only closes the trust banner. The example is a Rust egui file row, the same shape as Reviewable's own row widget: a galley measured into a `rect`, a `response` from `ui.interact`, and a hint chip whose closure rebinds `ui` and `title`. The diff opens on `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. The explain column starts at x = 1560.
 
 Reviewable is a desktop app. There is no page to open. The producer starts the `reviewable` binary on the example repo it builds under `demo/work/repo`.
 
@@ -161,7 +161,7 @@ click: 3.0 351 38
 
 ## Scene variable-hover
 
-The viewer sees the pointer on the parameter `title` in `fn row`. That binding is also used in `ui.label(title)` and `ui.button(title)`. Those uses light up. A different `title` in `header` is another binding, so it stays dark. The parameter does not open the call-path toolbar.
+The viewer sees the pointer on the parameter `title` in `fn row`. That binding is the label, the button, the galley, and the interact id. Those uses light up. `header` binds a different `title` for the heading. The hint chip binds another `title` inside `|ui|`, and that closure's `ui` is not the row parameter, so neither name lights up with the parameter. The parameter does not open the call-path toolbar.
 
 The feature is variable highlight on hover. No keys are pressed. The still is this hover.
 
@@ -216,7 +216,7 @@ scroll: 9.7 up 700 420
 
 ## Scene minimap
 
-The code mini-map is the rail on the right edge of the code. Each hunk is a colored mark on that rail, at least a few pixels tall, and a click on a mark jumps the view to that hunk. The producer waits until the marks are readable, then clicks the lower mark. The view moves to the changed lines at the bottom of `notes`. One click is the whole interaction.
+The code mini-map is the rail on the right edge of the code. Each hunk is a colored mark on that rail, at least a few pixels tall, and a click on a mark jumps the view to that hunk. The producer waits until the marks are readable, then clicks the lower mark. The view moves to the changed names in `notes`, the second `for title` loop. One click is the whole interaction.
 
 The feature is the mini-map jump. No keys are pressed. After the click, the jumped view stays put for about two seconds. The still is taken after the view has moved.
 
@@ -230,8 +230,8 @@ screenshot: 09-minimap.png
 still_at: 3.6
 name: Minimap
 caption: A long file. The change is a small mark. Jump straight to it.
-move: 0.8 1512 357
-click: 1.4 1512 357
+move: 0.8 1512 401
+click: 1.4 1512 401
 ```
 
 ## Scene coming-soon

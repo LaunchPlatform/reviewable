@@ -81,7 +81,7 @@ Pixel-identical output across machines is not required. Font hinting, egui anima
 
 ## Example
 
-`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a tiny egui app. It is not part of the Reviewable Cargo workspace, and the producer does not compile it. `show` calls `header` and `body`. `body` calls `row` from two sites, and `header` calls `row` as well. The lines on screen are `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. `notes` is a long run of `ui.label` calls below that, so the code can scroll and the mini-map has a hunk to click. It does not call `row`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.
+`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a small egui file row, not part of the Reviewable Cargo workspace, and the producer does not compile it. `row` measures a galley, allocates a `rect`, and paints from the `response`, which is the same shape as the file rows in the app. A hint chip is a `|ui|` closure, so that `ui` and the chip's `title` are different bindings from the row parameters. `show` calls `header` and `body`. `body` calls `row` from two sites, and `header` calls `row` as well. The lines on screen are `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. `notes` paints a second list below that, so the code can scroll and the mini-map has a hunk to click. It does not call `row`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.
 
 ## README hero
 
