@@ -1603,7 +1603,9 @@ impl crate::ui::ReviewApp {
     }
 
     fn focus_nav_line(&mut self, line: u32) -> Option<u32> {
-        let policy = if self.nav_mode == NavMode::Zen {
+        let policy = if self.nav_mode == NavMode::Zen
+            && self.preferences.zen_hud() == crate::settings::ZenHud::Shown
+        {
             crate::ui::ScrollPolicy::AvoidBottom(ZEN_HUD_CLEARANCE)
         } else {
             crate::ui::ScrollPolicy::IfOffscreen
@@ -3591,6 +3593,16 @@ mod tests {
         );
         assert_eq!(app.zen_map_frames, 0);
         assert_ne!(app.nav.line_cursor(), before);
+        assert_eq!(
+            app.session.as_ref().expect("session").scroll_policy,
+            crate::ui::ScrollPolicy::IfOffscreen
+        );
+        let mut shown = line_nav_app();
+        shown.apply_nav_key(NavKey::J, 2.1);
+        assert_eq!(
+            shown.session.as_ref().expect("session").scroll_policy,
+            crate::ui::ScrollPolicy::AvoidBottom(210.0)
+        );
     }
 
     #[test]
@@ -3612,11 +3624,26 @@ mod tests {
             "row {row} should follow the code size"
         );
         assert!(row > crate::ui::text_view::ROW_H);
+        app.apply_nav_key(NavKey::Top, 2.3);
+        run_sized_frame(&ctx, &mut app, 700.0, Vec::new(), 2.35);
         let page =
             crate::ui::text_view::visible_lines(app.code.viewport, expected).expect("viewport");
         let default_page =
             crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport");
         assert!(page < default_page);
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            700.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            2.4,
+        );
+        let after = app
+            .session
+            .as_ref()
+            .and_then(|session| session.highlight_line)
+            .expect("paged line");
+        assert_eq!(after, 1 + (page - 2));
     }
 
     #[test]

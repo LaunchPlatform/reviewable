@@ -156,6 +156,7 @@ fn size_row(ui: &mut egui::Ui, salt: &str, value: f32, min: f32, max: f32) -> f3
             ui.label("Size");
             ui.add(
                 egui::Slider::new(&mut size, min..=max)
+                    .clamping(egui::SliderClamping::Edits)
                     .step_by(0.5)
                     .fixed_decimals(1),
             )

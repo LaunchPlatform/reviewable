@@ -415,6 +415,18 @@ mod tests {
     }
 
     #[test]
+    fn opening_settings_keeps_a_size_that_is_not_on_the_slider_step() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.preferences.settings.code_size = 16.2;
+        app.preferences.settings.interface_size = 14.2;
+        app.preferences.toggle();
+        paint(&ctx, &mut app);
+        assert!((app.preferences.settings().code_size - 16.2).abs() < 0.01);
+        assert!((app.preferences.settings().interface_size - 14.2).abs() < 0.01);
+    }
+
+    #[test]
     fn preferences_in_tests_do_not_touch_the_real_settings_file() {
         let notify = std::sync::Arc::new(std::sync::OnceLock::new());
         let prefs = Preferences::new(notify);
