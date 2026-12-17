@@ -137,10 +137,15 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
         egui::pos2(props.viewport.left(), top),
         props.viewport.right_bottom(),
     );
+    // The pin is already at `rect`. A fade would blank it for a moment when the
+    // stack first appears, and a constrain pass would slide it using last
+    // frame's size. The limit still clips the text.
     egui::Area::new(pin_layer_id(ui.scope_id()).id)
         .order(egui::Order::Foreground)
         .fixed_pos(rect.left_top())
         .constrain_to(limit)
+        .constrain(false)
+        .fade_in(false)
         .movable(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {

@@ -819,12 +819,14 @@ impl crate::ui::ReviewApp {
         (flash.line, intensity)
     }
 
-    /// Keeps the same screen row and flashes the fade-away highlight when the user
-    /// toggles Unified / Split diff via the center header button.
+    /// Keeps the same screen row when the user toggles Unified / Split via the
+    /// center header button.
     ///
-    /// The new layout is not painted on the click frame. The next frame opens
-    /// already on that row, with no scroll easing. The left pane then eases
-    /// open or shut.
+    /// A selected line keeps its fade-away highlight. A scroll with no selected
+    /// line stays on the row at the top of the viewport and does not flash
+    /// line 1. The new layout is not painted on the click frame. The next frame
+    /// opens already on that row, with no scroll easing. The left pane then
+    /// eases open or shut.
     pub(super) fn preserve_position_after_mode_button(&mut self, mode: DiffMode) {
         let prev_mode = self.diff_mode;
         let from_view = match (
@@ -857,6 +859,15 @@ impl crate::ui::ReviewApp {
             },
         );
         let to_view = self.nav.file_view();
+        let had_line = self
+            .session
+            .as_ref()
+            .and_then(|session| session.highlight_line)
+            .is_some();
+        if !had_line && let Some(anchor_line) = self.line_at_viewport_top(from_view) {
+            self.land_viewport_row(from_view, to_view, anchor_line);
+            return;
+        }
         let anchor_line = self
             .session
             .as_ref()
@@ -1486,6 +1497,71 @@ impl crate::ui::ReviewApp {
             mode,
             from_view.pulse_side(),
         )
+    }
+
+    /// Lands the open row in the new layout without selecting or flashing a line.
+    ///
+    /// The header button is not navigation. A reviewer scrolled into a function
+    /// has no current line, and inventing line 1 jumps the file to the top and
+    /// paints the arrival wash where the floating scope was.
+    fn land_viewport_row(&mut self, from_view: FileView, to_view: FileView, anchor_line: u32) {
+        let row = self.view_switch_row(from_view, anchor_line, None);
+        let from_top = row.and_then(|row| self.row_viewport_offset(from_view, row));
+        if let Some(session) = &mut self.session {
+            session.scroll_motion = crate::ui::ScrollMotion::Land { from_top };
+            session.scroll_line = None;
+            session.scroll_name.clear();
+            session.land_name.clear();
+        }
+        if let Some(dest) = self.row_in_destination(from_view, to_view, anchor_line) {
+            self.assign_land_row(dest);
+        }
+    }
+
+    /// Source line of the code row at the top of the layout just painted.
+    fn line_at_viewport_top(&self, from_view: FileView) -> Option<u32> {
+        let cached = self.code.viewer_layout.as_ref()?;
+        let kind_matches = matches!(
+            (cached.key.kind, from_view),
+            (crate::ui::LayoutKind::Unified, FileView::Unified)
+                | (
+                    crate::ui::LayoutKind::Split,
+                    FileView::SplitLeft | FileView::SplitRight
+                )
+        );
+        if !kind_matches {
+            return None;
+        }
+        let scroll_y = self.code.scroll_offset.map_or(0.0, |offset| offset.y);
+        let session = self.session.as_ref()?;
+        let Center::Diff { cache, .. } = &session.center else {
+            return None;
+        };
+        let mapped = if from_view == FileView::Unified {
+            &cache.mapped_unified
+        } else {
+            &cache.mapped_split
+        };
+        for placed in &cached.layout.strips {
+            let crate::ui::viewer::Strip::Code { row, .. } = placed.strip else {
+                continue;
+            };
+            if placed.y + placed.height <= scroll_y + 1.0 {
+                continue;
+            }
+            let Some(code) = mapped.rows.get(row) else {
+                continue;
+            };
+            let line = match from_view {
+                FileView::SplitLeft => code.side0,
+                FileView::SplitRight => code.side1,
+                FileView::Unified => code.side0.or(code.base_line),
+            };
+            if line.is_some() {
+                return line;
+            }
+        }
+        None
     }
 
     /// Pixels from the viewport top to `row_1based` in the layout just painted.
@@ -2276,6 +2352,107 @@ mod tests {
         assert!(
             (later - landed).abs() < 1.0,
             "the switch must not ease afterward, {landed} -> {later}"
+        );
+    }
+
+    /// Scrolling into a function and clicking Split must not jump to line 1.
+    ///
+    /// That jump is the flash: the floating scope disappears and the arrival
+    /// wash covers the first line of the new pane.
+    #[test]
+    fn mode_button_keeps_a_scrolled_row_without_flashing_the_top_line() {
+        use std::fmt::Write as _;
+
+        let mut diff = String::from("@@ -1,80 +1,80 @@\n");
+        for i in 1..=80 {
+            let _ = writeln!(diff, " line_{i}");
+        }
+        let ctx = egui::Context::default();
+        let mut app = test_app();
+        app.nav_mode = NavMode::Off;
+        app.session.as_mut().expect("session").center = Center::diff(
+            "src/lib.rs".to_owned(),
+            crate::diff::parse_unified(&diff),
+            crate::ui::DiffOrigin::Gitoxide,
+        );
+        let paint = |app: &mut ReviewApp, time: f64, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+            output.textures_delta.clear();
+        };
+        paint(&mut app, 0.2, Vec::new());
+        let at = app
+            .code
+            .viewport
+            .map_or(egui::pos2(640.0, 400.0), |rect| rect.center());
+        paint(
+            &mut app,
+            0.3,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -2400.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        for step in 0..8 {
+            paint(&mut app, 0.4 + f64::from(step) * 0.05, Vec::new());
+        }
+        let before = app.code.scroll_offset.expect("scrolled").y;
+        assert!(
+            before > 200.0,
+            "the file should leave the top, got {before}"
+        );
+        assert!(
+            app.session
+                .as_ref()
+                .and_then(|s| s.highlight_line)
+                .is_none()
+        );
+        app.frame_time = 1.0;
+        app.preserve_position_after_mode_button(DiffMode::Split);
+        assert!(
+            app.nav_line_pulse.is_none(),
+            "no selected line, so the switch must not flash one"
+        );
+        assert!(
+            app.session
+                .as_ref()
+                .and_then(|s| s.highlight_line)
+                .is_none()
+        );
+        paint(&mut app, 1.0, Vec::new());
+        let after = app.code.scroll_offset.expect("split scroll").y;
+        assert!(
+            (after - before).abs() < 4.0,
+            "split must open on the same row, {before} -> {after}"
+        );
+        for step in 0..6 {
+            paint(&mut app, 1.2 + f64::from(step) * 0.08, Vec::new());
+        }
+        let open = app.code.scroll_offset.expect("open split").y;
+        app.frame_time = 2.0;
+        app.preserve_position_after_mode_button(DiffMode::Unified);
+        assert!(app.nav_line_pulse.is_none());
+        for step in 0..12 {
+            paint(&mut app, 2.0 + f64::from(step) * 0.05, Vec::new());
+        }
+        let back = app.code.scroll_offset.expect("unified scroll").y;
+        assert!(
+            (back - open).abs() < 4.0,
+            "unified must return to the same row, {open} -> {back}"
         );
     }
 

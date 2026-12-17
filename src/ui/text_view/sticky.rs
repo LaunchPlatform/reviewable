@@ -153,7 +153,9 @@ pub(super) fn paint_diff_scopes(
         colors.old,
         StickyEdge::Scrollbar,
         viewport.left(),
-        0,
+        // Same area as the split review pane, so switching to Split does not
+        // fade this stack out and a new one in.
+        1,
     );
     reveal_pin(cmds, body, &headers, painted.activated);
     [painted.rect, None]
