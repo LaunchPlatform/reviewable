@@ -1047,18 +1047,21 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Paints a compact floating exit pill at the upper-right of the code column while
-    /// Zen Fullscreen is active, so it does not cover the explain column.
+    /// Paints a compact floating exit pill at the upper-left of the code column while
+    /// Zen Fullscreen is active. The explain column owns the right side, including its
+    /// hide and expand buttons, so the pill stays off that column.
     pub(super) fn paint_zen_fullscreen_chip(
         ui: &mut egui::Ui,
         area: egui::Rect,
         cmds: &mut Vec<Cmd>,
     ) {
-        let chip_pos = egui::pos2(area.right() - 12.0, area.top() + 8.0);
+        let chip_pos = egui::pos2(area.left() + 12.0, area.top() + 8.0);
         egui::Area::new(egui::Id::unique("zen-fullscreen-chip"))
             .order(egui::Order::Foreground)
-            .pivot(egui::Align2::RIGHT_TOP)
+            .pivot(egui::Align2::LEFT_TOP)
             .fixed_pos(chip_pos)
+            .constrain_to(area)
+            .movable(false)
             .interactable(true)
             .show(ui.ctx(), |ui| {
                 egui::Frame::NONE
@@ -2771,6 +2774,32 @@ mod tests {
             full_text.iter().any(|text| text == "Explain"),
             "Explain column is painted in Zen Fullscreen, got {full_text:?}"
         );
+        // The exit pill is hidden on its sizing pass. The next frame places it.
+        let mut output = ctx.run_ui(input.clone(), |ui| app.paint_ui(ui));
+        let rects = painted_text_rects(&output);
+        output.textures_delta.clear();
+        let chip = rects
+            .iter()
+            .find(|(text, _)| text == "Zen Fullscreen · F")
+            .map(|(_, rect)| *rect)
+            .expect("Zen Fullscreen exit pill is painted");
+        let explain_label = rects
+            .iter()
+            .find(|(text, _)| text == "Explain")
+            .map(|(_, rect)| *rect)
+            .expect("Explain title is painted");
+        assert!(
+            chip.right() < explain_x - 4.0,
+            "exit pill {chip:?} covers the explain column, which starts at {explain_x}"
+        );
+        assert!(
+            explain_label.left() + 1.0 > explain_x,
+            "Explain title {explain_label:?} should stay in the column past {explain_x}"
+        );
+        assert!(
+            !chip.intersects(explain_label),
+            "exit pill {chip:?} overlaps the Explain title {explain_label:?}"
+        );
         assert!(app.explain_ui.open, "Explain open state preserved");
         assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
         assert!((app.explain_width - 370.0).abs() < f32::EPSILON);
@@ -2784,10 +2813,13 @@ mod tests {
         assert!(app.explain_handle_x.is_some());
     }
 
-    fn painted_text(output: &egui::FullOutput) -> Vec<String> {
-        fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+    fn painted_text_rects(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
             match shape {
-                egui::Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                egui::Shape::Text(text) => {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    out.push((text.galley.job.text.clone(), rect));
+                }
                 egui::Shape::Vec(items) => {
                     for item in items {
                         visit(item, out);
@@ -2801,6 +2833,13 @@ mod tests {
             visit(&clipped.shape, &mut out);
         }
         out
+    }
+
+    fn painted_text(output: &egui::FullOutput) -> Vec<String> {
+        painted_text_rects(output)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect()
     }
 
     fn paint_texts(ctx: &egui::Context, app: &mut ReviewApp, time: f64) -> Vec<String> {

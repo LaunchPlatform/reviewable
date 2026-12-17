@@ -973,9 +973,9 @@ impl super::ReviewApp {
         }
     }
 
-    /// Code column while Zen Fullscreen is active. The exit chip and the progress
-    /// pill anchor here so they sit on the code, not on top of Explain. When Explain
-    /// is expanded it covers the window, and the anchor is the whole area.
+    /// Code column while Zen Fullscreen is active. The exit chip anchors to its
+    /// upper-left, and the progress pill to its lower-right, so neither covers Explain.
+    /// When Explain is expanded it covers the window, and the anchor is the whole area.
     fn zen_fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
         if let Some(explain_x) = self.explain_handle_x
             && explain_x - area.left() > 8.0
