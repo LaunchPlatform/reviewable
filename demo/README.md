@@ -60,7 +60,7 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 | intro | 2.0 | Large title on the first frame, then it fades out |
 | call-path | 4.1 | Call path to here |
 | call-sites | 6.0 | Click an edge, then the path arrow, to cycle call sites |
-| jump-history | 11.6 | Jump to header and show, then Back, Forward, and the earlier-views menu |
+| jump-history | 11.6 | Open summary.rs, then Back, Forward, and a main.rs stop in the menu |
 | zen-nav | 7.4 | Zen mode and vim keys, without the mouse |
 | zen-fullscreen | 7.8 | Fullscreen, then split, held before it returns |
 | variable-hover | 3.2 | Hover highlight for one symbol |
@@ -68,7 +68,7 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 | minimap | 4.3 | Click a mini-map hunk mark to jump the view |
 | coming-soon | 3.2 | Explain code, coming soon |
 
-The total is 59.6 seconds. The hard cap in the producer is 60 seconds. The intro is two seconds, on the first frame, over the still UI, and fades out into the first feature. The product name is a very large face in the center. The smaller tag line is "Makes code review so enjoyable, you'll beg for more." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays on screen before the next action. Call path is followed by the call-site jumps, then two more stops (`header`, then `show`). Back returns to `header`, Forward returns to `show`, and the Back menu picks the `row` definition from the list. Zen mode says you can move through the changes without the mouse. Zen fullscreen then says attention stays on the code. F fills the screen, Tab opens the split panes and they stay for about three seconds, Shift+Tab returns to one pane, then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
+The total is 59.6 seconds. The hard cap in the producer is 60 seconds. The intro is two seconds, on the first frame, over the still UI, and fades out into the first feature. The product name is a very large face in the center. The smaller tag line is "Makes code review so enjoyable, you'll beg for more." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays on screen before the next action. Call path is followed by the call-site jumps, all inside `src/main.rs`. The next click opens `src/summary.rs`. Back returns to `src/main.rs`, Forward returns to `src/summary.rs`, and the Back menu picks `fn row` in `src/main.rs` from the list. Zen mode says you can move through the changes without the mouse. Zen fullscreen then says attention stays on the code. F fills the screen, Tab opens the split panes and they stay for about three seconds, Shift+Tab returns to one pane, then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 

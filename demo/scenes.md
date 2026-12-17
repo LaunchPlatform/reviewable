@@ -89,37 +89,35 @@ click: 3.6 1755 344
 
 ## Scene jump-history
 
-The call-site jumps are already in this tab. The producer then jumps to two other stops in the same diagram: the `header` button on the first path row, then the `show` button on that row. Each landing stays up before the next move.
+The call-site jumps are already in this tab, all inside `src/main.rs`. The producer clicks `src/summary.rs` in the changed-files list. The editor leaves `main.rs` and opens that file.
 
-Back and Forward sit at the left of the tab strip. Each is a step arrow with a menu beside it. The producer clicks Back, which returns to `header`, then Forward, which returns to `show`. It then opens the Back menu and clicks `row · src/main.rs:26 diff`. The view jumps to `fn row`. The pointer then clicks `row` on the path row, which keeps that definition selected. The menu still is taken while the list is open. The scene still is taken after that click, back on `fn row`, which is where the later hovers land.
+Back and Forward sit at the left of the tab strip. Each is a step arrow with a menu beside it. Back returns to `src/main.rs`. Forward returns to `src/summary.rs`. The producer then opens the Back menu. The rows name the file, and it clicks `row · src/main.rs:26 diff`, so the view jumps from `summary.rs` to `fn row`. The pointer then clicks `row` on the path row, which keeps that definition selected. The menu still is taken while the list is open. The scene still is taken after that click, back on `fn row`, which is where the later hovers land.
 
-The feature is back, forward, and the jump list. No keys are pressed.
+The feature is back, forward, and the jump list across files. No keys are pressed.
 
-Caption: One step too far? Step back, step forward, or pick the stop.
+Caption: Left the file? Step back, step forward, or pick the file.
 
 ```timeline
 id: jump-history
 duration_s: 11.6
 feature: jump-history
 screenshot: 05-jump-history.png
-still_at: 11.2
+still_at: 11.3
 name: Back and forward
-caption: One step too far? Step back, step forward, or pick the stop.
-move: 0.25 1717 321
-click: 0.60 1717 321
-move: 2.00 1622 321
-click: 2.35 1622 321
-move: 3.90 298 38
-click: 4.25 298 38
-move: 5.70 351 38
-click: 6.05 351 38
-move: 7.40 321 38
-click: 7.75 321 38
-extra: 05-history-menu.png 8.40
-move: 8.70 420 134
-click: 9.40 420 134
-move: 9.75 1808 321
-click: 10.15 1808 321
+caption: Left the file? Step back, step forward, or pick the file.
+move: 0.30 110 631
+click: 0.70 110 631
+move: 3.20 298 38
+click: 3.60 298 38
+move: 5.80 351 38
+click: 6.20 351 38
+move: 8.00 321 38
+click: 8.40 321 38
+extra: 05-history-menu.png 9.00
+move: 9.30 420 111
+click: 9.80 420 111
+move: 10.15 1808 321
+click: 10.50 1808 321
 ```
 
 ## Scene zen-nav

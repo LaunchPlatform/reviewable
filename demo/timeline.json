@@ -87,96 +87,84 @@
     {
       "actions": [
         {
-          "at_s": 12.35,
+          "at_s": 12.4,
           "kind": "move",
-          "x": 1717,
-          "y": 321
+          "x": 110,
+          "y": 631
         },
         {
-          "at_s": 12.7,
+          "at_s": 12.799999999999999,
           "kind": "click",
-          "x": 1717,
-          "y": 321
+          "x": 110,
+          "y": 631
         },
         {
-          "at_s": 14.1,
-          "kind": "move",
-          "x": 1622,
-          "y": 321
-        },
-        {
-          "at_s": 14.45,
-          "kind": "click",
-          "x": 1622,
-          "y": 321
-        },
-        {
-          "at_s": 16.0,
+          "at_s": 15.3,
           "kind": "move",
           "x": 298,
           "y": 38
         },
         {
-          "at_s": 16.35,
+          "at_s": 15.7,
           "kind": "click",
           "x": 298,
           "y": 38
         },
         {
-          "at_s": 17.8,
+          "at_s": 17.9,
           "kind": "move",
           "x": 351,
           "y": 38
         },
         {
-          "at_s": 18.15,
+          "at_s": 18.3,
           "kind": "click",
           "x": 351,
           "y": 38
         },
         {
-          "at_s": 19.5,
+          "at_s": 20.1,
           "kind": "move",
           "x": 321,
           "y": 38
         },
         {
-          "at_s": 19.85,
+          "at_s": 20.5,
           "kind": "click",
           "x": 321,
           "y": 38
         },
         {
-          "at_s": 20.799999999999997,
+          "at_s": 21.4,
           "kind": "move",
           "x": 420,
-          "y": 134
+          "y": 111
         },
         {
-          "at_s": 21.5,
+          "at_s": 21.9,
           "kind": "click",
           "x": 420,
-          "y": 134
+          "y": 111
         },
         {
-          "at_s": 21.85,
+          "at_s": 22.25,
           "kind": "move",
           "x": 1808,
           "y": 321
         },
         {
-          "at_s": 22.25,
+          "at_s": 22.6,
           "kind": "click",
           "x": 1808,
           "y": 321
         }
       ],
-      "caption": "One step too far? Step back, step forward, or pick the stop.",
+      "caption": "Left the file? Step back, step forward, or pick the file.",
       "card": false,
       "duration_s": 11.6,
       "extras": [
         {
-          "at_s": 20.5,
+          "at_s": 21.1,
           "filename": "05-history-menu.png"
         }
       ],
@@ -186,7 +174,7 @@
       "name": "Back and forward",
       "screenshot": "05-jump-history.png",
       "start_s": 12.1,
-      "still_at_s": 23.299999999999997
+      "still_at_s": 23.4
     },
     {
       "actions": [
