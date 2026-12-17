@@ -698,6 +698,7 @@ fn pinned_diff_rect(
     let split = unified.is_none().then_some(sticky::SplitPins {
         ratio: env.split_ratio,
         reveal: env.split_reveal,
+        review_inset: env.gutter_extra,
     });
     sticky::paint_diff_scopes(
         ui,
@@ -743,10 +744,11 @@ pub(super) fn show_diff(
         if stale {
             *env.open_deletion = None;
         }
-        env.gutter_extra = deletion_gutter_extra(ui, model);
-    } else {
-        env.gutter_extra = 0.0;
     }
+    env.gutter_extra = deletions::review_gutter_inset(
+        deletion_gutter_extra(ui, &cache.unified),
+        split.then_some(env.split_reveal),
+    );
     let (layout_kind, mapped) = if split {
         (super::LayoutKind::Split, &cache.mapped_split)
     } else {

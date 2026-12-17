@@ -40,6 +40,8 @@ pub(super) struct PinColors<'a> {
 pub(super) struct SplitPins {
     pub(super) ratio: f32,
     pub(super) reveal: f32,
+    /// Deletion-gutter inset still on the review pane while the split moves.
+    pub(super) review_inset: f32,
 }
 
 /// Painted pin stacks. Index 0 is the only stack, or the left pane.
@@ -197,6 +199,7 @@ fn paint_split_panes(
             screen: &screen,
             edge: StickyEdge::Pane,
             salt: 0,
+            inset: GUTTER_W,
         },
         cmds,
     );
@@ -215,6 +218,7 @@ fn paint_split_panes(
             screen: &screen,
             edge: StickyEdge::Scrollbar,
             salt: 1,
+            inset: GUTTER_W + split.review_inset,
         },
         cmds,
     );
@@ -235,6 +239,7 @@ struct PanePin<'a> {
     screen: &'a OnScreen,
     edge: StickyEdge,
     salt: u8,
+    inset: f32,
 }
 
 fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Option<egui::Rect> {
@@ -242,7 +247,7 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
         return None;
     }
     let pane = pin.pane;
-    let text_inset = GUTTER_W;
+    let text_inset = pin.inset;
     let pin_top =
         crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, ROW_H, pin.viewport.left());
     let origin = document_y_at(pin.scroll, pin.viewport.top(), pin_top);

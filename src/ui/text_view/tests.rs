@@ -922,6 +922,38 @@ fn open_ease_starts_fast_and_stops_at_the_end() {
 }
 
 #[test]
+fn review_column_stays_right_of_the_unified_gutter_while_split_opens() {
+    let extra = 28.0;
+    let unified = super::deletions::review_gutter_inset(extra, None);
+    assert!(
+        (unified - extra).abs() < 1e-4,
+        "unified keeps the deletion gutter"
+    );
+    let closed = super::deletions::review_gutter_inset(extra, Some(0.0));
+    assert!(
+        (closed - extra).abs() < 1e-4,
+        "the first split frame is still one column, so the gutter stays"
+    );
+    let resting = super::deletions::review_gutter_inset(extra, Some(1.0));
+    assert!(
+        resting.abs() < 1e-4,
+        "a resting split lines the panes up, got {resting}"
+    );
+    let full = 800.0;
+    let mut reveal = 0.0_f32;
+    while reveal <= 1.0 {
+        let columns = super::split_columns(full, 0.5, reveal);
+        let inset = super::deletions::review_gutter_inset(extra, Some(reveal));
+        let origin = columns.left + columns.gap + inset;
+        assert!(
+            origin + 1e-3 >= extra,
+            "review text went left of the unified gutter at reveal {reveal}: {origin}"
+        );
+        reveal += 0.05;
+    }
+}
+
+#[test]
 fn split_columns_collapse_match_and_overshoot() {
     let full = 800.0;
     let ratio = 0.4;

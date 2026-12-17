@@ -10,6 +10,28 @@ use crate::diff::UnifiedModel;
 use crate::symbols::NameRole;
 use crate::ui::IdentHit;
 
+/// Inset of the review column while split is opening or closing.
+///
+/// `reveal` is `None` for unified, which keeps the deletion gutter. A split
+/// passes how far the left pane has opened: `0.0` is still one column and
+/// `1.0` is the resting split, where the inset is gone so the panes line up.
+/// Dropping the inset on the first split frame slides the column to the left
+/// edge, and the opening pane then pushes it back.
+pub(super) fn review_gutter_inset(full: f32, reveal: Option<f32>) -> f32 {
+    if !full.is_finite() || full <= 0.0 {
+        return 0.0;
+    }
+    let Some(reveal) = reveal else {
+        return full;
+    };
+    let reveal = if reveal.is_finite() {
+        reveal.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    full * (1.0 - reveal)
+}
+
 pub(super) fn deletion_gutter_extra(ui: &egui::Ui, model: &UnifiedModel) -> f32 {
     let slots = model.max_row_marks;
     if slots == 0 || model.max_deleted_run == 0 {

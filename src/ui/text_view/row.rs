@@ -277,16 +277,12 @@ fn paint_span_visuals(
             egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
         );
     }
-    painter.text(
-        egui::pos2(
-            ctx.span_rect.left() + env.gutter_extra + 4.0,
-            ctx.span_rect.top() + 1.0,
-        ),
-        egui::Align2::LEFT_TOP,
-        gutter_label(span.kind, span.no),
-        egui::FontId::monospace(CODE_SIZE),
-        egui::Color32::from_gray(145),
-    );
+    let span_extra = if ctx.split && ctx.side == 0 {
+        0.0
+    } else {
+        env.gutter_extra
+    };
+    paint_gutter_label(painter, ctx.span_rect, span_extra, span);
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
@@ -664,8 +660,16 @@ pub(super) fn paint_row(
         let span_painter = ui
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
+        // The base pane stays flush. The review pane keeps the deletion
+        // gutter while the split is moving, so that column does not jump
+        // when the view becomes unified.
+        let span_extra = if split && index == 0 {
+            0.0
+        } else {
+            gutter_extra
+        };
         let text_pos = egui::pos2(
-            span_rect.left() + GUTTER_W + gutter_extra,
+            span_rect.left() + GUTTER_W + span_extra,
             span_rect.top() + 1.0,
         );
         if let Some(pos) = pointer {
@@ -1286,6 +1290,29 @@ pub(super) fn line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color
             egui::Color32::from_rgb(186, 204, 232),
         ),
         _ => (egui::Color32::TRANSPARENT, egui::Color32::from_gray(220)),
+    }
+}
+
+/// Paints the gutter number only when the whole label fits in the pane.
+///
+/// The pane clip shears glyphs. While a split pane is closing, "28" cut down
+/// to "2" sits in the left margin beside the other pane's number, then pops
+/// off when the pane is gone. That pop reads as the frame bouncing back.
+fn paint_gutter_label(
+    painter: &egui::Painter,
+    span_rect: egui::Rect,
+    gutter_extra: f32,
+    span: &Span<'_>,
+) {
+    let label = gutter_label(span.kind, span.no);
+    if label.is_empty() {
+        return;
+    }
+    let color = egui::Color32::from_gray(145);
+    let galley = painter.layout_no_wrap(label, egui::FontId::monospace(CODE_SIZE), color);
+    let origin = egui::pos2(span_rect.left() + gutter_extra + 4.0, span_rect.top() + 1.0);
+    if origin.x + galley.size().x <= span_rect.right() - 2.0 {
+        painter.galley(origin, galley, color);
     }
 }
 
