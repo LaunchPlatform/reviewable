@@ -974,7 +974,8 @@ impl super::ReviewApp {
     }
 
     /// Code column while Zen Fullscreen is active. The exit chip anchors to its
-    /// upper-left, and the progress pill to its lower-right, so neither covers Explain.
+    /// lower-right, and the progress pill sits just above that chip, so neither covers
+    /// Explain or the floating scope headers at the top of the code.
     /// When Explain is expanded it covers the window, and the anchor is the whole area.
     fn zen_fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
         if let Some(explain_x) = self.explain_handle_x
@@ -1502,9 +1503,10 @@ impl super::ReviewApp {
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
             let anchor = self.zen_fullscreen_anchor(area);
-            Self::paint_zen_fullscreen_chip(ui, anchor, &mut cmds);
+            let chip = Self::paint_zen_fullscreen_chip(ui, anchor, &mut cmds);
             if let Some(progress) = self.active_background_progress() {
-                events::overlay_progress(ui, anchor, &progress, &mut cmds);
+                let above = Self::anchor_above_chip(anchor, chip);
+                events::overlay_progress(ui, above, &progress, &mut cmds);
             }
         }
         self.paint_nav_map(ui, area, &mut cmds);

@@ -1047,18 +1047,43 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Paints a compact floating exit pill at the upper-left of the code column while
-    /// Zen Fullscreen is active. The explain column owns the right side, including its
-    /// hide and expand buttons, so the pill stays off that column.
+    /// Layer of the Zen Fullscreen exit pill.
+    ///
+    /// Tooltip sits above every Foreground area, including sticky scope headers, the
+    /// progress pill, and the nav map. Those headers move themselves to the top of
+    /// Foreground when they appear, which covered a Foreground pill.
+    pub(super) fn zen_fullscreen_chip_layer() -> egui::LayerId {
+        egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::unique("zen-fullscreen-chip"),
+        )
+    }
+
+    /// Shrinks `code` so a bottom-right progress pill sits above the exit pill.
+    pub(super) fn anchor_above_chip(code: egui::Rect, chip: egui::Rect) -> egui::Rect {
+        let gap = 8.0;
+        if chip.height() > 4.0 && chip.height() < 96.0 && code.intersects(chip) {
+            let bottom = (chip.top() - gap).max(code.top());
+            if bottom > code.top() + 24.0 {
+                return egui::Rect::from_min_max(code.min, egui::pos2(code.right(), bottom));
+            }
+        }
+        code
+    }
+
+    /// Paints a compact floating exit pill at the lower-right of the code column while
+    /// Zen Fullscreen is active. Sticky scope headers occupy the top of that column, and
+    /// the explain column owns the right side, including its hide and expand buttons.
     pub(super) fn paint_zen_fullscreen_chip(
         ui: &mut egui::Ui,
         area: egui::Rect,
         cmds: &mut Vec<Cmd>,
-    ) {
-        let chip_pos = egui::pos2(area.left() + 12.0, area.top() + 8.0);
-        egui::Area::new(egui::Id::unique("zen-fullscreen-chip"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::LEFT_TOP)
+    ) -> egui::Rect {
+        let layer = Self::zen_fullscreen_chip_layer();
+        let chip_pos = egui::pos2(area.right() - 12.0, area.bottom() - 12.0);
+        let shown = egui::Area::new(layer.id)
+            .order(layer.order)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
             .fixed_pos(chip_pos)
             .constrain_to(area)
             .movable(false)
@@ -1089,6 +1114,7 @@ impl crate::ui::ReviewApp {
                         }
                     });
             });
+        shown.response.rect
     }
 
     pub(super) fn paint_nav_map(
@@ -2775,7 +2801,7 @@ mod tests {
             "Explain column is painted in Zen Fullscreen, got {full_text:?}"
         );
         // The exit pill is hidden on its sizing pass. The next frame places it.
-        let mut output = ctx.run_ui(input.clone(), |ui| app.paint_ui(ui));
+        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         let rects = painted_text_rects(&output);
         output.textures_delta.clear();
         let chip = rects
@@ -2788,9 +2814,48 @@ mod tests {
             .find(|(text, _)| text == "Explain")
             .map(|(_, rect)| *rect)
             .expect("Explain title is painted");
+        assert_exit_pill_sits_in_the_code_corner(chip, explain_label, explain_x, screen);
+        assert!(app.explain_ui.open, "Explain open state preserved");
+        assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
+        assert!((app.explain_width - 370.0).abs() < f32::EPSILON);
+
+        // Clicking the pill exits. The next frame restores the three columns.
+        let mut output = ctx.run_ui(pointer_click(screen, 2.0, chip.center()), |ui| {
+            app.paint_ui(ui);
+        });
+        output.textures_delta.clear();
+        assert!(
+            !app.is_zen_fullscreen(),
+            "clicking the exit pill leaves Zen Fullscreen"
+        );
+        let restored = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(3.0),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(restored, |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+        assert!(app.left_handle_x > 100.0);
+        assert!(app.explain_handle_x.is_some());
+    }
+
+    fn assert_exit_pill_sits_in_the_code_corner(
+        chip: egui::Rect,
+        explain_label: egui::Rect,
+        explain_x: f32,
+        screen: egui::Rect,
+    ) {
         assert!(
             chip.right() < explain_x - 4.0,
             "exit pill {chip:?} covers the explain column, which starts at {explain_x}"
+        );
+        assert!(
+            chip.left() > explain_x * 0.5,
+            "exit pill should sit on the right of the code column, got {chip:?}"
+        );
+        assert!(
+            chip.top() > screen.bottom() - 120.0,
+            "exit pill should sit at the bottom of the code column, got {chip:?}"
         );
         assert!(
             explain_label.left() + 1.0 > explain_x,
@@ -2800,17 +2865,29 @@ mod tests {
             !chip.intersects(explain_label),
             "exit pill {chip:?} overlaps the Explain title {explain_label:?}"
         );
-        assert!(app.explain_ui.open, "Explain open state preserved");
-        assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
-        assert!((app.explain_width - 370.0).abs() < f32::EPSILON);
+    }
 
-        // Exit Zen Fullscreen: three-column layout restores immediately.
-        app.toggle_zen_fullscreen();
-        assert!(!app.is_zen_fullscreen());
-        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
-        output.textures_delta.clear();
-        assert!(app.left_handle_x > 100.0);
-        assert!(app.explain_handle_x.is_some());
+    fn pointer_click(screen: egui::Rect, time: f64, pos: egui::Pos2) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        }
     }
 
     fn painted_text_rects(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
