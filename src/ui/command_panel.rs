@@ -278,9 +278,6 @@ impl CommandPanelState {
                 if query != &self.query {
                     self.selected = 0;
                 }
-                if let Some(mode) = forced_mode(query) {
-                    self.mode = mode;
-                }
                 self.query.clone_from(query);
             }
             CommandPanelEvent::Mode(mode) => {
@@ -877,7 +874,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommandPanelProps<'_>) -> C
         kind: Vec::new(),
         total: 0,
     };
-    let reveal = if keys.movement.is_some() || props.focus == FocusRequest::Grab {
+    let mut reveal = if keys.movement.is_some() || focus == FocusRequest::Grab {
         RowReveal::Scroll
     } else {
         RowReveal::Hold
@@ -901,12 +898,14 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommandPanelProps<'_>) -> C
                         mode = picked;
                         selected = 0;
                         focus = FocusRequest::Grab;
+                        reveal = RowReveal::Scroll;
                     }
                     let before_edit = query.clone();
                     paint_query(ui, edit_id, &mut query, mode, focus);
                     if query != before_edit {
                         mode = forced_mode(&query).unwrap_or(mode);
                         selected = 0;
+                        reveal = RowReveal::Scroll;
                     }
                     ui.add_space(4.0);
                     rows = build_rows(props, &query, mode);
@@ -920,7 +919,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommandPanelProps<'_>) -> C
                         RowMark::None
                     };
                     let mut hover = None;
-                    clicked = paint_list(ui, &rows, marked, &mut hover, reveal, width);
+                    clicked = paint_list(ui, &rows, marked, &mut hover, reveal, mode, width);
                     // A key press this frame wins over a pointer that is sitting on a row.
                     if keys.movement.is_none()
                         && let Some(index) = hover
@@ -1002,7 +1001,9 @@ fn backdrop_clicked(ui: &mut egui::Ui, screen: egui::Rect) -> bool {
         .movable(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {
-            let response = ui.allocate_rect(screen, egui::Sense::click());
+            // Hit the whole viewport. `allocate_rect` only covers the area's
+            // cursor, so a click beside the panel would fall through to the editor.
+            let response = ui.interact(screen, id.with("hit"), egui::Sense::click());
             if ui.is_rect_visible(screen) {
                 ui.painter()
                     .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(80));
@@ -1088,6 +1089,7 @@ fn paint_list(
     marked: RowMark,
     hover: &mut Option<usize>,
     reveal: RowReveal,
+    mode: PanelMode,
     width: f32,
 ) -> Option<PanelChoice> {
     let row_h = ui.spacing().interact_size.y;
@@ -1097,7 +1099,7 @@ fn paint_list(
         egui::ScrollArea::vertical()
             .max_height(list_h)
             .auto_shrink([false, false])
-            .id_salt("command-panel-rows")
+            .id_salt(("command-panel-rows", mode_salt(mode)))
             .show(ui, |ui| {
                 if rows.kind.is_empty() {
                     return;
@@ -1114,6 +1116,14 @@ fn paint_list(
             });
     });
     clicked
+}
+
+fn mode_salt(mode: PanelMode) -> &'static str {
+    match mode {
+        PanelMode::Files => "files",
+        PanelMode::Diffs => "diffs",
+        PanelMode::Commands => "commands",
+    }
 }
 
 fn count_rows(count: usize) -> f32 {
@@ -1264,7 +1274,14 @@ fn paint_footer(
 }
 
 fn footer_message(props: &CommandPanelProps<'_>, rows: &Rows<'_>, mode: PanelMode) -> String {
-    let hint = "Up and down to select. Enter opens. Ctrl+Enter or Cmd+Enter opens a new tab. Tab switches list. Esc closes.";
+    let hint = match mode {
+        PanelMode::Commands => {
+            "Up and down to select. Enter runs the command. Tab switches list. Esc closes."
+        }
+        PanelMode::Files | PanelMode::Diffs => {
+            "Up and down to select. Enter opens. Ctrl+Enter or Cmd+Enter opens a new tab. Tab switches list. Esc closes."
+        }
+    };
     let status = if rows.kind.is_empty() {
         empty_message(props, mode).to_owned()
     } else if rows.total > rows.kind.len() {
@@ -1443,7 +1460,15 @@ mod tests {
         state.open(PanelMode::Files);
         state.on_event(&CommandPanelEvent::Query(">exit".to_owned()));
         assert_eq!(state.effective_mode(), PanelMode::Commands);
+        assert_eq!(state.mode(), PanelMode::Files);
         assert_eq!(state.selected(), 0);
+        state.on_event(&CommandPanelEvent::Query("exit".to_owned()));
+        assert_eq!(
+            state.effective_mode(),
+            PanelMode::Files,
+            "deleting the > prefix returns to the list the chip had selected"
+        );
+        state.on_event(&CommandPanelEvent::Query(">exit".to_owned()));
         state.on_event(&CommandPanelEvent::Mode(PanelMode::Files));
         assert_eq!(state.mode(), PanelMode::Files);
         assert_eq!(state.query(), "exit");

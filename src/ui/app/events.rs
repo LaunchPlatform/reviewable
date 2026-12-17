@@ -696,7 +696,13 @@ pub(in crate::ui) fn command_panel(
             crate::ui::command_panel::PanelChoice::Command(id) => cmds.push(Cmd::Palette(*id)),
         }
     }
+    let was_open = state.is_open();
     state.on_report(&report);
+    // The panel and the file view already painted this frame. Ask for another
+    // so a click or Enter does not leave the overlay up until the mouse moves.
+    if was_open && !state.is_open() {
+        ui.ctx().request_repaint();
+    }
 }
 
 fn opens_new_tab(placement: crate::ui::command_panel::TabPlacement) -> bool {
