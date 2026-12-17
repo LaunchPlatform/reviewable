@@ -93,4 +93,7 @@ def _action(start: float, action) -> dict:
         row["y"] = action.y
     if action.kind == "scroll":
         row["direction"] = action.direction
+    if action.kind == "drag":
+        row["x2"] = action.x2
+        row["y2"] = action.y2
     return row

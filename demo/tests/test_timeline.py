@@ -22,7 +22,7 @@ def test_committed_script_stays_inside_the_target_and_under_the_cap():
     total = duration_s(script)
     assert TARGET_MIN_S <= total <= TARGET_MAX_S
     assert total <= HARD_CAP_S
-    assert total == 59.1
+    assert total == 59.6
 
 
 def test_timeline_file_matches_the_scene_script():
@@ -44,7 +44,10 @@ def test_every_scene_has_a_still_and_the_coming_soon_card_is_included():
         "04-zen-nav.png",
         "04-zen-fullscreen.png",
         "05-jump-history.png",
+        "05-history-menu.png",
         "06-variable-hover.png",
+        "06-references.png",
+        "06-references-list.png",
         "07-color-labels.png",
         "07-keep-highlight-menu.png",
         "08-coming-soon.png",
@@ -99,6 +102,6 @@ def test_zen_keys_are_the_overlay_inputs(tmp_path):
 def test_unknown_key_and_escaped_screenshot_name_are_rejected():
     text = (ROOT / "scenes.md").read_text(encoding="utf-8")
     with pytest.raises(ScriptError):
-        parse_script(text.replace("key: 0.4 Alt+Z", "key: 0.4 Alt+Q"))
+        parse_script(text.replace("key: 0.3 Alt+Z", "key: 0.3 Alt+Q"))
     with pytest.raises(ScriptError):
         parse_script(text.replace("02-call-path.png", "../02-call-path.png", 1))

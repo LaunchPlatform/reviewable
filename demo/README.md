@@ -21,7 +21,10 @@ The same command overwrites:
 - `screenshots/03-call-sites.png`
 - `screenshots/04-zen-nav.png`
 - `screenshots/05-jump-history.png`
+- `screenshots/05-history-menu.png`
 - `screenshots/06-variable-hover.png`
+- `screenshots/06-references.png`
+- `screenshots/06-references-list.png`
 - `screenshots/07-color-labels.png`
 - `screenshots/07-keep-highlight-menu.png`
 - `screenshots/08-coming-soon.png`
@@ -57,17 +60,18 @@ Leave `DISPLAY` unset to use Xvfb at 1920 by 1080. If `DISPLAY` is already set, 
 | Scene | Seconds | Feature |
 | --- | ---: | --- |
 | intro | 2.0 | Large title on the first frame, then it fades out |
-| call-path | 4.5 | Call path to here |
+| call-path | 3.4 | Call path to here |
 | call-sites | 6.0 | Click an edge, then the path arrow, to cycle call sites |
-| zen-nav | 7.4 | Zen mode and vim keys, without the mouse |
-| zen-fullscreen | 10.0 | Fullscreen, then split, held before it returns |
-| jump-history | 5.0 | Click the Back button, then the Forward button |
+| jump-history | 10.4 | Open summary.rs, then Back, Forward, and a main.rs stop in the menu |
+| zen-nav | 6.6 | Zen mode and vim keys, without the mouse |
+| zen-fullscreen | 6.6 | Fullscreen, then split, held before it returns |
 | variable-hover | 3.2 | Hover highlight for one symbol |
-| color-labels | 12.0 | Keep highlight, a hold on the two colors, then scroll down and back |
-| minimap | 5.0 | Click a mini-map hunk mark to jump the view |
-| coming-soon | 4.0 | Explain code, coming soon |
+| references | 8.8 | References list, widened so each use is a full line, then a click that jumps to one use |
+| color-labels | 7.0 | Keep highlight, a hold on the two colors, then scroll down and back |
+| minimap | 3.4 | Click a mini-map hunk mark to jump the view |
+| coming-soon | 2.2 | Explain code, coming soon |
 
-The total is 59.1 seconds. The hard cap in the producer is 60 seconds. The intro is two seconds, on the first frame, over the still UI, and fades out into the first feature. The product name is a very large face in the center. The smaller tag line is "Makes code review so enjoyable, you'll beg for more." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays for about two seconds before the next action. Zen mode says you can move through the changes without the mouse. Zen fullscreen then says attention stays on the code. F fills the screen, Tab opens the split panes and they stay for about four seconds, Shift+Tab returns to one pane, then F returns to the windowed layout. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
+The total is 59.6 seconds. The hard cap in the producer is 60 seconds. The intro is two seconds, on the first frame, over the still UI, and fades out into the first feature. The product name is a very large face in the center. The smaller tag line is "Makes code review so enjoyable, you'll beg for more." Names only is chosen before the recording, so the video does not show that click. On each feature the name is large and the marketing line under it is smaller. After each click or key, the result stays on screen before the next action. Call path is followed by the call-site jumps, all inside `src/main.rs`. The next click opens `src/summary.rs`. Back returns to `src/main.rs`, Forward returns to `src/summary.rs`, and the Back menu picks `fn row` in `src/main.rs` from the list. Zen mode says you can move through the changes without the mouse. Zen fullscreen then says attention stays on the code. F fills the screen, Tab opens the split panes and they stay for about two seconds, Shift+Tab returns to one pane, then F returns to the windowed layout. The hover on `title` lights only that binding. References then lists those uses. The explain column is dragged wider so each use is a full line, and a row click lands on `ui.label(title)`. The column is dragged back before the color scene. A pressed key stays on screen for 0.7 seconds. Every mouse click draws an expanding ring at the pointer. The color scene holds the two washes, then scrolls about one second down and one second back.
 
 Ask AI, Wait what, and Custom skill are Zen selection labels. They only queue a notice that LLM skills are not wired. The video does not select them. The Explain panel that call path fills is Tree-sitter structure.
 
@@ -81,7 +85,7 @@ Pixel-identical output across machines is not required. Font hinting, egui anima
 
 ## Example
 
-`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a tiny egui app. It is not part of the Reviewable Cargo workspace, and the producer does not compile it. `show` calls `header` and `body`. `body` calls `row` from two sites, and `header` calls `row` as well. The lines on screen are `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. `notes` is a long run of `ui.label` calls below that, so the code can scroll and the mini-map has a hunk to click. It does not call `row`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.
+`example/base` is the `main` commit. `example/review` is the `review` branch. The sample is a small egui file row, not part of the Reviewable Cargo workspace, and the producer does not compile it. `row` measures a galley, allocates a `rect`, and paints from the `response`, which is the same shape as the file rows in the app. A hint chip is a `|ui|` closure, so that `ui` and the chip's `title` are different bindings from the row parameters. `show` calls `header` and `body`. `body` calls `row` from two sites, and `header` calls `row` as well. The lines on screen are `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. `notes` paints a second list below that, so the code can scroll and the mini-map has a hunk to click. It does not call `row`. `src/summary.rs` is a second changed file so J and K have somewhere to move. `src/theme.rs` is unchanged. The files are pinned in this repo. The producer does not clone anything.
 
 ## README hero
 

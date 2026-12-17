@@ -68,6 +68,23 @@ def action_commands(action: Action, window: str | None = None) -> list[list[str]
     move = ["xdotool", "mousemove", str(action.x), str(action.y)]
     if action.kind == "move":
         return [move]
+    if action.kind == "drag":
+        if action.x2 is None or action.y2 is None:
+            raise AppNotReady("A drag action is missing its end point")
+        commands = [
+            ["xdotool", "mousemove", "--sync", str(action.x), str(action.y)],
+            ["sleep", "0.25"],
+            ["xdotool", "mousedown", "1"],
+            ["sleep", "0.05"],
+        ]
+        steps = 16
+        for step in range(1, steps + 1):
+            x = action.x + round((action.x2 - action.x) * step / steps)
+            y = action.y + round((action.y2 - action.y) * step / steps)
+            commands.append(["xdotool", "mousemove", "--sync", str(x), str(y)])
+            commands.append(["sleep", "0.04"])
+        commands.append(["xdotool", "mouseup", "1"])
+        return commands
     if action.kind == "scroll":
         if action.direction == "down":
             button = "5"
@@ -258,6 +275,8 @@ def _action_from_row(row: dict) -> Action:
         kind=row["kind"],
         x=int(row["x"]),
         y=int(row["y"]),
+        x2=None if row.get("x2") is None else int(row["x2"]),
+        y2=None if row.get("y2") is None else int(row["y2"]),
         direction=row.get("direction"),
     )
 

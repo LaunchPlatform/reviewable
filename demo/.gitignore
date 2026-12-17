@@ -1,5 +1,7 @@
 work/
 output/
+example/base/target/
+example/review/target/
 .venv/
 __pycache__/
 .pytest_cache/

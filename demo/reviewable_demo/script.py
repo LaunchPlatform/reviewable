@@ -35,6 +35,8 @@ class Action:
     kind: str
     x: int | None = None
     y: int | None = None
+    x2: int | None = None
+    y2: int | None = None
     key: str | None = None
     direction: str | None = None
 
@@ -117,6 +119,7 @@ def _parse_scene(heading_id: str, block: str) -> Scene:
         "right_click",
         "key",
         "scroll",
+        "drag",
         "extra",
     }
     values: dict[str, str] = {}
@@ -219,6 +222,19 @@ def _parse_action(kind: str, value: str, scene_id: str) -> Action:
             direction=parts[1],
             x=int(parts[2]),
             y=int(parts[3]),
+        )
+    if kind == "drag":
+        if len(parts) != 5:
+            raise ScriptError(
+                f"Scene {scene_id} drag line needs a time, x, y, x2, and y2"
+            )
+        return Action(
+            at=float(parts[0]),
+            kind="drag",
+            x=int(parts[1]),
+            y=int(parts[2]),
+            x2=int(parts[3]),
+            y2=int(parts[4]),
         )
     if len(parts) != 3:
         raise ScriptError(f"Scene {scene_id} {kind} line needs a time, x, and y")
