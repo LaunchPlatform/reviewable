@@ -72,6 +72,12 @@ impl crate::ui::ReviewApp {
                 draft.end_line,
             );
         }
+        if self.nav_mode == crate::ui::NavMode::Zen {
+            draft.source = crate::shell::DraftSource::Zen;
+            draft.set_mode(self.nav.selection_action().composer());
+            self.nav
+                .adopt_line_selection(draft.start_line, draft.end_line);
+        }
         self.draft = Some(draft);
         self.note_flags.draft_scroll = true;
         self.note_flags.draft_focus = true;

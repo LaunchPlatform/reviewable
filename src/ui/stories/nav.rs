@@ -108,7 +108,7 @@ pub(super) fn stories() -> Vec<Story> {
                     NavLevel::Line,
                     TargetView::Branches,
                     FileView::SplitLeft,
-                    SelectionAction::Comment,
+                    SelectionAction::AskQuestion,
                 );
                 fixture.nav.set_visual_range_for_story(12, 18);
                 Box::new(fixture)
@@ -329,21 +329,15 @@ impl Fixture {
             }
             NavEffect::RevealHunk(idx) => self.active_hunk = idx,
             NavEffect::FocusLine(line) => self.active_line = line,
-            NavEffect::OpenComment {
-                start_line,
-                end_line,
-            } => {
-                self.notice = Some(format!("Comment draft opened on L{start_line}-L{end_line}"));
-            }
-            NavEffect::InvokeSkill {
-                action,
-                start_line,
-                end_line,
-            } => {
-                self.notice = Some(format!(
-                    "{} triggered on L{start_line}-L{end_line}",
-                    action.label()
-                ));
+            NavEffect::FocusComposer => {
+                let range = self.nav.visual_line_range();
+                let mode = self.nav.selection_action().label();
+                self.notice = Some(match range {
+                    Some((start_line, end_line)) => {
+                        format!("{mode} ready on L{start_line}-L{end_line}")
+                    }
+                    None => format!("{mode} ready"),
+                });
             }
         }
     }

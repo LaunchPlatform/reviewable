@@ -2,9 +2,14 @@
 //!
 //! A range note is a block between code lines. The list is those notes in one place.
 
+use super::viewer::COMPOSER_MIN_LINES;
+use super::viewer::COMPOSER_PAD_Y;
+use super::viewer::COMPOSER_TABS_H;
 use super::viewer::DRAFT_KEY;
 use super::viewer::LineAttachment;
+use super::viewer::composer_field_height;
 use super::viewer::note_text_rows;
+use crate::shell::ComposerMode;
 use crate::shell::Note;
 use crate::shell::NoteDraft;
 
@@ -35,8 +40,8 @@ pub(in crate::ui) fn notes_window(ui: &egui::Ui, notes: &[Note]) -> Vec<NotesEve
                     for (index, note) in notes.iter().enumerate() {
                         ui.separator();
                         ui.label(place_label(note));
-                        if note.question {
-                            ui.label("Question");
+                        if note.mode.shows_caption() {
+                            ui.label(note.mode.label());
                         }
                         if !note.body.is_empty() {
                             ui.label(&note.body);
@@ -85,7 +90,7 @@ pub(super) fn inline_attachments(
             key: u64::try_from(index).unwrap_or(0),
             editing: false,
             body_lines: note_text_rows(&note.body),
-            question: note.question,
+            question: note.mode.shows_caption(),
         });
     }
     if let Some(draft) = draft.filter(|draft| draft.path == path) {
@@ -98,7 +103,7 @@ pub(super) fn inline_attachments(
             key: DRAFT_KEY,
             editing: true,
             body_lines: note_text_rows(&draft.body),
-            question: draft.question,
+            question: false,
         });
     }
     attachments
@@ -117,10 +122,12 @@ pub(super) fn paint_inline_block(
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         let mut frame = egui::Frame::NONE;
-        frame.fill = egui::Color32::from_rgb(22, 32, 48);
-        frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(72, 120, 184));
         frame.inner_margin = egui::Margin::same(8);
-        frame.corner_radius = egui::CornerRadius::same(4);
+        if key != DRAFT_KEY {
+            frame.fill = egui::Color32::from_rgb(22, 32, 48);
+            frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(72, 120, 184));
+            frame.corner_radius = egui::CornerRadius::same(4);
+        }
         let response = frame.show(ui, |ui| {
             ui.set_width((rect.width() - 16.0).max(1.0));
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -138,39 +145,263 @@ pub(super) fn paint_inline_block(
 fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
     let mut save = false;
     let mut cancel = false;
+    ui.spacing_mut().item_spacing.y = 0.0;
     if let Some(draft) = state.draft.as_mut() {
-        ui.label(draft_place(draft));
-        ui.checkbox(&mut draft.question, "Question");
-        let rows = note_text_rows(&draft.body).max(1);
-        let edit = ui.add(
-            egui::TextEdit::multiline(&mut draft.body)
-                .desired_width(ui.available_width())
-                .desired_rows(rows)
-                .hint_text("Note"),
-        );
-        *state.edit_id = Some(edit.id);
+        let width = ui.available_width();
+        let field_h = composer_field_height(note_text_rows(&draft.body));
+        let (input_rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, field_h), egui::Sense::hover());
+        let (tab_rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, COMPOSER_TABS_H), egui::Sense::hover());
+        paint_input_chrome(ui.painter(), input_rect);
+        let hint = if draft.file_level {
+            draft.mode.file_hint()
+        } else {
+            draft.mode.hint()
+        };
+        let edit_id = ui.make_persistent_id("composer-field");
         if *state.draft_focus {
-            edit.request_focus();
+            ui.memory_mut(|mem| mem.request_focus(edit_id));
             *state.draft_focus = false;
         }
-        ui.horizontal(|ui| {
-            if ui.button("Save").clicked() {
-                save = true;
-            }
-            if ui.button("Cancel").clicked() {
-                cancel = true;
-            }
-        });
-    }
-    if save {
-        if let Some(draft) = state.draft.take() {
-            crate::shell::store_range_note(state.notes, &draft);
-            *state.open_list = true;
+        let focused = ui.memory(|mem| mem.has_focus(edit_id));
+        let shift_tab = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+        let tab = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+        let submit = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+        let escape = focused
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let text_rect = input_rect.shrink2(egui::vec2(10.0, COMPOSER_PAD_Y));
+        let rows = note_text_rows(&draft.body).max(COMPOSER_MIN_LINES);
+        let edit = ui.put(
+            text_rect,
+            egui::TextEdit::multiline(&mut draft.body)
+                .id(edit_id)
+                .desired_width(text_rect.width())
+                .desired_rows(rows)
+                .hint_text(hint)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .align(egui::Align2::LEFT_TOP)
+                .event_filter(egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                }),
+        );
+        *state.edit_id = Some(edit.id);
+        let had_focus = focused || edit.has_focus();
+        let mode_before = draft.mode;
+        let key = if shift_tab {
+            ModeKey::Previous
+        } else if tab {
+            ModeKey::Next
+        } else {
+            ModeKey::None
+        };
+        let store = paint_composer_bar(ui, tab_rect, draft, key);
+        if had_focus && draft.mode != mode_before {
+            edit.request_focus();
         }
+        save = (submit || store) && !draft.body.trim().is_empty();
+        cancel = escape;
+    }
+    if save && let Some(draft) = state.draft.take() {
+        crate::shell::store_range_note(state.notes, &draft);
+        *state.open_list = true;
     } else if cancel {
         *state.draft = None;
         *state.draft_focus = false;
     }
+}
+
+const INPUT_FILL: egui::Color32 = egui::Color32::from_rgb(12, 16, 24);
+const INPUT_STROKE: egui::Color32 = egui::Color32::from_rgb(120, 168, 220);
+const TAB_INACTIVE_FILL: egui::Color32 = egui::Color32::from_rgb(36, 48, 68);
+const TAB_INACTIVE_STROKE: egui::Color32 = egui::Color32::from_rgb(70, 90, 120);
+const TAB_ACTIVE_TEXT: egui::Color32 = egui::Color32::from_rgb(244, 248, 255);
+const TAB_INACTIVE_TEXT: egui::Color32 = egui::Color32::from_rgb(170, 184, 206);
+
+const FIELD_RADIUS: u8 = 8;
+
+fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect) {
+    // The leftmost tab is always flush with this edge, so that corner lives on the tab.
+    let radius = egui::CornerRadius {
+        nw: FIELD_RADIUS,
+        ne: FIELD_RADIUS,
+        sw: 0,
+        se: FIELD_RADIUS,
+    };
+    painter.rect(
+        rect,
+        radius,
+        INPUT_FILL,
+        egui::Stroke::new(1.0, INPUT_STROKE),
+        egui::StrokeKind::Inside,
+    );
+}
+
+#[derive(Clone, Copy)]
+enum ModeKey {
+    Previous,
+    Next,
+    None,
+}
+
+/// Tabs share the field's bottom edge. A send icon sits at the right of that row.
+fn paint_composer_bar(
+    ui: &mut egui::Ui,
+    row: egui::Rect,
+    draft: &mut crate::shell::NoteDraft,
+    key: ModeKey,
+) -> bool {
+    let submit = egui::Rect::from_center_size(
+        egui::pos2(row.right() - SUBMIT_ICON * 0.5, row.center().y),
+        egui::vec2(SUBMIT_ICON, SUBMIT_ICON),
+    );
+    let tabs = egui::Rect::from_min_max(
+        row.min,
+        egui::pos2((submit.left() - 8.0).max(row.left()), row.bottom()),
+    );
+    if let Some(mode) = paint_mode_tabs(ui, tabs, draft.mode) {
+        draft.set_mode(mode);
+    } else {
+        match key {
+            ModeKey::Previous => draft.set_mode(draft.mode.prev()),
+            ModeKey::Next => draft.set_mode(draft.mode.next()),
+            ModeKey::None => {}
+        }
+    }
+    paint_submit(ui, submit, &draft.body)
+}
+
+const SUBMIT_ICON: f32 = 22.0;
+
+/// Upside-down tabs along the bottom of the field. Every tab meets that edge.
+fn paint_mode_tabs(
+    ui: &mut egui::Ui,
+    row: egui::Rect,
+    current: ComposerMode,
+) -> Option<ComposerMode> {
+    let font = egui::FontId::proportional(13.0);
+    let mut widths = Vec::new();
+    for mode in ComposerMode::ALL {
+        let galley = ui.ctx().fonts_mut(|fonts| {
+            fonts.layout_no_wrap(mode.label().to_owned(), font.clone(), TAB_ACTIVE_TEXT)
+        });
+        widths.push(galley.size().x + 22.0);
+    }
+    let gap = 4.0;
+    let gaps = u8::try_from(ComposerMode::ALL.len().saturating_sub(1)).unwrap_or(0);
+    let natural: f32 = widths.iter().sum::<f32>() + gap * f32::from(gaps);
+    let scale = if natural > row.width() && natural > 0.0 {
+        row.width() / natural
+    } else {
+        1.0
+    };
+    let mut clicked = None;
+    let mut x = row.left();
+    for (mode, width) in ComposerMode::ALL.into_iter().zip(widths) {
+        let width = width * scale;
+        let active = mode == current;
+        // Overlap the field's bottom stroke so the tab and the box share one edge.
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, row.top() - 1.0),
+            egui::vec2(width, row.height() + 1.0),
+        );
+        let response = ui
+            .interact(
+                rect,
+                ui.make_persistent_id(mode.label()),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            clicked = Some(mode);
+            ui.memory_mut(|mem| mem.surrender_focus(response.id));
+        }
+        let (fill, stroke, text) = if active {
+            (INPUT_FILL, INPUT_STROKE, TAB_ACTIVE_TEXT)
+        } else {
+            (TAB_INACTIVE_FILL, TAB_INACTIVE_STROKE, TAB_INACTIVE_TEXT)
+        };
+        let radius = egui::CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: FIELD_RADIUS,
+            se: FIELD_RADIUS,
+        };
+        ui.painter().rect(
+            rect,
+            radius,
+            fill,
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        if active {
+            // Cover the field's bottom stroke so the open tab reads as part of the field.
+            // The left stroke stays, and on the first tab it continues the field.
+            let seam_left = rect.left() + 1.0;
+            let seam = egui::Rect::from_min_size(
+                egui::pos2(seam_left, row.top() - 1.0),
+                egui::vec2((rect.right() - 1.0 - seam_left).max(1.0), 2.0),
+            );
+            ui.painter()
+                .rect_filled(seam, egui::CornerRadius::ZERO, INPUT_FILL);
+        }
+        let galley = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.layout_no_wrap(mode.label().to_owned(), font.clone(), text));
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter_at(rect).galley(text_pos, galley, text);
+        x += width + gap * scale;
+    }
+    clicked
+}
+
+fn paint_submit(ui: &mut egui::Ui, rect: egui::Rect, body: &str) -> bool {
+    let ready = !body.trim().is_empty();
+    let fill = if ready {
+        egui::Color32::from_rgb(46, 102, 176)
+    } else {
+        TAB_INACTIVE_FILL
+    };
+    let color = if ready {
+        TAB_ACTIVE_TEXT
+    } else {
+        TAB_INACTIVE_TEXT
+    };
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id("composer-submit"),
+        egui::Sense::click(),
+    );
+    let response = if ready {
+        response
+            .on_hover_text("Submit")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    ui.painter()
+        .circle_filled(rect.center(), rect.width() * 0.5, fill);
+    let (glyph, mut font) = super::kit::phosphor_icon("paper-plane-tilt")
+        .unwrap_or(('↑', egui::FontId::proportional(14.0)));
+    font.size = 14.0;
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph.to_string(),
+        font,
+        color,
+    );
+    response.clicked() && ready
 }
 
 fn paint_saved(ui: &mut egui::Ui, key: u64, state: &mut NoteUi<'_>) {
@@ -180,8 +411,8 @@ fn paint_saved(ui: &mut egui::Ui, key: u64, state: &mut NoteUi<'_>) {
     let mut mark = false;
     if let Some(note) = state.notes.get(index) {
         ui.label(place_label(note));
-        if note.question {
-            ui.label("Question");
+        if note.mode.shows_caption() {
+            ui.label(note.mode.label());
         }
         if !note.body.is_empty() {
             ui.label(&note.body);
@@ -206,19 +437,6 @@ fn place_label(note: &Note) -> String {
         format!(
             "{} · lines {}-{}",
             note.path, note.start_line, note.end_line
-        )
-    }
-}
-
-fn draft_place(draft: &NoteDraft) -> String {
-    if draft.file_level {
-        format!("{} · whole file", draft.path)
-    } else if draft.start_line == draft.end_line {
-        format!("{} · line {}", draft.path, draft.start_line)
-    } else {
-        format!(
-            "{} · lines {}-{}",
-            draft.path, draft.start_line, draft.end_line
         )
     }
 }
@@ -336,6 +554,28 @@ mod tests {
         assert!(
             reserved < 200.0,
             "an empty draft reserved {reserved}, which is a hole under the buttons"
+        );
+    }
+
+    #[test]
+    fn a_draft_grows_past_the_two_line_field() {
+        let empty = NoteDraft::from_lines(
+            "src/ui/notes.rs",
+            38,
+            38,
+            0,
+            crate::shell::LineOrigin::Review,
+        );
+        let mut tall = empty.clone();
+        tall.body = "one\ntwo\nthree\nfour".to_owned();
+        let empty_h =
+            review_block_height(&inline_attachments("src/ui/notes.rs", &[], Some(&empty))[0]);
+        let tall_h =
+            review_block_height(&inline_attachments("src/ui/notes.rs", &[], Some(&tall))[0]);
+        let extra = tall_h - empty_h;
+        assert!(
+            (30.0..50.0).contains(&extra),
+            "two lines past the minimum changed the field by {extra}"
         );
     }
 
