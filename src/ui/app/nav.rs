@@ -2476,9 +2476,9 @@ mod tests {
         Some((width(0)?, width(1)?))
     }
 
-    /// Unified opens the left pane from nothing, with a fast start and a small
-    /// settle past the resting width. Split closes that pane until it is gone.
-    /// Switching panes does not play the same animation.
+    /// Unified opens the left pane from nothing and stops at the resting width.
+    /// Split closes that pane until it is gone. Switching panes does not play
+    /// the same animation.
     #[test]
     fn left_pane_eases_open_and_shut() {
         let ctx = egui::Context::default();
@@ -2519,8 +2519,8 @@ mod tests {
             "20% of the time should be past halfway, {early} of {rest}"
         );
         assert!(
-            peak > rest + 4.0,
-            "the left pane should settle past the end, peak {peak}, rest {rest}"
+            peak > early && peak < rest,
+            "the left pane should still be opening and must not pass the resting width, early {early}, peak {peak}, rest {rest}"
         );
         let settled_scroll = app.code.scroll_offset.expect("settled scroll").y;
         assert!(

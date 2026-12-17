@@ -116,7 +116,7 @@ pub(super) struct PaintEnv<'a> {
     nav_split_focus: Option<u8>,
     scroll: Option<crate::ui::ScrollRequest>,
     split_ratio: f32,
-    /// `0.0` hides the left pane. `1.0` is the resting split. Above `1.0` is the small settle past the end.
+    /// `0.0` hides the left pane. `1.0` is the resting split. The open stops there.
     split_reveal: f32,
     divider_drag: SplitDividerState,
     divider: &'a mut Option<egui::Rect>,
@@ -1263,22 +1263,20 @@ pub(super) fn split_left_width(inner: f32, ratio: f32) -> f32 {
 /// How long the left pane takes to open or close.
 pub(super) const SPLIT_REVEAL_SECS: f32 = 0.38;
 
-/// Ease-out with a small overshoot.
+/// Ease-out that arrives at the resting width and does not pass it.
 ///
-/// Fast at the start, then a short settle past the end. `c1` is `1.4`, so the
-/// peak is about `1.07`. A larger overshoot reads as a bounce.
-fn lively_ease(t: f32) -> f32 {
-    const C1: f32 = 1.4;
-    const C3: f32 = C1 + 1.0;
+/// Fast at the start, then a settle onto the end. The pane stops at the
+/// resting split instead of traveling past it and coming back.
+fn open_ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    let f = t - 1.0;
-    1.0 + C3 * f * f * f + C1 * f * f
+    let remaining = 1.0 - t;
+    1.0 - remaining * remaining * remaining * remaining
 }
 
 /// Ease-out that arrives at the end and does not pass it.
 ///
-/// The open curve settles past the resting width. On a close that same curve
-/// crosses zero early, and the gap clamps shut for the rest of the move.
+/// A close that ran past zero would clamp the gap shut early and hold it
+/// there for the rest of the move.
 fn close_ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let remaining = 1.0 - t;
@@ -1298,8 +1296,8 @@ enum RevealPhase {
 
 /// How far the left split pane has opened.
 ///
-/// `0.0` is closed. `1.0` is the resting split. The curve runs a little past
-/// `1.0` and settles, and a reverse starts from the width already on screen.
+/// `0.0` is closed. `1.0` is the resting split. The open stops on that width,
+/// and a reverse starts from the width already on screen.
 /// The first [`Self::advance`] snaps to the target so a view that is already
 /// split does not play the expand.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1382,7 +1380,7 @@ impl SplitReveal {
         let eased = if target < from {
             close_ease(super::kit::narrow_f32(t))
         } else {
-            lively_ease(super::kit::narrow_f32(t))
+            open_ease(super::kit::narrow_f32(t))
         };
         from + (target - from) * eased
     }

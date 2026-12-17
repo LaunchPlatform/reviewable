@@ -896,28 +896,29 @@ fn split_block_column_does_not_cross_the_divider() {
 }
 
 #[test]
-fn lively_ease_starts_fast_and_settles_past_the_end() {
-    assert!(super::lively_ease(0.0).abs() < 1e-4);
-    assert!((super::lively_ease(1.0) - 1.0).abs() < 1e-4);
-    let early = super::lively_ease(0.15);
+fn open_ease_starts_fast_and_stops_at_the_end() {
+    assert!(super::open_ease(0.0).abs() < 1e-4);
+    assert!((super::open_ease(1.0) - 1.0).abs() < 1e-4);
+    let early = super::open_ease(0.15);
     assert!(
-        early > 0.45,
+        early > 0.4,
         "the pane should be well open by 15% of the time, got {early}"
     );
-    assert!(
-        super::lively_ease(0.5) > 1.0,
-        "halfway should already be past the resting width"
-    );
-    let mut peak = 0.0_f32;
+    let mut previous = 0.0_f32;
     let mut step = 0.0_f32;
     while step <= 1.0 {
-        peak = peak.max(super::lively_ease(step));
-        step += 0.025;
+        let value = super::open_ease(step);
+        assert!(
+            value + 1e-4 >= previous,
+            "the open should keep moving toward the resting width"
+        );
+        assert!(
+            value <= 1.0 + 1e-4,
+            "the open must not pass the resting width, got {value}"
+        );
+        previous = value;
+        step += 0.05;
     }
-    assert!(
-        (1.04..1.12).contains(&peak),
-        "the settle past the end should stay small, peak {peak}"
-    );
 }
 
 #[test]
