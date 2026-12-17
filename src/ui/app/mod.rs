@@ -29,6 +29,9 @@ mod layout;
 mod nav;
 mod picker;
 mod session;
+mod settings;
+
+pub(in crate::ui) use settings::Preferences;
 
 pub(super) use jobs::ViewLoadMode;
 pub(super) use nav::DeferredNavLoad;
@@ -121,7 +124,9 @@ impl super::ReviewApp {
             minimap_generation: 0,
             minimap_source: None,
             minimap_cancelled_doc: None,
-            styled: false,
+            preferences: Preferences::new(std::sync::Arc::clone(&repaint_lock)),
+            #[cfg(test)]
+            zen_map_frames: 0,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,
             explain_width: 360.0,
@@ -236,6 +241,14 @@ impl super::ReviewApp {
                 .clicked()
             {
                 cmds.push(Cmd::Cli(super::CliAction::Open));
+            }
+            if ui
+                .button("Settings")
+                .on_hover_text("Settings (Ctrl+, or Cmd+,)")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                cmds.push(Cmd::ToggleSettings);
             }
             if self.session.is_some() {
                 let zen_active = self.nav_mode == super::NavMode::Zen;
@@ -1315,6 +1328,7 @@ impl super::ReviewApp {
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
         }
+        events::settings_window(ui, &self.preferences, cmds);
         if self.note_flags.open {
             events::notes_window(ui, &self.notes, cmds);
         }
@@ -1470,11 +1484,7 @@ impl super::ReviewApp {
 
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let _ = self.repaint_ctx.set(ui.ctx().clone());
-        if !self.styled {
-            ui.ctx().set_visuals(egui::Visuals::dark());
-            super::kit::install_fonts(ui.ctx());
-            self.styled = true;
-        }
+        self.sync_appearance(ui.ctx());
         self.frame_time = ui.ctx().input(|input| input.time);
         self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
@@ -1495,6 +1505,7 @@ impl super::ReviewApp {
         // never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ui.ctx(), &mut cmds);
         if !self.command_panel.is_open() {
+            Self::take_settings_shortcut(ui.ctx(), &mut cmds);
             self.take_find_shortcut(ui.ctx());
         }
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());

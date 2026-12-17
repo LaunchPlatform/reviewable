@@ -4,6 +4,7 @@
 
 mod about;
 mod app;
+mod appearance;
 mod branch_picker;
 mod call_path;
 mod cli_install;
@@ -26,6 +27,7 @@ mod nav;
 mod notes;
 mod progress;
 mod references;
+mod settings;
 mod shortcut;
 mod sidebar;
 mod sticky_scope;
@@ -82,7 +84,9 @@ pub struct ReviewApp {
     minimap_generation: u64,
     minimap_source: Option<MinimapSourceKey>,
     minimap_cancelled_doc: Option<MinimapSourceKey>,
-    styled: bool,
+    preferences: app::Preferences,
+    #[cfg(test)]
+    zen_map_frames: u32,
     sidebar_width: f32,
     git_split_ratio: f32,
     explain_width: f32,
@@ -1606,6 +1610,8 @@ enum Cmd {
     NavG,
     /// A row chosen in the command panel.
     Palette(command_panel::CommandId),
+    ToggleSettings,
+    Settings(settings::SettingsEvent),
 }
 
 enum JumpLoad {

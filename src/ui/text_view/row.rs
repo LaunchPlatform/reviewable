@@ -1,9 +1,6 @@
 //! Painting one code row: gutter, colors, find hits, and underlines.
 
-use super::CODE_SIZE;
-use super::GUTTER_W;
 use super::PaintEnv;
-use super::ROW_H;
 use super::Span;
 use super::document::note_line_band;
 use super::idents::column_byte;
@@ -282,7 +279,7 @@ fn paint_span_visuals(
     } else {
         env.gutter_extra
     };
-    paint_gutter_label(painter, ctx.span_rect, span_extra, span);
+    paint_gutter_label(painter, ctx.span_rect, span_extra, span, &env.metrics.font);
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
@@ -578,6 +575,7 @@ fn layout_row_spans(
     gutter_extra: f32,
     split_ratio: f32,
     reveal: f32,
+    metrics: &crate::ui::appearance::CodeMetrics,
 ) -> (Vec<Arc<egui::Galley>>, Vec<f32>, f32, f32) {
     let split = spans.len() > 1;
     let galleys: Vec<_> = spans
@@ -585,7 +583,7 @@ fn layout_row_spans(
         .map(|span| {
             let (_bg, fg) = line_colors(span.kind);
             ui.painter()
-                .layout_job(code_job(span.text, span.tokens, fg))
+                .layout_job(code_job(span.text, span.tokens, fg, &metrics.font))
         })
         .collect();
     let (widths, gap) = if split {
@@ -594,7 +592,9 @@ fn layout_row_spans(
     } else {
         let widths = galleys
             .iter()
-            .map(|galley| (GUTTER_W + gutter_extra + galley.rect.width() + 16.0).max(available))
+            .map(|galley| {
+                (metrics.gutter_w + gutter_extra + galley.rect.width() + 16.0).max(available)
+            })
             .collect();
         (widths, 0.0)
     };
@@ -616,6 +616,7 @@ pub(super) fn paint_row(
     let available = ui.available_width().max(1.0);
     let split = spans.len() > 1;
     let gutter_extra = env.gutter_extra;
+    let row_h = env.metrics.row_h;
     let (galleys, widths, total, gap) = layout_row_spans(
         ui,
         spans,
@@ -623,9 +624,10 @@ pub(super) fn paint_row(
         gutter_extra,
         env.split_ratio,
         env.split_reveal,
+        &env.metrics,
     );
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click_and_drag());
+        ui.allocate_exact_size(egui::vec2(total, row_h), egui::Sense::click_and_drag());
     let row_owns = response_owns_pointer(&response);
     // The viewport rect is stored after these rows paint, so it is empty here.
     // The row response is the press that began on this row. A scrollbar or a
@@ -656,7 +658,7 @@ pub(super) fn paint_row(
     for (index, ((span, width), galley)) in spans.iter().zip(widths).zip(galleys).enumerate() {
         let side = u8::try_from(index).unwrap_or(u8::MAX);
         let span_rect =
-            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, ROW_H));
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, row_h));
         let span_painter = ui
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
@@ -669,7 +671,7 @@ pub(super) fn paint_row(
             gutter_extra
         };
         let text_pos = egui::pos2(
-            span_rect.left() + GUTTER_W + span_extra,
+            span_rect.left() + env.metrics.gutter_w + span_extra,
             span_rect.top() + 1.0,
         );
         if let Some(pos) = pointer {
@@ -881,10 +883,11 @@ pub(in crate::ui) fn code_job(
     text: &str,
     tokens: &[TokenSpan],
     fallback: egui::Color32,
+    font: &egui::FontId,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    let format = |color| egui::TextFormat::simple(egui::FontId::monospace(CODE_SIZE), color);
+    let format = |color| egui::TextFormat::simple(font.clone(), color);
     if text.is_empty() {
         job.append(" ", 0.0, format(fallback));
         return job;
@@ -1303,13 +1306,14 @@ fn paint_gutter_label(
     span_rect: egui::Rect,
     gutter_extra: f32,
     span: &Span<'_>,
+    font: &egui::FontId,
 ) {
     let label = gutter_label(span.kind, span.no);
     if label.is_empty() {
         return;
     }
     let color = egui::Color32::from_gray(145);
-    let galley = painter.layout_no_wrap(label, egui::FontId::monospace(CODE_SIZE), color);
+    let galley = painter.layout_no_wrap(label, font.clone(), color);
     let origin = egui::pos2(span_rect.left() + gutter_extra + 4.0, span_rect.top() + 1.0);
     if origin.x + galley.size().x <= span_rect.right() - 2.0 {
         painter.galley(origin, galley, color);

@@ -1,8 +1,6 @@
 //! Deletion marks in the unified gutter and the floating frame they open.
 
-use super::CODE_SIZE;
 use super::PaintEnv;
-use super::ROW_H;
 use crate::diff::DeletionClick;
 use crate::diff::DeletionMark;
 use crate::diff::LineKind;
@@ -42,6 +40,10 @@ pub(super) fn deletion_gutter_extra(ui: &egui::Ui, model: &UnifiedModel) -> f32 
     chip * crate::count_f32(slots) + gaps + 4.0
 }
 
+fn active_metrics(ui: &egui::Ui) -> crate::ui::appearance::CodeMetrics {
+    crate::ui::appearance::code_metrics(ui.ctx())
+}
+
 fn deletion_chip_width(ui: &egui::Ui, label: &str) -> f32 {
     mark_galley(ui, label).rect.width() + 8.0
 }
@@ -53,7 +55,7 @@ fn mark_galley(ui: &egui::Ui, text: &str) -> std::sync::Arc<egui::Galley> {
         text,
         0.0,
         egui::TextFormat::simple(
-            egui::FontId::monospace(CODE_SIZE),
+            active_metrics(ui).font,
             egui::Color32::from_rgb(255, 206, 206),
         ),
     );
@@ -82,7 +84,7 @@ pub(super) fn paint_deletion_marks(
         let width = galley.rect.width() + 8.0;
         let rect = egui::Rect::from_min_size(
             egui::pos2(x, row_rect.top() + 1.0),
-            egui::vec2(width, ROW_H - 2.0),
+            egui::vec2(width, active_metrics(ui).row_h - 2.0),
         );
         let id = ui.make_persistent_id(("unified-deletion-mark", index));
         let open = *env.open_deletion == Some(index);
@@ -173,8 +175,7 @@ pub(super) fn show_deletion_frame(
                                 let response = ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(body)
-                                            .monospace()
-                                            .size(CODE_SIZE)
+                                            .font(active_metrics(ui).font)
                                             .color(egui::Color32::from_rgb(255, 214, 214)),
                                     )
                                     .sense(egui::Sense::click())

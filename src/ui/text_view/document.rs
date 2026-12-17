@@ -1,7 +1,6 @@
 //! The scrolled document: code rows interleaved with inline note blocks.
 
 use super::PaintEnv;
-use super::ROW_H;
 use super::split_columns;
 use super::wheel::CodeWheel;
 use super::wheel::toolbar_scroll_offset;
@@ -20,7 +19,7 @@ pub(super) fn note_layout(
     let key = crate::ui::ViewerLayoutKey {
         center_id,
         kind,
-        row_height_bits: ROW_H.to_bits(),
+        row_height_bits: env.metrics.row_h.to_bits(),
         attachments,
     };
     if let Some(cached) = &env.code.viewer_layout
@@ -31,7 +30,7 @@ pub(super) fn note_layout(
     let layout = std::sync::Arc::new(crate::ui::viewer::layout_document(
         mapped,
         &key.attachments,
-        ROW_H,
+        env.metrics.row_h,
         crate::ui::viewer::review_block_height,
     ));
     env.code.viewer_layout = Some(crate::ui::CachedViewerLayout {

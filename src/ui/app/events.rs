@@ -211,6 +211,17 @@ pub(in crate::ui) fn about_window(ui: &egui::Ui, cmds: &mut Vec<Cmd>) {
     }
 }
 
+/// Draws the settings window and turns each change into a command.
+pub(in crate::ui) fn settings_window(
+    ui: &egui::Ui,
+    preferences: &super::Preferences,
+    cmds: &mut Vec<Cmd>,
+) {
+    for event in preferences.collect(ui) {
+        cmds.push(Cmd::Settings(event));
+    }
+}
+
 /// Draws the optional `revw` CLI command installer window.
 pub(in crate::ui) fn cli_install(
     ui: &egui::Ui,

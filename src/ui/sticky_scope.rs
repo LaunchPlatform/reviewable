@@ -182,7 +182,9 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
                     } else {
                         ui.visuals().text_color()
                     };
-                    let job = crate::ui::text_view::code_job(line.label, line.tokens, fallback);
+                    let font = crate::ui::appearance::code_metrics(ui.ctx()).font;
+                    let job =
+                        crate::ui::text_view::code_job(line.label, line.tokens, fallback, &font);
                     let galley = ui.painter().layout_job(job);
                     ui.painter().with_clip_rect(text_rect).galley(
                         text_rect.left_top() + egui::vec2(0.0, 1.0),

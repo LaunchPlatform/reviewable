@@ -1,0 +1,94 @@
+//! Settings window stories.
+
+use super::Story;
+use super::StoryState;
+use crate::settings::ThemeChoice;
+use crate::settings::UserSettings;
+use crate::settings::ZenHud;
+use crate::settings::code_choices;
+use crate::settings::interface_choices;
+use crate::ui::appearance::CodeMetrics;
+use crate::ui::appearance::interface_font;
+use crate::ui::settings::SettingsEvent;
+use crate::ui::settings::SettingsProps;
+
+const GROUP: &str = "Settings";
+
+fn story(name: &'static str, make: fn() -> Box<dyn StoryState>) -> Story {
+    Story {
+        group: GROUP,
+        name,
+        make,
+    }
+}
+
+pub(super) fn stories() -> Vec<Story> {
+    vec![
+        story("Defaults", || {
+            Box::new(SettingsFixture {
+                settings: UserSettings::default(),
+                notice: None,
+                last: "none".to_owned(),
+            })
+        }),
+        story("Large code, map hidden", || {
+            let mut settings = UserSettings {
+                theme: ThemeChoice::Light,
+                code_size: 22.0,
+                zen_hud: ZenHud::Hidden,
+                ..UserSettings::default()
+            };
+            settings.normalize();
+            Box::new(SettingsFixture {
+                settings,
+                notice: Some(
+                    "Could not save settings: the settings directory is not writable.".to_owned(),
+                ),
+                last: "none".to_owned(),
+            })
+        }),
+    ]
+}
+
+struct SettingsFixture {
+    settings: UserSettings,
+    notice: Option<String>,
+    last: String,
+}
+
+impl StoryState for SettingsFixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(format!("Last event: {}", self.last));
+        let interface_fonts = interface_choices(&[]);
+        let code_fonts = code_choices(&[]);
+        let props = SettingsProps {
+            settings: &self.settings,
+            interface_fonts: &interface_fonts,
+            code_fonts: &code_fonts,
+            interface_font: interface_font(&self.settings, &[]),
+            code_font: CodeMetrics::from_settings(&self.settings, &[]).font,
+            notice: self.notice.as_deref(),
+        };
+        for event in crate::ui::settings::show(ui, &props) {
+            self.last = format!("{event:?}");
+            apply(&mut self.settings, &event);
+            if matches!(event, SettingsEvent::RestoreDefaults) {
+                self.notice = None;
+            }
+        }
+    }
+}
+
+fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
+    match event {
+        SettingsEvent::Theme(theme) => settings.theme = *theme,
+        SettingsEvent::InterfaceSize(size) => settings.interface_size = *size,
+        SettingsEvent::CodeSize(size) => settings.code_size = *size,
+        SettingsEvent::InterfaceFont(id) => settings.interface_font.clone_from(id),
+        SettingsEvent::CodeFont(id) => settings.code_font.clone_from(id),
+        SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
+        SettingsEvent::RestoreDefaults => *settings = UserSettings::default(),
+        SettingsEvent::Close => {}
+    }
+    settings.normalize();
+}
