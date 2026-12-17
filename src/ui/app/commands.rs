@@ -551,9 +551,22 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Scrolls to the scope and starts the same fade-out flash used after a view switch.
+    /// Scrolls to the scope and flashes that pane's own line.
+    ///
+    /// `line` is the gutter number on `side` (base on the left, review on the
+    /// right). The outline stays there after the flash fades, and Zen focus
+    /// follows the pane that was clicked.
     fn apply_reveal_scope(&mut self, row: u32, line: u32, side: Option<u8>) {
         self.apply_scroll_to_row(row);
+        if let Some(session) = &mut self.session {
+            if line > 0 {
+                session.highlight_line = Some(line);
+            }
+            session.highlight_side = side;
+        }
+        if side.is_some() {
+            self.nav.sync_diff_layout_for_side(self.diff_mode, side);
+        }
         if line > 0 {
             self.start_nav_line_pulse(side, line, self.frame_time);
         }

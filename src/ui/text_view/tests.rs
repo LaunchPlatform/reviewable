@@ -2613,6 +2613,172 @@ fn diff_cache_matches_fresh_models_and_viewer_layout_reuses_cache_across_frames(
 }
 
 #[test]
+fn a_left_scope_flash_stays_on_the_base_gutter_line() {
+    // The function's base line is 4 and its review line is 5. The comment
+    // above it is review line 4. A left click must light the function.
+    let function = [
+        context_span(4, 5, "pub fn read_file() {"),
+        context_span(5, 5, "pub fn read_file() {"),
+    ];
+    let left_flash = pulse_strokes(&function, Some((Some(0), 4, 1.0)), None, None);
+    assert!(
+        left_flash.iter().any(|rect| rect.center().x < 400.0),
+        "the left pane flashes base line 4, got {left_flash:?}"
+    );
+    assert!(
+        left_flash.iter().all(|rect| rect.center().x < 400.0),
+        "the right pane does not flash the base line, got {left_flash:?}"
+    );
+
+    let comment = [
+        context_span(3, 4, "/// Read a file."),
+        context_span(4, 4, "/// Read a file."),
+    ];
+    let comment_flash = pulse_strokes(&comment, Some((Some(0), 4, 1.0)), None, None);
+    assert_eq!(
+        comment_flash,
+        Vec::<egui::Rect>::new(),
+        "the review line 4 is not the left definition"
+    );
+
+    let outline = pulse_strokes(&function, None, Some(4), Some(0));
+    assert!(
+        outline.iter().any(|rect| rect.center().x < 400.0),
+        "the lasting outline stays on the left definition, got {outline:?}"
+    );
+    assert!(
+        outline.iter().all(|rect| rect.center().x < 400.0),
+        "the lasting outline does not sit on the right pane, got {outline:?}"
+    );
+
+    let right_flash = pulse_strokes(&function, Some((Some(1), 5, 1.0)), None, None);
+    assert!(
+        right_flash.iter().any(|rect| rect.center().x > 400.0),
+        "the right pane flashes review line 5, got {right_flash:?}"
+    );
+    assert!(
+        right_flash.iter().all(|rect| rect.center().x > 400.0),
+        "the left pane does not flash the review line, got {right_flash:?}"
+    );
+}
+
+fn context_span(gutter: u32, review: u32, text: &str) -> super::Span<'_> {
+    super::Span {
+        kind: Some(crate::diff::LineKind::Context),
+        no: Some(gutter),
+        text,
+        nav_line: Some(review),
+        tokens: &[],
+    }
+}
+
+fn pulse_strokes(
+    spans: &[super::Span<'_>],
+    nav_line_pulse: Option<(Option<u8>, u32, f32)>,
+    line: Option<u32>,
+    line_side: Option<u8>,
+) -> Vec<egui::Rect> {
+    let ctx = egui::Context::default();
+    let mut strokes = Vec::new();
+    let output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 80.0),
+            )),
+            ..Default::default()
+        },
+        |ui| {
+            ui.ctx().set_visuals(egui::Visuals::dark());
+            paint_with_pulse(ui, spans, nav_line_pulse, line, line_side);
+        },
+    );
+    for clipped in &output.shapes {
+        push_strokes(&clipped.shape, &mut strokes);
+    }
+    output.drop_without_applying_deltas();
+    strokes
+}
+
+fn push_strokes(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+    match shape {
+        egui::Shape::Rect(rect) if rect.stroke.width >= 1.5 => out.push(rect.rect),
+        egui::Shape::Vec(list) => {
+            for shape in list {
+                push_strokes(shape, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn paint_with_pulse(
+    ui: &mut egui::Ui,
+    spans: &[super::Span<'_>],
+    nav_line_pulse: Option<(Option<u8>, u32, f32)>,
+    line: Option<u32>,
+    line_side: Option<u8>,
+) {
+    let mut code = crate::ui::CodeState::default();
+    let mut notes = Vec::new();
+    let mut draft = None;
+    let mut edit_id = None;
+    let mut draft_scroll = false;
+    let mut draft_focus = false;
+    let mut open_list = false;
+    let mut divider = None;
+    let mut track = None;
+    let mut find_frame = None;
+    let mut open_deletion = None;
+    let mut deletion_popup = None;
+    let mut env = super::PaintEnv {
+        code: &mut code,
+        pointer: super::pointer::pointer_frame(ui.ctx()),
+        line,
+        line_side,
+        index: None,
+        tab_id: 1,
+        occurrence: None,
+        symbol_marks: &[],
+        pin_washes: &[],
+        pins: &[],
+        gutter_span: None,
+        pulse: 0.0,
+        nav_line_pulse,
+        nav_split_focus: None,
+        scroll: None,
+        split_ratio: 0.5,
+        split_reveal: 1.0,
+        divider_drag: super::SplitDividerState::Idle,
+        divider: &mut divider,
+        track: &mut track,
+        find_hits: &[],
+        find_active: None,
+        find_frame: &mut find_frame,
+        gutter_extra: 0.0,
+        open_deletion: &mut open_deletion,
+        deletion_popup: &mut deletion_popup,
+        notes: crate::ui::notes::NoteUi {
+            notes: &mut notes,
+            draft: &mut draft,
+            edit_id: &mut edit_id,
+            draft_scroll: &mut draft_scroll,
+            draft_focus: &mut draft_focus,
+            open_list: &mut open_list,
+        },
+        hover_bar: None,
+        find_bar: None,
+        prior_viewport: None,
+        minimap: None,
+        minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
+        active_hunk_line: 0,
+        hunk_flash: 0.0,
+        chrome: super::CenterChrome::Full,
+    };
+    super::row::paint_row(ui, "src/lib.rs", 0, spans, &mut env);
+}
+
+#[test]
 fn split_highlight_matches_only_active_pane_and_unified_matches_single_pane() {
     use super::row::line_highlight_matches;
     use crate::diff::DiffLayout;

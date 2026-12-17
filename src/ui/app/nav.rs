@@ -2050,6 +2050,9 @@ mod tests {
         assert_eq!(pulse.line, 40);
         assert_eq!(pulse.side, Some(1));
         assert_eq!(pulse.started, 4.0);
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(session.highlight_line, Some(40));
+        assert_eq!(session.highlight_side, Some(1));
         assert_eq!(super::nav_line_pulse_intensity(pulse, 4.0), 1.0);
         assert_eq!(
             super::nav_line_pulse_intensity(pulse, 4.0 + super::VIEW_SWITCH_PULSE_SECS + 0.05),

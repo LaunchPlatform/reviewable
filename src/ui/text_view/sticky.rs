@@ -820,6 +820,63 @@ mod tests {
         assert_eq!(super::pulse_side(HeaderSide::File), None);
     }
 
+    #[test]
+    fn a_left_pin_reveals_the_base_line_on_its_own_row() {
+        // One added import shifts the function: base line 4, review line 5, same row.
+        let parsed = crate::diff::parse_unified(
+            "\
+@@ -1,7 +1,8 @@
+ use std::path::Path;
++use std::sync::Arc;
+ 
+ /// Read a file.
+ pub fn read_file(path: &Path) -> bool {
+-    let old_val = 1;
++    let new_val = 2;
+ }
+",
+        );
+        let function = parsed
+            .rows
+            .iter()
+            .position(|row| {
+                row.left_text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("fn read_file"))
+            })
+            .expect("function row");
+        let row = &parsed.rows[function];
+        assert_eq!(row.left_no, Some(4));
+        assert_eq!(row.right_no, Some(5));
+        let header = crate::scope_headers::StickyHeader {
+            name: "read_file".to_owned(),
+            label: "pub fn read_file(path: &Path) -> bool {".to_owned(),
+            target_line: 4,
+            end_line: 7,
+            side: HeaderSide::Old,
+            header_lines: Vec::new(),
+        };
+        let (revealed_row, revealed_line) =
+            super::diff_reveal(DiffBody::Split(&parsed.rows), &header).expect("left reveal");
+        assert_eq!(
+            revealed_row,
+            u32::try_from(function).expect("row index") + 1
+        );
+        assert_eq!(revealed_line, 4);
+        assert_eq!(super::pulse_side(header.side), Some(0));
+
+        let right = crate::scope_headers::StickyHeader {
+            side: HeaderSide::New,
+            target_line: 5,
+            ..header
+        };
+        let (right_row, right_line) =
+            super::diff_reveal(DiffBody::Split(&parsed.rows), &right).expect("right reveal");
+        assert_eq!(right_row, revealed_row);
+        assert_eq!(right_line, 5);
+        assert_eq!(super::pulse_side(right.side), Some(1));
+    }
+
     fn scope(start: u32, end: u32, label: &str) -> crate::scope_headers::Scope {
         crate::scope_headers::Scope {
             start_line: start,

@@ -154,14 +154,14 @@ fn handle_span_pointer(
 fn paint_nav_line_pulse(
     painter: &egui::Painter,
     ctx: &SpanContext<'_>,
-    nav_line: Option<u32>,
+    pane_line: Option<u32>,
     pulse: Option<(Option<u8>, u32, f32)>,
 ) {
     let Some((pulse_side, pulse_line, intensity)) = pulse else {
         return;
     };
     if intensity <= 0.005
-        || nav_line != Some(pulse_line)
+        || pane_line != Some(pulse_line)
         || (ctx.split && pulse_side.is_some_and(|target| target != ctx.side))
     {
         return;
@@ -238,7 +238,10 @@ fn span_line_highlight(
     } else {
         crate::diff::DiffLayout::Unified
     };
-    if line_highlight_matches(layout, ctx.side, env.line, env.line_side, span.nav_line) {
+    // `nav_line` is the review-file line used for symbol lookup. A context row
+    // in the left pane keeps a different gutter number after an insertion.
+    // The outline follows the number drawn in this pane.
+    if line_highlight_matches(layout, ctx.side, env.line, env.line_side, span.no) {
         LineHighlight::Active { pulse: env.pulse }
     } else {
         LineHighlight::Normal
@@ -262,7 +265,7 @@ fn paint_span_visuals(
     if let LineHighlight::Active { pulse } = highlight {
         paint_active_line_border(painter, ctx.span_rect, pulse);
     }
-    paint_nav_line_pulse(painter, ctx, span.nav_line, env.nav_line_pulse);
+    paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     if let Some((marked_side, start, end)) = env.gutter_span
         && marked_side == ctx.side
         && let Some(line_no) = span.no
