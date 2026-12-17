@@ -2,8 +2,7 @@
 //!
 //! A unified diff has one stack. A split diff has one stack per pane: the
 //! parent and the commit can be inside different functions, and each stack
-//! stays inside that pane. In Zen mode the focused pane's stack sits inside
-//! the highlight frame.
+//! stays inside that pane. A Zen highlight frame does not move the stack.
 
 use super::GUTTER_W;
 use super::ROW_H;
@@ -41,8 +40,6 @@ pub(super) struct PinColors<'a> {
 pub(super) struct SplitPins {
     pub(super) ratio: f32,
     pub(super) reveal: f32,
-    /// Zen pane with a highlight frame. `0` is the parent, `1` is the commit.
-    pub(super) focus: Option<u8>,
 }
 
 /// Painted pin stacks. Index 0 is the only stack, or the left pane.
@@ -196,7 +193,6 @@ fn paint_split_panes(
             colored: colors.old,
             avoid,
             screen: &screen,
-            fit: frame_fit(split.focus, 0),
             edge: StickyEdge::Pane,
             salt: 0,
         },
@@ -215,7 +211,6 @@ fn paint_split_panes(
             colored: colors.new,
             avoid,
             screen: &screen,
-            fit: frame_fit(split.focus, 1),
             edge: StickyEdge::Scrollbar,
             salt: 1,
         },
@@ -236,46 +231,16 @@ struct PanePin<'a> {
     colored: Option<&'a Highlighted>,
     avoid: Option<egui::Rect>,
     screen: &'a OnScreen,
-    fit: FrameFit,
     edge: StickyEdge,
     salt: u8,
-}
-
-/// Zen draws a stroke inside the focused pane. The pins sit inside that stroke.
-#[derive(Clone, Copy)]
-enum FrameFit {
-    Flush,
-    InsideFrame,
-}
-
-fn frame_fit(focus: Option<u8>, side: u8) -> FrameFit {
-    if focus == Some(side) {
-        FrameFit::InsideFrame
-    } else {
-        FrameFit::Flush
-    }
-}
-
-/// Pane rect the pins may use, and the inset that lines the label up with the code.
-fn fitted_pane(pane: egui::Rect, fit: FrameFit) -> (egui::Rect, f32) {
-    match fit {
-        FrameFit::Flush => (pane, GUTTER_W),
-        FrameFit::InsideFrame => {
-            let stroke = super::SPLIT_FOCUS_STROKE;
-            let inner = egui::Rect::from_min_max(
-                egui::pos2(pane.left() + stroke, pane.top() + stroke),
-                egui::pos2((pane.right() - stroke).max(pane.left()), pane.bottom()),
-            );
-            (inner, (GUTTER_W - stroke).max(0.0))
-        }
-    }
 }
 
 fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Option<egui::Rect> {
     if pin.scopes.is_empty() {
         return None;
     }
-    let (pane, text_inset) = fitted_pane(pin.pane, pin.fit);
+    let pane = pin.pane;
+    let text_inset = GUTTER_W;
     let pin_top =
         crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, ROW_H, pin.viewport.left());
     let origin = document_y_at(pin.scroll, pin.viewport.top(), pin_top);
@@ -1237,19 +1202,5 @@ pub(in crate::ui) fn file_session(
         assert!((held - pane.top()).abs() < 0.01);
         let dropped = crate::ui::sticky_scope::stack_screen_top(pane, Some(bar), 18.0, pane.left());
         assert!(dropped > pane.top() + 1.0);
-    }
-
-    #[test]
-    fn a_focused_pane_keeps_the_pin_inside_the_highlight_frame() {
-        let pane = egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(400.0, 500.0));
-        let (inner, inset) = super::fitted_pane(pane, super::FrameFit::InsideFrame);
-        let stroke = super::super::SPLIT_FOCUS_STROKE;
-        assert!((inner.top() - (pane.top() + stroke)).abs() < 0.01);
-        assert!((inner.left() - (pane.left() + stroke)).abs() < 0.01);
-        assert!((inner.right() - (pane.right() - stroke)).abs() < 0.01);
-        assert!((inner.left() + inset - (pane.left() + super::GUTTER_W)).abs() < 0.01);
-        let (flush, flush_inset) = super::fitted_pane(pane, super::FrameFit::Flush);
-        assert_eq!(flush, pane);
-        assert!((flush_inset - super::GUTTER_W).abs() < 0.01);
     }
 }

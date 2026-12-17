@@ -80,7 +80,7 @@ pub(super) const ROW_H: f32 = 18.0;
 pub(super) const GUTTER_W: f32 = 68.0;
 pub(super) const CODE_SIZE: f32 = 13.0;
 pub(super) const SPLIT_GAP: f32 = 6.0;
-/// Inside stroke of the Zen split-pane frame. Pins sit inside it.
+/// Inside stroke of the Zen split-pane frame. Drawn over the pane edge.
 pub(super) const SPLIT_FOCUS_STROKE: f32 = 4.0;
 pub(super) const HOVER_PAD: f32 = 6.0;
 
@@ -520,8 +520,6 @@ fn update_diff_viewport(
             paint_split_grip(ui, viewport, divider_rect, x, env);
         }
         if let Some(side) = env.nav_split_focus {
-            // The pins for this pane are inset by SPLIT_FOCUS_STROKE, so this
-            // stroke stays outside the floating signature.
             paint_split_focus(ui, frame.pane(side));
         }
     } else {
@@ -579,7 +577,14 @@ fn paint_split_grip(
 }
 
 fn paint_split_focus(ui: &egui::Ui, pane_rect: egui::Rect) {
-    ui.painter().rect_stroke(
+    // The pin is a Foreground area and fills the pane edge. This painter is
+    // not an area, so egui draws it after those areas. The stroke stays on
+    // the frame without opening a gap between the pin and the pane.
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        ui.scope_id().with("split-focus"),
+    ));
+    painter.rect_stroke(
         pane_rect,
         SPLIT_FOCUS_STROKE,
         egui::Stroke::new(
@@ -588,7 +593,7 @@ fn paint_split_focus(ui: &egui::Ui, pane_rect: egui::Rect) {
         ),
         egui::StrokeKind::Inside,
     );
-    ui.painter().rect_stroke(
+    painter.rect_stroke(
         pane_rect,
         3.0,
         egui::Stroke::new(
@@ -674,7 +679,6 @@ fn pinned_diff_rect(
     let split = unified.is_none().then_some(sticky::SplitPins {
         ratio: env.split_ratio,
         reveal: env.split_reveal,
-        focus: env.nav_split_focus,
     });
     sticky::paint_diff_scopes(
         ui,
