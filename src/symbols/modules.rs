@@ -233,6 +233,18 @@ impl super::SymbolIndex {
         self.revision = self.revision.saturating_add(1);
     }
 
+    pub(super) fn semantic_spans(&self) -> &[SpanHit] {
+        &self.modules.semantic_spans
+    }
+
+    pub(super) fn syntax_calls(&self) -> &[ResolvedCall] {
+        &self.modules.syntax_calls
+    }
+
+    pub(super) fn semantic_calls(&self) -> &[ResolvedCall] {
+        &self.modules.semantic_calls
+    }
+
     pub(super) fn extra_calls(&self) -> Vec<&ResolvedCall> {
         let mut out: Vec<&ResolvedCall> = self.modules.semantic_calls.iter().collect();
         let semantic_sites: HashSet<(&str, u32)> = self

@@ -136,7 +136,13 @@ impl SymbolIndex {
         marks
     }
 
-    fn hovered_symbol(&self, path: &str, line: u32, byte_col: u32, name: &str) -> Option<usize> {
+    pub(super) fn hovered_symbol(
+        &self,
+        path: &str,
+        line: u32,
+        byte_col: u32,
+        name: &str,
+    ) -> Option<usize> {
         let file_index = *self.file_at.get(path)?;
         let file = self.files.get(file_index)?;
         let byte = byte_for(&file.model, Some(line), Some(byte_col));
@@ -315,7 +321,7 @@ fn mark_on_line(
     })
 }
 
-enum SourceAt {
+pub(super) enum SourceAt {
     Code,
     String,
     PlainComment,
@@ -334,7 +340,7 @@ enum CommentKind {
     Inner,
 }
 
-fn source_at(source: &str, byte: u32) -> SourceAt {
+pub(super) fn source_at(source: &str, byte: u32) -> SourceAt {
     let Some(at) = usize::try_from(byte).ok() else {
         return SourceAt::Code;
     };

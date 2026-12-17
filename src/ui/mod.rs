@@ -24,6 +24,7 @@ mod minimap;
 mod nav;
 mod notes;
 mod progress;
+mod references;
 mod sidebar;
 mod sticky_scope;
 #[cfg(feature = "storybook")]
@@ -1067,11 +1068,29 @@ struct Hover {
     token: egui::Rect,
     /// Toolbar rect from the previous frame. A press inside it is a button click.
     bar: Option<egui::Rect>,
-    /// Call-path toolbar. A parameter or other binding keeps the hover so its
+    /// Paint the bar. A name that resolves to nothing keeps the hover so its
     /// other occurrences can be marked, and leaves this false.
     toolbar: bool,
+    /// Call path button. Functions only.
+    calls: bool,
+    /// References button. One resolved symbol.
+    references: bool,
+    /// Name byte on `line`. References resolves this occurrence.
+    column: Option<u32>,
+    role: NameRole,
     /// Diff side this toolbar belongs to. Absent on a plain file.
     explain: Option<explain::ExplainPane>,
+}
+
+impl Hover {
+    fn toolbar_offer(&self) -> Option<hover_toolbar::ToolbarOffer> {
+        match (self.calls, self.references) {
+            (true, true) => Some(hover_toolbar::ToolbarOffer::Both),
+            (true, false) => Some(hover_toolbar::ToolbarOffer::CallPath),
+            (false, true) => Some(hover_toolbar::ToolbarOffer::References),
+            (false, false) => None,
+        }
+    }
 }
 
 struct IdentHit {
@@ -1154,6 +1173,14 @@ enum MenuPick {
         name: String,
         file: String,
         line: Option<u32>,
+        explain: Option<explain::ExplainPane>,
+    },
+    References {
+        name: String,
+        file: String,
+        line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
         explain: Option<explain::ExplainPane>,
     },
     Open {
@@ -1476,6 +1503,23 @@ enum Cmd {
         line: Option<u32>,
         /// Diff side. Absent on a plain file, which fills the current pane.
         explain: Option<explain::ExplainPane>,
+    },
+    /// List uses of this name. Does not move the editor.
+    References {
+        name: String,
+        file: String,
+        line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
+        explain: Option<explain::ExplainPane>,
+    },
+    /// Jump to one use and select the name. `start` and `end` are char columns.
+    OpenReference {
+        path: String,
+        line: u32,
+        name: String,
+        start: usize,
+        end: usize,
     },
     OpenSymbol {
         path: String,

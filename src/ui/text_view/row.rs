@@ -505,6 +505,17 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
+            if menu_offers_references(env.index, &ident) && ui.button("References").clicked() {
+                env.code.menu_pick = Some(MenuPick::References {
+                    name: ident.name.clone(),
+                    file: ident.file.clone(),
+                    line: ident.line,
+                    column: ident.column,
+                    role: ident.role,
+                    explain: ident.explain,
+                });
+                ui.close();
+            }
             if ui.button("Open definition").clicked() {
                 env.code.menu_pick = Some(MenuPick::Open {
                     name: ident.name.clone(),
@@ -834,6 +845,23 @@ fn menu_offers_call_path(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool
         );
     }
     index.shows_toolbar(
+        &ident.name,
+        &ident.file,
+        ident.line,
+        ident.column,
+        ident.role,
+    )
+}
+
+/// References need a byte in the indexed revision. A removed diff line does not have one.
+fn menu_offers_references(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool {
+    if ident.removed_line.is_some() {
+        return false;
+    }
+    let Some(index) = index else {
+        return false;
+    };
+    index.offers_references(
         &ident.name,
         &ident.file,
         ident.line,

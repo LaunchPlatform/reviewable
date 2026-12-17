@@ -821,16 +821,66 @@ fn has_import_ancestor(lang: &dyn Language, node: Node<'_>) -> bool {
     false
 }
 
+/// A name being stored into.
+///
+/// `local = 1` writes `local`. `self.field = 1` and `self.field += 1` write
+/// `field` and do not write `self`. `Nav { field: 1 }` writes `field`. A
+/// pattern `Nav { field: local }` reads `field`. A dereference `*local = 1`
+/// reads `local`. Parentheses do not change the place: `(local) = 1` writes
+/// `local`, and `(self.field) = 1` writes `field`.
 fn is_write_target(lang: &dyn Language, node: Node<'_>) -> bool {
-    let Some(parent) = node.parent() else {
-        return false;
-    };
-    if !lang.is_write_node(parent.kind()) {
+    if is_struct_field_init(node) {
+        return true;
+    }
+    let mut cursor = node;
+    for _ in 0..8 {
+        let Some(parent) = cursor.parent() else {
+            return false;
+        };
+        if lang.is_write_node(parent.kind()) {
+            return parent.child_by_field_name("left").is_some_and(|left| {
+                left.start_byte() <= node.start_byte() && node.end_byte() <= left.end_byte()
+            });
+        }
+        if assigned_field(parent, cursor) || parent.kind() == "parenthesized_expression" {
+            cursor = parent;
+            continue;
+        }
         return false;
     }
-    parent.child_by_field_name("left").is_some_and(|left| {
-        left.start_byte() <= node.start_byte() && node.end_byte() <= left.end_byte()
-    })
+    false
+}
+
+/// The field name of an access, not the receiver. Climbing stops at `self` in
+/// `self.field = 1`, so the receiver stays a read.
+fn assigned_field(parent: Node<'_>, child: Node<'_>) -> bool {
+    if !matches!(
+        parent.kind(),
+        "field_expression"
+            | "attribute"
+            | "member_expression"
+            | "selector_expression"
+            | "navigation_expression"
+            | "field_access"
+    ) {
+        return false;
+    }
+    ["field", "attribute", "property"]
+        .into_iter()
+        .any(|field| parent.child_by_field_name(field) == Some(child))
+}
+
+/// `Nav { field: 1 }` stores into `field`. A pattern uses a different node.
+fn is_struct_field_init(node: Node<'_>) -> bool {
+    let Some(init) = node.parent() else {
+        return false;
+    };
+    if init.kind() != "field_initializer" || init.child_by_field_name("field") != Some(node) {
+        return false;
+    }
+    init.parent()
+        .and_then(|list| list.parent())
+        .is_some_and(|owner| owner.kind() == "struct_expression")
 }
 
 fn fn_role(ctx: &Ctx<'_>, kind: u8, role: u8) -> u8 {
@@ -1324,5 +1374,74 @@ mod tests {
                 .iter()
                 .any(|symbol| symbol.kind == crate::model::KIND_FIELD || symbol.kind == KIND_VAR)
         );
+    }
+
+    #[test]
+    fn rust_assignment_and_struct_literal_split_reads_and_writes() {
+        let src = "\
+struct Nav { deferred_nav: u8 }
+impl Nav {
+    fn touch(&mut self) {
+        let mut local = 1;
+        let shown = local;
+        local = 2;
+        local += 3;
+        let _ = self.deferred_nav;
+        self.deferred_nav = 4;
+        self.deferred_nav += 5;
+        (local) = 4;
+        (self.deferred_nav) = 7;
+        let built = Nav { deferred_nav: 6 };
+        let Nav { deferred_nav: pulled } = built;
+        let _ = pulled;
+        let _ = shown;
+    }
+}
+";
+        let file = parse("rust", src);
+        let uses = |name: &str| -> Vec<u8> {
+            file.sites
+                .iter()
+                .filter(|site| file.strings[idx(site.name)] == name)
+                .map(|site| site.ref_kind)
+                .collect()
+        };
+        let read = crate::model::REF_READ;
+        let write = crate::model::REF_WRITE;
+        assert_eq!(
+            uses("local"),
+            vec![read, write, write, write],
+            "local is read once, then assigned three times, {:?}",
+            dump_sites(&file, src)
+        );
+        assert_eq!(
+            uses("deferred_nav"),
+            vec![read, write, write, write, write, read],
+            "field read, three assignments, a struct literal, then a pattern, {:?}",
+            dump_sites(&file, src)
+        );
+        assert_eq!(uses("pulled"), vec![read]);
+        assert_eq!(uses("shown"), vec![read]);
+        assert!(
+            uses("self").iter().all(|kind| *kind == read),
+            "the receiver of a field write stays a read, {:?}",
+            dump_sites(&file, src)
+        );
+    }
+
+    fn dump_sites(file: &crate::model::PackedFile, src: &str) -> Vec<String> {
+        file.sites
+            .iter()
+            .map(|site| {
+                let name = file.strings[idx(site.name)].as_str();
+                let start = usize::try_from(site.start).unwrap_or(0).min(src.len());
+                let end = usize::try_from(site.end).unwrap_or(0).min(src.len());
+                format!(
+                    "{} {name} {:?}",
+                    crate::model::ref_name(site.ref_kind),
+                    &src[start..end]
+                )
+            })
+            .collect()
     }
 }

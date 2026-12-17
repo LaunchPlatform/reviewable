@@ -660,6 +660,18 @@ fn commits_and_compare_commits_agree_between_gitoxide_and_the_binary() {
     );
 }
 
+fn wait_wakeups(counter: &std::sync::atomic::AtomicUsize, at_least: usize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while counter.load(std::sync::atomic::Ordering::Relaxed) < at_least {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {at_least} wakeup callbacks, saw {}",
+            counter.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn commit_stream_pages_incrementally_without_gaps_or_duplicates() {
     let temp = temp_git();
@@ -703,10 +715,8 @@ fn commit_stream_pages_incrementally_without_gaps_or_duplicates() {
     let first = recv_page(&stream);
     assert!(first.has_more);
     assert_eq!(first.commits.len(), 7);
-    assert!(
-        wakeups.load(std::sync::atomic::Ordering::Relaxed) >= 1,
-        "page 1 must invoke the wakeup callback"
-    );
+    // The page is queued, then the callback runs. A receiver can see the page first.
+    wait_wakeups(&wakeups, 1);
 
     let mut collected = first.commits;
     loop {
@@ -718,10 +728,7 @@ fn commit_stream_pages_incrementally_without_gaps_or_duplicates() {
         }
     }
     assert_eq!(collected, expected.commits);
-    assert!(
-        wakeups.load(std::sync::atomic::Ordering::Relaxed) >= 4,
-        "every streamed page must invoke the wakeup callback"
-    );
+    wait_wakeups(&wakeups, 4);
 
     // CLI stream produces the exact same sequence across pages.
     let (req_tx, req_rx) = std::sync::mpsc::channel();

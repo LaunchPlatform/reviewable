@@ -4,6 +4,7 @@ use super::Story;
 use super::StoryState;
 use crate::ui::hover_toolbar::HoverToolbarEvent;
 use crate::ui::hover_toolbar::HoverToolbarProps;
+use crate::ui::hover_toolbar::ToolbarOffer;
 
 const GROUP: &str = "Hover toolbar";
 
@@ -19,6 +20,11 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Below the name at the top edge",
             make: || Box::new(Fixture::new(Placement::TopEdge)),
         },
+        Story {
+            group: GROUP,
+            name: "References only",
+            make: || Box::new(Fixture::references()),
+        },
     ]
 }
 
@@ -31,23 +37,37 @@ enum Placement {
 
 struct Fixture {
     placement: Placement,
+    offer: ToolbarOffer,
     previous: Option<egui::Rect>,
     clicks: usize,
+    reference_clicks: usize,
 }
 
 impl Fixture {
     fn new(placement: Placement) -> Self {
         Self {
             placement,
+            offer: ToolbarOffer::Both,
             previous: None,
             clicks: 0,
+            reference_clicks: 0,
+        }
+    }
+
+    fn references() -> Self {
+        Self {
+            offer: ToolbarOffer::References,
+            ..Self::new(Placement::Inline)
         }
     }
 }
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("Call path clicks: {}", self.clicks));
+        ui.label(format!(
+            "Call path clicks: {}. Reference clicks: {}.",
+            self.clicks, self.reference_clicks
+        ));
         ui.add_space(64.0);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         let color = ui.visuals().text_color();
@@ -81,10 +101,14 @@ impl StoryState for Fixture {
         let props = HoverToolbarProps {
             token,
             previous: self.previous,
+            offer: self.offer,
         };
         let report = crate::ui::hover_toolbar::show(ui, &props);
         if report.event == Some(HoverToolbarEvent::CallPath) {
             self.clicks += 1;
+        }
+        if report.event == Some(HoverToolbarEvent::References) {
+            self.reference_clicks += 1;
         }
         self.previous = Some(report.rect);
     }

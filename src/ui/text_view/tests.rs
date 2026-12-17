@@ -32,6 +32,38 @@ fn hover_region_covers_gap_between_symbol_and_toolbar() {
     assert!(!below.contains(gap_below));
     assert!(hover_region(symbol, below).contains(gap_below));
 }
+#[derive(Clone, Copy)]
+enum Bar {
+    Open,
+    Closed,
+}
+
+fn value_hit(
+    name: &str,
+    file: &str,
+    line: u32,
+    end: usize,
+    token: egui::Rect,
+    bar: Bar,
+) -> super::hover::HoverHit {
+    let open = matches!(bar, Bar::Open);
+    super::hover::HoverHit {
+        name: name.to_owned(),
+        file: file.to_owned(),
+        line: Some(line),
+        start: 0,
+        end,
+        side: 0,
+        token,
+        toolbar_ok: open,
+        calls: open,
+        references: false,
+        column: None,
+        role: crate::symbols::NameRole::Value,
+        explain: None,
+    }
+}
+
 #[test]
 fn pointer_path_across_the_gap_keeps_the_toolbar() {
     let symbol = egui::Rect::from_min_max(egui::pos2(40.0, 80.0), egui::pos2(90.0, 96.0));
@@ -44,28 +76,15 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
     assert!(!symbol.expand(super::HOVER_PAD).contains(wide_gap));
     assert!(!toolbar.expand(super::HOVER_PAD).contains(wide_gap));
     assert!(!super::hover::hover_region(symbol, toolbar).contains(outside));
-    let greet = super::hover::HoverHit {
-        name: "greet".to_owned(),
-        file: "src/near.rs".to_owned(),
-        line: Some(3),
-        start: 0,
-        end: 5,
-        side: 0,
-        token: symbol,
-        toolbar_ok: true,
-        explain: None,
-    };
-    let under = super::hover::HoverHit {
-        name: "message".to_owned(),
-        file: "src/near.rs".to_owned(),
-        line: Some(2),
-        start: 0,
-        end: 7,
-        side: 0,
-        token: egui::Rect::from_min_max(egui::pos2(40.0, 64.0), egui::pos2(100.0, 78.0)),
-        toolbar_ok: false,
-        explain: None,
-    };
+    let greet = value_hit("greet", "src/near.rs", 3, 5, symbol, Bar::Open);
+    let under = value_hit(
+        "message",
+        "src/near.rs",
+        2,
+        7,
+        egui::Rect::from_min_max(egui::pos2(40.0, 64.0), egui::pos2(100.0, 78.0)),
+        Bar::Closed,
+    );
     let mut other_fn = under.clone();
     other_fn.name = "other_fn".to_owned();
     other_fn.toolbar_ok = true;
@@ -100,22 +119,16 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
         token: symbol,
         bar: Some(toolbar),
         toolbar: true,
+        calls: true,
+        references: false,
+        column: None,
+        role: crate::symbols::NameRole::Value,
         explain: None,
     });
     let switched = step_hover(
         opened,
         far.center(),
-        Some(super::hover::HoverHit {
-            name: "other_fn".to_owned(),
-            file: "src/far.rs".to_owned(),
-            line: Some(9),
-            start: 0,
-            end: 8,
-            side: 0,
-            token: far,
-            toolbar_ok: true,
-            explain: None,
-        }),
+        Some(value_hit("other_fn", "src/far.rs", 9, 8, far, Bar::Open)),
         far_bar,
     );
     assert_eq!(
@@ -160,6 +173,10 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         token: moved,
         bar: Some(toolbar),
         toolbar: true,
+        calls: true,
+        references: false,
+        column: None,
+        role: crate::symbols::NameRole::Value,
         explain: None,
     });
     let kept = super::hover::finish_hover(
@@ -1430,6 +1447,7 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
         let props = crate::ui::hover_toolbar::HoverToolbarProps {
             token,
             previous: None,
+            offer: crate::ui::hover_toolbar::ToolbarOffer::CallPath,
         };
         let painted =
             run_wheel_frame(&mut app, &ctx, 0.30, None, None, Some(props)).expect("toolbar");
@@ -1443,6 +1461,10 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
             token,
             bar: Some(painted),
             toolbar: true,
+            calls: true,
+            references: false,
+            column: None,
+            role: crate::symbols::NameRole::Value,
             explain: None,
         });
         Some(painted)
@@ -1470,6 +1492,7 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
         painted.map(|bar| crate::ui::hover_toolbar::HoverToolbarProps {
             token,
             previous: Some(bar),
+            offer: crate::ui::hover_toolbar::ToolbarOffer::CallPath,
         }),
     );
     let after = app.code.scroll_offset.expect("scroll offset");
@@ -2472,6 +2495,8 @@ pub fn read_file(path: &Path) -> bool {
     let [left, right] = super::split_spans(fn_row, Some(&new_hl), Some(&old_hl));
     assert_eq!(left.tokens, super::line_tokens(Some(&old_hl), Some(4)));
     assert_eq!(right.tokens, super::line_tokens(Some(&new_hl), Some(5)));
+    assert_eq!(left.nav_line, Some(5));
+    assert_eq!(right.nav_line, Some(5));
     assert_eq!(left.tokens, right.tokens);
     assert!(
         left.tokens

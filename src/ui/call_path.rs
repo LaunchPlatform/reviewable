@@ -1106,7 +1106,7 @@ impl super::ReviewApp {
     }
 }
 
-fn open_path(session: &super::Session) -> String {
+pub(super) fn open_path(session: &super::Session) -> String {
     match &session.center {
         Center::Diff { path, .. } | Center::File { path, .. } => path.clone(),
         Center::None => String::new(),

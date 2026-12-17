@@ -448,27 +448,7 @@ impl super::ReviewApp {
 
     /// The same hover record the frame stores after a pointer hit in the code view.
     fn hover_hit_for(&self, hit: &super::IdentHit) -> super::text_view::HoverHit {
-        let toolbar_ok = self.session.as_ref().is_some_and(|session| {
-            if !session.index_ready {
-                return false;
-            }
-            if let Some(text) = &hit.removed_line {
-                let lines = match &session.center {
-                    Center::Diff { parsed, .. } => parsed.lines.as_slice(),
-                    _ => &[],
-                };
-                return super::explain::removed_line_offers_toolbar(
-                    &session.index,
-                    &hit.file,
-                    &hit.name,
-                    text,
-                    lines,
-                );
-            }
-            session
-                .index
-                .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role)
-        });
+        let (calls, references) = self.toolbar_offers(hit);
         super::text_view::HoverHit {
             name: hit.name.clone(),
             file: hit.file.clone(),
@@ -477,9 +457,47 @@ impl super::ReviewApp {
             end: hit.end,
             side: hit.side,
             token: hit.token,
-            toolbar_ok,
+            toolbar_ok: calls || references,
+            calls,
+            references,
+            column: hit.column,
+            role: hit.role,
             explain: hit.explain,
         }
+    }
+
+    /// Call path for a function. References for one resolved symbol.
+    ///
+    /// A removed diff line is another revision, so references stay off.
+    fn toolbar_offers(&self, hit: &super::IdentHit) -> (bool, bool) {
+        let Some(session) = &self.session else {
+            return (false, false);
+        };
+        if !session.index_ready {
+            return (false, false);
+        }
+        if let Some(text) = &hit.removed_line {
+            let lines = match &session.center {
+                Center::Diff { parsed, .. } => parsed.lines.as_slice(),
+                _ => &[],
+            };
+            let calls = super::explain::removed_line_offers_toolbar(
+                &session.index,
+                &hit.file,
+                &hit.name,
+                text,
+                lines,
+            );
+            return (calls, false);
+        }
+        (
+            session
+                .index
+                .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role),
+            session
+                .index
+                .offers_references(&hit.name, &hit.file, hit.line, hit.column, hit.role),
+        )
     }
 
     /// Occurrences of the settled hover, in the open file.
@@ -580,6 +598,23 @@ impl super::ReviewApp {
                     name,
                     file,
                     line,
+                    explain,
+                });
+            }
+            MenuPick::References {
+                name,
+                file,
+                line,
+                column,
+                role,
+                explain,
+            } => {
+                cmds.push(Cmd::References {
+                    name,
+                    file,
+                    line,
+                    column,
+                    role,
                     explain,
                 });
             }
@@ -1266,7 +1301,7 @@ impl super::ReviewApp {
         let hover_hit = hit.map(|hit| self.hover_hit_for(hit));
         // A scroll with no pointer move still follows the symbol. A different
         // name inside the gap does not replace it. Leaving the region closes
-        // the toolbar only once the pane has settled. A binding has no toolbar.
+        // the toolbar only once the pane has settled. A binding offers References.
         // The hover still stays while the pointer is on that name, so its other
         // occurrences stay marked.
         let scroll = if self.code.frame.scrolled {
@@ -1498,8 +1533,12 @@ mod occurrence_hover_tests {
         assert_eq!(hit.line, Some(param_line));
         let hover_hit = app.hover_hit_for(&hit);
         assert!(
-            !hover_hit.toolbar_ok,
+            !hover_hit.calls,
             "a parameter does not open the call-path toolbar"
+        );
+        assert!(
+            hover_hit.references,
+            "a parameter lists the places it is read or written"
         );
         app.hover = super::super::text_view::settle_hover(
             None,
@@ -1515,8 +1554,10 @@ mod occurrence_hover_tests {
             super::super::text_view::ScrollActivity::Steady,
         );
         assert!(
-            app.hover.as_ref().is_some_and(|hover| !hover.toolbar),
-            "the parameter hover must not grow a toolbar"
+            app.hover
+                .as_ref()
+                .is_some_and(|hover| hover.references && !hover.calls),
+            "the parameter hover lists references and does not offer call path"
         );
 
         let marks = app.symbol_occurrence_marks();
