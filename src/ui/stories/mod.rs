@@ -7,6 +7,7 @@
 mod about;
 mod call_path;
 mod cli_install;
+mod command_panel;
 mod commits;
 mod drop_overlay;
 mod explain;
@@ -60,6 +61,7 @@ pub fn all() -> Vec<Story> {
         tab_bar::stories(),
         hunk_bar::stories(),
         minimap::stories(),
+        command_panel::stories(),
         find::stories(),
         nav::stories(),
         hover_toolbar::stories(),

@@ -7,6 +7,7 @@ mod app;
 mod branch_picker;
 mod call_path;
 mod cli_install;
+mod command_panel;
 mod commit_graph;
 mod commits;
 mod drop_overlay;
@@ -127,6 +128,7 @@ pub struct ReviewApp {
     find_recomputes: u64,
     /// Code viewport from the last paint, so the find bar can float on it.
     find_frame: Option<text_view::PaneFrame>,
+    command_panel: command_panel::CommandPanelState,
     global_search: GlobalSearchState,
     search_debounce: Option<std::time::Instant>,
     search_wait: Option<SearchWait>,
@@ -1601,6 +1603,8 @@ enum Cmd {
     ToggleZenFullscreen,
     NavKey(nav::NavKey),
     NavG,
+    /// A row chosen in the command panel.
+    Palette(command_panel::CommandId),
 }
 
 enum JumpLoad {

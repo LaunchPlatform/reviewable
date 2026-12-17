@@ -20,6 +20,7 @@ use layout::column_widths;
 use layout::handle_rect;
 use layout::jump_pulse;
 
+mod command_panel;
 mod commands;
 pub(super) mod events;
 mod find_bar;
@@ -157,6 +158,7 @@ impl super::ReviewApp {
             #[cfg(test)]
             find_recomputes: 0,
             find_frame: None,
+            command_panel: super::command_panel::CommandPanelState::default(),
             global_search: super::GlobalSearchState::default(),
             search_debounce: None,
             search_wait: None,
@@ -214,6 +216,13 @@ impl super::ReviewApp {
             }
             if ui.button("Browse").clicked() {
                 cmds.push(Cmd::Browse);
+            }
+            if ui
+                .button("Go to")
+                .on_hover_text("Files, diffs, and commands (Ctrl+P or Cmd+P)")
+                .clicked()
+            {
+                self.toggle_command_panel(ui.ctx(), super::command_panel::PanelMode::Files);
             }
             if ui
                 .button("CLI")
@@ -1467,13 +1476,23 @@ impl super::ReviewApp {
         self.sync_find_view();
         self.advance_split_reveal(ui.ctx());
         self.sync_minimap();
-        self.take_global_search_shortcut(ui.ctx());
+        self.take_command_panel_shortcut(ui.ctx());
+        if self.command_panel.is_open() {
+            // Tab switches lists inside the panel. Do not let it walk toolbar focus.
+            ui.ctx().memory_mut(|mem| {
+                mem.move_focus(egui::FocusDirection::None);
+            });
+        } else {
+            self.take_global_search_shortcut(ui.ctx());
+        }
         let mut cmds = Vec::new();
         // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
         // before in-file Find and before any widget paints so egui's Tab focus traversal
         // never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ui.ctx(), &mut cmds);
-        self.take_find_shortcut(ui.ctx());
+        if !self.command_panel.is_open() {
+            self.take_find_shortcut(ui.ctx());
+        }
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen {
@@ -1510,11 +1529,21 @@ impl super::ReviewApp {
             }
         }
         self.paint_nav_map(ui, area, &mut cmds);
+        self.paint_command_panel(ui, &mut cmds);
         for cmd in cmds {
-            if matches!(cmd, Cmd::ToggleZen) {
-                self.toggle_zen_mode(ui.ctx());
-            } else {
-                self.apply(cmd);
+            match cmd {
+                Cmd::ToggleZen => self.toggle_zen_mode(ui.ctx()),
+                Cmd::Palette(
+                    super::command_panel::CommandId::EnterZen
+                    | super::command_panel::CommandId::ExitZen,
+                ) => {
+                    self.toggle_zen_mode(ui.ctx());
+                }
+                Cmd::Palette(super::command_panel::CommandId::Exit) => {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Cmd::Palette(id) => self.apply_palette(id),
+                other => self.apply(other),
             }
         }
         self.schedule_pending_progress_repaints(ui.ctx());

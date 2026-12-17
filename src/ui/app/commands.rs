@@ -93,6 +93,28 @@ impl crate::ui::ReviewApp {
             Cmd::ToggleZenFullscreen => self.toggle_zen_fullscreen(),
             Cmd::NavKey(key) => self.apply_nav_key(key, self.frame_time),
             Cmd::NavG => self.apply_nav_g(self.frame_time),
+            Cmd::Palette(id) => self.apply_palette(id),
+        }
+    }
+
+    pub(super) fn apply_palette(&mut self, id: crate::ui::command_panel::CommandId) {
+        use crate::ui::command_panel::CommandId;
+        match id {
+            CommandId::OpenWorkspace => self.open_picker(),
+            CommandId::Refresh => self.refresh_if_open(),
+            CommandId::EnterZen | CommandId::ExitZen => self.toggle_zen_without_ctx(),
+            CommandId::EnterZenFullscreen | CommandId::ExitZenFullscreen => {
+                self.toggle_zen_fullscreen();
+            }
+            CommandId::FindInFile => self.open_find_here(),
+            CommandId::SearchProject => self.open_project_search(),
+            CommandId::ShowNotes | CommandId::HideNotes => {
+                self.note_flags.open = !self.note_flags.open;
+            }
+            CommandId::About => self.toggle_about(),
+            CommandId::InstallCli => self.apply_cli(crate::ui::CliAction::Open),
+            // The frame loop closes the window. This arm has no egui context.
+            CommandId::Exit => {}
         }
     }
 

@@ -668,6 +668,44 @@ pub(in crate::ui) fn hunk_line_for_view(
     }
 }
 
+/// Draws the command panel and turns an accepted row into a [`Cmd`].
+pub(in crate::ui) fn command_panel(
+    ui: &mut egui::Ui,
+    state: &mut crate::ui::command_panel::CommandPanelState,
+    props: &crate::ui::command_panel::CommandPanelProps<'_>,
+    cmds: &mut Vec<Cmd>,
+) {
+    let report = crate::ui::command_panel::show(ui, props);
+    for event in &report.events {
+        let crate::ui::command_panel::CommandPanelEvent::Accept(choice) = event else {
+            continue;
+        };
+        match choice {
+            crate::ui::command_panel::PanelChoice::File { path, placement } => {
+                cmds.push(Cmd::File {
+                    path: path.clone(),
+                    new_tab: opens_new_tab(*placement),
+                });
+            }
+            crate::ui::command_panel::PanelChoice::Diff { path, placement } => {
+                cmds.push(Cmd::Change {
+                    path: path.clone(),
+                    new_tab: opens_new_tab(*placement),
+                });
+            }
+            crate::ui::command_panel::PanelChoice::Command(id) => cmds.push(Cmd::Palette(*id)),
+        }
+    }
+    state.on_report(&report);
+}
+
+fn opens_new_tab(placement: crate::ui::command_panel::TabPlacement) -> bool {
+    match placement {
+        crate::ui::command_panel::TabPlacement::Current => false,
+        crate::ui::command_panel::TabPlacement::NewTab => true,
+    }
+}
+
 /// Scroll target for one hunk. `row` is a 1-based viewport row. `nav` and `side`
 /// highlight the active pane's line for `file_view`.
 pub(in crate::ui) fn hunk_reveal(
