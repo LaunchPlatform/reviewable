@@ -1336,8 +1336,9 @@ struct CodeState {
     /// Animated split width for this frame. `None` follows the layout being
     /// painted, so a direct `paint_center` call draws the resting panes.
     split_reveal: Option<f32>,
-    /// Pinned scope stack from the last frame. A wheel over it still scrolls the code.
-    sticky_rect: Option<egui::Rect>,
+    /// Pinned scope stacks from the last frame. A wheel over either still scrolls the code.
+    /// Index 0 is the only stack, or the left split pane. Index 1 is the right pane.
+    sticky_rects: [Option<egui::Rect>; 2],
 }
 
 struct JumpMotion {

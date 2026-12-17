@@ -39,6 +39,10 @@ enum DeletionClickOrigin {
     Foreign,
 }
 
+fn sticky_covers(rects: &[Option<egui::Rect>; 2], pos: egui::Pos2) -> bool {
+    rects.iter().flatten().any(|rect| rect.contains(pos))
+}
+
 impl crate::ui::ReviewApp {
     fn open_gutter_draft(&mut self) {
         let Some(drag) = self.gutter.take() else {
@@ -101,7 +105,7 @@ impl crate::ui::ReviewApp {
         let over_find = input.pos.is_some_and(|pos| self.find.covers_pointer(pos));
         let over_pins = input
             .pos
-            .is_some_and(|pos| self.code.sticky_rect.is_some_and(|rect| rect.contains(pos)));
+            .is_some_and(|pos| sticky_covers(&self.code.sticky_rects, pos));
         self.code.frame.suppress_press = over_toolbar || over_find || over_pins;
         if let Some(pos) = input.pos {
             let near_left =
@@ -325,8 +329,7 @@ impl crate::ui::ReviewApp {
     pub(in crate::ui) fn finish_frame_selection(&mut self, ctx: &egui::Context) {
         let input = pointer_frame(ctx);
         let over_pin_or_find = input.pos.is_some_and(|pos| {
-            self.code.sticky_rect.is_some_and(|rect| rect.contains(pos))
-                || self.find.covers_pointer(pos)
+            sticky_covers(&self.code.sticky_rects, pos) || self.find.covers_pointer(pos)
         });
         if input.button.pressed
             && !input.modifiers.jump

@@ -2,6 +2,7 @@
 
 use super::Story;
 use super::StoryState;
+use crate::ui::sticky_scope::StickyEdge;
 use crate::ui::sticky_scope::StickyScopeEvent;
 use crate::ui::sticky_scope::StickyScopeLine;
 use crate::ui::sticky_scope::StickyScopeProps;
@@ -53,6 +54,8 @@ impl StoryState for Fixture {
                 text_inset: 68.0,
                 row_height: 18.0,
                 avoid: None,
+                edge: StickyEdge::Scrollbar,
+                column_left: viewport.left(),
             },
         );
         if let Some(StickyScopeEvent::Activate { index }) = report.event {

@@ -15,10 +15,16 @@ pub(in crate::ui) struct StickyScopeLine<'a> {
 
 /// Screen Y where the stack starts: the top of the code viewport, or just
 /// below a find bar that covers that top edge.
+///
+/// `column_left` is the left edge of the whole code column. A split pane is
+/// only part of that column. The find bar is right-aligned in its pane, so
+/// measuring the gap from the pane would treat a normal bar as covering the
+/// top line and would pin the row under the bar.
 pub(in crate::ui) fn stack_screen_top(
     viewport: egui::Rect,
     avoid: Option<egui::Rect>,
     row_height: f32,
+    column_left: f32,
 ) -> f32 {
     let top = viewport.top();
     let Some(avoid) = avoid.filter(|rect| rect.intersects(viewport)) else {
@@ -26,12 +32,26 @@ pub(in crate::ui) fn stack_screen_top(
     };
     let stack = row_height * crate::count_f32(crate::scope_headers::MAX_STICKY_SCOPES);
     let overlaps = avoid.bottom() > top && avoid.top() < top + stack;
-    let beside = avoid.left() - viewport.left();
-    if overlaps && beside < 120.0 {
+    if overlaps && bar_covers_left(avoid, column_left) {
         top.max(avoid.bottom())
     } else {
         top
     }
+}
+
+/// The find bar starts close enough to the code column's left edge that the
+/// pins must move below it. A bar further right only shortens the pins.
+fn bar_covers_left(avoid: egui::Rect, column_left: f32) -> bool {
+    avoid.left() - column_left < 120.0
+}
+
+/// Right edge of one pin stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum StickyEdge {
+    /// Leave a gap so the pins do not cover the code scrollbar.
+    Scrollbar,
+    /// Use the pane edge. The scrollbar belongs to the other pane.
+    Pane,
 }
 
 /// Where the pins sit for one frame.
@@ -45,6 +65,10 @@ pub(in crate::ui) struct StickyScopeProps<'a> {
     pub row_height: f32,
     /// A toolbar that must remain visible above the pins.
     pub avoid: Option<egui::Rect>,
+    /// Whether this stack shares its right edge with the scrollbar.
+    pub edge: StickyEdge,
+    /// Left edge of the whole code column, for the find-bar overlap test.
+    pub column_left: f32,
 }
 
 /// The reviewer clicked a pin. `index` is into [`StickyScopeProps::lines`].
@@ -64,6 +88,15 @@ pub(in crate::ui) struct StickyScopeReport {
 
 const SCROLLBAR_GAP: f32 = 14.0;
 
+/// Foreground layer of the pin stack in this `Ui` scope.
+///
+/// The Zen highlight stroke is painted on this same layer, after the pins, so
+/// it sits on the frame without covering the Zen HUD. A new unregistered
+/// foreground layer is drawn after every area, including that HUD.
+pub(in crate::ui) fn pin_layer_id(scope: egui::Id) -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, scope.with("sticky-scopes"))
+}
+
 /// Paints the pins and reports a click. Nothing is drawn when `lines` is empty.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> StickyScopeReport {
     if props.lines.is_empty()
@@ -72,14 +105,22 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
     {
         return StickyScopeReport::default();
     }
-    let top = stack_screen_top(props.viewport, props.avoid, props.row_height);
+    let top = stack_screen_top(
+        props.viewport,
+        props.avoid,
+        props.row_height,
+        props.column_left,
+    );
     let height = props.row_height * crate::count_f32(props.lines.len());
     let bottom = (top + height).min(props.viewport.bottom());
-    let mut right = (props.viewport.right() - SCROLLBAR_GAP).max(props.viewport.left() + 1.0);
+    let mut right = props.viewport.right();
+    if props.edge == StickyEdge::Scrollbar {
+        right = (right - SCROLLBAR_GAP).max(props.viewport.left() + 1.0);
+    }
     if let Some(avoid) = props.avoid
         && avoid.intersects(props.viewport)
         && top < avoid.bottom()
-        && avoid.left() > props.viewport.left() + 120.0
+        && !bar_covers_left(avoid, props.column_left)
     {
         right = right.min(avoid.left() - 4.0);
     }
@@ -96,10 +137,15 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
         egui::pos2(props.viewport.left(), top),
         props.viewport.right_bottom(),
     );
-    egui::Area::new(ui.make_persistent_id("sticky-scopes"))
+    // The pin is already at `rect`. A fade would blank it for a moment when the
+    // stack first appears, and a constrain pass would slide it using last
+    // frame's size. The limit still clips the text.
+    egui::Area::new(pin_layer_id(ui.scope_id()).id)
         .order(egui::Order::Foreground)
         .fixed_pos(rect.left_top())
         .constrain_to(limit)
+        .constrain(false)
+        .fade_in(false)
         .movable(false)
         .interactable(true)
         .show(ui.ctx(), |ui| {

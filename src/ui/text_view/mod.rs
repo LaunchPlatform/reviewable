@@ -80,6 +80,8 @@ pub(super) const ROW_H: f32 = 18.0;
 pub(super) const GUTTER_W: f32 = 68.0;
 pub(super) const CODE_SIZE: f32 = 13.0;
 pub(super) const SPLIT_GAP: f32 = 6.0;
+/// Inside stroke of the Zen split-pane frame. Drawn over the pane edge.
+pub(super) const SPLIT_FOCUS_STROKE: f32 = 4.0;
 pub(super) const HOVER_PAD: f32 = 6.0;
 
 /// Whole code rows fitting inside `viewport`, or `None` when not yet measured.
@@ -114,7 +116,7 @@ pub(super) struct PaintEnv<'a> {
     nav_split_focus: Option<u8>,
     scroll: Option<crate::ui::ScrollRequest>,
     split_ratio: f32,
-    /// `0.0` hides the left pane. `1.0` is the resting split. Above `1.0` is the small settle past the end.
+    /// `0.0` hides the left pane. `1.0` is the resting split. The open stops there.
     split_reveal: f32,
     divider_drag: SplitDividerState,
     divider: &'a mut Option<egui::Rect>,
@@ -262,7 +264,7 @@ fn paint_center_body(
     match &session.center {
         Center::None => {
             env.code.viewport = None;
-            env.code.sticky_rect = None;
+            env.code.sticky_rects = sticky::no_pins();
             ui.label("Pick a changed file, or open one from the file list.");
             None
         }
@@ -275,7 +277,7 @@ fn paint_center_body(
         } => {
             if let Some(message) = crate::diff::empty_diff_message(parsed) {
                 env.code.viewport = None;
-                env.code.sticky_rect = None;
+                env.code.sticky_rects = sticky::no_pins();
                 ui.label(message);
                 paint_loose_notes(ui, *id, path, env);
                 return None;
@@ -390,7 +392,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         code.geoms.clear();
         code.deletion_marks.clear();
         code.viewport = None;
-        code.sticky_rect = None;
+        code.sticky_rects = sticky::no_pins();
         empty_state(ui);
         return None;
     };
@@ -518,7 +520,15 @@ fn update_diff_viewport(
             paint_split_grip(ui, viewport, divider_rect, x, env);
         }
         if let Some(side) = env.nav_split_focus {
-            paint_split_focus(ui, frame.pane(side));
+            let index = usize::from(side);
+            let pin = env.code.sticky_rects[index].map(|rect| {
+                // The pin area is opened under `push_id(side)`.
+                (
+                    rect,
+                    crate::ui::sticky_scope::pin_layer_id(ui.scope_id().with(side)),
+                )
+            });
+            paint_split_focus(ui, frame.pane(side), pin);
         }
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
@@ -574,14 +584,35 @@ fn paint_split_grip(
     }
 }
 
-fn paint_split_focus(ui: &egui::Ui, pane_rect: egui::Rect) {
-    ui.painter().rect_stroke(
+fn paint_split_focus(
+    ui: &egui::Ui,
+    pane_rect: egui::Rect,
+    pin: Option<(egui::Rect, egui::LayerId)>,
+) {
+    // The code panel is under the Zen HUD. A full-pane stroke on the pin's
+    // foreground layer would also paint across that HUD, because the pin area
+    // is kept above it. Redraw only the band the pin covers.
+    let panel = ui.painter().clone();
+    paint_focus_strokes(&panel, pane_rect);
+    let Some((pin_rect, layer)) = pin else {
+        return;
+    };
+    let band = egui::Rect::from_x_y_ranges(pane_rect.x_range(), pin_rect.y_range());
+    let painter = ui.ctx().layer_painter(layer).with_clip_rect(band);
+    paint_focus_strokes(&painter, pane_rect);
+}
+
+fn paint_focus_strokes(painter: &egui::Painter, pane_rect: egui::Rect) {
+    painter.rect_stroke(
         pane_rect,
-        4.0,
-        egui::Stroke::new(4.0, egui::Color32::from_rgba_unmultiplied(92, 162, 255, 42)),
+        SPLIT_FOCUS_STROKE,
+        egui::Stroke::new(
+            SPLIT_FOCUS_STROKE,
+            egui::Color32::from_rgba_unmultiplied(92, 162, 255, 42),
+        ),
         egui::StrokeKind::Inside,
     );
-    ui.painter().rect_stroke(
+    painter.rect_stroke(
         pane_rect,
         3.0,
         egui::Stroke::new(
@@ -658,12 +689,17 @@ fn pinned_diff_rect(
     highlights: DiffHighlights<'_>,
     env: &PaintEnv<'_>,
     cmds: &mut Vec<Cmd>,
-) -> Option<egui::Rect> {
+) -> sticky::PinStack {
     let body = if let Some(model) = unified {
         sticky::DiffBody::Unified(model)
     } else {
         sticky::DiffBody::Split(rows)
     };
+    let split = unified.is_none().then_some(sticky::SplitPins {
+        ratio: env.split_ratio,
+        reveal: env.split_reveal,
+        review_inset: env.gutter_extra,
+    });
     sticky::paint_diff_scopes(
         ui,
         layout,
@@ -678,6 +714,7 @@ fn pinned_diff_rect(
             new: highlights.new_side,
         },
         env.find_bar,
+        split,
         cmds,
     )
 }
@@ -707,10 +744,11 @@ pub(super) fn show_diff(
         if stale {
             *env.open_deletion = None;
         }
-        env.gutter_extra = deletion_gutter_extra(ui, model);
-    } else {
-        env.gutter_extra = 0.0;
     }
+    env.gutter_extra = deletions::review_gutter_inset(
+        deletion_gutter_extra(ui, &cache.unified),
+        split.then_some(env.split_reveal),
+    );
     let (layout_kind, mapped) = if split {
         (super::LayoutKind::Split, &cache.mapped_split)
     } else {
@@ -743,7 +781,7 @@ pub(super) fn show_diff(
         },
         CodeWheel {
             hover_bar: env.hover_bar,
-            sticky: env.code.sticky_rect,
+            sticky: env.code.sticky_rects,
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| {
@@ -760,7 +798,7 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
-    env.code.sticky_rect = pinned_diff_rect(
+    env.code.sticky_rects = pinned_diff_rect(
         ui,
         &layout,
         offset,
@@ -921,7 +959,7 @@ pub(super) fn show_file(
         },
         CodeWheel {
             hover_bar: env.hover_bar,
-            sticky: env.code.sticky_rect,
+            sticky: env.code.sticky_rects,
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| match placed.strip {
@@ -948,16 +986,19 @@ pub(super) fn show_file(
         },
     );
     remember_scroll(env.code, viewport, offset);
-    env.code.sticky_rect = sticky::paint_file_scopes(
-        ui,
-        &layout,
-        offset,
-        viewport,
-        &scopes.file,
-        colored,
-        env.find_bar,
-        cmds,
-    );
+    env.code.sticky_rects = [
+        sticky::paint_file_scopes(
+            ui,
+            &layout,
+            offset,
+            viewport,
+            &scopes.file,
+            colored,
+            env.find_bar,
+            cmds,
+        ),
+        None,
+    ];
     if let Some(viewport) = viewport {
         *env.find_frame = Some(PaneFrame::unified(viewport));
     }
@@ -1224,22 +1265,20 @@ pub(super) fn split_left_width(inner: f32, ratio: f32) -> f32 {
 /// How long the left pane takes to open or close.
 pub(super) const SPLIT_REVEAL_SECS: f32 = 0.38;
 
-/// Ease-out with a small overshoot.
+/// Ease-out that arrives at the resting width and does not pass it.
 ///
-/// Fast at the start, then a short settle past the end. `c1` is `1.4`, so the
-/// peak is about `1.07`. A larger overshoot reads as a bounce.
-fn lively_ease(t: f32) -> f32 {
-    const C1: f32 = 1.4;
-    const C3: f32 = C1 + 1.0;
+/// Fast at the start, then a settle onto the end. The pane stops at the
+/// resting split instead of traveling past it and coming back.
+fn open_ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    let f = t - 1.0;
-    1.0 + C3 * f * f * f + C1 * f * f
+    let remaining = 1.0 - t;
+    1.0 - remaining * remaining * remaining * remaining
 }
 
 /// Ease-out that arrives at the end and does not pass it.
 ///
-/// The open curve settles past the resting width. On a close that same curve
-/// crosses zero early, and the gap clamps shut for the rest of the move.
+/// A close that ran past zero would clamp the gap shut early and hold it
+/// there for the rest of the move.
 fn close_ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let remaining = 1.0 - t;
@@ -1259,8 +1298,8 @@ enum RevealPhase {
 
 /// How far the left split pane has opened.
 ///
-/// `0.0` is closed. `1.0` is the resting split. The curve runs a little past
-/// `1.0` and settles, and a reverse starts from the width already on screen.
+/// `0.0` is closed. `1.0` is the resting split. The open stops on that width,
+/// and a reverse starts from the width already on screen.
 /// The first [`Self::advance`] snaps to the target so a view that is already
 /// split does not play the expand.
 #[derive(Clone, Copy, Debug, Default)]
@@ -1343,7 +1382,7 @@ impl SplitReveal {
         let eased = if target < from {
             close_ease(super::kit::narrow_f32(t))
         } else {
-            lively_ease(super::kit::narrow_f32(t))
+            open_ease(super::kit::narrow_f32(t))
         };
         from + (target - from) * eased
     }

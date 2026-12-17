@@ -68,7 +68,7 @@ pub(super) fn toolbar_scroll_offset(
 #[derive(Clone, Copy)]
 pub(super) struct CodeWheel {
     pub(super) hover_bar: Option<egui::Rect>,
-    /// Pinned scope stack from the previous frame.
-    pub(super) sticky: Option<egui::Rect>,
+    /// Pinned scope stacks from the previous frame. A wheel over either still scrolls.
+    pub(super) sticky: [Option<egui::Rect>; 2],
     pub(super) prior_viewport: Option<egui::Rect>,
 }
