@@ -520,7 +520,15 @@ fn update_diff_viewport(
             paint_split_grip(ui, viewport, divider_rect, x, env);
         }
         if let Some(side) = env.nav_split_focus {
-            paint_split_focus(ui, frame.pane(side));
+            let index = usize::from(side);
+            let pin = env.code.sticky_rects[index].map(|rect| {
+                // The pin area is opened under `push_id(side)`.
+                (
+                    rect,
+                    crate::ui::sticky_scope::pin_layer_id(ui.scope_id().with(side)),
+                )
+            });
+            paint_split_focus(ui, frame.pane(side), pin);
         }
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
@@ -576,14 +584,25 @@ fn paint_split_grip(
     }
 }
 
-fn paint_split_focus(ui: &egui::Ui, pane_rect: egui::Rect) {
-    // The pin is a Foreground area and fills the pane edge. This painter is
-    // not an area, so egui draws it after those areas. The stroke stays on
-    // the frame without opening a gap between the pin and the pane.
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        ui.scope_id().with("split-focus"),
-    ));
+fn paint_split_focus(
+    ui: &egui::Ui,
+    pane_rect: egui::Rect,
+    pin: Option<(egui::Rect, egui::LayerId)>,
+) {
+    // The code panel is under the Zen HUD. A full-pane stroke on the pin's
+    // foreground layer would also paint across that HUD, because the pin area
+    // is kept above it. Redraw only the band the pin covers.
+    let panel = ui.painter().clone();
+    paint_focus_strokes(&panel, pane_rect);
+    let Some((pin_rect, layer)) = pin else {
+        return;
+    };
+    let band = egui::Rect::from_x_y_ranges(pane_rect.x_range(), pin_rect.y_range());
+    let painter = ui.ctx().layer_painter(layer).with_clip_rect(band);
+    paint_focus_strokes(&painter, pane_rect);
+}
+
+fn paint_focus_strokes(painter: &egui::Painter, pane_rect: egui::Rect) {
     painter.rect_stroke(
         pane_rect,
         SPLIT_FOCUS_STROKE,
