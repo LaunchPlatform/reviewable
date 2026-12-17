@@ -99,32 +99,32 @@ Caption: Left the file? Step back, step forward, or pick the file.
 
 ```timeline
 id: jump-history
-duration_s: 11.6
+duration_s: 10.4
 feature: jump-history
 screenshot: 05-jump-history.png
-still_at: 11.3
+still_at: 10.0
 name: Back and forward
 caption: Left the file? Step back, step forward, or pick the file.
-move: 0.30 110 631
-click: 0.70 110 631
-move: 3.20 298 38
-click: 3.60 298 38
-move: 5.80 351 38
-click: 6.20 351 38
-move: 8.00 321 38
-click: 8.40 321 38
-extra: 05-history-menu.png 9.00
-move: 9.30 420 111
-click: 9.80 420 111
-move: 10.15 1808 321
-click: 10.50 1808 321
+move: 0.25 110 631
+click: 0.60 110 631
+move: 2.50 298 38
+click: 2.90 298 38
+move: 4.70 351 38
+click: 5.10 351 38
+move: 6.70 321 38
+click: 7.10 321 38
+extra: 05-history-menu.png 7.60
+move: 7.90 420 111
+click: 8.30 420 111
+move: 8.80 1808 321
+click: 9.15 1808 321
 ```
 
 ## Scene zen-nav
 
 The viewer sees the Zen button in the top bar. The producer presses Alt+Z, which is the shortcut printed on that button. The button reads Zen with a dot, and the floating nav map appears at the bottom center. The map is the product's own key hints. The producer also draws the pressed key in the corner so the chord stays readable.
 
-The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by about two seconds so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L. The still is this keyboard view, before fullscreen.
+The map starts at the File level. J moves to the next changed file. K moves back. L drills into the current hunk. Each key is followed by a pause so the map or the view can be seen before the next key. The overlay shows Alt+Z, then J, then K, then L. The still is this keyboard view, before fullscreen.
 
 H steps out to the parent level. This scene does not press H.
 
@@ -134,16 +134,16 @@ Caption: Navigate through code changes like a piece of cake, without touching th
 
 ```timeline
 id: zen-nav
-duration_s: 7.4
+duration_s: 6.6
 feature: zen-nav
 screenshot: 04-zen-nav.png
-still_at: 6.6
+still_at: 5.8
 name: Zen mode
 caption: Navigate through code changes like a piece of cake, without touching the mouse.
-key: 0.4 Alt+Z
-key: 2.2 J
-key: 4.0 K
-key: 5.8 L
+key: 0.3 Alt+Z
+key: 1.8 J
+key: 3.3 K
+key: 4.8 L
 ```
 
 ## Scene zen-fullscreen
@@ -189,25 +189,27 @@ move: 0.4 602 580
 
 ## Scene references
 
-The pointer is already on the parameter `title`. The producer clicks References on the toolbar above that name. Explain replaces the call diagram with the uses of that binding. The list is `src/main.rs` only. `header`'s `title` and the closure's `title` are other bindings, so they are not rows. The producer clicks the `ui.label(title)` row. The editor jumps to that use and selects the name. The list stays open. The next scene pins a color on that same binding.
+The pointer is already on the parameter `title`. The producer clicks References on the toolbar above that name. Explain replaces the call diagram with the uses of that binding. The column is too narrow to read those lines, so the producer drags its left edge left until each use is a full line. The list is `src/main.rs` only. `header`'s `title` and the closure's `title` are other bindings, so they are not rows. The producer clicks the `ui.label(title)` row. The editor jumps to that use and selects the name. The list stays open. The edge is dragged back before the color scene, so later clicks keep their places. The next scene pins a color on that same binding.
 
-The feature is the references list. No keys are pressed. The still is the list after the jump.
+The feature is the references list. No keys are pressed. The still is the widened list after the jump.
 
 Caption: Every use of this name, in one list. Click a row and land on it.
 
 ```timeline
 id: references
-duration_s: 5.6
+duration_s: 8.8
 feature: references
 screenshot: 06-references.png
-still_at: 3.8
+still_at: 5.8
 name: References
 caption: Every use of this name, in one list. Click a row and land on it.
 move: 0.2 630 552
 click: 0.5 630 552
-extra: 06-references-list.png 1.8
-move: 2.2 1720 197
-click: 2.6 1720 197
+drag: 1.2 1560 480 980 480
+extra: 06-references-list.png 3.2
+move: 4.0 1200 197
+click: 4.4 1200 197
+drag: 6.8 980 480 1560 480
 ```
 
 ## Scene color-labels
@@ -224,26 +226,26 @@ Caption: Pin a color on the name you care about. It stays with that symbol while
 
 ```timeline
 id: color-labels
-duration_s: 8.2
+duration_s: 7.0
 feature: color-labels
 screenshot: 07-color-labels.png
-still_at: 7.8
+still_at: 6.8
 name: Pin a color
 caption: It stays on that symbol while you scroll.
 right_click: 0.3 602 580
-extra: 07-keep-highlight-menu.png 0.9
-click: 1.4 716 715
-right_click: 3.0 700 580
-click: 3.6 834 715
-move: 4.1 320 460
-scroll: 5.2 down 700 420
-scroll: 5.5 down 700 420
-scroll: 5.8 down 700 420
-scroll: 6.1 down 700 420
-scroll: 6.6 up 700 420
-scroll: 6.9 up 700 420
-scroll: 7.2 up 700 420
-scroll: 7.5 up 700 420
+extra: 07-keep-highlight-menu.png 0.8
+click: 1.2 716 715
+right_click: 2.6 700 580
+click: 3.2 834 715
+move: 3.6 320 460
+scroll: 4.4 down 700 420
+scroll: 4.7 down 700 420
+scroll: 5.0 down 700 420
+scroll: 5.3 down 700 420
+scroll: 5.8 up 700 420
+scroll: 6.1 up 700 420
+scroll: 6.4 up 700 420
+scroll: 6.7 up 700 420
 ```
 
 ## Scene minimap

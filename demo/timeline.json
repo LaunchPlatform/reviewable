@@ -87,73 +87,73 @@
     {
       "actions": [
         {
-          "at_s": 11.700000000000001,
+          "at_s": 11.65,
           "kind": "move",
           "x": 110,
           "y": 631
         },
         {
-          "at_s": 12.1,
+          "at_s": 12.0,
           "kind": "click",
           "x": 110,
           "y": 631
         },
         {
-          "at_s": 14.600000000000001,
+          "at_s": 13.9,
           "kind": "move",
           "x": 298,
           "y": 38
         },
         {
-          "at_s": 15.0,
+          "at_s": 14.3,
           "kind": "click",
           "x": 298,
           "y": 38
         },
         {
-          "at_s": 17.2,
+          "at_s": 16.1,
           "kind": "move",
           "x": 351,
           "y": 38
         },
         {
-          "at_s": 17.6,
+          "at_s": 16.5,
           "kind": "click",
           "x": 351,
           "y": 38
         },
         {
-          "at_s": 19.4,
+          "at_s": 18.1,
           "kind": "move",
           "x": 321,
           "y": 38
         },
         {
-          "at_s": 19.8,
+          "at_s": 18.5,
           "kind": "click",
           "x": 321,
           "y": 38
         },
         {
-          "at_s": 20.700000000000003,
+          "at_s": 19.3,
           "kind": "move",
           "x": 420,
           "y": 111
         },
         {
-          "at_s": 21.200000000000003,
+          "at_s": 19.700000000000003,
           "kind": "click",
           "x": 420,
           "y": 111
         },
         {
-          "at_s": 21.55,
+          "at_s": 20.200000000000003,
           "kind": "move",
           "x": 1808,
           "y": 321
         },
         {
-          "at_s": 21.9,
+          "at_s": 20.55,
           "kind": "click",
           "x": 1808,
           "y": 321
@@ -161,10 +161,10 @@
       ],
       "caption": "Left the file? Step back, step forward, or pick the file.",
       "card": false,
-      "duration_s": 11.6,
+      "duration_s": 10.4,
       "extras": [
         {
-          "at_s": 20.4,
+          "at_s": 19.0,
           "filename": "05-history-menu.png"
         }
       ],
@@ -174,62 +174,62 @@
       "name": "Back and forward",
       "screenshot": "05-jump-history.png",
       "start_s": 11.4,
-      "still_at_s": 22.700000000000003
+      "still_at_s": 21.4
     },
     {
       "actions": [
         {
-          "at_s": 23.4,
+          "at_s": 22.1,
           "key": "Alt+Z",
           "kind": "key"
         },
         {
-          "at_s": 25.2,
+          "at_s": 23.6,
           "key": "J",
           "kind": "key"
         },
         {
-          "at_s": 27.0,
+          "at_s": 25.1,
           "key": "K",
           "kind": "key"
         },
         {
-          "at_s": 28.8,
+          "at_s": 26.6,
           "key": "L",
           "kind": "key"
         }
       ],
       "caption": "Navigate through code changes like a piece of cake, without touching the mouse.",
       "card": false,
-      "duration_s": 7.4,
+      "duration_s": 6.6,
       "extras": [],
       "feature": "zen-nav",
       "id": "zen-nav",
       "intro": false,
       "name": "Zen mode",
       "screenshot": "04-zen-nav.png",
-      "start_s": 23.0,
-      "still_at_s": 29.6
+      "start_s": 21.8,
+      "still_at_s": 27.6
     },
     {
       "actions": [
         {
-          "at_s": 30.599999999999998,
+          "at_s": 28.599999999999998,
           "key": "F",
           "kind": "key"
         },
         {
-          "at_s": 32.0,
+          "at_s": 30.0,
           "key": "Tab",
           "kind": "key"
         },
         {
-          "at_s": 34.199999999999996,
+          "at_s": 32.199999999999996,
           "key": "Shift+Tab",
           "kind": "key"
         },
         {
-          "at_s": 35.6,
+          "at_s": 33.6,
           "key": "F",
           "kind": "key"
         }
@@ -243,13 +243,13 @@
       "intro": false,
       "name": "Zen fullscreen",
       "screenshot": "04-zen-fullscreen.png",
-      "start_s": 30.4,
-      "still_at_s": 33.199999999999996
+      "start_s": 28.4,
+      "still_at_s": 31.2
     },
     {
       "actions": [
         {
-          "at_s": 37.4,
+          "at_s": 35.4,
           "kind": "move",
           "x": 602,
           "y": 580
@@ -264,42 +264,58 @@
       "intro": false,
       "name": "Highlight a variable",
       "screenshot": "06-variable-hover.png",
-      "start_s": 37.0,
-      "still_at_s": 39.2
+      "start_s": 35.0,
+      "still_at_s": 37.2
     },
     {
       "actions": [
         {
-          "at_s": 40.400000000000006,
+          "at_s": 38.400000000000006,
           "kind": "move",
           "x": 630,
           "y": 552
         },
         {
-          "at_s": 40.7,
+          "at_s": 38.7,
           "kind": "click",
           "x": 630,
           "y": 552
         },
         {
-          "at_s": 42.400000000000006,
+          "at_s": 39.400000000000006,
+          "kind": "drag",
+          "x": 1560,
+          "x2": 980,
+          "y": 480,
+          "y2": 480
+        },
+        {
+          "at_s": 42.2,
           "kind": "move",
-          "x": 1720,
+          "x": 1200,
           "y": 197
         },
         {
-          "at_s": 42.800000000000004,
+          "at_s": 42.6,
           "kind": "click",
-          "x": 1720,
+          "x": 1200,
           "y": 197
+        },
+        {
+          "at_s": 45.0,
+          "kind": "drag",
+          "x": 980,
+          "x2": 1560,
+          "y": 480,
+          "y2": 480
         }
       ],
       "caption": "Every use of this name, in one list. Click a row and land on it.",
       "card": false,
-      "duration_s": 5.6,
+      "duration_s": 8.8,
       "extras": [
         {
-          "at_s": 42.0,
+          "at_s": 41.400000000000006,
           "filename": "06-references-list.png"
         }
       ],
@@ -308,92 +324,92 @@
       "intro": false,
       "name": "References",
       "screenshot": "06-references.png",
-      "start_s": 40.2,
+      "start_s": 38.2,
       "still_at_s": 44.0
     },
     {
       "actions": [
         {
-          "at_s": 46.1,
+          "at_s": 47.3,
           "kind": "right_click",
           "x": 602,
           "y": 580
         },
         {
-          "at_s": 47.2,
+          "at_s": 48.2,
           "kind": "click",
           "x": 716,
           "y": 715
         },
         {
-          "at_s": 48.800000000000004,
+          "at_s": 49.6,
           "kind": "right_click",
           "x": 700,
           "y": 580
         },
         {
-          "at_s": 49.400000000000006,
+          "at_s": 50.2,
           "kind": "click",
           "x": 834,
           "y": 715
         },
         {
-          "at_s": 49.900000000000006,
+          "at_s": 50.6,
           "kind": "move",
           "x": 320,
           "y": 460
         },
         {
-          "at_s": 51.00000000000001,
+          "at_s": 51.4,
           "direction": "down",
           "kind": "scroll",
           "x": 700,
           "y": 420
         },
         {
-          "at_s": 51.300000000000004,
+          "at_s": 51.7,
           "direction": "down",
           "kind": "scroll",
           "x": 700,
           "y": 420
         },
         {
-          "at_s": 51.6,
+          "at_s": 52.0,
           "direction": "down",
           "kind": "scroll",
           "x": 700,
           "y": 420
         },
         {
-          "at_s": 51.900000000000006,
+          "at_s": 52.3,
           "direction": "down",
           "kind": "scroll",
           "x": 700,
           "y": 420
         },
         {
-          "at_s": 52.400000000000006,
+          "at_s": 52.8,
           "direction": "up",
           "kind": "scroll",
           "x": 700,
           "y": 420
         },
         {
-          "at_s": 52.7,
+          "at_s": 53.1,
           "direction": "up",
           "kind": "scroll",
           "x": 700,
           "y": 420
         },
         {
-          "at_s": 53.00000000000001,
+          "at_s": 53.4,
           "direction": "up",
           "kind": "scroll",
           "x": 700,
           "y": 420
         },
         {
-          "at_s": 53.300000000000004,
+          "at_s": 53.7,
           "direction": "up",
           "kind": "scroll",
           "x": 700,
@@ -402,10 +418,10 @@
       ],
       "caption": "It stays on that symbol while you scroll.",
       "card": false,
-      "duration_s": 8.2,
+      "duration_s": 7.0,
       "extras": [
         {
-          "at_s": 46.7,
+          "at_s": 47.8,
           "filename": "07-keep-highlight-menu.png"
         }
       ],
@@ -414,8 +430,8 @@
       "intro": false,
       "name": "Pin a color",
       "screenshot": "07-color-labels.png",
-      "start_s": 45.800000000000004,
-      "still_at_s": 53.6
+      "start_s": 47.0,
+      "still_at_s": 53.8
     },
     {
       "actions": [

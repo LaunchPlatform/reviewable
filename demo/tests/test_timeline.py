@@ -102,6 +102,6 @@ def test_zen_keys_are_the_overlay_inputs(tmp_path):
 def test_unknown_key_and_escaped_screenshot_name_are_rejected():
     text = (ROOT / "scenes.md").read_text(encoding="utf-8")
     with pytest.raises(ScriptError):
-        parse_script(text.replace("key: 0.4 Alt+Z", "key: 0.4 Alt+Q"))
+        parse_script(text.replace("key: 0.3 Alt+Z", "key: 0.3 Alt+Q"))
     with pytest.raises(ScriptError):
         parse_script(text.replace("02-call-path.png", "../02-call-path.png", 1))
