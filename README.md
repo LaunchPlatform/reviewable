@@ -11,7 +11,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
-- **Zen fullscreen.** F fills the screen. Tab opens the two panes, and they stay until you switch back.
+- **Zen fullscreen.** F fills the screen and keeps the explain column. Tab opens the two panes, and they stay until you switch back.
 - **Back and forward.** Each tab keeps its own history.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.

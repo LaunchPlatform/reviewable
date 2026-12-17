@@ -28,12 +28,39 @@ pub(super) enum ExplainColumn {
     Expanded,
 }
 
-/// Give the center diff/file column the entire viewport width during Zen Fullscreen.
-pub(super) fn zen_fullscreen_widths(total: f32) -> ColumnWidths {
+/// Zen Fullscreen hides the left sidebar. Explain keeps its open, collapsed, or
+/// expanded width, and the code column takes what remains.
+pub(super) fn zen_fullscreen_widths(
+    total: f32,
+    explain_pref: f32,
+    explain: ExplainColumn,
+) -> ColumnWidths {
+    let total = total.max(0.0);
+    if matches!(explain, ExplainColumn::Expanded) {
+        return ColumnWidths {
+            left: 0.0,
+            center: 0.0,
+            right: total,
+        };
+    }
+    let mut left = 0.0;
+    let mut right = if matches!(explain, ExplainColumn::Open) {
+        explain_pref.max(EXPLAIN_MIN)
+    } else {
+        EXPLAIN_COLLAPSED.min(total)
+    };
+    // Negative until Explain gives width back, matching the three-column layout.
+    let mut center = total - right;
+    if matches!(explain, ExplainColumn::Open) && center < CENTER_MIN {
+        let from_right = (CENTER_MIN - center).min((right - EXPLAIN_MIN).max(0.0));
+        right -= from_right;
+        center += from_right;
+    }
+    fit_columns(total, &mut left, &mut center, &mut right);
     ColumnWidths {
-        left: 0.0,
-        center: total.max(0.0),
-        right: 0.0,
+        left,
+        center,
+        right,
     }
 }
 
@@ -215,18 +242,40 @@ mod tests {
     }
 
     #[test]
-    fn zen_fullscreen_gives_center_full_width_with_no_sidebars() {
+    fn zen_fullscreen_hides_the_left_sidebar_and_keeps_explain() {
         let total = 1680.0;
-        let full = super::zen_fullscreen_widths(total);
-        assert!(full.left < 1.0);
-        assert!((full.center - total).abs() < 1.0);
-        assert!(full.right < 1.0);
+        let open = super::zen_fullscreen_widths(total, 360.0, ExplainColumn::Open);
+        assert!(open.left < 1.0);
+        assert!((open.right - 360.0).abs() < 1.0);
+        assert!((open.center - (total - 360.0)).abs() < 1.0);
         let area = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(total, 800.0));
-        let rects = super::column_rects(area, &full);
+        let rects = super::column_rects(area, &open);
         assert!(rects.center.left() <= area.left() + 0.5);
-        assert!(rects.center.right() >= area.right() - 0.5);
+        assert!((rects.right.left() - (total - 360.0)).abs() < 1.0);
+        assert!(rects.right.right() >= area.right() - 0.5);
         assert!(rects.left.width() < 0.5);
-        assert!(rects.right.width() < 0.5);
+        assert!(!super::areas_overlap(rects.center, rects.right));
+
+        let collapsed = super::zen_fullscreen_widths(total, 360.0, ExplainColumn::Collapsed);
+        assert!(collapsed.left < 1.0);
+        assert!((collapsed.right - super::EXPLAIN_COLLAPSED).abs() < 1.0);
+        assert!((collapsed.left + collapsed.center + collapsed.right - total).abs() < 0.01);
+
+        let expanded = super::zen_fullscreen_widths(total, 360.0, ExplainColumn::Expanded);
+        assert!(expanded.left < 1.0);
+        assert!(expanded.center < 1.0);
+        assert!((expanded.right - total).abs() < 1.0);
+
+        let wide = super::zen_fullscreen_widths(total, 5000.0, ExplainColumn::Open);
+        assert!(wide.left < 1.0);
+        assert!(wide.center >= super::CENTER_MIN - 0.5);
+        assert!(wide.right >= super::EXPLAIN_MIN - 0.5);
+        assert!((wide.left + wide.center + wide.right - total).abs() < 0.01);
+
+        let narrow = super::zen_fullscreen_widths(200.0, 360.0, ExplainColumn::Open);
+        assert!(narrow.left < 1.0);
+        assert!(narrow.center >= 0.0 && narrow.right >= 0.0);
+        assert!((narrow.left + narrow.center + narrow.right - 200.0).abs() < 0.01);
     }
 
     #[test]

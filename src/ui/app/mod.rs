@@ -242,7 +242,7 @@ impl super::ReviewApp {
                     && ui
                         .button("Fullscreen")
                         .on_hover_text(
-                            "Enter Zen Fullscreen — the window shows only the code (F)",
+                            "Enter Zen Fullscreen — hide the left sidebar and keep Explain next to the code (F)",
                         )
                         .clicked()
                 {
@@ -963,6 +963,31 @@ impl super::ReviewApp {
             })
     }
 
+    fn explain_column(&self) -> layout::ExplainColumn {
+        if self.explain_ui.open && self.explain_ui.expanded {
+            layout::ExplainColumn::Expanded
+        } else if self.explain_ui.open {
+            layout::ExplainColumn::Open
+        } else {
+            layout::ExplainColumn::Collapsed
+        }
+    }
+
+    /// Code column while Zen Fullscreen is active. The exit chip and the progress
+    /// pill anchor here so they sit on the code, not on top of Explain. When Explain
+    /// is expanded it covers the window, and the anchor is the whole area.
+    fn zen_fullscreen_anchor(&self, area: egui::Rect) -> egui::Rect {
+        if let Some(explain_x) = self.explain_handle_x
+            && explain_x - area.left() > 8.0
+        {
+            return egui::Rect::from_min_max(area.left_top(), egui::pos2(explain_x, area.bottom()));
+        }
+        let widths =
+            layout::zen_fullscreen_widths(area.width(), self.explain_width, self.explain_column());
+        let center = column_rects(area, &widths).center;
+        if center.width() > 8.0 { center } else { area }
+    }
+
     fn paint_columns(
         &mut self,
         ui: &mut egui::Ui,
@@ -972,54 +997,47 @@ impl super::ReviewApp {
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
     ) -> Option<super::IdentHit> {
-        if self.is_zen_fullscreen() {
-            let widths = layout::zen_fullscreen_widths(area.width());
-            let rects = column_rects(area, &widths);
-            self.left_handle_x = area.left();
-            self.explain_handle_x = None;
-            self.global_search.input_focused = false;
-            self.occurrence = None;
-            let (hit, _) =
-                self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds);
-            ui.advance_cursor_after_rect(area);
-            return hit;
-        }
-        let explain = if self.explain_ui.open && self.explain_ui.expanded {
-            layout::ExplainColumn::Expanded
-        } else if self.explain_ui.open {
-            layout::ExplainColumn::Open
+        let explain = self.explain_column();
+        let zen_fullscreen = self.is_zen_fullscreen();
+        let widths = if zen_fullscreen {
+            layout::zen_fullscreen_widths(area.width(), self.explain_width, explain)
         } else {
-            layout::ExplainColumn::Collapsed
+            column_widths(
+                area.width(),
+                self.sidebar_width,
+                self.explain_width,
+                explain,
+            )
         };
-        let widths = column_widths(
-            area.width(),
-            self.sidebar_width,
-            self.explain_width,
-            explain,
-        );
         let rects = column_rects(area, &widths);
-        self.left_handle_x = rects.left.right();
+        self.left_handle_x = if zen_fullscreen {
+            area.left()
+        } else {
+            rects.left.right()
+        };
         self.explain_handle_x = if self.explain_ui.open && !self.explain_ui.expanded {
             Some(rects.right.left())
         } else {
             None
         };
         self.global_search.input_focused = false;
-        column_ui(ui, rects.left, "col-files", |ui| {
-            let focus = events::sidebar(
-                ui,
-                self.side_tab,
-                self.git_split_ratio,
-                self.session.as_ref(),
-                &self.global_search,
-                self.search_wait.as_ref(),
-                cmds,
-            );
-            if focus.took_search_focus {
-                self.global_search.focus = super::global_search::FocusRequest::None;
-            }
-            self.global_search.input_focused = focus.search_input_focused;
-        });
+        if !zen_fullscreen {
+            column_ui(ui, rects.left, "col-files", |ui| {
+                let focus = events::sidebar(
+                    ui,
+                    self.side_tab,
+                    self.git_split_ratio,
+                    self.session.as_ref(),
+                    &self.global_search,
+                    self.search_wait.as_ref(),
+                    cmds,
+                );
+                if focus.took_search_focus {
+                    self.global_search.focus = super::global_search::FocusRequest::None;
+                }
+                self.global_search.input_focused = focus.search_input_focused;
+            });
+        }
         let (hit, editor_symbol) =
             self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds);
         let mut node_hover = None;
@@ -1193,13 +1211,17 @@ impl super::ReviewApp {
         rects: &layout::ColumnRects,
     ) {
         let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+        let zen_fullscreen = self.is_zen_fullscreen();
         if !self.explain_ui.expanded {
-            ui.painter()
-                .vline(rects.left.right(), area.y_range(), stroke);
+            if !zen_fullscreen {
+                ui.painter()
+                    .vline(rects.left.right(), area.y_range(), stroke);
+            }
             ui.painter()
                 .vline(rects.right.left(), area.y_range(), stroke);
         }
-        if !self.explain_ui.expanded
+        if !zen_fullscreen
+            && !self.explain_ui.expanded
             && let Some(x) = column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
         {
             self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
@@ -1209,7 +1231,8 @@ impl super::ReviewApp {
             && let Some(x) =
                 column_drag(ui, "handle-explain", handle_rect(rects.right.left(), area))
         {
-            let max_explain = (area.width() - LEFT_MIN - CENTER_MIN).max(EXPLAIN_MIN);
+            let side = if zen_fullscreen { 0.0 } else { LEFT_MIN };
+            let max_explain = (area.width() - side - CENTER_MIN).max(EXPLAIN_MIN);
             self.explain_width = clamp_width(area.right() - x, EXPLAIN_MIN, max_explain);
         }
         ui.advance_cursor_after_rect(area);
@@ -1478,9 +1501,10 @@ impl super::ReviewApp {
         let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
-            Self::paint_zen_fullscreen_chip(ui, area, &mut cmds);
+            let anchor = self.zen_fullscreen_anchor(area);
+            Self::paint_zen_fullscreen_chip(ui, anchor, &mut cmds);
             if let Some(progress) = self.active_background_progress() {
-                events::overlay_progress(ui, area, &progress, &mut cmds);
+                events::overlay_progress(ui, anchor, &progress, &mut cmds);
             }
         }
         self.paint_nav_map(ui, area, &mut cmds);

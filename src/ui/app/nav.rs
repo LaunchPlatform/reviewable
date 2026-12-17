@@ -565,7 +565,8 @@ impl crate::ui::ReviewApp {
     }
 
     /// True while optional Zen Fullscreen is active (native monitor fullscreen hiding the top
-    /// bar, sidebars, file tabs, history buttons, and the hunk bar, leaving the code).
+    /// bar, the left sidebar, file tabs, history buttons, and the hunk bar). The explain
+    /// column keeps its open, collapsed, or expanded width.
     pub(super) fn is_zen_fullscreen(&self) -> bool {
         self.session.is_some()
             && self.nav_mode == NavMode::Zen
@@ -1046,8 +1047,8 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Paints a compact floating exit pill in the upper-right corner while Zen Fullscreen
-    /// shows only the code.
+    /// Paints a compact floating exit pill at the upper-right of the code column while
+    /// Zen Fullscreen is active, so it does not cover the explain column.
     pub(super) fn paint_zen_fullscreen_chip(
         ui: &mut egui::Ui,
         area: egui::Rect,
@@ -2748,19 +2749,27 @@ mod tests {
             "right Explain sidebar visible before fullscreen"
         );
 
-        // Enter Zen Fullscreen: top bar, left sidebar, and right sidebar hide; state preserved.
+        // Enter Zen Fullscreen: top bar and left sidebar hide. Explain stays at its width.
         app.toggle_zen_fullscreen();
         assert!(app.is_zen_fullscreen());
         let mut output = ctx.run_ui(input.clone(), |ui| app.paint_ui(ui));
+        let full_text = painted_text(&output);
         output.textures_delta.clear();
         assert!(
             app.left_handle_x <= 1.0,
             "left sidebar hidden in Zen Fullscreen: {}",
             app.left_handle_x
         );
-        assert_eq!(
-            app.explain_handle_x, None,
-            "right Explain sidebar hidden in Zen Fullscreen"
+        let explain_x = app
+            .explain_handle_x
+            .expect("Explain column stays visible in Zen Fullscreen");
+        assert!(
+            (explain_x - (1280.0 - 370.0)).abs() < 2.0,
+            "Explain keeps its width, divider at {explain_x}"
+        );
+        assert!(
+            full_text.iter().any(|text| text == "Explain"),
+            "Explain column is painted in Zen Fullscreen, got {full_text:?}"
         );
         assert!(app.explain_ui.open, "Explain open state preserved");
         assert!((app.sidebar_width - 290.0).abs() < f32::EPSILON);
@@ -2854,6 +2863,10 @@ mod tests {
         assert!(
             full.iter().any(|text| text == "region 1"),
             "Zen Fullscreen should keep the diff rows, got {full:?}"
+        );
+        assert!(
+            full.iter().any(|text| text == "Explain"),
+            "Zen Fullscreen should keep the explain column, got {full:?}"
         );
         let full_viewport = app.code.viewport.expect("Zen Fullscreen paints the code");
         assert!(
