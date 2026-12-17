@@ -46,6 +46,8 @@ def test_every_scene_has_a_still_and_the_coming_soon_card_is_included():
         "05-jump-history.png",
         "05-history-menu.png",
         "06-variable-hover.png",
+        "06-references.png",
+        "06-references-list.png",
         "07-color-labels.png",
         "07-keep-highlight-menu.png",
         "08-coming-soon.png",

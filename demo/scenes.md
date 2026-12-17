@@ -47,16 +47,16 @@ The viewer sees the pointer on the function name `row` in `fn row`. The hover to
 
 Explain then shows the heading How code reaches row, with a box diagram. `show` calls `header` and `body`. `body` calls `row` from two sites. `header` calls `row` as well, so both `show` and `header` reach `row`.
 
-The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name. The diagram stays up for about two seconds after the click.
+The feature is call path to here. No keys are pressed. The click target for the name is the center of `row` on that function. The button sits just above that name. The diagram stays up for about a second after the click.
 
 Caption: Lost in how the code got here? Call path to here walks you back.
 
 ```timeline
 id: call-path
-duration_s: 4.1
+duration_s: 3.4
 feature: call-path
 screenshot: 02-call-path.png
-still_at: 3.2
+still_at: 2.6
 name: Call path to here
 caption: Lost in how the code got here? This walks you back.
 move: 0.4 412 580
@@ -148,7 +148,7 @@ key: 5.8 L
 
 ## Scene zen-fullscreen
 
-F turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. Tab switches that fullscreen view to Split, so both panes are on screen. Those panes stay for about three seconds. Shift+Tab then returns to Unified, and a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
+F turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. Tab switches that fullscreen view to Split, so both panes are on screen. Those panes stay for about two seconds. Shift+Tab then returns to Unified, and a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
 
 The feature is Zen fullscreen.
 
@@ -156,21 +156,21 @@ Caption: Attention is all you need, and code is where you put it.
 
 ```timeline
 id: zen-fullscreen
-duration_s: 7.8
+duration_s: 6.6
 feature: zen-fullscreen
 screenshot: 04-zen-fullscreen.png
-still_at: 3.6
+still_at: 2.8
 name: Zen fullscreen
 caption: Attention is all you need, and code is where you put it.
 key: 0.2 F
-key: 2.0 Tab
-key: 5.0 Shift+Tab
-key: 6.4 F
+key: 1.6 Tab
+key: 3.8 Shift+Tab
+key: 5.2 F
 ```
 
 ## Scene variable-hover
 
-The viewer sees the pointer on the parameter `title` in `fn row`. That binding is the label, the button, the galley, and the interact id. Those uses light up. `header` binds a different `title` for the heading. The hint chip binds another `title` inside `|ui|`, and that closure's `ui` is not the row parameter, so neither name lights up with the parameter. The parameter does not open the call-path toolbar.
+The viewer sees the pointer on the parameter `title` in `fn row`. That binding is the label, the button, the galley, and the interact id. Those uses light up. `header` binds a different `title` for the heading. The hint chip binds another `title` inside `|ui|`, and that closure's `ui` is not the row parameter, so neither name lights up with the parameter. The parameter does not offer Call path. The References button sits above the name. The next scene clicks it.
 
 The feature is variable highlight on hover. No keys are pressed. The still is this hover.
 
@@ -187,11 +187,34 @@ caption: Same name, different bindings. Only this one lights up.
 move: 0.4 602 580
 ```
 
+## Scene references
+
+The pointer is already on the parameter `title`. The producer clicks References on the toolbar above that name. Explain replaces the call diagram with the uses of that binding. The list is `src/main.rs` only. `header`'s `title` and the closure's `title` are other bindings, so they are not rows. The producer clicks the `ui.label(title)` row. The editor jumps to that use and selects the name. The list stays open. The next scene pins a color on that same binding.
+
+The feature is the references list. No keys are pressed. The still is the list after the jump.
+
+Caption: Every use of this name, in one list. Click a row and land on it.
+
+```timeline
+id: references
+duration_s: 5.6
+feature: references
+screenshot: 06-references.png
+still_at: 3.8
+name: References
+caption: Every use of this name, in one list. Click a row and land on it.
+move: 0.2 630 552
+click: 0.5 630 552
+extra: 06-references-list.png 1.8
+move: 2.2 1720 197
+click: 2.6 1720 197
+```
+
 ## Scene color-labels
 
 The viewer sees a right-click on that same `title`. The menu says Keep highlight and shows nine color boxes. The producer clicks teal. The uses of that binding keep a teal wash after the pointer leaves.
 
-The pointer then right-clicks `hint` on the same line. The producer clicks violet. `title` stays teal and `hint` is violet. The pointer then leaves the menu, and the wash sits for about two seconds so the two colors can be told apart.
+The pointer then right-clicks `hint` on the same line. The producer clicks violet. `title` stays teal and `hint` is violet. The pointer then leaves the menu, and the wash sits so the two colors can be told apart.
 
 The code then scrolls down and back up, about one second each way, with a short pause at the bottom. The colored names travel with the text and are still colored when the view returns. The menu still is taken while the first menu is open. The scene still is taken after the scroll returns, with the menu closed.
 
@@ -201,26 +224,26 @@ Caption: Pin a color on the name you care about. It stays with that symbol while
 
 ```timeline
 id: color-labels
-duration_s: 10.0
+duration_s: 8.2
 feature: color-labels
 screenshot: 07-color-labels.png
-still_at: 9.5
+still_at: 7.8
 name: Pin a color
 caption: It stays on that symbol while you scroll.
-right_click: 0.4 602 580
-extra: 07-keep-highlight-menu.png 1.1
-click: 1.6 716 691
-right_click: 3.6 700 580
-click: 4.4 834 691
-move: 5.0 320 460
-scroll: 6.4 down 700 420
-scroll: 6.7 down 700 420
-scroll: 7.0 down 700 420
-scroll: 7.3 down 700 420
-scroll: 8.0 up 700 420
-scroll: 8.3 up 700 420
-scroll: 8.6 up 700 420
-scroll: 8.9 up 700 420
+right_click: 0.3 602 580
+extra: 07-keep-highlight-menu.png 0.9
+click: 1.4 716 715
+right_click: 3.0 700 580
+click: 3.6 834 715
+move: 4.1 320 460
+scroll: 5.2 down 700 420
+scroll: 5.5 down 700 420
+scroll: 5.8 down 700 420
+scroll: 6.1 down 700 420
+scroll: 6.6 up 700 420
+scroll: 6.9 up 700 420
+scroll: 7.2 up 700 420
+scroll: 7.5 up 700 420
 ```
 
 ## Scene minimap
@@ -233,10 +256,10 @@ Caption: A long file, and the change is a small mark. The minimap jumps you ther
 
 ```timeline
 id: minimap
-duration_s: 4.3
+duration_s: 3.4
 feature: minimap
 screenshot: 09-minimap.png
-still_at: 3.4
+still_at: 2.8
 name: Minimap
 caption: A long file. The change is a small mark. Jump straight to it.
 move: 0.8 1512 401
@@ -253,10 +276,10 @@ Caption: Explain code, coming soon. Deeper AI help is on the way.
 
 ```timeline
 id: coming-soon
-duration_s: 3.2
+duration_s: 2.2
 feature: coming-soon
 screenshot: 08-coming-soon.png
-still_at: 1.6
+still_at: 1.0
 name: Explain code, coming soon
 caption: Deeper AI help is on the way.
 card: true
