@@ -115,7 +115,7 @@ key: 5.8 L
 
 ## Scene zen-fullscreen
 
-F turns on Zen Fullscreen. The top bar and the sidebars hide, and the code fills the window. Tab switches that fullscreen view to Split, so both panes are on screen. Those panes stay for about four seconds. Shift+Tab then returns to Unified, and a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
+F turns on Zen Fullscreen. The top bar and the left sidebar hide. The explain column stays, and the code fills the rest of the window. Tab switches that fullscreen view to Split, so both panes are on screen. Those panes stay for about four seconds. Shift+Tab then returns to Unified, and a second F leaves fullscreen. Later clicks still match the windowed unified layout. The still is the fullscreen split.
 
 The feature is Zen fullscreen.
 
