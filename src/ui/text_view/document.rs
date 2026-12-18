@@ -14,11 +14,15 @@ pub(super) fn note_layout(
     path: &str,
     mapped: &crate::ui::viewer::MappedRows,
     lines: super::wrap::WrapLines<'_>,
+    gaps: Option<(&[crate::diff::SplitRow], f32)>,
     env: &mut PaintEnv<'_>,
 ) -> std::sync::Arc<crate::ui::viewer::ViewerLayout> {
     let attachments =
         crate::ui::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
     let wrap_key = env.wrap.key();
+    let gap_collapse = gaps.map_or(0, |(rows, reveal)| {
+        super::gap_close::collapse_key(rows, reveal)
+    });
     let key = crate::ui::ViewerLayoutKey {
         center_id,
         kind,
@@ -28,6 +32,7 @@ pub(super) fn note_layout(
         wrap_full: wrap_key.full,
         wrap_left: wrap_key.left,
         wrap_right: wrap_key.right,
+        gap_collapse,
         attachments,
     };
     if let Some(cached) = &env.code.viewer_layout
@@ -36,12 +41,25 @@ pub(super) fn note_layout(
         return std::sync::Arc::clone(&cached.layout);
     }
     let plan = env.wrap;
-    let layout = std::sync::Arc::new(crate::ui::viewer::layout_rows(
-        mapped,
-        &key.attachments,
-        |row| plan.row_height(lines, row),
-        crate::ui::viewer::review_block_height,
-    ));
+    let layout = std::sync::Arc::new(if gap_collapse == 0 {
+        crate::ui::viewer::layout_rows(
+            mapped,
+            &key.attachments,
+            |row| plan.row_height(lines, row),
+            crate::ui::viewer::review_block_height,
+        )
+    } else {
+        let (rows, reveal) = gaps.expect("a collapse key is set only when split rows are present");
+        crate::ui::viewer::layout_rows(
+            mapped,
+            &key.attachments,
+            |row| {
+                let full = plan.row_height(lines, row);
+                super::gap_close::row_height_at(rows, reveal, row, full)
+            },
+            crate::ui::viewer::review_block_height,
+        )
+    });
     env.code.viewer_layout = Some(crate::ui::CachedViewerLayout {
         key,
         layout: std::sync::Arc::clone(&layout),
@@ -72,6 +90,9 @@ pub(super) struct DocumentScroll {
     pub(super) minimap: Option<crate::ui::PendingMinimapScroll>,
     pub(super) total_rows: usize,
     pub(super) horizontal: HorizontalScroll,
+    /// Scroll Y after deletion gaps changed height. Keeps the same line at
+    /// the top of the viewport. A land replaces this.
+    pub(super) gap_y: Option<f32>,
 }
 
 /// Sideways scroll while lines wrap, or while they stay on one row.
@@ -96,6 +117,7 @@ pub(super) fn paint_loose_notes(
         path,
         &mapped,
         super::wrap::WrapLines::None,
+        None,
         env,
     );
     if layout.strips.is_empty() {
@@ -215,6 +237,7 @@ pub(super) fn scroll_document(
         area = area.scroll_offset(egui::vec2(0.0, y));
     }
     let instant = scroll.jump.is_some_and(|req| req.motion.instant());
+    let gap_y = scroll.gap_y.filter(|y| y.is_finite());
     let overlays: Vec<egui::Rect> = wheel
         .hover_bar
         .into_iter()
@@ -222,7 +245,14 @@ pub(super) fn scroll_document(
         .collect();
     if instant && let Some(req) = scroll.jump {
         // Drop a leftover ease on this scroll area, then open at the row.
-        let offset = land_scroll_offset(ui, scroll_id, layout, req, scroll.horizontal);
+        let mut offset = land_scroll_offset(ui, scroll_id, layout, req, scroll.horizontal);
+        if matches!(req.motion, crate::ui::ScrollMotion::Hold)
+            && let Some(y) = gap_y
+        {
+            // Hold keeps the pixel offset. The gap remap is that offset in
+            // this frame's row heights, which is where the same line sits.
+            offset.y = y;
+        }
         ui.ctx().data_mut(|data| {
             data.remove::<egui::scroll_area::State>(scroll_id);
         });
@@ -247,6 +277,14 @@ pub(super) fn scroll_document(
         area = area
             .animated(false)
             .scroll_offset(egui::vec2(current_x, target_y));
+    } else if let Some(y) = gap_y {
+        let current_x = if scroll.horizontal == HorizontalScroll::Start {
+            0.0
+        } else {
+            egui::scroll_area::State::load(ui.ctx(), scroll_id)
+                .map_or(0.0, |state| state.unclamped_offset().x)
+        };
+        area = area.scroll_offset(egui::vec2(current_x, y));
     } else if let Some(mut next) =
         toolbar_scroll_offset(ui, scroll_id, &overlays, wheel.prior_viewport)
     {

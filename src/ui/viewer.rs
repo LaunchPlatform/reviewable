@@ -236,6 +236,9 @@ pub(super) fn layout_document(
 }
 
 /// Same document as [`layout_document`], with a height for each source row.
+///
+/// A closing split uses this so unpaired deletion rows shrink while the other
+/// rows stay put. Block heights are unchanged.
 pub(super) fn layout_rows(
     mapped: &MappedRows,
     attachments: &[LineAttachment],
@@ -283,7 +286,7 @@ pub(super) fn layout_rows(
         );
     }
     for (row, slot) in slots.iter().enumerate() {
-        let height = row_height(row);
+        let height = row_height(row).max(0.0);
         strips.push(PlacedStrip {
             strip: Strip::Code {
                 row,

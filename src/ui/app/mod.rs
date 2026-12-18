@@ -769,7 +769,23 @@ impl super::ReviewApp {
             self.deferred_layout_scroll = None;
             scroll
         } else {
-            self.deferred_layout_scroll.take()
+            self.deferred_layout_scroll.take().map(|request| {
+                let closing =
+                    self.diff_mode == DiffMode::Unified && self.code.gap_close_reveal.is_some();
+                if closing
+                    && matches!(
+                        request.motion,
+                        super::ScrollMotion::Land { from_top: Some(_) }
+                    )
+                {
+                    // The gap rows already shrank onto this offset. Landing on
+                    // the screen position from the open split would snap the
+                    // review column back down.
+                    Self::hold_scroll()
+                } else {
+                    request
+                }
+            })
         }
     }
 

@@ -3683,3 +3683,108 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
         "unified wrap returns after the close finishes, got {closed:?}"
     );
 }
+
+/// Closing split shrinks the blank rows left by unpaired deletions, and the
+/// unified frame continues from that height instead of jumping.
+#[test]
+fn closing_split_shrinks_deletion_gaps_before_unified() {
+    let diff = "\
+@@ -1,7 +1,5 @@
+ keep_a
+-old_1
+-old_2
+-old_3
++new_1
+ keep_b
+ keep_c
+ keep_d
+";
+    let mut app = open_file_app();
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "src/lib.rs".to_owned(),
+        crate::diff::parse_unified(diff),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp, time: f64| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+    };
+    let line_top = |app: &crate::ui::ReviewApp, line: u32| {
+        let viewport = app.code.viewport.expect("viewport");
+        let geom = app
+            .code
+            .geoms
+            .iter()
+            .find(|geom| geom.line_no == Some(line) && geom.side == 1)
+            .or_else(|| {
+                app.code
+                    .geoms
+                    .iter()
+                    .find(|geom| geom.line_no == Some(line))
+            })
+            .unwrap_or_else(|| panic!("line {line} is not on screen"));
+        geom.rect.top() - viewport.top()
+    };
+    let gap_between = |app: &crate::ui::ReviewApp| line_top(app, 3) - line_top(app, 1);
+
+    paint(&mut app, 0.2);
+    app.diff_mode = crate::ui::DiffMode::Split;
+    let secs = f64::from(super::SPLIT_REVEAL_SECS);
+    paint(&mut app, 1.0);
+    paint(&mut app, 1.0 + secs + 0.05);
+    let open_gap = gap_between(&app);
+    // Top of keep_a to top of keep_b: keep_a, the paired edit, and two deletion rows.
+    assert!(
+        (open_gap - 4.0 * super::ROW_H).abs() < 2.0,
+        "two deletion rows and the paired edit sit between the kept lines, gap {open_gap}"
+    );
+
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    paint(&mut app, 2.0);
+    let start_gap = gap_between(&app);
+    assert!(
+        (start_gap - open_gap).abs() < 2.0,
+        "the close starts from the open rows, {open_gap} -> {start_gap}"
+    );
+    paint(&mut app, 2.0 + secs * 0.5);
+    assert!(
+        app.code.geoms.iter().any(|geom| geom.side == 1),
+        "halfway through the close the split rows are still on screen"
+    );
+    let mid_gap = gap_between(&app);
+    let reveal = 1.0 - super::close_ease(0.5);
+    let expected = 2.0 * super::ROW_H + 2.0 * super::ROW_H * reveal;
+    assert!(
+        (mid_gap - expected).abs() < 3.0,
+        "the deletion rows should be closing with the pane, gap {mid_gap}, expected {expected}"
+    );
+    assert!(
+        mid_gap < start_gap - 20.0,
+        "the gap should have moved well before the layout switches, {start_gap} -> {mid_gap}"
+    );
+    paint(&mut app, 2.0 + secs * 0.92);
+    let late_gap = gap_between(&app);
+    paint(&mut app, 2.0 + secs + 0.05);
+    assert!(
+        app.code.geoms.iter().all(|geom| geom.side == 0),
+        "unified is one column once the close finishes"
+    );
+    let end_gap = gap_between(&app);
+    assert!(
+        (end_gap - 2.0 * super::ROW_H).abs() < 2.0,
+        "unified keeps the paired edit and drops the two deletion rows, gap {end_gap}"
+    );
+    assert!(
+        (late_gap - end_gap).abs() < 2.0,
+        "the last moment of the close should already be at the unified gap, {late_gap} -> {end_gap}"
+    );
+}

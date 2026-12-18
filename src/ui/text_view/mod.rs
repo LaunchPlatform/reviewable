@@ -32,6 +32,7 @@ use wheel::CodeWheel;
 mod cells;
 mod deletions;
 mod document;
+mod gap_close;
 mod hover;
 mod idents;
 mod input;
@@ -303,6 +304,7 @@ fn paint_center_body(
         Center::None => {
             env.code.viewport = None;
             env.code.sticky_rects = sticky::no_pins();
+            env.code.gap_close_reveal = None;
             ui.label("Pick a changed file, or open one from the file list.");
             None
         }
@@ -316,6 +318,7 @@ fn paint_center_body(
             if let Some(message) = crate::diff::empty_diff_message(parsed) {
                 env.code.viewport = None;
                 env.code.sticky_rects = sticky::no_pins();
+                env.code.gap_close_reveal = None;
                 ui.label(message);
                 paint_loose_notes(ui, *id, path, env);
                 return None;
@@ -513,6 +516,7 @@ fn clear_closed_center(ui: &mut egui::Ui, code: &mut CodeState) {
     code.deletion_marks.clear();
     code.viewport = None;
     code.sticky_rects = sticky::no_pins();
+    code.gap_close_reveal = None;
     empty_state(ui);
 }
 
@@ -937,7 +941,9 @@ pub(super) fn show_diff(
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let (full_rect, code_rect, map_rect, lines) =
         diff_code_rects(ui, env, diff_layout, parsed, cache);
-    let layout = note_layout(center_id, layout_kind, path, mapped, lines, env);
+    let gaps = split.then_some((parsed.rows.as_slice(), env.split_reveal));
+    let layout = note_layout(center_id, layout_kind, path, mapped, lines, gaps, env);
+    let gap_y = gap_scroll_y(env, path, parsed, cache, &layout, layout_kind);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
@@ -956,6 +962,7 @@ pub(super) fn show_diff(
             minimap: minimap_scroll,
             total_rows,
             horizontal: document::horizontal_scroll(env.wrap),
+            gap_y,
         },
         CodeWheel {
             hover_bar: env.hover_bar,
@@ -1009,6 +1016,72 @@ pub(super) fn show_diff(
         return Some(deleted);
     }
     hit
+}
+
+fn gap_scroll_y(
+    env: &mut PaintEnv<'_>,
+    path: &str,
+    parsed: &ParsedDiff,
+    cache: &super::DiffCache,
+    layout: &super::viewer::ViewerLayout,
+    kind: super::LayoutKind,
+) -> Option<f32> {
+    match kind {
+        super::LayoutKind::Split => gap_scroll_split(env, &parsed.rows, layout),
+        super::LayoutKind::Unified => gap_scroll_unified(env, path, parsed, cache),
+        super::LayoutKind::File | super::LayoutKind::LooseNotes => None,
+    }
+}
+
+fn gap_motion_lands(env: &PaintEnv<'_>) -> bool {
+    env.scroll
+        .is_some_and(|request| matches!(request.motion, crate::ui::ScrollMotion::Land { .. }))
+}
+
+/// Scroll Y that keeps the current line put while the split's deletion gaps move.
+///
+/// A land already chooses an offset in this frame's layout, so it is left alone.
+fn gap_scroll_split(
+    env: &mut PaintEnv<'_>,
+    rows: &[SplitRow],
+    layout: &super::viewer::ViewerLayout,
+) -> Option<f32> {
+    let reveal = env.split_reveal;
+    let previous = env.code.gap_close_reveal.replace(reveal);
+    if gap_motion_lands(env) {
+        return None;
+    }
+    let offset_y = env.code.scroll_offset.map_or(0.0, |offset| offset.y);
+    let previous = previous?;
+    gap_close::changed_scroll_y(offset_y, previous, reveal, layout, rows)
+}
+
+/// Maps the last split offset onto unified rows once the pane has finished closing.
+fn gap_scroll_unified(
+    env: &mut PaintEnv<'_>,
+    path: &str,
+    parsed: &ParsedDiff,
+    cache: &super::DiffCache,
+) -> Option<f32> {
+    let previous = env.code.gap_close_reveal.take()?;
+    if gap_motion_lands(env) || previous <= f32::EPSILON {
+        return None;
+    }
+    let offset_y = env.code.scroll_offset.map_or(0.0, |offset| offset.y);
+    let attachments =
+        crate::ui::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
+    let closed = crate::ui::viewer::layout_rows(
+        &cache.mapped_split,
+        &attachments,
+        |row| {
+            let full = env
+                .wrap
+                .row_height(wrap::WrapLines::Split(&parsed.rows), row);
+            gap_close::row_height_at(&parsed.rows, 0.0, row, full)
+        },
+        crate::ui::viewer::review_block_height,
+    );
+    gap_close::changed_scroll_y(offset_y, previous, 0.0, &closed, &parsed.rows)
 }
 
 #[expect(
@@ -1110,6 +1183,7 @@ pub(super) fn show_file(
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let total_rows = lines.len();
+    env.code.gap_close_reveal = None;
     let salt = format!("file:{}:{path}", env.tab_id);
     let available = ui.available_rect_before_wrap();
     let (full_rect, code_rect, map_rect) = if total_rows == 0 {
@@ -1125,6 +1199,7 @@ pub(super) fn show_file(
         path,
         &cache.mapped,
         wrap::WrapLines::File(lines),
+        None,
         env,
     );
     let scroll = env.scroll;
@@ -1145,6 +1220,7 @@ pub(super) fn show_file(
             minimap: minimap_scroll,
             total_rows,
             horizontal: document::horizontal_scroll(env.wrap),
+            gap_y: None,
         },
         CodeWheel {
             hover_bar: env.hover_bar,

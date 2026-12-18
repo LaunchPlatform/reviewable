@@ -1371,6 +1371,9 @@ struct ViewerLayoutKey {
     wrap_full: u32,
     wrap_left: u32,
     wrap_right: u32,
+    /// `0` is a resting layout. Any other value is one frame of a split whose
+    /// deletion gaps are still changing height.
+    gap_collapse: u32,
     attachments: Vec<viewer::LineAttachment>,
 }
 
@@ -1411,6 +1414,9 @@ struct CodeState {
     /// Animated split width for this frame. `None` follows the layout being
     /// painted, so a direct `paint_center` call draws the resting panes.
     split_reveal: Option<f32>,
+    /// Split reveal painted last frame, while deletion-gap rows were in the
+    /// document. `None` after a unified or file frame has caught up.
+    gap_close_reveal: Option<f32>,
     /// Pinned scope stacks from the last frame. A wheel over either still scrolls the code.
     /// Index 0 is the only stack, or the left split pane. Index 1 is the right pane.
     sticky_rects: [Option<egui::Rect>; 2],
