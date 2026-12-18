@@ -3085,3 +3085,52 @@ pub fn mixed_caller(items: &[i32]) {
         1
     );
 }
+
+#[test]
+fn a_config_key_is_not_a_call_path() {
+    let temp = temp_dir();
+    let caller = "fn caller() { source(); }\n";
+    let call_at = u32::try_from(caller.find("source").expect("call")).expect("column");
+    fs::write(temp.join("lib.rs"), "fn source() {}\n").unwrap();
+    fs::write(temp.join("other.rs"), caller).unwrap();
+    fs::write(
+        temp.join("Cargo.lock"),
+        "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+    )
+    .unwrap();
+    fs::write(temp.join("README.md"), "See source for the function.\n").unwrap();
+    fs::write(temp.join("config.yaml"), "source: registry\n").unwrap();
+    let index = index_repo(&temp);
+    assert!(
+        index.shows_toolbar("source", "lib.rs", Some(1), Some(3), NameRole::Value),
+        "the function itself stays a call path"
+    );
+    assert!(
+        index.shows_toolbar(
+            "source",
+            "other.rs",
+            Some(1),
+            Some(call_at),
+            NameRole::Value
+        ),
+        "a call in another code file still resolves"
+    );
+    for path in ["Cargo.lock", "README.md", "config.yaml"] {
+        assert!(
+            !index.shows_toolbar("source", path, Some(1), Some(0), NameRole::Value),
+            "{path} offered call path"
+        );
+        assert!(
+            !index.offers_references("source", path, Some(1), Some(0), NameRole::Value),
+            "{path} offered references"
+        );
+        assert!(
+            index.resolve_at_byte("source", path, 1, 0).is_none(),
+            "{path} jumped"
+        );
+        assert!(
+            !index.shows_toolbar_named("source", path),
+            "{path} offered a removed-line call path"
+        );
+    }
+}

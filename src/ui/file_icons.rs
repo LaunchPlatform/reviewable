@@ -275,6 +275,10 @@ mod tests {
 
         let unknown = [
             "README",
+            "README.md",
+            "config.yaml",
+            "settings.json",
+            "Cargo.toml",
             "notes.txt",
             "Makefile",
             "archive.tar.gz",

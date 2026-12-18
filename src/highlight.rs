@@ -3,9 +3,11 @@
 
 use std::path::Path;
 
+use tree_sitter::Node;
 use tree_sitter::Parser;
 use tree_sitter::Query;
 use tree_sitter::QueryCursor;
+use tree_sitter::Range;
 use tree_sitter::StreamingIterator;
 
 use reviewable_model::MAX_FILE_BYTES;
@@ -45,9 +47,7 @@ struct RawSpan {
 }
 
 pub(crate) fn can_highlight(path: &str) -> bool {
-    reviewable_model::for_path(Path::new(path)).is_some_and(|lang| {
-        lang.highlight_query().is_some() || !lang.extra_highlight_queries().is_empty()
-    })
+    reviewable_model::for_highlight(Path::new(path)).is_some()
 }
 
 /// `None` means the view should stay plain text: unknown language, a file past
@@ -58,15 +58,12 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
     {
         return None;
     }
-    let lang = reviewable_model::for_path(Path::new(path))?;
+    let lang = reviewable_model::for_highlight(Path::new(path))?;
     let mut queries = Vec::new();
     if let Some(query) = lang.highlight_query() {
         queries.push(query);
     }
     queries.extend(lang.extra_highlight_queries().iter().copied());
-    if queries.is_empty() {
-        return None;
-    }
     let grammar = lang.grammar();
     let mut parser = Parser::new();
     parser.set_language(&grammar).ok()?;
@@ -79,7 +76,10 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
             continue;
         };
         compiled = true;
-        collect_captures(&query, tree.root_node(), source, &mut raw, &mut order);
+        collect_captures(&query, tree.root_node(), source, None, &mut raw, &mut order);
+    }
+    if apply_inline(lang, tree.root_node(), source, &mut raw, &mut order) {
+        compiled = true;
     }
     if !compiled {
         return None;
@@ -87,10 +87,124 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
     Some(paint_lines(source, &mut raw))
 }
 
+/// Reparse named ranges with a second grammar and merge its captures.
+///
+/// Markdown's block grammar marks headings and fences. Emphasis, code spans,
+/// and links live in the inline grammar, on the `inline` and table-cell ranges.
+fn apply_inline(
+    lang: &dyn reviewable_model::Language,
+    root: Node<'_>,
+    source: &str,
+    raw: &mut Vec<RawSpan>,
+    order: &mut u32,
+) -> bool {
+    let Some(inline) = lang.inline_highlight() else {
+        return false;
+    };
+    // One included-range parse would lex every paragraph as a single inline
+    // document, so an unclosed backtick in one paragraph swallows the next.
+    let pieces = inline_pieces(root, inline.content_kinds);
+    if pieces.is_empty() {
+        return false;
+    }
+    let mut parser = Parser::new();
+    if parser.set_language(&inline.grammar).is_err() {
+        return false;
+    }
+    let Ok(query) = Query::new(&inline.grammar, inline.query) else {
+        return false;
+    };
+    let mut parsed = false;
+    for ranges in &pieces {
+        if parser.set_included_ranges(ranges).is_err() {
+            continue;
+        }
+        let Some(tree) = parser.parse(source, None) else {
+            continue;
+        };
+        parsed = true;
+        collect_captures(&query, tree.root_node(), source, Some(ranges), raw, order);
+    }
+    parsed
+}
+
+fn inline_pieces(root: Node<'_>, kinds: &[&str]) -> Vec<Vec<Range>> {
+    let mut pieces = Vec::new();
+    collect_inline_pieces(root, kinds, &mut pieces);
+    pieces
+}
+
+fn collect_inline_pieces(node: Node<'_>, kinds: &[&str], out: &mut Vec<Vec<Range>>) {
+    if kinds.contains(&node.kind()) {
+        let mut ranges = Vec::new();
+        push_inline_gaps(node, &mut ranges);
+        if !ranges.is_empty() {
+            out.push(ranges);
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_inline_pieces(child, kinds, out);
+    }
+}
+
+/// The node's own bytes, minus named children such as a block-quote marker.
+fn push_inline_gaps(node: Node<'_>, out: &mut Vec<Range>) {
+    let mut cursor = node.walk();
+    let named: Vec<Node<'_>> = node.children(&mut cursor).filter(Node::is_named).collect();
+    if named.is_empty() {
+        push_range(node.range(), out);
+        return;
+    }
+    let mut start_byte = node.start_byte();
+    let mut start_point = node.start_position();
+    for child in &named {
+        if child.start_byte() > start_byte {
+            push_range(
+                Range {
+                    start_byte,
+                    end_byte: child.start_byte(),
+                    start_point,
+                    end_point: child.start_position(),
+                },
+                out,
+            );
+        }
+        start_byte = child.end_byte();
+        start_point = child.end_position();
+    }
+    if node.end_byte() > start_byte {
+        push_range(
+            Range {
+                start_byte,
+                end_byte: node.end_byte(),
+                start_point,
+                end_point: node.end_position(),
+            },
+            out,
+        );
+    }
+}
+
+fn push_range(range: Range, out: &mut Vec<Range>) {
+    if range.end_byte <= range.start_byte {
+        return;
+    }
+    if out
+        .last()
+        .is_some_and(|prev| range.start_byte < prev.end_byte)
+    {
+        return;
+    }
+    out.push(range);
+}
+
 fn collect_captures(
     query: &Query,
     root: tree_sitter::Node<'_>,
     source: &str,
+    clip: Option<&[Range]>,
     raw: &mut Vec<RawSpan>,
     order: &mut u32,
 ) {
@@ -108,16 +222,33 @@ fn collect_captures(
         };
         let start = capture.node.start_byte();
         let end = capture.node.end_byte();
-        if start < end && end <= source.len() {
-            raw.push(RawSpan {
-                start,
-                end,
-                kind,
-                order: *order,
-            });
-            *order = order.saturating_add(1);
+        if start >= end || end > source.len() {
+            continue;
+        }
+        // An inline node can exclude a block-quote marker that still sits
+        // inside the capture's byte span. Keep only the bytes that were parsed.
+        if let Some(ranges) = clip {
+            for range in ranges {
+                let lo = start.max(range.start_byte);
+                let hi = end.min(range.end_byte);
+                if lo < hi {
+                    push_raw(raw, order, lo, hi, kind);
+                }
+            }
+        } else {
+            push_raw(raw, order, start, end, kind);
         }
     }
+}
+
+fn push_raw(raw: &mut Vec<RawSpan>, order: &mut u32, start: usize, end: usize, kind: TokenKind) {
+    raw.push(RawSpan {
+        start,
+        end,
+        kind,
+        order: *order,
+    });
+    *order = order.saturating_add(1);
 }
 
 fn paint_lines(source: &str, raw: &mut [RawSpan]) -> Highlighted {
@@ -181,19 +312,24 @@ fn coalesce(paint: &[Option<TokenKind>], start: usize, end: usize) -> Vec<TokenS
 
 fn kind_rank(kind: TokenKind) -> u8 {
     match kind {
-        TokenKind::Comment => 1,
-        TokenKind::Punct => 2,
-        TokenKind::Variable => 3,
-        TokenKind::Property => 4,
-        TokenKind::Number | TokenKind::Constant => 5,
-        TokenKind::String => 6,
-        TokenKind::Keyword => 7,
-        TokenKind::Type => 8,
-        TokenKind::Function => 9,
+        TokenKind::Punct => 1,
+        TokenKind::Variable => 2,
+        TokenKind::Property => 3,
+        TokenKind::Number | TokenKind::Constant => 4,
+        TokenKind::String => 5,
+        TokenKind::Keyword => 6,
+        TokenKind::Type => 7,
+        TokenKind::Function => 8,
+        // A parent capture, such as a TOML pair, can cover a trailing comment.
+        // Those bytes are the comment the reader sees, so the comment wins.
+        TokenKind::Comment => 9,
     }
 }
 
 fn token_kind(name: &str) -> Option<TokenKind> {
+    if let Some(kind) = markup_token(name) {
+        return Some(kind);
+    }
     let head = name.split('.').next().unwrap_or(name);
     match head {
         "keyword" | "conditional" | "repeat" | "exception" | "include" | "boolean" => {
@@ -212,6 +348,36 @@ fn token_kind(name: &str) -> Option<TokenKind> {
         "variable" | "parameter" | "label" => Some(TokenKind::Variable),
         _ => None,
     }
+}
+
+/// Captures whose first segment is not a code token, or a key capture that
+/// must beat a plain `@string` on the same bytes.
+fn markup_token(name: &str) -> Option<TokenKind> {
+    if name.starts_with("string.special.key") {
+        return Some(TokenKind::Type);
+    }
+    if name.starts_with("text.title") || name.starts_with("markup.heading") {
+        return Some(TokenKind::Keyword);
+    }
+    if name.starts_with("text.literal") || name.starts_with("markup.raw") {
+        return Some(TokenKind::String);
+    }
+    if name.starts_with("text.uri") || name.starts_with("markup.link") {
+        return Some(TokenKind::Function);
+    }
+    if name.starts_with("text.reference") {
+        return Some(TokenKind::Property);
+    }
+    if name.starts_with("text.strong")
+        || name.starts_with("markup.strong")
+        || name.starts_with("markup.bold")
+    {
+        return Some(TokenKind::Keyword);
+    }
+    if name.starts_with("text.emphasis") || name.starts_with("markup.italic") {
+        return Some(TokenKind::Type);
+    }
+    None
 }
 
 #[cfg(test)]
@@ -426,5 +592,196 @@ mod tests {
         let huge = "fn main() {}\n".repeat(40_000);
         assert!(u64::try_from(huge.len()).is_ok_and(|len| len > MAX_FILE_BYTES));
         assert!(highlight_source("huge.rs", &huge).is_none());
+    }
+
+    #[test]
+    fn json_tags_keys_strings_numbers_and_comments() {
+        let source = "{\n  \"name\": \"reviewable\",\n  \"ok\": true,\n  \"n\": 1\n}\n// note\n";
+        let highlighted = highlight_source("settings.json", source).expect("json");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[1], &highlighted.lines[1], TokenKind::Type, "\"name\"");
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::String,
+            "\"reviewable\"",
+        );
+        assert_span(lines[2], &highlighted.lines[2], TokenKind::Constant, "true");
+        assert_span(lines[3], &highlighted.lines[3], TokenKind::Number, "1");
+        assert_span(
+            lines[5],
+            &highlighted.lines[5],
+            TokenKind::Comment,
+            "// note",
+        );
+        assert!(can_highlight("tsconfig.jsonc"));
+    }
+
+    #[test]
+    fn yaml_tags_keys_strings_numbers_and_comments() {
+        let source = "name: reviewable # note\ncount: 1\nok: true\n";
+        let highlighted = highlight_source("app.yaml", source).expect("yaml");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Type, "name");
+        assert_span(
+            lines[0],
+            &highlighted.lines[0],
+            TokenKind::String,
+            "reviewable",
+        );
+        assert_span(
+            lines[0],
+            &highlighted.lines[0],
+            TokenKind::Comment,
+            "# note",
+        );
+        assert_span(lines[1], &highlighted.lines[1], TokenKind::Number, "1");
+        assert_span(lines[2], &highlighted.lines[2], TokenKind::Keyword, "true");
+        assert!(can_highlight("compose.yml"));
+    }
+
+    #[test]
+    fn toml_tags_keys_strings_and_comments() {
+        let source = "[package]\nname = \"reviewable\" # note\n";
+        let highlighted = highlight_source("Cargo.toml", source).expect("toml");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Type, "package");
+        assert_span(lines[1], &highlighted.lines[1], TokenKind::Type, "name");
+        assert_span(lines[1], &highlighted.lines[1], TokenKind::Punct, "=");
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::String,
+            "\"reviewable\"",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Comment,
+            "# note",
+        );
+        assert!(can_highlight("Cargo.lock"));
+        assert!(can_highlight("Pipfile"));
+    }
+
+    #[test]
+    fn markdown_tags_heading_emphasis_code_and_link() {
+        let source = "# Title\n\nSee [docs](https://example.com) and `code`.\n\n**bold** *em*\n";
+        let highlighted = highlight_source("README.md", source).expect("markdown");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Punct, "#");
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Keyword, "Title");
+        assert_span(lines[2], &highlighted.lines[2], TokenKind::Property, "docs");
+        assert_span(
+            lines[2],
+            &highlighted.lines[2],
+            TokenKind::Function,
+            "https://example.com",
+        );
+        assert_span(lines[2], &highlighted.lines[2], TokenKind::String, "`code`");
+        assert_span(
+            lines[4],
+            &highlighted.lines[4],
+            TokenKind::Keyword,
+            "**bold**",
+        );
+        assert_span(lines[4], &highlighted.lines[4], TokenKind::Type, "*em*");
+        assert!(can_highlight("docs/guide.markdown"));
+    }
+
+    #[test]
+    fn markdown_inline_spans_stay_inside_their_paragraph() {
+        let source = "The character ` is special.\n\nClose it with `code`.\n";
+        let highlighted = highlight_source("README.md", source).expect("markdown");
+        assert!(
+            highlighted.lines[1]
+                .iter()
+                .all(|span| span.kind != TokenKind::String),
+            "blank line {:?}",
+            highlighted.lines[1]
+        );
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[2], &highlighted.lines[2], TokenKind::String, "`code`");
+
+        let quote = "> *hello\n> world*\n";
+        let quoted = highlight_source("README.md", quote).expect("quote");
+        let quote_lines: Vec<&str> = quote.lines().collect();
+        for (line, spans) in quote_lines.iter().zip(&quoted.lines) {
+            assert!(
+                spans.iter().any(|span| {
+                    span.kind == TokenKind::Punct
+                        && slice(line, span.start, span.end).starts_with('>')
+                }),
+                "quote marker on {line:?}, spans={spans:?}"
+            );
+            assert!(
+                spans
+                    .iter()
+                    .all(|span| span.start > 0 || span.kind == TokenKind::Punct),
+                "marker stayed punctuation on {line:?}, spans={spans:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ini_xml_properties_hcl_and_dotenv_are_tagged() {
+        let ini = "[server]\nport = 8080\n";
+        let ini_hl = highlight_source(".editorconfig", ini).expect("ini");
+        let ini_lines: Vec<&str> = ini.lines().collect();
+        assert_span(ini_lines[0], &ini_hl.lines[0], TokenKind::Type, "server");
+        assert_span(ini_lines[1], &ini_hl.lines[1], TokenKind::Property, "port");
+        assert!(
+            ini_hl.lines[1].iter().any(|span| {
+                span.kind == TokenKind::String
+                    && slice(ini_lines[1], span.start, span.end).contains("8080")
+            }),
+            "ini value {:?}",
+            ini_hl.lines[1]
+        );
+
+        let xml = "<note id=\"1\">hello</note>\n";
+        let xml_hl = highlight_source("pom.xml", xml).expect("xml");
+        let xml_line = xml.lines().next().expect("line");
+        assert_span(xml_line, &xml_hl.lines[0], TokenKind::Type, "note");
+        assert_span(xml_line, &xml_hl.lines[0], TokenKind::Property, "id");
+        assert_span(xml_line, &xml_hl.lines[0], TokenKind::String, "\"1\"");
+
+        let props = "app.name=reviewable\n# note\n";
+        let props_hl = highlight_source(".env", props).expect("properties");
+        let props_lines: Vec<&str> = props.lines().collect();
+        assert_span(
+            props_lines[0],
+            &props_hl.lines[0],
+            TokenKind::Property,
+            "app.name",
+        );
+        assert_span(
+            props_lines[0],
+            &props_hl.lines[0],
+            TokenKind::String,
+            "reviewable",
+        );
+        assert_span(
+            props_lines[1],
+            &props_hl.lines[1],
+            TokenKind::Comment,
+            "# note",
+        );
+
+        let hcl = "resource \"bucket\" \"main\" {\n  name = \"reviewable\" # note\n}\n";
+        let hcl_hl = highlight_source("main.tf", hcl).expect("hcl");
+        let hcl_lines: Vec<&str> = hcl.lines().collect();
+        assert_span(hcl_lines[0], &hcl_hl.lines[0], TokenKind::Type, "resource");
+        assert_span(
+            hcl_lines[0],
+            &hcl_hl.lines[0],
+            TokenKind::String,
+            "\"bucket\"",
+        );
+        assert_span(hcl_lines[1], &hcl_hl.lines[1], TokenKind::Property, "name");
+        assert_span(hcl_lines[1], &hcl_hl.lines[1], TokenKind::Comment, "# note");
+        assert!(can_highlight(".env.local"));
+        assert!(can_highlight("app.cfg"));
+        assert!(can_highlight("Info.plist"));
     }
 }
