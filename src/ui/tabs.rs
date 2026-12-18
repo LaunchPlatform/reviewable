@@ -539,21 +539,75 @@ impl super::ReviewApp {
     }
 
     pub(super) fn close_other_tabs(&mut self) {
-        let active = self.tabs.active_index();
-        let len = self.tabs.tabs().len();
-        // Higher indexes first, so removing one does not shift a tab still to be closed.
-        for index in (0..len).rev() {
-            if index != active {
-                self.close_tab(index);
-            }
-        }
+        let active_id = self.tabs.active().id;
+        let closing: Vec<u64> = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter(|tab| tab.id != active_id)
+            .map(|tab| tab.id)
+            .collect();
+        self.close_tabs_by_id(&closing);
     }
 
     pub(super) fn close_tabs_to_the_right(&mut self) {
         let active = self.tabs.active_index();
-        let len = self.tabs.tabs().len();
-        for index in (active.saturating_add(1)..len).rev() {
+        let closing: Vec<u64> = self
+            .tabs
+            .tabs()
+            .iter()
+            .skip(active.saturating_add(1))
+            .map(|tab| tab.id)
+            .collect();
+        self.close_tabs_by_id(&closing);
+    }
+
+    fn close_tabs_by_id(&mut self, ids: &[u64]) {
+        if ids.is_empty() {
+            return;
+        }
+        // Higher indexes first, so removing one does not shift a tab still to be closed.
+        let indexes: Vec<usize> = self
+            .tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, tab)| ids.contains(&tab.id))
+            .map(|(index, _)| index)
+            .collect();
+        for index in indexes {
             self.close_tab(index);
+        }
+        self.forget_closed_tabs_in_rollback(ids);
+    }
+
+    /// Drop closed tabs from the in-flight navigation snapshot.
+    ///
+    /// Cancel and a direct load restore that snapshot. Leaving a closed tab in
+    /// it would bring the tab back. The snapshot's active tab stays: it is the
+    /// file still on screen, and cancel puts that tab back on purpose.
+    fn forget_closed_tabs_in_rollback(&mut self, ids: &[u64]) {
+        let Some(rollback) = &mut self.pending_tabs_rollback else {
+            return;
+        };
+        let on_screen = rollback.tabs.active().id;
+        let indexes: Vec<usize> = rollback
+            .tabs
+            .tabs()
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, tab)| tab.id != on_screen && ids.contains(&tab.id))
+            .map(|(index, _)| index)
+            .collect();
+        for index in indexes {
+            if rollback.tabs.close(index).is_none() {
+                continue;
+            }
+            if index < rollback.selections.len() {
+                rollback.selections.remove(index);
+            }
         }
     }
 }

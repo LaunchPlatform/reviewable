@@ -354,6 +354,51 @@ mod tests {
         assert_eq!(tab_paths(&app), ["a.rs"]);
     }
 
+    #[test]
+    fn closing_tabs_sticks_when_an_in_flight_navigation_rolls_back() {
+        use crate::ui::Cmd;
+        use crate::ui::command_panel::CommandId;
+
+        let mut app = ReviewApp::new(None);
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 0);
+        hold_rollback(&mut app);
+        app.apply(Cmd::Palette(CommandId::CloseOtherTabs));
+        assert_eq!(tab_paths(&app), ["a.rs"]);
+        app.rollback_pending_tabs();
+        assert_eq!(tab_paths(&app), ["a.rs"]);
+        assert_eq!(app.selections.len(), app.tabs.tabs().len());
+
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 2);
+        let before_switch = app.tabs.clone();
+        let selections = app.selections.clone();
+        assert!(app.tabs.select(0).is_some());
+        app.pending_tabs_rollback = Some(crate::ui::TabsRollback {
+            tabs: before_switch,
+            selections,
+        });
+        app.apply(Cmd::Palette(CommandId::CloseTabsToTheRight));
+        assert_eq!(
+            tab_paths(&app),
+            ["a.rs"],
+            "the live strip drops every tab to the right"
+        );
+        app.rollback_pending_tabs();
+        assert_eq!(
+            tab_paths(&app),
+            ["a.rs", "c.rs"],
+            "cancel returns the on-screen tab and leaves the other closed tab closed"
+        );
+        assert_eq!(app.tabs.active().view.path, "c.rs");
+        assert_eq!(app.selections.len(), app.tabs.tabs().len());
+    }
+
+    fn hold_rollback(app: &mut ReviewApp) {
+        app.pending_tabs_rollback = Some(crate::ui::TabsRollback {
+            tabs: app.tabs.clone(),
+            selections: app.selections.clone(),
+        });
+    }
+
     fn set_tabs(app: &mut ReviewApp, paths: &[&str], active: usize) {
         let mut strip = crate::shell::TabStrip::new(file_view(paths[0]));
         for path in &paths[1..] {
