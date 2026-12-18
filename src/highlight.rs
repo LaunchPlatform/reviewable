@@ -301,6 +301,32 @@ mod tests {
     }
 
     #[test]
+    fn swift_tags_func_name_string_and_comment() {
+        let source = "func greet(name: String) -> String {\n    return \"hello\" // note\n}\n";
+        let highlighted = highlight_source("App.swift", source).expect("swift query");
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[0], &highlighted.lines[0], TokenKind::Keyword, "func");
+        assert_span(
+            lines[0],
+            &highlighted.lines[0],
+            TokenKind::Function,
+            "greet",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::String,
+            "\"hello\"",
+        );
+        assert_span(
+            lines[1],
+            &highlighted.lines[1],
+            TokenKind::Comment,
+            "// note",
+        );
+    }
+
+    #[test]
     fn jsx_and_tsx_tag_intrinsic_elements() {
         let source = "const panel = <div>{\"hello\"}</div>; // note\n";
         for path in ["view.jsx", "view.tsx"] {

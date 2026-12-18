@@ -690,6 +690,7 @@ fn path_form(kind: &str) -> Option<u8> {
         | "member_expression"
         | "selector_expression"
         | "navigation_expression"
+        | "navigation_suffix"
         | "field_access" => Some(CALL_METHOD),
         "scoped_identifier" | "qualified_identifier" | "scoped_type_identifier" => {
             Some(CALL_SCOPED)
@@ -712,7 +713,8 @@ fn qualifier_text(parent: Node<'_>, src: &str) -> Option<String> {
         .child_by_field_name("object")
         .or_else(|| parent.child_by_field_name("value"))
         .or_else(|| parent.child_by_field_name("operand"))
-        .or_else(|| parent.child_by_field_name("argument"))?;
+        .or_else(|| parent.child_by_field_name("argument"))
+        .or_else(|| parent.child_by_field_name("target"))?;
     simple_name(receiver, src)
 }
 
@@ -727,6 +729,9 @@ fn simple_name(node: Node<'_>, src: &str) -> Option<String> {
             | "this"
             | "super"
             | "self"
+            | "simple_identifier"
+            | "self_expression"
+            | "super_expression"
     ) {
         Some(text.to_owned())
     } else {
@@ -770,10 +775,7 @@ fn dynamic_expr(node: Node<'_>) -> bool {
 }
 
 fn call_names_this(lang: &dyn Language, parent: Node<'_>, node: Node<'_>) -> bool {
-    let callee = parent
-        .child_by_field_name("function")
-        .or_else(|| parent.child_by_field_name("name"));
-    let Some(callee) = callee else {
+    let Some(callee) = lang.call_callee(parent) else {
         return false;
     };
     callee.start_byte() <= node.start_byte()
@@ -903,12 +905,12 @@ fn fn_role(ctx: &Ctx<'_>, kind: u8, role: u8) -> u8 {
     if ctx.stack.last().copied() == Some(KIND_FN) {
         return ROLE_NESTED;
     }
-    if ctx
-        .stack
-        .iter()
-        .rev()
-        .any(|kind| matches!(*kind, KIND_IMPL | KIND_TRAIT | KIND_CLASS | KIND_IFACE))
-    {
+    if ctx.stack.iter().rev().any(|kind| {
+        matches!(
+            *kind,
+            KIND_IMPL | KIND_TRAIT | KIND_CLASS | KIND_IFACE | KIND_STRUCT | KIND_ENUM
+        )
+    }) {
         return ROLE_METHOD;
     }
     ROLE_ITEM

@@ -53,6 +53,7 @@ pub(crate) fn is_path_node(kind: &str) -> bool {
             | "member_expression"
             | "selector_expression"
             | "navigation_expression"
+            | "navigation_suffix"
             | "qualified_identifier"
     )
 }

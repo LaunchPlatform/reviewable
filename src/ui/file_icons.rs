@@ -20,6 +20,8 @@ const SETI_BLUE_ON_LIGHT: egui::Color32 = egui::Color32::from_rgb(0x1d, 0x5b, 0x
 const SETI_YELLOW: egui::Color32 = egui::Color32::from_rgb(0xcb, 0xcb, 0x41);
 const SETI_YELLOW_ON_LIGHT: egui::Color32 = egui::Color32::from_rgb(0xa2, 0x85, 0x2f);
 const SETI_RED: egui::Color32 = egui::Color32::from_rgb(0xcc, 0x3e, 0x44);
+const SETI_ORANGE: egui::Color32 = egui::Color32::from_rgb(0xe3, 0x79, 0x33);
+const SETI_ORANGE_ON_LIGHT: egui::Color32 = egui::Color32::from_rgb(0xd0, 0x6a, 0x28);
 const SETI_GREY: egui::Color32 = egui::Color32::from_rgb(0x6d, 0x80, 0x86);
 const SETI_WHITE: egui::Color32 = egui::Color32::from_rgb(0xd4, 0xd7, 0xd6);
 const SETI_INK: egui::Color32 = egui::Color32::from_rgb(0x4d, 0x5a, 0x5e);
@@ -35,6 +37,7 @@ pub(super) enum FileIcon {
     Go,
     Java,
     C,
+    Swift,
     File,
 }
 
@@ -49,6 +52,7 @@ impl FileIcon {
             "go" => Self::Go,
             "java" => Self::Java,
             "c" => Self::C,
+            "swift" => Self::Swift,
             _ => Self::File,
         }
     }
@@ -74,6 +78,8 @@ impl FileIcon {
             Self::Java => '\u{E050}',
             // c
             Self::C => '\u{E00C}',
+            // swift
+            Self::Swift => '\u{E092}',
             // default
             Self::File => '\u{E023}',
         }
@@ -111,6 +117,13 @@ impl FileIcon {
                 }
             }
             Self::Java => SETI_RED,
+            Self::Swift => {
+                if dark_mode {
+                    SETI_ORANGE
+                } else {
+                    SETI_ORANGE_ON_LIGHT
+                }
+            }
             Self::Rust => SETI_GREY,
             Self::File => {
                 if dark_mode {
@@ -231,6 +244,7 @@ mod tests {
             ("src/Main.java", FileIcon::Java),
             ("src/util.c", FileIcon::C),
             ("include/util.h", FileIcon::C),
+            ("Sources/App.swift", FileIcon::Swift),
         ];
         for (path, icon) in known {
             assert_eq!(file_icon(path, EntryKind::File), icon, "{path}");
@@ -323,6 +337,7 @@ mod tests {
                 FileIcon::Go,
                 FileIcon::Java,
                 FileIcon::C,
+                FileIcon::Swift,
                 FileIcon::File,
             ] {
                 let galley = ctx.fonts_mut(|fonts| {
@@ -361,6 +376,7 @@ mod tests {
                 FileIcon::Go,
                 FileIcon::Java,
                 FileIcon::C,
+                FileIcon::Swift,
                 FileIcon::File,
             ] {
                 let theme = if dark {

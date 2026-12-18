@@ -66,6 +66,44 @@ const JAVA_MODS: &[&str] = &[
     "native",
 ];
 
+const SWIFT_MODS: &[&str] = &[
+    "public",
+    "private",
+    "fileprivate",
+    "internal",
+    "open",
+    "final",
+    "override",
+    "static",
+    "mutating",
+    "nonmutating",
+    "async",
+    "weak",
+    "unowned",
+    "convenience",
+    "required",
+    "indirect",
+    "lazy",
+    "optional",
+    "dynamic",
+    "infix",
+    "prefix",
+    "postfix",
+];
+
+const SWIFT_KINDS: &[&str] = &[
+    "func",
+    "init",
+    "subscript",
+    "class",
+    "struct",
+    "enum",
+    "protocol",
+    "extension",
+    "actor",
+    "typealias",
+];
+
 const JAVA_KINDS: &[&str] = &[
     "class",
     "interface",
@@ -136,6 +174,7 @@ pub(super) fn is_scope_header(text: &str, family: Family) -> bool {
         Family::Js => is_js_header(header),
         Family::C => is_c_header(header),
         Family::Java => is_java_header(header),
+        Family::Swift => is_swift_header(header),
         Family::Python | Family::Generic => is_generic_header(header),
     }
 }
@@ -634,6 +673,30 @@ fn strip_leading_template(header: &str) -> &str {
         }
     }
     header.trim()
+}
+
+fn is_swift_header(header: &str) -> bool {
+    let mut text = header.trim_start();
+    loop {
+        let mut advanced = None;
+        for word in SWIFT_MODS {
+            if let Some(rest) = consume_word(text, word) {
+                advanced = Some(rest.trim_start());
+                break;
+            }
+        }
+        let Some(rest) = advanced else {
+            break;
+        };
+        text = rest;
+    }
+    if SWIFT_KINDS
+        .iter()
+        .any(|word| consume_word(text, word).is_some())
+    {
+        return true;
+    }
+    is_method_header(header, Family::Swift)
 }
 
 fn is_java_header(header: &str) -> bool {

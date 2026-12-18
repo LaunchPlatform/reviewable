@@ -20,6 +20,7 @@ pub(crate) enum Family {
     C,
     Go,
     Java,
+    Swift,
     Generic,
 }
 
@@ -88,6 +89,7 @@ pub(crate) fn family_for_path(path: &str) -> Family {
         "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => Family::C,
         "go" => Family::Go,
         "java" | "kt" | "kts" | "scala" | "cs" => Family::Java,
+        "swift" => Family::Swift,
         _ => Family::Generic,
     }
 }
@@ -218,6 +220,7 @@ mod tests {
     use super::RenderedLine;
     use super::Scope;
     use super::diff_sticky_headers;
+    use super::family_for_path;
     use super::scan_scopes;
     use super::scroll_target_line;
     use super::sticky_headers;
@@ -741,6 +744,50 @@ pub(in crate::ui) fn file_session(
                 .count(),
             1,
             "fixtures.rs still pins file_session twice: {fixtures_pins:?}"
+        );
+    }
+
+    #[test]
+    fn swift_pins_protocol_extension_and_actor() {
+        let source = "\
+protocol Drawer {\n    func draw()\n}\nextension Box {\n    func extra() {}\n}\nactor Room {\n    func enter() {}\n}\n";
+        assert_eq!(family_for_path("Sources/Room.swift"), Family::Swift);
+        let scopes = scan_scopes(source, Family::Swift);
+        let labels: Vec<_> = scopes.iter().map(|scope| scope.label.as_str()).collect();
+        assert!(
+            labels.iter().any(|label| label.contains("protocol Drawer")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("extension Box")),
+            "{labels:?}"
+        );
+        assert!(
+            labels.iter().any(|label| label.contains("actor Room")),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
+    fn swift_strings_keep_later_functions_in_place() {
+        let source = "\
+func load() {\n    let s = \"hello \\(foo(\"{\"))\"\n    func inner() {\n        return 1\n    }\n}\nfunc after() {}\n";
+        let scopes = scan_scopes(source, Family::Swift);
+        let load = scope_named(&scopes, "func load");
+        let after_line = line_of(source, "func after");
+        assert!(
+            load.end_line < after_line,
+            "interpolation moved load: {load:?}"
+        );
+        let inner = scope_named(&scopes, "func inner");
+        assert!(inner.end_line <= load.end_line, "{inner:?} {load:?}");
+        let raw = "\
+func raw() {\n    let s = #\"a\" { b\"#\n    func inner() {}\n}\nfunc after() {}\n";
+        let raw_scopes = scan_scopes(raw, Family::Swift);
+        let raw_fn = scope_named(&raw_scopes, "func raw");
+        assert!(
+            raw_fn.end_line < line_of(raw, "func after"),
+            "raw string moved raw: {raw_fn:?}"
         );
     }
 
