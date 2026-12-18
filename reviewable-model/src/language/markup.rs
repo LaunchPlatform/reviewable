@@ -397,6 +397,10 @@ mod tests {
                 super::super::for_path(Path::new(path)).is_none(),
                 "{path} joined the symbol index"
             );
+            assert!(
+                super::super::is_highlight_only(Path::new(path)),
+                "{path} is still a navigation target"
+            );
             let lang =
                 super::super::for_highlight(Path::new(path)).unwrap_or_else(|| panic!("{path}"));
             assert_eq!(lang.id(), id, "{path}");
@@ -422,6 +426,8 @@ mod tests {
             }
         }
         assert!(super::super::for_highlight(Path::new("notes.txt")).is_none());
+        assert!(!super::super::is_highlight_only(Path::new("notes.txt")));
+        assert!(!super::super::is_highlight_only(Path::new("src/lib.rs")));
         assert_eq!(
             super::super::for_highlight(Path::new("src/lib.rs"))
                 .expect("rust")

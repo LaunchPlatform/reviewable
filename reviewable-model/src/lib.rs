@@ -28,6 +28,7 @@ pub use language::Language;
 pub use language::by_id;
 pub use language::for_highlight;
 pub use language::for_path;
+pub use language::is_highlight_only;
 pub use language::languages;
 pub use language::select;
 pub use model::KIND_FIELD;

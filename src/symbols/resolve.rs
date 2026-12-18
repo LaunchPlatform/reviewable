@@ -1,5 +1,7 @@
 //! Name resolution: which definition a clicked or hovered name opens.
 
+use std::path::Path;
+
 use reviewable_model::KIND_FIELD;
 use reviewable_model::KIND_FN;
 use reviewable_model::KIND_VAR;
@@ -88,11 +90,13 @@ impl SymbolIndex {
     /// Hover toolbar names: functions. A call path answers who calls this function.
     ///
     /// A type, constant, module, field, or local binding is not a call, so it
-    /// does not offer the toolbar. `column` is the name byte on `line`, the
-    /// same occurrence Ctrl/Cmd-click resolves. A definition's scope covers
-    /// that byte, so the definition stays the hit when another file reuses the
-    /// display name. Several remaining in-scope candidates do not offer a jump.
-    /// Without a column, the line's last byte is the occurrence.
+    /// does not offer the toolbar. A highlight-only file is not a call either:
+    /// its keys are colored, and a shared display name stays in the code files.
+    /// `column` is the name byte on `line`, the same occurrence Ctrl/Cmd-click
+    /// resolves. A definition's scope covers that byte, so the definition stays
+    /// the hit when another file reuses the display name. Several remaining
+    /// in-scope candidates do not offer a jump. Without a column, the line's
+    /// last byte is the occurrence.
     pub(crate) fn shows_toolbar(
         &self,
         name: &str,
@@ -110,7 +114,7 @@ impl SymbolIndex {
     /// A removed diff line is numbered in the base file. That number is not a
     /// byte in the review file, so scope lookup at that column is the wrong file.
     pub(crate) fn shows_toolbar_named(&self, name: &str, from_file: &str) -> bool {
-        if is_path_keyword(name) {
+        if is_path_keyword(name) || highlight_only(from_file) {
             return false;
         }
         let Some(hits) = self.by_name.get(name) else {
@@ -179,6 +183,9 @@ impl SymbolIndex {
         column: Option<u32>,
         role: NameRole,
     ) -> Option<Resolved<'a>> {
+        if highlight_only(from_file) {
+            return None;
+        }
         if let Some(best) = self.linked_symbol(from_file, line, column) {
             return Some(Resolved {
                 best,
@@ -409,6 +416,11 @@ impl SymbolIndex {
 
 fn toolbar_symbol(name: &str, symbol: &Symbol) -> bool {
     symbol.is_function() && !is_path_keyword(name)
+}
+
+/// Markdown and config files are colored. A word in one is not a symbol.
+fn highlight_only(path: &str) -> bool {
+    reviewable_model::is_highlight_only(Path::new(path))
 }
 
 fn kept_kind(symbol: &PackedSym, role: NameRole) -> bool {

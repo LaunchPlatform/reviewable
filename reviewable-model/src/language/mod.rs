@@ -388,6 +388,14 @@ pub fn for_highlight(path: &Path) -> Option<&'static dyn Language> {
     }
 }
 
+/// True when `path` is colored and is not a programming language.
+///
+/// A key in `Cargo.lock` can share a display name with a function. That
+/// occurrence is not a call, a reference, or a jump.
+pub fn is_highlight_only(path: &Path) -> bool {
+    for_path(path).is_none() && markup::for_path(path).is_some()
+}
+
 /// A second grammar applied to ranges of named nodes in the primary tree.
 #[derive(Debug)]
 pub struct InlineHighlight {
