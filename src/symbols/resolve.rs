@@ -45,8 +45,9 @@ impl SymbolIndex {
     ///
     /// Field access prefers the earliest field in `from_file` and lists the
     /// other fields. Bindings are not candidates. No indexed field means no
-    /// match. A same-file scope hit is unique even when another file repeats
-    /// the name. Several remaining definitions stay a candidate list.
+    /// match. A same-file field is the jump even when another file repeats
+    /// the name. One field in another file is the jump. Several remaining
+    /// definitions stay a candidate list.
     pub(crate) fn resolve_role<'a>(
         &'a self,
         name: &str,
@@ -352,7 +353,8 @@ impl SymbolIndex {
         Some(Resolved {
             best,
             alternatives,
-            unique: false,
+            // One field in another file is a click. Two stay a candidate list.
+            unique: other.len() == 1,
         })
     }
 
