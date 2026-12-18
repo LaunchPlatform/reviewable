@@ -107,6 +107,7 @@ pub(super) fn stories() -> Vec<Story> {
 
 struct Fixture {
     branches: Vec<String>,
+    remote_tips: Vec<crate::git::RemoteTip>,
     current_branch: String,
     commits: Vec<CommitSummary>,
     tail: HistoryTail,
@@ -122,12 +123,32 @@ impl Fixture {
     fn new(selection: CommitSelection, width: f32, tail: HistoryTail) -> Self {
         let changes = fixtures::changes();
         let selected_path = changes.first().map(|file| file.path.clone());
+        let mut commits = fixtures::commits();
+        if let Some(commit) = commits.first_mut() {
+            commit.branches.push("origin/main".to_owned());
+        }
         Self {
-            branches: ["feature/commits", "main", "release/1.2"]
-                .map(str::to_owned)
-                .to_vec(),
+            branches: [
+                "feature/commits",
+                "main",
+                "release/1.2",
+                "origin/main",
+                "upstream/topic",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            remote_tips: vec![
+                crate::git::RemoteTip {
+                    name: "origin/main".to_owned(),
+                    host: "github.com".to_owned(),
+                },
+                crate::git::RemoteTip {
+                    name: "upstream/topic".to_owned(),
+                    host: "gitlab.com".to_owned(),
+                },
+            ],
             current_branch: "feature/commits".to_owned(),
-            commits: fixtures::commits(),
+            commits,
             tail,
             selection,
             changes,
@@ -152,6 +173,7 @@ impl Fixture {
     fn empty() -> Self {
         Self {
             branches: vec!["main".to_owned()],
+            remote_tips: Vec::new(),
             current_branch: "main".to_owned(),
             commits: Vec::new(),
             tail: HistoryTail::Complete,
@@ -177,6 +199,7 @@ impl StoryState for Fixture {
             .then(|| (self.commits[2].oid.as_str(), self.commits[0].oid.as_str()));
         let props = CommitsProps {
             branches: &self.branches,
+            remote_tips: &self.remote_tips,
             current_branch: &self.current_branch,
             base_branch: "main",
             checked_out: Some("feature/commits"),

@@ -4,6 +4,7 @@
 
 mod about;
 mod app;
+mod branch_mark;
 mod branch_picker;
 mod call_path;
 mod cli_install;
@@ -894,6 +895,7 @@ impl CommitHistory {
 struct Session {
     root: PathBuf,
     branches: Vec<String>,
+    remote_tips: Vec<crate::git::RemoteTip>,
     /// Total `+added −removed` diff stats per branch against `base_branch`.
     branch_stats: std::collections::HashMap<String, crate::git::FileStat>,
     checked_out_branch: Option<String>,

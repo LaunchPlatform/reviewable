@@ -83,9 +83,61 @@ pub(super) fn toplevel(path: &Path) -> Result<PathBuf, GitError> {
     ))
 }
 
+#[cfg(test)]
 pub(super) fn branches(root: &Path) -> Result<Vec<String>, GitError> {
+    Ok(catalog(root)?.names)
+}
+
+pub(super) fn catalog(root: &Path) -> Result<super::BranchCatalog, GitError> {
+    let hosts = remote_hosts(root);
     let (local, remote) = local_and_remote(root)?;
-    Ok(super::merge_branch_names(local, &remote))
+    let remote = remote
+        .into_iter()
+        .map(|short| {
+            let host = super::host_for_remote_branch(&short, &hosts).to_owned();
+            (short, host)
+        })
+        .collect();
+    Ok(super::assemble_catalog(local, remote))
+}
+
+fn remote_hosts(root: &Path) -> Vec<(String, String)> {
+    let Ok(bytes) = run(root, &["remote", "-v"]) else {
+        return Vec::new();
+    };
+    let mut fetch = Vec::new();
+    let mut push = Vec::new();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let Some((name, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        let name = name.trim();
+        let rest = rest.trim();
+        let Some((url, kind)) = rest.rsplit_once(' ') else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let host = super::url_host(url.trim());
+        let slot = if kind == "(fetch)" {
+            &mut fetch
+        } else if kind == "(push)" {
+            &mut push
+        } else {
+            continue;
+        };
+        if slot.iter().any(|(known, _)| known == name) {
+            continue;
+        }
+        slot.push((name.to_owned(), host));
+    }
+    for (name, host) in push {
+        if !fetch.iter().any(|(known, _)| known == &name) {
+            fetch.push((name, host));
+        }
+    }
+    fetch
 }
 
 fn local_and_remote(root: &Path) -> Result<(Vec<String>, Vec<String>), GitError> {

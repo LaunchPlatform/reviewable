@@ -214,6 +214,8 @@ fn order_older_to_newer(
 
 pub(in crate::ui) struct CommitsProps<'a> {
     pub branches: &'a [String],
+    /// Remote-tracking names with the fetch host used to pick the branch icon.
+    pub remote_tips: &'a [crate::git::RemoteTip],
     pub current_branch: &'a str,
     pub base_branch: &'a str,
     pub checked_out: Option<&'a str>,
@@ -367,6 +369,7 @@ fn show_branch_header(
         let picker_props = super::branch_picker::BranchPickerProps {
             id_salt: "git-branch-picker",
             branches: props.branches,
+            remote_tips: props.remote_tips,
             selected: props.current_branch,
             checked_out: props.checked_out,
             width: picker_w,
@@ -847,6 +850,7 @@ struct RowPaint<'a> {
     text_inset: f32,
     row_width: f32,
     metrics: &'a CommitRowMetrics,
+    remote_tips: &'a [crate::git::RemoteTip],
 }
 
 struct CommitRowMetrics {
@@ -994,6 +998,7 @@ fn show_commit_list(ui: &mut egui::Ui, props: &CommitsProps<'_>, event: &mut Opt
                         text_inset,
                         row_width,
                         metrics: &metrics,
+                        remote_tips: props.remote_tips,
                     };
                     let response = show_commit_row(ui, index, commit, role, &paint)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1158,6 +1163,7 @@ fn show_commit_row(
         text_budget,
         commit,
         paint.metrics,
+        paint.remote_tips,
     );
     response
 }
@@ -1388,6 +1394,7 @@ fn paint_meta_line(
     budget: f32,
     commit: &CommitSummary,
     metrics: &CommitRowMetrics,
+    remote_tips: &[crate::git::RemoteTip],
 ) {
     let mut x = origin.x;
     let mut remaining = budget;
@@ -1409,12 +1416,24 @@ fn paint_meta_line(
         if remaining < 28.0 {
             break;
         }
-        let branch_text =
-            truncate_single_line(ui, branch, &metrics.badge_font, (remaining - 10.0).max(0.0));
-        let galley = ui.ctx().fonts_mut(|fonts| {
-            fonts.layout_no_wrap(branch_text, metrics.badge_font.clone(), branch_pill_fg(ui))
+        let mark = super::branch_mark::BranchMark::of(branch, remote_tips);
+        let icon = super::branch_mark::branch_icon(mark, metrics.badge_font.size);
+        let icon_gap = 3.0;
+        let icon_w = icon.as_ref().map_or(0.0, |(glyph, font)| {
+            ui.ctx().fonts_mut(|fonts| {
+                fonts
+                    .layout_no_wrap(glyph.to_string(), font.clone(), egui::Color32::PLACEHOLDER)
+                    .size()
+                    .x
+            }) + icon_gap
         });
-        let pill_w = galley.size().x + 8.0;
+        let text_budget = (remaining - 10.0 - icon_w).max(0.0);
+        let branch_text = truncate_single_line(ui, branch, &metrics.badge_font, text_budget);
+        let fg = branch_pill_fg(ui);
+        let galley = ui
+            .ctx()
+            .fonts_mut(|fonts| fonts.layout_no_wrap(branch_text, metrics.badge_font.clone(), fg));
+        let pill_w = galley.size().x + 8.0 + icon_w;
         if pill_w > remaining {
             break;
         }
@@ -1424,10 +1443,22 @@ fn paint_meta_line(
             egui::vec2(pill_w, pill_h),
         );
         painter.rect_filled(pill, 3.0, branch_pill_bg(ui));
+        let mut text_x = pill.left() + 4.0;
+        if let Some((glyph, font)) = icon {
+            let icon_galley = ui
+                .ctx()
+                .fonts_mut(|fonts| fonts.layout_no_wrap(glyph.to_string(), font, fg));
+            painter.galley(
+                egui::pos2(text_x, pill.center().y - icon_galley.size().y * 0.5),
+                icon_galley,
+                fg,
+            );
+            text_x += icon_w;
+        }
         painter.galley(
-            egui::pos2(pill.left() + 4.0, pill.center().y - galley.size().y * 0.5),
+            egui::pos2(text_x, pill.center().y - galley.size().y * 0.5),
             galley,
-            branch_pill_fg(ui),
+            fg,
         );
         x += pill_w + 5.0;
         remaining = (remaining - pill_w - 5.0).max(0.0);
@@ -1819,6 +1850,7 @@ mod tests {
         let selection = CommitSelection::None;
         let props = CommitsProps {
             branches: &branches,
+            remote_tips: &[],
             current_branch: "main",
             base_branch: "main",
             checked_out: Some("main"),
@@ -1908,6 +1940,7 @@ mod tests {
         ] {
             let props = CommitsProps {
                 branches: &branches,
+                remote_tips: &[],
                 current_branch: "feature/commits",
                 base_branch: "main",
                 checked_out: Some("feature/commits"),
@@ -1954,6 +1987,7 @@ mod tests {
         };
         let props = CommitsProps {
             branches: &branches,
+            remote_tips: &[],
             current_branch: "feature/commits",
             base_branch: "main",
             checked_out: Some("feature/commits"),
@@ -2018,6 +2052,7 @@ mod tests {
         let selection = CommitSelection::None;
         let props = CommitsProps {
             branches: &branches,
+            remote_tips: &[],
             current_branch: "feature/commits",
             base_branch: "main",
             checked_out: Some("feature/commits"),
@@ -2119,6 +2154,7 @@ mod tests {
         let selection = CommitSelection::None;
         let props = CommitsProps {
             branches: &branches,
+            remote_tips: &[],
             current_branch: "feature/commits",
             base_branch: "main",
             checked_out: Some("feature/commits"),
@@ -2203,6 +2239,7 @@ mod tests {
         let selection = CommitSelection::None;
         let props = CommitsProps {
             branches: &branches,
+            remote_tips: &[],
             current_branch: "feature/commits",
             base_branch: "main",
             checked_out: Some("feature/commits"),
@@ -2361,5 +2398,96 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    #[test]
+    fn a_commit_branch_label_keeps_its_host_icon_against_the_name() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let commits = vec![CommitSummary {
+            oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            short_oid: "aaaaaaa".to_owned(),
+            subject: "Record the remote".to_owned(),
+            author: "Ada".to_owned(),
+            time_secs: 1_797_107_158,
+            parents: Vec::new(),
+            branches: vec!["feature".to_owned(), "origin/main".to_owned()],
+        }];
+        let branches = vec![
+            "feature".to_owned(),
+            "origin/main".to_owned(),
+            "upstream/topic".to_owned(),
+        ];
+        let tips = vec![
+            crate::git::RemoteTip {
+                name: "origin/main".to_owned(),
+                host: "github.com".to_owned(),
+            },
+            crate::git::RemoteTip {
+                name: "upstream/topic".to_owned(),
+                host: "gitlab.com".to_owned(),
+            },
+        ];
+        let selection = CommitSelection::None;
+        let props = CommitsProps {
+            branches: &branches,
+            remote_tips: &tips,
+            current_branch: "feature",
+            base_branch: "feature",
+            checked_out: Some("feature"),
+            commits: &commits,
+            commit_index: None,
+            branch_diff_range: None,
+            tail: HistoryTail::Complete,
+            selection: &selection,
+            changes: &[],
+            selected_path: None,
+            split_ratio: 0.62,
+        };
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(420.0, 360.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, &props);
+            },
+        );
+        let mut rects = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                rects.push((
+                    text.galley.text().to_owned(),
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                ));
+            }
+        }
+        output.drop_without_applying_deltas();
+        let name = rects
+            .iter()
+            .find(|(text, _)| text == "origin/main")
+            .map(|(_, rect)| *rect)
+            .expect("commit label paints the remote branch");
+        let (github, _) = crate::ui::kit::phosphor_icon("github-logo").expect("github icon");
+        let icon = rects
+            .iter()
+            .find(|(text, rect)| {
+                text == &github.to_string() && (rect.center().y - name.center().y).abs() < 6.0
+            })
+            .map(|(_, rect)| *rect)
+            .expect("GitHub icon sits on the commit label");
+        assert!(name.left() > icon.left());
+        assert!(
+            (name.left() - icon.right()).abs() < 8.0,
+            "branch text stays left, against the icon: name {name:?} icon {icon:?}"
+        );
+        assert!(
+            rects.iter().any(|(text, _)| text == "feature"),
+            "a local branch label has no host icon and still paints"
+        );
     }
 }

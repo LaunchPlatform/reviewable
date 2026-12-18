@@ -200,10 +200,29 @@ impl FileStat {
     }
 }
 
+/// A remote-tracking branch and the host of that remote's fetch URL.
+///
+/// `name` matches an entry in the branch list and on a commit. `host` is empty
+/// when the remote has no fetch URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteTip {
+    pub(crate) name: String,
+    pub(crate) host: String,
+}
+
+/// Local and remote-tracking branch names, plus the remote host for each tip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BranchCatalog {
+    pub(super) names: Vec<String>,
+    pub(super) remote_tips: Vec<RemoteTip>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Repo {
     pub(crate) root: PathBuf,
     pub(crate) branches: Vec<String>,
+    /// Remote-tracking names from `branches`, with the fetch host of each remote.
+    pub(crate) remote_tips: Vec<RemoteTip>,
     pub(crate) checked_out_branch: Option<String>,
     pub(crate) default_branch: String,
     pub(crate) review_branch: String,
@@ -260,7 +279,9 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
         )));
     }
     let root = prefer_gix(|| oxide::toplevel(start), || cli::toplevel(start))?.value;
-    let branches = prefer_gix(|| oxide::branches(&root), || cli::branches(&root))?.value;
+    let catalog = prefer_gix(|| oxide::catalog(&root), || cli::catalog(&root))?.value;
+    let branches = catalog.names;
+    let remote_tips = catalog.remote_tips;
     if branches.is_empty() {
         return Err(GitError::Message(
             "This repository has no branches yet.".to_owned(),
@@ -284,6 +305,7 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
     Ok(Repo {
         root,
         branches,
+        remote_tips,
         checked_out_branch,
         default_branch,
         review_branch,
@@ -691,6 +713,58 @@ fn is_remote_head(short: &str, remotes: &[String]) -> bool {
         .iter()
         .any(|remote| short.strip_prefix(remote.as_str()) == Some("/HEAD"))
         || matches!(short.split_once('/'), Some((_, "HEAD")))
+}
+
+/// Host of a Git fetch or push URL. An empty string means the URL has no host.
+pub(super) fn url_host(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let parsed = gix::Url::from_bytes(gix::bstr::ByteSlice::as_bstr(trimmed.as_bytes()));
+    parsed
+        .ok()
+        .and_then(|url| url.host().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Fetch host for a remote-tracking short name such as `origin/feature`.
+///
+/// The longest configured remote name wins, so `foo/bar/main` belongs to the
+/// remote `foo/bar` rather than `foo`.
+pub(super) fn host_for_remote_branch<'a>(short: &str, hosts: &'a [(String, String)]) -> &'a str {
+    hosts
+        .iter()
+        .filter(|(name, _)| {
+            short
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+        .max_by_key(|(name, _)| name.len())
+        .map_or("", |(_, host)| host.as_str())
+}
+
+/// Names plus the remote host for each remote-tracking branch.
+///
+/// `remote` entries are `(short name, fetch host)`. The short name is
+/// `origin/feature` before a same-named local branch renames the remote ref.
+pub(super) fn assemble_catalog(local: Vec<String>, remote: Vec<(String, String)>) -> BranchCatalog {
+    let mut tips = Vec::with_capacity(remote.len());
+    let mut shorts = Vec::with_capacity(remote.len());
+    for (short, host) in remote {
+        tips.push(RemoteTip {
+            name: remote_display_name(&short, &local),
+            host,
+        });
+        shorts.push(short);
+    }
+    let names = merge_branch_names(local, &shorts);
+    tips.sort_by(|left, right| left.name.cmp(&right.name));
+    tips.dedup_by(|left, right| left.name == right.name);
+    BranchCatalog {
+        names,
+        remote_tips: tips,
+    }
 }
 
 /// One sorted list of local branches and remote-tracking branches.

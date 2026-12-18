@@ -65,10 +65,45 @@ pub(super) fn toplevel(start: &Path) -> Result<PathBuf, GitError> {
     ))
 }
 
+#[cfg(test)]
 pub(super) fn branches(root: &Path) -> Result<Vec<String>, GitError> {
+    Ok(catalog(root)?.names)
+}
+
+pub(super) fn catalog(root: &Path) -> Result<super::BranchCatalog, GitError> {
     let repo = open(root)?;
+    let hosts = remote_hosts(&repo);
     let (local, remote) = local_and_remote(&repo)?;
-    Ok(super::merge_branch_names(local, &remote))
+    let remote = remote
+        .into_iter()
+        .map(|short| {
+            let host = super::host_for_remote_branch(&short, &hosts).to_owned();
+            (short, host)
+        })
+        .collect();
+    Ok(super::assemble_catalog(local, remote))
+}
+
+fn remote_hosts(repo: &gix::Repository) -> Vec<(String, String)> {
+    let mut hosts = Vec::new();
+    for name in repo.remote_names() {
+        let name = name.to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let host = repo
+            .try_find_remote(bstr(&name))
+            .and_then(Result::ok)
+            .and_then(|remote| {
+                remote
+                    .url(gix::remote::Direction::Fetch)
+                    .and_then(gix::Url::host)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        hosts.push((name, host));
+    }
+    hosts
 }
 
 fn local_and_remote(repo: &gix::Repository) -> Result<(Vec<String>, Vec<String>), GitError> {

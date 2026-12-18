@@ -742,6 +742,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
     let session = Session {
         root: repo.root,
         branches: repo.branches,
+        remote_tips: repo.remote_tips,
         branch_stats,
         checked_out_branch: repo.checked_out_branch,
         default_branch: repo.default_branch,

@@ -64,6 +64,7 @@ struct Fixture {
     tab: SideTab,
     git_split_ratio: f32,
     branches: Vec<String>,
+    remote_tips: Vec<crate::git::RemoteTip>,
     review: String,
     commits: Vec<CommitSummary>,
     commit_selection: CommitSelection,
@@ -82,6 +83,7 @@ impl Fixture {
             tab: SideTab::Git,
             git_split_ratio: 0.5,
             branches: Vec::new(),
+            remote_tips: Vec::new(),
             review: String::new(),
             commits: Vec::new(),
             commit_selection: CommitSelection::None,
@@ -100,14 +102,28 @@ impl Fixture {
         paths.extend(fixtures::deep_paths(8));
         paths.push("README.md".to_owned());
         let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let mut commits = fixtures::commits();
+        if let Some(commit) = commits.first_mut() {
+            commit.branches.push("origin/main".to_owned());
+        }
         Self {
             tab,
             git_split_ratio: 0.5,
-            branches: ["feature/sidebar", "main", "release/1.2", "fix/rename-marks"]
-                .map(str::to_owned)
-                .to_vec(),
+            branches: [
+                "feature/sidebar",
+                "main",
+                "release/1.2",
+                "fix/rename-marks",
+                "origin/main",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            remote_tips: vec![crate::git::RemoteTip {
+                name: "origin/main".to_owned(),
+                host: "github.com".to_owned(),
+            }],
             review: "feature/sidebar".to_owned(),
-            commits: fixtures::commits(),
+            commits,
             commit_selection: CommitSelection::None,
             selected: changes.first().map(|file| file.path.clone()),
             repo: Some((changes, fixtures::tree(&refs))),
@@ -133,6 +149,7 @@ impl StoryState for Fixture {
             git_split_ratio: self.git_split_ratio,
             repo: self.repo.as_ref().map(|(changes, tree)| SidebarRepo {
                 branches: &self.branches,
+                remote_tips: &self.remote_tips,
                 checked_out: Some("feature/sidebar"),
                 review: &self.review,
                 base: "main",
