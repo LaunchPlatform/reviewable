@@ -196,7 +196,7 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
     let branches = prefer_gix(|| oxide::branches(&root), || cli::branches(&root))?.value;
     if branches.is_empty() {
         return Err(GitError::Message(
-            "This repository has no local branches yet.".to_owned(),
+            "This repository has no branches yet.".to_owned(),
         ));
     }
     let default_branch = prefer_gix(
@@ -599,14 +599,105 @@ fn indexable_text(bytes: Vec<u8>) -> Option<String> {
     Some(text)
 }
 
-fn fallback_default(branches: &[String]) -> String {
+/// Short name of a branch ref that belongs in the review list.
+///
+/// Local branches stay `feature`. Remote-tracking branches keep the remote,
+/// as in `origin/feature` or `upstream/feature`. `refs/remotes/<remote>/HEAD`
+/// is that remote's default pointer, so it is not its own branch. `remotes`
+/// are the configured remote names, which may themselves contain slashes.
+fn branch_from_ref<'a>(full: &'a str, remotes: &[String]) -> Option<&'a str> {
+    if let Some(name) = full.strip_prefix("refs/heads/") {
+        return (!name.is_empty()).then_some(name);
+    }
+    let name = full.strip_prefix("refs/remotes/")?;
+    if name.is_empty() || is_remote_head(name, remotes) {
+        return None;
+    }
+    Some(name)
+}
+
+/// `origin/HEAD` names the remote's default branch. A branch such as
+/// `origin/feature/HEAD` is a real branch and stays. A remote whose name
+/// contains a slash (`foo/bar`) keeps its pointer at `foo/bar/HEAD`.
+fn is_remote_head(short: &str, remotes: &[String]) -> bool {
+    remotes
+        .iter()
+        .any(|remote| short.strip_prefix(remote.as_str()) == Some("/HEAD"))
+        || matches!(short.split_once('/'), Some((_, "HEAD")))
+}
+
+/// One sorted list of local branches and remote-tracking branches.
+///
+/// A local branch and a remote-tracking branch can share a short name
+/// (`origin/topic`). Rev-parse resolves that name to the local ref, so the
+/// remote ref is listed as `refs/remotes/origin/topic`.
+fn merge_branch_names(local: Vec<String>, remote: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = remote
+        .iter()
+        .map(|name| remote_display_name(name, &local))
+        .collect();
+    names.extend(local);
+    names.sort();
+    names.dedup();
+    names
+}
+
+fn remote_display_name(short: &str, local: &[String]) -> String {
+    if local.iter().any(|name| name == short) {
+        format!("refs/remotes/{short}")
+    } else {
+        short.to_owned()
+    }
+}
+
+/// Branch to treat as the default given the name `origin/HEAD` points at.
+///
+/// `origin/release/1.0` prefers the local branch `release/1.0`, then the
+/// remote-tracking branch `origin/release/1.0`. The last path segment is not
+/// a branch name.
+fn preferred_default(branches: &[String], origin_head: &str) -> Option<String> {
+    let origin_head = origin_head.trim();
+    if origin_head.is_empty() {
+        return None;
+    }
+    let remote_branch = origin_head
+        .strip_prefix("refs/remotes/")
+        .or_else(|| origin_head.strip_prefix("remotes/"))
+        .unwrap_or(origin_head);
+    let local = remote_branch
+        .strip_prefix("origin/")
+        .unwrap_or(remote_branch);
+    if branches.iter().any(|branch| branch == local) {
+        return Some(local.to_owned());
+    }
+    if local != remote_branch && branches.iter().any(|branch| branch == remote_branch) {
+        return Some(remote_branch.to_owned());
+    }
+    None
+}
+
+/// Default branch when `origin/HEAD` is missing.
+///
+/// `local` is the local branch names. A fetched `origin/main` does not replace
+/// a local branch such as `develop`. Remote names are used only when the
+/// repository has no local branch.
+fn fallback_default(local: &[String], branches: &[String]) -> String {
     for candidate in ["master", "main", "trunk"] {
+        if local.iter().any(|branch| branch == candidate) {
+            return candidate.to_owned();
+        }
+    }
+    if let Some(branch) = local.iter().min() {
+        return branch.clone();
+    }
+    for candidate in ["origin/master", "origin/main", "origin/trunk"] {
         if branches.iter().any(|branch| branch == candidate) {
             return candidate.to_owned();
         }
     }
     branches
-        .first()
+        .iter()
+        .min()
         .cloned()
         .unwrap_or_else(|| "main".to_owned())
 }

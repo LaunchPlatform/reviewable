@@ -835,7 +835,7 @@ impl CommitHistory {
 struct Session {
     root: PathBuf,
     branches: Vec<String>,
-    /// Total `+added −removed` diff stats per local branch against `base_branch`.
+    /// Total `+added −removed` diff stats per branch against `base_branch`.
     branch_stats: std::collections::HashMap<String, crate::git::FileStat>,
     checked_out_branch: Option<String>,
     default_branch: String,

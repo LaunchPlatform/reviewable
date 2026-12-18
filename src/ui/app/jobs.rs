@@ -2197,7 +2197,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Computes total `+added −removed` diff stats for local branches against `base_branch`
+    /// Computes total `+added −removed` diff stats for each branch against `base_branch`
     /// on a background worker thread so the UI thread never blocks on Git I/O.
     pub(super) fn start_branch_stats(&mut self) {
         if let Some(previous) = self.branch_stats_wait.take() {

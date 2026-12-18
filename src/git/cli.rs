@@ -75,18 +75,47 @@ pub(super) fn toplevel(path: &Path) -> Result<PathBuf, GitError> {
 }
 
 pub(super) fn branches(root: &Path) -> Result<Vec<String>, GitError> {
+    let (local, remote) = local_and_remote(root)?;
+    Ok(super::merge_branch_names(local, &remote))
+}
+
+fn local_and_remote(root: &Path) -> Result<(Vec<String>, Vec<String>), GitError> {
+    let remotes = configured_remotes(root);
     let bytes = run(
         root,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
     )?;
-    let mut branches: Vec<String> = String::from_utf8_lossy(&bytes)
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let full = line.trim();
+        let Some(name) = super::branch_from_ref(full, &remotes) else {
+            continue;
+        };
+        if full.starts_with("refs/heads/") {
+            local.push(name.to_owned());
+        } else {
+            remote.push(name.to_owned());
+        }
+    }
+    Ok((local, remote))
+}
+
+fn configured_remotes(root: &Path) -> Vec<String> {
+    let Ok(bytes) = run(root, &["remote"]) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&bytes)
         .lines()
         .map(str::trim)
-        .filter(|line| !line.is_empty())
+        .filter(|name| !name.is_empty())
         .map(ToOwned::to_owned)
-        .collect();
-    branches.sort();
-    Ok(branches)
+        .collect()
 }
 
 pub(super) fn default_branch(root: &Path, branches: &[String]) -> String {
@@ -94,13 +123,15 @@ pub(super) fn default_branch(root: &Path, branches: &[String]) -> String {
         root,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
     ) {
-        let name = String::from_utf8_lossy(&bytes).trim().to_owned();
-        let short = name.rsplit('/').next().unwrap_or(name.as_str());
-        if branches.iter().any(|branch| branch == short) {
-            return short.to_owned();
+        let name = String::from_utf8_lossy(&bytes);
+        if let Some(chosen) = super::preferred_default(branches, &name) {
+            return chosen;
         }
     }
-    fallback_default(branches)
+    let local = local_and_remote(root)
+        .map(|(local, _)| local)
+        .unwrap_or_default();
+    fallback_default(&local, branches)
 }
 
 pub(super) fn current_branch(root: &Path) -> Option<String> {
@@ -262,7 +293,7 @@ pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
 
 #[cfg(test)]
 pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage, GitError> {
-    let branch_heads = local_branch_heads(root)?;
+    let branch_heads = commit_branch_names(root)?;
     commits_page(root, rev, 0, limit, &branch_heads)
 }
 
@@ -279,7 +310,7 @@ pub(super) fn stream_commits(
     if is_cancelled() {
         return;
     }
-    let branch_heads = match local_branch_heads(root) {
+    let branch_heads = match commit_branch_names(root) {
         Ok(heads) => heads,
         Err(err) => {
             if !is_cancelled() {
@@ -394,31 +425,53 @@ fn commits_page(
     Ok(CommitPage { commits, has_more })
 }
 
-fn local_branch_heads(root: &Path) -> Result<HashMap<String, Vec<String>>, GitError> {
+fn commit_branch_names(root: &Path) -> Result<HashMap<String, Vec<String>>, GitError> {
+    let remotes = configured_remotes(root);
     let bytes = run(
         root,
         &[
             "for-each-ref",
-            "--format=%(objectname)\t%(refname:short)",
+            "--format=%(objectname)\t%(refname)",
             "refs/heads",
+            "refs/remotes",
         ],
     )?;
     let mut by_oid: HashMap<String, Vec<String>> = HashMap::new();
+    let mut remote_at: HashMap<String, Vec<String>> = HashMap::new();
     for line in String::from_utf8_lossy(&bytes).lines() {
-        let Some((oid, name)) = line.split_once('\t') else {
+        let Some((oid, full)) = line.split_once('\t') else {
             continue;
         };
         let oid = oid.trim();
-        let name = name.trim();
-        if !oid.is_empty() && !name.is_empty() {
+        let full = full.trim();
+        let Some(name) = super::branch_from_ref(full, &remotes) else {
+            continue;
+        };
+        if oid.is_empty() {
+            continue;
+        }
+        if full.starts_with("refs/heads/") {
             by_oid
+                .entry(oid.to_owned())
+                .or_default()
+                .push(name.to_owned());
+        } else {
+            remote_at
                 .entry(oid.to_owned())
                 .or_default()
                 .push(name.to_owned());
         }
     }
+    let local_names: Vec<String> = by_oid.values().flatten().cloned().collect();
+    for (oid, names) in remote_at {
+        let entry = by_oid.entry(oid).or_default();
+        for name in names {
+            entry.push(super::remote_display_name(&name, &local_names));
+        }
+    }
     for names in by_oid.values_mut() {
         names.sort();
+        names.dedup();
     }
     Ok(by_oid)
 }
