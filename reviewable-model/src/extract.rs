@@ -272,6 +272,7 @@ fn scope_of<'a>(ctx: &'a Ctx<'_>) -> Scope<'a> {
             .map(|symbol| symbol.kind),
         scope_end: ctx.scope_end,
         symbols: &ctx.symbols,
+        strings: &ctx.strings,
     }
 }
 
@@ -1046,7 +1047,11 @@ mod tests {
     use std::collections::HashMap;
     use std::collections::HashSet;
 
+    use crate::model::NONE;
+    use crate::model::REF_READ;
+    use crate::model::REF_WRITE;
     use crate::model::ROLE_CLOSURE;
+    use crate::model::ROLE_LOCAL;
     use crate::model::ROLE_PARAM;
     use crate::model::address;
     use crate::model::idx;
@@ -1157,6 +1162,254 @@ mod tests {
                 .iter()
                 .any(|symbol| symbol.kind == KIND_VAR)
         );
+    }
+
+    #[test]
+    fn python_else_assignment_is_the_same_local() {
+        let src = "\
+def other():
+    encrypted_token = 0
+
+def create(raw_token, auth_session):
+    encrypted_token: str | None = None
+    if auth_session is not None:
+        if auth_session.public_key is not None:
+            encrypted_token = seal(auth_session.public_key, raw_token)
+        else:
+            encrypted_token = encrypt(raw_token)
+    def assign():
+        auth_session.encrypted_token = encrypted_token
+        return encrypted_token  # closed
+    return encrypted_token  # created
+";
+        let file = published(src);
+        assert_eq!(
+            vars_named(&file, "encrypted_token"),
+            2,
+            "other and create each have one local, {:?}",
+            dump_symbols(&file)
+        );
+        let create = var_id(&file, "encrypted_token", "create");
+        let symbol = &file.symbols[idx(create)];
+        assert_eq!(symbol.role, ROLE_LOCAL);
+        let ret = at(src, "encrypted_token  # created");
+        assert!(
+            symbol.span_start <= ret && ret < symbol.scope_end,
+            "the local covers the function, span {}..{}",
+            symbol.span_start,
+            symbol.scope_end
+        );
+        for needle in [
+            "encrypted_token = seal",
+            "encrypted_token = encrypt",
+            "encrypted_token  # closed",
+            "encrypted_token  # created",
+        ] {
+            let site = site_named(&file, src, needle, "encrypted_token");
+            assert_eq!(
+                site.target, create,
+                "{needle} is this local, kind {}",
+                site.ref_kind
+            );
+        }
+        assert_eq!(
+            site_named(&file, src, "encrypted_token = encrypt", "encrypted_token").ref_kind,
+            REF_WRITE
+        );
+        assert_eq!(
+            site_named(&file, src, "encrypted_token  # created", "encrypted_token").ref_kind,
+            REF_READ
+        );
+        let dotted = at(src, "auth_session.encrypted_token");
+        let attr = dotted + u32::try_from("auth_session.".len()).expect("dot");
+        let attr_site = file
+            .sites
+            .iter()
+            .find(|site| site.start == attr)
+            .expect("attribute");
+        assert_ne!(
+            attr_site.target, create,
+            "the attribute is not the local variable"
+        );
+    }
+
+    #[test]
+    fn python_branch_assignment_covers_the_rest_of_the_function() {
+        let src = "\
+def other():
+    encrypted_token = 0
+
+def create(raw_token, auth_session):
+    if auth_session is not None:
+        if auth_session.public_key is not None:
+            encrypted_token = seal(raw_token)
+        else:
+            encrypted_token = encrypt(raw_token)
+    return encrypted_token
+";
+        let file = published(src);
+        assert_eq!(vars_named(&file, "encrypted_token"), 2);
+        let create = var_id(&file, "encrypted_token", "create");
+        assert_eq!(
+            site_named(&file, src, "encrypted_token = encrypt", "encrypted_token").target,
+            create
+        );
+        assert_eq!(
+            site_named(&file, src, "return encrypted_token", "encrypted_token").target,
+            create
+        );
+        let symbol = &file.symbols[idx(create)];
+        let else_at = at(src, "encrypted_token = encrypt");
+        assert!(symbol.span_start <= else_at && else_at < symbol.scope_end);
+    }
+
+    #[test]
+    fn python_nested_assignment_is_a_different_local() {
+        let src = "\
+def create():
+    encrypted_token = 1
+    def inner():
+        encrypted_token = 2
+        return encrypted_token  # inner
+    return encrypted_token  # outer
+";
+        let file = published(src);
+        assert_eq!(vars_named(&file, "encrypted_token"), 2);
+        let outer = var_id(&file, "encrypted_token", "create");
+        let inner = var_id(&file, "encrypted_token", "inner");
+        assert_ne!(outer, inner);
+        assert_eq!(
+            site_named(&file, src, "encrypted_token  # inner", "encrypted_token").target,
+            inner
+        );
+        assert_eq!(
+            site_named(&file, src, "encrypted_token  # outer", "encrypted_token").target,
+            outer
+        );
+    }
+
+    #[test]
+    fn python_reassigning_a_parameter_is_that_parameter() {
+        let src = "\
+def create(encrypted_token, raw_token):
+    if encrypted_token:
+        encrypted_token = encrypt(encrypted_token)
+    else:
+        encrypted_token = seal(encrypted_token)
+    return encrypted_token
+";
+        let file = published(src);
+        assert_eq!(vars_named(&file, "encrypted_token"), 1);
+        let param = var_id(&file, "encrypted_token", "create");
+        assert_eq!(file.symbols[idx(param)].role, ROLE_PARAM);
+        assert_eq!(
+            site_named(&file, src, "encrypted_token = seal", "encrypted_token").target,
+            param
+        );
+        assert_eq!(
+            site_named(&file, src, "if encrypted_token", "encrypted_token").target,
+            param
+        );
+    }
+
+    #[test]
+    fn python_loop_reuses_the_function_local() {
+        let src = "\
+def other():
+    name = 0
+
+def create(items):
+    name = 1
+    for name in items:
+        pass
+    return name
+";
+        let file = published(src);
+        assert_eq!(vars_named(&file, "name"), 2);
+        let create = var_id(&file, "name", "create");
+        let for_at = at(src, "for name in") + u32::try_from("for ".len()).expect("for");
+        let site = file
+            .sites
+            .iter()
+            .find(|site| site.start == for_at)
+            .expect("loop target");
+        assert_eq!(site.ref_kind, REF_WRITE);
+        assert_eq!(site.target, create);
+        assert_eq!(site_named(&file, src, "return name", "name").target, create);
+    }
+
+    fn published(src: &str) -> crate::model::PackedFile {
+        crate::model::publish(parse("python", src))
+    }
+
+    fn at(src: &str, needle: &str) -> u32 {
+        let found = src
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing {needle}"));
+        u32::try_from(found).expect("byte offset")
+    }
+
+    fn parent_name<'a>(
+        file: &'a crate::model::PackedFile,
+        symbol: &crate::model::PackedSym,
+    ) -> &'a str {
+        if symbol.parent == NONE {
+            return "";
+        }
+        let parent = &file.symbols[idx(symbol.parent)];
+        file.strings[idx(parent.name)].as_str()
+    }
+
+    fn var_id(file: &crate::model::PackedFile, name: &str, parent: &str) -> u32 {
+        let pos = file
+            .symbols
+            .iter()
+            .position(|symbol| {
+                file.strings[idx(symbol.name)] == name
+                    && symbol.kind == KIND_VAR
+                    && parent_name(file, symbol) == parent
+            })
+            .unwrap_or_else(|| panic!("missing {name} in {parent}, {:?}", dump_symbols(file)));
+        u32::try_from(pos).expect("symbol id")
+    }
+
+    fn vars_named(file: &crate::model::PackedFile, name: &str) -> usize {
+        file.symbols
+            .iter()
+            .filter(|symbol| file.strings[idx(symbol.name)] == name && symbol.kind == KIND_VAR)
+            .count()
+    }
+
+    fn site_named<'a>(
+        file: &'a crate::model::PackedFile,
+        src: &str,
+        needle: &str,
+        name: &str,
+    ) -> &'a crate::model::PackedSite {
+        let region = at(src, needle);
+        let within = needle
+            .find(name)
+            .unwrap_or_else(|| panic!("{name} missing in {needle}"));
+        let start = region + u32::try_from(within).expect("name offset");
+        file.sites
+            .iter()
+            .find(|site| site.start == start)
+            .unwrap_or_else(|| panic!("no site at {needle}, sites {:?}", site_dump(file)))
+    }
+
+    fn site_dump(file: &crate::model::PackedFile) -> Vec<String> {
+        file.sites
+            .iter()
+            .map(|site| {
+                format!(
+                    "{} {} @{} -> {}",
+                    crate::model::ref_name(site.ref_kind),
+                    file.strings[idx(site.name)],
+                    site.start,
+                    site.target
+                )
+            })
+            .collect()
     }
 
     fn colliding_bytes(file: &crate::model::PackedFile) -> Vec<(u32, Vec<String>)> {

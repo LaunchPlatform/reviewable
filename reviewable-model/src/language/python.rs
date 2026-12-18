@@ -2,6 +2,12 @@
 //!
 //! Class-body assignments and `self` / `cls` attributes are fields. The same
 //! assignment inside a method is a variable. `self` and `cls` are not bindings.
+//!
+//! A suite is not a scope. `if`, `else`, `for`, and `try` do not bind a name
+//! for that branch only. The first assignment in a function binds the name for
+//! the whole function, and a later assignment, including one in an `else`
+//! branch, is a write of that same variable. `global` and `nonlocal` are not
+//! modeled, so an assignment under one is still a local.
 
 use tree_sitter::Node;
 
@@ -18,6 +24,7 @@ use crate::model::KIND_VAR;
 use crate::model::ROLE_ITEM;
 use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_PARAM;
+use crate::model::idx;
 
 /// Tree-sitter language definition for Python.
 #[derive(Debug)]
@@ -43,6 +50,19 @@ impl Language for Python {
         Some(tree_sitter_python::HIGHLIGHTS_QUERY)
     }
 
+    fn is_block(&self, _kind: &str) -> bool {
+        // Tree-sitter names a Python suite `block`, the same kind as a Rust
+        // block. Narrowing `scope_end` there would end an `else` assignment at
+        // the branch, so the name would not be the function's variable.
+        false
+    }
+
+    fn is_write_node(&self, kind: &str) -> bool {
+        // A `for` target stores into the name. A name already bound in this
+        // function is that write, not a second variable.
+        syntax::is_write_node(kind) || kind == "for_statement"
+    }
+
     fn define<'a>(&self, node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
         match node.kind() {
             "function_definition" => named_container(KIND_FN, ROLE_ITEM, node),
@@ -56,7 +76,7 @@ impl Language for Python {
             "for_statement" => {
                 let mut names = Vec::new();
                 syntax::pattern_names(node, &mut names);
-                names_binding(names, ROLE_LOCAL, BindingScope::Node)
+                names_binding(unbound(names, scope), ROLE_LOCAL, loop_scope(scope))
             }
             _ => None,
         }
@@ -111,7 +131,42 @@ fn assignment<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
     }
     let mut names = Vec::new();
     syntax::collect_idents(left, &mut names, 0);
-    names_binding(names, ROLE_LOCAL, BindingScope::Block)
+    names_binding(unbound(names, scope), ROLE_LOCAL, BindingScope::Block)
+}
+
+/// A class-body loop stays with the `for` statement. A function or module loop
+/// binds through the enclosing scope, which is the function or the file.
+fn loop_scope(scope: &Scope<'_>) -> BindingScope {
+    if scope.container_kind == Some(KIND_CLASS) {
+        BindingScope::Node
+    } else {
+        BindingScope::Block
+    }
+}
+
+/// Names that do not already have a variable in this container.
+///
+/// The ones left out are walked as writes of the existing variable. A nested
+/// function has its own container, so its assignment is a new local.
+fn unbound<'a>(names: Vec<Node<'a>>, scope: &Scope<'_>) -> Vec<Node<'a>> {
+    names
+        .into_iter()
+        .filter(|name| !already_bound(scope, *name))
+        .collect()
+}
+
+fn already_bound(scope: &Scope<'_>, name: Node<'_>) -> bool {
+    let Some(text) = syntax::node_text(name, scope.src) else {
+        return false;
+    };
+    scope.symbols.iter().any(|symbol| {
+        symbol.kind == KIND_VAR
+            && symbol.parent == scope.container
+            && scope
+                .strings
+                .get(idx(symbol.name))
+                .is_some_and(|existing| existing == text)
+    })
 }
 
 #[derive(Clone, Copy)]
