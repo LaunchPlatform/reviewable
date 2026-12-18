@@ -16,6 +16,7 @@ use crate::ui::command_panel::PanelMode;
 use crate::ui::command_panel::SessionGate;
 use crate::ui::command_panel::TreeCap;
 use crate::ui::command_panel::ZenGate;
+use crate::ui::command_panel::tab_gate;
 use crate::worktree::TreeNode;
 
 use super::Cmd;
@@ -123,6 +124,7 @@ fn command_gates(app: &crate::ui::ReviewApp) -> CommandGates {
         session,
         zen,
         notes,
+        tabs: tab_gate(app.tabs.tabs().len(), app.tabs.active_index()),
     }
 }
 
@@ -311,5 +313,124 @@ mod tests {
             !app.command_panel.is_open(),
             "the same shortcut closes the command list"
         );
+    }
+
+    #[test]
+    fn palette_close_commands_drop_the_tabs_they_name() {
+        use crate::ui::Cmd;
+        use crate::ui::command_panel::CommandId;
+
+        let mut app = ReviewApp::new(None);
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 0);
+        assert!(listed(&app).contains(&CommandId::CloseTabsToTheRight));
+
+        app.apply(Cmd::Palette(CommandId::CloseTabsToTheRight));
+        assert_eq!(tab_paths(&app), ["a.rs"]);
+        assert_eq!(app.selections.len(), 1);
+        assert!(
+            !listed(&app).contains(&CommandId::CloseTab),
+            "the last tab stays, so close commands leave the list"
+        );
+
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 1);
+        app.apply(Cmd::Palette(CommandId::CloseOtherTabs));
+        assert_eq!(tab_paths(&app), ["b.rs"]);
+        assert_eq!(app.tabs.active_index(), 0);
+
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 0);
+        app.apply(Cmd::Palette(CommandId::CloseTab));
+        assert_eq!(tab_paths(&app), ["b.rs", "c.rs"]);
+        assert_eq!(app.tabs.active().view.path, "b.rs");
+
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 2);
+        assert!(!listed(&app).contains(&CommandId::CloseTabsToTheRight));
+        app.apply(Cmd::Palette(CommandId::CloseTab));
+        assert_eq!(tab_paths(&app), ["a.rs", "b.rs"]);
+        assert_eq!(app.tabs.active().view.path, "b.rs");
+
+        app.apply(Cmd::Palette(CommandId::CloseTab));
+        app.apply(Cmd::Palette(CommandId::CloseOtherTabs));
+        app.apply(Cmd::Palette(CommandId::CloseTabsToTheRight));
+        assert_eq!(tab_paths(&app), ["a.rs"]);
+    }
+
+    #[test]
+    fn closing_tabs_sticks_when_an_in_flight_navigation_rolls_back() {
+        use crate::ui::Cmd;
+        use crate::ui::command_panel::CommandId;
+
+        let mut app = ReviewApp::new(None);
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 0);
+        hold_rollback(&mut app);
+        app.apply(Cmd::Palette(CommandId::CloseOtherTabs));
+        assert_eq!(tab_paths(&app), ["a.rs"]);
+        app.rollback_pending_tabs();
+        assert_eq!(tab_paths(&app), ["a.rs"]);
+        assert_eq!(app.selections.len(), app.tabs.tabs().len());
+
+        set_tabs(&mut app, &["a.rs", "b.rs", "c.rs"], 2);
+        let before_switch = app.tabs.clone();
+        let selections = app.selections.clone();
+        assert!(app.tabs.select(0).is_some());
+        app.pending_tabs_rollback = Some(crate::ui::TabsRollback {
+            tabs: before_switch,
+            selections,
+        });
+        app.apply(Cmd::Palette(CommandId::CloseTabsToTheRight));
+        assert_eq!(
+            tab_paths(&app),
+            ["a.rs"],
+            "the live strip drops every tab to the right"
+        );
+        app.rollback_pending_tabs();
+        assert_eq!(
+            tab_paths(&app),
+            ["a.rs", "c.rs"],
+            "cancel returns the on-screen tab and leaves the other closed tab closed"
+        );
+        assert_eq!(app.tabs.active().view.path, "c.rs");
+        assert_eq!(app.selections.len(), app.tabs.tabs().len());
+    }
+
+    fn hold_rollback(app: &mut ReviewApp) {
+        app.pending_tabs_rollback = Some(crate::ui::TabsRollback {
+            tabs: app.tabs.clone(),
+            selections: app.selections.clone(),
+        });
+    }
+
+    fn set_tabs(app: &mut ReviewApp, paths: &[&str], active: usize) {
+        let mut strip = crate::shell::TabStrip::new(file_view(paths[0]));
+        for path in &paths[1..] {
+            strip.open_new(file_view(path));
+        }
+        assert!(strip.select(active).is_some(), "active index {active}");
+        app.tabs = strip;
+        app.selections = vec![None; paths.len()];
+    }
+
+    fn file_view(path: &str) -> crate::shell::ViewSnapshot {
+        let mut view = crate::shell::ViewSnapshot::blank();
+        view.path = path.to_owned();
+        view.kind = crate::shell::ViewKind::File;
+        view
+    }
+
+    fn tab_paths(app: &ReviewApp) -> Vec<&str> {
+        app.tabs
+            .tabs()
+            .iter()
+            .map(|tab| tab.view.path.as_str())
+            .collect()
+    }
+
+    fn listed(app: &ReviewApp) -> Vec<crate::ui::command_panel::CommandId> {
+        crate::ui::command_panel::commands_for(
+            super::command_gates(app),
+            crate::ui::shortcut::CommandKey::Ctrl,
+        )
+        .into_iter()
+        .map(|command| command.id)
+        .collect()
     }
 }

@@ -111,6 +111,9 @@ impl crate::ui::ReviewApp {
             CommandId::ShowNotes | CommandId::HideNotes => {
                 self.note_flags.open = !self.note_flags.open;
             }
+            CommandId::CloseTab => self.close_tab(self.tabs.active_index()),
+            CommandId::CloseOtherTabs => self.close_other_tabs(),
+            CommandId::CloseTabsToTheRight => self.close_tabs_to_the_right(),
             CommandId::About => self.toggle_about(),
             CommandId::InstallCli => self.apply_cli(crate::ui::CliAction::Open),
             // The frame loop closes the window. This arm has no egui context.
