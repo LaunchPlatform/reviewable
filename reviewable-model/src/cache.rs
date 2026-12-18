@@ -17,10 +17,11 @@ use crate::tree::TreeModel;
 
 /// On-disk cache format generation embedded in cache paths.
 ///
-/// `v8` treats `(place) = …` as a write of `place`. `v7` recorded
-/// `Nav { field: local }` as a read of `field` and classified a field on the
-/// left of an assignment, and a field name in a struct literal, as a write.
-pub const FORMAT_VERSION: &str = "v8";
+/// `v9` keeps one Python local across an `if`/`else` assignment. `v8` stored
+/// the branch assignment as another binding, so a kept mark on the first
+/// assignment left the `else` name dark. `v8` also treats `(place) = …` as a
+/// write of `place`.
+pub const FORMAT_VERSION: &str = "v9";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]
@@ -440,6 +441,34 @@ mod tests {
         let python_path = cache.blob_path("python", &id);
         assert!(rust_path.starts_with(cache.root().join("code").join(super::FORMAT_VERSION)));
         assert_ne!(rust_path, python_path);
+    }
+
+    #[test]
+    fn a_previous_format_is_not_a_hit() {
+        let temp = temp_dir();
+        let cache = Cache::open(&temp.0);
+        let source = "fn parse() {}\n";
+        let id = blob_id(source.as_bytes(), ObjectHash::Sha1);
+        let stale = temp
+            .0
+            .join("code")
+            .join("v8")
+            .join("blobs")
+            .join("python")
+            .join(&id[..2])
+            .join(format!("{id}.rkyv"));
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(&stale, b"old archive").unwrap();
+        let mut builds = 0;
+        cache
+            .load_or_build("python", &id, || {
+                builds += 1;
+                model(source)
+            })
+            .unwrap();
+        assert_eq!(builds, 1, "a v8 archive is not the current index");
+        assert!(stale.exists());
+        assert!(cache.blob_path("python", &id).exists());
     }
 
     #[test]
