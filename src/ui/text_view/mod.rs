@@ -834,6 +834,37 @@ fn file_wrap(ui: &egui::Ui, mode: LineWrap, pane: f32) -> wrap::WrapPlan {
     wrap::measure(ui, mode, pane, wrap::PaneKind::Single { gutter_extra: 0.0 })
 }
 
+/// Code width wrap measures against. The mini-map rail grows with the split
+/// animation, so a split wrap uses the resting rail instead of this frame's.
+fn wrap_pane_width(available: egui::Rect, layout: crate::diff::DiffLayout, live_width: f32) -> f32 {
+    if layout != crate::diff::DiffLayout::Split {
+        return live_width;
+    }
+    split_code_and_minimap(available, super::minimap::rail_width(1.0))
+        .1
+        .width()
+}
+
+fn diff_code_rects<'a>(
+    ui: &egui::Ui,
+    env: &mut PaintEnv<'_>,
+    layout: crate::diff::DiffLayout,
+    parsed: &'a ParsedDiff,
+    cache: &'a super::DiffCache,
+) -> (
+    egui::Rect,
+    egui::Rect,
+    Option<egui::Rect>,
+    wrap::WrapLines<'a>,
+) {
+    let available = ui.available_rect_before_wrap();
+    let (full_rect, code_rect, map_rect) =
+        split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
+    let pane = wrap_pane_width(available, layout, code_rect.width());
+    let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
+    (full_rect, code_rect, map_rect, lines)
+}
+
 fn diff_wrap_lines<'a>(
     ui: &egui::Ui,
     env: &mut PaintEnv<'_>,
@@ -843,11 +874,13 @@ fn diff_wrap_lines<'a>(
     pane: f32,
 ) -> wrap::WrapLines<'a> {
     let split = layout == crate::diff::DiffLayout::Split;
+    // The pane animation changes clip widths. Wrap stays on the resting
+    // split so row heights do not reflow on every frame of that move.
     let kind = if split {
         wrap::PaneKind::Split {
             ratio: env.split_ratio,
-            reveal: env.split_reveal,
-            gutter_extra: env.gutter_extra,
+            reveal: 1.0,
+            gutter_extra: 0.0,
         }
     } else {
         wrap::PaneKind::Single {
@@ -899,11 +932,8 @@ pub(super) fn show_diff(
     };
     let total_rows = mapped.rows.len();
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
-    let (full_rect, code_rect, map_rect) = split_code_and_minimap(
-        ui.available_rect_before_wrap(),
-        super::minimap::rail_width(env.split_reveal),
-    );
-    let lines = diff_wrap_lines(ui, env, diff_layout, parsed, cache, code_rect.width());
+    let (full_rect, code_rect, map_rect, lines) =
+        diff_code_rects(ui, env, diff_layout, parsed, cache);
     let layout = note_layout(center_id, layout_kind, path, mapped, lines, env);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);

@@ -16,8 +16,8 @@ use super::ROW_H;
 /// Room kept clear of the vertical scrollbar, and the gap after the glyphs.
 const BAR_RESERVE: f32 = 14.0;
 const TEXT_PAD: f32 = 16.0;
-/// A closing split pane is only a few pixels wide. Wrapping to one column
-/// would turn one source line into thousands of rows.
+/// A pane narrower than eight columns keeps horizontal scroll. Wrapping to
+/// one column would turn one source line into thousands of rows.
 const MIN_COLUMNS: u32 = 8;
 /// Room under a line that folds. The strip clips to its own rect, and a
 /// multi-row galley fills that rect, so the last visual row needs this gap.
