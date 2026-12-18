@@ -2317,6 +2317,7 @@ fn paint_marked_row(
         active_hunk_line: 0,
         hunk_flash: 0.0,
         chrome: super::CenterChrome::Full,
+        metrics: crate::ui::appearance::CodeMetrics::default(),
     };
     super::row::paint_row(ui, file, 0, spans, &mut env);
 }
@@ -2807,6 +2808,7 @@ fn paint_with_pulse(
         active_hunk_line: 0,
         hunk_flash: 0.0,
         chrome: super::CenterChrome::Full,
+        metrics: crate::ui::appearance::CodeMetrics::default(),
     };
     super::row::paint_row(ui, "src/lib.rs", 0, spans, &mut env);
 }

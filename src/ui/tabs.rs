@@ -112,7 +112,9 @@ fn restore_target_for(
     let scroll_to = (force_scroll && view.line > 0).then_some(view.line);
     let highlight_only = (scroll_to.is_none() && view.line > 0).then_some(view.line);
     match view.kind {
-        crate::shell::ViewKind::None => super::app::RestoreTarget::None,
+        crate::shell::ViewKind::None | crate::shell::ViewKind::Settings => {
+            super::app::RestoreTarget::None
+        }
         crate::shell::ViewKind::Diff => {
             if let Some(line) = scroll_to {
                 match jump_load(JumpSource::Diff, &view.path, line, &view.name) {
@@ -195,6 +197,11 @@ impl super::ReviewApp {
 
     pub(super) fn sync_tab(&mut self) {
         if self.restoring || self.pending_tabs_rollback.is_some() {
+            return;
+        }
+        // The open file stays in the session under the settings page. Writing it
+        // back would turn the settings tab into that file.
+        if self.settings_tab_active() {
             return;
         }
         let index = self.tabs.active_index();
@@ -339,6 +346,12 @@ impl super::ReviewApp {
         scroll_mode: RestoreScroll,
         jump_span: Option<(usize, usize)>,
     ) {
+        if view.kind == crate::shell::ViewKind::Settings {
+            self.drop_in_flight_view_load();
+            self.tab_sync = None;
+            self.pending_tabs_rollback = None;
+            return;
+        }
         self.tab_sync = None;
         let layout = super::RestoreLayout {
             diff_mode: if view.split {
@@ -516,6 +529,14 @@ impl super::ReviewApp {
     }
 
     pub(super) fn close_tab(&mut self, index: usize) {
+        if self.tabs.tabs().len() == 1 && self.settings_tab_active() && index == 0 {
+            self.tabs.active_mut().view = crate::shell::ViewSnapshot::blank();
+            if let Some(slot) = self.selections.first_mut() {
+                *slot = None;
+            }
+            self.tab_sync = None;
+            return;
+        }
         self.sync_tab();
         if self.tabs.tabs().len() <= 1 || index >= self.tabs.tabs().len() {
             return;
@@ -536,6 +557,29 @@ impl super::ReviewApp {
             .copied()
             .flatten();
         self.restore(&view, selection, RestoreScroll::Keep, None);
+    }
+
+    /// Open the settings page in its own editor tab, or focus that tab.
+    pub(super) fn open_settings_tab(&mut self) {
+        if let Some(index) = self
+            .tabs
+            .tabs()
+            .iter()
+            .position(|tab| tab.view.kind == crate::shell::ViewKind::Settings)
+        {
+            self.select_tab(index);
+            return;
+        }
+        self.sync_tab();
+        self.drop_in_flight_view_load();
+        self.pending_tabs_rollback = None;
+        self.tabs.open_new(crate::shell::ViewSnapshot::settings());
+        self.selections.push(None);
+        self.tab_sync = None;
+    }
+
+    pub(super) fn settings_tab_active(&self) -> bool {
+        self.tabs.active().view.kind == crate::shell::ViewKind::Settings
     }
 }
 
@@ -651,5 +695,61 @@ mod tests {
         );
         app.sync_tab();
         assert_eq!(app.tab_sync_recomputes, 4);
+    }
+
+    #[test]
+    fn settings_is_an_editor_tab_and_closing_it_returns_to_the_file() {
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.tabs.active_mut().view =
+            crate::ui::fixtures::view("src/lib.rs", crate::shell::ViewKind::File, 1, "");
+        app.open_settings_tab();
+        assert_eq!(app.tabs.tabs().len(), 2);
+        assert!(app.settings_tab_active());
+        assert_eq!(crate::shell::tab_label(&app.tabs.active().view), "Settings");
+        app.open_settings_tab();
+        assert_eq!(app.tabs.tabs().len(), 2, "a second open focuses the tab");
+
+        app.apply(crate::ui::Cmd::SelectTab(0));
+        assert_eq!(app.tabs.active().view.kind, crate::shell::ViewKind::File);
+        assert_eq!(
+            app.tabs.tabs()[1].view.kind,
+            crate::shell::ViewKind::Settings
+        );
+        app.apply(crate::ui::Cmd::OpenSettings);
+        assert!(app.settings_tab_active());
+        assert_eq!(app.tabs.tabs().len(), 2);
+
+        let settings_index = app.tabs.active_index();
+        app.apply(crate::ui::Cmd::CloseTab(settings_index));
+        assert_eq!(app.tabs.tabs().len(), 1);
+        assert_eq!(app.tabs.active().view.kind, crate::shell::ViewKind::File);
+        assert_eq!(app.tabs.active().view.path, "src/lib.rs");
+    }
+
+    #[test]
+    fn the_open_file_does_not_replace_the_settings_tab() {
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            std::path::PathBuf::from("/tmp/reviewable-settings-tab"),
+            crate::symbols::SymbolIndex::default(),
+            "src/lib.rs",
+            "fn alpha() {}\n",
+        ));
+        app.sync_tab();
+        assert_eq!(app.tabs.active().view.path, "src/lib.rs");
+        app.open_settings_tab();
+        app.sync_tab();
+        app.sync_tab();
+        assert!(app.settings_tab_active());
+        assert_eq!(app.tabs.tabs()[0].view.path, "src/lib.rs");
+        assert_eq!(app.tab_sync_recomputes, 1);
+
+        app.apply(crate::ui::Cmd::CloseTab(0));
+        assert!(app.settings_tab_active());
+        assert_eq!(app.tabs.tabs().len(), 1);
+        app.apply(crate::ui::Cmd::CloseTab(0));
+        app.sync_tab();
+        assert_eq!(app.tabs.active().view.kind, crate::shell::ViewKind::File);
+        assert_eq!(app.tabs.active().view.path, "src/lib.rs");
     }
 }

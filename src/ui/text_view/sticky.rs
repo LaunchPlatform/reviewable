@@ -4,8 +4,6 @@
 //! parent and the commit can be inside different functions, and each stack
 //! stays inside that pane. A Zen highlight frame does not move the stack.
 
-use super::GUTTER_W;
-use super::ROW_H;
 use super::line_tokens;
 use crate::diff::LineKind;
 use crate::diff::SplitRow;
@@ -77,7 +75,8 @@ pub(super) fn paint_file_scopes(
     }
     let viewport = viewport?;
     let scroll = scroll_y(offset);
-    let origin = pin_document_y(scroll, viewport, avoid);
+    let metrics = frame_metrics(ui);
+    let origin = pin_document_y(scroll, viewport, avoid, metrics.row_h);
     let line = file_line_at(layout, origin)?;
     let headers = off_screen_headers(
         sticky_headers(scopes, line),
@@ -86,7 +85,7 @@ pub(super) fn paint_file_scopes(
     let painted = paint_headers(
         ui,
         viewport,
-        GUTTER_W,
+        metrics.gutter_w,
         avoid,
         &headers,
         colors,
@@ -137,7 +136,8 @@ pub(super) fn paint_diff_scopes(
         );
     }
     let scroll = scroll_y(offset);
-    let origin = pin_document_y(scroll, viewport, avoid);
+    let metrics = frame_metrics(ui);
+    let origin = pin_document_y(scroll, viewport, avoid, metrics.row_h);
     let Some((old_line, new_line)) = first_diff_lines(layout, origin, body) else {
         return no_pins();
     };
@@ -148,7 +148,7 @@ pub(super) fn paint_diff_scopes(
     let painted = paint_headers(
         ui,
         viewport,
-        GUTTER_W + gutter_extra,
+        metrics.gutter_w + gutter_extra,
         avoid,
         &headers,
         colors.new,
@@ -180,6 +180,7 @@ fn paint_split_panes(
     split: SplitPins,
     cmds: &mut Vec<Cmd>,
 ) -> PinStack {
+    let metrics = frame_metrics(ui);
     let columns = super::split_columns(viewport.width(), split.ratio, split.reveal);
     let frame = super::PaneFrame::split_gap(viewport, columns.left, columns.gap);
     let scroll = scroll_y(offset);
@@ -199,7 +200,7 @@ fn paint_split_panes(
             screen: &screen,
             edge: StickyEdge::Pane,
             salt: 0,
-            inset: GUTTER_W,
+            inset: metrics.gutter_w,
         },
         cmds,
     );
@@ -218,7 +219,7 @@ fn paint_split_panes(
             screen: &screen,
             edge: StickyEdge::Scrollbar,
             salt: 1,
-            inset: GUTTER_W + split.review_inset,
+            inset: metrics.gutter_w + split.review_inset,
         },
         cmds,
     );
@@ -248,8 +249,9 @@ fn paint_pane(ui: &mut egui::Ui, pin: &PanePin<'_>, cmds: &mut Vec<Cmd>) -> Opti
     }
     let pane = pin.pane;
     let text_inset = pin.inset;
+    let row_h = frame_metrics(ui).row_h;
     let pin_top =
-        crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, ROW_H, pin.viewport.left());
+        crate::ui::sticky_scope::stack_screen_top(pane, pin.avoid, row_h, pin.viewport.left());
     let origin = document_y_at(pin.scroll, pin.viewport.top(), pin_top);
     let bottom = document_y_at(pin.scroll, pin.viewport.top(), pane.bottom());
     let headers = headers_for_side(
@@ -349,7 +351,7 @@ fn paint_headers(
                     viewport,
                     lines: &lines,
                     text_inset,
-                    row_height: ROW_H,
+                    row_height: frame_metrics(ui).row_h,
                     avoid,
                     edge,
                     column_left,
@@ -457,8 +459,17 @@ fn scroll_y(offset: Option<egui::Vec2>) -> f32 {
     offset.map_or(0.0, |offset| offset.y.max(0.0))
 }
 
-fn pin_document_y(scroll_y: f32, viewport: egui::Rect, avoid: Option<egui::Rect>) -> f32 {
-    let screen = crate::ui::sticky_scope::stack_screen_top(viewport, avoid, ROW_H, viewport.left());
+fn frame_metrics(ui: &egui::Ui) -> crate::ui::appearance::CodeMetrics {
+    crate::ui::appearance::code_metrics(ui.ctx())
+}
+
+fn pin_document_y(
+    scroll_y: f32,
+    viewport: egui::Rect,
+    avoid: Option<egui::Rect>,
+    row_h: f32,
+) -> f32 {
+    let screen = crate::ui::sticky_scope::stack_screen_top(viewport, avoid, row_h, viewport.left());
     document_y_at(scroll_y, viewport.top(), screen)
 }
 

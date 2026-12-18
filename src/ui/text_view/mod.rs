@@ -76,18 +76,32 @@ pub(super) use selection::selection_nonempty;
 #[cfg(test)]
 pub(super) use selection::span_selection;
 
-pub(super) const ROW_H: f32 = 18.0;
-pub(super) const GUTTER_W: f32 = 68.0;
-pub(super) const CODE_SIZE: f32 = 13.0;
+/// Default row height. Tests compare painted rows with this. The window uses
+/// [`crate::settings::UserSettings::row_height`].
+#[cfg(test)]
+pub(super) const ROW_H: f32 = crate::settings::DEFAULT_ROW_HEIGHT;
+/// Default gutter width. Tests place text against this. The window uses
+/// [`crate::settings::UserSettings::gutter_width`].
+#[cfg(test)]
+pub(super) const GUTTER_W: f32 = crate::settings::DEFAULT_GUTTER_WIDTH;
 pub(super) const SPLIT_GAP: f32 = 6.0;
 /// Inside stroke of the Zen split-pane frame. Drawn over the pane edge.
 pub(super) const SPLIT_FOCUS_STROKE: f32 = 4.0;
 pub(super) const HOVER_PAD: f32 = 6.0;
 
-/// Whole code rows fitting inside `viewport`, or `None` when not yet measured.
+/// Whole code rows fitting inside `viewport` at the default row height.
+#[cfg(test)]
 pub(in crate::ui) fn visible_line_count(viewport: Option<egui::Rect>) -> Option<u32> {
+    visible_lines(viewport, ROW_H)
+}
+
+/// Whole code rows of height `row_h` fitting inside `viewport`.
+pub(in crate::ui) fn visible_lines(viewport: Option<egui::Rect>, row_h: f32) -> Option<u32> {
     let rect = viewport?;
-    let lines = super::kit::floor_u32(rect.height() / ROW_H);
+    if !row_h.is_finite() || row_h < 1.0 {
+        return None;
+    }
+    let lines = super::kit::floor_u32(rect.height() / row_h);
     (lines > 0).then_some(lines)
 }
 
@@ -141,6 +155,7 @@ pub(super) struct PaintEnv<'a> {
     /// `0.0..=1.0` arrival highlight on `active_hunk_line`. Zero means the flash has faded.
     hunk_flash: f32,
     chrome: CenterChrome,
+    metrics: crate::ui::appearance::CodeMetrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -448,6 +463,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         },
         hunk_flash,
         chrome,
+        metrics: crate::ui::appearance::code_metrics(ui.ctx()),
     };
     paint_center_body(ui, session, paint_mode, hunk_at, hunk_index, cmds, &mut env)
 }

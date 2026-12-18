@@ -51,6 +51,7 @@ pub(in crate::ui) enum CommandId {
     HideNotes,
     About,
     InstallCli,
+    Settings,
     Exit,
 }
 
@@ -372,6 +373,17 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
             )),
         }
     }
+    push_window_commands(&mut commands, key);
+    commands
+}
+
+fn push_window_commands(commands: &mut Vec<CommandSpec>, key: CommandKey) {
+    commands.push(spec(
+        CommandId::Settings,
+        "Settings",
+        "Theme, fonts, and the Zen map",
+        key.settings(),
+    ));
     commands.push(spec(
         CommandId::About,
         "About Reviewable",
@@ -390,7 +402,6 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "Quit and close the window",
         "",
     ));
-    commands
 }
 
 fn spec(

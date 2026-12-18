@@ -9,6 +9,7 @@ mod highlight;
 mod paths;
 mod scope_headers;
 mod search;
+mod settings;
 mod shell;
 mod symbols;
 #[cfg(test)]

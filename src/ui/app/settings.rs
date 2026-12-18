@@ -1,0 +1,402 @@
+//! Load, save, and apply window preferences off the UI thread's file work.
+
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crate::settings::LoadedFace;
+use crate::settings::StartupSettings;
+use crate::settings::UserSettings;
+use crate::settings::code_choices;
+use crate::settings::interface_choices;
+use crate::settings::write_settings;
+use crate::ui::Cmd;
+use crate::ui::appearance;
+use crate::ui::settings::SettingsEvent;
+use crate::ui::settings::SettingsProps;
+
+struct SaveRequest {
+    generation: u64,
+    settings: UserSettings,
+}
+
+struct SaveFailure {
+    generation: u64,
+    message: String,
+}
+
+/// Background save of `settings.json`, and the font files found on this machine.
+pub(in crate::ui) struct Preferences {
+    settings: UserSettings,
+    notice: Option<String>,
+    save_generation: u64,
+    fonts_ready: bool,
+    writer: SettingsWriter,
+    probe: FontProbe,
+}
+
+impl Preferences {
+    pub(super) fn new(notify: Arc<std::sync::OnceLock<egui::Context>>) -> Self {
+        let started = if cfg!(test) {
+            StartupSettings {
+                settings: UserSettings::default(),
+                warning: None,
+            }
+        } else {
+            crate::settings::load_startup()
+        };
+        Self {
+            settings: started.settings,
+            notice: started.warning,
+            save_generation: 0,
+            fonts_ready: false,
+            writer: if cfg!(test) {
+                SettingsWriter::idle()
+            } else {
+                SettingsWriter::spawn(Arc::clone(&notify))
+            },
+            probe: if cfg!(test) {
+                FontProbe::idle()
+            } else {
+                FontProbe::spawn(notify)
+            },
+        }
+    }
+
+    pub(super) fn settings(&self) -> &UserSettings {
+        &self.settings
+    }
+
+    #[cfg(test)]
+    pub(super) fn settings_mut(&mut self) -> &mut UserSettings {
+        &mut self.settings
+    }
+
+    pub(super) fn zen_hud(&self) -> crate::settings::ZenHud {
+        self.settings.zen_hud
+    }
+
+    pub(super) fn apply_event(&mut self, event: SettingsEvent) {
+        match event {
+            SettingsEvent::Theme(theme) => self.settings.theme = theme,
+            SettingsEvent::InterfaceSize(size) => self.settings.interface_size = size,
+            SettingsEvent::CodeSize(size) => self.settings.code_size = size,
+            SettingsEvent::InterfaceFont(id) => self.settings.interface_font = id,
+            SettingsEvent::CodeFont(id) => self.settings.code_font = id,
+            SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,
+            SettingsEvent::RestoreDefaults => self.settings = UserSettings::default(),
+        }
+        self.commit();
+    }
+
+    fn commit(&mut self) {
+        self.settings.normalize();
+        self.save_generation = self.save_generation.saturating_add(1);
+        let generation = self.save_generation;
+        self.notice = None;
+        if let Err(message) = self.writer.save(generation, self.settings.clone()) {
+            self.notice = Some(message);
+        }
+    }
+
+    /// Theme, fonts, and code metrics for this frame. Font files are read on a worker.
+    pub(super) fn sync(&mut self, ctx: &egui::Context) {
+        self.probe.poll();
+        if let Some(failure) = self.writer.poll_failure()
+            && failure.generation == self.save_generation
+        {
+            self.notice = Some(failure.message);
+        }
+        if self.probe.needs_install() || !self.fonts_ready {
+            appearance::install_fonts(ctx, self.probe.faces());
+            self.probe.mark_installed();
+            self.fonts_ready = true;
+            ctx.request_repaint();
+        }
+        if self.probe.is_pending() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        appearance::apply_style(ctx, &self.settings, self.probe.faces());
+    }
+
+    pub(super) fn page(&self, ui: &mut egui::Ui) -> Vec<SettingsEvent> {
+        let interface_fonts = interface_choices(self.probe.faces());
+        let code_fonts = code_choices(self.probe.faces());
+        let props = SettingsProps {
+            settings: &self.settings,
+            interface_fonts: &interface_fonts,
+            code_fonts: &code_fonts,
+            interface_font: appearance::interface_font(&self.settings, self.probe.faces()),
+            code_font: appearance::CodeMetrics::from_settings(&self.settings, self.probe.faces())
+                .font,
+            notice: self.notice.as_deref(),
+        };
+        crate::ui::settings::show(ui, &props)
+    }
+}
+
+struct SettingsWriter {
+    tx: Option<mpsc::Sender<SaveRequest>>,
+    failures: Option<mpsc::Receiver<SaveFailure>>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl SettingsWriter {
+    fn idle() -> Self {
+        Self {
+            tx: None,
+            failures: None,
+            join: None,
+        }
+    }
+
+    fn spawn(notify: Arc<std::sync::OnceLock<egui::Context>>) -> Self {
+        let (tx, rx) = mpsc::channel::<SaveRequest>();
+        let (fail_tx, failures) = mpsc::channel();
+        let join = std::thread::spawn(move || save_loop(&rx, &fail_tx, &notify));
+        Self {
+            tx: Some(tx),
+            failures: Some(failures),
+            join: Some(join),
+        }
+    }
+
+    fn save(&self, generation: u64, settings: UserSettings) -> Result<(), String> {
+        let Some(tx) = &self.tx else {
+            return Ok(());
+        };
+        tx.send(SaveRequest {
+            generation,
+            settings,
+        })
+        .map_err(|_| "Could not save settings: the save task stopped.".to_owned())
+    }
+
+    fn poll_failure(&self) -> Option<SaveFailure> {
+        let rx = self.failures.as_ref()?;
+        let mut last = None;
+        while let Ok(failure) = rx.try_recv() {
+            last = Some(failure);
+        }
+        last
+    }
+}
+
+impl Drop for SettingsWriter {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn save_loop(
+    rx: &mpsc::Receiver<SaveRequest>,
+    failures: &mpsc::Sender<SaveFailure>,
+    notify: &std::sync::OnceLock<egui::Context>,
+) {
+    while let Ok(request) = rx.recv() {
+        let mut latest = request;
+        while let Ok(newer) = rx.try_recv() {
+            latest = newer;
+        }
+        let message = match crate::settings::settings_path() {
+            None => Some(
+                "Could not find a directory for settings, so this change was not saved.".to_owned(),
+            ),
+            Some(path) => write_settings(&path, &latest.settings)
+                .err()
+                .map(|err| format!("Could not save settings: {err}")),
+        };
+        let Some(message) = message else {
+            continue;
+        };
+        let _ = failures.send(SaveFailure {
+            generation: latest.generation,
+            message,
+        });
+        request_repaint(notify);
+    }
+}
+
+fn request_repaint(notify: &std::sync::OnceLock<egui::Context>) {
+    if let Some(ctx) = notify.get() {
+        ctx.request_repaint();
+    }
+}
+
+struct FontProbe {
+    rx: Option<mpsc::Receiver<Vec<LoadedFace>>>,
+    faces: Vec<LoadedFace>,
+    generation: u64,
+    installed: Option<u64>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl FontProbe {
+    fn idle() -> Self {
+        Self {
+            rx: None,
+            faces: Vec::new(),
+            generation: 0,
+            installed: None,
+            join: None,
+        }
+    }
+
+    fn spawn(notify: Arc<std::sync::OnceLock<egui::Context>>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let join = std::thread::spawn(move || {
+            let faces = crate::settings::discover_faces();
+            let _ = tx.send(faces);
+            request_repaint(&notify);
+        });
+        Self {
+            rx: Some(rx),
+            faces: Vec::new(),
+            generation: 0,
+            installed: None,
+            join: Some(join),
+        }
+    }
+
+    fn poll(&mut self) {
+        let Some(rx) = &self.rx else {
+            return;
+        };
+        let Ok(faces) = rx.try_recv() else {
+            return;
+        };
+        self.faces = faces;
+        self.generation = self.generation.saturating_add(1);
+        self.rx = None;
+    }
+
+    fn faces(&self) -> &[LoadedFace] {
+        &self.faces
+    }
+
+    fn needs_install(&self) -> bool {
+        self.installed != Some(self.generation)
+    }
+
+    fn mark_installed(&mut self) {
+        self.installed = Some(self.generation);
+    }
+
+    fn is_pending(&self) -> bool {
+        self.rx.is_some()
+    }
+}
+
+impl Drop for FontProbe {
+    fn drop(&mut self) {
+        self.rx.take();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl crate::ui::ReviewApp {
+    pub(super) fn sync_appearance(&mut self, ctx: &egui::Context) {
+        self.preferences.sync(ctx);
+    }
+
+    pub(super) fn take_settings_shortcut(ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
+        if ctx.egui_wants_keyboard_input() || ctx.any_popup_open() {
+            return;
+        }
+        let pressed = ctx.input_mut(|input| {
+            input.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)
+                || input.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)
+        });
+        if pressed {
+            cmds.push(Cmd::OpenSettings);
+        }
+    }
+
+    pub(super) fn apply_settings_event(&mut self, event: SettingsEvent) {
+        self.preferences.apply_event(event);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Preferences;
+    use crate::settings::ThemeChoice;
+    use crate::ui::ReviewApp;
+
+    fn paint(ctx: &egui::Context, app: &mut ReviewApp) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 720.0),
+            )),
+            time: Some(0.2),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn theme_and_interface_size_reach_egui_on_the_next_paint() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.preferences.settings.theme = ThemeChoice::Light;
+        app.preferences.settings.interface_size = 18.0;
+        app.preferences.settings.normalize();
+        paint(&ctx, &mut app);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        let body = ctx
+            .global_style()
+            .text_styles
+            .get(&egui::TextStyle::Body)
+            .expect("body style")
+            .clone();
+        assert!((body.size - 18.0).abs() < 0.01);
+        let heading = ctx
+            .global_style()
+            .text_styles
+            .get(&egui::TextStyle::Heading)
+            .expect("heading style")
+            .size;
+        let expected_heading = 18.0 * (18.0 / 13.0);
+        assert!((heading - expected_heading).abs() < 0.05);
+    }
+
+    #[test]
+    fn code_metrics_follow_the_saved_code_size() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.preferences.settings.code_size = 20.0;
+        app.preferences.settings.normalize();
+        paint(&ctx, &mut app);
+        let metrics = crate::ui::appearance::code_metrics(&ctx);
+        assert!((metrics.size - 20.0).abs() < 0.01);
+        assert!((metrics.row_h - app.preferences.settings.row_height()).abs() < 0.01);
+        assert!(metrics.row_h > 18.0);
+    }
+
+    #[test]
+    fn opening_settings_keeps_a_size_that_is_not_on_the_slider_step() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.preferences.settings.code_size = 16.2;
+        app.preferences.settings.interface_size = 14.2;
+        app.open_settings_tab();
+        paint(&ctx, &mut app);
+        assert!((app.preferences.settings().code_size - 16.2).abs() < 0.01);
+        assert!((app.preferences.settings().interface_size - 14.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn preferences_in_tests_do_not_touch_the_real_settings_file() {
+        let notify = std::sync::Arc::new(std::sync::OnceLock::new());
+        let prefs = Preferences::new(notify);
+        assert_eq!(prefs.settings().theme, ThemeChoice::Dark);
+    }
+}

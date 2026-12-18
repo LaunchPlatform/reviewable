@@ -220,7 +220,11 @@ pub(super) fn selection_cols(text: &str, row: usize, selection: CodeSelection) -
     Some(SelCols { from, to, caret })
 }
 
-pub(super) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>) {
+pub(super) fn paint_text_selection(
+    painter: &egui::Painter,
+    paint: &SelPaint<'_>,
+    shade: crate::ui::appearance::Shade,
+) {
     let Some(selection) = paint.selection else {
         return;
     };
@@ -242,7 +246,7 @@ pub(super) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>
             egui::pos2(x, paint.row_rect.top() + 1.0),
             egui::pos2(x + 1.0, paint.row_rect.bottom() - 1.0),
         );
-        painter.rect_filled(caret, 0.0, egui::Color32::from_rgb(236, 242, 255));
+        painter.rect_filled(caret, 0.0, caret_color(shade));
         return;
     }
     let start = paint
@@ -264,6 +268,13 @@ pub(super) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>
         egui::pos2(x1, paint.row_rect.bottom()),
     );
     painter.rect_filled(rect, 0.0, selection_fill());
+}
+
+fn caret_color(shade: crate::ui::appearance::Shade) -> egui::Color32 {
+    match shade {
+        crate::ui::appearance::Shade::Dark => egui::Color32::from_rgb(236, 242, 255),
+        crate::ui::appearance::Shade::Light => egui::Color32::from_rgb(20, 48, 84),
+    }
 }
 
 /// Fill of a dragged selection.

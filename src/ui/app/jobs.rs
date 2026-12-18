@@ -1840,6 +1840,7 @@ impl crate::ui::ReviewApp {
                     layout,
                     new_side,
                     old_side,
+                    shade: self.column_shade,
                 })
             }
             Center::File { path, lines, .. } => {
@@ -1854,6 +1855,7 @@ impl crate::ui::ReviewApp {
                 Some(crate::ui::MinimapSourceKey::File {
                     lines: Arc::clone(lines),
                     colored,
+                    shade: self.column_shade,
                 })
             }
         }
@@ -1897,21 +1899,25 @@ impl crate::ui::ReviewApp {
         }
         self.minimap_generation = self.minimap_generation.saturating_add(1);
         let generation = self.minimap_generation;
+        let shade = source.shade();
         let input = match source {
             crate::ui::MinimapSourceKey::Diff {
                 parsed,
                 layout,
                 new_side,
                 old_side,
+                shade: _,
             } => crate::ui::minimap::MinimapInput::Diff {
                 parsed,
                 layout,
                 new_side,
                 old_side,
             },
-            crate::ui::MinimapSourceKey::File { lines, colored } => {
-                crate::ui::minimap::MinimapInput::File { lines, colored }
-            }
+            crate::ui::MinimapSourceKey::File {
+                lines,
+                colored,
+                shade: _,
+            } => crate::ui::minimap::MinimapInput::File { lines, colored },
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -1936,6 +1942,7 @@ impl crate::ui::ReviewApp {
                     &input,
                     &worker_cancel,
                     &mut on_tick,
+                    shade,
                 ) {
                     Some(data) => crate::ui::MinimapUpdate::Done(data),
                     None => crate::ui::MinimapUpdate::Cancelled,
