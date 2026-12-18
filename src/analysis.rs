@@ -5,7 +5,8 @@
 //! The manual says rust-analyzer assumes the code is trusted: a
 //! `.cargo/config.toml` can still replace `rustc`, which is why this stays
 //! behind the banner. Proc-macro libraries load into the analyzer process, so
-//! that process is never the review window.
+//! that process is never the review window. A trusted Swift package starts
+//! SourceKit-LSP on the same choice; that server is looked up on the host.
 
 use std::fmt::Write as _;
 use std::fs;
@@ -37,9 +38,11 @@ use crate::symbols::SemanticLink;
 pub(crate) enum TrustChoice {
     /// First open. The banner is up and the index stays on syntax.
     Ask,
-    /// The parser, including Rust module paths. rust-analyzer does not run.
+    /// The parser, including Rust module paths. Neither language server runs.
     Syntax,
-    /// rust-analyzer may index this project. Build scripts and proc macros stay off.
+    /// Language servers may index this project. rust-analyzer keeps build
+    /// scripts and proc macros off. SourceKit-LSP starts only for a Swift
+    /// package or a build description.
     Trusted,
 }
 
@@ -52,16 +55,29 @@ pub(crate) enum AnalysisStage {
     Querying,
 }
 
+/// Which language server a progress snapshot belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnalyzerKind {
+    Rust,
+    Swift,
+}
+
 /// Snapshot of progress emitted by [`index_with_rust_analyzer_with_progress`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnalysisProgress {
     pub(crate) stage: AnalysisStage,
     pub(crate) completed: usize,
     pub(crate) total: Option<usize>,
+    pub(crate) analyzer: AnalyzerKind,
 }
 
+#[derive(Debug)]
 pub(crate) enum AnalysisOutcome {
     Ready(Vec<SemanticLink>),
+    ReadyNote {
+        links: Vec<SemanticLink>,
+        note: String,
+    },
     Cancelled,
     Failed(String),
 }
@@ -158,6 +174,7 @@ where
         stage: AnalysisStage::Locating,
         completed: 0,
         total: None,
+        analyzer: AnalyzerKind::Rust,
     });
     let bin = match resolve_rust_analyzer_cancellable(root, cancel) {
         Ok(bin) => bin,
@@ -171,6 +188,7 @@ where
         stage: AnalysisStage::Starting,
         completed: 0,
         total: None,
+        analyzer: AnalyzerKind::Rust,
     });
     let root = analyzer_root(root);
     match drive(&bin, &root, files, queries, cancel, &mut report) {
@@ -449,7 +467,7 @@ fn clip_line(line: &str) -> &str {
 ///
 /// `canonicalize` on Windows is `\\?\C:\...`. rust-analyzer unwraps that form
 /// and the process exits. The backtrace ends at `RtlUserThreadStart`.
-fn analyzer_root(path: &Path) -> PathBuf {
+pub(crate) fn analyzer_root(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -542,6 +560,7 @@ where
         stage: AnalysisStage::LoadingWorkspace,
         completed: 0,
         total: None,
+        analyzer: AnalyzerKind::Rust,
     });
     wait_quiescent(conn, cancel)?;
     let links = query_definitions(conn, root, &sources, queries, cancel, report)?;
@@ -669,6 +688,7 @@ where
         stage: AnalysisStage::Querying,
         completed: 0,
         total: Some(total),
+        analyzer: AnalyzerKind::Rust,
     });
     let mut links = Vec::new();
     let mut last_report = Instant::now();
@@ -717,6 +737,7 @@ where
                 stage: AnalysisStage::Querying,
                 completed,
                 total: Some(total),
+                analyzer: AnalyzerKind::Rust,
             });
         }
     }
@@ -891,7 +912,7 @@ fn read_length(reader: &mut BufReader<std::process::ChildStdout>) -> Option<usiz
     }
 }
 
-fn lsp_position(source: &str, byte: u32) -> (u32, u32) {
+pub(crate) fn lsp_position(source: &str, byte: u32) -> (u32, u32) {
     let byte = usize::try_from(byte).unwrap_or(0).min(source.len());
     let mut line = 0u32;
     let mut line_start = 0usize;
@@ -983,7 +1004,7 @@ fn windows_drive_path(decoded: &str) -> Option<String> {
     None
 }
 
-fn file_uri(path: &Path) -> Result<String, String> {
+pub(crate) fn file_uri(path: &Path) -> Result<String, String> {
     let text = path.to_str().ok_or_else(|| {
         format!(
             "rust-analyzer cannot open {}. The path is not UTF-8.",
@@ -995,7 +1016,7 @@ fn file_uri(path: &Path) -> Result<String, String> {
 
 /// `file:///` URI. Windows drive paths keep the colon and use forward slashes.
 /// `\\?\C:\repo` becomes `file:///C:/repo`, which is the form rust-analyzer accepts.
-fn file_uri_from_absolute(path: &str) -> String {
+pub(crate) fn file_uri_from_absolute(path: &str) -> String {
     let mut slash = path.replace('\\', "/");
     if let Some(rest) = slash.strip_prefix("//?/") {
         slash = rest.to_owned();

@@ -1,0 +1,1448 @@
+//! SourceKit-LSP for a trusted Swift package.
+//!
+//! The binary is looked up on the host. Reviewable does not ship `swiftc` or
+//! `sourcekit-lsp`, and it does not download a toolchain. Syntax navigation
+//! stays in place when the server is missing.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io::BufRead;
+use std::io::BufReader;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Child;
+use std::process::ChildStderr;
+use std::process::Command;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc;
+use std::time::Duration;
+use std::time::Instant;
+
+use serde_json::Value;
+use serde_json::json;
+
+use crate::analysis::AnalysisOutcome;
+use crate::analysis::AnalysisProgress;
+use crate::analysis::AnalysisStage;
+use crate::analysis::AnalyzerKind;
+use crate::symbols::AnalysisQuery;
+use crate::symbols::SemanticLink;
+
+/// Host operating system used for toolchain lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostOs {
+    MacOs,
+    Linux,
+    Windows,
+}
+
+/// Inputs for [`resolve_sourcekit`]. Tests fill this without a real toolchain.
+#[derive(Clone, Debug)]
+pub(crate) struct LookupHost {
+    pub(crate) os: HostOs,
+    pub(crate) path_var: Option<OsString>,
+    pub(crate) local_app_data: Option<PathBuf>,
+    pub(crate) program_files: Option<PathBuf>,
+    pub(crate) xcrun_sourcekit: Option<PathBuf>,
+}
+
+impl LookupHost {
+    pub(crate) fn current() -> Self {
+        Self {
+            os: current_os(),
+            path_var: std::env::var_os("PATH"),
+            local_app_data: std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            program_files: std::env::var_os("ProgramFiles").map(PathBuf::from),
+            xcrun_sourcekit: None,
+        }
+    }
+}
+
+const fn current_os() -> HostOs {
+    if cfg!(target_os = "macos") {
+        HostOs::MacOs
+    } else if cfg!(windows) {
+        HostOs::Windows
+    } else {
+        HostOs::Linux
+    }
+}
+
+fn lsp_file_name(os: HostOs) -> &'static str {
+    match os {
+        HostOs::Windows => "sourcekit-lsp.exe",
+        HostOs::MacOs | HostOs::Linux => "sourcekit-lsp",
+    }
+}
+
+fn swift_file_name(os: HostOs) -> &'static str {
+    match os {
+        HostOs::Windows => "swift.exe",
+        HostOs::MacOs | HostOs::Linux => "swift",
+    }
+}
+
+/// `true` when the repository contains a `Package.swift`.
+pub(crate) fn has_package_swift(root: &Path) -> bool {
+    named_file(root, "Package.swift") || find_named(root, "Package.swift")
+}
+
+/// `true` when `root` has a Swift build description SourceKit-LSP can use.
+pub(crate) fn has_swift_build_description(root: &Path) -> bool {
+    named_file(root, "Package.swift")
+        || named_file(root, "buildServer.json")
+        || named_file(root, "compile_commands.json")
+        || find_build_file(root)
+}
+
+fn named_file(root: &Path, name: &str) -> bool {
+    root.join(name).is_file()
+}
+
+fn find_build_file(root: &Path) -> bool {
+    find_named(root, "Package.swift")
+        || find_named(root, "buildServer.json")
+        || find_named(root, "compile_commands.json")
+}
+
+fn find_named(root: &Path, want: &str) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen = seen.saturating_add(1);
+            if seen > 8_000 {
+                return false;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if meta.is_dir() {
+                if !crate::worktree::skip_dir(&name) {
+                    stack.push(path);
+                }
+            } else if name == want {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Status sentence when a trusted Swift package cannot find the server.
+pub(crate) fn missing_sourcekit_message(os: HostOs) -> String {
+    match os {
+        HostOs::Windows => "sourcekit-lsp was not found. Install the Swift toolchain from swift.org. Indexing a package also needs Visual Studio 2022 with the MSVC v143 toolset and a Windows SDK. Syntax color does not need those. File names still work.".to_owned(),
+        HostOs::MacOs | HostOs::Linux => "sourcekit-lsp was not found. Install a Swift 6.1 or newer toolchain so sourcekit-lsp is available. File names still work.".to_owned(),
+    }
+}
+
+pub(crate) fn resolve_sourcekit(host: &LookupHost) -> Option<PathBuf> {
+    match host.os {
+        HostOs::MacOs => resolve_macos(host),
+        HostOs::Linux => resolve_linux(host),
+        HostOs::Windows => resolve_windows(host),
+    }
+}
+
+fn resolve_macos(host: &LookupHost) -> Option<PathBuf> {
+    if let Some(path) = &host.xcrun_sourcekit
+        && usable_lsp(path, host.os)
+    {
+        return Some(path.clone());
+    }
+    find_on_path(host, lsp_file_name(host.os)).filter(|path| usable_lsp(path, host.os))
+}
+
+fn resolve_linux(host: &LookupHost) -> Option<PathBuf> {
+    find_on_path(host, lsp_file_name(host.os)).filter(|path| usable_lsp(path, host.os))
+}
+
+fn resolve_windows(host: &LookupHost) -> Option<PathBuf> {
+    if let Some(swift) = find_on_path(host, swift_file_name(host.os))
+        && let Some(dir) = swift.parent()
+    {
+        let sibling = dir.join(lsp_file_name(host.os));
+        if sibling.is_file() {
+            return Some(sibling);
+        }
+    }
+    if let Some(path) = find_on_path(host, lsp_file_name(host.os))
+        && usable_lsp(&path, host.os)
+    {
+        return Some(path);
+    }
+    windows_toolchain_lsp(
+        host.local_app_data.as_deref(),
+        &["Programs", "Swift", "Toolchains"],
+    )
+    .or_else(|| windows_toolchain_lsp(host.program_files.as_deref(), &["Swift", "Toolchains"]))
+}
+
+fn windows_toolchain_lsp(base: Option<&Path>, suffix: &[&str]) -> Option<PathBuf> {
+    let mut dir = base?.to_path_buf();
+    for part in suffix {
+        dir.push(part);
+    }
+    let entries = fs::read_dir(&dir).ok()?;
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let candidate = entry
+            .path()
+            .join("usr")
+            .join("bin")
+            .join("sourcekit-lsp.exe");
+        if candidate.is_file() {
+            found.push(candidate);
+        }
+    }
+    found.sort();
+    found.pop()
+}
+
+fn find_on_path(host: &LookupHost, name: &str) -> Option<PathBuf> {
+    let path_var = host.path_var.as_ref()?;
+    for dir in std::env::split_paths(path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn usable_lsp(path: &Path, os: HostOs) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    path.parent()
+        .is_some_and(|dir| dir.join(swift_file_name(os)).is_file())
+}
+
+/// Look up the host `sourcekit-lsp`, including `xcrun` on macOS.
+pub(crate) fn resolve_sourcekit_on_host(cancel: &AtomicBool) -> Option<PathBuf> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut host = LookupHost::current();
+    if host.os == HostOs::MacOs {
+        host.xcrun_sourcekit = xcrun_sourcekit(cancel);
+    }
+    resolve_sourcekit(&host)
+}
+
+fn xcrun_sourcekit(cancel: &AtomicBool) -> Option<PathBuf> {
+    let mut cmd = Command::new("xcrun");
+    cmd.args(["--find", "sourcekit-lsp"]);
+    match run_command_cancellable(&mut cmd, cancel) {
+        Ok(CommandRun::Completed(output)) if output.status.success() => {
+            let text = String::from_utf8(output.stdout).ok()?;
+            let path = PathBuf::from(text.trim());
+            path.is_file().then_some(path)
+        }
+        _ => None,
+    }
+}
+
+enum CommandRun {
+    Completed(std::process::Output),
+    Cancelled,
+}
+
+fn run_command_cancellable(
+    cmd: &mut Command,
+    cancel: &AtomicBool,
+) -> Result<CommandRun, std::io::Error> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(CommandRun::Cancelled);
+    }
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(CommandRun::Cancelled);
+        }
+        if let Some(status) = child.try_wait()? {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            if let Some(mut out) = child.stdout.take() {
+                let _ = std::io::Read::read_to_end(&mut out, &mut stdout);
+            }
+            if let Some(mut err) = child.stderr.take() {
+                let _ = std::io::Read::read_to_end(&mut err, &mut stderr);
+            }
+            return Ok(CommandRun::Completed(std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn toolchain_version_ok(bin: &Path, cancel: &AtomicBool) -> Result<bool, AnalysisOutcome> {
+    let swift = bin
+        .parent()
+        .map(|dir| dir.join(swift_file_name(current_os())))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| bin.to_path_buf());
+    let mut cmd = Command::new(&swift);
+    cmd.arg("--version");
+    match run_command_cancellable(&mut cmd, cancel) {
+        Ok(CommandRun::Cancelled) => Err(AnalysisOutcome::Cancelled),
+        Ok(CommandRun::Completed(output)) => {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push('\n');
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            Ok(
+                swift_version_at_least(&text, 6, 1)
+                    || swift_version_at_least_from_lsp(bin, cancel)?,
+            )
+        }
+        Err(_) => Ok(swift_version_at_least_from_lsp(bin, cancel)?),
+    }
+}
+
+fn swift_version_at_least_from_lsp(
+    bin: &Path,
+    cancel: &AtomicBool,
+) -> Result<bool, AnalysisOutcome> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version");
+    match run_command_cancellable(&mut cmd, cancel) {
+        Ok(CommandRun::Cancelled) => Err(AnalysisOutcome::Cancelled),
+        Ok(CommandRun::Completed(output)) => {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push('\n');
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            Ok(swift_version_at_least(&text, 6, 1))
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+pub(crate) fn swift_version_at_least(text: &str, major: u32, minor: u32) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let Some(index) = lower.find("swift version ") else {
+        return parse_semver_anywhere(text, major, minor);
+    };
+    parse_semver_anywhere(&text[index..], major, minor)
+}
+
+fn parse_semver_anywhere(text: &str, major: u32, minor: u32) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index].is_ascii_digit() {
+            let start = index;
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            if index < bytes.len() && bytes[index] == b'.' {
+                let major_text = &text[start..index];
+                index += 1;
+                let minor_start = index;
+                while index < bytes.len() && bytes[index].is_ascii_digit() {
+                    index += 1;
+                }
+                if minor_start < index
+                    && let (Ok(found_major), Ok(found_minor)) = (
+                        major_text.parse::<u32>(),
+                        text[minor_start..index].parse::<u32>(),
+                    )
+                {
+                    return found_major > major || (found_major == major && found_minor >= minor);
+                }
+            }
+        } else {
+            index += 1;
+        }
+    }
+    false
+}
+
+pub(crate) fn scratch_path(root: &Path) -> PathBuf {
+    let cache = directories::ProjectDirs::from("io.amendable", "Amendable", "reviewable")
+        .map_or_else(std::env::temp_dir, |dirs| dirs.cache_dir().to_path_buf());
+    cache.join("sourcekit-lsp").join(root_key(root))
+}
+
+fn root_key(root: &Path) -> String {
+    let text = root
+        .canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    format!("{:016x}", fnv(text.as_bytes()))
+}
+
+fn fnv(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+pub(crate) fn background_preparation_mode(os: HostOs) -> &'static str {
+    match os {
+        HostOs::Windows => "noLazy",
+        HostOs::MacOs | HostOs::Linux => "enabled",
+    }
+}
+
+pub(crate) fn initialization_options(root: &Path, os: HostOs) -> Value {
+    let scratch = scratch_path(root);
+    json!({
+        "backgroundIndexing": true,
+        "backgroundPreparationMode": background_preparation_mode(os),
+        "swiftPM": {
+            "forceResolvedVersions": true,
+            "scratchPath": scratch.to_string_lossy(),
+        }
+    })
+}
+
+/// Run SourceKit-LSP over Swift `queries` and return definition spans inside `root`.
+pub(crate) fn index_with_sourcekit_with_progress<F>(
+    root: &Path,
+    files: &[(String, String)],
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    mut report: F,
+) -> AnalysisOutcome
+where
+    F: FnMut(AnalysisProgress),
+{
+    index_with_sourcekit_bin(root, files, queries, cancel, None, &mut report)
+}
+
+pub(crate) fn index_with_sourcekit_bin<F>(
+    root: &Path,
+    files: &[(String, String)],
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    bin_override: Option<&Path>,
+    report: &mut F,
+) -> AnalysisOutcome
+where
+    F: FnMut(AnalysisProgress),
+{
+    if cancel.load(Ordering::Relaxed) {
+        return AnalysisOutcome::Cancelled;
+    }
+    report(progress(AnalysisStage::Locating, 0, None));
+    if !has_swift_build_description(root) {
+        return AnalysisOutcome::Ready(Vec::new());
+    }
+    let bin = if let Some(bin) = bin_override {
+        bin.to_path_buf()
+    } else {
+        match resolve_sourcekit_on_host(cancel) {
+            Some(bin) => bin,
+            None if cancel.load(Ordering::Relaxed) => return AnalysisOutcome::Cancelled,
+            None => {
+                return AnalysisOutcome::Failed(missing_sourcekit_message(current_os()));
+            }
+        }
+    };
+    if bin_override.is_none() {
+        match toolchain_version_ok(&bin, cancel) {
+            Ok(true) => {}
+            Ok(false) => {
+                return AnalysisOutcome::Failed(missing_sourcekit_message(current_os()));
+            }
+            Err(outcome) => return outcome,
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return AnalysisOutcome::Cancelled;
+    }
+    report(progress(AnalysisStage::Starting, 0, None));
+    let root = crate::analysis::analyzer_root(root);
+    match drive(&bin, &root, files, queries, cancel, report) {
+        Ok(links) => AnalysisOutcome::Ready(links),
+        Err(DriveError::Cancelled) => AnalysisOutcome::Cancelled,
+        Err(DriveError::Failed(err)) => AnalysisOutcome::Failed(err),
+    }
+}
+
+fn progress(stage: AnalysisStage, completed: usize, total: Option<usize>) -> AnalysisProgress {
+    AnalysisProgress {
+        stage,
+        completed,
+        total,
+        analyzer: AnalyzerKind::Swift,
+    }
+}
+
+enum DriveError {
+    Cancelled,
+    Failed(String),
+}
+
+fn drive<F>(
+    bin: &Path,
+    root: &Path,
+    files: &[(String, String)],
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    report: &mut F,
+) -> Result<Vec<SemanticLink>, DriveError>
+where
+    F: FnMut(AnalysisProgress),
+{
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DriveError::Cancelled);
+    }
+    let scratch = scratch_path(root);
+    let _ = fs::create_dir_all(&scratch);
+    let stderr_log = Arc::new(Mutex::new(String::new()));
+    let mut child = Command::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .current_dir(root)
+        .spawn()
+        .map_err(|err| DriveError::Failed(format!("Could not start sourcekit-lsp: {err}")))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| DriveError::Failed("sourcekit-lsp closed stdin".to_owned()))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| DriveError::Failed("sourcekit-lsp closed stdout".to_owned()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| DriveError::Failed("sourcekit-lsp closed stderr".to_owned()))?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || read_messages(stdout, &tx));
+    let log = Arc::clone(&stderr_log);
+    std::thread::spawn(move || collect_stderr(stderr, &log));
+    let mut conn = Conn {
+        child,
+        stdin,
+        rx,
+        next: 1,
+        stderr: stderr_log,
+        indexing: false,
+        index_finished: false,
+        active_progress: HashSet::new(),
+    };
+    let result = drive_conn(&mut conn, root, files, queries, cancel, report);
+    let _ = conn.child.kill();
+    let _ = conn.child.wait();
+    result
+}
+
+struct Conn {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    rx: mpsc::Receiver<Value>,
+    next: i64,
+    stderr: Arc<Mutex<String>>,
+    indexing: bool,
+    index_finished: bool,
+    active_progress: HashSet<String>,
+}
+
+fn drive_conn<F>(
+    conn: &mut Conn,
+    root: &Path,
+    files: &[(String, String)],
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    report: &mut F,
+) -> Result<Vec<SemanticLink>, DriveError>
+where
+    F: FnMut(AnalysisProgress),
+{
+    initialize_server(conn, root, cancel)?;
+    let sources: std::collections::HashMap<&str, &str> = files
+        .iter()
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    open_query_documents(conn, root, &sources, queries, cancel)?;
+    report(progress(AnalysisStage::LoadingWorkspace, 0, None));
+    wait_until_ready(conn, cancel)?;
+    let links = query_definitions(conn, root, &sources, queries, cancel, report)?;
+    let _ = conn.request("shutdown", &json!(null));
+    let _ = conn.notify("exit", &json!(null));
+    Ok(links)
+}
+
+fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Result<(), DriveError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DriveError::Cancelled);
+    }
+    let root_uri = crate::analysis::file_uri(root).map_err(DriveError::Failed)?;
+    let folder_name = root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("project");
+    conn.request(
+        "initialize",
+        &json!({
+            "processId": std::process::id(),
+            "rootUri": root_uri,
+            "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
+            "capabilities": {
+                "window": { "workDoneProgress": true },
+                "workspace": { "configuration": true }
+            },
+            "initializationOptions": initialization_options(root, current_os()),
+        }),
+    )
+    .map_err(DriveError::Failed)?;
+    let init = conn.wait_id(1, cancel, Duration::from_secs(60))?;
+    if init.get("error").is_some() {
+        return Err(DriveError::Failed(explain_failure(&stderr_text(
+            &conn.stderr,
+        ))));
+    }
+    conn.notify("initialized", &json!({}))
+        .map_err(DriveError::Failed)
+}
+
+fn open_query_documents(
+    conn: &mut Conn,
+    root: &Path,
+    sources: &std::collections::HashMap<&str, &str>,
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+) -> Result<(), DriveError> {
+    let mut opened = HashSet::new();
+    for query in queries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DriveError::Cancelled);
+        }
+        if !opened.insert(query.file.as_str()) {
+            continue;
+        }
+        let Some(text) = sources.get(query.file.as_str()) else {
+            continue;
+        };
+        let path = root.join(&query.file);
+        let uri = crate::analysis::file_uri(&path).map_err(DriveError::Failed)?;
+        conn.notify(
+            "textDocument/didOpen",
+            &json!({
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "swift",
+                    "version": 1,
+                    "text": text,
+                }
+            }),
+        )
+        .map_err(DriveError::Failed)?;
+    }
+    Ok(())
+}
+
+fn wait_until_ready(conn: &mut Conn, cancel: &AtomicBool) -> Result<(), DriveError> {
+    // Cold indexing can take as long as a build. Cancel is the user's stop.
+    let start = Instant::now();
+    let appear = start + Duration::from_secs(8);
+    let deadline = start + Duration::from_mins(30);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DriveError::Cancelled);
+        }
+        if conn.index_finished && conn.active_progress.is_empty() {
+            return Ok(());
+        }
+        if !conn.indexing && Instant::now() >= appear {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Ok(());
+        }
+        if !conn.drain(Duration::from_millis(200)) {
+            return Err(DriveError::Failed(explain_failure(&stderr_text(
+                &conn.stderr,
+            ))));
+        }
+    }
+}
+
+fn query_definitions<F>(
+    conn: &mut Conn,
+    root: &Path,
+    sources: &std::collections::HashMap<&str, &str>,
+    queries: &[AnalysisQuery],
+    cancel: &AtomicBool,
+    report: &mut F,
+) -> Result<Vec<SemanticLink>, DriveError>
+where
+    F: FnMut(AnalysisProgress),
+{
+    const PROGRESS_QUERY_STRIDE: usize = 16;
+    let total = queries.len();
+    report(progress(AnalysisStage::Querying, 0, Some(total)));
+    let mut links = Vec::new();
+    let mut last_report = Instant::now();
+    for (index, query) in queries.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(DriveError::Cancelled);
+        }
+        let completed = index + 1;
+        if let Some(text) = sources.get(query.file.as_str()) {
+            let (line, character) = crate::analysis::lsp_position(text, query.start);
+            let uri =
+                crate::analysis::file_uri(&root.join(&query.file)).map_err(DriveError::Failed)?;
+            let id = conn
+                .request(
+                    "textDocument/definition",
+                    &json!({
+                        "textDocument": { "uri": uri },
+                        "position": { "line": line, "character": character }
+                    }),
+                )
+                .map_err(DriveError::Failed)?;
+            let message = match conn.wait_id(id, cancel, Duration::from_secs(30)) {
+                Ok(message) => Some(message),
+                Err(DriveError::Cancelled) => return Err(DriveError::Cancelled),
+                Err(DriveError::Failed(_)) => None,
+            };
+            if let Some(target) = message
+                .as_ref()
+                .and_then(|msg| crate::analysis::first_location(msg.get("result"), root))
+            {
+                links.push(SemanticLink {
+                    file: query.file.clone(),
+                    start: query.start,
+                    end: query.end,
+                    target_file: target.0,
+                    target_line: target.1,
+                    target_name: query.name.clone(),
+                });
+            }
+        }
+        if completed.is_multiple_of(PROGRESS_QUERY_STRIDE)
+            || completed == total
+            || last_report.elapsed().as_millis() >= 50
+        {
+            last_report = Instant::now();
+            report(progress(AnalysisStage::Querying, completed, Some(total)));
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(DriveError::Cancelled);
+    }
+    Ok(links)
+}
+
+impl Conn {
+    fn request(&mut self, method: &str, params: &Value) -> Result<i64, String> {
+        let id = self.next;
+        self.next += 1;
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        }))?;
+        Ok(id)
+    }
+
+    fn notify(&mut self, method: &str, params: &Value) -> Result<(), String> {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        }))
+    }
+
+    fn reply(&mut self, id: &Value, result: &Value) -> Result<(), String> {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result,
+        }))
+    }
+
+    fn send(&mut self, value: &Value) -> Result<(), String> {
+        let body = serde_json::to_vec(value).map_err(|err| err.to_string())?;
+        write!(self.stdin, "Content-Length: {}\r\n\r\n", body.len())
+            .map_err(|err| err.to_string())?;
+        self.stdin.write_all(&body).map_err(|err| err.to_string())?;
+        self.stdin.flush().map_err(|err| err.to_string())
+    }
+
+    fn wait_id(
+        &mut self,
+        id: i64,
+        cancel: &AtomicBool,
+        budget: Duration,
+    ) -> Result<Value, DriveError> {
+        let deadline = Instant::now() + budget;
+        while Instant::now() < deadline {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = self.child.kill();
+                return Err(DriveError::Cancelled);
+            }
+            match self.rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(message) => {
+                    self.handle(&message)?;
+                    if message.get("id").and_then(Value::as_i64) == Some(id)
+                        && message.get("method").is_none()
+                    {
+                        return Ok(message);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(DriveError::Failed(explain_failure(&stderr_text(
+                        &self.stderr,
+                    ))));
+                }
+            }
+        }
+        Err(DriveError::Failed("sourcekit-lsp timed out.".to_owned()))
+    }
+
+    fn drain(&mut self, budget: Duration) -> bool {
+        let deadline = Instant::now() + budget;
+        while Instant::now() < deadline {
+            match self.rx.recv_timeout(Duration::from_millis(40)) {
+                Ok(message) => {
+                    if self.handle(&message).is_err() {
+                        return false;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => return true,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+        true
+    }
+
+    fn handle(&mut self, message: &Value) -> Result<(), DriveError> {
+        if let Some(method) = message.get("method").and_then(Value::as_str) {
+            if message.get("id").is_some() {
+                self.answer_request(message, method)?;
+            } else {
+                self.note(message, method);
+            }
+        }
+        Ok(())
+    }
+
+    fn answer_request(&mut self, message: &Value, method: &str) -> Result<(), DriveError> {
+        let Some(id) = message.get("id") else {
+            return Ok(());
+        };
+        let result = match method {
+            "workspace/configuration" => configuration_result(message),
+            _ => json!(null),
+        };
+        self.reply(id, &result).map_err(DriveError::Failed)
+    }
+
+    fn note(&mut self, message: &Value, method: &str) {
+        if method != "$/progress" {
+            return;
+        }
+        let token = progress_token(message);
+        let kind = message
+            .pointer("/params/value/kind")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match kind {
+            "begin" => {
+                self.indexing = true;
+                if let Some(token) = token {
+                    self.active_progress.insert(token);
+                }
+            }
+            "end" => {
+                if let Some(token) = token {
+                    self.active_progress.remove(&token);
+                }
+                if self.active_progress.is_empty() {
+                    self.index_finished = true;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn progress_token(message: &Value) -> Option<String> {
+    match message.pointer("/params/token") {
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Number(number)) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn configuration_result(message: &Value) -> Value {
+    let count = message
+        .pointer("/params/items")
+        .and_then(Value::as_array)
+        .map_or(1, Vec::len);
+    Value::Array(vec![json!({}); count])
+}
+
+fn collect_stderr(stderr: ChildStderr, log: &Arc<Mutex<String>>) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                let mut guard = log
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if guard.len() < 4000 {
+                    guard.push_str(&line);
+                }
+            }
+        }
+    }
+}
+
+fn stderr_text(log: &Mutex<String>) -> String {
+    std::thread::sleep(Duration::from_millis(50));
+    log.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn explain_failure(stderr: &str) -> String {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("msvc")
+        || lower.contains("visual studio")
+        || lower.contains("windows sdk")
+        || lower.contains("v143")
+    {
+        return "SourceKit-LSP could not index this package because Visual Studio 2022 with the MSVC v143 toolset and a Windows SDK is missing. File names still work.".to_owned();
+    }
+    if (lower.contains("iphoneos")
+        || lower.contains("ios")
+        || lower.contains("macosx")
+        || lower.contains("apple sdk"))
+        && (lower.contains("sdk") || lower.contains("cannot") || lower.contains("unsupported"))
+        && !cfg!(target_os = "macos")
+    {
+        return "iOS and macOS SDK targets cannot be indexed on Linux or Windows. File names still work.".to_owned();
+    }
+    match stderr.lines().map(str::trim).find(|line| !line.is_empty()) {
+        Some(line) => format!("Swift name resolution stopped. {line} File names still work."),
+        None => "Swift name resolution stopped. File names still work.".to_owned(),
+    }
+}
+
+fn read_messages(stdout: std::process::ChildStdout, tx: &mpsc::Sender<Value>) {
+    let mut reader = BufReader::new(stdout);
+    loop {
+        let Some(len) = read_length(&mut reader) else {
+            return;
+        };
+        let mut buf = vec![0u8; len];
+        if std::io::Read::read_exact(&mut reader, &mut buf).is_err() {
+            return;
+        }
+        let Ok(value) = serde_json::from_slice(&buf) else {
+            continue;
+        };
+        if tx.send(value).is_err() {
+            return;
+        }
+    }
+}
+
+fn read_length(reader: &mut BufReader<std::process::ChildStdout>) -> Option<usize> {
+    let mut len = None;
+    loop {
+        let mut line = String::new();
+        let read = reader.read_line(&mut line).ok()?;
+        if read == 0 {
+            return None;
+        }
+        if line == "\r\n" || line == "\n" {
+            return len;
+        }
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("Content-Length:")
+            .or_else(|| trimmed.strip_prefix("content-length:"))
+        {
+            len = rest.trim().parse().ok();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn write_executable(path: &Path, contents: &str) {
+    fs::write(path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HostOs;
+    use super::LookupHost;
+    use super::background_preparation_mode;
+    use super::has_swift_build_description;
+    use super::initialization_options;
+    use super::missing_sourcekit_message;
+    use super::resolve_sourcekit;
+    use super::scratch_path;
+    use super::swift_version_at_least;
+    use super::write_executable;
+    use crate::analysis::AnalysisOutcome;
+    use crate::symbols::AnalysisQuery;
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use std::time::Instant;
+
+    fn path_var(dirs: &[&Path]) -> OsString {
+        std::env::join_paths(dirs.iter().copied()).unwrap()
+    }
+
+    fn host(os: HostOs, path: OsString) -> LookupHost {
+        LookupHost {
+            os,
+            path_var: Some(path),
+            local_app_data: None,
+            program_files: None,
+            xcrun_sourcekit: None,
+        }
+    }
+
+    #[test]
+    fn lookup_prefers_path_when_the_compiler_sits_beside_the_server() {
+        let dir = crate::test_support::TempDir::new("sk-path");
+        write_executable(&dir.join("sourcekit-lsp"), "#!/bin/sh\n");
+        write_executable(&dir.join("swift"), "#!/bin/sh\n");
+        let found = resolve_sourcekit(&host(HostOs::Linux, path_var(&[&dir]))).unwrap();
+        assert_eq!(found, dir.join("sourcekit-lsp"));
+    }
+
+    #[test]
+    fn lookup_skips_a_copied_server_without_the_compiler() {
+        let copied = crate::test_support::TempDir::new("sk-copied");
+        write_executable(&copied.join("sourcekit-lsp"), "#!/bin/sh\n");
+        assert!(resolve_sourcekit(&host(HostOs::Linux, path_var(&[&copied]))).is_none());
+    }
+
+    #[test]
+    fn windows_lookup_finds_the_exe_under_per_user_and_system_toolchains() {
+        let user = crate::test_support::TempDir::new("sk-win-user");
+        let system = crate::test_support::TempDir::new("sk-win-sys");
+        let user_bin = user
+            .join("Programs")
+            .join("Swift")
+            .join("Toolchains")
+            .join("6.1.0+Asserts")
+            .join("usr")
+            .join("bin");
+        let system_bin = system
+            .join("Swift")
+            .join("Toolchains")
+            .join("6.1.0+Asserts")
+            .join("usr")
+            .join("bin");
+        std::fs::create_dir_all(&user_bin).unwrap();
+        std::fs::create_dir_all(&system_bin).unwrap();
+        std::fs::write(user_bin.join("sourcekit-lsp.exe"), b"").unwrap();
+        std::fs::write(system_bin.join("sourcekit-lsp.exe"), b"").unwrap();
+        let mut lookup = host(HostOs::Windows, OsString::new());
+        lookup.local_app_data = Some(user.to_path_buf());
+        let found = resolve_sourcekit(&lookup).unwrap();
+        assert_eq!(found, user_bin.join("sourcekit-lsp.exe"));
+        lookup.local_app_data = None;
+        lookup.program_files = Some(system.to_path_buf());
+        let found = resolve_sourcekit(&lookup).unwrap();
+        assert_eq!(found, system_bin.join("sourcekit-lsp.exe"));
+    }
+
+    #[test]
+    fn windows_lookup_prefers_the_usr_bin_that_contains_swift_on_path() {
+        let path_dir = crate::test_support::TempDir::new("sk-win-path");
+        let other = crate::test_support::TempDir::new("sk-win-other");
+        std::fs::write(path_dir.join("swift.exe"), b"").unwrap();
+        std::fs::write(path_dir.join("sourcekit-lsp.exe"), b"").unwrap();
+        std::fs::write(other.join("sourcekit-lsp.exe"), b"").unwrap();
+        std::fs::write(other.join("swift.exe"), b"").unwrap();
+        let lookup = host(
+            HostOs::Windows,
+            path_var(&[path_dir.as_ref(), other.as_ref()]),
+        );
+        let found = resolve_sourcekit(&lookup).unwrap();
+        assert_eq!(found, path_dir.join("sourcekit-lsp.exe"));
+    }
+
+    #[test]
+    fn macos_lookup_uses_xcrun_before_path() {
+        let xcode = crate::test_support::TempDir::new("sk-xcode");
+        let path_dir = crate::test_support::TempDir::new("sk-mac-path");
+        write_executable(&xcode.join("sourcekit-lsp"), "#!/bin/sh\n");
+        write_executable(&xcode.join("swift"), "#!/bin/sh\n");
+        write_executable(&path_dir.join("sourcekit-lsp"), "#!/bin/sh\n");
+        write_executable(&path_dir.join("swift"), "#!/bin/sh\n");
+        let mut lookup = host(HostOs::MacOs, path_var(&[&path_dir]));
+        lookup.xcrun_sourcekit = Some(xcode.join("sourcekit-lsp"));
+        let found = resolve_sourcekit(&lookup).unwrap();
+        assert_eq!(found, xcode.join("sourcekit-lsp"));
+    }
+
+    #[test]
+    fn server_is_not_started_without_a_build_description() {
+        let lone = crate::test_support::TempDir::with_files(
+            "sk-lone",
+            &[
+                ("main.swift", "print(1)\n"),
+                ("App.xcodeproj/project.pbxproj", "// xcode\n"),
+            ],
+        );
+        assert!(!has_swift_build_description(&lone));
+        let cancel = AtomicBool::new(false);
+        let outcome = super::index_with_sourcekit_with_progress(
+            &lone,
+            &[("main.swift".to_owned(), "print(1)\n".to_owned())],
+            &[],
+            &cancel,
+            |_| {},
+        );
+        assert!(matches!(outcome, AnalysisOutcome::Ready(links) if links.is_empty()));
+        let package = crate::test_support::TempDir::with_files(
+            "sk-pkg",
+            &[("Package.swift", "// swift-tools-version: 6.1\n")],
+        );
+        assert!(has_swift_build_description(&package));
+        let compile = crate::test_support::TempDir::with_files(
+            "sk-cmds",
+            &[("compile_commands.json", "[]\n")],
+        );
+        assert!(has_swift_build_description(&compile));
+        let server =
+            crate::test_support::TempDir::with_files("sk-bsp", &[("buildServer.json", "{}\n")]);
+        assert!(has_swift_build_description(&server));
+    }
+
+    #[test]
+    fn init_options_enable_background_indexing_and_keep_scratch_outside_the_repo() {
+        let root = crate::test_support::TempDir::new("sk-init");
+        let options = initialization_options(&root, HostOs::Linux);
+        assert_eq!(options["backgroundIndexing"], true);
+        assert_eq!(options["backgroundPreparationMode"], "enabled");
+        assert_eq!(options["swiftPM"]["forceResolvedVersions"], true);
+        let scratch = options["swiftPM"]["scratchPath"].as_str().unwrap();
+        assert!(
+            !scratch.starts_with(&*root.to_string_lossy()),
+            "scratch path {scratch} must stay outside the repository"
+        );
+        assert!(!scratch.contains(".build"), "{scratch}");
+        let windows = initialization_options(&root, HostOs::Windows);
+        assert_eq!(windows["backgroundPreparationMode"], "noLazy");
+        assert_eq!(background_preparation_mode(HostOs::Windows), "noLazy");
+        let scratch_path = scratch_path(&root);
+        assert!(!scratch_path.starts_with(&*root));
+    }
+
+    #[test]
+    fn missing_server_sentence_names_the_platform_and_keeps_file_names() {
+        let unix = missing_sourcekit_message(HostOs::Linux);
+        assert!(unix.contains("was not found"), "{unix}");
+        assert!(unix.contains("Swift 6.1"), "{unix}");
+        assert!(unix.contains("File names still work"), "{unix}");
+        let windows = missing_sourcekit_message(HostOs::Windows);
+        assert!(windows.contains("swift.org"), "{windows}");
+        assert!(windows.contains("MSVC v143"), "{windows}");
+        assert!(windows.contains("File names still work"), "{windows}");
+        assert!(swift_version_at_least("Swift version 6.1.2", 6, 1));
+        assert!(!swift_version_at_least("Swift version 6.0.3", 6, 1));
+    }
+
+    #[test]
+    fn stub_answers_server_requests_and_maps_definitions() {
+        let root = crate::test_support::TempDir::with_files(
+            "sk-stub-root",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                (
+                    "Sources/Demo/main.swift",
+                    "func ping() {}\nfunc run() { ping() }\n",
+                ),
+            ],
+        );
+        let stub_dir = crate::test_support::TempDir::new("sk-stub-bin");
+        let log = stub_dir.join("log.jsonl");
+        let stub = write_stub(&stub_dir, &log, StubMode::Ready);
+        let source = "func ping() {}\nfunc run() { ping() }\n";
+        let start = u32::try_from(source.rfind("ping").unwrap()).unwrap();
+        let queries = [AnalysisQuery {
+            file: "Sources/Demo/main.swift".to_owned(),
+            start,
+            end: start + 4,
+            name: "ping".to_owned(),
+        }];
+        let files = [("Sources/Demo/main.swift".to_owned(), source.to_owned())];
+        let cancel = AtomicBool::new(false);
+        let outcome = super::index_with_sourcekit_bin(
+            &root,
+            &files,
+            &queries,
+            &cancel,
+            Some(&stub),
+            &mut |_| {},
+        );
+        let AnalysisOutcome::Ready(links) = outcome else {
+            panic!("stub session should finish, {outcome:?}");
+        };
+        assert_eq!(links.len(), 1, "{links:?}");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(links[0].target_file, "Sources/Demo/main.swift");
+        assert!(recorded.contains("backgroundIndexing"), "{recorded}");
+        assert!(recorded.contains("forceResolvedVersions"), "{recorded}");
+        assert!(recorded.contains("languageId"), "{recorded}");
+        assert!(
+            recorded.contains("answered:window/workDoneProgress/create"),
+            "{recorded}"
+        );
+        assert!(
+            recorded.contains("answered:workspace/configuration"),
+            "{recorded}"
+        );
+        assert!(
+            recorded.contains("answered:client/registerCapability"),
+            "{recorded}"
+        );
+        let scratch = initialization_options(&root, super::current_os());
+        let scratch_path = scratch["swiftPM"]["scratchPath"].as_str().unwrap();
+        assert!(recorded.contains(scratch_path), "{recorded}");
+        if cfg!(windows) {
+            assert!(recorded.contains("noLazy"), "{recorded}");
+        }
+    }
+
+    #[test]
+    fn stub_drops_a_definition_outside_the_repository() {
+        let root = crate::test_support::TempDir::with_files(
+            "sk-out-root",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                ("Sources/Demo/main.swift", "func run() { outside() }\n"),
+            ],
+        );
+        let stub_dir = crate::test_support::TempDir::new("sk-out-bin");
+        let log = stub_dir.join("log.jsonl");
+        let stub = write_stub(&stub_dir, &log, StubMode::Outside);
+        let source = "func run() { outside() }\n";
+        let start = u32::try_from(source.find("outside").unwrap()).unwrap();
+        let queries = [AnalysisQuery {
+            file: "Sources/Demo/main.swift".to_owned(),
+            start,
+            end: start + 7,
+            name: "outside".to_owned(),
+        }];
+        let files = [("Sources/Demo/main.swift".to_owned(), source.to_owned())];
+        let cancel = AtomicBool::new(false);
+        let outcome = super::index_with_sourcekit_bin(
+            &root,
+            &files,
+            &queries,
+            &cancel,
+            Some(&stub),
+            &mut |_| {},
+        );
+        let AnalysisOutcome::Ready(links) = outcome else {
+            panic!("stub session should finish, {outcome:?}");
+        };
+        assert!(links.is_empty(), "{links:?}");
+    }
+
+    #[test]
+    fn cancel_stops_the_stub_child() {
+        let root = crate::test_support::TempDir::with_files(
+            "sk-cancel-root",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                ("Sources/Demo/main.swift", "func ping() {}\n"),
+            ],
+        );
+        let stub_dir = crate::test_support::TempDir::new("sk-cancel-bin");
+        let log = stub_dir.join("log.jsonl");
+        let stub = write_stub(&stub_dir, &log, StubMode::Hang);
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&cancel);
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let outcome = super::index_with_sourcekit_bin(
+            &root,
+            &[(
+                "Sources/Demo/main.swift".to_owned(),
+                "func ping() {}\n".to_owned(),
+            )],
+            &[AnalysisQuery {
+                file: "Sources/Demo/main.swift".to_owned(),
+                start: 5,
+                end: 9,
+                name: "ping".to_owned(),
+            }],
+            &cancel,
+            Some(&stub),
+            &mut |_| {},
+        );
+        killer.join().unwrap();
+        assert!(matches!(outcome, AnalysisOutcome::Cancelled), "{outcome:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "cancel should stop the child promptly, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[derive(Clone, Copy)]
+    enum StubMode {
+        Ready,
+        Outside,
+        Hang,
+    }
+
+    fn write_stub(dir: &Path, log: &Path, mode: StubMode) -> std::path::PathBuf {
+        let script = dir.join("sourcekit-lsp");
+        let mode_text = match mode {
+            StubMode::Ready => "ready",
+            StubMode::Outside => "outside",
+            StubMode::Hang => "hang",
+        };
+        let body = format!(
+            "#!/usr/bin/env python3\nimport os\nos.environ['REVIEWABLE_STUB_LOG'] = {log:?}\nos.environ['REVIEWABLE_STUB_MODE'] = {mode_text:?}\n{STUB_PY}",
+            log = log.display().to_string(),
+        );
+        write_executable(&script, &body);
+        script
+    }
+
+    const STUB_PY: &str = r#"
+import json, os, sys, time
+
+log_path = os.environ.get("REVIEWABLE_STUB_LOG", "")
+mode = os.environ.get("REVIEWABLE_STUB_MODE", "ready")
+
+def log(line):
+    if not log_path:
+        return
+    with open(log_path, "a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+def read_msg():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        if line in (b"\r\n", b"\n"):
+            break
+        if b":" in line:
+            key, value = line.decode("utf-8").split(":", 1)
+            headers[key.strip().lower()] = value.strip()
+    length = int(headers.get("content-length", "0"))
+    body = sys.stdin.buffer.read(length)
+    return json.loads(body.decode("utf-8"))
+
+def send(obj):
+    body = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+    sys.stdout.buffer.flush()
+
+opened = {}
+pending = {
+    "window/workDoneProgress/create": False,
+    "workspace/configuration": False,
+    "client/registerCapability": False,
+}
+
+id_to_method = {
+    100: "window/workDoneProgress/create",
+    101: "workspace/configuration",
+    102: "client/registerCapability",
+}
+
+def answer_client_request(msg):
+    ident = msg.get("id")
+    method = id_to_method.get(ident)
+    if method and "result" in msg:
+        pending[method] = True
+        log("answered:" + method)
+
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    if "method" not in msg and "id" in msg:
+        answer_client_request(msg)
+        continue
+    method = msg.get("method")
+    ident = msg.get("id")
+    if method == "initialize":
+        log(json.dumps(msg.get("params", {})))
+        send({"jsonrpc": "2.0", "id": ident, "result": {"capabilities": {}}})
+    elif method == "initialized":
+        send({"jsonrpc": "2.0", "id": 100, "method": "window/workDoneProgress/create", "params": {"token": "index"}})
+        send({"jsonrpc": "2.0", "id": 101, "method": "workspace/configuration", "params": {"items": [{"section": "sourcekit-lsp"}]}})
+        send({"jsonrpc": "2.0", "id": 102, "method": "client/registerCapability", "params": {"registrations": []}})
+        if mode == "hang":
+            while True:
+                time.sleep(0.2)
+        send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "index", "value": {"kind": "begin", "title": "Indexing"}}})
+        send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "index", "value": {"kind": "end"}}})
+    elif method == "textDocument/didOpen":
+        doc = msg["params"]["textDocument"]
+        opened[doc["uri"]] = doc["text"]
+        log("languageId:" + doc.get("languageId", ""))
+    elif method == "textDocument/definition":
+        uri = msg["params"]["textDocument"]["uri"]
+        if mode == "outside":
+            result = {"uri": "file:///usr/lib/swift/outside.swift", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
+        else:
+            result = {"uri": uri, "range": {"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 9}}}
+        send({"jsonrpc": "2.0", "id": ident, "result": result})
+    elif method == "shutdown":
+        send({"jsonrpc": "2.0", "id": ident, "result": None})
+    elif method == "exit":
+        break
+"#;
+}

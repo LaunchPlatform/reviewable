@@ -264,6 +264,7 @@ struct PreparedRepo {
     branch_review_oid: Option<String>,
     branch_merge_base_oid: Option<String>,
     trust: crate::analysis::TrustChoice,
+    swift_package: trust::SwiftPackage,
     initial_diff: Option<Result<InitialDiff, String>>,
 }
 
@@ -901,6 +902,7 @@ struct Session {
     index: SymbolIndex,
     index_ready: bool,
     trust: crate::analysis::TrustChoice,
+    swift_package: trust::SwiftPackage,
     center: Center,
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,

@@ -643,6 +643,11 @@ where
     let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
     let (branch_review_oid, branch_merge_base_oid) = branch_diff_endpoints(&root, &base, &review);
     let trust = crate::analysis::load_trust(&root);
+    let swift_package = if crate::sourcekit::has_package_swift(&root) {
+        crate::ui::trust::SwiftPackage::Present
+    } else {
+        crate::ui::trust::SwiftPackage::Absent
+    };
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
@@ -678,6 +683,7 @@ where
         branch_review_oid,
         branch_merge_base_oid,
         trust,
+        swift_package,
         initial_diff,
     }))
 }
@@ -710,6 +716,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         branch_review_oid,
         branch_merge_base_oid,
         trust,
+        swift_package,
         initial_diff,
     } = prepared;
     let review = repo.review_branch;
@@ -767,6 +774,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         index: SymbolIndex::default(),
         index_ready: false,
         trust,
+        swift_package,
         center,
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
