@@ -436,7 +436,7 @@ fn is_type_address_kind(kind: &str) -> bool {
 }
 
 fn is_receiver_word(name: &str) -> bool {
-    matches!(name, "self" | "Self" | "super" | "this" | "cls" | "me")
+    matches!(name, "self" | "Self" | "this" | "cls" | "me")
 }
 
 fn locator(path: &str, file: &PackedFile, id: u32) -> String {

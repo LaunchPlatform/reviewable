@@ -466,7 +466,7 @@ extension Box {
         let src = "\
 struct Box {
     func read() {}
-    func run() { self.read() }
+    func run() { self.read(); super.read() }
 }
 func outside() { read() }
 ";
@@ -480,6 +480,12 @@ func outside() { read() }
             panic!("self.read() should bind to the method");
         };
         assert!(address(&file, id).contains("fn:read@"));
+        let ResolvedId::Unique(super_id) =
+            resolve_call_site(&file, call_at(&file, src, "read", "super.read()"))
+        else {
+            panic!("super.read() should bind to the method");
+        };
+        assert!(address(&file, super_id).contains("fn:read@"));
         let resolved = resolve_call_site(&file, call_at(&file, src, "read", "func outside"));
         assert!(
             matches!(resolved, ResolvedId::Candidates(ref ids) if ids.is_empty()),

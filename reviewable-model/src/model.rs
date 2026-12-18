@@ -892,7 +892,7 @@ pub fn resolve_call_site(file: &PackedFile, index: usize) -> ResolvedId {
 /// qualifier. Empty when the receiver is some other value.
 pub fn call_owner(file: &PackedFile, site: &PackedSite) -> String {
     let qualifier = site_string(file, site.qualifier);
-    let receiver = is_receiver_word(qualifier) || receiver_param_is(file, site.origin, qualifier);
+    let receiver = is_method_receiver(qualifier) || receiver_param_is(file, site.origin, qualifier);
     if site.form == CALL_METHOD && receiver
         || site.form == CALL_SCOPED && is_receiver_word(qualifier)
     {
@@ -950,7 +950,7 @@ fn visible_here(file: &PackedFile, id: u32, byte: u32) -> bool {
 
 fn resolve_method_call(file: &PackedFile, site: &PackedSite) -> ResolvedId {
     let qualifier = site_string(file, site.qualifier);
-    if is_receiver_word(qualifier) || receiver_param_is(file, site.origin, qualifier) {
+    if is_method_receiver(qualifier) || receiver_param_is(file, site.origin, qualifier) {
         let Some(type_id) = enclosing_type(file, site.origin) else {
             return ResolvedId::Candidates(Vec::new());
         };
@@ -1191,7 +1191,13 @@ fn receiver_param_is(file: &PackedFile, fn_id: u32, qualifier: &str) -> bool {
 }
 
 fn is_receiver_word(name: &str) -> bool {
-    matches!(name, "self" | "Self" | "super" | "this" | "cls" | "me")
+    matches!(name, "self" | "Self" | "this" | "cls" | "me")
+}
+
+/// `super.method()` is a receiver. `super::name()` is a path, so that word is
+/// not a scoped-path receiver.
+fn is_method_receiver(name: &str) -> bool {
+    name == "super" || is_receiver_word(name)
 }
 
 fn is_type_kind(kind: u8) -> bool {
