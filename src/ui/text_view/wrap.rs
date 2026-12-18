@@ -131,6 +131,25 @@ impl WrapPlan {
         self.is_wrap() && !self.overflow
     }
 
+    /// Paint rows in the live code pane. Column counts stay as measured.
+    pub(super) fn paint_in(mut self, live: f32) -> Self {
+        if self.is_wrap() && !self.overflow && live.is_finite() {
+            self.pane = (live - BAR_RESERVE).max(1.0);
+        }
+        self
+    }
+
+    /// Horizontal inset of review text. Split wrap is measured after the
+    /// deletion gutter has gone, so the glyphs stay on that plan while the
+    /// panes move.
+    pub(super) fn text_inset(self, column: WrapSpan, live: f32) -> f32 {
+        match column {
+            WrapSpan::Side(0) => 0.0,
+            WrapSpan::Side(_) if self.is_wrap() => 0.0,
+            WrapSpan::Side(_) | WrapSpan::Full => live,
+        }
+    }
+
     pub(super) fn is_wrap(self) -> bool {
         self.mode == LineWrap::Wrap
     }

@@ -809,7 +809,9 @@ fn pinned_diff_rect(
     let split = unified.is_none().then_some(sticky::SplitPins {
         ratio: env.split_ratio,
         reveal: env.split_reveal,
-        review_inset: env.gutter_extra,
+        review_inset: env
+            .wrap
+            .text_inset(wrap::WrapSpan::Side(1), env.gutter_extra),
     });
     sticky::paint_diff_scopes(
         ui,
@@ -862,6 +864,7 @@ fn diff_code_rects<'a>(
         split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
     let pane = wrap_pane_width(available, layout, code_rect.width());
     let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
+    env.wrap = env.wrap.paint_in(code_rect.width());
     (full_rect, code_rect, map_rect, lines)
 }
 

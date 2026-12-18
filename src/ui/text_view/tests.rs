@@ -3541,6 +3541,32 @@ fn long_line_height(app: &crate::ui::ReviewApp) -> f32 {
         .expect("long wrapped row")
 }
 
+fn painted_split_width(app: &crate::ui::ReviewApp) -> f32 {
+    let left = app
+        .code
+        .geoms
+        .iter()
+        .find(|geom| geom.row == 1 && geom.side == 0)
+        .expect("left pane");
+    let right = app
+        .code
+        .geoms
+        .iter()
+        .find(|geom| geom.row == 1 && geom.side == 1)
+        .expect("right pane");
+    right.rect.right() - left.rect.left()
+}
+
+fn review_text_shift(app: &crate::ui::ReviewApp) -> f32 {
+    let right = app
+        .code
+        .geoms
+        .iter()
+        .find(|geom| geom.row == 1 && geom.side == 1)
+        .expect("right pane");
+    right.origin.x - right.rect.left() - super::GUTTER_W
+}
+
 fn paint_wrap_diff(app: &mut crate::ui::ReviewApp, ctx: &egui::Context, time: f64) {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
@@ -3588,6 +3614,7 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
     paint_wrap_diff(&mut app, &ctx, 1.0);
     let opening = wrap_key(&app);
     let opening_height = long_line_height(&app);
+    let opening_width = painted_split_width(&app);
     assert_ne!(
         opening, unified,
         "split rows wrap to the resting panes as soon as they appear"
@@ -3607,11 +3634,20 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
         (long_line_height(&app) - opening_height).abs() < 0.5,
         "row height stays put while the left pane opens"
     );
+    assert!(
+        review_text_shift(&app).abs() < 0.5,
+        "wrap does not slide the review glyphs with the deletion gutter"
+    );
 
     paint_wrap_diff(&mut app, &ctx, 1.0 + secs + 0.05);
     let split = wrap_key(&app);
     assert_eq!(split, opening, "the resting split keeps the same wrap");
     let split_height = long_line_height(&app);
+    let split_width = painted_split_width(&app);
+    assert!(
+        opening_width > split_width + 8.0,
+        "rows follow the live pane while wrap stays put, start {opening_width} rest {split_width}"
+    );
 
     app.diff_mode = crate::ui::DiffMode::Unified;
     paint_wrap_diff(&mut app, &ctx, 2.0);
@@ -3630,6 +3666,14 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
         wrap_key(&app),
         split,
         "mid-close wrap still matches the resting split"
+    );
+    assert!(
+        review_text_shift(&app).abs() < 0.5,
+        "closing wrap keeps the review glyphs on the resting inset"
+    );
+    assert!(
+        painted_split_width(&app) > split_width + 8.0,
+        "closing rows follow the widening live pane"
     );
 
     paint_wrap_diff(&mut app, &ctx, 2.0 + secs + 0.05);

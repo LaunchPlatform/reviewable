@@ -247,6 +247,14 @@ fn span_line_highlight(
     }
 }
 
+fn span_column(span_count: usize, index: usize) -> super::wrap::WrapSpan {
+    if span_count > 1 {
+        super::wrap::WrapSpan::Side(index)
+    } else {
+        super::wrap::WrapSpan::Full
+    }
+}
+
 fn paint_span_visuals(
     ui: &egui::Ui,
     painter: &egui::Painter,
@@ -276,11 +284,10 @@ fn paint_span_visuals(
             egui::Color32::from_rgba_unmultiplied(120, 160, 255, 80),
         );
     }
-    let span_extra = if ctx.split && ctx.side == 0 {
-        0.0
-    } else {
-        env.gutter_extra
-    };
+    let span_extra = env.wrap.text_inset(
+        span_column(spans.len(), usize::from(ctx.side)),
+        env.gutter_extra,
+    );
     paint_gutter_label(painter, ctx.span_rect, span_extra, span);
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
@@ -673,14 +680,11 @@ pub(super) fn paint_row(
         let span_painter = ui
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
-        // The base pane stays flush. The review pane keeps the deletion
-        // gutter while the split is moving, so that column does not jump
-        // when the view becomes unified.
-        let span_extra = if split && index == 0 {
-            0.0
-        } else {
-            gutter_extra
-        };
+        // Scroll mode keeps the deletion gutter on the review pane while the
+        // split moves. Wrap mode is measured without it, so the glyphs stay put.
+        let span_extra = env
+            .wrap
+            .text_inset(span_column(spans.len(), index), gutter_extra);
         // Wrap mode paints on the top of the strip. A folded line keeps two
         // points under the galley, so the last visual row stays inside the
         // clip. Scroll mode keeps its one-pixel inset.
