@@ -4,6 +4,8 @@
 pub(in crate::ui) struct BranchPickerProps<'a> {
     pub id_salt: &'a str,
     pub branches: &'a [String],
+    /// Remote-tracking names with the fetch host used to pick the icon.
+    pub remote_tips: &'a [crate::git::RemoteTip],
     pub selected: &'a str,
     pub checked_out: Option<&'a str>,
     pub width: f32,
@@ -188,20 +190,7 @@ fn show_branch_rows(
             }
             let row_w = ui.available_width().max(120.0);
             for (idx, branch) in matches.iter().enumerate() {
-                let is_current = *branch == props.selected;
-                let is_highlighted = idx == state.highlight;
-                let label = match (is_current, props.checked_out == Some(*branch)) {
-                    (true, true) => format!("✓ {branch} (HEAD)"),
-                    (true, false) => format!("✓ {branch}"),
-                    (false, true) => format!("{branch} (HEAD)"),
-                    (false, false) => (*branch).to_owned(),
-                };
-                let response = ui
-                    .add_sized(
-                        egui::vec2(row_w, ui.spacing().interact_size.y),
-                        egui::Button::selectable(is_highlighted, egui::RichText::new(label)),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let response = paint_branch_row(ui, props, branch, idx, state.highlight, row_w);
                 if response.hovered() {
                     state.highlight = idx;
                 }
@@ -211,6 +200,121 @@ fn show_branch_rows(
             }
         });
     picked
+}
+
+/// One branch row. The mark, the name, and `(HEAD)` start at the left edge.
+fn paint_branch_row(
+    ui: &mut egui::Ui,
+    props: &BranchPickerProps<'_>,
+    branch: &str,
+    index: usize,
+    highlight: usize,
+    width: f32,
+) -> egui::Response {
+    let highlighted = index == highlight;
+    let height = ui.spacing().interact_size.y;
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let mark = super::branch_mark::BranchMark::of(branch, props.remote_tips);
+    response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if let Some(hint) = mark.hover() {
+        response = response.on_hover_text(format!("{branch}\n{hint}"));
+    }
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
+
+    let visuals = ui.style().interact_selectable(&response, highlighted);
+    if highlighted || response.hovered() || response.has_focus() {
+        ui.painter().rect(
+            rect.expand(visuals.expansion),
+            visuals.corner_radius,
+            visuals.bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = visuals.text_color();
+    let pad = 8.0;
+    let gap = 4.0;
+    let current = branch == props.selected;
+    let checked_out = props.checked_out == Some(branch);
+    let check_w = if current {
+        glyph_width(ui, "✓ ", &font)
+    } else {
+        0.0
+    };
+    let icon = super::branch_mark::branch_icon(mark, font.size);
+    let icon_w = icon.as_ref().map_or(0.0, |(glyph, icon_font)| {
+        glyph_width(ui, &glyph.to_string(), icon_font) + gap
+    });
+    let suffix = if checked_out { " (HEAD)" } else { "" };
+    let suffix_w = if suffix.is_empty() {
+        0.0
+    } else {
+        glyph_width(ui, suffix, &font)
+    };
+    let name_budget = (rect.width() - pad * 2.0 - check_w - icon_w - suffix_w).max(0.0);
+    let name = super::commits::truncate_single_line(ui, branch, &font, name_budget);
+
+    let clip = rect.intersect(ui.clip_rect());
+    let painter = ui.painter_at(clip);
+    let mut x = rect.left() + pad;
+    if current {
+        x += paint_text(ui, &painter, x, rect.center().y, "✓ ", &font, color);
+    }
+    if let Some((glyph, icon_font)) = icon {
+        x += paint_text(
+            ui,
+            &painter,
+            x,
+            rect.center().y,
+            &glyph.to_string(),
+            &icon_font,
+            color,
+        );
+        x += gap;
+    }
+    x += paint_text(ui, &painter, x, rect.center().y, &name, &font, color);
+    if !suffix.is_empty() {
+        paint_text(ui, &painter, x, rect.center().y, suffix, &font, color);
+    }
+    response
+}
+
+fn paint_text(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    x: f32,
+    center_y: f32,
+    text: &str,
+    font: &egui::FontId,
+    color: egui::Color32,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let galley = ui
+        .ctx()
+        .fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font.clone(), color));
+    let width = galley.size().x;
+    painter.galley(
+        egui::pos2(x, center_y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    width
+}
+
+fn glyph_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+    ui.ctx().fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    })
 }
 
 fn show_trigger(ui: &mut egui::Ui, props: &BranchPickerProps<'_>) -> egui::Response {
@@ -226,6 +330,10 @@ fn show_trigger(ui: &mut egui::Ui, props: &BranchPickerProps<'_>) -> egui::Respo
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let response = if props.selected.is_empty() {
         response
+    } else if let Some(hint) =
+        super::branch_mark::BranchMark::of(props.selected, props.remote_tips).hover()
+    {
+        response.on_hover_text(format!("{}\n{hint}", props.selected))
     } else {
         response.on_hover_text(props.selected)
     };
@@ -244,16 +352,34 @@ fn show_trigger(ui: &mut egui::Ui, props: &BranchPickerProps<'_>) -> egui::Respo
 
     let pad_x = 6.0;
     let caret_w = 12.0;
-    let text_left = rect.left() + pad_x;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mark = super::branch_mark::BranchMark::of(props.selected, props.remote_tips);
+    let icon = super::branch_mark::branch_icon(mark, font.size);
+    let icon_advance = icon.as_ref().map_or(0.0, |(glyph, icon_font)| {
+        glyph_width(ui, &glyph.to_string(), icon_font) + 4.0
+    });
+    let text_left = rect.left() + pad_x + icon_advance;
     let text_right = (rect.right() - pad_x - caret_w - 4.0).max(text_left);
     let text_budget = (text_right - text_left).max(0.0);
-    let font = egui::TextStyle::Button.resolve(ui.style());
     let fitted = super::commits::truncate_single_line(ui, props.selected, &font, text_budget);
     let galley = ui
         .ctx()
         .fonts_mut(|fonts| fonts.layout_no_wrap(fitted, font, visuals.text_color()));
     let clip = rect.intersect(ui.clip_rect());
     let painter = ui.painter_at(clip);
+    if let Some((glyph, icon_font)) = icon {
+        let icon_galley = ui.ctx().fonts_mut(|fonts| {
+            fonts.layout_no_wrap(glyph.to_string(), icon_font, visuals.text_color())
+        });
+        painter.galley(
+            egui::pos2(
+                rect.left() + pad_x,
+                rect.center().y - icon_galley.size().y * 0.5,
+            ),
+            icon_galley,
+            visuals.text_color(),
+        );
+    }
     painter.galley(
         egui::pos2(text_left, rect.center().y - galley.size().y * 0.5),
         galley,
@@ -330,6 +456,7 @@ mod tests {
         let props = BranchPickerProps {
             id_salt: "test-branch-picker",
             branches: &branches,
+            remote_tips: &[],
             selected: "main",
             checked_out: Some("main"),
             width: 200.0,
@@ -426,5 +553,154 @@ mod tests {
         );
         enter_frame.drop_without_applying_deltas();
         assert_eq!(picked.as_deref(), Some("feature/beta"));
+    }
+
+    #[test]
+    fn branch_rows_are_left_aligned_and_remote_rows_show_a_host_icon() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let branches: Vec<String> = [
+            "ab",
+            "feature/alpha-long-name",
+            "origin/main",
+            "upstream/topic",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let tips = vec![
+            crate::git::RemoteTip {
+                name: "origin/main".to_owned(),
+                host: "github.com".to_owned(),
+            },
+            crate::git::RemoteTip {
+                name: "upstream/topic".to_owned(),
+                host: "gitlab.com".to_owned(),
+            },
+        ];
+        let props = BranchPickerProps {
+            id_salt: "align-branch-picker",
+            branches: &branches,
+            remote_tips: &tips,
+            selected: "zz",
+            checked_out: None,
+            width: 280.0,
+            hint: "Filter branches...",
+        };
+        let rects = open_branch_rows(&ctx, &props);
+        let short = row_rect(&rects, "ab");
+        let long = row_rect(&rects, "feature/alpha-long-name");
+        assert!(
+            (short.left() - long.left()).abs() < 1.0,
+            "local names share a left edge, short {short:?} long {long:?}"
+        );
+        let (github, _) = crate::ui::kit::phosphor_icon("github-logo").expect("github icon");
+        let (cloud, _) = crate::ui::kit::phosphor_icon("cloud").expect("cloud icon");
+        let origin = row_rect(&rects, "origin/main");
+        let github_icon = icon_on_row(&rects, &github.to_string(), origin.center().y);
+        assert!(
+            origin.left() > github_icon.left(),
+            "name follows the GitHub icon"
+        );
+        assert!(
+            (origin.left() - github_icon.right()).abs() < 8.0,
+            "GitHub icon sits against the name, icon {github_icon:?} name {origin:?}"
+        );
+        let upstream = row_rect(&rects, "upstream/topic");
+        let cloud_icon = icon_on_row(&rects, &cloud.to_string(), upstream.center().y);
+        assert!(
+            (upstream.left() - cloud_icon.right()).abs() < 8.0,
+            "other remotes use the cloud icon, icon {cloud_icon:?} name {upstream:?}"
+        );
+    }
+
+    fn open_branch_rows(
+        ctx: &egui::Context,
+        props: &BranchPickerProps<'_>,
+    ) -> Vec<(String, egui::Rect)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 480.0));
+        let mut trigger = None;
+        let first = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, props);
+            },
+        );
+        for clipped in &first.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape
+                && text.galley.text() == "zz"
+            {
+                trigger = Some(text.galley.rect.translate(text.pos.to_vec2()).center());
+            }
+        }
+        first.drop_without_applying_deltas();
+        let pos = trigger.expect("trigger paints the selected name");
+        for pressed in [true, false] {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = super::show(ui, props);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+        let open = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = super::show(ui, props);
+            },
+        );
+        let rects = text_rects(&open);
+        open.drop_without_applying_deltas();
+        rects
+    }
+
+    fn text_rects(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+        let mut rects = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                rects.push((
+                    text.galley.text().to_owned(),
+                    text.galley.rect.translate(text.pos.to_vec2()),
+                ));
+            }
+        }
+        rects
+    }
+
+    fn row_rect(rects: &[(String, egui::Rect)], label: &str) -> egui::Rect {
+        let Some((_, rect)) = rects.iter().find(|(text, _)| text == label) else {
+            panic!("{label} should be painted");
+        };
+        *rect
+    }
+
+    fn icon_on_row(rects: &[(String, egui::Rect)], glyph: &str, y: f32) -> egui::Rect {
+        let Some((_, rect)) = rects
+            .iter()
+            .find(|(text, rect)| text == glyph && (rect.center().y - y).abs() < 6.0)
+        else {
+            panic!("icon {glyph:?} should sit on the row at y {y}");
+        };
+        *rect
     }
 }

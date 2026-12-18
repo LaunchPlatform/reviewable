@@ -297,6 +297,7 @@ pub(in crate::ui) fn sidebar(
         git_split_ratio,
         repo: session.map(|session| SidebarRepo {
             branches: &session.branches,
+            remote_tips: &session.remote_tips,
             checked_out: session.checked_out_branch.as_deref(),
             review: &session.review_branch,
             base: &session.base_branch,

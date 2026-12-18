@@ -58,6 +58,8 @@ pub(in crate::ui) struct SidebarProps<'a> {
 
 pub(in crate::ui) struct SidebarRepo<'a> {
     pub branches: &'a [String],
+    /// Remote-tracking names with the fetch host used to pick the branch icon.
+    pub remote_tips: &'a [crate::git::RemoteTip],
     pub checked_out: Option<&'a str>,
     pub review: &'a str,
     pub base: &'a str,
@@ -181,6 +183,7 @@ fn show_git(
     };
     let commits_props = CommitsProps {
         branches: repo.branches,
+        remote_tips: repo.remote_tips,
         current_branch: repo.review,
         base_branch: repo.base,
         checked_out: repo.checked_out,
@@ -1189,6 +1192,7 @@ mod tests {
             git_split_ratio: 0.5,
             repo: Some(super::SidebarRepo {
                 branches: &branches,
+                remote_tips: &[],
                 checked_out: Some("feature/narrow"),
                 review: "feature/narrow",
                 base: "master",

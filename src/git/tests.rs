@@ -140,6 +140,89 @@ fn branch_from_ref_keeps_remote_names_and_skips_remote_head() {
 }
 
 #[test]
+fn url_host_reads_https_scp_and_ssh_urls() {
+    assert_eq!(
+        super::url_host("https://github.com/example/repo.git"),
+        "github.com"
+    );
+    assert_eq!(
+        super::url_host("https://user:token@github.com/example/repo.git"),
+        "github.com"
+    );
+    assert_eq!(
+        super::url_host("git@github.com:example/repo.git"),
+        "github.com"
+    );
+    assert_eq!(
+        super::url_host("ssh://git@ssh.github.com/example/repo.git"),
+        "ssh.github.com"
+    );
+    assert_eq!(
+        super::url_host("git@gitlab.com:example/repo.git"),
+        "gitlab.com"
+    );
+    assert_eq!(
+        super::url_host("https://github.com:443/example/repo"),
+        "github.com"
+    );
+    assert_eq!(
+        super::url_host("https://github.com:/example/repo.git"),
+        "github.com:"
+    );
+    assert_eq!(super::url_host("/tmp/repo.git"), "");
+    assert_eq!(super::url_host(""), "");
+}
+
+#[test]
+fn host_for_remote_branch_prefers_the_longest_remote_name() {
+    let hosts = vec![
+        ("foo".to_owned(), "gitlab.com".to_owned()),
+        ("foo/bar".to_owned(), "github.com".to_owned()),
+    ];
+    assert_eq!(
+        super::host_for_remote_branch("foo/bar/main", &hosts),
+        "github.com"
+    );
+    assert_eq!(
+        super::host_for_remote_branch("foo/topic", &hosts),
+        "gitlab.com"
+    );
+    assert_eq!(super::host_for_remote_branch("main", &hosts), "");
+}
+
+#[test]
+fn a_colliding_local_name_does_not_take_the_remote_host() {
+    let catalog = super::assemble_catalog(
+        vec!["origin/topic".to_owned()],
+        vec![
+            ("origin/topic".to_owned(), "github.com".to_owned()),
+            ("origin/other".to_owned(), "github.com".to_owned()),
+        ],
+    );
+    assert_eq!(
+        catalog.names,
+        vec![
+            "origin/other".to_owned(),
+            "origin/topic".to_owned(),
+            "refs/remotes/origin/topic".to_owned(),
+        ]
+    );
+    assert_eq!(
+        catalog.remote_tips,
+        vec![
+            super::RemoteTip {
+                name: "origin/other".to_owned(),
+                host: "github.com".to_owned(),
+            },
+            super::RemoteTip {
+                name: "refs/remotes/origin/topic".to_owned(),
+                host: "github.com".to_owned(),
+            },
+        ]
+    );
+}
+
+#[test]
 fn a_local_branch_keeps_its_name_when_a_remote_ref_matches() {
     let local = vec!["origin/topic".to_owned()];
     let remote = vec!["origin/topic".to_owned(), "origin/other".to_owned()];
@@ -209,6 +292,51 @@ fn remote_tracking_branches_join_the_pr_list() {
     let compared = compare(&repo.root, "main", "origin/pr-123").unwrap();
     assert!(compared.files.iter().any(|file| file.path == "a.txt"));
 
+    git(
+        &temp,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/repo.git",
+        ],
+    );
+    git(
+        &temp,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "git@gitlab.com:example/repo.git",
+        ],
+    );
+    let oxide = super::oxide::catalog(&root).unwrap();
+    let cli = super::cli::catalog(&root).unwrap();
+    assert_eq!(oxide, cli);
+    assert_eq!(
+        oxide.remote_tips,
+        vec![
+            super::RemoteTip {
+                name: "origin/main".to_owned(),
+                host: "github.com".to_owned(),
+            },
+            super::RemoteTip {
+                name: "origin/pr-123".to_owned(),
+                host: "github.com".to_owned(),
+            },
+            super::RemoteTip {
+                name: "upstream/topic".to_owned(),
+                host: "gitlab.com".to_owned(),
+            },
+        ]
+    );
+    assert!(
+        !oxide
+            .remote_tips
+            .iter()
+            .any(|tip| tip.name == "feature" || tip.name == "main")
+    );
+
     let page = super::oxide::commits(&root, "origin/pr-123", 5).unwrap();
     let cli_page = super::cli::commits(&root, "origin/pr-123", 5).unwrap();
     assert_eq!(cli_page, page);
@@ -216,6 +344,35 @@ fn remote_tracking_branches_join_the_pr_list() {
         page.commits[0].branches,
         vec!["feature".to_owned(), "origin/pr-123".to_owned()]
     );
+}
+
+#[test]
+fn a_push_only_remote_keeps_an_empty_fetch_host() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    let main = branch_oid(&temp, "main");
+    git(
+        &temp,
+        &[
+            "config",
+            "remote.mirror.pushurl",
+            "git@github.com:example/repo.git",
+        ],
+    );
+    git(&temp, &["update-ref", "refs/remotes/mirror/main", &main]);
+    let root = super::cli::toplevel(&temp).unwrap();
+    let oxide = super::oxide::catalog(&root).unwrap();
+    let cli = super::cli::catalog(&root).unwrap();
+    assert_eq!(oxide, cli);
+    let tip = oxide
+        .remote_tips
+        .iter()
+        .find(|tip| tip.name == "mirror/main")
+        .expect("a push-only remote still lists its tracking branch");
+    assert_eq!(tip.host, "");
 }
 
 #[test]
