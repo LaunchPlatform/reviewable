@@ -1481,6 +1481,8 @@ impl super::ReviewApp {
         self.advance_split_reveal(ui.ctx());
         self.sync_minimap();
         self.take_command_panel_shortcut(ui.ctx());
+        // Before any text field. egui uses Ctrl+W to delete the previous word.
+        let close_tab = self.take_close_tab_shortcut(ui.ctx());
         if self.command_panel.is_open() {
             // Tab switches lists inside the panel. Do not let it walk toolbar focus.
             ui.ctx().memory_mut(|mem| {
@@ -1490,6 +1492,9 @@ impl super::ReviewApp {
             self.take_global_search_shortcut(ui.ctx());
         }
         let mut cmds = Vec::new();
+        if close_tab {
+            cmds.push(Cmd::CloseTab(self.tabs.active_index()));
+        }
         // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
         // before in-file Find and before any widget paints so egui's Tab focus traversal
         // never moves focus into inputs while Zen mode is active.

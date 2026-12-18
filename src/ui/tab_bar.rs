@@ -181,7 +181,10 @@ fn collect_tab_hits(ui: &mut egui::Ui, slots: &[TabSlot]) -> Vec<TabHit> {
                 ui.make_persistent_id(("tab-close", index)),
                 egui::Sense::click(),
             )
-            .on_hover_text("Close tab")
+            .on_hover_text(format!(
+                "Close tab ({})",
+                super::shortcut::CommandKey::current(ui.ctx()).close_tab()
+            ))
             .on_hover_cursor(egui::CursorIcon::PointingHand)
         });
         hits.push(TabHit {
