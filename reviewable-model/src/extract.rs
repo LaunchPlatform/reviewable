@@ -730,6 +730,8 @@ fn simple_name(node: Node<'_>, src: &str) -> Option<String> {
             | "super"
             | "self"
             | "simple_identifier"
+            | "self_expression"
+            | "super_expression"
     ) {
         Some(text.to_owned())
     } else {
@@ -903,12 +905,12 @@ fn fn_role(ctx: &Ctx<'_>, kind: u8, role: u8) -> u8 {
     if ctx.stack.last().copied() == Some(KIND_FN) {
         return ROLE_NESTED;
     }
-    if ctx
-        .stack
-        .iter()
-        .rev()
-        .any(|kind| matches!(*kind, KIND_IMPL | KIND_TRAIT | KIND_CLASS | KIND_IFACE))
-    {
+    if ctx.stack.iter().rev().any(|kind| {
+        matches!(
+            *kind,
+            KIND_IMPL | KIND_TRAIT | KIND_CLASS | KIND_IFACE | KIND_STRUCT | KIND_ENUM
+        )
+    }) {
         return ROLE_METHOD;
     }
     ROLE_ITEM

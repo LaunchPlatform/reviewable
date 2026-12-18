@@ -769,6 +769,29 @@ protocol Drawer {\n    func draw()\n}\nextension Box {\n    func extra() {}\n}\n
     }
 
     #[test]
+    fn swift_strings_keep_later_functions_in_place() {
+        let source = "\
+func load() {\n    let s = \"hello \\(foo(\"{\"))\"\n    func inner() {\n        return 1\n    }\n}\nfunc after() {}\n";
+        let scopes = scan_scopes(source, Family::Swift);
+        let load = scope_named(&scopes, "func load");
+        let after_line = line_of(source, "func after");
+        assert!(
+            load.end_line < after_line,
+            "interpolation moved load: {load:?}"
+        );
+        let inner = scope_named(&scopes, "func inner");
+        assert!(inner.end_line <= load.end_line, "{inner:?} {load:?}");
+        let raw = "\
+func raw() {\n    let s = #\"a\" { b\"#\n    func inner() {}\n}\nfunc after() {}\n";
+        let raw_scopes = scan_scopes(raw, Family::Swift);
+        let raw_fn = scope_named(&raw_scopes, "func raw");
+        assert!(
+            raw_fn.end_line < line_of(raw, "func after"),
+            "raw string moved raw: {raw_fn:?}"
+        );
+    }
+
+    #[test]
     fn one_long_line_does_not_drop_later_scopes() {
         let long = "x".repeat(9_000);
         let source = format!("{long}\nfn kept() {{\n    let n = 1;\n}}\n");

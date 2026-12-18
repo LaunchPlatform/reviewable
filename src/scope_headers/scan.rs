@@ -346,6 +346,7 @@ fn char_len_at(text: &str, index: usize) -> usize {
     text[index..].chars().next().map_or(1, char::len_utf8)
 }
 
+#[derive(Clone)]
 enum OpenText {
     Line,
     Block,
@@ -365,6 +366,11 @@ enum Frame {
     },
     Block,
     Template,
+    /// Swift `\(` … `)`, with the string to resume and the open-paren depth.
+    SwiftInterp {
+        resume: OpenText,
+        depth: usize,
+    },
 }
 
 struct BraceScan<'a> {
@@ -433,6 +439,12 @@ impl BraceScan<'_> {
             let Some(ch) = self.peek() else {
                 break;
             };
+            if ch == '(' && self.bump_swift_paren() {
+                continue;
+            }
+            if ch == ')' && self.close_swift_interp() {
+                continue;
+            }
             if ch == '{' {
                 let col = self.index.saturating_sub(self.line_start);
                 self.push_scope(col);
@@ -528,6 +540,9 @@ impl BraceScan<'_> {
     fn consume_open_string(&mut self) -> bool {
         if self.strings.is_empty() {
             return false;
+        }
+        if self.open_swift_interpolation() {
+            return true;
         }
         if matches!(self.strings.last(), Some(OpenText::Line)) {
             self.bump();
@@ -737,6 +752,9 @@ impl BraceScan<'_> {
         if self.family == Family::C && ch == 'R' && self.char_after(1) == Some('"') && !prev_ident {
             return self.match_cpp_raw();
         }
+        if self.family == Family::Swift && !prev_ident && self.open_swift_raw() {
+            return true;
+        }
         if matches!(self.family, Family::Java | Family::C | Family::Swift)
             && self.starts_with("\"\"\"")
         {
@@ -889,6 +907,75 @@ impl BraceScan<'_> {
         self.flush_ident();
     }
 
+    /// `#"` … `"#`, including longer hash runs. The closer is a quote plus those hashes.
+    fn open_swift_raw(&mut self) -> bool {
+        let hashes = self.hash_run(self.index);
+        if hashes == 0 || self.source.as_bytes().get(self.index + hashes) != Some(&b'"') {
+            return false;
+        }
+        self.strings.push(OpenText::Raw { hashes });
+        self.index += hashes + 1;
+        self.flush_ident();
+        true
+    }
+
+    /// `\(` in a plain or multiline string, or `\#(` with the raw string's hash count.
+    fn open_swift_interpolation(&mut self) -> bool {
+        if self.family != Family::Swift || self.peek() != Some('\\') {
+            return false;
+        }
+        let hashes = match self.strings.last() {
+            Some(OpenText::Quote('"') | OpenText::Text) => 0,
+            Some(OpenText::Raw { hashes }) => *hashes,
+            _ => return false,
+        };
+        let start = self.index + 1;
+        let bytes = self.source.as_bytes();
+        let opens = if hashes == 0 {
+            bytes.get(start) == Some(&b'(')
+        } else {
+            self.hash_run(start) == hashes && bytes.get(start + hashes) == Some(&b'(')
+        };
+        if !opens {
+            return false;
+        }
+        let Some(resume) = self.strings.pop() else {
+            return false;
+        };
+        self.braces.push(Frame::SwiftInterp { resume, depth: 1 });
+        self.index = start + hashes + 1;
+        self.last_code = Some('(');
+        self.flush_ident();
+        true
+    }
+
+    fn bump_swift_paren(&mut self) -> bool {
+        if let Some(Frame::SwiftInterp { depth, .. }) = self.braces.last_mut() {
+            *depth = depth.saturating_add(1);
+        } else {
+            return false;
+        }
+        self.note_code('(');
+        self.index += 1;
+        true
+    }
+
+    fn close_swift_interp(&mut self) -> bool {
+        let done = match self.braces.last_mut() {
+            Some(Frame::SwiftInterp { depth, .. }) => {
+                *depth = depth.saturating_sub(1);
+                *depth == 0
+            }
+            _ => return false,
+        };
+        if done && let Some(Frame::SwiftInterp { resume, .. }) = self.braces.pop() {
+            self.strings.push(resume);
+        }
+        self.note_code(')');
+        self.index += 1;
+        true
+    }
+
     /// A backslash in a quote or template. An escaped newline counts as a line.
     fn take_escaped(&mut self) -> bool {
         if self.peek() != Some('\\') {
@@ -955,6 +1042,7 @@ impl BraceScan<'_> {
         };
         match frame {
             Frame::Template => self.strings.push(OpenText::Template),
+            Frame::SwiftInterp { resume, .. } => self.strings.push(resume),
             Frame::Scope {
                 start_line,
                 label,

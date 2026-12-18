@@ -1191,7 +1191,7 @@ fn receiver_param_is(file: &PackedFile, fn_id: u32, qualifier: &str) -> bool {
 }
 
 fn is_receiver_word(name: &str) -> bool {
-    matches!(name, "self" | "Self" | "this" | "cls" | "me")
+    matches!(name, "self" | "Self" | "super" | "this" | "cls" | "me")
 }
 
 fn is_type_kind(kind: u8) -> bool {

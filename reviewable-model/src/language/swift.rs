@@ -30,6 +30,7 @@ use crate::model::ROLE_CONSTRUCTOR;
 use crate::model::ROLE_ITEM;
 use crate::model::ROLE_LOCAL;
 use crate::model::ROLE_PARAM;
+use crate::model::ROLE_VARIANT;
 
 /// Tree-sitter language definition for Swift.
 #[derive(Debug)]
@@ -62,7 +63,7 @@ impl Language for Swift {
             "typealias_declaration" => named(KIND_TYPE, node),
             "function_declaration" | "protocol_function_declaration" => function_declaration(node),
             "init_declaration" => Some(init_declaration(node)),
-            "enum_entry" => named(KIND_FIELD, node),
+            "enum_entry" => enum_cases(node),
             "lambda_literal" => Some(unnamed_function(crate::model::ROLE_CLOSURE)),
             "property_declaration" | "protocol_property_declaration" => property(node, scope),
             "parameter" | "lambda_parameter" => parameter(node),
@@ -111,7 +112,7 @@ fn named(kind: u8, node: Node<'_>) -> Option<Definition<'_>> {
 }
 
 fn type_declaration(node: Node<'_>) -> Option<Definition<'_>> {
-    let name = node.child_by_field_name("name")?;
+    let name = type_leaf(node.child_by_field_name("name")?);
     let keyword = node.child_by_field_name("declaration_kind");
     let kind = match keyword.map(|item| item.kind()) {
         Some("struct") => KIND_STRUCT,
@@ -136,7 +137,7 @@ fn container<'a>(kind: u8, name: Node<'a>, parent: Parent<'a>) -> Definition<'a>
     let role = if kind == KIND_FN && name.kind() == "init" {
         ROLE_CONSTRUCTOR
     } else if kind == KIND_FIELD {
-        crate::model::ROLE_VARIANT
+        ROLE_VARIANT
     } else {
         ROLE_ITEM
     };
@@ -160,20 +161,64 @@ fn function_parent(node: Node<'_>) -> Parent<'_> {
 fn extension_type(node: Node<'_>) -> Option<Node<'_>> {
     let mut current = node.parent();
     while let Some(parent) = current {
-        if parent.kind() == "class_declaration" {
-            let keyword = parent.child_by_field_name("declaration_kind")?;
-            if keyword.kind() == "extension" {
-                return parent.child_by_field_name("name");
+        match parent.kind() {
+            "function_declaration"
+            | "protocol_function_declaration"
+            | "init_declaration"
+            | "lambda_literal" => return None,
+            "class_declaration" => {
+                let keyword = parent.child_by_field_name("declaration_kind")?;
+                if keyword.kind() == "extension" {
+                    return parent.child_by_field_name("name");
+                }
+                return None;
             }
-            return None;
+            _ => current = parent.parent(),
         }
-        current = parent.parent();
     }
     None
 }
 
+/// The last type name in a path, skipping generic arguments.
+///
+/// `extension Outer.Inner` parents to `Inner`. `extension Box<T>` stays `Box`.
 fn type_leaf(node: Node<'_>) -> Node<'_> {
-    syntax::first_type_ident(node).unwrap_or(node)
+    if matches!(node.kind(), "type_identifier" | "simple_identifier") {
+        return node;
+    }
+    let mut found = None;
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() == "type_arguments" {
+            continue;
+        }
+        if matches!(child.kind(), "type_identifier" | "simple_identifier") {
+            found = Some(child);
+        } else if child.kind() == "user_type" {
+            found = Some(type_leaf(child));
+        }
+    }
+    found.unwrap_or(node)
+}
+
+fn enum_cases(node: Node<'_>) -> Option<Definition<'_>> {
+    let mut names = Vec::new();
+    let mut cursor = node.walk();
+    for name in node.children_by_field_name("name", &mut cursor) {
+        if name.kind() == "simple_identifier" {
+            names.push(name);
+        }
+    }
+    if names.is_empty() {
+        None
+    } else {
+        Some(Definition::Binding(Binding::Names {
+            kind: KIND_FIELD,
+            role: ROLE_VARIANT,
+            names,
+            scope_is_node: false,
+        }))
+    }
 }
 
 fn property<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
@@ -181,7 +226,7 @@ fn property<'a>(node: Node<'a>, scope: &Scope<'_>) -> Option<Definition<'a>> {
     if names.is_empty() {
         return None;
     }
-    let (kind, role) = if scope.in_function() {
+    let (kind, role) = if scope.in_function() || in_accessor(node) {
         (KIND_VAR, ROLE_LOCAL)
     } else {
         (KIND_FIELD, ROLE_ITEM)
@@ -208,15 +253,53 @@ fn parameter(node: Node<'_>) -> Option<Definition<'_>> {
     }
 }
 
+fn in_accessor(node: Node<'_>) -> bool {
+    let mut current = node.parent();
+    while let Some(parent) = current {
+        if matches!(
+            parent.kind(),
+            "computed_property" | "willset_clause" | "didset_clause" | "willset_didset_block"
+        ) {
+            return true;
+        }
+        current = parent.parent();
+    }
+    false
+}
+
 fn bound_names(node: Node<'_>) -> Vec<Node<'_>> {
     let mut names = Vec::new();
     let mut cursor = node.walk();
     for pattern in node.children_by_field_name("name", &mut cursor) {
-        if let Some(bound) = pattern.child_by_field_name("bound_identifier") {
-            names.push(bound);
-        }
+        collect_bound(pattern, &mut names);
     }
     names
+}
+
+fn collect_bound<'a>(node: Node<'a>, names: &mut Vec<Node<'a>>) {
+    if node.kind() == "simple_identifier" {
+        names.push(node);
+        return;
+    }
+    let mut seen = Vec::new();
+    let mut cursor = node.walk();
+    for bound in node.children_by_field_name("bound_identifier", &mut cursor) {
+        names.push(bound);
+        seen.push(bound);
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if seen.contains(&child) {
+            continue;
+        }
+        if matches!(
+            child.kind(),
+            "type_annotation" | "user_type" | "type_identifier"
+        ) {
+            continue;
+        }
+        collect_bound(child, names);
+    }
 }
 
 fn parameter_names(node: Node<'_>) -> Vec<Node<'_>> {
@@ -267,11 +350,19 @@ mod tests {
     use super::LANGUAGE;
     use crate::extract::extract_with;
     use crate::language::Language;
+    use crate::model::KIND_FIELD;
     use crate::model::KIND_FN;
+    use crate::model::KIND_VAR;
     use crate::model::REF_CALL;
+    use crate::model::ROLE_LOCAL;
+    use crate::model::ROLE_METHOD;
+    use crate::model::ROLE_NESTED;
+    use crate::model::ROLE_VARIANT;
     use crate::model::ResolvedId;
     use crate::model::address;
     use crate::model::idx;
+    use crate::model::publish;
+    use crate::model::resolve_call_site;
     use crate::model::resolve_kept;
 
     fn addresses_named(file: &crate::model::PackedFile, name: &str) -> Vec<String> {
@@ -288,9 +379,36 @@ mod tests {
         parser
             .set_language(&LANGUAGE.grammar())
             .expect("swift grammar");
-        extract_with(&mut parser, &LANGUAGE, src)
-            .expect("extract")
-            .file
+        publish(
+            extract_with(&mut parser, &LANGUAGE, src)
+                .expect("extract")
+                .file,
+        )
+    }
+
+    fn call_at(file: &crate::model::PackedFile, src: &str, name: &str, snippet: &str) -> usize {
+        let start = src
+            .find(snippet)
+            .unwrap_or_else(|| panic!("snippet not found: {snippet}"));
+        let start = u32::try_from(start).unwrap_or(crate::model::NONE);
+        file.sites
+            .iter()
+            .position(|site| {
+                site.ref_kind == REF_CALL
+                    && file.strings[idx(site.name)] == name
+                    && site.start >= start
+            })
+            .unwrap_or_else(|| panic!("call {name} after {snippet}"))
+    }
+
+    fn symbol_named<'a>(
+        file: &'a crate::model::PackedFile,
+        name: &str,
+    ) -> Vec<&'a crate::model::PackedSym> {
+        file.symbols
+            .iter()
+            .filter(|symbol| file.strings[idx(symbol.name)] == name)
+            .collect()
     }
 
     #[test]
@@ -341,5 +459,112 @@ extension Box {
             target.contains("struct:Box@") && target.contains("fn:read@"),
             "{target}"
         );
+    }
+
+    #[test]
+    fn a_struct_method_is_not_a_free_function() {
+        let src = "\
+struct Box {
+    func read() {}
+    func run() { self.read() }
+}
+func outside() { read() }
+";
+        let file = file_of(src);
+        let read = symbol_named(&file, "read");
+        assert_eq!(read.len(), 1, "{read:?}");
+        assert_eq!(read[0].role, ROLE_METHOD);
+        let ResolvedId::Unique(id) =
+            resolve_call_site(&file, call_at(&file, src, "read", "self.read()"))
+        else {
+            panic!("self.read() should bind to the method");
+        };
+        assert!(address(&file, id).contains("fn:read@"));
+        let resolved = resolve_call_site(&file, call_at(&file, src, "read", "func outside"));
+        assert!(
+            matches!(resolved, ResolvedId::Candidates(ref ids) if ids.is_empty()),
+            "a free call must not jump to Box.read, {resolved:?}"
+        );
+    }
+
+    #[test]
+    fn extension_of_a_nested_type_parents_to_the_inner_name() {
+        let file = file_of(
+            "\
+struct Outer {
+    struct Inner {}
+}
+extension Outer.Inner {
+    func extra() {}
+}
+",
+        );
+        let extra = symbol_named(&file, "extra");
+        assert_eq!(extra.len(), 1, "{extra:?}");
+        let parent = file.symbols[idx(extra[0].parent)];
+        assert_eq!(file.strings[idx(parent.name)], "Inner");
+        assert_eq!(parent.kind, crate::model::KIND_STRUCT);
+        let extensions = file
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.kind == crate::model::KIND_IMPL)
+            .map(|symbol| file.strings[idx(symbol.name)].as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(extensions, ["Inner"]);
+    }
+
+    #[test]
+    fn a_nested_function_stays_inside_its_method() {
+        let src = "\
+struct Box {}
+extension Box {
+    func extra() { func nested() {} }
+    func other() { nested() }
+}
+";
+        let file = file_of(src);
+        let nested = symbol_named(&file, "nested");
+        assert_eq!(nested.len(), 1, "{nested:?}");
+        let parent_id = nested[0].parent;
+        let parent = file.symbols[idx(parent_id)];
+        assert_eq!(file.strings[idx(parent.name)], "extra");
+        assert_eq!(nested[0].role, ROLE_NESTED);
+    }
+
+    #[test]
+    fn one_case_line_keeps_every_name() {
+        let file = file_of("enum Color { case red, green, blue }\n");
+        for name in ["red", "green", "blue"] {
+            let cases = symbol_named(&file, name);
+            assert_eq!(cases.len(), 1, "{name}: {cases:?}");
+            assert_eq!(cases[0].kind, KIND_FIELD);
+            assert_eq!(cases[0].role, ROLE_VARIANT);
+        }
+    }
+
+    #[test]
+    fn a_getter_local_and_a_tuple_binding_stay_locals() {
+        let file = file_of(
+            "\
+struct Box {
+    var title: Int {
+        let local = 1
+        return local
+    }
+}
+func pair() {
+    let (left, right) = (1, 2)
+}
+",
+        );
+        let local = symbol_named(&file, "local");
+        assert_eq!(local.len(), 1, "{local:?}");
+        assert_eq!(local[0].kind, KIND_VAR);
+        assert_eq!(local[0].role, ROLE_LOCAL);
+        assert_eq!(symbol_named(&file, "title").len(), 1);
+        assert_eq!(symbol_named(&file, "title")[0].kind, KIND_FIELD);
+        assert_eq!(symbol_named(&file, "left").len(), 1);
+        assert_eq!(symbol_named(&file, "right").len(), 1);
+        assert_eq!(symbol_named(&file, "left")[0].kind, KIND_VAR);
     }
 }
