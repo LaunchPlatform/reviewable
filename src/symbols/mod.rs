@@ -7,7 +7,9 @@
 //! (`field_identifier` in Rust, the `attribute` field in Python, and
 //! `property_identifier` in JavaScript and TypeScript). That name resolves
 //! only to an indexed field. It does not use a `let`, parameter, or const
-//! local, and it does not jump when no field is indexed. A call `obj.name()`
+//! local, and it does not jump when no field is indexed. One indexed field
+//! is that jump, including a field declared in another file. Several fields
+//! that share the name stay a candidate list. A call `obj.name()`
 //! does not use that local. It resolves only when one function address wins.
 //! A method call on an unknown receiver stays unresolved, so it does not jump
 //! to a different function that shares the name. A `self` call in an impl

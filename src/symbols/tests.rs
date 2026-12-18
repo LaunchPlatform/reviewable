@@ -1375,6 +1375,7 @@ fn field_click_resolves_to_the_struct_field_and_the_local_use_to_the_let() {
             .collect::<Vec<_>>()
     );
     assert!(field.alternatives.iter().all(|sym| sym.kind == "field"));
+    assert!(field.unique);
 
     let use_line = line_of(source, "let _ = start");
     let local = index
@@ -1403,6 +1404,125 @@ fn field_click_resolves_to_the_struct_field_and_the_local_use_to_the_let() {
     assert_eq!(end_field.best.enclosing.as_deref(), Some("RawSpan"));
 
     assert_field_click_missing_fields(&index, source, path);
+}
+
+#[test]
+fn one_field_in_another_file_is_the_click() {
+    let owner = "\
+pub struct App {
+    session: Option<Session>,
+    pending_tabs_rollback: Option<u8>,
+}
+pub struct Session {
+    root: u8,
+}
+";
+    let method = "\
+impl crate::App {
+    pub(super) fn install_prepared_view(&mut self, prepared: Prepared) {
+        let target_root = match &prepared {
+            Prepared::Compare(item) => &item.root,
+            #[cfg(test)]
+            Prepared::Diff { root, .. } => root,
+            Prepared::File { root, .. } => root,
+            Prepared::Restore(item) => &item.root,
+        };
+        if self
+            .session
+            .as_ref()
+            .is_none_or(|session| &session.root != target_root)
+        {
+            self.pending_tabs_rollback = None;
+            let pending_tabs_rollback = 1;
+            let _ = pending_tabs_rollback;
+            return;
+        }
+        let _ = target_root;
+    }
+}
+";
+    let temp = temp_dir();
+    fs::create_dir_all(temp.join("src/ui/app")).unwrap();
+    let owner_path = "src/ui/mod.rs";
+    let method_path = "src/ui/app/session.rs";
+    fs::write(temp.join(owner_path), owner).unwrap();
+    fs::write(temp.join(method_path), method).unwrap();
+    let index = index_repo(&temp);
+    let assign = "self.pending_tabs_rollback = None;";
+    let line = line_of(method, assign);
+    let column = field_col(line_text(method, line), "pending_tabs_rollback");
+    assert_eq!(
+        index.role_at(method_path, line, column),
+        NameRole::Field,
+        "the write is a field, not the later local"
+    );
+    let hit = index
+        .resolve_at_byte("pending_tabs_rollback", method_path, line, column)
+        .expect("one field");
+    assert!(hit.unique);
+    assert_eq!(hit.alternatives.len(), 0);
+    assert_eq!(hit.best.kind, "field");
+    assert_eq!(hit.best.path, owner_path);
+    assert_eq!(
+        hit.best.start_line,
+        line_of(owner, "pending_tabs_rollback: Option<u8>")
+    );
+    let local_line = line_of(method, "let _ = pending_tabs_rollback");
+    let local = index
+        .resolve_at_byte(
+            "pending_tabs_rollback",
+            method_path,
+            local_line,
+            value_col(line_text(method, local_line), "pending_tabs_rollback"),
+        )
+        .expect("local");
+    assert!(local.unique);
+    assert_eq!(local.best.kind, "binding");
+    assert_eq!(
+        local.best.start_line,
+        line_of(method, "let pending_tabs_rollback = 1")
+    );
+    let marks = index.occurrence_marks(method_path, line, column, "pending_tabs_rollback");
+    assert!(
+        marks.iter().any(|mark| mark.line == line),
+        "the write is this field, got {marks:?}"
+    );
+    let local_decl = line_of(method, "let pending_tabs_rollback = 1");
+    assert!(
+        marks.iter().all(|mark| mark.line != local_decl),
+        "the local is not the field, got {marks:?}"
+    );
+    assert_eq!(
+        index.symbol_address(method_path, line, column, "pending_tabs_rollback"),
+        Some(hit.best.address.clone())
+    );
+}
+
+#[test]
+fn several_fields_in_other_files_stay_a_candidate_list() {
+    let left = "struct A { name: u8 }\n";
+    let right = "struct B { name: u8 }\n";
+    let use_file = "fn read(a: &crate::A) -> u8 { a.name }\n";
+    let temp = temp_dir();
+    fs::write(temp.join("a.rs"), left).unwrap();
+    fs::write(temp.join("b.rs"), right).unwrap();
+    fs::write(temp.join("c.rs"), use_file).unwrap();
+    let index = index_repo(&temp);
+    let line = line_of(use_file, "a.name");
+    let column = field_col(line_text(use_file, line), "name");
+    let hit = index
+        .resolve_at_byte("name", "c.rs", line, column)
+        .expect("fields");
+    assert!(!hit.unique);
+    assert_eq!(
+        index.occurrence_marks("c.rs", line, column, "name"),
+        Vec::new()
+    );
+    assert!(index.symbol_address("c.rs", line, column, "name").is_none());
+    let mut paths = vec![hit.best.path.as_str()];
+    paths.extend(hit.alternatives.iter().map(|symbol| symbol.path.as_str()));
+    paths.sort_unstable();
+    assert_eq!(paths, ["a.rs", "b.rs"]);
 }
 
 const ATTR_PYTHON: &str = "\
