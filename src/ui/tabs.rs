@@ -518,13 +518,21 @@ impl super::ReviewApp {
     /// Ctrl+W and Cmd+W close the current tab.
     ///
     /// Taken before widgets paint, so a focused text field does not treat the
-    /// chord as "delete previous word". Shift and Alt stay free. The folder
-    /// picker and the CLI dialog keep the key. The last tab stays open.
+    /// chord as "delete previous word". An open menu is dismissed so it cannot
+    /// roll the close back. Shift and Alt stay free. The folder picker and the
+    /// CLI dialog keep the key. The last tab stays open.
     pub(super) fn take_close_tab_shortcut(&self, ctx: &egui::Context) -> bool {
         if self.picker.is_some() || self.cli_dialog.is_some() {
             return false;
         }
-        ctx.input_mut(consume_close_tab_key)
+        let pressed = ctx.input_mut(consume_close_tab_key);
+        if !pressed || self.tabs.tabs().len() <= 1 {
+            return false;
+        }
+        // Menus read egui memory, which still has last frame's popup here.
+        // `Context::any_popup_open` is empty until a popup paints later.
+        egui::Popup::close_all(ctx);
+        true
     }
 
     pub(super) fn close_tab(&mut self, index: usize) {
@@ -1011,5 +1019,60 @@ mod tests {
             "Ctrl+W closes the tab instead of deleting a word"
         );
         assert!(app.command_panel.is_open());
+    }
+
+    #[test]
+    fn close_tab_chord_dismisses_an_open_menu_before_it_can_undo_the_close() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
+
+        let mut popup_id = None;
+        let open_menu = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            time: Some(0.1),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(open_menu, |ui| {
+            let response = ui.button("history");
+            let id = response.id.with("popup");
+            popup_id = Some(id);
+            egui::Popup::menu(&response).id(id).show(|ui| {
+                let _ = ui.button("earlier");
+            });
+            egui::Popup::open_id(ui.ctx(), id);
+        });
+        output.textures_delta.clear();
+        let popup_id = popup_id.expect("menu id");
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+
+        let mut menu_ran = false;
+        let close_tab = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            time: Some(0.2),
+            events: vec![key(egui::Key::W, egui::Modifiers::COMMAND)],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(close_tab, |ui| {
+            assert!(app.take_close_tab_shortcut(ui.ctx()));
+            app.close_tab(app.tabs.active_index());
+            let response = ui.button("history");
+            egui::Popup::menu(&response).id(popup_id).show(|ui| {
+                menu_ran = true;
+                let _ = ui.button("earlier");
+            });
+        });
+        output.textures_delta.clear();
+
+        assert!(!menu_ran, "the menu must not run after the tab closes");
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+        assert_eq!(app.tabs.tabs().len(), 1);
+        assert_eq!(app.tabs.active().view.path, "src/kept.rs");
     }
 }
