@@ -27,6 +27,8 @@ impl crate::ui::ReviewApp {
             Cmd::CancelViewLoad => self.cancel_view_load(),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),
+            Cmd::GitRead(kind) => self.start_git_read(kind),
+            Cmd::CancelGitRead => self.cancel_git_read(),
             Cmd::SelectBranch(branch) => self.apply_select_branch(branch),
             Cmd::Change { path, new_tab } => self.open_from_sidebar(
                 &path,
@@ -102,6 +104,8 @@ impl crate::ui::ReviewApp {
         match id {
             CommandId::OpenWorkspace => self.open_picker(),
             CommandId::Refresh => self.refresh_if_open(),
+            CommandId::Pull => self.start_git_read(crate::ui::GitReadKind::Pull),
+            CommandId::Fetch => self.start_git_read(crate::ui::GitReadKind::Fetch),
             CommandId::EnterZen | CommandId::ExitZen => self.toggle_zen_without_ctx(),
             CommandId::EnterZenFullscreen | CommandId::ExitZenFullscreen => {
                 self.toggle_zen_fullscreen();

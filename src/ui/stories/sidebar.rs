@@ -25,7 +25,6 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::worktree::TreeNode;
 
 const GROUP: &str = "Sidebar";
-
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -180,7 +179,10 @@ impl StoryState for Fixture {
                     self.review = branch;
                     self.commit_selection = CommitSelection::None;
                 }
-                SidebarEvent::Refresh | SidebarEvent::LoadMoreCommits => {}
+                SidebarEvent::Refresh
+                | SidebarEvent::Pull
+                | SidebarEvent::Fetch
+                | SidebarEvent::LoadMoreCommits => {}
                 SidebarEvent::ClickCommit { oid, click } => {
                     self.commit_selection = std::mem::take(&mut self.commit_selection).select(
                         &oid,

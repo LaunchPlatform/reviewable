@@ -4,6 +4,7 @@
 mod cli;
 mod cli_output;
 mod oxide;
+mod read;
 #[cfg(test)]
 mod tests;
 mod unified;
@@ -17,6 +18,8 @@ use crate::worktree::TreeNode;
 use crate::worktree::safe_rel;
 use crate::worktree::working_tree;
 
+pub(crate) use read::fetch_remotes;
+pub(crate) use read::pull_upstream;
 pub(crate) use unified::identical_unified;
 
 /// Unchanged lines kept around a change. Large enough that the review shows
@@ -88,6 +91,70 @@ pub(crate) enum GitError {
     },
     #[error("{0}")]
     Message(String),
+    /// The caller set the cancel flag. Not a failure of the repository.
+    #[error("cancelled")]
+    Cancelled,
+}
+
+/// Remotes whose branch tips were stored under `refs/remotes/<name>/`.
+///
+/// Local branches, the index, and the worktree are left unchanged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FetchReport {
+    /// Remotes that were fetched, in the order they were contacted.
+    pub(crate) remotes: Vec<String>,
+    /// Configured names that were not passed to fetch.
+    pub(crate) skipped: Vec<String>,
+    /// The system `git` binary ran because gitoxide could not finish the fetch.
+    pub(crate) used_binary: bool,
+    /// Remotes that were contacted and did not update. Earlier names in `remotes` did.
+    pub(crate) failed: Vec<String>,
+}
+
+impl FetchReport {
+    /// One line for the git panel.
+    pub(crate) fn summary(&self) -> String {
+        let names = if self.remotes.is_empty() {
+            "remotes".to_owned()
+        } else {
+            self.remotes.join(", ")
+        };
+        let text = if self.used_binary {
+            format!("Fetched {names} with git.")
+        } else {
+            format!("Fetched {names}.")
+        };
+        let text = if self.skipped.is_empty() {
+            text
+        } else {
+            let count = self.skipped.len();
+            let label = if count == 1 { "name" } else { "names" };
+            format!("{text} Skipped {count} remote {label} with an unsafe name.")
+        };
+        if self.failed.is_empty() {
+            return text;
+        }
+        let count = self.failed.len();
+        let label = if count == 1 { "remote" } else { "remotes" };
+        let mut text = format!("{text} {count} {label} failed.");
+        for failure in &self.failed {
+            text.push(' ');
+            text.push_str(&one_status_line(failure));
+        }
+        text
+    }
+}
+
+/// Collapse a git error onto one status-bar line and keep it short.
+fn one_status_line(text: &str) -> String {
+    const MAX: usize = 180;
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= MAX {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(MAX).collect();
+    cut.push('…');
+    cut
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

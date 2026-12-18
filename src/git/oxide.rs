@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use gix::bstr::ByteSlice;
 use reviewable_model::ObjectHash;
@@ -18,11 +20,19 @@ use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
 use super::is_empty_tree;
+use super::read::configured_label;
+use super::read::tracking_refspec;
+use super::read::tracking_tip;
 use super::short_oid;
 use super::unified::diff_sides;
 
 fn gix_err(err: impl std::fmt::Display) -> GitError {
     GitError::Message(err.to_string())
+}
+
+fn remote_label(remote: &gix::Remote<'_>) -> Option<String> {
+    let name = remote.name()?;
+    std::str::from_utf8(name.as_ref()).ok().map(str::to_owned)
 }
 
 fn bstr(text: &str) -> &gix::bstr::BStr {
@@ -596,6 +606,98 @@ fn decode_walk_entry(
         time_secs,
         parents,
         branches,
+    })
+}
+
+pub(super) fn remote_names(root: &Path) -> Result<Vec<String>, GitError> {
+    let repo = open(root)?;
+    repo.remote_names()
+        .into_iter()
+        .map(|name| {
+            std::str::from_utf8(name.as_ref())
+                .map(str::to_owned)
+                .map_err(|_| GitError::Message("A remote name is not UTF-8.".to_owned()))
+        })
+        .collect()
+}
+
+pub(super) fn fetch_remote(root: &Path, name: &str, cancel: &AtomicBool) -> Result<(), GitError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
+    }
+    let mut repo = open(root)?;
+    // Reflog updates need a committer. A missing `user.name` must not turn a
+    // local fetch into a failure; the fallback stays in memory.
+    repo.committer_or_set_generic_fallback().map_err(gix_err)?;
+    let mut remote = repo
+        .find_remote(name)
+        .map_err(gix_err)?
+        .with_fetch_tags(gix::remote::fetch::Tags::None);
+    let spec = tracking_refspec(name);
+    remote
+        .replace_refspecs([spec.as_str()], gix::remote::Direction::Fetch)
+        .map_err(gix_err)?;
+    let prepare = remote
+        .connect(gix::remote::Direction::Fetch)
+        .map_err(gix_err)?
+        .prepare_fetch(
+            gix::progress::Discard,
+            gix::remote::ref_map::Options::default(),
+        )
+        .map_err(gix_err)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
+    }
+    prepare
+        .receive(gix::progress::Discard, cancel)
+        .map_err(|err| {
+            if cancel.load(Ordering::Relaxed) {
+                GitError::Cancelled
+            } else {
+                gix_err(err)
+            }
+        })?;
+    Ok(())
+}
+
+pub(super) fn upstream_setup(
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<super::read::UpstreamSetup, GitError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
+    }
+    let repo = open(root)?;
+    let Some(full) = repo.head_name().map_err(gix_err)? else {
+        return Ok(super::read::UpstreamSetup::Detached);
+    };
+    let branch = full.shorten().to_string();
+    if branch.is_empty() {
+        return Ok(super::read::UpstreamSetup::Detached);
+    }
+    let merge = match repo.branch_remote_ref_name(full.as_ref(), gix::remote::Direction::Fetch) {
+        None => return Ok(super::read::UpstreamSetup::Untracked { branch }),
+        Some(Ok(name)) => name.to_string(),
+        Some(Err(err)) => return Err(gix_err(err)),
+    };
+    let remote_name = match repo.branch_remote(bstr(&branch), gix::remote::Direction::Fetch) {
+        None => return Ok(super::read::UpstreamSetup::Untracked { branch }),
+        Some(Ok(remote)) => match remote_label(&remote) {
+            Some(name) => name,
+            None => return Ok(super::read::UpstreamSetup::Untracked { branch }),
+        },
+        Some(Err(err)) => return Err(gix_err(err)),
+    };
+    let Some(tip) = tracking_tip(&remote_name, &merge) else {
+        return Ok(super::read::UpstreamSetup::Unmapped {
+            branch,
+            upstream: configured_label(&merge),
+        });
+    };
+    Ok(super::read::UpstreamSetup::Ready {
+        remote: remote_name,
+        full: tip.full,
+        display: tip.display,
     })
 }
 

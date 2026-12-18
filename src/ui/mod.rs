@@ -68,6 +68,10 @@ pub struct ReviewApp {
     cli_dialog: Option<CliDialog>,
     cli_wait: Option<CliWait>,
     cli_generation: u64,
+    git_wait: Option<GitWait>,
+    git_generation: u64,
+    /// Last fetch or pull sentence, shown in the status bar.
+    git_status: Option<String>,
     cli_added_path_dir: Option<PathBuf>,
     hover: Option<Hover>,
     code: CodeState,
@@ -528,6 +532,61 @@ struct CliWait {
     fraction: Option<f32>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<CliUpdate>,
+}
+
+/// A git panel action. Fetch updates remote-tracking refs. Pull fast-forwards the checked-out branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum GitReadKind {
+    Fetch,
+    Pull,
+}
+
+impl GitReadKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Fetch => "Fetching",
+            Self::Pull => "Pulling",
+        }
+    }
+
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Fetch => "Downloading remote branch tips…",
+            Self::Pull => "Updating the checked-out branch…",
+        }
+    }
+}
+
+enum GitUpdate {
+    Progress { detail: String },
+    Finished(GitFinish),
+}
+
+enum GitFinish {
+    Cancelled,
+    Failed {
+        message: String,
+    },
+    Ready {
+        root: PathBuf,
+        message: String,
+        reload: bool,
+    },
+}
+
+struct GitWait {
+    generation: u64,
+    started_at: std::time::Instant,
+    title: &'static str,
+    detail: String,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<GitUpdate>,
+}
+
+impl GitWait {
+    fn progress_visible(&self, delay: std::time::Duration) -> bool {
+        self.started_at.elapsed() >= delay
+    }
 }
 
 impl CliWait {
@@ -1481,6 +1540,10 @@ enum Cmd {
     CancelViewLoad,
     Browse,
     Refresh,
+    /// Fetch remote-tracking refs, or read the checked-out branch against its upstream.
+    GitRead(GitReadKind),
+    /// Abort an in-flight fetch or upstream read and keep the previous reading.
+    CancelGitRead,
     SelectBranch(String),
     Focus {
         name: String,

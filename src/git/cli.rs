@@ -1,9 +1,15 @@
 //! The system `git` binary. It runs only for a call gitoxide could not finish.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 
 use reviewable_model::ObjectHash;
 
@@ -20,6 +26,9 @@ use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
 use super::is_empty_tree;
+use super::read::configured_label;
+use super::read::tracking_refspec;
+use super::read::tracking_tip;
 use super::short_oid;
 use super::unified::cap_diff;
 use super::unified::identical_unified;
@@ -474,4 +483,250 @@ fn commit_branch_names(root: &Path) -> Result<HashMap<String, Vec<String>>, GitE
         names.dedup();
     }
     Ok(by_oid)
+}
+
+pub(super) fn remote_names(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, GitError> {
+    let bytes = run_cancellable(root, &["remote"], cancel)?;
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect())
+}
+
+pub(super) fn fetch_remote(root: &Path, name: &str, cancel: &AtomicBool) -> Result<(), GitError> {
+    // Fetch the URL, not the remote name. A configured
+    // `remote.<name>.fetch` can map into `refs/heads/`, and `git fetch <name>`
+    // still honors that mapping. The explicit destination below is the only
+    // refspec this command applies. `--no-prune` keeps a stale remote-tracking
+    // ref when `fetch.prune` is set.
+    let url = remote_fetch_url(root, name, cancel)?;
+    let spec = tracking_refspec(name);
+    run_cancellable(
+        root,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--end-of-options",
+            url.as_str(),
+            spec.as_str(),
+        ],
+        cancel,
+    )
+    .map_err(|err| redact_fetch_args(err, name))?;
+    Ok(())
+}
+
+pub(super) fn upstream_setup(
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<super::read::UpstreamSetup, GitError> {
+    let branch_bytes = run_cancellable(root, &["branch", "--show-current"], cancel)?;
+    let Some(branch) = display_ref(&String::from_utf8_lossy(&branch_bytes)) else {
+        return Ok(super::read::UpstreamSetup::Detached);
+    };
+    // The key is one argument after `--`, so `feature+wip` is a config lookup, not a flag.
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    let Some(remote) = config_value(root, &remote_key, cancel)? else {
+        return Ok(super::read::UpstreamSetup::Untracked { branch });
+    };
+    let Some(merge) = config_value(root, &merge_key, cancel)? else {
+        return Ok(super::read::UpstreamSetup::Untracked { branch });
+    };
+    let Some(tip) = tracking_tip(&remote, &merge) else {
+        return Ok(super::read::UpstreamSetup::Unmapped {
+            branch,
+            upstream: configured_label(&merge),
+        });
+    };
+    Ok(super::read::UpstreamSetup::Ready {
+        remote,
+        full: tip.full,
+        display: tip.display,
+    })
+}
+
+/// Fast-forward `HEAD` to `tracking`. This build of gitoxide cannot update the worktree.
+///
+/// `Ok(true)` means the branch moved. `Ok(false)` means it was already at `tracking`.
+pub(super) fn fast_forward(
+    root: &Path,
+    tracking: &str,
+    cancel: &AtomicBool,
+) -> Result<bool, GitError> {
+    let before = rev_parse(root, "HEAD", cancel)?;
+    run_cancellable(
+        root,
+        &[
+            "merge",
+            "--ff-only",
+            "--no-edit",
+            "--end-of-options",
+            tracking,
+        ],
+        cancel,
+    )?;
+    let after = rev_parse(root, "HEAD", cancel)?;
+    Ok(before != after)
+}
+
+fn rev_parse(root: &Path, spec: &str, cancel: &AtomicBool) -> Result<String, GitError> {
+    let bytes = run_cancellable(
+        root,
+        &["rev-parse", "--verify", "--end-of-options", spec],
+        cancel,
+    )?;
+    Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+}
+
+fn config_value(root: &Path, key: &str, cancel: &AtomicBool) -> Result<Option<String>, GitError> {
+    match run_cancellable(root, &["config", "--get", "--", key], cancel) {
+        Ok(bytes) => Ok(display_ref(&String::from_utf8_lossy(&bytes))),
+        Err(GitError::Cancelled) => Err(GitError::Cancelled),
+        Err(GitError::Failed { code, .. }) if code == "1" => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn remote_fetch_url(root: &Path, name: &str, cancel: &AtomicBool) -> Result<String, GitError> {
+    let bytes = run_cancellable(root, &["remote", "get-url", name], cancel)?;
+    let url = String::from_utf8_lossy(&bytes).trim().to_owned();
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        return Err(GitError::Message(format!(
+            "Refusing to fetch {name}: its URL cannot be passed safely."
+        )));
+    }
+    Ok(url)
+}
+
+fn redact_fetch_args(err: GitError, remote: &str) -> GitError {
+    match err {
+        GitError::Failed { code, stderr, .. } => GitError::Failed {
+            args: format!("fetch {remote}"),
+            code,
+            stderr,
+        },
+        other => other,
+    }
+}
+
+fn display_ref(text: &str) -> Option<String> {
+    let name = text.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        None
+    } else {
+        Some(name.to_owned())
+    }
+}
+
+/// Run `git` and kill it when `cancel` is set. Stdout and stderr are drained so a
+/// chatty fetch cannot fill the pipe and stall.
+fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>, GitError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=false"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "Never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| GitError::Spawn(err.to_string()))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_thread = thread::spawn(move || drain_pipe(stdout, PipeCap::Complete));
+    let stderr_thread = thread::spawn(move || drain_pipe(stderr, PipeCap::Prefix));
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_thread.join();
+            let _ = stderr_thread.join();
+            return Err(GitError::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(30)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(GitError::Spawn(err.to_string()));
+            }
+        }
+    };
+    let output = match stdout_thread.join() {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(GitError::Message(err)),
+        Err(_) => Vec::new(),
+    };
+    let err_text = match stderr_thread.join() {
+        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).trim().to_owned(),
+        _ => String::new(),
+    };
+    if status.success() {
+        return Ok(output);
+    }
+    let code = status
+        .code()
+        .map_or_else(|| "signal".to_owned(), |code| code.to_string());
+    Err(GitError::Failed {
+        args: args.join(" "),
+        code,
+        stderr: err_text,
+    })
+}
+
+/// How much of a pipe is the command's result.
+#[derive(Clone, Copy)]
+enum PipeCap {
+    /// Stdout is parsed (`git remote`, `rev-parse`, `config`). A cut list would skip remotes.
+    Complete,
+    /// Stderr is only an error message. Extra bytes are drained so the pipe cannot fill.
+    Prefix,
+}
+
+fn drain_pipe(pipe: Option<impl Read>, cap: PipeCap) -> Result<Vec<u8>, String> {
+    let Some(mut pipe) = pipe else {
+        return Ok(Vec::new());
+    };
+    let limit = match cap {
+        PipeCap::Complete => 8 * 1024 * 1024,
+        PipeCap::Prefix => 8 * 1024,
+    };
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => return Ok(buf),
+            Ok(read) => match cap {
+                PipeCap::Complete => {
+                    if buf.len().saturating_add(read) > limit {
+                        return Err(format!("git output exceeded {limit} bytes."));
+                    }
+                    buf.extend_from_slice(&chunk[..read]);
+                }
+                PipeCap::Prefix => {
+                    if buf.len() < limit {
+                        let room = limit - buf.len();
+                        buf.extend_from_slice(&chunk[..read.min(room)]);
+                    }
+                }
+            },
+            Err(err) => return Err(err.to_string()),
+        }
+    }
 }

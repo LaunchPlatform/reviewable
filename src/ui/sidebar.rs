@@ -80,6 +80,8 @@ pub(in crate::ui) enum SidebarEvent {
     File { path: String, command: bool },
     SelectBranch(String),
     Refresh,
+    Pull,
+    Fetch,
     ClickCommit { oid: String, click: CommitClick },
     SwapCommitSelection,
     ClearCommitSelection,
@@ -195,6 +197,8 @@ fn show_git(
         *event = Some(match commits_event {
             CommitsEvent::SelectBranch(branch) => SidebarEvent::SelectBranch(branch),
             CommitsEvent::Refresh => SidebarEvent::Refresh,
+            CommitsEvent::Pull => SidebarEvent::Pull,
+            CommitsEvent::Fetch => SidebarEvent::Fetch,
             CommitsEvent::ClickCommit { oid, click } => SidebarEvent::ClickCommit { oid, click },
             CommitsEvent::SwapSelection => SidebarEvent::SwapCommitSelection,
             CommitsEvent::ClearSelection => SidebarEvent::ClearCommitSelection,
@@ -913,6 +917,7 @@ pub(in crate::ui) fn removed_count_color(ui: &egui::Ui) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::ChangeRowMetrics;
+
     use super::Measure;
     use super::PathPart;
     use super::RowState;

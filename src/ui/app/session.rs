@@ -868,6 +868,7 @@ impl crate::ui::ReviewApp {
             .as_ref()
             .is_some_and(|existing| existing.root == root);
         if !same_root {
+            self.git_status = None;
             self.notes.clear();
             self.note_flags.open = false;
             self.pins.clear();

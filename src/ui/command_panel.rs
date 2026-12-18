@@ -41,6 +41,8 @@ pub(in crate::ui) enum TabPlacement {
 pub(in crate::ui) enum CommandId {
     OpenWorkspace,
     Refresh,
+    Pull,
+    Fetch,
     EnterZen,
     ExitZen,
     EnterZenFullscreen,
@@ -321,7 +323,7 @@ impl CommandPanelState {
 
 /// Commands the gates allow, in the order an empty query shows them.
 pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<CommandSpec> {
-    let mut commands = Vec::with_capacity(16);
+    let mut commands = Vec::with_capacity(18);
     commands.push(spec(
         CommandId::OpenWorkspace,
         "Open workspace",
@@ -329,74 +331,7 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     if gates.session == SessionGate::Open {
-        commands.push(spec(
-            CommandId::Refresh,
-            "Refresh repository",
-            "Reload branches, files, and the diff",
-            "",
-        ));
-        match gates.zen {
-            ZenGate::Off => commands.push(spec(
-                CommandId::EnterZen,
-                "Enter Zen mode",
-                "Keyboard navigation with H J K L",
-                "Alt+Z",
-            )),
-            ZenGate::On => {
-                commands.push(spec(
-                    CommandId::ExitZen,
-                    "Exit Zen mode",
-                    "Return to mouse navigation",
-                    "Alt+Z",
-                ));
-                commands.push(spec(
-                    CommandId::EnterZenFullscreen,
-                    "Enter Zen fullscreen",
-                    "Hide the sidebar and cover the screen",
-                    "F",
-                ));
-            }
-            ZenGate::Fullscreen => {
-                commands.push(spec(
-                    CommandId::ExitZen,
-                    "Exit Zen mode",
-                    "Return to mouse navigation",
-                    "Alt+Z",
-                ));
-                commands.push(spec(
-                    CommandId::ExitZenFullscreen,
-                    "Exit Zen fullscreen",
-                    "Show the sidebar again",
-                    "F",
-                ));
-            }
-        }
-        commands.push(spec(
-            CommandId::FindInFile,
-            "Find in file",
-            "Search the open file or diff",
-            key.find(),
-        ));
-        commands.push(spec(
-            CommandId::SearchProject,
-            "Search in project",
-            "Search across repository files",
-            key.project_search(),
-        ));
-        match gates.notes {
-            NotesGate::Closed => commands.push(spec(
-                CommandId::ShowNotes,
-                "Show notes",
-                "Open notes kept on this machine",
-                "",
-            )),
-            NotesGate::Open => commands.push(spec(
-                CommandId::HideNotes,
-                "Hide notes",
-                "Close the notes window",
-                "",
-            )),
-        }
+        push_repository_commands(&mut commands, gates, key);
     }
     push_close_commands(&mut commands, gates.tabs);
     commands.push(spec(
@@ -418,6 +353,89 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands
+}
+
+fn push_repository_commands(commands: &mut Vec<CommandSpec>, gates: CommandGates, key: CommandKey) {
+    commands.push(spec(
+        CommandId::Refresh,
+        "Refresh repository",
+        "Reload branches, files, and the diff",
+        "",
+    ));
+    commands.push(spec(
+        CommandId::Pull,
+        "Pull",
+        "Fast-forward the checked-out branch from its upstream.",
+        "",
+    ));
+    commands.push(spec(
+        CommandId::Fetch,
+        "Fetch",
+        "Download remote branch tips. Does not change local branches or files.",
+        "",
+    ));
+    match gates.zen {
+        ZenGate::Off => commands.push(spec(
+            CommandId::EnterZen,
+            "Enter Zen mode",
+            "Keyboard navigation with H J K L",
+            "Alt+Z",
+        )),
+        ZenGate::On => {
+            commands.push(spec(
+                CommandId::ExitZen,
+                "Exit Zen mode",
+                "Return to mouse navigation",
+                "Alt+Z",
+            ));
+            commands.push(spec(
+                CommandId::EnterZenFullscreen,
+                "Enter Zen fullscreen",
+                "Hide the sidebar and cover the screen",
+                "F",
+            ));
+        }
+        ZenGate::Fullscreen => {
+            commands.push(spec(
+                CommandId::ExitZen,
+                "Exit Zen mode",
+                "Return to mouse navigation",
+                "Alt+Z",
+            ));
+            commands.push(spec(
+                CommandId::ExitZenFullscreen,
+                "Exit Zen fullscreen",
+                "Show the sidebar again",
+                "F",
+            ));
+        }
+    }
+    commands.push(spec(
+        CommandId::FindInFile,
+        "Find in file",
+        "Search the open file or diff",
+        key.find(),
+    ));
+    commands.push(spec(
+        CommandId::SearchProject,
+        "Search in project",
+        "Search across repository files",
+        key.project_search(),
+    ));
+    match gates.notes {
+        NotesGate::Closed => commands.push(spec(
+            CommandId::ShowNotes,
+            "Show notes",
+            "Open notes kept on this machine",
+            "",
+        )),
+        NotesGate::Open => commands.push(spec(
+            CommandId::HideNotes,
+            "Hide notes",
+            "Close the notes window",
+            "",
+        )),
+    }
 }
 
 fn push_close_commands(commands: &mut Vec<CommandSpec>, tabs: TabGate) {
@@ -1546,6 +1564,8 @@ mod tests {
                 .iter()
                 .all(|command| command.id != CommandId::EnterZen)
         );
+        assert!(closed.iter().all(|command| command.id != CommandId::Fetch));
+        assert!(closed.iter().all(|command| command.id != CommandId::Pull));
 
         let zen = commands_for(
             CommandGates {
@@ -1556,6 +1576,8 @@ mod tests {
             },
             CommandKey::Ctrl,
         );
+        assert!(zen.iter().any(|command| command.id == CommandId::Fetch));
+        assert!(zen.iter().any(|command| command.id == CommandId::Pull));
         assert!(zen.iter().any(|command| command.id == CommandId::ExitZen));
         assert!(
             zen.iter()

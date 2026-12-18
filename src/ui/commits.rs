@@ -234,6 +234,8 @@ pub(in crate::ui) struct CommitsProps<'a> {
 pub(in crate::ui) enum CommitsEvent {
     SelectBranch(String),
     Refresh,
+    Pull,
+    Fetch,
     ClickCommit { oid: String, click: CommitClick },
     SwapSelection,
     ClearSelection,
@@ -356,11 +358,12 @@ fn show_branch_header(
         } else {
             0.0
         };
-        let refresh_w = 24.0;
+        let button = 22.0;
         let spacing = ui.spacing().item_spacing.x;
-        let picker_w = (ui.available_width() - refresh_w - spacing)
+        let reserved = button * 3.0 + spacing * 2.0;
+        let picker_w = (ui.available_width() - reserved - spacing)
             .max(60.0)
-            .min((ui.max_rect().width() - icon_w - refresh_w - 2.0 * spacing).max(60.0));
+            .min((ui.max_rect().width() - icon_w - reserved - 2.0 * spacing).max(60.0));
         let picker_props = super::branch_picker::BranchPickerProps {
             id_salt: "git-branch-picker",
             branches: props.branches,
@@ -371,6 +374,24 @@ fn show_branch_header(
         };
         if let Some(branch) = super::branch_picker::show(ui, &picker_props) {
             *event = Some(CommitsEvent::SelectBranch(branch));
+        }
+        if compact_icon_button(
+            ui,
+            "arrow-down",
+            "Pull. Fast-forward the checked-out branch from its upstream.",
+        )
+        .clicked()
+        {
+            *event = Some(CommitsEvent::Pull);
+        }
+        if compact_icon_button(
+            ui,
+            "cloud-arrow-down",
+            "Fetch remote branches. Does not change local branches or files.",
+        )
+        .clicked()
+        {
+            *event = Some(CommitsEvent::Fetch);
         }
         if compact_icon_button(ui, "arrow-clockwise", "Refresh repository").clicked() {
             *event = Some(CommitsEvent::Refresh);
