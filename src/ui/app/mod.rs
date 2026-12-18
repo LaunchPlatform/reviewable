@@ -107,6 +107,8 @@ impl super::ReviewApp {
             cli_dialog: None,
             cli_wait: None,
             cli_generation: 0,
+            git_wait: None,
+            git_generation: 0,
             cli_added_path_dir: None,
             hover: None,
             code: CodeState::default(),
@@ -295,6 +297,16 @@ impl super::ReviewApp {
                 cancel,
             });
         }
+        if let Some(wait) = &self.git_wait
+            && wait.progress_visible(delay)
+        {
+            return Some(events::BackgroundProgress {
+                title: wait.title,
+                detail: &wait.detail,
+                fraction: None,
+                cancel: events::ProgressCancel::Git,
+            });
+        }
         if self.cli_dialog.is_none()
             && let Some(wait) = &self.cli_wait
             && wait.progress_visible(delay)
@@ -334,6 +346,7 @@ impl super::ReviewApp {
         let started_times = [
             self.open_wait.as_ref().map(|wait| wait.started_at),
             self.view_wait.as_ref().map(|wait| wait.started_at),
+            self.git_wait.as_ref().map(|wait| wait.started_at),
             self.cli_dialog
                 .is_none()
                 .then(|| self.cli_wait.as_ref().map(|wait| wait.started_at))
@@ -1463,6 +1476,7 @@ impl super::ReviewApp {
         self.poll_highlight(ctx);
         self.poll_scopes(ctx);
         self.poll_minimap(ctx);
+        self.poll_git(ctx);
         self.poll_cli(ctx);
         self.poll_commits(ctx);
         self.poll_branch_stats(ctx);

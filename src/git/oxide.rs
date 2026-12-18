@@ -4,20 +4,28 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use gix::bstr::ByteSlice;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
+use super::CommitDistance;
 use super::CommitPage;
 use super::CommitSummary;
 use super::DiffRange;
 use super::FileStat;
 use super::GitError;
+use super::UpstreamReading;
 use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
 use super::is_empty_tree;
+use super::read::RemoteFetch;
+use super::read::UPSTREAM_COUNT_CAP;
+use super::read::split_remote_names;
+use super::read::tracking_refspec;
 use super::short_oid;
 use super::unified::diff_sides;
 
@@ -597,6 +605,135 @@ fn decode_walk_entry(
         parents,
         branches,
     })
+}
+
+pub(super) fn fetch(root: &Path, cancel: &AtomicBool) -> Result<RemoteFetch, GitError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
+    }
+    let repo = open(root)?;
+    let names = repo
+        .remote_names()
+        .into_iter()
+        .map(|name| {
+            std::str::from_utf8(name.as_ref())
+                .map(str::to_owned)
+                .map_err(|_| GitError::Message("A remote name is not UTF-8.".to_owned()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (accepted, skipped) = split_remote_names(names);
+    if accepted.is_empty() {
+        return Err(GitError::Message(if skipped.is_empty() {
+            "This repository has no remotes to fetch.".to_owned()
+        } else {
+            "Every remote name was refused. Nothing was fetched.".to_owned()
+        }));
+    }
+    for name in &accepted {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(GitError::Cancelled);
+        }
+        let mut remote = repo
+            .find_remote(name.as_str())
+            .map_err(gix_err)?
+            .with_fetch_tags(gix::remote::fetch::Tags::None);
+        let spec = tracking_refspec(name);
+        remote
+            .replace_refspecs([spec.as_str()], gix::remote::Direction::Fetch)
+            .map_err(gix_err)?;
+        let prepare = remote
+            .connect(gix::remote::Direction::Fetch)
+            .map_err(gix_err)?
+            .prepare_fetch(
+                gix::progress::Discard,
+                gix::remote::ref_map::Options::default(),
+            )
+            .map_err(gix_err)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(GitError::Cancelled);
+        }
+        prepare
+            .receive(gix::progress::Discard, cancel)
+            .map_err(|err| {
+                if cancel.load(Ordering::Relaxed) {
+                    GitError::Cancelled
+                } else {
+                    gix_err(err)
+                }
+            })?;
+    }
+    Ok(RemoteFetch {
+        remotes: accepted,
+        skipped,
+    })
+}
+
+pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReading, GitError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
+    }
+    let repo = open(root)?;
+    let Some(full) = repo.head_name().map_err(gix_err)? else {
+        return Ok(UpstreamReading::Detached);
+    };
+    let branch = full.shorten().to_string();
+    if branch.is_empty() {
+        return Ok(UpstreamReading::Detached);
+    }
+    let tracking =
+        match repo.branch_remote_tracking_ref_name(full.as_ref(), gix::remote::Direction::Fetch) {
+            None => return Ok(UpstreamReading::Untracked { branch }),
+            Some(Ok(name)) => name,
+            Some(Err(err)) => return Err(gix_err(err)),
+        };
+    let upstream_name = tracking.shorten().to_string();
+    let tracking_text = tracking.to_string();
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
+    }
+    let upstream_id = match repo.rev_parse_single(bstr(&tracking_text)) {
+        Ok(id) => id.detach(),
+        Err(_) => {
+            return Ok(UpstreamReading::Missing {
+                branch,
+                upstream: upstream_name,
+            });
+        }
+    };
+    let local_id = repo.head_id().map_err(gix_err)?.detach();
+    let ahead = commit_distance(&repo, local_id, upstream_id, cancel)?;
+    let behind = commit_distance(&repo, upstream_id, local_id, cancel)?;
+    Ok(UpstreamReading::Tracked {
+        branch,
+        upstream: upstream_name,
+        ahead,
+        behind,
+    })
+}
+
+fn commit_distance(
+    repo: &gix::Repository,
+    tip: gix::ObjectId,
+    hidden: gix::ObjectId,
+    cancel: &AtomicBool,
+) -> Result<CommitDistance, GitError> {
+    let walk = repo
+        .rev_walk([tip])
+        .with_hidden([hidden])
+        .all()
+        .map_err(gix_err)?;
+    let mut count = 0u32;
+    for commit in walk {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(GitError::Cancelled);
+        }
+        commit.map_err(gix_err)?;
+        if count == UPSTREAM_COUNT_CAP {
+            return Ok(CommitDistance::AtLeast(UPSTREAM_COUNT_CAP));
+        }
+        count = count.saturating_add(1);
+    }
+    Ok(CommitDistance::Exact(count))
 }
 
 fn commit_branch_names(

@@ -68,6 +68,8 @@ pub struct ReviewApp {
     cli_dialog: Option<CliDialog>,
     cli_wait: Option<CliWait>,
     cli_generation: u64,
+    git_wait: Option<GitWait>,
+    git_generation: u64,
     cli_added_path_dir: Option<PathBuf>,
     hover: Option<Hover>,
     code: CodeState,
@@ -249,6 +251,7 @@ struct PreparedRepo {
     three_dot: bool,
     compare_note: String,
     compare_error: Option<String>,
+    upstream: Result<crate::git::UpstreamReading, String>,
     history: CommitHistory,
     review_oid: String,
     base_oid: String,
@@ -528,6 +531,61 @@ struct CliWait {
     fraction: Option<f32>,
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<CliUpdate>,
+}
+
+/// A read-only git action. Fetch updates remote-tracking refs. Upstream is a local count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum GitReadKind {
+    Fetch,
+    Upstream,
+}
+
+impl GitReadKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Fetch => "Fetching",
+            Self::Upstream => "Reading upstream",
+        }
+    }
+
+    fn detail(self) -> &'static str {
+        match self {
+            Self::Fetch => "Downloading remote branch tips…",
+            Self::Upstream => "Comparing the checked-out branch…",
+        }
+    }
+}
+
+enum GitUpdate {
+    Progress { detail: String },
+    Finished(GitFinish),
+}
+
+enum GitFinish {
+    Cancelled,
+    Failed {
+        message: String,
+    },
+    Ready {
+        root: PathBuf,
+        upstream: Result<crate::git::UpstreamReading, String>,
+        note: Option<String>,
+    },
+}
+
+struct GitWait {
+    generation: u64,
+    started_at: std::time::Instant,
+    title: &'static str,
+    detail: String,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<GitUpdate>,
+}
+
+impl GitWait {
+    fn progress_visible(&self, delay: std::time::Duration) -> bool {
+        self.started_at.elapsed() >= delay
+    }
 }
 
 impl CliWait {
@@ -849,6 +907,10 @@ struct Session {
     branch_merge_base_oid: Option<String>,
     three_dot: bool,
     compare_note: String,
+    /// Checked-out branch against its remote-tracking ref. A local read.
+    upstream: Result<crate::git::UpstreamReading, String>,
+    /// Last fetch line. Empty until a fetch finishes.
+    git_note: String,
     changes: Vec<ChangedFile>,
     history: CommitHistory,
     tree: TreeNode,
@@ -1481,6 +1543,10 @@ enum Cmd {
     CancelViewLoad,
     Browse,
     Refresh,
+    /// Fetch remote-tracking refs, or read the checked-out branch against its upstream.
+    GitRead(GitReadKind),
+    /// Abort an in-flight fetch or upstream read and keep the previous reading.
+    CancelGitRead,
     SelectBranch(String),
     Focus {
         name: String,

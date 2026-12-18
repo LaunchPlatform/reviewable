@@ -359,6 +359,8 @@ pub(in crate::ui) fn file_session(
         branch_merge_base_oid: None,
         three_dot: false,
         compare_note: String::new(),
+        upstream: Ok(crate::git::UpstreamReading::Detached),
+        git_note: String::new(),
         changes: Vec::new(),
         history: crate::ui::CommitHistory::default(),
         tree: tree(&[]),

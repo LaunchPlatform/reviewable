@@ -70,6 +70,10 @@ pub(in crate::ui) struct SidebarRepo<'a> {
     pub commit_selection: &'a CommitSelection,
     /// Path open in the center pane, highlighted in both lists.
     pub selected: Option<&'a str>,
+    /// Checked-out branch against its remote-tracking ref.
+    pub upstream: Result<&'a crate::git::UpstreamReading, &'a str>,
+    /// Last fetch line. Empty until a fetch finishes.
+    pub git_note: &'a str,
 }
 
 /// `command` is Ctrl or Cmd held on the click. The host decides what it means.
@@ -80,6 +84,8 @@ pub(in crate::ui) enum SidebarEvent {
     File { path: String, command: bool },
     SelectBranch(String),
     Refresh,
+    Fetch,
+    ReadUpstream,
     ClickCommit { oid: String, click: CommitClick },
     SwapCommitSelection,
     ClearCommitSelection,
@@ -190,11 +196,15 @@ fn show_git(
         changes: repo.changes,
         selected_path: repo.selected,
         split_ratio,
+        upstream: repo.upstream,
+        git_note: repo.git_note,
     };
     if let Some(commits_event) = super::commits::show(ui, &commits_props) {
         *event = Some(match commits_event {
             CommitsEvent::SelectBranch(branch) => SidebarEvent::SelectBranch(branch),
             CommitsEvent::Refresh => SidebarEvent::Refresh,
+            CommitsEvent::Fetch => SidebarEvent::Fetch,
+            CommitsEvent::ReadUpstream => SidebarEvent::ReadUpstream,
             CommitsEvent::ClickCommit { oid, click } => SidebarEvent::ClickCommit { oid, click },
             CommitsEvent::SwapSelection => SidebarEvent::SwapCommitSelection,
             CommitsEvent::ClearSelection => SidebarEvent::ClearCommitSelection,
@@ -913,6 +923,8 @@ pub(in crate::ui) fn removed_count_color(ui: &egui::Ui) -> egui::Color32 {
 #[cfg(test)]
 mod tests {
     use super::ChangeRowMetrics;
+
+    const DETACHED: crate::git::UpstreamReading = crate::git::UpstreamReading::Detached;
     use super::Measure;
     use super::PathPart;
     use super::RowState;
@@ -1195,6 +1207,8 @@ mod tests {
                 commits_tail: super::HistoryTail::Complete,
                 commit_selection: &selection,
                 selected: None,
+                upstream: Ok(&DETACHED),
+                git_note: "",
             }),
             search: super::GlobalSearchProps { repo: None },
         };

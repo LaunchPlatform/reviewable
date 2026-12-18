@@ -39,6 +39,91 @@ pub(super) fn wake_ui(notify: &OnceLock<egui::Context>) {
     }
 }
 
+fn report_git(
+    tx: &mpsc::Sender<crate::ui::GitUpdate>,
+    notify: &OnceLock<egui::Context>,
+    detail: &str,
+) {
+    let _ = tx.send(crate::ui::GitUpdate::Progress {
+        detail: detail.to_owned(),
+    });
+    wake_ui(notify);
+}
+
+fn run_git_read(
+    root: &std::path::Path,
+    kind: crate::ui::GitReadKind,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<crate::ui::GitUpdate>,
+    notify: &OnceLock<egui::Context>,
+) -> crate::ui::GitFinish {
+    if cancel.load(Ordering::Relaxed) {
+        return crate::ui::GitFinish::Cancelled;
+    }
+    match kind {
+        crate::ui::GitReadKind::Fetch => fetch_then_read(root, cancel, tx, notify),
+        crate::ui::GitReadKind::Upstream => read_upstream_finish(root, cancel, tx, notify),
+    }
+}
+
+fn fetch_then_read(
+    root: &std::path::Path,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<crate::ui::GitUpdate>,
+    notify: &OnceLock<egui::Context>,
+) -> crate::ui::GitFinish {
+    report_git(tx, notify, "Downloading remote branch tips…");
+    let report = match crate::git::fetch_remotes(root, cancel) {
+        Ok(Some(report)) => report,
+        Ok(None) => return crate::ui::GitFinish::Cancelled,
+        Err(err) => {
+            return crate::ui::GitFinish::Failed {
+                message: err.to_string(),
+            };
+        }
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return crate::ui::GitFinish::Cancelled;
+    }
+    report_git(tx, notify, "Reading upstream…");
+    let note = report.summary();
+    match crate::git::read_upstream(root, cancel) {
+        Ok(Some(reading)) => crate::ui::GitFinish::Ready {
+            root: root.to_path_buf(),
+            upstream: Ok(reading),
+            note: Some(note),
+        },
+        Ok(None) => crate::ui::GitFinish::Cancelled,
+        Err(err) => crate::ui::GitFinish::Ready {
+            root: root.to_path_buf(),
+            upstream: Err(err.to_string()),
+            note: Some(note),
+        },
+    }
+}
+
+fn read_upstream_finish(
+    root: &std::path::Path,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<crate::ui::GitUpdate>,
+    notify: &OnceLock<egui::Context>,
+) -> crate::ui::GitFinish {
+    report_git(tx, notify, "Comparing the checked-out branch…");
+    match crate::git::read_upstream(root, cancel) {
+        Ok(Some(reading)) => crate::ui::GitFinish::Ready {
+            root: root.to_path_buf(),
+            upstream: Ok(reading),
+            note: None,
+        },
+        Ok(None) => crate::ui::GitFinish::Cancelled,
+        Err(err) => crate::ui::GitFinish::Ready {
+            root: root.to_path_buf(),
+            upstream: Err(err.to_string()),
+            note: None,
+        },
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum ViewLoadMode {
     Direct,
@@ -645,6 +730,7 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn start_open_repo(&mut self, path: std::path::PathBuf, kind: crate::ui::OpenKind) {
+        self.cancel_git_read();
         if let Some(previous) = self.open_wait.take() {
             previous.cancel.store(true, Ordering::Relaxed);
         }
@@ -1688,6 +1774,134 @@ impl crate::ui::ReviewApp {
                     dialog.feedback = Some(crate::ui::cli_install::CliFeedback::Error(format!(
                         "Could not start CLI installer thread: {err}"
                     )));
+                }
+            }
+        }
+    }
+
+    pub(super) fn cancel_git_read(&mut self) {
+        if let Some(wait) = self.git_wait.take() {
+            wait.cancel.store(true, Ordering::Relaxed);
+        }
+        self.git_generation = self.git_generation.saturating_add(1);
+    }
+
+    pub(super) fn start_git_read(&mut self, kind: crate::ui::GitReadKind) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        if self.open_wait.is_some() {
+            self.error = Some("The repository is still opening.".to_owned());
+            return;
+        }
+        let root = session.root.clone();
+        if let Some(previous) = self.git_wait.take() {
+            previous.cancel.store(true, Ordering::Relaxed);
+        }
+        self.git_generation = self.git_generation.saturating_add(1);
+        let generation = self.git_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let notify = Arc::clone(&self.repaint_ctx);
+        match std::thread::Builder::new()
+            .name("reviewable-git".to_owned())
+            .spawn(move || {
+                let finish = run_git_read(&root, kind, &worker_cancel, &tx, &notify);
+                let _ = tx.send(crate::ui::GitUpdate::Finished(finish));
+                wake_ui(&notify);
+            }) {
+            Ok(_) => {
+                self.git_wait = Some(crate::ui::GitWait {
+                    generation,
+                    started_at: std::time::Instant::now(),
+                    title: kind.title(),
+                    detail: kind.detail().to_owned(),
+                    cancel,
+                    rx,
+                });
+                self.schedule_initial_progress_reveal();
+            }
+            Err(err) => {
+                self.git_wait = None;
+                self.error = Some(format!("Could not start git worker: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn poll_git(&mut self, ctx: &egui::Context) {
+        let mut updates = Vec::new();
+        let mut disconnected = false;
+        let generation = {
+            let Some(wait) = &self.git_wait else {
+                return;
+            };
+            loop {
+                match wait.rx.try_recv() {
+                    Ok(update) => updates.push(update),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            wait.generation
+        };
+
+        for update in updates {
+            match update {
+                crate::ui::GitUpdate::Progress { detail } => {
+                    if let Some(wait) = &mut self.git_wait
+                        && wait.generation == generation
+                    {
+                        wait.detail = detail;
+                    }
+                }
+                crate::ui::GitUpdate::Finished(finish) => {
+                    self.git_wait = None;
+                    if generation == self.git_generation {
+                        self.apply_git_finish(finish);
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+            }
+        }
+
+        if disconnected {
+            self.git_wait = None;
+            if generation == self.git_generation {
+                self.error = Some("Git worker stopped unexpectedly.".to_owned());
+            }
+            ctx.request_repaint();
+            return;
+        }
+
+        if let Some(wait) = &self.git_wait {
+            self.schedule_progress_reveal(ctx, wait.started_at);
+        }
+    }
+
+    fn apply_git_finish(&mut self, finish: crate::ui::GitFinish) {
+        match finish {
+            crate::ui::GitFinish::Cancelled => {}
+            crate::ui::GitFinish::Failed { message } => self.error = Some(message),
+            crate::ui::GitFinish::Ready {
+                root,
+                upstream,
+                note,
+            } => {
+                let Some(session) = &mut self.session else {
+                    return;
+                };
+                if session.root != root {
+                    return;
+                }
+                self.error = upstream.as_ref().err().cloned();
+                session.upstream = upstream;
+                if let Some(note) = note {
+                    session.git_note = note;
                 }
             }
         }
@@ -2923,6 +3137,167 @@ mod tests {
         assert!(
             app.minimap_wait.is_some(),
             "switching diff layout must clear manual cancel and spawn a fresh mini-map"
+        );
+    }
+
+    #[test]
+    fn git_read_keeps_prior_state_on_cancel_and_drops_a_stale_result() {
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        use std::time::Instant;
+
+        use crate::git::UpstreamReading;
+        use crate::symbols::SymbolIndex;
+        use crate::ui::GitFinish;
+        use crate::ui::GitReadKind;
+        use crate::ui::GitUpdate;
+        use crate::ui::GitWait;
+        use crate::ui::OpenWait;
+        use crate::ui::ReviewApp;
+
+        let ctx = egui::Context::default();
+        let dir = TempDir::with_files("git-ui-stale", &[("file.txt", "keep\n")]);
+        let mut app = ReviewApp::new(None);
+        app.progress_show_delay = Duration::ZERO;
+        app.start_git_read(GitReadKind::Fetch);
+        assert!(
+            app.git_wait.is_none(),
+            "fetch does nothing without a session"
+        );
+
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            SymbolIndex::default(),
+            "file.txt",
+            "keep\n",
+        ));
+        let session = app.session.as_mut().expect("session");
+        session.upstream = Ok(UpstreamReading::Detached);
+        session.git_note = "keep".to_owned();
+
+        let (_open_tx, open_rx) = mpsc::channel();
+        app.open_wait = Some(OpenWait {
+            generation: 1,
+            started_at: Instant::now(),
+            title: "Opening".to_owned(),
+            stage: "Starting…",
+            fraction: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx: open_rx,
+        });
+        app.start_git_read(GitReadKind::Upstream);
+        assert!(app.git_wait.is_none());
+        assert_eq!(
+            app.error.as_deref(),
+            Some("The repository is still opening.")
+        );
+        app.open_wait = None;
+        app.error = None;
+
+        app.git_generation = 5;
+        let (tx, rx) = mpsc::channel();
+        app.git_wait = Some(GitWait {
+            generation: 4,
+            started_at: Instant::now(),
+            title: "Fetching",
+            detail: "Downloading remote branch tips…".to_owned(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        tx.send(GitUpdate::Finished(GitFinish::Ready {
+            root: dir.to_path_buf(),
+            upstream: Ok(UpstreamReading::Untracked {
+                branch: "other".to_owned(),
+            }),
+            note: Some("Fetched origin.".to_owned()),
+        }))
+        .unwrap();
+        app.poll_git(&ctx);
+        let session = app.session.as_ref().expect("session");
+        assert!(app.git_wait.is_none());
+        assert_eq!(session.upstream, Ok(UpstreamReading::Detached));
+        assert_eq!(session.git_note, "keep");
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let (_tx, rx) = mpsc::channel::<GitUpdate>();
+        app.git_generation = 7;
+        app.git_wait = Some(GitWait {
+            generation: 7,
+            started_at: Instant::now(),
+            title: "Fetching",
+            detail: "Downloading remote branch tips…".to_owned(),
+            cancel: Arc::clone(&cancel_flag),
+            rx,
+        });
+        app.cancel_git_read();
+        assert!(cancel_flag.load(Ordering::Relaxed));
+        assert!(app.git_wait.is_none());
+        assert!(app.git_generation > 7);
+        assert_eq!(app.session.as_ref().expect("session").git_note, "keep");
+    }
+
+    #[test]
+    fn fetch_from_the_panel_updates_upstream_without_touching_the_worktree() {
+        use std::time::Duration;
+        use std::time::Instant;
+
+        use crate::git::CommitDistance;
+        use crate::git::UpstreamReading;
+        use crate::ui::GitReadKind;
+        use crate::ui::ReviewApp;
+
+        let ctx = egui::Context::default();
+        let origin_work = TempDir::new("git-ui-seed");
+        git(&origin_work, &["init", "-b", "main"]);
+        git(&origin_work, &["config", "user.email", "test@example.com"]);
+        git(&origin_work, &["config", "user.name", "Test"]);
+        std::fs::write(origin_work.join("file.txt"), "one\n").unwrap();
+        git(&origin_work, &["add", "file.txt"]);
+        git(&origin_work, &["commit", "-m", "one"]);
+        let bare = TempDir::new("git-ui-bare");
+        git(
+            &bare,
+            &["clone", "--bare", origin_work.to_str().unwrap(), "."],
+        );
+        let local = TempDir::new("git-ui-local");
+        git(&local, &["clone", bare.to_str().unwrap(), "."]);
+        let other = TempDir::new("git-ui-other");
+        git(&other, &["clone", bare.to_str().unwrap(), "."]);
+        std::fs::write(other.join("file.txt"), "two\n").unwrap();
+        git(&other, &["add", "file.txt"]);
+        git(&other, &["commit", "-m", "two"]);
+        git(&other, &["push"]);
+
+        let mut app = ReviewApp::new(None);
+        app.progress_show_delay = Duration::ZERO;
+        app.path_input = local.to_str().expect("utf-8 path").to_owned();
+        app.open_input_sync();
+        assert!(app.error.is_none(), "open: {:?}", app.error);
+        app.start_git_read(GitReadKind::Fetch);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.git_wait.is_some() {
+            app.poll_git(&ctx);
+            assert!(Instant::now() < deadline, "fetch did not finish");
+            if app.git_wait.is_some() {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        assert!(app.error.is_none(), "fetch: {:?}", app.error);
+        let session = app.session.as_ref().expect("session");
+        assert_eq!(
+            session.upstream,
+            Ok(UpstreamReading::Tracked {
+                branch: "main".to_owned(),
+                upstream: "origin/main".to_owned(),
+                ahead: CommitDistance::Exact(0),
+                behind: CommitDistance::Exact(1),
+            })
+        );
+        assert_eq!(session.git_note, "Fetched origin.");
+        assert_eq!(
+            std::fs::read_to_string(local.join("file.txt")).unwrap(),
+            "one\n"
         );
     }
 }

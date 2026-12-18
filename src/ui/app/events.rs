@@ -312,6 +312,8 @@ pub(in crate::ui) fn sidebar(
             commits_tail: session.history.tail,
             commit_selection: &session.history.selection,
             selected: super::selected_path(session),
+            upstream: session.upstream.as_ref().map_err(String::as_str),
+            git_note: session.git_note.as_str(),
         }),
         search: GlobalSearchProps {
             repo: session.map(|_| GlobalSearchRepo {
@@ -379,6 +381,8 @@ fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
         }
         SidebarEvent::SelectBranch(branch) => Cmd::SelectBranch(branch),
         SidebarEvent::Refresh => Cmd::Refresh,
+        SidebarEvent::Fetch => Cmd::GitRead(crate::ui::GitReadKind::Fetch),
+        SidebarEvent::ReadUpstream => Cmd::GitRead(crate::ui::GitReadKind::Upstream),
         SidebarEvent::ClickCommit { oid, click } => Cmd::ClickCommit { oid, click },
         SidebarEvent::SwapCommitSelection => Cmd::SwapCommitSelection,
         SidebarEvent::ClearCommitSelection => Cmd::ClearCommitSelection,
@@ -507,13 +511,15 @@ pub(in crate::ui) enum ProgressCancel {
     Analysis,
     /// Abort an in-flight `revw` CLI installer operation.
     Cli,
+    /// Abort an in-flight fetch or upstream read and keep the previous reading.
+    Git,
 }
 
 impl ProgressCancel {
     fn label(self) -> Option<&'static str> {
         match self {
             Self::None => None,
-            Self::Open | Self::View | Self::Analysis | Self::Cli => Some("Cancel"),
+            Self::Open | Self::View | Self::Analysis | Self::Cli | Self::Git => Some("Cancel"),
         }
     }
 
@@ -524,6 +530,7 @@ impl ProgressCancel {
             Self::View => Some(Cmd::CancelViewLoad),
             Self::Analysis => Some(Cmd::CancelAnalysis),
             Self::Cli => Some(Cmd::Cli(crate::ui::CliAction::Cancel)),
+            Self::Git => Some(Cmd::CancelGitRead),
         }
     }
 }

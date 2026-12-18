@@ -102,6 +102,11 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Empty history",
             make: || Box::new(Fixture::empty()),
         },
+        Story {
+            group: GROUP,
+            name: "Upstream behind",
+            make: || Box::new(Fixture::behind()),
+        },
     ]
 }
 
@@ -114,6 +119,8 @@ struct Fixture {
     changes: Vec<ChangedFile>,
     selected_path: Option<String>,
     split_ratio: f32,
+    upstream: Result<crate::git::UpstreamReading, String>,
+    git_note: String,
     width: f32,
     last: String,
 }
@@ -133,9 +140,25 @@ impl Fixture {
             changes,
             selected_path,
             split_ratio: 0.5,
+            upstream: Ok(crate::git::UpstreamReading::Untracked {
+                branch: "feature/commits".to_owned(),
+            }),
+            git_note: String::new(),
             width,
             last: "none".to_owned(),
         }
+    }
+
+    fn behind() -> Self {
+        let mut fixture = Self::new(CommitSelection::None, 300.0, HistoryTail::Complete);
+        fixture.upstream = Ok(crate::git::UpstreamReading::Tracked {
+            branch: "feature/commits".to_owned(),
+            upstream: "origin/feature/commits".to_owned(),
+            ahead: crate::git::CommitDistance::Exact(2),
+            behind: crate::git::CommitDistance::Exact(1),
+        });
+        "Fetched origin.".clone_into(&mut fixture.git_note);
+        fixture
     }
 
     fn many_branches() -> Self {
@@ -159,6 +182,8 @@ impl Fixture {
             changes: Vec::new(),
             selected_path: None,
             split_ratio: 0.5,
+            upstream: Ok(crate::git::UpstreamReading::Detached),
+            git_note: String::new(),
             width: 300.0,
             last: "none".to_owned(),
         }
@@ -188,6 +213,8 @@ impl StoryState for Fixture {
             changes: &self.changes,
             selected_path: self.selected_path.as_deref(),
             split_ratio: self.split_ratio,
+            upstream: self.upstream.as_ref().map_err(String::as_str),
+            git_note: &self.git_note,
         };
         let event = ui
             .allocate_ui(egui::vec2(self.width, ui.available_height()), |ui| {
@@ -203,7 +230,7 @@ impl StoryState for Fixture {
                 self.current_branch = branch;
                 self.selection = CommitSelection::None;
             }
-            CommitsEvent::Refresh => {}
+            CommitsEvent::Refresh | CommitsEvent::Fetch | CommitsEvent::ReadUpstream => {}
             CommitsEvent::ClickCommit { oid, click } => {
                 self.selection =
                     std::mem::take(&mut self.selection).select(&oid, click, &self.commits, None);

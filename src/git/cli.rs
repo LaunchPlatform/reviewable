@@ -1,25 +1,37 @@
 //! The system `git` binary. It runs only for a call gitoxide could not finish.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
+use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
 
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
+use super::CommitDistance;
 use super::CommitPage;
 use super::CommitSummary;
 use super::DiffRange;
 use super::EMPTY_TREE_SHA1;
 use super::EMPTY_TREE_SHA256;
 use super::GitError;
+use super::UpstreamReading;
 use super::cli_output::parse_name_status_z;
 use super::cli_output::with_numstat;
 use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
 use super::is_empty_tree;
+use super::read::RemoteFetch;
+use super::read::UPSTREAM_COUNT_CAP;
+use super::read::split_remote_names;
+use super::read::tracking_refspec;
 use super::short_oid;
 use super::unified::cap_diff;
 use super::unified::identical_unified;
@@ -474,4 +486,231 @@ fn commit_branch_names(root: &Path) -> Result<HashMap<String, Vec<String>>, GitE
         names.dedup();
     }
     Ok(by_oid)
+}
+
+pub(super) fn fetch(root: &Path, cancel: &AtomicBool) -> Result<RemoteFetch, GitError> {
+    let bytes = run_cancellable(root, &["remote"], cancel)?;
+    let names = String::from_utf8_lossy(&bytes)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect::<Vec<_>>();
+    let (accepted, skipped) = split_remote_names(names);
+    if accepted.is_empty() {
+        return Err(GitError::Message(if skipped.is_empty() {
+            "This repository has no remotes to fetch.".to_owned()
+        } else {
+            "Every remote name was refused. Nothing was fetched.".to_owned()
+        }));
+    }
+    for name in &accepted {
+        // Fetch the URL, not the remote name. A configured
+        // `remote.<name>.fetch` can map into `refs/heads/`, and `git fetch <name>`
+        // still honors that mapping. The explicit destination below is the only
+        // refspec this command applies.
+        let url = remote_fetch_url(root, name, cancel)?;
+        let spec = tracking_refspec(name);
+        run_cancellable(
+            root,
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--end-of-options",
+                url.as_str(),
+                spec.as_str(),
+            ],
+            cancel,
+        )
+        .map_err(|err| redact_fetch_args(err, name))?;
+    }
+    Ok(RemoteFetch {
+        remotes: accepted,
+        skipped,
+    })
+}
+
+pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReading, GitError> {
+    let branch_bytes = run_cancellable(root, &["branch", "--show-current"], cancel)?;
+    let Some(branch) = display_ref(&String::from_utf8_lossy(&branch_bytes)) else {
+        return Ok(UpstreamReading::Detached);
+    };
+    let upstream_bytes =
+        match run_cancellable(root, &["rev-parse", "--abbrev-ref", "@{upstream}"], cancel) {
+            Ok(bytes) => bytes,
+            Err(GitError::Cancelled) => return Err(GitError::Cancelled),
+            Err(GitError::Failed { .. }) => return Ok(UpstreamReading::Untracked { branch }),
+            Err(err) => return Err(err),
+        };
+    let Some(upstream) = display_ref(&String::from_utf8_lossy(&upstream_bytes)) else {
+        return Ok(UpstreamReading::Untracked { branch });
+    };
+    match run_cancellable(
+        root,
+        &["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"],
+        cancel,
+    ) {
+        Ok(_) => {}
+        Err(GitError::Cancelled) => return Err(GitError::Cancelled),
+        Err(GitError::Failed { .. }) => {
+            return Ok(UpstreamReading::Missing { branch, upstream });
+        }
+        Err(err) => return Err(err),
+    }
+    let count_bytes = run_cancellable(
+        root,
+        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+        cancel,
+    )?;
+    let (ahead, behind) = parse_ahead_behind(&String::from_utf8_lossy(&count_bytes))?;
+    Ok(UpstreamReading::Tracked {
+        branch,
+        upstream,
+        ahead,
+        behind,
+    })
+}
+
+fn remote_fetch_url(root: &Path, name: &str, cancel: &AtomicBool) -> Result<String, GitError> {
+    let bytes = run_cancellable(root, &["remote", "get-url", name], cancel)?;
+    let url = String::from_utf8_lossy(&bytes).trim().to_owned();
+    if url.is_empty() || url.starts_with('-') || url.chars().any(char::is_control) {
+        return Err(GitError::Message(format!(
+            "Refusing to fetch {name}: its URL cannot be passed safely."
+        )));
+    }
+    Ok(url)
+}
+
+fn redact_fetch_args(err: GitError, remote: &str) -> GitError {
+    match err {
+        GitError::Failed { code, stderr, .. } => GitError::Failed {
+            args: format!("fetch {remote}"),
+            code,
+            stderr,
+        },
+        other => other,
+    }
+}
+
+fn display_ref(text: &str) -> Option<String> {
+    let name = text.trim();
+    if name.is_empty() || name.chars().any(char::is_control) {
+        None
+    } else {
+        Some(name.to_owned())
+    }
+}
+
+fn parse_ahead_behind(text: &str) -> Result<(CommitDistance, CommitDistance), GitError> {
+    let mut parts = text.split_whitespace();
+    let ahead = parts.next().unwrap_or("");
+    let behind = parts.next().unwrap_or("");
+    if parts.next().is_some() || ahead.is_empty() || behind.is_empty() {
+        return Err(GitError::Message(format!(
+            "Could not read ahead/behind counts from {text:?}."
+        )));
+    }
+    Ok((parse_distance(ahead)?, parse_distance(behind)?))
+}
+
+fn parse_distance(text: &str) -> Result<CommitDistance, GitError> {
+    let value: u64 = text
+        .parse()
+        .map_err(|_| GitError::Message(format!("Could not read commit count from {text:?}.")))?;
+    if value > u64::from(UPSTREAM_COUNT_CAP) {
+        return Ok(CommitDistance::AtLeast(UPSTREAM_COUNT_CAP));
+    }
+    let count = u32::try_from(value).map_err(|_| {
+        GitError::Message(format!("Commit count {value} does not fit in the reading."))
+    })?;
+    Ok(CommitDistance::Exact(count))
+}
+
+/// Run `git` and kill it when `cancel` is set. Stdout and stderr are drained so a
+/// chatty fetch cannot fill the pipe and stall.
+fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>, GitError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
+    }
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "core.quotepath=false"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "Never")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| GitError::Spawn(err.to_string()))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let stdout_thread = thread::spawn(move || drain_pipe(stdout));
+    let stderr_thread = thread::spawn(move || drain_pipe(stderr));
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_thread.join();
+            let _ = stderr_thread.join();
+            return Err(GitError::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(30)),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(GitError::Spawn(err.to_string()));
+            }
+        }
+    };
+    let output = match stdout_thread.join() {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(GitError::Message(err)),
+        Err(_) => Vec::new(),
+    };
+    let err_text = match stderr_thread.join() {
+        Ok(Ok(bytes)) => String::from_utf8_lossy(&bytes).trim().to_owned(),
+        _ => String::new(),
+    };
+    if status.success() {
+        return Ok(output);
+    }
+    let code = status
+        .code()
+        .map_or_else(|| "signal".to_owned(), |code| code.to_string());
+    Err(GitError::Failed {
+        args: args.join(" "),
+        code,
+        stderr: err_text,
+    })
+}
+
+fn drain_pipe(pipe: Option<impl Read>) -> Result<Vec<u8>, String> {
+    let Some(mut pipe) = pipe else {
+        return Ok(Vec::new());
+    };
+    let mut buf = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => return Ok(buf),
+            Ok(read) => {
+                if buf.len() < 8 * 1024 {
+                    let room = 8 * 1024 - buf.len();
+                    buf.extend_from_slice(&chunk[..read.min(room)]);
+                }
+            }
+            Err(err) => return Err(err.to_string()),
+        }
+    }
 }
