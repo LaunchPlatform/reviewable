@@ -124,6 +124,7 @@ impl super::ReviewApp {
             minimap_generation: 0,
             minimap_source: None,
             minimap_cancelled_doc: None,
+            column_shade: super::appearance::Shade::Dark,
             preferences: Preferences::new(std::sync::Arc::clone(&repaint_lock)),
             #[cfg(test)]
             zen_map_frames: 0,
@@ -1496,6 +1497,7 @@ impl super::ReviewApp {
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let _ = self.repaint_ctx.set(ui.ctx().clone());
         self.sync_appearance(ui.ctx());
+        self.column_shade = super::appearance::Shade::current(ui);
         self.frame_time = ui.ctx().input(|input| input.time);
         self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
@@ -1539,6 +1541,7 @@ impl super::ReviewApp {
             self.paint_status_bar(ui, &mut cmds);
         }
         let area = ui.available_rect_before_wrap();
+        super::appearance::paint_column_ground(ui, area);
         let open_path = self
             .session
             .as_ref()
@@ -1585,6 +1588,16 @@ impl eframe::App for super::ReviewApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint_ui(ui);
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if visuals.dark_mode {
+            // eframe's default clear. Dark mode leaves it showing between the
+            // panels, so a different color would change the editor ground.
+            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        } else {
+            egui::Color32::WHITE.to_normalized_gamma_f32()
+        }
     }
 }
 

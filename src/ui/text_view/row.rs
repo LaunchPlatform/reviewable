@@ -255,7 +255,8 @@ fn paint_span_visuals(
     env: &PaintEnv<'_>,
 ) {
     let highlight = span_line_highlight(ctx, span, env);
-    let (bg, fg) = line_colors(span.kind);
+    let shade = crate::ui::appearance::Shade::current(ui);
+    let (bg, fg) = line_colors(span.kind, shade);
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
@@ -279,10 +280,54 @@ fn paint_span_visuals(
     } else {
         env.gutter_extra
     };
-    paint_gutter_label(painter, ctx.span_rect, span_extra, span, &env.metrics.font);
+    paint_gutter_label(
+        painter,
+        ctx.span_rect,
+        span_extra,
+        span,
+        &env.metrics.font,
+        gutter_color(shade),
+    );
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
+    paint_span_washes(ui, painter, ctx, span, spans, env);
+    if !env.find_hits.is_empty() {
+        paint_find_hits(
+            painter,
+            ctx.galley,
+            ctx.text_pos,
+            ctx.span_rect,
+            env.find_hits,
+            env.find_active,
+            (ctx.row, ctx.side),
+        );
+    }
+    painter.galley(ctx.text_pos, Arc::clone(galley), fg);
+    paint_text_selection(
+        painter,
+        &SelPaint {
+            galley: ctx.galley,
+            origin: ctx.text_pos,
+            row_rect: ctx.span_rect,
+            text: span.text,
+            row: ctx.row,
+            side: ctx.side,
+            selection: env.code.selection,
+            focused: env.code.focused,
+        },
+        shade,
+    );
+}
+
+fn paint_span_washes(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    ctx: &SpanContext<'_>,
+    span: &Span<'_>,
+    spans: &[Span<'_>],
+    env: &PaintEnv<'_>,
+) {
     let link = ui.visuals().hyperlink_color;
     let quiet = quiet_occurrence_color(link);
     let frame = occurrence_frame(link);
@@ -324,31 +369,6 @@ fn paint_span_visuals(
             Some(frame),
         );
     }
-    if !env.find_hits.is_empty() {
-        paint_find_hits(
-            painter,
-            ctx.galley,
-            ctx.text_pos,
-            ctx.span_rect,
-            env.find_hits,
-            env.find_active,
-            (ctx.row, ctx.side),
-        );
-    }
-    painter.galley(ctx.text_pos, Arc::clone(galley), fg);
-    paint_text_selection(
-        painter,
-        &SelPaint {
-            galley: ctx.galley,
-            origin: ctx.text_pos,
-            row_rect: ctx.span_rect,
-            text: span.text,
-            row: ctx.row,
-            side: ctx.side,
-            selection: env.code.selection,
-            focused: env.code.focused,
-        },
-    );
 }
 
 fn span_activation(
@@ -578,12 +598,13 @@ fn layout_row_spans(
     metrics: &crate::ui::appearance::CodeMetrics,
 ) -> (Vec<Arc<egui::Galley>>, Vec<f32>, f32, f32) {
     let split = spans.len() > 1;
+    let shade = crate::ui::appearance::Shade::current(ui);
     let galleys: Vec<_> = spans
         .iter()
         .map(|span| {
-            let (_bg, fg) = line_colors(span.kind);
+            let (_bg, fg) = line_colors(span.kind, shade);
             ui.painter()
-                .layout_job(code_job(span.text, span.tokens, fg, &metrics.font))
+                .layout_job(code_job(span.text, span.tokens, fg, &metrics.font, shade))
         })
         .collect();
     let (widths, gap) = if split {
@@ -884,6 +905,7 @@ pub(in crate::ui) fn code_job(
     tokens: &[TokenSpan],
     fallback: egui::Color32,
     font: &egui::FontId,
+    shade: crate::ui::appearance::Shade,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
@@ -910,7 +932,11 @@ pub(in crate::ui) fn code_job(
         if start > cursor {
             job.append(&text[cursor..start], 0.0, format(fallback));
         }
-        job.append(&text[start..end], 0.0, format(token_color(token.kind)));
+        job.append(
+            &text[start..end],
+            0.0,
+            format(token_color(token.kind, shade)),
+        );
         cursor = end;
     }
     if cursor < text.len() && text.is_char_boundary(cursor) {
@@ -919,7 +945,17 @@ pub(in crate::ui) fn code_job(
     job
 }
 
-pub(in crate::ui) fn token_color(kind: TokenKind) -> egui::Color32 {
+pub(in crate::ui) fn token_color(
+    kind: TokenKind,
+    shade: crate::ui::appearance::Shade,
+) -> egui::Color32 {
+    match shade {
+        crate::ui::appearance::Shade::Dark => dark_token_color(kind),
+        crate::ui::appearance::Shade::Light => light_token_color(kind),
+    }
+}
+
+fn dark_token_color(kind: TokenKind) -> egui::Color32 {
     match kind {
         TokenKind::Keyword => egui::Color32::from_rgb(198, 160, 246),
         TokenKind::Function => egui::Color32::from_rgb(130, 190, 255),
@@ -930,6 +966,21 @@ pub(in crate::ui) fn token_color(kind: TokenKind) -> egui::Color32 {
         TokenKind::Property => egui::Color32::from_rgb(160, 200, 255),
         TokenKind::Punct => egui::Color32::from_rgb(176, 184, 196),
         TokenKind::Variable => egui::Color32::from_rgb(226, 230, 236),
+    }
+}
+
+/// Same hue roles as [`dark_token_color`], darkened so they read on white.
+fn light_token_color(kind: TokenKind) -> egui::Color32 {
+    match kind {
+        TokenKind::Keyword => egui::Color32::from_rgb(121, 80, 190),
+        TokenKind::Function => egui::Color32::from_rgb(0, 99, 177),
+        TokenKind::Type => egui::Color32::from_rgb(0, 122, 110),
+        TokenKind::String => egui::Color32::from_rgb(152, 96, 16),
+        TokenKind::Number | TokenKind::Constant => egui::Color32::from_rgb(168, 78, 12),
+        TokenKind::Comment => egui::Color32::from_rgb(106, 115, 125),
+        TokenKind::Property => egui::Color32::from_rgb(0, 102, 168),
+        TokenKind::Punct => egui::Color32::from_rgb(80, 88, 100),
+        TokenKind::Variable => egui::Color32::from_rgb(36, 41, 46),
     }
 }
 
@@ -1278,7 +1329,17 @@ pub(super) fn token_rect(
     )
 }
 
-pub(super) fn line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
+pub(super) fn line_colors(
+    kind: Option<LineKind>,
+    shade: crate::ui::appearance::Shade,
+) -> (egui::Color32, egui::Color32) {
+    match shade {
+        crate::ui::appearance::Shade::Dark => dark_line_colors(kind),
+        crate::ui::appearance::Shade::Light => light_line_colors(kind),
+    }
+}
+
+fn dark_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
     match kind {
         Some(LineKind::Added) => (
             egui::Color32::from_rgb(22, 72, 44),
@@ -1296,6 +1357,34 @@ pub(super) fn line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color
     }
 }
 
+fn light_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
+    match kind {
+        Some(LineKind::Added) => (
+            egui::Color32::from_rgb(220, 248, 228),
+            egui::Color32::from_rgb(20, 72, 40),
+        ),
+        Some(LineKind::Removed) => (
+            egui::Color32::from_rgb(255, 232, 230),
+            egui::Color32::from_rgb(122, 32, 40),
+        ),
+        Some(LineKind::Hunk) => (
+            egui::Color32::from_rgb(226, 236, 252),
+            egui::Color32::from_rgb(36, 56, 104),
+        ),
+        _ => (
+            egui::Color32::TRANSPARENT,
+            egui::Color32::from_rgb(36, 41, 46),
+        ),
+    }
+}
+
+fn gutter_color(shade: crate::ui::appearance::Shade) -> egui::Color32 {
+    match shade {
+        crate::ui::appearance::Shade::Dark => egui::Color32::from_gray(145),
+        crate::ui::appearance::Shade::Light => egui::Color32::from_gray(108),
+    }
+}
+
 /// Paints the gutter number only when the whole label fits in the pane.
 ///
 /// The pane clip shears glyphs. While a split pane is closing, "28" cut down
@@ -1307,12 +1396,12 @@ fn paint_gutter_label(
     gutter_extra: f32,
     span: &Span<'_>,
     font: &egui::FontId,
+    color: egui::Color32,
 ) {
     let label = gutter_label(span.kind, span.no);
     if label.is_empty() {
         return;
     }
-    let color = egui::Color32::from_gray(145);
     let galley = painter.layout_no_wrap(label, font.clone(), color);
     let origin = egui::pos2(span_rect.left() + gutter_extra + 4.0, span_rect.top() + 1.0);
     if origin.x + galley.size().x <= span_rect.right() - 2.0 {

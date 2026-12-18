@@ -87,6 +87,38 @@ fn insert_face(definitions: &mut egui::FontDefinitions, face: &LoadedFace) {
     }
 }
 
+/// Which palette the columns and the code use.
+///
+/// This is the theme egui has already applied for the frame, not the saved
+/// preference. `set_theme` takes effect on the next pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum Shade {
+    Dark,
+    Light,
+}
+
+impl Shade {
+    pub(in crate::ui) fn current(ui: &egui::Ui) -> Self {
+        if ui.visuals().dark_mode {
+            Self::Dark
+        } else {
+            Self::Light
+        }
+    }
+}
+
+/// Fills `rect` when the theme is light.
+///
+/// The three columns do not paint their own ground. Dark mode leaves the
+/// window clear color, which is the near-black the editor already uses.
+/// That clear color stays in place when the chrome switches to light, so the
+/// columns have to cover it.
+pub(in crate::ui) fn paint_column_ground(ui: &egui::Ui, rect: egui::Rect) {
+    if Shade::current(ui) == Shade::Light {
+        ui.painter().rect_filled(rect, 0.0, egui::Color32::WHITE);
+    }
+}
+
 /// Theme, interface text styles, and the code metrics for this frame.
 pub(in crate::ui) fn apply_style(
     ctx: &egui::Context,

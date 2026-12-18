@@ -35,7 +35,11 @@ pub(super) fn deletion_gutter_extra(ui: &egui::Ui, model: &UnifiedModel) -> f32 
     if slots == 0 || model.max_deleted_run == 0 {
         return 0.0;
     }
-    let chip = deletion_chip_width(ui, &crate::diff::deletion_mark_label(model.max_deleted_run));
+    let chip = deletion_chip_width(
+        ui,
+        &crate::diff::deletion_mark_label(model.max_deleted_run),
+        deletion_paint(ui).chip_text,
+    );
     let gaps = 2.0 * crate::count_f32(slots.saturating_sub(1));
     chip * crate::count_f32(slots) + gaps + 4.0
 }
@@ -44,22 +48,49 @@ fn active_metrics(ui: &egui::Ui) -> crate::ui::appearance::CodeMetrics {
     crate::ui::appearance::code_metrics(ui.ctx())
 }
 
-fn deletion_chip_width(ui: &egui::Ui, label: &str) -> f32 {
-    mark_galley(ui, label).rect.width() + 8.0
+fn deletion_chip_width(ui: &egui::Ui, label: &str, color: egui::Color32) -> f32 {
+    mark_galley(ui, label, color).rect.width() + 8.0
 }
 
-fn mark_galley(ui: &egui::Ui, text: &str) -> std::sync::Arc<egui::Galley> {
+fn mark_galley(ui: &egui::Ui, text: &str, color: egui::Color32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     job.append(
         text,
         0.0,
-        egui::TextFormat::simple(
-            active_metrics(ui).font,
-            egui::Color32::from_rgb(255, 206, 206),
-        ),
+        egui::TextFormat::simple(active_metrics(ui).font, color),
     );
     ui.painter().layout_job(job)
+}
+
+struct DeletionPaint {
+    chip_open: egui::Color32,
+    chip_idle: egui::Color32,
+    chip_text: egui::Color32,
+    frame_fill: egui::Color32,
+    frame_stroke: egui::Color32,
+    frame_text: egui::Color32,
+}
+
+fn deletion_paint(ui: &egui::Ui) -> DeletionPaint {
+    match crate::ui::appearance::Shade::current(ui) {
+        crate::ui::appearance::Shade::Dark => DeletionPaint {
+            chip_open: egui::Color32::from_rgb(128, 46, 54),
+            chip_idle: egui::Color32::from_rgb(92, 34, 40),
+            chip_text: egui::Color32::from_rgb(255, 206, 206),
+            frame_fill: egui::Color32::from_rgb(48, 20, 24),
+            frame_stroke: egui::Color32::from_rgb(168, 84, 90),
+            frame_text: egui::Color32::from_rgb(255, 214, 214),
+        },
+        crate::ui::appearance::Shade::Light => DeletionPaint {
+            chip_open: egui::Color32::from_rgb(186, 48, 58),
+            chip_idle: egui::Color32::from_rgb(168, 56, 64),
+            chip_text: egui::Color32::WHITE,
+            frame_fill: egui::Color32::from_rgb(255, 242, 242),
+            frame_stroke: egui::Color32::from_rgb(196, 120, 124),
+            frame_text: egui::Color32::from_rgb(110, 28, 36),
+        },
+    }
 }
 
 pub(super) fn paint_deletion_marks(
@@ -74,13 +105,14 @@ pub(super) fn paint_deletion_marks(
     let Some(row_rect) = env.code.geoms.last().map(|geom| geom.rect) else {
         return;
     };
+    let paint = deletion_paint(ui);
     let mut x = row_rect.left() + 2.0;
     for &index in row_marks {
         let Some(mark) = marks.get(index) else {
             continue;
         };
         let label = crate::diff::deletion_mark_label(mark.lines.len());
-        let galley = mark_galley(ui, &label);
+        let galley = mark_galley(ui, &label, paint.chip_text);
         let width = galley.rect.width() + 8.0;
         let rect = egui::Rect::from_min_size(
             egui::pos2(x, row_rect.top() + 1.0),
@@ -103,15 +135,15 @@ pub(super) fn paint_deletion_marks(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let bg = if open {
-            egui::Color32::from_rgb(128, 46, 54)
+            paint.chip_open
         } else {
-            egui::Color32::from_rgb(92, 34, 40)
+            paint.chip_idle
         };
         ui.painter().rect_filled(rect, 4.0, bg);
         ui.painter().galley(
             egui::pos2(rect.left() + 4.0, rect.top() + 1.0),
             galley,
-            egui::Color32::from_rgb(255, 206, 206),
+            paint.chip_text,
         );
         env.code.deletion_marks.push(crate::ui::DeletionGeom {
             id: response.id,
@@ -155,9 +187,10 @@ pub(super) fn show_deletion_frame(
             .interactable(true)
             .constrain(true)
             .show(ctx, |ui| {
+                let paint = deletion_paint(ui);
                 let mut frame = egui::Frame::popup(ui.style());
-                frame.fill = egui::Color32::from_rgb(48, 20, 24);
-                frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(168, 84, 90));
+                frame.fill = paint.frame_fill;
+                frame.stroke = egui::Stroke::new(1.0, paint.frame_stroke);
                 frame.show(ui, |ui| {
                     ui.set_min_width(160.0);
                     ui.set_max_width(680.0);
@@ -176,7 +209,7 @@ pub(super) fn show_deletion_frame(
                                     egui::Label::new(
                                         egui::RichText::new(body)
                                             .font(active_metrics(ui).font)
-                                            .color(egui::Color32::from_rgb(255, 214, 214)),
+                                            .color(paint.frame_text),
                                     )
                                     .sense(egui::Sense::click())
                                     .wrap_mode(egui::TextWrapMode::Extend),

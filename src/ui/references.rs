@@ -188,7 +188,7 @@ fn use_job(ui: &egui::Ui, site: &ReferenceSite) -> egui::text::LayoutJob {
             0.0,
             egui::TextFormat {
                 font_id: font,
-                color: access_color(site.access),
+                color: access_color(site.access, crate::ui::appearance::Shade::current(ui)),
                 valign: egui::Align::Center,
                 ..Default::default()
             },
@@ -207,7 +207,13 @@ fn use_job(ui: &egui::Ui, site: &ReferenceSite) -> egui::text::LayoutJob {
         );
     }
     job.append("  ", 0.0, egui::TextFormat::simple(code_font.clone(), weak));
-    append_preview(&mut job, site, &code_font, ui.visuals().text_color());
+    append_preview(
+        &mut job,
+        site,
+        &code_font,
+        ui.visuals().text_color(),
+        crate::ui::appearance::Shade::current(ui),
+    );
     job
 }
 
@@ -216,6 +222,7 @@ fn append_preview(
     site: &ReferenceSite,
     font: &egui::FontId,
     fallback: egui::Color32,
+    shade: crate::ui::appearance::Shade,
 ) {
     let text = site.preview.as_str();
     if text.is_empty() {
@@ -243,7 +250,7 @@ fn append_preview(
         job.append(
             &text[start..end],
             0.0,
-            format(super::text_view::token_color(token.kind)),
+            format(super::text_view::token_color(token.kind, shade)),
         );
         cursor = end;
     }
@@ -263,13 +270,30 @@ fn access_icon(access: ReferenceAccess) -> &'static str {
     }
 }
 
-fn access_color(access: ReferenceAccess) -> egui::Color32 {
+fn access_color(access: ReferenceAccess, shade: crate::ui::appearance::Shade) -> egui::Color32 {
+    match shade {
+        crate::ui::appearance::Shade::Dark => dark_access_color(access),
+        crate::ui::appearance::Shade::Light => light_access_color(access),
+    }
+}
+
+fn dark_access_color(access: ReferenceAccess) -> egui::Color32 {
     match access {
         ReferenceAccess::Read => egui::Color32::from_rgb(130, 190, 255),
         ReferenceAccess::Write => egui::Color32::from_rgb(255, 170, 110),
         ReferenceAccess::Call => egui::Color32::from_rgb(198, 160, 246),
         ReferenceAccess::Value | ReferenceAccess::Type => egui::Color32::from_rgb(120, 210, 190),
         ReferenceAccess::Import => egui::Color32::from_rgb(230, 190, 120),
+    }
+}
+
+fn light_access_color(access: ReferenceAccess) -> egui::Color32 {
+    match access {
+        ReferenceAccess::Read => egui::Color32::from_rgb(0, 99, 177),
+        ReferenceAccess::Write => egui::Color32::from_rgb(168, 78, 12),
+        ReferenceAccess::Call => egui::Color32::from_rgb(121, 80, 190),
+        ReferenceAccess::Value | ReferenceAccess::Type => egui::Color32::from_rgb(0, 122, 110),
+        ReferenceAccess::Import => egui::Color32::from_rgb(152, 96, 16),
     }
 }
 
@@ -349,7 +373,10 @@ fn access_mark(ui: &mut egui::Ui, access: ReferenceAccess) {
     ui.label(
         egui::RichText::new(glyph.to_string())
             .font(font)
-            .color(access_color(access)),
+            .color(access_color(
+                access,
+                crate::ui::appearance::Shade::current(ui),
+            )),
     );
 }
 

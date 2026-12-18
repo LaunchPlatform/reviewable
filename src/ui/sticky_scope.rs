@@ -153,46 +153,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
             ui.set_max_width(rect.width());
             ui.spacing_mut().item_spacing.y = 0.0;
             for (index, line) in props.lines.iter().enumerate() {
-                let (row_rect, response) = ui.allocate_exact_size(
-                    egui::vec2(rect.width(), props.row_height),
-                    egui::Sense::click(),
-                );
-                if response.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                let fill = if response.hovered() {
-                    egui::Color32::from_rgb(46, 54, 72)
-                } else {
-                    fill_idle
-                };
-                ui.painter().rect_filled(row_rect, 0.0, fill);
-                ui.painter().hline(
-                    row_rect.x_range(),
-                    row_rect.bottom() - 0.5,
-                    egui::Stroke::new(1.0, egui::Color32::from_gray(72)),
-                );
-                let text_left = row_rect.left() + props.text_inset.max(0.0);
-                let text_rect = egui::Rect::from_min_max(
-                    egui::pos2(text_left, row_rect.top()),
-                    row_rect.right_bottom(),
-                );
-                if text_rect.width() > 4.0 {
-                    let fallback = if response.hovered() {
-                        egui::Color32::from_gray(230)
-                    } else {
-                        ui.visuals().text_color()
-                    };
-                    let font = crate::ui::appearance::code_metrics(ui.ctx()).font;
-                    let job =
-                        crate::ui::text_view::code_job(line.label, line.tokens, fallback, &font);
-                    let galley = ui.painter().layout_job(job);
-                    ui.painter().with_clip_rect(text_rect).galley(
-                        text_rect.left_top() + egui::vec2(0.0, 1.0),
-                        galley,
-                        fallback,
-                    );
-                }
-                if response.clicked() {
+                if paint_pin_line(ui, props, line, fill_idle, rect.width()) {
                     activated = Some(StickyScopeEvent::Activate { index });
                 }
             }
@@ -201,4 +162,58 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
         rect: Some(rect),
         event: activated,
     }
+}
+
+fn paint_pin_line(
+    ui: &mut egui::Ui,
+    props: &StickyScopeProps<'_>,
+    line: &StickyScopeLine<'_>,
+    fill_idle: egui::Color32,
+    width: f32,
+) -> bool {
+    let (row_rect, response) =
+        ui.allocate_exact_size(egui::vec2(width, props.row_height), egui::Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let shade = crate::ui::appearance::Shade::current(ui);
+    let fill = if response.hovered() {
+        match shade {
+            crate::ui::appearance::Shade::Dark => egui::Color32::from_rgb(46, 54, 72),
+            crate::ui::appearance::Shade::Light => egui::Color32::from_rgb(226, 234, 246),
+        }
+    } else {
+        fill_idle
+    };
+    ui.painter().rect_filled(row_rect, 0.0, fill);
+    let rule = match shade {
+        crate::ui::appearance::Shade::Dark => egui::Color32::from_gray(72),
+        crate::ui::appearance::Shade::Light => egui::Color32::from_gray(210),
+    };
+    ui.painter().hline(
+        row_rect.x_range(),
+        row_rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, rule),
+    );
+    let text_left = row_rect.left() + props.text_inset.max(0.0);
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(text_left, row_rect.top()),
+        row_rect.right_bottom(),
+    );
+    if text_rect.width() > 4.0 {
+        let fallback = if response.hovered() && shade == crate::ui::appearance::Shade::Dark {
+            egui::Color32::from_gray(230)
+        } else {
+            ui.visuals().text_color()
+        };
+        let font = crate::ui::appearance::code_metrics(ui.ctx()).font;
+        let job = crate::ui::text_view::code_job(line.label, line.tokens, fallback, &font, shade);
+        let galley = ui.painter().layout_job(job);
+        ui.painter().with_clip_rect(text_rect).galley(
+            text_rect.left_top() + egui::vec2(0.0, 1.0),
+            galley,
+            fallback,
+        );
+    }
+    response.clicked()
 }
