@@ -24,7 +24,8 @@ const TECH_STACK: &str = "Rust, egui, gitoxide, Tree-sitter";
 /// Third-party icon and font notices shown alongside the main MIT license.
 const THIRD_PARTY_SUMMARY: &str = "\
 Phosphor Icons via iconflow (MIT License)\n\
-Seti UI file-type icons (MIT License, Copyright (c) 2014 Jesse Weed)";
+Seti UI file-type icons (MIT License, Copyright (c) 2014 Jesse Weed)\n\
+tree-sitter-swift (MIT License)";
 
 /// Metadata painted by the About dialog.
 pub(in crate::ui) struct AboutProps<'a> {

@@ -120,6 +120,8 @@ JavaScript and TypeScript use `fn` for a function declaration, a method, a class
 
 Go uses `fn` for functions and func literals, and a method parents to the receiver type when that type is declared in the file. Cobra has 8 methods whose receiver type is not in the file. Each of those gets one synthetic `type` at the receiver name's byte, with the receiver role. Fields, consts, and structs use the same kind list.
 
+Swift uses `fn` for functions, initializers, and closures. `class` and `actor` are `class`. `struct`, `enum`, `protocol`, and `typealias` are `struct`, `enum`, `iface`, and `type`. An `extension` is `impl`. A method in that extension parents to the extended type when the type is declared in the same file. A property on a type is `field`. A property or parameter inside a function is `var`. An enum case is a `field` with the variant role. Two functions that share a name stay distinct addresses.
+
 Java uses `class`, `iface`, `enum`, `fn`, `field`, and `var`. A constructor is an `fn` with the constructor role. Overloads share a parent and differ by `@b`. An enum constant is a `field` with the variant role, and it parents its body. Gson has no closures and no nested functions. Its 163 repeated-name groups are overloads and shadowed fields.
 
 C uses `fn` for a definition with a body and for a prototype. The declarator walk treats a function pointer as a `var`. Parameters parent to the function, including on a prototype. A struct, union, or enum with a body is that kind. jq produced 887 functions. 63 `function_definition` nodes were left unaccepted, so a K&R definition or a definition wrapped by a macro can still be missing.

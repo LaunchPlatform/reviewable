@@ -10,6 +10,7 @@ mod java;
 mod python;
 mod rust;
 mod script;
+mod swift;
 mod syntax;
 
 use std::path::Path;
@@ -24,6 +25,7 @@ pub use go::LANGUAGE as GO;
 pub use java::LANGUAGE as JAVA;
 pub use python::LANGUAGE as PYTHON;
 pub use rust::LANGUAGE as RUST;
+pub use swift::LANGUAGE as SWIFT;
 
 /// What a language module contributes for one syntax node.
 #[non_exhaustive]
@@ -251,6 +253,15 @@ pub trait Language: Send + Sync {
         syntax::is_call_node(kind)
     }
 
+    /// The callee expression of a call node.
+    ///
+    /// The default is the `function` or `name` field. A grammar that stores the
+    /// callee as a positional child overrides this.
+    fn call_callee<'a>(&self, call: Node<'a>) -> Option<Node<'a>> {
+        call.child_by_field_name("function")
+            .or_else(|| call.child_by_field_name("name"))
+    }
+
     /// Returns whether a Tree-sitter node kind represents a qualified path expression.
     fn is_path_node(&self, kind: &str) -> bool {
         syntax::is_path_node(kind)
@@ -320,7 +331,7 @@ pub(crate) fn unnamed_function<'a>(role: u8) -> Definition<'a> {
 
 /// Returns the static registry of all built-in language modules.
 pub fn languages() -> &'static [&'static dyn Language] {
-    static ALL: [&dyn Language; 8] = [
+    static ALL: [&dyn Language; 9] = [
         &rust::LANGUAGE,
         &python::LANGUAGE,
         &script::JAVASCRIPT,
@@ -329,6 +340,7 @@ pub fn languages() -> &'static [&'static dyn Language] {
         &go::LANGUAGE,
         &java::LANGUAGE,
         &c::LANGUAGE,
+        &swift::LANGUAGE,
     ];
     &ALL
 }

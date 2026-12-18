@@ -737,7 +737,9 @@ impl BraceScan<'_> {
         if self.family == Family::C && ch == 'R' && self.char_after(1) == Some('"') && !prev_ident {
             return self.match_cpp_raw();
         }
-        if matches!(self.family, Family::Java | Family::C) && self.starts_with("\"\"\"") {
+        if matches!(self.family, Family::Java | Family::C | Family::Swift)
+            && self.starts_with("\"\"\"")
+        {
             self.strings.push(OpenText::Text);
             self.index += 3;
             self.flush_ident();
