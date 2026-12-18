@@ -3371,3 +3371,80 @@ fn wrap_mode_folds_a_line_wider_than_the_pane() {
         "the long line must be taller than the short one"
     );
 }
+
+#[test]
+fn split_focus_frame_stays_off_the_gutter_marks() {
+    let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    let left = super::split_pane_rect(viewport, 0.5, 0);
+    let right = super::split_pane_rect(viewport, 0.5, 1);
+    let left_frame = super::focus_frame_rect(left, viewport);
+    let right_frame = super::focus_frame_rect(right, viewport);
+
+    // The gap side has room, so the glow stays outside the pane and inside the gap.
+    assert!(
+        (right_frame.left() - right.left()).abs() < 0.01,
+        "right frame left {}",
+        right_frame.left()
+    );
+    let right_glow_left = right_frame.left() - super::FOCUS_GLOW;
+    assert!(
+        right_glow_left + 0.01 >= left.right(),
+        "right glow {right_glow_left} enters the left pane ending at {}",
+        left.right()
+    );
+
+    // The flush left edge keeps the glow in the padding before the mark.
+    assert!(
+        left_frame.left() <= left.left() + super::GUTTER_MARK_X - super::FOCUS_LINE + 0.01,
+        "left frame left {}",
+        left_frame.left()
+    );
+    assert!(
+        left_frame.left() + 0.01 >= left.left(),
+        "flush frame left {} left the pane",
+        left_frame.left()
+    );
+
+    // Flush right, top, and bottom fall back by the glow width, same coverage as before.
+    assert!((right_frame.right() - (right.right() - super::FOCUS_GLOW)).abs() < 0.01);
+    assert!((left_frame.top() - (left.top() + super::FOCUS_GLOW)).abs() < 0.01);
+    assert!((left_frame.bottom() - (left.bottom() - super::FOCUS_GLOW)).abs() < 0.01);
+
+    let narrow = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(6.0, 6.0));
+    let kept = super::focus_frame_rect(narrow, narrow);
+    assert!(kept.width() > 0.0 && kept.height() > 0.0);
+    assert!((kept.left() - narrow.left()).abs() < 0.01);
+
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        screen_rect: Some(viewport),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        for (pane, frame) in [(left, left_frame), (right, right_frame)] {
+            let origin_x = pane.left() + super::GUTTER_MARK_X;
+            for kind in [crate::diff::LineKind::Added, crate::diff::LineKind::Removed] {
+                let label = super::row::gutter_label(Some(kind), Some(60));
+                let galley = ui.painter().layout_no_wrap(
+                    label.clone(),
+                    egui::FontId::monospace(super::CODE_SIZE),
+                    egui::Color32::from_gray(145),
+                );
+                let ink_left = origin_x + galley.mesh_bounds.min.x;
+                assert!(
+                    frame.left() <= ink_left + 0.01,
+                    "{label:?} ink starts at {ink_left}, stroke ends at {}",
+                    frame.left()
+                );
+                let cell = galley.pos_from_cursor(egui::text::CCursor::new(0));
+                let cell_left = origin_x + cell.left();
+                assert!(
+                    frame.left() <= cell_left + 0.01,
+                    "{label:?} cell starts at {cell_left}, stroke ends at {}",
+                    frame.left()
+                );
+            }
+        }
+    });
+    output.drop_without_applying_deltas();
+}

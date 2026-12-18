@@ -84,8 +84,12 @@ pub(super) const ROW_H: f32 = 18.0;
 pub(super) const GUTTER_W: f32 = 68.0;
 pub(super) const CODE_SIZE: f32 = 13.0;
 pub(super) const SPLIT_GAP: f32 = 6.0;
-/// Inside stroke of the Zen split-pane frame. Drawn over the pane edge.
-pub(super) const SPLIT_FOCUS_STROKE: f32 = 4.0;
+/// Gutter marks (`+`, `-`, the line number) start this far from the pane edge.
+const GUTTER_MARK_X: f32 = 4.0;
+/// Soft halo of the Zen split-pane frame, painted outside the pane.
+const FOCUS_GLOW: f32 = 4.0;
+/// Bright line of that frame.
+const FOCUS_LINE: f32 = 2.0;
 pub(super) const HOVER_PAD: f32 = 6.0;
 
 /// Whole code rows fitting inside `viewport`, or `None` when not yet measured.
@@ -569,7 +573,7 @@ fn update_diff_viewport(
                     crate::ui::sticky_scope::pin_layer_id(ui.scope_id().with(side)),
                 )
             });
-            paint_split_focus(ui, frame.pane(side), pin);
+            paint_split_focus(ui, viewport, frame.pane(side), pin);
         }
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
@@ -627,40 +631,77 @@ fn paint_split_grip(
 
 fn paint_split_focus(
     ui: &egui::Ui,
+    viewport: egui::Rect,
     pane_rect: egui::Rect,
     pin: Option<(egui::Rect, egui::LayerId)>,
 ) {
     // The code panel is under the Zen HUD. A full-pane stroke on the pin's
     // foreground layer would also paint across that HUD, because the pin area
     // is kept above it. Redraw only the band the pin covers.
-    let panel = ui.painter().clone();
-    paint_focus_strokes(&panel, pane_rect);
+    let frame = focus_frame_rect(pane_rect, viewport);
+    let panel = ui.painter().with_clip_rect(viewport);
+    paint_focus_strokes(&panel, frame);
     let Some((pin_rect, layer)) = pin else {
         return;
     };
-    let band = egui::Rect::from_x_y_ranges(pane_rect.x_range(), pin_rect.y_range());
+    let visual = frame.expand(FOCUS_GLOW).intersect(viewport);
+    let band = egui::Rect::from_x_y_ranges(visual.x_range(), pin_rect.y_range());
     let painter = ui.ctx().layer_painter(layer).with_clip_rect(band);
-    paint_focus_strokes(&painter, pane_rect);
+    paint_focus_strokes(&painter, frame);
 }
 
-fn paint_focus_strokes(painter: &egui::Painter, pane_rect: egui::Rect) {
+/// Rectangle whose outside stroke is the focus frame.
+///
+/// The stroke sits in the split gap when that gap has room, so it does not
+/// cross the gutter marks. A pane edge that is flush with the viewport keeps
+/// the stroke in the empty padding before those marks. The other edges use the
+/// same outside stroke and fall back into the pane only far enough to stay
+/// visible when the viewport clips them.
+fn focus_frame_rect(pane: egui::Rect, viewport: egui::Rect) -> egui::Rect {
+    if pane.width() < FOCUS_GLOW * 2.0 + 8.0 || pane.height() < FOCUS_GLOW * 2.0 + 8.0 {
+        return pane;
+    }
+    let pull = |room: f32, max_inward: f32| {
+        let short = FOCUS_GLOW - room;
+        if short <= 0.5 {
+            0.0
+        } else {
+            short.min(max_inward)
+        }
+    };
+    // Leave the bright line short of the mark origin, with room for a glyph
+    // that paints a little left of its cell.
+    let mark_clearance = (GUTTER_MARK_X - FOCUS_LINE).max(0.0);
+    egui::Rect::from_min_max(
+        egui::pos2(
+            pane.left() + pull(pane.left() - viewport.left(), mark_clearance),
+            pane.top() + pull(pane.top() - viewport.top(), FOCUS_GLOW),
+        ),
+        egui::pos2(
+            pane.right() - pull(viewport.right() - pane.right(), FOCUS_GLOW),
+            pane.bottom() - pull(viewport.bottom() - pane.bottom(), FOCUS_GLOW),
+        ),
+    )
+}
+
+fn paint_focus_strokes(painter: &egui::Painter, frame: egui::Rect) {
     painter.rect_stroke(
-        pane_rect,
-        SPLIT_FOCUS_STROKE,
+        frame,
+        FOCUS_GLOW,
         egui::Stroke::new(
-            SPLIT_FOCUS_STROKE,
+            FOCUS_GLOW,
             egui::Color32::from_rgba_unmultiplied(92, 162, 255, 42),
         ),
-        egui::StrokeKind::Inside,
+        egui::StrokeKind::Outside,
     );
     painter.rect_stroke(
-        pane_rect,
+        frame,
         3.0,
         egui::Stroke::new(
-            2.0,
+            FOCUS_LINE,
             egui::Color32::from_rgba_unmultiplied(110, 175, 255, 220),
         ),
-        egui::StrokeKind::Inside,
+        egui::StrokeKind::Outside,
     );
 }
 
