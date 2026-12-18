@@ -1429,6 +1429,9 @@ fn paint_meta_line(
         });
         let text_budget = (remaining - 10.0 - icon_w).max(0.0);
         let branch_text = truncate_single_line(ui, branch, &metrics.badge_font, text_budget);
+        if branch_text.is_empty() {
+            continue;
+        }
         let fg = branch_pill_fg(ui);
         let galley = ui
             .ctx()
@@ -2489,5 +2492,81 @@ mod tests {
             rects.iter().any(|(text, _)| text == "feature"),
             "a local branch label has no host icon and still paints"
         );
+    }
+
+    #[test]
+    fn a_narrow_commit_label_skips_a_host_icon_that_has_no_room_for_a_name() {
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        crate::ui::kit::install_fonts(&ctx);
+        let commit = CommitSummary {
+            oid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+            short_oid: "aaaaaaa".to_owned(),
+            subject: "Narrow".to_owned(),
+            author: "Ada".to_owned(),
+            time_secs: 1_797_107_158,
+            parents: Vec::new(),
+            branches: vec!["origin/main".to_owned(), "zz".to_owned()],
+        };
+        let tips = vec![crate::git::RemoteTip {
+            name: "origin/main".to_owned(),
+            host: "github.com".to_owned(),
+        }];
+        let (github, _) = crate::ui::kit::phosphor_icon("github-logo").expect("github icon");
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 80.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let metrics = super::CommitRowMetrics::new(ui);
+                let sha_w = text_width(ui, &commit.short_oid, &metrics.mono_font);
+                let icon_font = crate::ui::branch_mark::branch_icon(
+                    crate::ui::branch_mark::BranchMark::GitHub,
+                    metrics.badge_font.size,
+                )
+                .expect("github icon")
+                .1;
+                let icon_w = text_width(ui, &github.to_string(), &icon_font) + 3.0;
+                let ellipsis_w = text_width(ui, "\u{2026}", &metrics.badge_font);
+                let remaining = 10.0 + icon_w + ellipsis_w - 0.5;
+                assert!(
+                    remaining >= 28.0,
+                    "the 28px floor must still enter the loop, got {remaining}"
+                );
+                let painter = ui.painter();
+                super::paint_meta_line(
+                    ui,
+                    painter,
+                    egui::Pos2::ZERO,
+                    sha_w + 6.0 + remaining,
+                    &commit,
+                    &metrics,
+                    &tips,
+                );
+            },
+        );
+        let texts = painted_text(&output);
+        output.drop_without_applying_deltas();
+        assert!(
+            !texts.iter().any(|text| text == &github.to_string()),
+            "a host icon is not painted when the branch name does not fit: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == "zz"),
+            "a later local label that fits is still painted: {texts:?}"
+        );
+    }
+
+    fn text_width(ui: &egui::Ui, text: &str, font: &egui::FontId) -> f32 {
+        ui.ctx().fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
     }
 }

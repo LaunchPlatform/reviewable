@@ -49,7 +49,11 @@ pub(in crate::ui) fn branch_icon(mark: BranchMark, size: f32) -> Option<(char, e
 }
 
 fn is_github_host(host: &str) -> bool {
-    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    // gitoxide keeps an empty port on the host (`github.com:`) for Git compatibility.
+    let host = host
+        .trim()
+        .trim_end_matches(['.', ':'])
+        .to_ascii_lowercase();
     host == "github.com" || host.ends_with(".github.com")
 }
 
@@ -71,16 +75,23 @@ mod tests {
         assert!(is_github_host("github.com"));
         assert!(is_github_host("WWW.GitHub.com."));
         assert!(is_github_host("ssh.github.com"));
+        assert!(is_github_host("github.com:"));
+        assert!(is_github_host("ssh.github.com:"));
         assert!(!is_github_host("gitlab.com"));
         assert!(!is_github_host("github.com.evil.test"));
         assert!(!is_github_host(""));
 
         let tips = vec![
             tip("origin/main", "github.com"),
+            tip("origin/empty-port", "github.com:"),
             tip("upstream/topic", "gitlab.com"),
             tip("refs/remotes/origin/topic", "github.com"),
         ];
         assert_eq!(BranchMark::of("origin/main", &tips), BranchMark::GitHub);
+        assert_eq!(
+            BranchMark::of("origin/empty-port", &tips),
+            BranchMark::GitHub
+        );
         assert_eq!(BranchMark::of("upstream/topic", &tips), BranchMark::Remote);
         assert_eq!(
             BranchMark::of("refs/remotes/origin/topic", &tips),

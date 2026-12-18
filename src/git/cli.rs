@@ -106,7 +106,6 @@ fn remote_hosts(root: &Path) -> Vec<(String, String)> {
         return Vec::new();
     };
     let mut fetch = Vec::new();
-    let mut push = Vec::new();
     for line in String::from_utf8_lossy(&bytes).lines() {
         let Some((name, rest)) = line.split_once('\t') else {
             continue;
@@ -116,26 +115,14 @@ fn remote_hosts(root: &Path) -> Vec<(String, String)> {
         let Some((url, kind)) = rest.rsplit_once(' ') else {
             continue;
         };
-        if name.is_empty() {
+        // The icon follows the fetch URL. A push-only remote has no fetch host.
+        if name.is_empty() || kind != "(fetch)" {
             continue;
         }
-        let host = super::url_host(url.trim());
-        let slot = if kind == "(fetch)" {
-            &mut fetch
-        } else if kind == "(push)" {
-            &mut push
-        } else {
-            continue;
-        };
-        if slot.iter().any(|(known, _)| known == name) {
+        if fetch.iter().any(|(known, _)| known == name) {
             continue;
         }
-        slot.push((name.to_owned(), host));
-    }
-    for (name, host) in push {
-        if !fetch.iter().any(|(known, _)| known == &name) {
-            fetch.push((name, host));
-        }
+        fetch.push((name.to_owned(), super::url_host(url.trim())));
     }
     fetch
 }

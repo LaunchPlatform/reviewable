@@ -165,6 +165,10 @@ fn url_host_reads_https_scp_and_ssh_urls() {
         super::url_host("https://github.com:443/example/repo"),
         "github.com"
     );
+    assert_eq!(
+        super::url_host("https://github.com:/example/repo.git"),
+        "github.com:"
+    );
     assert_eq!(super::url_host("/tmp/repo.git"), "");
     assert_eq!(super::url_host(""), "");
 }
@@ -340,6 +344,35 @@ fn remote_tracking_branches_join_the_pr_list() {
         page.commits[0].branches,
         vec!["feature".to_owned(), "origin/pr-123".to_owned()]
     );
+}
+
+#[test]
+fn a_push_only_remote_keeps_an_empty_fetch_host() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    let main = branch_oid(&temp, "main");
+    git(
+        &temp,
+        &[
+            "config",
+            "remote.mirror.pushurl",
+            "git@github.com:example/repo.git",
+        ],
+    );
+    git(&temp, &["update-ref", "refs/remotes/mirror/main", &main]);
+    let root = super::cli::toplevel(&temp).unwrap();
+    let oxide = super::oxide::catalog(&root).unwrap();
+    let cli = super::cli::catalog(&root).unwrap();
+    assert_eq!(oxide, cli);
+    let tip = oxide
+        .remote_tips
+        .iter()
+        .find(|tip| tip.name == "mirror/main")
+        .expect("a push-only remote still lists its tracking branch");
+    assert_eq!(tip.host, "");
 }
 
 #[test]
