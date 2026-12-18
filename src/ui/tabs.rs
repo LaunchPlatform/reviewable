@@ -537,6 +537,25 @@ impl super::ReviewApp {
             .flatten();
         self.restore(&view, selection, RestoreScroll::Keep, None);
     }
+
+    pub(super) fn close_other_tabs(&mut self) {
+        let active = self.tabs.active_index();
+        let len = self.tabs.tabs().len();
+        // Higher indexes first, so removing one does not shift a tab still to be closed.
+        for index in (0..len).rev() {
+            if index != active {
+                self.close_tab(index);
+            }
+        }
+    }
+
+    pub(super) fn close_tabs_to_the_right(&mut self) {
+        let active = self.tabs.active_index();
+        let len = self.tabs.tabs().len();
+        for index in (active.saturating_add(1)..len).rev() {
+            self.close_tab(index);
+        }
+    }
 }
 
 #[cfg(test)]

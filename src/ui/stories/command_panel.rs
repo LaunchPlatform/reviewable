@@ -14,6 +14,7 @@ use crate::ui::command_panel::PanelDiff;
 use crate::ui::command_panel::PanelFile;
 use crate::ui::command_panel::PanelMode;
 use crate::ui::command_panel::SessionGate;
+use crate::ui::command_panel::TabGate;
 use crate::ui::command_panel::TreeCap;
 use crate::ui::command_panel::ZenGate;
 use crate::ui::command_panel::commands_for;
@@ -57,6 +58,7 @@ struct Fixture {
     mode: PanelMode,
     seed: String,
     session: SessionGate,
+    tabs: TabGate,
     files: Vec<(&'static str, FileMark)>,
     diffs: Vec<DiffRow>,
     last: String,
@@ -75,6 +77,7 @@ impl Fixture {
             mode: PanelMode::Files,
             seed: String::new(),
             session: SessionGate::Open,
+            tabs: TabGate::Lone,
             files: vec![
                 ("README.md", FileMark::Plain),
                 ("src/main.rs", FileMark::Changed),
@@ -94,6 +97,7 @@ impl Fixture {
     fn commands() -> Self {
         let mut fixture = Self::files();
         fixture.mode = PanelMode::Commands;
+        fixture.tabs = TabGate::Right;
         fixture
     }
 
@@ -169,6 +173,7 @@ impl StoryState for Fixture {
             session: self.session,
             zen: ZenGate::Off,
             notes: NotesGate::Closed,
+            tabs: self.tabs,
         };
         let commands = commands_for(gates, CommandKey::current(ui.ctx()));
         let props = CommandPanelProps {

@@ -49,6 +49,9 @@ pub(in crate::ui) enum CommandId {
     SearchProject,
     ShowNotes,
     HideNotes,
+    CloseTab,
+    CloseOtherTabs,
+    CloseTabsToTheRight,
     About,
     InstallCli,
     Exit,
@@ -85,12 +88,35 @@ pub(in crate::ui) enum NotesGate {
     Open,
 }
 
+/// Which close-tab commands the open strip can run. The last tab stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum TabGate {
+    /// One tab is open.
+    Lone,
+    /// The active tab is the last of several.
+    Last,
+    /// A tab sits to the right of the active one.
+    Right,
+}
+
 /// Facts the command list needs. The panel does not read the review window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct CommandGates {
     pub(in crate::ui) session: SessionGate,
     pub(in crate::ui) zen: ZenGate,
     pub(in crate::ui) notes: NotesGate,
+    pub(in crate::ui) tabs: TabGate,
+}
+
+/// Gate for a strip of `open` tabs with `active` selected.
+pub(in crate::ui) fn tab_gate(open: usize, active: usize) -> TabGate {
+    if open <= 1 {
+        TabGate::Lone
+    } else if active.saturating_add(1) >= open {
+        TabGate::Last
+    } else {
+        TabGate::Right
+    }
 }
 
 /// A worktree file the panel can open.
@@ -295,7 +321,7 @@ impl CommandPanelState {
 
 /// Commands the gates allow, in the order an empty query shows them.
 pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<CommandSpec> {
-    let mut commands = Vec::with_capacity(12);
+    let mut commands = Vec::with_capacity(16);
     commands.push(spec(
         CommandId::OpenWorkspace,
         "Open workspace",
@@ -372,6 +398,7 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
             )),
         }
     }
+    push_close_commands(&mut commands, gates.tabs);
     commands.push(spec(
         CommandId::About,
         "About Reviewable",
@@ -391,6 +418,37 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands
+}
+
+fn push_close_commands(commands: &mut Vec<CommandSpec>, tabs: TabGate) {
+    match tabs {
+        TabGate::Lone => {}
+        TabGate::Last => push_close_several(commands),
+        TabGate::Right => {
+            push_close_several(commands);
+            commands.push(spec(
+                CommandId::CloseTabsToTheRight,
+                "Close tabs to the right",
+                "Close tabs after this one",
+                "",
+            ));
+        }
+    }
+}
+
+fn push_close_several(commands: &mut Vec<CommandSpec>) {
+    commands.push(spec(
+        CommandId::CloseTab,
+        "Close tab",
+        "Close the current tab",
+        "",
+    ));
+    commands.push(spec(
+        CommandId::CloseOtherTabs,
+        "Close other tabs",
+        "Close every tab except this one",
+        "",
+    ));
 }
 
 fn spec(
@@ -1383,12 +1441,14 @@ mod tests {
     use super::PanelFile;
     use super::PanelMode;
     use super::SessionGate;
+    use super::TabGate;
     use super::ZenGate;
     use super::commands_for;
     use super::forced_mode;
     use super::list_commands;
     use super::list_files;
     use super::rank_label;
+    use super::tab_gate;
 
     fn file(path: &str, mark: FileMark) -> PanelFile<'_> {
         PanelFile { path, mark }
@@ -1455,6 +1515,7 @@ mod tests {
                     session: SessionGate::Closed,
                     zen: ZenGate::Off,
                     notes: NotesGate::Closed,
+                    tabs: TabGate::Lone,
                 },
                 CommandKey::Ctrl,
             ),
@@ -1470,6 +1531,7 @@ mod tests {
                 session: SessionGate::Closed,
                 zen: ZenGate::Off,
                 notes: NotesGate::Closed,
+                tabs: TabGate::Lone,
             },
             CommandKey::Ctrl,
         );
@@ -1490,6 +1552,7 @@ mod tests {
                 session: SessionGate::Open,
                 zen: ZenGate::On,
                 notes: NotesGate::Closed,
+                tabs: TabGate::Lone,
             },
             CommandKey::Ctrl,
         );
@@ -1505,6 +1568,7 @@ mod tests {
                 session: SessionGate::Open,
                 zen: ZenGate::Fullscreen,
                 notes: NotesGate::Open,
+                tabs: TabGate::Lone,
             },
             CommandKey::Cmd,
         );
@@ -1516,6 +1580,63 @@ mod tests {
             full.iter()
                 .any(|command| command.id == CommandId::HideNotes)
         );
+        assert!(
+            full.iter().all(|command| command.id != CommandId::CloseTab),
+            "one tab has nothing to close"
+        );
+    }
+
+    #[test]
+    fn close_tab_commands_follow_the_strip() {
+        assert_eq!(tab_gate(1, 0), TabGate::Lone);
+        assert_eq!(tab_gate(3, 2), TabGate::Last);
+        assert_eq!(tab_gate(3, 0), TabGate::Right);
+        assert_eq!(tab_gate(3, 1), TabGate::Right);
+
+        let last = close_ids(TabGate::Last);
+        assert_eq!(last, vec![CommandId::CloseTab, CommandId::CloseOtherTabs]);
+        let right = close_ids(TabGate::Right);
+        assert_eq!(
+            right,
+            vec![
+                CommandId::CloseTab,
+                CommandId::CloseOtherTabs,
+                CommandId::CloseTabsToTheRight,
+            ]
+        );
+        let listed = list_commands(
+            &commands_for(gates(TabGate::Right), CommandKey::Ctrl),
+            "close tab",
+        );
+        assert_eq!(listed.rows.len(), 3);
+        assert!(listed.rows.iter().all(|command| matches!(
+            command.id,
+            CommandId::CloseTab | CommandId::CloseOtherTabs | CommandId::CloseTabsToTheRight
+        )));
+    }
+
+    fn gates(tabs: TabGate) -> CommandGates {
+        CommandGates {
+            session: SessionGate::Closed,
+            zen: ZenGate::Off,
+            notes: NotesGate::Closed,
+            tabs,
+        }
+    }
+
+    fn close_ids(tabs: TabGate) -> Vec<CommandId> {
+        commands_for(gates(tabs), CommandKey::Ctrl)
+            .into_iter()
+            .map(|command| command.id)
+            .filter(|id| {
+                matches!(
+                    id,
+                    CommandId::CloseTab
+                        | CommandId::CloseOtherTabs
+                        | CommandId::CloseTabsToTheRight
+                )
+            })
+            .collect()
     }
 
     #[test]
