@@ -57,36 +57,58 @@ pub(super) fn toplevel(start: &Path) -> Result<PathBuf, GitError> {
 
 pub(super) fn branches(root: &Path) -> Result<Vec<String>, GitError> {
     let repo = open(root)?;
-    let references = repo.references().map_err(gix_err)?;
-    let mut branches = Vec::new();
-    // Finish one iterator before the next. Each holds the packed-refs buffer.
-    append_branch_names(&mut branches, references.local_branches().map_err(gix_err)?)?;
-    append_branch_names(
-        &mut branches,
-        references.remote_branches().map_err(gix_err)?,
-    )?;
-    branches.sort();
-    branches.dedup();
-    Ok(branches)
+    let (local, remote) = local_and_remote(&repo)?;
+    Ok(super::merge_branch_names(local, &remote))
 }
 
-fn append_branch_names<'repo, I, E>(branches: &mut Vec<String>, iter: I) -> Result<(), GitError>
+fn local_and_remote(repo: &gix::Repository) -> Result<(Vec<String>, Vec<String>), GitError> {
+    let remotes = configured_remotes(repo);
+    let references = repo.references().map_err(gix_err)?;
+    let mut local = Vec::new();
+    // Finish one iterator before the next. Each holds the packed-refs buffer.
+    append_branch_names(
+        &mut local,
+        references.local_branches().map_err(gix_err)?,
+        &[],
+    )?;
+    let mut remote = Vec::new();
+    append_branch_names(
+        &mut remote,
+        references.remote_branches().map_err(gix_err)?,
+        &remotes,
+    )?;
+    Ok((local, remote))
+}
+
+fn configured_remotes(repo: &gix::Repository) -> Vec<String> {
+    repo.remote_names()
+        .into_iter()
+        .map(|name| name.to_string())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+fn append_branch_names<'repo, I, E>(
+    branches: &mut Vec<String>,
+    iter: I,
+    remotes: &[String],
+) -> Result<(), GitError>
 where
     I: IntoIterator<Item = Result<gix::Reference<'repo>, E>>,
     E: std::fmt::Display,
 {
     for reference in iter {
         let reference = reference.map_err(gix_err)?;
-        if let Some(name) = listed_branch_name(&reference) {
+        if let Some(name) = listed_branch_name(&reference, remotes) {
             branches.push(name);
         }
     }
     Ok(())
 }
 
-fn listed_branch_name(reference: &gix::Reference<'_>) -> Option<String> {
+fn listed_branch_name(reference: &gix::Reference<'_>, remotes: &[String]) -> Option<String> {
     let full = std::str::from_utf8(reference.name().as_bstr()).ok()?;
-    super::branch_from_ref(full).map(ToOwned::to_owned)
+    super::branch_from_ref(full, remotes).map(ToOwned::to_owned)
 }
 
 pub(super) fn default_branch(root: &Path, branches: &[String]) -> Result<String, GitError> {
@@ -99,7 +121,8 @@ pub(super) fn default_branch(root: &Path, branches: &[String]) -> Result<String,
             return Ok(chosen);
         }
     }
-    Ok(fallback_default(branches))
+    let (local, _) = local_and_remote(&repo)?;
+    Ok(fallback_default(&local, branches))
 }
 
 pub(super) fn current_branch(root: &Path) -> Result<Option<String>, GitError> {
@@ -579,12 +602,30 @@ fn decode_walk_entry(
 fn commit_branch_names(
     repo: &gix::Repository,
 ) -> Result<HashMap<gix::ObjectId, Vec<String>>, GitError> {
-    let mut by_oid: HashMap<gix::ObjectId, Vec<String>> = HashMap::new();
+    let remotes = configured_remotes(repo);
     let references = repo.references().map_err(gix_err)?;
-    record_branch_heads(&mut by_oid, references.local_branches().map_err(gix_err)?)?;
-    record_branch_heads(&mut by_oid, references.remote_branches().map_err(gix_err)?)?;
+    let mut by_oid: HashMap<gix::ObjectId, Vec<String>> = HashMap::new();
+    record_branch_heads(
+        &mut by_oid,
+        references.local_branches().map_err(gix_err)?,
+        &[],
+    )?;
+    let local_names: Vec<String> = by_oid.values().flatten().cloned().collect();
+    let mut remote_at: HashMap<gix::ObjectId, Vec<String>> = HashMap::new();
+    record_branch_heads(
+        &mut remote_at,
+        references.remote_branches().map_err(gix_err)?,
+        &remotes,
+    )?;
+    for (oid, names) in remote_at {
+        let entry = by_oid.entry(oid).or_default();
+        for name in names {
+            entry.push(super::remote_display_name(&name, &local_names));
+        }
+    }
     for names in by_oid.values_mut() {
         names.sort();
+        names.dedup();
     }
     Ok(by_oid)
 }
@@ -592,6 +633,7 @@ fn commit_branch_names(
 fn record_branch_heads<'repo, I, E>(
     by_oid: &mut HashMap<gix::ObjectId, Vec<String>>,
     iter: I,
+    remotes: &[String],
 ) -> Result<(), GitError>
 where
     I: IntoIterator<Item = Result<gix::Reference<'repo>, E>>,
@@ -599,7 +641,7 @@ where
 {
     for reference in iter {
         let mut reference = reference.map_err(gix_err)?;
-        let Some(short) = listed_branch_name(&reference) else {
+        let Some(short) = listed_branch_name(&reference, remotes) else {
             continue;
         };
         if let Ok(id) = reference.peel_to_id() {

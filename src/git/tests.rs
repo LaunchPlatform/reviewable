@@ -27,13 +27,31 @@ fn init_repo(dir: &std::path::Path) {
 #[test]
 fn branch_list_with_master_and_main_selects_master() {
     let branches = vec!["main".to_owned(), "master".to_owned()];
-    assert_eq!(super::fallback_default(&branches), "master");
+    assert_eq!(super::fallback_default(&branches, &branches), "master");
 }
 
 #[test]
-fn fallback_default_uses_origin_main_when_no_local_default_exists() {
-    let branches = vec!["feature".to_owned(), "origin/main".to_owned()];
-    assert_eq!(super::fallback_default(&branches), "origin/main");
+fn fallback_default_keeps_a_local_branch_ahead_of_origin_main() {
+    let local = vec!["develop".to_owned()];
+    let branches = vec![
+        "develop".to_owned(),
+        "origin/feature".to_owned(),
+        "origin/main".to_owned(),
+    ];
+    assert_eq!(super::fallback_default(&local, &branches), "develop");
+    let release = vec!["release".to_owned()];
+    assert_eq!(super::fallback_default(&release, &branches), "release");
+}
+
+#[test]
+fn fallback_default_uses_origin_main_when_no_local_branch_exists() {
+    let branches = vec!["origin/feature".to_owned(), "origin/main".to_owned()];
+    assert_eq!(super::fallback_default(&[], &branches), "origin/main");
+    let only_feature = vec!["origin/feature".to_owned()];
+    assert_eq!(
+        super::fallback_default(&[], &only_feature),
+        "origin/feature"
+    );
 }
 
 #[test]
@@ -52,32 +70,86 @@ fn preferred_default_keeps_a_local_branch_over_its_remote() {
         super::preferred_default(&remote_only, "refs/remotes/origin/main").as_deref(),
         Some("origin/main")
     );
+    let slashed = vec![
+        "1.0".to_owned(),
+        "origin/1.0".to_owned(),
+        "origin/release/1.0".to_owned(),
+        "release/1.0".to_owned(),
+    ];
+    assert_eq!(
+        super::preferred_default(&slashed, "origin/release/1.0").as_deref(),
+        Some("release/1.0")
+    );
+    assert_eq!(
+        super::preferred_default(&slashed, "remotes/origin/release/1.0").as_deref(),
+        Some("release/1.0")
+    );
+    let remote_slashed = vec![
+        "1.0".to_owned(),
+        "origin/1.0".to_owned(),
+        "origin/release/1.0".to_owned(),
+    ];
+    assert_eq!(
+        super::preferred_default(&remote_slashed, "origin/release/1.0").as_deref(),
+        Some("origin/release/1.0")
+    );
 }
 
 #[test]
 fn branch_from_ref_keeps_remote_names_and_skips_remote_head() {
+    let none: &[String] = &[];
     assert_eq!(
-        super::branch_from_ref("refs/heads/feature"),
+        super::branch_from_ref("refs/heads/feature", none),
         Some("feature")
     );
     assert_eq!(
-        super::branch_from_ref("refs/heads/feature/HEAD"),
+        super::branch_from_ref("refs/heads/feature/HEAD", none),
         Some("feature/HEAD")
     );
     assert_eq!(
-        super::branch_from_ref("refs/remotes/origin/pr-123"),
+        super::branch_from_ref("refs/remotes/origin/pr-123", none),
         Some("origin/pr-123")
     );
     assert_eq!(
-        super::branch_from_ref("refs/remotes/upstream/topic"),
+        super::branch_from_ref("refs/remotes/upstream/topic", none),
         Some("upstream/topic")
     );
     assert_eq!(
-        super::branch_from_ref("refs/remotes/origin/feature/HEAD"),
+        super::branch_from_ref("refs/remotes/origin/feature/HEAD", none),
         Some("origin/feature/HEAD")
     );
-    assert_eq!(super::branch_from_ref("refs/remotes/origin/HEAD"), None);
-    assert_eq!(super::branch_from_ref("refs/tags/v1"), None);
+    assert_eq!(
+        super::branch_from_ref("refs/remotes/origin/HEAD", none),
+        None
+    );
+    assert_eq!(super::branch_from_ref("refs/tags/v1", none), None);
+    let slashed = vec!["foo/bar".to_owned()];
+    assert_eq!(
+        super::branch_from_ref("refs/remotes/foo/bar/HEAD", &slashed),
+        None
+    );
+    assert_eq!(
+        super::branch_from_ref("refs/remotes/foo/bar/main", &slashed),
+        Some("foo/bar/main")
+    );
+    assert_eq!(
+        super::branch_from_ref("refs/remotes/foo/bar/feature/HEAD", &slashed),
+        Some("foo/bar/feature/HEAD")
+    );
+}
+
+#[test]
+fn a_local_branch_keeps_its_name_when_a_remote_ref_matches() {
+    let local = vec!["origin/topic".to_owned()];
+    let remote = vec!["origin/topic".to_owned(), "origin/other".to_owned()];
+    assert_eq!(
+        super::merge_branch_names(local, &remote),
+        vec![
+            "origin/other".to_owned(),
+            "origin/topic".to_owned(),
+            "refs/remotes/origin/topic".to_owned(),
+        ]
+    );
 }
 
 fn branch_oid(dir: &std::path::Path, branch: &str) -> String {
@@ -197,6 +269,164 @@ fn a_repository_with_only_remote_branches_still_opens() {
     );
     assert_eq!(repo.default_branch, "origin/main");
     assert_eq!(repo.review_branch, "origin/main");
+}
+
+#[test]
+fn a_fetched_origin_main_does_not_replace_the_local_default() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    let main = branch_oid(&temp, "main");
+    git(&temp, &["switch", "-c", "develop"]);
+    git(&temp, &["branch", "-D", "main"]);
+    git(&temp, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(&temp, &["remote", "add", "origin", "."]);
+    let root = super::cli::toplevel(&temp).unwrap();
+    let branches = super::cli::branches(&root).unwrap();
+    assert_eq!(super::oxide::branches(&root).unwrap(), branches);
+    assert!(branches.iter().any(|branch| branch == "origin/main"));
+    assert!(!branches.iter().any(|branch| branch == "origin/HEAD"));
+    assert_eq!(super::cli::default_branch(&root, &branches), "develop");
+    assert_eq!(
+        super::oxide::default_branch(&root, &branches).unwrap(),
+        "develop"
+    );
+    let repo = open_repo(&temp).unwrap();
+    assert_eq!(repo.default_branch, "develop");
+    assert_eq!(repo.review_branch, "develop");
+}
+
+#[test]
+fn origin_head_uses_the_whole_branch_name() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    git(&temp, &["branch", "1.0"]);
+    git(&temp, &["switch", "-c", "release/1.0"]);
+    fs::write(temp.join("a.txt"), "two\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "release"]);
+    let release = branch_oid(&temp, "release/1.0");
+    git(
+        &temp,
+        &["update-ref", "refs/remotes/origin/release/1.0", &release],
+    );
+    git(&temp, &["update-ref", "refs/remotes/origin/1.0", &release]);
+    git(
+        &temp,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/release/1.0",
+        ],
+    );
+    let root = super::cli::toplevel(&temp).unwrap();
+    let branches = super::cli::branches(&root).unwrap();
+    assert_eq!(super::oxide::branches(&root).unwrap(), branches);
+    assert_eq!(super::cli::default_branch(&root, &branches), "release/1.0");
+    assert_eq!(
+        super::oxide::default_branch(&root, &branches).unwrap(),
+        "release/1.0"
+    );
+    let repo = open_repo(&temp).unwrap();
+    assert_eq!(repo.default_branch, "release/1.0");
+}
+
+#[test]
+fn a_remote_ref_stays_selectable_when_a_local_branch_uses_its_name() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "local\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    git(&temp, &["branch", "origin/topic"]);
+    fs::write(temp.join("a.txt"), "remote\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "remote tip"]);
+    let remote_tip = branch_oid(&temp, "main");
+    git(&temp, &["switch", "origin/topic"]);
+    git(
+        &temp,
+        &["update-ref", "refs/remotes/origin/topic", &remote_tip],
+    );
+    let root = super::cli::toplevel(&temp).unwrap();
+    let branches = super::cli::branches(&root).unwrap();
+    assert_eq!(super::oxide::branches(&root).unwrap(), branches);
+    assert!(branches.iter().any(|branch| branch == "origin/topic"));
+    assert!(
+        branches
+            .iter()
+            .any(|branch| branch == "refs/remotes/origin/topic")
+    );
+    let compared = compare(&root, "origin/topic", "refs/remotes/origin/topic").unwrap();
+    assert!(compared.files.iter().any(|file| file.path == "a.txt"));
+
+    let page = super::oxide::commits(&root, "main", 5).unwrap();
+    let cli_page = super::cli::commits(&root, "main", 5).unwrap();
+    assert_eq!(cli_page, page);
+    let remote_commit = page
+        .commits
+        .iter()
+        .find(|commit| commit.subject == "remote tip")
+        .unwrap();
+    assert!(
+        remote_commit
+            .branches
+            .iter()
+            .any(|branch| branch == "refs/remotes/origin/topic")
+    );
+    assert!(
+        !remote_commit
+            .branches
+            .iter()
+            .any(|branch| branch == "origin/topic")
+    );
+    assert_eq!(
+        remote_commit
+            .branches
+            .iter()
+            .filter(|branch| branch.as_str() == "refs/remotes/origin/topic")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_remote_whose_name_contains_a_slash_omits_its_head_pointer() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    let main = branch_oid(&temp, "main");
+    git(&temp, &["remote", "add", "foo/bar", "."]);
+    git(&temp, &["update-ref", "refs/remotes/foo/bar/main", &main]);
+    git(
+        &temp,
+        &["update-ref", "refs/remotes/foo/bar/feature/HEAD", &main],
+    );
+    git(
+        &temp,
+        &[
+            "symbolic-ref",
+            "refs/remotes/foo/bar/HEAD",
+            "refs/remotes/foo/bar/main",
+        ],
+    );
+    let root = super::cli::toplevel(&temp).unwrap();
+    let branches = super::cli::branches(&root).unwrap();
+    assert_eq!(super::oxide::branches(&root).unwrap(), branches);
+    assert!(branches.iter().any(|branch| branch == "foo/bar/main"));
+    assert!(
+        branches
+            .iter()
+            .any(|branch| branch == "foo/bar/feature/HEAD")
+    );
+    assert!(!branches.iter().any(|branch| branch == "foo/bar/HEAD"));
 }
 
 #[test]
