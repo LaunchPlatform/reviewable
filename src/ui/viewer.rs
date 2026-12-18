@@ -225,10 +225,21 @@ pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
     FRAME * 2.0 + INSET * 2.0 + rows * ROW + gaps + editor_pad
 }
 
+#[cfg(test)]
 pub(super) fn layout_document(
     mapped: &MappedRows,
     attachments: &[LineAttachment],
     row_height: f32,
+    block_height: impl Fn(&LineAttachment) -> f32,
+) -> ViewerLayout {
+    layout_rows(mapped, attachments, |_| row_height, block_height)
+}
+
+/// Same document as [`layout_document`], with a height for each source row.
+pub(super) fn layout_rows(
+    mapped: &MappedRows,
+    attachments: &[LineAttachment],
+    mut row_height: impl FnMut(usize) -> f32,
     block_height: impl Fn(&LineAttachment) -> f32,
 ) -> ViewerLayout {
     let mut top = Vec::new();
@@ -272,6 +283,7 @@ pub(super) fn layout_document(
         );
     }
     for (row, slot) in slots.iter().enumerate() {
+        let height = row_height(row);
         strips.push(PlacedStrip {
             strip: Strip::Code {
                 row,
@@ -279,9 +291,9 @@ pub(super) fn layout_document(
                 bookmarks: slot.gutter.len(),
             },
             y,
-            height: row_height,
+            height,
         });
-        y += row_height;
+        y += height;
         for block in &slot.below {
             push_block(
                 &mut strips,
@@ -385,7 +397,9 @@ fn span_for(mapped: &MappedRows, note: &LineAttachment) -> BlockSpan {
 mod tests {
     use super::BlockSpan;
     use super::LineAttachment;
+    use super::PlacedStrip;
     use super::Strip;
+    use super::ViewerLayout;
     use super::layout_document;
     use super::map_file;
     use super::map_unified;
@@ -663,5 +677,31 @@ mod tests {
             "two short notes reserved {}",
             earlier.height + later.height
         );
+    }
+
+    #[test]
+    fn a_page_counts_tall_source_rows() {
+        let code = |row, y, height| PlacedStrip {
+            strip: Strip::Code {
+                row,
+                folded: false,
+                bookmarks: 0,
+            },
+            y,
+            height,
+        };
+        let layout = ViewerLayout {
+            strips: vec![
+                code(0, 0.0, 80.0),
+                code(1, 80.0, 80.0),
+                code(2, 160.0, 18.0),
+            ],
+            height: 178.0,
+            slots: Vec::new(),
+        };
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(240.0, 178.0));
+        let count = crate::ui::text_view::visible_line_count(Some(viewport), Some((&layout, 0.0)))
+            .expect("rows");
+        assert_eq!(count, 3);
     }
 }

@@ -51,6 +51,8 @@ pub(in crate::ui) enum CommandId {
     SearchProject,
     ShowNotes,
     HideNotes,
+    WrapLines,
+    ScrollLines,
     CloseTab,
     CloseOtherTabs,
     CloseTabsToTheRight,
@@ -90,6 +92,13 @@ pub(in crate::ui) enum NotesGate {
     Open,
 }
 
+/// Whether source lines wrap inside the code pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum WrapGate {
+    Scroll,
+    Wrap,
+}
+
 /// Which close-tab commands the open strip can run. The last tab stays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum TabGate {
@@ -107,6 +116,7 @@ pub(in crate::ui) struct CommandGates {
     pub(in crate::ui) session: SessionGate,
     pub(in crate::ui) zen: ZenGate,
     pub(in crate::ui) notes: NotesGate,
+    pub(in crate::ui) wrap: WrapGate,
     pub(in crate::ui) tabs: TabGate,
 }
 
@@ -321,6 +331,23 @@ impl CommandPanelState {
     }
 }
 
+fn push_wrap_command(commands: &mut Vec<CommandSpec>, wrap: WrapGate) {
+    match wrap {
+        WrapGate::Scroll => commands.push(spec(
+            CommandId::WrapLines,
+            "Wrap long lines",
+            "Fold a line onto the next row when it is wider than the pane",
+            "",
+        )),
+        WrapGate::Wrap => commands.push(spec(
+            CommandId::ScrollLines,
+            "Scroll long lines",
+            "Keep each source line on one row",
+            "",
+        )),
+    }
+}
+
 /// Commands the gates allow, in the order an empty query shows them.
 pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<CommandSpec> {
     let mut commands = Vec::with_capacity(18);
@@ -436,6 +463,7 @@ fn push_repository_commands(commands: &mut Vec<CommandSpec>, gates: CommandGates
             "",
         )),
     }
+    push_wrap_command(commands, gates.wrap);
 }
 
 fn push_close_commands(commands: &mut Vec<CommandSpec>, tabs: TabGate) {
@@ -1460,6 +1488,7 @@ mod tests {
     use super::PanelMode;
     use super::SessionGate;
     use super::TabGate;
+    use super::WrapGate;
     use super::ZenGate;
     use super::commands_for;
     use super::forced_mode;
@@ -1533,6 +1562,7 @@ mod tests {
                     session: SessionGate::Closed,
                     zen: ZenGate::Off,
                     notes: NotesGate::Closed,
+                    wrap: WrapGate::Scroll,
                     tabs: TabGate::Lone,
                 },
                 CommandKey::Ctrl,
@@ -1549,6 +1579,7 @@ mod tests {
                 session: SessionGate::Closed,
                 zen: ZenGate::Off,
                 notes: NotesGate::Closed,
+                wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
             CommandKey::Ctrl,
@@ -1572,6 +1603,7 @@ mod tests {
                 session: SessionGate::Open,
                 zen: ZenGate::On,
                 notes: NotesGate::Closed,
+                wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
             CommandKey::Ctrl,
@@ -1590,6 +1622,7 @@ mod tests {
                 session: SessionGate::Open,
                 zen: ZenGate::Fullscreen,
                 notes: NotesGate::Open,
+                wrap: WrapGate::Scroll,
                 tabs: TabGate::Lone,
             },
             CommandKey::Cmd,
@@ -1606,6 +1639,53 @@ mod tests {
             full.iter().all(|command| command.id != CommandId::CloseTab),
             "one tab has nothing to close"
         );
+        assert!(
+            full.iter()
+                .any(|command| command.id == CommandId::WrapLines)
+        );
+    }
+
+    #[test]
+    fn wrap_command_follows_the_line_mode() {
+        let scroll = commands_for(
+            CommandGates {
+                session: SessionGate::Open,
+                zen: ZenGate::Off,
+                notes: NotesGate::Closed,
+                wrap: WrapGate::Scroll,
+                tabs: TabGate::Lone,
+            },
+            CommandKey::Ctrl,
+        );
+        assert!(
+            scroll
+                .iter()
+                .any(|command| command.id == CommandId::WrapLines)
+        );
+        assert!(
+            scroll
+                .iter()
+                .all(|command| command.id != CommandId::ScrollLines)
+        );
+        let wrapped = commands_for(
+            CommandGates {
+                session: SessionGate::Open,
+                zen: ZenGate::Off,
+                notes: NotesGate::Closed,
+                wrap: WrapGate::Wrap,
+                tabs: TabGate::Lone,
+            },
+            CommandKey::Ctrl,
+        );
+        assert!(
+            wrapped
+                .iter()
+                .any(|command| command.id == CommandId::ScrollLines)
+        );
+        let closed = commands_for(gates(TabGate::Lone), CommandKey::Ctrl);
+        assert!(closed.iter().all(|command| {
+            command.id != CommandId::WrapLines && command.id != CommandId::ScrollLines
+        }));
     }
 
     #[test]
@@ -1642,6 +1722,7 @@ mod tests {
             session: SessionGate::Closed,
             zen: ZenGate::Off,
             notes: NotesGate::Closed,
+            wrap: WrapGate::Scroll,
             tabs,
         }
     }

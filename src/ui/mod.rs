@@ -168,6 +168,8 @@ pub struct ReviewApp {
     repaint_ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
     nav_mode: NavMode,
     zen_fullscreen: ZenFullscreen,
+    /// Soft wrap for source lines wider than the code pane.
+    line_wrap: text_view::LineWrap,
     os_fullscreen: OsFullscreenSync,
     nav: nav::NavState,
     /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
@@ -982,6 +984,8 @@ pub(in crate::ui) struct ScrollRequest {
     pub(in crate::ui) end_line: u32,
     pub(in crate::ui) policy: ScrollPolicy,
     pub(in crate::ui) motion: ScrollMotion,
+    /// Points below the top of `line` when the target sits inside a wrapped row.
+    pub(in crate::ui) inner: f32,
 }
 
 impl ScrollRequest {
@@ -991,6 +995,7 @@ impl ScrollRequest {
             end_line: line,
             policy,
             motion: ScrollMotion::Ease,
+            inner: 0.0,
         }
     }
 
@@ -1000,6 +1005,7 @@ impl ScrollRequest {
             end_line: end_line.max(line),
             policy,
             motion: ScrollMotion::Ease,
+            inner: 0.0,
         }
     }
 
@@ -1360,6 +1366,11 @@ struct ViewerLayoutKey {
     center_id: u64,
     kind: LayoutKind,
     row_height_bits: u32,
+    wrap_mode: u8,
+    wrap_pitch_bits: u32,
+    wrap_full: u32,
+    wrap_left: u32,
+    wrap_right: u32,
     attachments: Vec<viewer::LineAttachment>,
 }
 

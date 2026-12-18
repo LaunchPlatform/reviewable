@@ -1,7 +1,7 @@
 //! The hover toolbar: where it anchors and when it stays open.
 
 use super::HOVER_PAD;
-use super::row::token_rect;
+use super::row::token_fragments;
 use crate::symbols::NameRole;
 use crate::ui::Hover;
 
@@ -191,12 +191,9 @@ pub(in crate::ui) fn relocated_token(
     if !viewport.intersects(geom.rect) {
         return None;
     }
-    let token = token_rect(&geom.galley, geom.origin, anchor.start, anchor.end);
-    if viewport.intersects(token) {
-        Some(token)
-    } else {
-        None
-    }
+    token_fragments(&geom.galley, geom.origin, anchor.start, anchor.end)
+        .into_iter()
+        .find(|token| viewport.intersects(*token))
 }
 
 pub(in crate::ui) fn anchored_underline(token: egui::Rect) -> [egui::Pos2; 2] {

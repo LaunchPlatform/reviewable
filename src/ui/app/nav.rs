@@ -82,6 +82,15 @@ struct OwnedNavSnapshot {
     split_right_oid: String,
 }
 
+fn placed_rows(app: &crate::ui::ReviewApp) -> Option<(&crate::ui::viewer::ViewerLayout, f32)> {
+    app.code.viewer_layout.as_ref().map(|cached| {
+        (
+            cached.layout.as_ref(),
+            app.code.scroll_offset.map_or(0.0, |offset| offset.y),
+        )
+    })
+}
+
 impl OwnedNavSnapshot {
     fn from_app(app: &crate::ui::ReviewApp) -> Option<Self> {
         let session = app.session.as_ref()?;
@@ -152,8 +161,9 @@ impl OwnedNavSnapshot {
             .iter()
             .map(|file| (file.path.clone(), file.stat))
             .collect();
-        let page_lines = crate::ui::text_view::visible_line_count(app.code.viewport)
-            .unwrap_or(DEFAULT_PAGE_LINES);
+        let page_lines =
+            crate::ui::text_view::visible_line_count(app.code.viewport, placed_rows(app))
+                .unwrap_or(DEFAULT_PAGE_LINES);
         let (split_left_oid, split_right_oid) = split_pane_oids(&SplitPaneSource {
             showing_diff: matches!(session.center, Center::Diff { .. }),
             commit_range: session.history.selection.is_active(),
@@ -3573,7 +3583,8 @@ mod tests {
         app.apply_nav_key(NavKey::Top, 1.2);
         run_sized_frame(&ctx, &mut app, 500.0, Vec::new(), 1.3);
         let short_page =
-            crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport measured");
+            crate::ui::text_view::visible_line_count(app.code.viewport, super::placed_rows(&app))
+                .expect("viewport measured");
         assert!(short_page > 4, "short window fits multiple lines");
 
         // Ctrl+F in Zen Line view pages forward by (short_page - 2) and does NOT open Find.
@@ -3608,7 +3619,8 @@ mod tests {
         // Resize to a taller window (1100px): Ctrl+F now steps further based on the larger viewport.
         run_sized_frame(&ctx, &mut app, 1100.0, Vec::new(), 2.0);
         let tall_page =
-            crate::ui::text_view::visible_line_count(app.code.viewport).expect("viewport measured");
+            crate::ui::text_view::visible_line_count(app.code.viewport, super::placed_rows(&app))
+                .expect("viewport measured");
         assert!(
             tall_page > short_page,
             "taller window fits more lines ({tall_page} > {short_page})"

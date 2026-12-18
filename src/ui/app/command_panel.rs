@@ -120,10 +120,16 @@ fn command_gates(app: &crate::ui::ReviewApp) -> CommandGates {
     } else {
         NotesGate::Closed
     };
+    let wrap = if app.line_wrap == crate::ui::text_view::LineWrap::Wrap {
+        crate::ui::command_panel::WrapGate::Wrap
+    } else {
+        crate::ui::command_panel::WrapGate::Scroll
+    };
     CommandGates {
         session,
         zen,
         notes,
+        wrap,
         tabs: tab_gate(app.tabs.tabs().len(), app.tabs.active_index()),
     }
 }

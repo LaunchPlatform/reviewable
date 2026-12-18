@@ -230,19 +230,33 @@ pub(super) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>
     let Some(cols) = selection_cols(paint.text, paint.row, selection) else {
         return;
     };
+    let wrapped = paint.galley.rows.len() > 1;
     if cols.caret {
         if !paint.focused {
             return;
         }
-        let cursor = paint
-            .galley
-            .pos_from_cursor(egui::text::CCursor::new(cols.from));
+        let cursor = paint.galley.pos_from_cursor(egui::text::CCursor {
+            index: cols.from.into(),
+            prefer_next_row: wrapped,
+        });
         let x = paint.origin.x + cursor.min.x;
-        let caret = egui::Rect::from_min_max(
-            egui::pos2(x, paint.row_rect.top() + 1.0),
-            egui::pos2(x + 1.0, paint.row_rect.bottom() - 1.0),
-        );
+        let (top, bottom) = if wrapped {
+            (paint.origin.y + cursor.min.y, paint.origin.y + cursor.max.y)
+        } else {
+            (paint.row_rect.top() + 1.0, paint.row_rect.bottom() - 1.0)
+        };
+        let caret = egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + 1.0, bottom));
         painter.rect_filled(caret, 0.0, egui::Color32::from_rgb(236, 242, 255));
+        return;
+    }
+    if wrapped {
+        for local in super::wrap::visual_char_rects(paint.galley, cols.from, cols.to) {
+            painter.rect_filled(
+                local.translate(paint.origin.to_vec2()),
+                0.0,
+                selection_fill(),
+            );
+        }
         return;
     }
     let start = paint

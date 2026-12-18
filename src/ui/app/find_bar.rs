@@ -180,7 +180,9 @@ impl crate::ui::ReviewApp {
 
     /// Next and previous update the cursor through `apply`. Scroll uses the row
     /// the text view already takes. Callers borrow `self.find_cache` for hits.
-    pub(super) fn prepare_find_scroll(&mut self) -> (Option<usize>, Option<u32>) {
+    pub(super) fn prepare_find_scroll(
+        &mut self,
+    ) -> (Option<usize>, Option<crate::ui::find::FindAnchor>) {
         if !self.ensure_find_cache() {
             self.find.clamp_cursor(0);
             return (None, None);

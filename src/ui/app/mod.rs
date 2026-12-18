@@ -189,6 +189,7 @@ impl super::ReviewApp {
             repaint_ctx: repaint_lock,
             nav_mode: super::NavMode::Off,
             zen_fullscreen: super::ZenFullscreen::Off,
+            line_wrap: super::text_view::LineWrap::Scroll,
             os_fullscreen: super::OsFullscreenSync::Idle,
             nav: super::nav::NavState::new(),
             nav_notice: None,
@@ -855,6 +856,42 @@ impl super::ReviewApp {
         ))
     }
 
+    fn scroll_to_find(&self, anchor: crate::ui::find::FindAnchor) -> super::ScrollRequest {
+        let mut request = super::ScrollRequest::row(anchor.line, super::ScrollPolicy::IfOffscreen);
+        request.inner = self.find_inner(anchor);
+        request
+    }
+
+    fn find_inner(&self, anchor: crate::ui::find::FindAnchor) -> f32 {
+        if self.line_wrap != super::text_view::LineWrap::Wrap {
+            return 0.0;
+        }
+        let Some(cached) = &self.code.viewer_layout else {
+            return 0.0;
+        };
+        if cached.key.wrap_mode == 0 {
+            return 0.0;
+        }
+        let Some(text) = self
+            .find_cache
+            .as_ref()
+            .map(|cached| cached.matches.label(anchor.index))
+        else {
+            return 0.0;
+        };
+        let columns = match cached.key.kind {
+            super::LayoutKind::Split if anchor.side == 0 => cached.key.wrap_left,
+            super::LayoutKind::Split => cached.key.wrap_right,
+            _ => cached.key.wrap_full,
+        };
+        super::text_view::wrap_scroll_offset(
+            text,
+            columns,
+            f32::from_bits(cached.key.wrap_pitch_bits),
+            anchor.start,
+        )
+    }
+
     fn hold_scroll() -> super::ScrollRequest {
         super::ScrollRequest::range(1, 1, super::ScrollPolicy::IfOffscreen)
             .with_motion(super::ScrollMotion::Hold)
@@ -1136,10 +1173,7 @@ impl super::ReviewApp {
         let mut editor_symbol = None;
         self.show_find_bar(ui);
         let (find_active, find_scroll) = self.prepare_find_scroll();
-        let scroll = scroll.or_else(|| {
-            find_scroll
-                .map(|line| super::ScrollRequest::row(line, super::ScrollPolicy::IfOffscreen))
-        });
+        let scroll = scroll.or_else(|| find_scroll.map(|anchor| self.scroll_to_find(anchor)));
         let scroll = self.scroll_for_open_layout(scroll);
         self.code.split_reveal = Some(self.split_reveal.shown());
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
@@ -1199,6 +1233,7 @@ impl super::ReviewApp {
                     find_bar: self.find.bar_rect(),
                     minimap_load_state,
                     chrome,
+                    line_wrap: self.line_wrap,
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
@@ -2012,6 +2047,7 @@ fn paint_washes(
                 hunk_flash: 0.0,
                 minimap_flash_line: 0,
                 chrome: super::text_view::CenterChrome::Full,
+                line_wrap: app.line_wrap,
             },
         );
         app.diff_mode = mode;
