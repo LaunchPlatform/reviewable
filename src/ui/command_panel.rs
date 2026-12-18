@@ -1144,56 +1144,90 @@ fn paint_row(
     let placement = pointer_placement(ui);
     let alternate = alternate_choice(row, placement);
     ui.push_id(index, |ui| {
-        // `horizontal` centers text inside a stretched button. A file list reads from the left.
-        ui.with_layout(
-            egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::LEFT),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let side = if alternate.is_some() { 56.0 } else { 0.0 };
-                let button_w = (ui.available_width() - side).max(40.0);
-                let label = row_label(ui, row);
-                let response = ui
-                    .add_sized(
-                        egui::vec2(button_w, ui.spacing().interact_size.y),
-                        egui::Button::selectable(marked, label),
-                    )
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let side = if alternate.is_some() { 56.0 } else { 0.0 };
+            let button_w = (ui.available_width() - side).max(40.0);
+            let label = row_label(ui, row);
+            // `add_sized` forces a centered layout, so a stretched button
+            // paints its label in the middle of the row.
+            let response = paint_selectable_row(ui, button_w, mark, label);
+            if reveal && marked {
+                response.scroll_to_me(Some(egui::Align::Center));
+            }
+            if response.hovered() {
+                *hover = Some(index);
+            }
+            if response.clicked() {
+                clicked = Some(choice_for(row, placement));
+            }
+            if let Some(choice) = alternate.clone() {
+                let (alt_label, tip) = match row {
+                    RowKind::File(_) => ("Diff", "Open the git diff"),
+                    RowKind::Diff(_) => ("File", "Open the file"),
+                    RowKind::Command(_) => ("", ""),
+                };
+                let alt = ui
+                    .button(alt_label)
+                    .on_hover_text(tip)
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if reveal && marked {
-                    response.scroll_to_me(Some(egui::Align::Center));
+                if alt.clicked() {
+                    clicked = Some(choice);
                 }
-                if response.hovered() {
-                    *hover = Some(index);
-                }
-                if response.clicked() {
-                    clicked = Some(choice_for(row, placement));
-                }
-                if let Some(choice) = alternate.clone() {
-                    let (alt_label, tip) = match row {
-                        RowKind::File(_) => ("Diff", "Open the git diff"),
-                        RowKind::Diff(_) => ("File", "Open the file"),
-                        RowKind::Command(_) => ("", ""),
-                    };
-                    let alt = ui
-                        .button(alt_label)
-                        .on_hover_text(tip)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if alt.clicked() {
-                        clicked = Some(choice);
-                    }
-                }
-            },
-        );
+            }
+        });
     });
     clicked
 }
 
+/// Full-width row with the label on the left. A selected or hovered row paints the same fill as a selectable.
+fn paint_selectable_row(
+    ui: &mut egui::Ui,
+    width: f32,
+    mark: RowMark,
+    label: egui::WidgetText,
+) -> egui::Response {
+    let selected = matches!(mark, RowMark::Current(_));
+    let padding = ui.spacing().button_padding;
+    let height = ui.spacing().interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let visuals = ui.style().interact_selectable(&response, selected);
+        if selected || response.hovered() || response.has_focus() {
+            ui.painter().rect(
+                rect.expand(visuals.expansion),
+                visuals.corner_radius,
+                visuals.bg_fill,
+                visuals.bg_stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        let text_width = (width - 2.0 * padding.x).max(0.0);
+        let galley = label.into_galley(
+            ui,
+            Some(egui::TextWrapMode::Truncate),
+            text_width,
+            egui::TextStyle::Button,
+        );
+        let pos = egui::pos2(
+            rect.left() + padding.x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(pos, galley, visuals.text_color());
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn row_label(ui: &egui::Ui, row: &RowKind<'_>) -> egui::WidgetText {
     match row {
-        RowKind::File(file) => {
-            icon_label(ui, file_icon(file.path, EntryKind::File), file.path).into()
-        }
-        RowKind::Diff(diff) => diff_label(ui, diff).into(),
-        RowKind::Command(command) => command_label(ui, command).into(),
+        RowKind::File(file) => left_job(icon_label(
+            ui,
+            file_icon(file.path, EntryKind::File),
+            file.path,
+        ))
+        .into(),
+        RowKind::Diff(diff) => left_job(diff_label(ui, diff)).into(),
+        RowKind::Command(command) => left_job(command_label(ui, command)).into(),
     }
 }
 
@@ -1245,6 +1279,11 @@ fn command_label(ui: &egui::Ui, command: &CommandSpec) -> egui::text::LayoutJob 
             ui.visuals().weak_text_color(),
         );
     }
+    job
+}
+
+fn left_job(mut job: egui::text::LayoutJob) -> egui::text::LayoutJob {
+    job.halign = egui::Align::LEFT;
     job
 }
 
