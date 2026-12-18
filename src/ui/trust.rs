@@ -15,6 +15,13 @@ pub(in crate::ui) enum SwiftPackage {
     Present,
 }
 
+/// Whether SourceKit-LSP has a build description it can index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum SwiftBuildDescription {
+    Absent,
+    Present,
+}
+
 pub(in crate::ui) const BANNER_TITLE: &str = "Trust this project?";
 
 pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {

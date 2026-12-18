@@ -577,6 +577,25 @@ pub(super) enum LoadRepoOutcome {
     Cancelled,
 }
 
+fn swift_open_flags(
+    root: &Path,
+) -> (
+    crate::ui::trust::SwiftPackage,
+    crate::ui::trust::SwiftBuildDescription,
+) {
+    let package = if crate::sourcekit::has_package_swift(root) {
+        crate::ui::trust::SwiftPackage::Present
+    } else {
+        crate::ui::trust::SwiftPackage::Absent
+    };
+    let build = if crate::sourcekit::has_swift_build_description(root) {
+        crate::ui::trust::SwiftBuildDescription::Present
+    } else {
+        crate::ui::trust::SwiftBuildDescription::Absent
+    };
+    (package, build)
+}
+
 /// Loads repository metadata, initial comparison, first page of commits, trust state,
 /// and the first changed file's diff while reporting stage progress and checking `cancel`.
 pub(super) fn load_repo_bundle_with_progress<F>(
@@ -643,11 +662,7 @@ where
     let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
     let (branch_review_oid, branch_merge_base_oid) = branch_diff_endpoints(&root, &base, &review);
     let trust = crate::analysis::load_trust(&root);
-    let swift_package = if crate::sourcekit::has_package_swift(&root) {
-        crate::ui::trust::SwiftPackage::Present
-    } else {
-        crate::ui::trust::SwiftPackage::Absent
-    };
+    let (swift_package, swift_build_description) = swift_open_flags(&root);
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
@@ -684,6 +699,7 @@ where
         branch_merge_base_oid,
         trust,
         swift_package,
+        swift_build_description,
         initial_diff,
     }))
 }
@@ -717,6 +733,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         branch_merge_base_oid,
         trust,
         swift_package,
+        swift_build_description,
         initial_diff,
     } = prepared;
     let review = repo.review_branch;
@@ -775,6 +792,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         index_ready: false,
         trust,
         swift_package,
+        swift_build_description,
         center,
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,

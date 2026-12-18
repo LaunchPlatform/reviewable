@@ -369,6 +369,7 @@ pub(in crate::ui) fn file_session(
         index_ready: true,
         trust: crate::analysis::TrustChoice::Syntax,
         swift_package: crate::ui::trust::SwiftPackage::Absent,
+        swift_build_description: crate::ui::trust::SwiftBuildDescription::Absent,
         center: crate::ui::Center::file(
             path.to_owned(),
             source.lines().map(str::to_owned).collect::<Vec<String>>(),
