@@ -19,7 +19,7 @@ use crate::worktree::safe_rel;
 use crate::worktree::working_tree;
 
 pub(crate) use read::fetch_remotes;
-pub(crate) use read::read_upstream;
+pub(crate) use read::pull_upstream;
 pub(crate) use unified::identical_unified;
 
 /// Unchanged lines kept around a change. Large enough that the review shows
@@ -94,35 +94,6 @@ pub(crate) enum GitError {
     /// The caller set the cancel flag. Not a failure of the repository.
     #[error("cancelled")]
     Cancelled,
-}
-
-/// How many commits separate two tips, stopping once the walk passes the cap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CommitDistance {
-    /// The walk finished.
-    Exact(u32),
-    /// The walk stopped at this count. More commits may exist.
-    AtLeast(u32),
-}
-
-/// Where the checked-out branch sits relative to its remote-tracking ref.
-///
-/// This is a local read. It does not contact a remote or change the repository.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum UpstreamReading {
-    /// HEAD is not a branch.
-    Detached,
-    /// The branch has no `branch.<name>.merge` upstream.
-    Untracked { branch: String },
-    /// Upstream is configured, and the remote-tracking ref is not in this clone yet.
-    Missing { branch: String, upstream: String },
-    /// `ahead` commits are only on the branch. `behind` commits are only on the upstream.
-    Tracked {
-        branch: String,
-        upstream: String,
-        ahead: CommitDistance,
-        behind: CommitDistance,
-    },
 }
 
 /// Remotes whose branch tips were stored under `refs/remotes/<name>/`.

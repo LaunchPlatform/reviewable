@@ -41,8 +41,8 @@ pub(in crate::ui) enum TabPlacement {
 pub(in crate::ui) enum CommandId {
     OpenWorkspace,
     Refresh,
+    Pull,
     Fetch,
-    ReadUpstream,
     EnterZen,
     ExitZen,
     EnterZenFullscreen,
@@ -363,15 +363,15 @@ fn push_repository_commands(commands: &mut Vec<CommandSpec>, gates: CommandGates
         "",
     ));
     commands.push(spec(
-        CommandId::Fetch,
-        "Fetch",
-        "Download remote branch tips. Does not change local branches or files.",
+        CommandId::Pull,
+        "Pull",
+        "Fast-forward the checked-out branch from its upstream.",
         "",
     ));
     commands.push(spec(
-        CommandId::ReadUpstream,
-        "Read upstream",
-        "Ahead and behind counts for the checked-out branch.",
+        CommandId::Fetch,
+        "Fetch",
+        "Download remote branch tips. Does not change local branches or files.",
         "",
     ));
     match gates.zen {
@@ -1565,11 +1565,7 @@ mod tests {
                 .all(|command| command.id != CommandId::EnterZen)
         );
         assert!(closed.iter().all(|command| command.id != CommandId::Fetch));
-        assert!(
-            closed
-                .iter()
-                .all(|command| command.id != CommandId::ReadUpstream)
-        );
+        assert!(closed.iter().all(|command| command.id != CommandId::Pull));
 
         let zen = commands_for(
             CommandGates {
@@ -1581,10 +1577,7 @@ mod tests {
             CommandKey::Ctrl,
         );
         assert!(zen.iter().any(|command| command.id == CommandId::Fetch));
-        assert!(
-            zen.iter()
-                .any(|command| command.id == CommandId::ReadUpstream)
-        );
+        assert!(zen.iter().any(|command| command.id == CommandId::Pull));
         assert!(zen.iter().any(|command| command.id == CommandId::ExitZen));
         assert!(
             zen.iter()

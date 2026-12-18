@@ -228,18 +228,14 @@ pub(in crate::ui) struct CommitsProps<'a> {
     pub selected_path: Option<&'a str>,
     /// Share of the Git sidebar height given to the upper commits pane (`0.5` by default).
     pub split_ratio: f32,
-    /// Checked-out branch against its remote-tracking ref.
-    pub upstream: Result<&'a crate::git::UpstreamReading, &'a str>,
-    /// Last fetch line. Empty until a fetch finishes.
-    pub git_note: &'a str,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum CommitsEvent {
     SelectBranch(String),
     Refresh,
+    Pull,
     Fetch,
-    ReadUpstream,
     ClickCommit { oid: String, click: CommitClick },
     SwapSelection,
     ClearSelection,
@@ -381,6 +377,15 @@ fn show_branch_header(
         }
         if compact_icon_button(
             ui,
+            "arrow-down",
+            "Pull. Fast-forward the checked-out branch from its upstream.",
+        )
+        .clicked()
+        {
+            *event = Some(CommitsEvent::Pull);
+        }
+        if compact_icon_button(
+            ui,
             "cloud-arrow-down",
             "Fetch remote branches. Does not change local branches or files.",
         )
@@ -388,66 +393,10 @@ fn show_branch_header(
         {
             *event = Some(CommitsEvent::Fetch);
         }
-        if compact_icon_button(
-            ui,
-            "arrows-left-right",
-            "Read how far the checked-out branch is from its upstream.",
-        )
-        .clicked()
-        {
-            *event = Some(CommitsEvent::ReadUpstream);
-        }
         if compact_icon_button(ui, "arrow-clockwise", "Refresh repository").clicked() {
             *event = Some(CommitsEvent::Refresh);
         }
     });
-    paint_single_line_weak(ui, &upstream_summary(props.upstream));
-    paint_single_line_weak(ui, props.git_note);
-}
-
-/// One line for the git panel. Both rows stay mounted so the list does not jump.
-pub(in crate::ui) fn upstream_summary(
-    reading: Result<&crate::git::UpstreamReading, &str>,
-) -> String {
-    match reading {
-        Err(message) => message.to_owned(),
-        Ok(crate::git::UpstreamReading::Detached) => "Detached HEAD".to_owned(),
-        Ok(crate::git::UpstreamReading::Untracked { branch }) => {
-            format!("{branch} has no upstream")
-        }
-        Ok(crate::git::UpstreamReading::Missing { branch, upstream }) => {
-            format!("{branch} · {upstream} is not fetched")
-        }
-        Ok(crate::git::UpstreamReading::Tracked {
-            branch,
-            upstream,
-            ahead,
-            behind,
-        }) => {
-            if matches!(
-                (ahead, behind),
-                (
-                    crate::git::CommitDistance::Exact(0),
-                    crate::git::CommitDistance::Exact(0)
-                )
-            ) {
-                format!("{branch} · {upstream} · up to date")
-            } else {
-                format!(
-                    "{branch} · {upstream} · {} behind · {} ahead",
-                    distance_text(*behind),
-                    distance_text(*ahead)
-                )
-            }
-        }
-    }
-}
-
-fn distance_text(distance: crate::git::CommitDistance) -> String {
-    match distance {
-        crate::git::CommitDistance::Exact(count) => count.to_string(),
-        crate::git::CommitDistance::AtLeast(count) => format!("{count}+"),
-    }
 }
 
 fn show_branch_diff_row(
@@ -1631,7 +1580,6 @@ pub(in crate::ui) fn format_commit_date(unix_secs: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    const DETACHED: crate::git::UpstreamReading = crate::git::UpstreamReading::Detached;
     use std::collections::HashMap;
 
     use super::ActiveRange;
@@ -1882,8 +1830,6 @@ mod tests {
             changes: &[],
             selected_path: None,
             split_ratio: 0.5,
-            upstream: Ok(&DETACHED),
-            git_note: "",
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 600.0));
         let output = ctx.run_ui(
@@ -1973,8 +1919,6 @@ mod tests {
                 changes: &changes,
                 selected_path: None,
                 split_ratio: ratio,
-                upstream: Ok(&DETACHED),
-                git_note: "",
             };
             let output = ctx.run_ui(
                 egui::RawInput {
@@ -2021,8 +1965,6 @@ mod tests {
             changes: &changes,
             selected_path: Some("src/ui/sidebar.rs"),
             split_ratio: 0.5,
-            upstream: Ok(&DETACHED),
-            git_note: "",
         };
 
         for dark in [true, false] {
@@ -2087,8 +2029,6 @@ mod tests {
             changes: &changes,
             selected_path: None,
             split_ratio: 0.5,
-            upstream: Ok(&DETACHED),
-            git_note: "",
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(280.0, 600.0));
         let mut target_pos = None;
@@ -2190,8 +2130,6 @@ mod tests {
             changes: &changes,
             selected_path: None,
             split_ratio: 0.5,
-            upstream: Ok(&DETACHED),
-            git_note: "",
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0));
         let output = ctx.run_ui(
@@ -2276,8 +2214,6 @@ mod tests {
             changes: &changes,
             selected_path: None,
             split_ratio: 0.45,
-            upstream: Ok(&DETACHED),
-            git_note: "",
         };
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 720.0));
         let output = ctx.run_ui(
@@ -2425,51 +2361,5 @@ mod tests {
             }
             _ => {}
         }
-    }
-
-    #[test]
-    fn upstream_summary_names_each_reading() {
-        use crate::git::CommitDistance;
-        use crate::git::UpstreamReading;
-
-        assert_eq!(
-            super::upstream_summary(Ok(&UpstreamReading::Detached)),
-            "Detached HEAD"
-        );
-        assert_eq!(
-            super::upstream_summary(Ok(&UpstreamReading::Untracked {
-                branch: "main".to_owned(),
-            })),
-            "main has no upstream"
-        );
-        assert_eq!(
-            super::upstream_summary(Ok(&UpstreamReading::Missing {
-                branch: "main".to_owned(),
-                upstream: "origin/main".to_owned(),
-            })),
-            "main · origin/main is not fetched"
-        );
-        assert_eq!(
-            super::upstream_summary(Ok(&UpstreamReading::Tracked {
-                branch: "main".to_owned(),
-                upstream: "origin/main".to_owned(),
-                ahead: CommitDistance::Exact(0),
-                behind: CommitDistance::Exact(0),
-            })),
-            "main · origin/main · up to date"
-        );
-        assert_eq!(
-            super::upstream_summary(Ok(&UpstreamReading::Tracked {
-                branch: "main".to_owned(),
-                upstream: "origin/main".to_owned(),
-                ahead: CommitDistance::Exact(2),
-                behind: CommitDistance::AtLeast(10_000),
-            })),
-            "main · origin/main · 10000+ behind · 2 ahead"
-        );
-        assert_eq!(
-            super::upstream_summary(Err("could not read upstream")),
-            "could not read upstream"
-        );
     }
 }

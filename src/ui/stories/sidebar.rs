@@ -25,8 +25,6 @@ use crate::ui::sidebar::SidebarRepo;
 use crate::worktree::TreeNode;
 
 const GROUP: &str = "Sidebar";
-const DETACHED: crate::git::UpstreamReading = crate::git::UpstreamReading::Detached;
-
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
@@ -147,8 +145,6 @@ impl StoryState for Fixture {
                 commits_tail: HistoryTail::Complete,
                 commit_selection: &self.commit_selection,
                 selected: self.selected.as_deref(),
-                upstream: Ok(&DETACHED),
-                git_note: "",
             }),
             search: GlobalSearchProps {
                 repo: self.repo.as_ref().map(|_| GlobalSearchRepo {
@@ -184,8 +180,8 @@ impl StoryState for Fixture {
                     self.commit_selection = CommitSelection::None;
                 }
                 SidebarEvent::Refresh
+                | SidebarEvent::Pull
                 | SidebarEvent::Fetch
-                | SidebarEvent::ReadUpstream
                 | SidebarEvent::LoadMoreCommits => {}
                 SidebarEvent::ClickCommit { oid, click } => {
                     self.commit_selection = std::mem::take(&mut self.commit_selection).select(

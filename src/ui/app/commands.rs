@@ -104,8 +104,8 @@ impl crate::ui::ReviewApp {
         match id {
             CommandId::OpenWorkspace => self.open_picker(),
             CommandId::Refresh => self.refresh_if_open(),
+            CommandId::Pull => self.start_git_read(crate::ui::GitReadKind::Pull),
             CommandId::Fetch => self.start_git_read(crate::ui::GitReadKind::Fetch),
-            CommandId::ReadUpstream => self.start_git_read(crate::ui::GitReadKind::Upstream),
             CommandId::EnterZen | CommandId::ExitZen => self.toggle_zen_without_ctx(),
             CommandId::EnterZenFullscreen | CommandId::ExitZenFullscreen => {
                 self.toggle_zen_fullscreen();

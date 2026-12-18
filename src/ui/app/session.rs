@@ -639,15 +639,6 @@ where
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
-    report("Reading upstream…", 0.82);
-    let upstream = match crate::git::read_upstream(&root, cancel) {
-        Ok(Some(reading)) => Ok(reading),
-        Ok(None) => return LoadRepoOutcome::Cancelled,
-        Err(err) => Err(err.to_string()),
-    };
-    if is_cancelled() {
-        return LoadRepoOutcome::Cancelled;
-    }
     let review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
     let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
     let (branch_review_oid, branch_merge_base_oid) = branch_diff_endpoints(&root, &base, &review);
@@ -679,7 +670,6 @@ where
         three_dot,
         compare_note,
         compare_error,
-        upstream,
         history,
         review_oid,
         base_oid,
@@ -711,7 +701,6 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         three_dot,
         compare_note,
         compare_error,
-        upstream,
         history,
         review_oid,
         base_oid,
@@ -766,8 +755,6 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         branch_merge_base_oid,
         three_dot,
         compare_note,
-        upstream,
-        git_note: String::new(),
         changes,
         history,
         tree: repo.tree,
@@ -881,6 +868,7 @@ impl crate::ui::ReviewApp {
             .as_ref()
             .is_some_and(|existing| existing.root == root);
         if !same_root {
+            self.git_status = None;
             self.notes.clear();
             self.note_flags.open = false;
             self.pins.clear();

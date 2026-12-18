@@ -70,6 +70,8 @@ pub struct ReviewApp {
     cli_generation: u64,
     git_wait: Option<GitWait>,
     git_generation: u64,
+    /// Last fetch or pull sentence, shown in the status bar.
+    git_status: Option<String>,
     cli_added_path_dir: Option<PathBuf>,
     hover: Option<Hover>,
     code: CodeState,
@@ -251,7 +253,6 @@ struct PreparedRepo {
     three_dot: bool,
     compare_note: String,
     compare_error: Option<String>,
-    upstream: Result<crate::git::UpstreamReading, String>,
     history: CommitHistory,
     review_oid: String,
     base_oid: String,
@@ -533,25 +534,25 @@ struct CliWait {
     rx: mpsc::Receiver<CliUpdate>,
 }
 
-/// A read-only git action. Fetch updates remote-tracking refs. Upstream is a local count.
+/// A git panel action. Fetch updates remote-tracking refs. Pull fast-forwards the checked-out branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum GitReadKind {
     Fetch,
-    Upstream,
+    Pull,
 }
 
 impl GitReadKind {
     fn title(self) -> &'static str {
         match self {
             Self::Fetch => "Fetching",
-            Self::Upstream => "Reading upstream",
+            Self::Pull => "Pulling",
         }
     }
 
     fn detail(self) -> &'static str {
         match self {
             Self::Fetch => "Downloading remote branch tips…",
-            Self::Upstream => "Comparing the checked-out branch…",
+            Self::Pull => "Updating the checked-out branch…",
         }
     }
 }
@@ -568,8 +569,8 @@ enum GitFinish {
     },
     Ready {
         root: PathBuf,
-        upstream: Result<crate::git::UpstreamReading, String>,
-        note: Option<String>,
+        message: String,
+        reload: bool,
     },
 }
 
@@ -907,10 +908,6 @@ struct Session {
     branch_merge_base_oid: Option<String>,
     three_dot: bool,
     compare_note: String,
-    /// Checked-out branch against its remote-tracking ref. A local read.
-    upstream: Result<crate::git::UpstreamReading, String>,
-    /// Last fetch line. Empty until a fetch finishes.
-    git_note: String,
     changes: Vec<ChangedFile>,
     history: CommitHistory,
     tree: TreeNode,

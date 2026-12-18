@@ -13,7 +13,6 @@ use super::FileListMark;
 use super::FileStat;
 use super::compare;
 use super::open_repo;
-use super::read_upstream;
 use super::sum_file_stats;
 
 fn temp_git() -> TempDir {
@@ -1281,17 +1280,6 @@ fn fetch_updates_remote_tracking_refs_and_leaves_the_branch_alone() {
     let before = rev(&local, "refs/heads/main");
     assert_ne!(before, rev(&other, "HEAD"));
     let cancel = AtomicBool::new(false);
-    let reading = read_upstream(&local, &cancel).unwrap().unwrap();
-    assert_eq!(
-        reading,
-        super::UpstreamReading::Tracked {
-            branch: "main".to_owned(),
-            upstream: "origin/main".to_owned(),
-            ahead: super::CommitDistance::Exact(0),
-            behind: super::CommitDistance::Exact(0),
-        }
-    );
-
     git(
         &local,
         &[
@@ -1320,16 +1308,6 @@ fn fetch_updates_remote_tracking_refs_and_leaves_the_branch_alone() {
     assert_eq!(
         config_get(&local, "remote.origin.fetch"),
         "+refs/heads/*:refs/heads/*"
-    );
-    let behind = read_upstream(&local, &cancel).unwrap().unwrap();
-    assert_eq!(
-        behind,
-        super::UpstreamReading::Tracked {
-            branch: "main".to_owned(),
-            upstream: "origin/main".to_owned(),
-            ahead: super::CommitDistance::Exact(0),
-            behind: super::CommitDistance::Exact(1),
-        }
     );
 }
 
@@ -1380,16 +1358,6 @@ fn fetch_reports_a_failed_remote_without_hiding_one_that_succeeded() {
     assert_eq!(fetched.failed.len(), 1);
     assert!(fetched.summary().contains("1 remote failed."));
     assert_eq!(rev(&local, "refs/remotes/origin/main"), rev(&other, "HEAD"));
-    let reading = read_upstream(&local, &cancel).unwrap().unwrap();
-    assert_eq!(
-        reading,
-        super::UpstreamReading::Tracked {
-            branch: "main".to_owned(),
-            upstream: "origin/main".to_owned(),
-            ahead: super::CommitDistance::Exact(0),
-            behind: super::CommitDistance::Exact(1),
-        }
-    );
 }
 
 #[test]
@@ -1420,21 +1388,105 @@ fn cancelled_fetch_does_not_run() {
 }
 
 #[test]
-fn upstream_reading_distinguishes_detached_and_untracked() {
+fn pull_refuses_a_branch_without_upstream_and_a_detached_head() {
     let origin = bare_with_file("one\n");
     let local = clone_of(&origin);
     let cancel = AtomicBool::new(false);
     git(&local, &["switch", "-c", "topic"]);
-    assert_eq!(
-        read_upstream(&local, &cancel).unwrap().unwrap(),
-        super::UpstreamReading::Untracked {
-            branch: "topic".to_owned(),
-        }
+    let untracked = super::pull_upstream(&local, &cancel).unwrap_err();
+    assert!(
+        untracked.to_string().contains("topic has no upstream"),
+        "unexpected error: {untracked}"
     );
     git(&local, &["switch", "--detach", "HEAD"]);
+    let detached = super::pull_upstream(&local, &cancel).unwrap_err();
+    assert!(
+        detached.to_string().contains("Detached HEAD"),
+        "unexpected error: {detached}"
+    );
+}
+
+#[test]
+fn pull_fast_forwards_the_checked_out_branch_and_the_worktree() {
+    let origin = bare_with_file("one\n");
+    let local = clone_of(&origin);
+    let other = clone_of(&origin);
+    fs::write(other.join("file.txt"), "two\n").unwrap();
+    git(&other, &["add", "file.txt"]);
+    git(&other, &["commit", "-m", "two"]);
+    git(&other, &["push"]);
+    git(
+        &local,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/heads/*",
+        ],
+    );
+    let before = rev(&local, "HEAD");
+    let cancel = AtomicBool::new(false);
+    let report = super::pull_upstream(&local, &cancel).unwrap().unwrap();
+    assert!(report.reload);
+    assert_eq!(report.summary, "Pulled origin/main.");
+    assert_ne!(rev(&local, "HEAD"), before);
+    assert_eq!(rev(&local, "HEAD"), rev(&other, "HEAD"));
+    assert_eq!(fs::read_to_string(local.join("file.txt")).unwrap(), "two\n");
     assert_eq!(
-        read_upstream(&local, &cancel).unwrap().unwrap(),
-        super::UpstreamReading::Detached
+        config_get(&local, "remote.origin.fetch"),
+        "+refs/heads/*:refs/heads/*"
+    );
+}
+
+#[test]
+fn pull_leaves_a_dirty_overlapping_file_unchanged() {
+    let origin = bare_with_file("one\n");
+    let local = clone_of(&origin);
+    let other = clone_of(&origin);
+    fs::write(other.join("file.txt"), "two\n").unwrap();
+    git(&other, &["add", "file.txt"]);
+    git(&other, &["commit", "-m", "two"]);
+    git(&other, &["push"]);
+    fs::write(local.join("file.txt"), "dirty\n").unwrap();
+    let before = rev(&local, "HEAD");
+    let cancel = AtomicBool::new(false);
+    let err = super::pull_upstream(&local, &cancel).unwrap_err();
+    let message = err.to_string().to_ascii_lowercase();
+    assert!(
+        message.contains("local changes") || message.contains("overwritten"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(rev(&local, "HEAD"), before);
+    assert_eq!(
+        fs::read_to_string(local.join("file.txt")).unwrap(),
+        "dirty\n"
+    );
+}
+
+#[test]
+fn pull_leaves_a_diverged_branch_and_its_worktree_unchanged() {
+    let origin = bare_with_file("one\n");
+    let local = clone_of(&origin);
+    let other = clone_of(&origin);
+    fs::write(local.join("file.txt"), "local\n").unwrap();
+    git(&local, &["add", "file.txt"]);
+    git(&local, &["commit", "-m", "local"]);
+    fs::write(other.join("file.txt"), "remote\n").unwrap();
+    git(&other, &["add", "file.txt"]);
+    git(&other, &["commit", "-m", "remote"]);
+    git(&other, &["push"]);
+    let before = rev(&local, "HEAD");
+    let cancel = AtomicBool::new(false);
+    let err = super::pull_upstream(&local, &cancel).unwrap_err();
+    assert!(
+        err.to_string()
+            .to_ascii_lowercase()
+            .contains("fast-forward"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(rev(&local, "HEAD"), before);
+    assert_eq!(
+        fs::read_to_string(local.join("file.txt")).unwrap(),
+        "local\n"
     );
 }
 

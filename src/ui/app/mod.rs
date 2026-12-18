@@ -109,6 +109,7 @@ impl super::ReviewApp {
             cli_generation: 0,
             git_wait: None,
             git_generation: 0,
+            git_status: None,
             cli_added_path_dir: None,
             hover: None,
             code: CodeState::default(),
@@ -385,6 +386,9 @@ impl super::ReviewApp {
                         egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)),
                     );
                 } else if let Some(session) = &self.session {
+                    if let Some(status) = &self.git_status {
+                        ui.label(status);
+                    }
                     let trust = session.trust;
                     let truncated = session.tree_truncated;
                     ui.label(&session.compare_note);

@@ -62,7 +62,7 @@ fn run_git_read(
     }
     match kind {
         crate::ui::GitReadKind::Fetch => fetch_then_read(root, cancel, tx, notify),
-        crate::ui::GitReadKind::Upstream => read_upstream_finish(root, cancel, tx, notify),
+        crate::ui::GitReadKind::Pull => pull_then_reload(root, cancel, tx, notify),
     }
 }
 
@@ -85,41 +85,29 @@ fn fetch_then_read(
     if cancel.load(Ordering::Relaxed) {
         return crate::ui::GitFinish::Cancelled;
     }
-    report_git(tx, notify, "Reading upstream…");
-    let note = report.summary();
-    match crate::git::read_upstream(root, cancel) {
-        Ok(Some(reading)) => crate::ui::GitFinish::Ready {
-            root: root.to_path_buf(),
-            upstream: Ok(reading),
-            note: Some(note),
-        },
-        Ok(None) => crate::ui::GitFinish::Cancelled,
-        Err(err) => crate::ui::GitFinish::Ready {
-            root: root.to_path_buf(),
-            upstream: Err(err.to_string()),
-            note: Some(note),
-        },
+    crate::ui::GitFinish::Ready {
+        root: root.to_path_buf(),
+        message: report.summary(),
+        reload: false,
     }
 }
 
-fn read_upstream_finish(
+fn pull_then_reload(
     root: &std::path::Path,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<crate::ui::GitUpdate>,
     notify: &OnceLock<egui::Context>,
 ) -> crate::ui::GitFinish {
-    report_git(tx, notify, "Comparing the checked-out branch…");
-    match crate::git::read_upstream(root, cancel) {
-        Ok(Some(reading)) => crate::ui::GitFinish::Ready {
+    report_git(tx, notify, "Downloading the upstream branch…");
+    match crate::git::pull_upstream(root, cancel) {
+        Ok(Some(report)) => crate::ui::GitFinish::Ready {
             root: root.to_path_buf(),
-            upstream: Ok(reading),
-            note: None,
+            message: report.summary,
+            reload: report.reload,
         },
         Ok(None) => crate::ui::GitFinish::Cancelled,
-        Err(err) => crate::ui::GitFinish::Ready {
-            root: root.to_path_buf(),
-            upstream: Err(err.to_string()),
-            note: None,
+        Err(err) => crate::ui::GitFinish::Failed {
+            message: err.to_string(),
         },
     }
 }
@@ -1795,6 +1783,7 @@ impl crate::ui::ReviewApp {
             return;
         }
         let root = session.root.clone();
+        self.git_status = None;
         if let Some(previous) = self.git_wait.take() {
             previous.cancel.store(true, Ordering::Relaxed);
         }
@@ -1886,22 +1875,26 @@ impl crate::ui::ReviewApp {
     fn apply_git_finish(&mut self, finish: crate::ui::GitFinish) {
         match finish {
             crate::ui::GitFinish::Cancelled => {}
-            crate::ui::GitFinish::Failed { message } => self.error = Some(message),
+            crate::ui::GitFinish::Failed { message } => {
+                self.git_status = None;
+                self.error = Some(message);
+            }
             crate::ui::GitFinish::Ready {
                 root,
-                upstream,
-                note,
+                message,
+                reload,
             } => {
-                let Some(session) = &mut self.session else {
-                    return;
-                };
-                if session.root != root {
+                let same_root = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.root == root);
+                if !same_root {
                     return;
                 }
-                self.error = upstream.as_ref().err().cloned();
-                session.upstream = upstream;
-                if let Some(note) = note {
-                    session.git_note = note;
+                self.error = None;
+                self.git_status = Some(message);
+                if reload {
+                    self.open_input();
                 }
             }
         }
@@ -3147,7 +3140,6 @@ mod tests {
         use std::time::Duration;
         use std::time::Instant;
 
-        use crate::git::UpstreamReading;
         use crate::symbols::SymbolIndex;
         use crate::ui::GitFinish;
         use crate::ui::GitReadKind;
@@ -3172,9 +3164,7 @@ mod tests {
             "file.txt",
             "keep\n",
         ));
-        let session = app.session.as_mut().expect("session");
-        session.upstream = Ok(UpstreamReading::Detached);
-        session.git_note = "keep".to_owned();
+        app.git_status = Some("keep".to_owned());
 
         let (_open_tx, open_rx) = mpsc::channel();
         app.open_wait = Some(OpenWait {
@@ -3186,7 +3176,7 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             rx: open_rx,
         });
-        app.start_git_read(GitReadKind::Upstream);
+        app.start_git_read(GitReadKind::Pull);
         assert!(app.git_wait.is_none());
         assert_eq!(
             app.error.as_deref(),
@@ -3207,17 +3197,13 @@ mod tests {
         });
         tx.send(GitUpdate::Finished(GitFinish::Ready {
             root: dir.to_path_buf(),
-            upstream: Ok(UpstreamReading::Untracked {
-                branch: "other".to_owned(),
-            }),
-            note: Some("Fetched origin.".to_owned()),
+            message: "Fetched origin.".to_owned(),
+            reload: false,
         }))
         .unwrap();
         app.poll_git(&ctx);
-        let session = app.session.as_ref().expect("session");
         assert!(app.git_wait.is_none());
-        assert_eq!(session.upstream, Ok(UpstreamReading::Detached));
-        assert_eq!(session.git_note, "keep");
+        assert_eq!(app.git_status.as_deref(), Some("keep"));
 
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let (_tx, rx) = mpsc::channel::<GitUpdate>();
@@ -3234,7 +3220,7 @@ mod tests {
         assert!(cancel_flag.load(Ordering::Relaxed));
         assert!(app.git_wait.is_none());
         assert!(app.git_generation > 7);
-        assert_eq!(app.session.as_ref().expect("session").git_note, "keep");
+        assert_eq!(app.git_status.as_deref(), Some("keep"));
     }
 
     #[test]
@@ -3242,8 +3228,6 @@ mod tests {
         use std::time::Duration;
         use std::time::Instant;
 
-        use crate::git::CommitDistance;
-        use crate::git::UpstreamReading;
         use crate::ui::GitReadKind;
         use crate::ui::ReviewApp;
 
@@ -3284,17 +3268,7 @@ mod tests {
             }
         }
         assert!(app.error.is_none(), "fetch: {:?}", app.error);
-        let session = app.session.as_ref().expect("session");
-        assert_eq!(
-            session.upstream,
-            Ok(UpstreamReading::Tracked {
-                branch: "main".to_owned(),
-                upstream: "origin/main".to_owned(),
-                ahead: CommitDistance::Exact(0),
-                behind: CommitDistance::Exact(1),
-            })
-        );
-        assert_eq!(session.git_note, "Fetched origin.");
+        assert_eq!(app.git_status.as_deref(), Some("Fetched origin."));
         assert_eq!(
             std::fs::read_to_string(local.join("file.txt")).unwrap(),
             "one\n"

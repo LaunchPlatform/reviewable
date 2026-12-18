@@ -9,12 +9,101 @@ use std::sync::atomic::Ordering;
 
 use super::FetchReport;
 use super::GitError;
-use super::UpstreamReading;
 use super::cli;
 use super::oxide;
 
-/// Stop an ahead/behind walk after this many commits and report [`super::CommitDistance::AtLeast`].
-pub(super) const UPSTREAM_COUNT_CAP: u32 = 10_000;
+/// The checked-out branch and the remote-tracking ref a pull would use.
+pub(super) enum UpstreamSetup {
+    Detached,
+    Untracked {
+        branch: String,
+    },
+    /// `branch.<name>.merge` is not a branch this fetch writes.
+    Unmapped {
+        branch: String,
+        upstream: String,
+    },
+    Ready {
+        remote: String,
+        full: String,
+        display: String,
+    },
+}
+
+/// Result of a fast-forward pull.
+#[derive(Debug)]
+pub(crate) struct PullReport {
+    /// Sentence for the status bar.
+    pub(crate) summary: String,
+    /// The checked-out branch moved, so the open repository should reload.
+    pub(crate) reload: bool,
+}
+
+/// Fetch the upstream remote, then fast-forward the checked-out branch.
+///
+/// The fetch uses the same remote-tracking refspec as [`fetch_remotes`]. The
+/// fast-forward refuses a diverged branch and a dirty worktree, and it does
+/// not create a merge commit. `Ok(None)` means `cancel` was set.
+pub(crate) fn pull_upstream(
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<Option<PullReport>, GitError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let setup = match oxide::upstream_setup(root, cancel) {
+        Ok(setup) => setup,
+        Err(GitError::Cancelled) => return Ok(None),
+        Err(_) if cancel.load(Ordering::Relaxed) => return Ok(None),
+        Err(_) => cli::upstream_setup(root, cancel)?,
+    };
+    let (remote, full, display) = match setup {
+        UpstreamSetup::Detached => {
+            return Err(GitError::Message(
+                "Detached HEAD has no branch to pull.".to_owned(),
+            ));
+        }
+        UpstreamSetup::Untracked { branch } => {
+            return Err(GitError::Message(format!("{branch} has no upstream.")));
+        }
+        UpstreamSetup::Unmapped { branch, upstream } => {
+            return Err(GitError::Message(format!(
+                "{branch} · {upstream} cannot be pulled."
+            )));
+        }
+        UpstreamSetup::Ready {
+            remote,
+            full,
+            display,
+            ..
+        } => (remote, full, display),
+    };
+    if !safe_remote_name(&remote) {
+        return Err(GitError::Message(
+            "Refusing to pull a remote name that cannot be passed safely.".to_owned(),
+        ));
+    }
+    match fetch_one(root, &remote, cancel) {
+        FetchOne::Cancelled => return Ok(None),
+        FetchOne::Failed(message) => return Err(GitError::Message(message)),
+        FetchOne::Gitoxide | FetchOne::Binary => {}
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    match cli::fast_forward(root, &full, cancel) {
+        Ok(true) => Ok(Some(PullReport {
+            summary: format!("Pulled {display}."),
+            reload: true,
+        })),
+        Ok(false) => Ok(Some(PullReport {
+            summary: format!("{display} is up to date."),
+            reload: false,
+        })),
+        Err(GitError::Cancelled) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
 
 /// Download branch tips for every configured remote.
 ///
@@ -94,29 +183,6 @@ fn fetch_one(root: &Path, name: &str, cancel: &AtomicBool) -> FetchOne {
     }
 }
 
-/// Read the checked-out branch against its remote-tracking ref.
-///
-/// `Ok(None)` means `cancel` was set. This does not contact a remote.
-pub(crate) fn read_upstream(
-    root: &Path,
-    cancel: &AtomicBool,
-) -> Result<Option<UpstreamReading>, GitError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(None);
-    }
-    match oxide::upstream(root, cancel) {
-        Ok(reading) => Ok(Some(reading)),
-        Err(GitError::Cancelled) => Ok(None),
-        Err(_) if cancel.load(Ordering::Relaxed) => Ok(None),
-        Err(_) => match cli::upstream(root, cancel) {
-            Ok(reading) => Ok(Some(reading)),
-            Err(GitError::Cancelled) => Ok(None),
-            Err(_) if cancel.load(Ordering::Relaxed) => Ok(None),
-            Err(err) => Err(err),
-        },
-    }
-}
-
 /// Names git will not treat as a flag or a refspec metacharacter.
 pub(super) fn safe_remote_name(name: &str) -> bool {
     let bytes = name.as_bytes();
@@ -155,7 +221,7 @@ pub(super) struct TrackingTip {
 /// Map `branch.<name>.remote` and `branch.<name>.merge` onto the ref fetch writes.
 ///
 /// This does not consult `remote.<name>.fetch`. A refspec that points at
-/// `refs/heads/` must not make the ahead/behind line describe a local branch.
+/// `refs/heads/` must not make a pull fast-forward a different local branch.
 /// `None` means `merge` is not a branch tip we store under `refs/remotes/`.
 pub(super) fn tracking_tip(remote: &str, merge: &str) -> Option<TrackingTip> {
     let short = merge.strip_prefix("refs/heads/")?;

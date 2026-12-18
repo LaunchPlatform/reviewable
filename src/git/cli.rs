@@ -14,21 +14,18 @@ use std::time::Duration;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
-use super::CommitDistance;
 use super::CommitPage;
 use super::CommitSummary;
 use super::DiffRange;
 use super::EMPTY_TREE_SHA1;
 use super::EMPTY_TREE_SHA256;
 use super::GitError;
-use super::UpstreamReading;
 use super::cli_output::parse_name_status_z;
 use super::cli_output::with_numstat;
 use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
 use super::is_empty_tree;
-use super::read::UPSTREAM_COUNT_CAP;
 use super::read::configured_label;
 use super::read::tracking_refspec;
 use super::read::tracking_tip;
@@ -524,10 +521,13 @@ pub(super) fn fetch_remote(root: &Path, name: &str, cancel: &AtomicBool) -> Resu
     Ok(())
 }
 
-pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReading, GitError> {
+pub(super) fn upstream_setup(
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<super::read::UpstreamSetup, GitError> {
     let branch_bytes = run_cancellable(root, &["branch", "--show-current"], cancel)?;
     let Some(branch) = display_ref(&String::from_utf8_lossy(&branch_bytes)) else {
-        return Ok(UpstreamReading::Detached);
+        return Ok(super::read::UpstreamSetup::Detached);
     };
     if !super::read::safe_remote_name(&branch) {
         return Err(GitError::Message(
@@ -537,46 +537,55 @@ pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReadi
     let remote_key = format!("branch.{branch}.remote");
     let merge_key = format!("branch.{branch}.merge");
     let Some(remote) = config_value(root, &remote_key, cancel)? else {
-        return Ok(UpstreamReading::Untracked { branch });
+        return Ok(super::read::UpstreamSetup::Untracked { branch });
     };
     let Some(merge) = config_value(root, &merge_key, cancel)? else {
-        return Ok(UpstreamReading::Untracked { branch });
+        return Ok(super::read::UpstreamSetup::Untracked { branch });
     };
     let Some(tip) = tracking_tip(&remote, &merge) else {
-        return Ok(UpstreamReading::Missing {
+        return Ok(super::read::UpstreamSetup::Unmapped {
             branch,
             upstream: configured_label(&merge),
         });
     };
-    match run_cancellable(
+    Ok(super::read::UpstreamSetup::Ready {
+        remote,
+        full: tip.full,
+        display: tip.display,
+    })
+}
+
+/// Fast-forward `HEAD` to `tracking`. This build of gitoxide cannot update the worktree.
+///
+/// `Ok(true)` means the branch moved. `Ok(false)` means it was already at `tracking`.
+pub(super) fn fast_forward(
+    root: &Path,
+    tracking: &str,
+    cancel: &AtomicBool,
+) -> Result<bool, GitError> {
+    let before = rev_parse(root, "HEAD", cancel)?;
+    run_cancellable(
         root,
         &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
+            "merge",
+            "--ff-only",
+            "--no-edit",
             "--end-of-options",
-            &format!("{}^{{commit}}", tip.full),
+            tracking,
         ],
         cancel,
-    ) {
-        Ok(_) => {}
-        Err(GitError::Cancelled) => return Err(GitError::Cancelled),
-        Err(GitError::Failed { .. }) => {
-            return Ok(UpstreamReading::Missing {
-                branch,
-                upstream: tip.display,
-            });
-        }
-        Err(err) => return Err(err),
-    }
-    let ahead = count_commits(root, "HEAD", &tip.full, cancel)?;
-    let behind = count_commits(root, &tip.full, "HEAD", cancel)?;
-    Ok(UpstreamReading::Tracked {
-        branch,
-        upstream: tip.display,
-        ahead,
-        behind,
-    })
+    )?;
+    let after = rev_parse(root, "HEAD", cancel)?;
+    Ok(before != after)
+}
+
+fn rev_parse(root: &Path, spec: &str, cancel: &AtomicBool) -> Result<String, GitError> {
+    let bytes = run_cancellable(
+        root,
+        &["rev-parse", "--verify", "--end-of-options", spec],
+        cancel,
+    )?;
+    Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
 }
 
 fn config_value(root: &Path, key: &str, cancel: &AtomicBool) -> Result<Option<String>, GitError> {
@@ -586,30 +595,6 @@ fn config_value(root: &Path, key: &str, cancel: &AtomicBool) -> Result<Option<St
         Err(GitError::Failed { code, .. }) if code == "1" => Ok(None),
         Err(err) => Err(err),
     }
-}
-
-fn count_commits(
-    root: &Path,
-    tip: &str,
-    hidden: &str,
-    cancel: &AtomicBool,
-) -> Result<CommitDistance, GitError> {
-    let limit = UPSTREAM_COUNT_CAP.saturating_add(1).to_string();
-    let max_count = format!("--max-count={limit}");
-    let bytes = run_cancellable(
-        root,
-        &[
-            "rev-list",
-            "--count",
-            max_count.as_str(),
-            "--not",
-            hidden,
-            "--end-of-options",
-            tip,
-        ],
-        cancel,
-    )?;
-    parse_distance(String::from_utf8_lossy(&bytes).trim())
 }
 
 fn remote_fetch_url(root: &Path, name: &str, cancel: &AtomicBool) -> Result<String, GitError> {
@@ -641,19 +626,6 @@ fn display_ref(text: &str) -> Option<String> {
     } else {
         Some(name.to_owned())
     }
-}
-
-fn parse_distance(text: &str) -> Result<CommitDistance, GitError> {
-    let value: u64 = text
-        .parse()
-        .map_err(|_| GitError::Message(format!("Could not read commit count from {text:?}.")))?;
-    if value > u64::from(UPSTREAM_COUNT_CAP) {
-        return Ok(CommitDistance::AtLeast(UPSTREAM_COUNT_CAP));
-    }
-    let count = u32::try_from(value).map_err(|_| {
-        GitError::Message(format!("Commit count {value} does not fit in the reading."))
-    })?;
-    Ok(CommitDistance::Exact(count))
 }
 
 /// Run `git` and kill it when `cancel` is set. Stdout and stderr are drained so a

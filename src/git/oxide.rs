@@ -11,18 +11,15 @@ use gix::bstr::ByteSlice;
 use reviewable_model::ObjectHash;
 
 use super::ChangedFile;
-use super::CommitDistance;
 use super::CommitPage;
 use super::CommitSummary;
 use super::DiffRange;
 use super::FileStat;
 use super::GitError;
-use super::UpstreamReading;
 use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
 use super::is_empty_tree;
-use super::read::UPSTREAM_COUNT_CAP;
 use super::read::configured_label;
 use super::read::tracking_refspec;
 use super::read::tracking_tip;
@@ -663,85 +660,45 @@ pub(super) fn fetch_remote(root: &Path, name: &str, cancel: &AtomicBool) -> Resu
     Ok(())
 }
 
-pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReading, GitError> {
+pub(super) fn upstream_setup(
+    root: &Path,
+    cancel: &AtomicBool,
+) -> Result<super::read::UpstreamSetup, GitError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(GitError::Cancelled);
     }
     let repo = open(root)?;
     let Some(full) = repo.head_name().map_err(gix_err)? else {
-        return Ok(UpstreamReading::Detached);
+        return Ok(super::read::UpstreamSetup::Detached);
     };
     let branch = full.shorten().to_string();
     if branch.is_empty() {
-        return Ok(UpstreamReading::Detached);
+        return Ok(super::read::UpstreamSetup::Detached);
     }
     let merge = match repo.branch_remote_ref_name(full.as_ref(), gix::remote::Direction::Fetch) {
-        None => return Ok(UpstreamReading::Untracked { branch }),
+        None => return Ok(super::read::UpstreamSetup::Untracked { branch }),
         Some(Ok(name)) => name.to_string(),
         Some(Err(err)) => return Err(gix_err(err)),
     };
     let remote_name = match repo.branch_remote(bstr(&branch), gix::remote::Direction::Fetch) {
-        None => return Ok(UpstreamReading::Untracked { branch }),
+        None => return Ok(super::read::UpstreamSetup::Untracked { branch }),
         Some(Ok(remote)) => match remote_label(&remote) {
             Some(name) => name,
-            None => return Ok(UpstreamReading::Untracked { branch }),
+            None => return Ok(super::read::UpstreamSetup::Untracked { branch }),
         },
         Some(Err(err)) => return Err(gix_err(err)),
     };
     let Some(tip) = tracking_tip(&remote_name, &merge) else {
-        return Ok(UpstreamReading::Missing {
+        return Ok(super::read::UpstreamSetup::Unmapped {
             branch,
             upstream: configured_label(&merge),
         });
     };
-    let upstream_name = tip.display;
-    let tracking_text = tip.full;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(GitError::Cancelled);
-    }
-    let upstream_id = match repo.rev_parse_single(bstr(&tracking_text)) {
-        Ok(id) => id.detach(),
-        Err(_) => {
-            return Ok(UpstreamReading::Missing {
-                branch,
-                upstream: upstream_name,
-            });
-        }
-    };
-    let local_id = repo.head_id().map_err(gix_err)?.detach();
-    let ahead = commit_distance(&repo, local_id, upstream_id, cancel)?;
-    let behind = commit_distance(&repo, upstream_id, local_id, cancel)?;
-    Ok(UpstreamReading::Tracked {
-        branch,
-        upstream: upstream_name,
-        ahead,
-        behind,
+    Ok(super::read::UpstreamSetup::Ready {
+        remote: remote_name,
+        full: tip.full,
+        display: tip.display,
     })
-}
-
-fn commit_distance(
-    repo: &gix::Repository,
-    tip: gix::ObjectId,
-    hidden: gix::ObjectId,
-    cancel: &AtomicBool,
-) -> Result<CommitDistance, GitError> {
-    let walk = repo
-        .rev_walk([tip])
-        .with_hidden([hidden])
-        .all()
-        .map_err(gix_err)?;
-    let mut count = 0u32;
-    for commit in walk {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(GitError::Cancelled);
-        }
-        commit.map_err(gix_err)?;
-        if count == UPSTREAM_COUNT_CAP {
-            return Ok(CommitDistance::AtLeast(UPSTREAM_COUNT_CAP));
-        }
-        count = count.saturating_add(1);
-    }
-    Ok(CommitDistance::Exact(count))
 }
 
 fn commit_branch_names(
