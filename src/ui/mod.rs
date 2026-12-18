@@ -26,6 +26,7 @@ mod nav;
 mod notes;
 mod progress;
 mod references;
+mod shortcut;
 mod sidebar;
 mod sticky_scope;
 #[cfg(feature = "storybook")]

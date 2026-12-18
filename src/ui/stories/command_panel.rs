@@ -18,6 +18,7 @@ use crate::ui::command_panel::TreeCap;
 use crate::ui::command_panel::ZenGate;
 use crate::ui::command_panel::commands_for;
 use crate::ui::command_panel::show;
+use crate::ui::shortcut::CommandKey;
 
 const GROUP: &str = "Command panel";
 
@@ -169,7 +170,7 @@ impl StoryState for Fixture {
             zen: ZenGate::Off,
             notes: NotesGate::Closed,
         };
-        let commands = commands_for(gates);
+        let commands = commands_for(gates, CommandKey::current(ui.ctx()));
         let props = CommandPanelProps {
             mode: self.state.mode(),
             query: &query,

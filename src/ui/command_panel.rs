@@ -11,6 +11,7 @@ use crate::git::FileStat;
 use super::file_icons::EntryKind;
 use super::file_icons::file_icon;
 use super::file_icons::icon_label;
+use super::shortcut::CommandKey;
 use super::sidebar::added_count_color;
 use super::sidebar::removed_count_color;
 
@@ -293,7 +294,7 @@ impl CommandPanelState {
 }
 
 /// Commands the gates allow, in the order an empty query shows them.
-pub(in crate::ui) fn commands_for(gates: CommandGates) -> Vec<CommandSpec> {
+pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<CommandSpec> {
     let mut commands = Vec::with_capacity(12);
     commands.push(spec(
         CommandId::OpenWorkspace,
@@ -348,13 +349,13 @@ pub(in crate::ui) fn commands_for(gates: CommandGates) -> Vec<CommandSpec> {
             CommandId::FindInFile,
             "Find in file",
             "Search the open file or diff",
-            "Ctrl+F or Cmd+F",
+            key.find(),
         ));
         commands.push(spec(
             CommandId::SearchProject,
             "Search in project",
             "Search across repository files",
-            "Ctrl+Shift+F or Cmd+Shift+F",
+            key.project_search(),
         ));
         match gates.notes {
             NotesGate::Closed => commands.push(spec(
@@ -1312,18 +1313,25 @@ fn paint_footer(
     mode: PanelMode,
 ) {
     ui.add_space(4.0);
-    let message = footer_message(props, rows, mode);
+    let message = footer_message(props, rows, mode, CommandKey::current(ui.ctx()));
     ui.label(egui::RichText::new(message).small().weak());
 }
 
-fn footer_message(props: &CommandPanelProps<'_>, rows: &Rows<'_>, mode: PanelMode) -> String {
+fn footer_message(
+    props: &CommandPanelProps<'_>,
+    rows: &Rows<'_>,
+    mode: PanelMode,
+    key: CommandKey,
+) -> String {
     let hint = match mode {
         PanelMode::Commands => {
             "Up and down to select. Enter runs the command. Tab switches list. Esc closes."
+                .to_owned()
         }
-        PanelMode::Files | PanelMode::Diffs => {
-            "Up and down to select. Enter opens. Ctrl+Enter or Cmd+Enter opens a new tab. Tab switches list. Esc closes."
-        }
+        PanelMode::Files | PanelMode::Diffs => format!(
+            "Up and down to select. Enter opens. {} opens a new tab. Tab switches list. Esc closes.",
+            key.new_tab()
+        ),
     };
     let status = if rows.kind.is_empty() {
         empty_message(props, mode).to_owned()
@@ -1339,7 +1347,7 @@ fn footer_message(props: &CommandPanelProps<'_>, rows: &Rows<'_>, mode: PanelMod
         String::new()
     };
     if status.is_empty() {
-        hint.to_owned()
+        hint
     } else {
         format!("{status} {hint}")
     }
@@ -1364,6 +1372,7 @@ fn empty_message(props: &CommandPanelProps<'_>, mode: PanelMode) -> &'static str
 
 #[cfg(test)]
 mod tests {
+    use super::super::shortcut::CommandKey;
     use super::CommandGates;
     use super::CommandId;
     use super::CommandPanelEvent;
@@ -1441,11 +1450,14 @@ mod tests {
         assert_eq!(forced_mode(">exit"), Some(PanelMode::Commands));
         assert_eq!(forced_mode("main.rs"), None);
         let listed = list_commands(
-            &commands_for(CommandGates {
-                session: SessionGate::Closed,
-                zen: ZenGate::Off,
-                notes: NotesGate::Closed,
-            }),
+            &commands_for(
+                CommandGates {
+                    session: SessionGate::Closed,
+                    zen: ZenGate::Off,
+                    notes: NotesGate::Closed,
+                },
+                CommandKey::Ctrl,
+            ),
             "> exit",
         );
         assert_eq!(listed.rows[0].id, CommandId::Exit);
@@ -1453,11 +1465,14 @@ mod tests {
 
     #[test]
     fn commands_follow_the_open_repository_and_zen_state() {
-        let closed = commands_for(CommandGates {
-            session: SessionGate::Closed,
-            zen: ZenGate::Off,
-            notes: NotesGate::Closed,
-        });
+        let closed = commands_for(
+            CommandGates {
+                session: SessionGate::Closed,
+                zen: ZenGate::Off,
+                notes: NotesGate::Closed,
+            },
+            CommandKey::Ctrl,
+        );
         assert!(
             closed
                 .iter()
@@ -1470,11 +1485,14 @@ mod tests {
                 .all(|command| command.id != CommandId::EnterZen)
         );
 
-        let zen = commands_for(CommandGates {
-            session: SessionGate::Open,
-            zen: ZenGate::On,
-            notes: NotesGate::Closed,
-        });
+        let zen = commands_for(
+            CommandGates {
+                session: SessionGate::Open,
+                zen: ZenGate::On,
+                notes: NotesGate::Closed,
+            },
+            CommandKey::Ctrl,
+        );
         assert!(zen.iter().any(|command| command.id == CommandId::ExitZen));
         assert!(
             zen.iter()
@@ -1482,11 +1500,14 @@ mod tests {
         );
         assert!(zen.iter().all(|command| command.id != CommandId::EnterZen));
 
-        let full = commands_for(CommandGates {
-            session: SessionGate::Open,
-            zen: ZenGate::Fullscreen,
-            notes: NotesGate::Open,
-        });
+        let full = commands_for(
+            CommandGates {
+                session: SessionGate::Open,
+                zen: ZenGate::Fullscreen,
+                notes: NotesGate::Open,
+            },
+            CommandKey::Cmd,
+        );
         assert!(
             full.iter()
                 .any(|command| command.id == CommandId::ExitZenFullscreen)

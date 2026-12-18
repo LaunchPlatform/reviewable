@@ -53,7 +53,10 @@ impl crate::ui::ReviewApp {
             let recent = recent_paths(&self.tabs, self.session.as_ref());
             let files = file_entries(self.session.as_ref());
             let diffs = diff_entries(self.session.as_ref());
-            let commands = crate::ui::command_panel::commands_for(command_gates(self));
+            let commands = crate::ui::command_panel::commands_for(
+                command_gates(self),
+                crate::ui::shortcut::CommandKey::current(ui.ctx()),
+            );
             let tree = if self
                 .session
                 .as_ref()

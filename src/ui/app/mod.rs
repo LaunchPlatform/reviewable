@@ -219,7 +219,10 @@ impl super::ReviewApp {
             }
             if ui
                 .button("Go to")
-                .on_hover_text("Files, diffs, and commands (Ctrl+P or Cmd+P)")
+                .on_hover_text(format!(
+                    "Files, diffs, and commands ({})",
+                    crate::ui::shortcut::CommandKey::current(ui.ctx()).palette()
+                ))
                 .clicked()
             {
                 self.toggle_command_panel(ui.ctx(), super::command_panel::PanelMode::Files);
@@ -240,9 +243,10 @@ impl super::ReviewApp {
                     .selected(zen_active);
                 if ui
                     .add(zen_button)
-                    .on_hover_text(
-                        "Toggle Zen keyboard navigation (H/J/K/L, Tab/Shift+Tab, V, F) — Alt+Z or Ctrl+Shift+Z",
-                    )
+                    .on_hover_text(format!(
+                        "Toggle Zen keyboard navigation (H/J/K/L, Tab/Shift+Tab, V, F) — {}",
+                        crate::ui::shortcut::CommandKey::current(ui.ctx()).zen_toggle()
+                    ))
                     .clicked()
                 {
                     cmds.push(Cmd::ToggleZen);
