@@ -3788,3 +3788,137 @@ fn closing_split_shrinks_deletion_gaps_before_unified() {
         "the last moment of the close should already be at the unified gap, {late_gap} -> {end_gap}"
     );
 }
+
+fn long_gap_diff() -> String {
+    use std::fmt::Write as _;
+    let mut diff = String::from(
+        "\
+@@ -1,63 +1,61 @@
+ keep_a
+-old_1
+-old_2
+-old_3
++new_1
+ keep_b
+",
+    );
+    for n in 0..58 {
+        let _ = writeln!(diff, " line_{n}");
+    }
+    diff
+}
+
+fn paint_wide(ctx: &egui::Context, app: &mut crate::ui::ReviewApp, time: f64) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1280.0, 720.0),
+        )),
+        time: Some(time),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+    output.textures_delta.clear();
+}
+
+fn review_line_top(app: &crate::ui::ReviewApp, line: u32) -> f32 {
+    let viewport = app.code.viewport.expect("viewport");
+    let geom = app
+        .code
+        .geoms
+        .iter()
+        .find(|geom| geom.line_no == Some(line) && geom.side == 1)
+        .or_else(|| {
+            app.code
+                .geoms
+                .iter()
+                .find(|geom| geom.line_no == Some(line))
+        })
+        .unwrap_or_else(|| panic!("review line {line} is not on screen"));
+    geom.rect.top() - viewport.top()
+}
+
+/// The unified scroll area is a different egui id. The last step of the close
+/// is a fraction of a pixel, and that area must still receive the split offset.
+#[test]
+fn closing_split_keeps_a_scrolled_line_when_unified_takes_over() {
+    let mut app = open_file_app();
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "src/lib.rs".to_owned(),
+        crate::diff::parse_unified(&long_gap_diff()),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    let ctx = egui::Context::default();
+    paint_wide(&ctx, &mut app, 0.2);
+    app.diff_mode = crate::ui::DiffMode::Split;
+    let secs = f64::from(super::SPLIT_REVEAL_SECS);
+    paint_wide(&ctx, &mut app, 1.0);
+    paint_wide(&ctx, &mut app, 1.0 + secs + 0.05);
+    {
+        let session = app.session.as_mut().expect("session");
+        session.highlight_line = None;
+        session.scroll_row = Some((50, 50));
+        session.scroll_motion = crate::ui::ScrollMotion::Land { from_top: None };
+        session.scroll_policy = crate::ui::ScrollPolicy::Center;
+    }
+    paint_wide(&ctx, &mut app, 2.0);
+    let offset = app.code.scroll_offset.expect("scrolled split").y;
+    assert!(
+        offset > 200.0,
+        "the land should leave the top of the file, offset {offset}"
+    );
+    let line = app
+        .code
+        .geoms
+        .iter()
+        .find(|geom| geom.side == 1 && geom.line_no.is_some())
+        .and_then(|geom| geom.line_no)
+        .expect("a review line on screen");
+    let parked = review_line_top(&app, line);
+
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    {
+        let session = app.session.as_mut().expect("session");
+        // The mode button remembers where the row sat and lands when the
+        // close finishes. `from_top` is what used to snap the column.
+        session.scroll_row = Some((1, 1));
+        session.scroll_motion = crate::ui::ScrollMotion::Land {
+            from_top: Some(parked),
+        };
+    }
+    let close_at = 2.1;
+    paint_wide(&ctx, &mut app, close_at);
+    paint_wide(&ctx, &mut app, close_at + secs * 0.92);
+    let late = review_line_top(&app, line);
+    paint_wide(&ctx, &mut app, close_at + secs + 0.05);
+    let settled = review_line_top(&app, line);
+    assert!(
+        (late - parked).abs() < 3.0,
+        "the close should keep line {line} put, {parked} -> {late}"
+    );
+    assert!(
+        (settled - late).abs() < 2.0,
+        "unified should take the split offset rather than the old area, {late} -> {settled}"
+    );
+    let unified_offset = app.code.scroll_offset.expect("unified offset").y;
+    assert!(
+        unified_offset > 200.0,
+        "the unified area should stay scrolled, offset {unified_offset}"
+    );
+}
+
+#[test]
+fn a_different_file_does_not_keep_the_closing_reveal() {
+    assert!(super::same_diff_document(
+        "diff:src/lib.rs:split",
+        "diff:src/lib.rs:unified"
+    ));
+    assert!(!super::same_diff_document(
+        "diff:src/lib.rs:split",
+        "diff:src/main.rs:split"
+    ));
+    assert!(!super::same_diff_document(
+        "diff:src/lib.rs:split",
+        "file:src/lib.rs"
+    ));
+}

@@ -84,6 +84,34 @@ pub(super) fn remap_gap_scroll(
     (to_y + past).max(0.0)
 }
 
+/// Where `offset_y` sits once split rows become the unified document.
+///
+/// `from_layout` is the split document the offset was measured in. A review
+/// line maps to that same line. A deletion gap maps to the top of the next
+/// review line, which is where the gap disappears. A note maps by its key,
+/// because a note on a pure deletion hangs under that deletion in the split
+/// and under the following line once the deletion is gone.
+pub(super) fn remap_onto_unified(
+    offset_y: f32,
+    from_layout: &ViewerLayout,
+    unified: &ViewerLayout,
+    rows: &[SplitRow],
+) -> f32 {
+    if !offset_y.is_finite() || offset_y <= 0.0 {
+        return 0.0;
+    }
+    for placed in &from_layout.strips {
+        let height = placed.height.max(0.0);
+        let next = placed.y + height;
+        if height > f32::EPSILON && offset_y < next {
+            let fraction = ((offset_y - placed.y) / height).clamp(0.0, 1.0);
+            return unified_point(placed.strip, fraction, rows, unified);
+        }
+    }
+    let past = offset_y - from_layout.height;
+    (unified.height + past).max(0.0)
+}
+
 /// `Some` when the remap would move the viewport by more than a sliver.
 pub(super) fn changed_scroll_y(
     offset_y: f32,
@@ -117,6 +145,39 @@ fn height_in_reveal(
     gap_row_height(painted / to_reveal, from_reveal)
 }
 
+fn unified_point(strip: Strip, fraction: f32, rows: &[SplitRow], unified: &ViewerLayout) -> f32 {
+    match strip {
+        Strip::Code { row, .. } => {
+            let review = rows
+                .iter()
+                .take(row)
+                .filter(|row| !is_deletion_gap(row))
+                .count();
+            let fraction = if rows.get(row).is_some_and(is_deletion_gap) {
+                0.0
+            } else {
+                fraction
+            };
+            code_point(unified, review, fraction).unwrap_or(unified.height)
+        }
+        Strip::Block { key, .. } => block_point(unified, key, fraction).unwrap_or(unified.height),
+    }
+}
+
+fn code_point(layout: &ViewerLayout, row: usize, fraction: f32) -> Option<f32> {
+    layout.strips.iter().find_map(|placed| match placed.strip {
+        Strip::Code { row: found, .. } if found == row => {
+            Some(placed.y + fraction * placed.height.max(0.0))
+        }
+        _ => None,
+    })
+}
+
+fn block_point(layout: &ViewerLayout, key: u64, fraction: f32) -> Option<f32> {
+    let placed = layout.strip_for_key(key)?;
+    Some(placed.y + fraction * placed.height.max(0.0))
+}
+
 fn unit_reveal(reveal: f32) -> f32 {
     if reveal.is_finite() {
         reveal.clamp(0.0, 1.0)
@@ -130,6 +191,7 @@ mod tests {
     use super::changed_scroll_y;
     use super::is_deletion_gap;
     use super::remap_gap_scroll;
+    use super::remap_onto_unified;
     use super::row_height_at;
     use crate::diff::parse_unified;
     use crate::diff::unified_model;
@@ -247,5 +309,71 @@ mod tests {
         );
         let unchanged = changed_scroll_y(0.0, 1.0, 0.4, &mid, rows);
         assert!(unchanged.is_none(), "the top of the file does not scroll");
+    }
+
+    #[test]
+    fn a_note_on_a_deletion_does_not_shift_the_following_line() {
+        let parsed = parse_unified(
+            "\
+@@ -1,4 +1,2 @@
+ keep_a
+-old_1
+-old_2
+ keep_b
+",
+        );
+        let rows = &parsed.rows;
+        let note = crate::ui::viewer::LineAttachment {
+            side: 0,
+            end_line: 3,
+            file_level: false,
+            lines: crate::shell::LineOrigin::Base,
+            order: 0,
+            key: 7,
+            editing: false,
+            body_lines: 6,
+            question: false,
+        };
+        let attachments = [note];
+        let open = layout_rows(
+            &map_split(rows),
+            &attachments,
+            |row| row_height_at(rows, 1.0, row, ROW_H),
+            crate::ui::viewer::review_block_height,
+        );
+        let unified = unified_model(&parsed.lines);
+        let review = layout_document(
+            &map_unified_model(&unified),
+            &attachments,
+            ROW_H,
+            crate::ui::viewer::review_block_height,
+        );
+        let keep_b = rows
+            .iter()
+            .position(|row| row.right_text.as_deref() == Some("keep_b"))
+            .expect("keep_b");
+        let closed = layout_rows(
+            &map_split(rows),
+            &attachments,
+            |row| row_height_at(rows, 0.0, row, ROW_H),
+            crate::ui::viewer::review_block_height,
+        );
+        let open_y = code_y(&open, keep_b);
+        let closed_y = code_y(&closed, keep_b);
+        let review_row = rows
+            .iter()
+            .take(keep_b)
+            .filter(|row| !is_deletion_gap(row))
+            .count();
+        let review_y = code_y(&review, review_row);
+        assert!(
+            closed_y > review_y + ROW_H,
+            "a closed split still hangs the note above the next line, {closed_y} vs {review_y}"
+        );
+        let landed = remap_onto_unified(open_y, &open, &review, rows);
+        assert!(
+            (landed - review_y).abs() < 0.01,
+            "the following line should land on its unified row, {landed} vs {review_y}"
+        );
     }
 }

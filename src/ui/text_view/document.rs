@@ -228,74 +228,8 @@ pub(super) fn scroll_document(
     // `.id_salt` stores `IdSalt::new(salt)`, and `Id::with` hashes that salt
     // again. Load with the same double hash so the offset we set is this area.
     let scroll_id = ui.make_persistent_id(egui::IdSalt::new(salt));
-    let mut area = egui::ScrollArea::both()
-        .id_salt(salt)
-        .auto_shrink([false, false]);
-    if scroll.horizontal == HorizontalScroll::Start {
-        let y = egui::scroll_area::State::load(ui.ctx(), scroll_id)
-            .map_or(0.0, |state| state.unclamped_offset().y);
-        area = area.scroll_offset(egui::vec2(0.0, y));
-    }
     let instant = scroll.jump.is_some_and(|req| req.motion.instant());
-    let gap_y = scroll.gap_y.filter(|y| y.is_finite());
-    let overlays: Vec<egui::Rect> = wheel
-        .hover_bar
-        .into_iter()
-        .chain(wheel.sticky.into_iter().flatten())
-        .collect();
-    if instant && let Some(req) = scroll.jump {
-        // Drop a leftover ease on this scroll area, then open at the row.
-        let mut offset = land_scroll_offset(ui, scroll_id, layout, req, scroll.horizontal);
-        if matches!(req.motion, crate::ui::ScrollMotion::Hold)
-            && let Some(y) = gap_y
-        {
-            // Hold keeps the pixel offset. The gap remap is that offset in
-            // this frame's row heights, which is where the same line sits.
-            offset.y = y;
-        }
-        ui.ctx().data_mut(|data| {
-            data.remove::<egui::scroll_area::State>(scroll_id);
-        });
-        area = area.scroll_offset(offset);
-        ui.ctx().input_mut(|input| {
-            input.smooth_scroll_delta = egui::Vec2::ZERO;
-        });
-    } else if let Some(crate::ui::PendingMinimapScroll::Fraction(fraction)) = scroll.minimap {
-        let viewport_h = wheel
-            .prior_viewport
-            .map_or_else(|| ui.available_height(), |rect| rect.height())
-            .max(1.0);
-        let max_y = (layout.height - viewport_h).max(0.0);
-        let doc_y = document_y_for_fraction(layout, scroll.total_rows, fraction);
-        let target_y = (doc_y - viewport_h * 0.5).clamp(0.0, max_y);
-        let current_x = if scroll.horizontal == HorizontalScroll::Start {
-            0.0
-        } else {
-            egui::scroll_area::State::load(ui.ctx(), scroll_id)
-                .map_or(0.0, |state| state.unclamped_offset().x)
-        };
-        area = area
-            .animated(false)
-            .scroll_offset(egui::vec2(current_x, target_y));
-    } else if let Some(y) = gap_y {
-        let current_x = if scroll.horizontal == HorizontalScroll::Start {
-            0.0
-        } else {
-            egui::scroll_area::State::load(ui.ctx(), scroll_id)
-                .map_or(0.0, |state| state.unclamped_offset().x)
-        };
-        area = area.scroll_offset(egui::vec2(current_x, y));
-    } else if let Some(mut next) =
-        toolbar_scroll_offset(ui, scroll_id, &overlays, wheel.prior_viewport)
-    {
-        if scroll.horizontal == HorizontalScroll::Start {
-            next.x = 0.0;
-        }
-        area = area.scroll_offset(next);
-        ui.ctx().input_mut(|input| {
-            input.smooth_scroll_delta = egui::Vec2::ZERO;
-        });
-    }
+    let area = aim_document_scroll(ui, salt, scroll_id, layout, scroll, &wheel);
     let mut hit = None;
     let output = area.show_viewport(ui, |ui, viewport| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -334,6 +268,89 @@ pub(super) fn scroll_document(
         Some(output.inner_rect),
         Some(output.state.unclamped_offset()),
     )
+}
+
+fn aim_document_scroll(
+    ui: &mut egui::Ui,
+    salt: &str,
+    scroll_id: egui::Id,
+    layout: &crate::ui::viewer::ViewerLayout,
+    scroll: DocumentScroll,
+    wheel: &CodeWheel,
+) -> egui::ScrollArea {
+    let mut area = egui::ScrollArea::both()
+        .id_salt(salt)
+        .auto_shrink([false, false]);
+    if scroll.horizontal == HorizontalScroll::Start {
+        let y = egui::scroll_area::State::load(ui.ctx(), scroll_id)
+            .map_or(0.0, |state| state.unclamped_offset().y);
+        area = area.scroll_offset(egui::vec2(0.0, y));
+    }
+    let instant = scroll.jump.is_some_and(|req| req.motion.instant());
+    let gap_y = scroll.gap_y.filter(|y| y.is_finite());
+    let overlays: Vec<egui::Rect> = wheel
+        .hover_bar
+        .into_iter()
+        .chain(wheel.sticky.into_iter().flatten())
+        .collect();
+    if instant && let Some(req) = scroll.jump {
+        // Drop a leftover ease on this scroll area, then open at the row.
+        let carried = gap_y.filter(|_| {
+            matches!(
+                req.motion,
+                crate::ui::ScrollMotion::Hold | crate::ui::ScrollMotion::Land { from_top: None }
+            )
+        });
+        let offset = land_scroll_offset(ui, scroll_id, layout, req, scroll.horizontal, carried);
+        ui.ctx().data_mut(|data| {
+            data.remove::<egui::scroll_area::State>(scroll_id);
+        });
+        area = area.scroll_offset(offset);
+        ui.ctx().input_mut(|input| {
+            input.smooth_scroll_delta = egui::Vec2::ZERO;
+        });
+    } else if let Some(crate::ui::PendingMinimapScroll::Fraction(fraction)) = scroll.minimap {
+        let viewport_h = wheel
+            .prior_viewport
+            .map_or_else(|| ui.available_height(), |rect| rect.height())
+            .max(1.0);
+        let max_y = (layout.height - viewport_h).max(0.0);
+        let doc_y = document_y_for_fraction(layout, scroll.total_rows, fraction);
+        let target_y = (doc_y - viewport_h * 0.5).clamp(0.0, max_y);
+        let current_x = scroll_x(ui, scroll_id, scroll.horizontal);
+        area = area
+            .animated(false)
+            .scroll_offset(egui::vec2(current_x, target_y));
+    } else if let Some(y) = gap_y {
+        let current_x = scroll_x(ui, scroll_id, scroll.horizontal);
+        // A jump started while the rows were still full height stored a pixel
+        // target on this scroll area. The rows keep shrinking, so that target
+        // is a dead position and would pull the column back down.
+        ui.ctx().data_mut(|data| {
+            data.remove::<egui::scroll_area::State>(scroll_id);
+        });
+        area = area.scroll_offset(egui::vec2(current_x, y));
+    } else if let Some(mut next) =
+        toolbar_scroll_offset(ui, scroll_id, &overlays, wheel.prior_viewport)
+    {
+        if scroll.horizontal == HorizontalScroll::Start {
+            next.x = 0.0;
+        }
+        area = area.scroll_offset(next);
+        ui.ctx().input_mut(|input| {
+            input.smooth_scroll_delta = egui::Vec2::ZERO;
+        });
+    }
+    area
+}
+
+fn scroll_x(ui: &egui::Ui, scroll_id: egui::Id, horizontal: HorizontalScroll) -> f32 {
+    if horizontal == HorizontalScroll::Start {
+        0.0
+    } else {
+        egui::scroll_area::State::load(ui.ctx(), scroll_id)
+            .map_or(0.0, |state| state.unclamped_offset().x)
+    }
 }
 
 pub(super) fn remember_scroll(
@@ -535,14 +552,21 @@ fn land_scroll_offset(
     layout: &crate::ui::viewer::ViewerLayout,
     req: crate::ui::ScrollRequest,
     horizontal: HorizontalScroll,
+    carried_y: Option<f32>,
 ) -> egui::Vec2 {
-    let current = egui::scroll_area::State::load(ui.ctx(), scroll_id)
+    let mut current = egui::scroll_area::State::load(ui.ctx(), scroll_id)
         .map_or(egui::Vec2::ZERO, |state| state.unclamped_offset());
     let x = if horizontal == HorizontalScroll::Start {
         0.0
     } else {
         current.x
     };
+    // The unified scroll area does not have the split offset. A hold, or a
+    // land that checks whether the row is already visible, starts from the
+    // offset the close just computed.
+    if let Some(y) = carried_y.filter(|y| y.is_finite()) {
+        current.y = y;
+    }
     let from_top = match req.motion {
         crate::ui::ScrollMotion::Hold => return egui::vec2(x, current.y),
         crate::ui::ScrollMotion::Land { from_top } => from_top,

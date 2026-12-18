@@ -492,6 +492,20 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     paint_center_body(ui, session, paint_mode, hunk_at, hunk_index, cmds, &mut env)
 }
 
+/// Split and unified of one path are the same document. Anything else is not.
+fn same_diff_document(prev: &str, next: &str) -> bool {
+    match (diff_document_path(prev), diff_document_path(next)) {
+        (Some(prev), Some(next)) => prev == next,
+        _ => false,
+    }
+}
+
+fn diff_document_path(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("diff:")?;
+    rest.strip_suffix(":split")
+        .or_else(|| rest.strip_suffix(":unified"))
+}
+
 /// Layout to paint, and how far the left pane is open.
 ///
 /// `stored` of `None` is the resting width for `draw_mode`. A stored value
@@ -523,6 +537,11 @@ fn clear_closed_center(ui: &mut egui::Ui, code: &mut CodeState) {
 fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut Option<usize>) {
     if code.view_key == drawn {
         return;
+    }
+    // The close finishes by renaming this key from split to unified. That frame
+    // still needs the reveal to copy the split offset. A different file does not.
+    if !same_diff_document(&code.view_key, &drawn) {
+        code.gap_close_reveal = None;
     }
     code.view_key = drawn;
     code.selection = None;
@@ -920,14 +939,7 @@ pub(super) fn show_diff(
 ) -> Option<IdentHit> {
     let split = diff_layout == crate::diff::DiffLayout::Split;
     let unified = (!split).then_some(&cache.unified);
-    if let Some(model) = unified {
-        let stale = env
-            .open_deletion
-            .is_some_and(|index| model.marks.get(index).is_none());
-        if stale {
-            *env.open_deletion = None;
-        }
-    }
+    clear_stale_deletion(unified, env);
     env.gutter_extra = deletions::review_gutter_inset(
         deletion_gutter_extra(ui, &cache.unified),
         split.then_some(env.split_reveal),
@@ -1018,6 +1030,18 @@ pub(super) fn show_diff(
     hit
 }
 
+fn clear_stale_deletion(unified: Option<&crate::diff::UnifiedModel>, env: &mut PaintEnv<'_>) {
+    let Some(model) = unified else {
+        return;
+    };
+    let stale = env
+        .open_deletion
+        .is_some_and(|index| model.marks.get(index).is_none());
+    if stale {
+        *env.open_deletion = None;
+    }
+}
+
 fn gap_scroll_y(
     env: &mut PaintEnv<'_>,
     path: &str,
@@ -1028,7 +1052,7 @@ fn gap_scroll_y(
 ) -> Option<f32> {
     match kind {
         super::LayoutKind::Split => gap_scroll_split(env, &parsed.rows, layout),
-        super::LayoutKind::Unified => gap_scroll_unified(env, path, parsed, cache),
+        super::LayoutKind::Unified => gap_scroll_unified(env, path, parsed, cache, layout),
         super::LayoutKind::File | super::LayoutKind::LooseNotes => None,
     }
 }
@@ -1056,32 +1080,40 @@ fn gap_scroll_split(
     gap_close::changed_scroll_y(offset_y, previous, reveal, layout, rows)
 }
 
-/// Maps the last split offset onto unified rows once the pane has finished closing.
+/// Maps the last split offset onto the unified scroll area.
+///
+/// Split and unified are different scroll areas. The last step of the close is
+/// often well under a pixel, but the unified area still has whatever offset it
+/// had the last time it was shown. Always publish the split offset, in unified
+/// rows, so that area does not jump back.
 fn gap_scroll_unified(
     env: &mut PaintEnv<'_>,
     path: &str,
     parsed: &ParsedDiff,
     cache: &super::DiffCache,
+    unified: &super::viewer::ViewerLayout,
 ) -> Option<f32> {
     let previous = env.code.gap_close_reveal.take()?;
-    if gap_motion_lands(env) || previous <= f32::EPSILON {
-        return None;
-    }
     let offset_y = env.code.scroll_offset.map_or(0.0, |offset| offset.y);
     let attachments =
         crate::ui::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
-    let closed = crate::ui::viewer::layout_rows(
+    let from = crate::ui::viewer::layout_rows(
         &cache.mapped_split,
         &attachments,
         |row| {
             let full = env
                 .wrap
                 .row_height(wrap::WrapLines::Split(&parsed.rows), row);
-            gap_close::row_height_at(&parsed.rows, 0.0, row, full)
+            gap_close::row_height_at(&parsed.rows, previous, row, full)
         },
         crate::ui::viewer::review_block_height,
     );
-    gap_close::changed_scroll_y(offset_y, previous, 0.0, &closed, &parsed.rows)
+    Some(gap_close::remap_onto_unified(
+        offset_y,
+        &from,
+        unified,
+        &parsed.rows,
+    ))
 }
 
 #[expect(
@@ -1185,13 +1217,7 @@ pub(super) fn show_file(
     let total_rows = lines.len();
     env.code.gap_close_reveal = None;
     let salt = format!("file:{}:{path}", env.tab_id);
-    let available = ui.available_rect_before_wrap();
-    let (full_rect, code_rect, map_rect) = if total_rows == 0 {
-        (available, available, None)
-    } else {
-        let map_w = super::minimap::widget_width(super::minimap::MinimapMode::Single);
-        split_code_and_minimap(available, map_w)
-    };
+    let (full_rect, code_rect, map_rect) = file_pane_rects(ui, total_rows);
     env.wrap = file_wrap(ui, env.line_wrap, code_rect.width());
     let layout = note_layout(
         center_id,
@@ -1284,6 +1310,19 @@ pub(super) fn show_file(
     }
     ui.advance_cursor_after_rect(full_rect);
     hit
+}
+
+fn file_pane_rects(
+    ui: &egui::Ui,
+    total_rows: usize,
+) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
+    let available = ui.available_rect_before_wrap();
+    if total_rows == 0 {
+        (available, available, None)
+    } else {
+        let map_w = super::minimap::widget_width(super::minimap::MinimapMode::Single);
+        split_code_and_minimap(available, map_w)
+    }
 }
 
 fn split_code_and_minimap(
