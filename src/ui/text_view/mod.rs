@@ -573,7 +573,15 @@ fn update_diff_viewport(
                     crate::ui::sticky_scope::pin_layer_id(ui.scope_id().with(side)),
                 )
             });
-            paint_split_focus(ui, viewport, frame.pane(side), pin);
+            let focused = frame.pane(side);
+            let other = frame.pane(1 - side);
+            paint_split_focus(
+                ui,
+                focus_clip_rect(viewport, focused, other),
+                viewport,
+                focused,
+                pin,
+            );
         }
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
@@ -629,8 +637,20 @@ fn paint_split_grip(
     }
 }
 
+/// Clip that lets the outside stroke enter the split gap and stops it at the other pane.
+fn focus_clip_rect(viewport: egui::Rect, focused: egui::Rect, other: egui::Rect) -> egui::Rect {
+    let mut clip = viewport;
+    if focused.center().x <= other.center().x {
+        clip.max.x = clip.max.x.min(other.left());
+    } else {
+        clip.min.x = clip.min.x.max(other.right());
+    }
+    clip
+}
+
 fn paint_split_focus(
     ui: &egui::Ui,
+    clip: egui::Rect,
     viewport: egui::Rect,
     pane_rect: egui::Rect,
     pin: Option<(egui::Rect, egui::LayerId)>,
@@ -639,12 +659,12 @@ fn paint_split_focus(
     // foreground layer would also paint across that HUD, because the pin area
     // is kept above it. Redraw only the band the pin covers.
     let frame = focus_frame_rect(pane_rect, viewport);
-    let panel = ui.painter().with_clip_rect(viewport);
+    let panel = ui.painter().with_clip_rect(clip);
     paint_focus_strokes(&panel, frame);
     let Some((pin_rect, layer)) = pin else {
         return;
     };
-    let visual = frame.expand(FOCUS_GLOW).intersect(viewport);
+    let visual = frame.expand(FOCUS_GLOW).intersect(clip);
     let band = egui::Rect::from_x_y_ranges(visual.x_range(), pin_rect.y_range());
     let painter = ui.ctx().layer_painter(layer).with_clip_rect(band);
     paint_focus_strokes(&painter, frame);
@@ -652,15 +672,13 @@ fn paint_split_focus(
 
 /// Rectangle whose outside stroke is the focus frame.
 ///
-/// The stroke sits in the split gap when that gap has room, so it does not
-/// cross the gutter marks. A pane edge that is flush with the viewport keeps
-/// the stroke in the empty padding before those marks. The other edges use the
-/// same outside stroke and fall back into the pane only far enough to stay
-/// visible when the viewport clips them.
+/// The stroke sits in the split gap, and the painter clips it at the other
+/// pane so a narrow gap cannot carry it onto that pane's marks. A pane edge
+/// that is flush with the viewport keeps the stroke in the empty padding
+/// before those marks. The other edges use the same outside stroke and fall
+/// back into the pane only far enough to stay visible when the viewport clips
+/// them.
 fn focus_frame_rect(pane: egui::Rect, viewport: egui::Rect) -> egui::Rect {
-    if pane.width() < FOCUS_GLOW * 2.0 + 8.0 || pane.height() < FOCUS_GLOW * 2.0 + 8.0 {
-        return pane;
-    }
     let pull = |room: f32, max_inward: f32| {
         let short = FOCUS_GLOW - room;
         if short <= 0.5 {
@@ -672,16 +690,27 @@ fn focus_frame_rect(pane: egui::Rect, viewport: egui::Rect) -> egui::Rect {
     // Leave the bright line short of the mark origin, with room for a glyph
     // that paints a little left of its cell.
     let mark_clearance = (GUTTER_MARK_X - FOCUS_LINE).max(0.0);
+    let mut left = pull(pane.left() - viewport.left(), mark_clearance);
+    let mut right = pull(viewport.right() - pane.right(), FOCUS_GLOW);
+    let mut top = pull(pane.top() - viewport.top(), FOCUS_GLOW);
+    let mut bottom = pull(viewport.bottom() - pane.bottom(), FOCUS_GLOW);
+    fit_pulls(&mut left, &mut right, pane.width());
+    fit_pulls(&mut top, &mut bottom, pane.height());
     egui::Rect::from_min_max(
-        egui::pos2(
-            pane.left() + pull(pane.left() - viewport.left(), mark_clearance),
-            pane.top() + pull(pane.top() - viewport.top(), FOCUS_GLOW),
-        ),
-        egui::pos2(
-            pane.right() - pull(viewport.right() - pane.right(), FOCUS_GLOW),
-            pane.bottom() - pull(viewport.bottom() - pane.bottom(), FOCUS_GLOW),
-        ),
+        egui::pos2(pane.left() + left, pane.top() + top),
+        egui::pos2(pane.right() - right, pane.bottom() - bottom),
     )
+}
+
+/// Shrink opposing pulls so a short pane still keeps a positive frame.
+fn fit_pulls(start: &mut f32, end: &mut f32, size: f32) {
+    let room = (size - 1.0).max(0.0);
+    let total = *start + *end;
+    if total > room && total > 0.0 {
+        let scale = room / total;
+        *start *= scale;
+        *end *= scale;
+    }
 }
 
 fn paint_focus_strokes(painter: &egui::Painter, frame: egui::Rect) {

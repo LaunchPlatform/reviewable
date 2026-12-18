@@ -3410,11 +3410,6 @@ fn split_focus_frame_stays_off_the_gutter_marks() {
     assert!((left_frame.top() - (left.top() + super::FOCUS_GLOW)).abs() < 0.01);
     assert!((left_frame.bottom() - (left.bottom() - super::FOCUS_GLOW)).abs() < 0.01);
 
-    let narrow = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(6.0, 6.0));
-    let kept = super::focus_frame_rect(narrow, narrow);
-    assert!(kept.width() > 0.0 && kept.height() > 0.0);
-    assert!((kept.left() - narrow.left()).abs() < 0.01);
-
     let ctx = egui::Context::default();
     let input = egui::RawInput {
         screen_rect: Some(viewport),
@@ -3447,4 +3442,87 @@ fn split_focus_frame_stays_off_the_gutter_marks() {
         }
     });
     output.drop_without_applying_deltas();
+}
+
+#[test]
+fn split_focus_stroke_stays_outside_and_inside_the_gap() {
+    let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+    let right = super::split_pane_rect(viewport, 0.5, 1);
+    let right_frame = super::focus_frame_rect(right, viewport);
+
+    let narrow = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(6.0, 6.0));
+    let kept = super::focus_frame_rect(narrow, narrow);
+    assert!(kept.width() > 0.0 && kept.height() > 0.0);
+    assert!(kept.left() > narrow.left());
+    assert!(kept.left() < narrow.left() + super::GUTTER_MARK_X);
+    assert!(kept.left() - super::FOCUS_LINE <= narrow.left() + 0.01);
+
+    // While the split is opening, the gap is narrower than the glow. The clip
+    // stops at the other pane, so the stroke cannot reach that pane's marks.
+    let columns = super::split_columns(viewport.width(), 0.5, 0.04);
+    let opening = super::PaneFrame::split_gap(viewport, columns.left, columns.gap);
+    let opening_left = opening.pane(0);
+    let opening_right = opening.pane(1);
+    let right_clip = super::focus_clip_rect(viewport, opening_right, opening_left);
+    assert!(
+        right_clip.left() + 0.01 >= opening_left.right(),
+        "opening clip {} enters the left pane",
+        right_clip.left()
+    );
+    let left_clip = super::focus_clip_rect(viewport, opening_left, opening_right);
+    assert!(
+        left_clip.right() <= opening_right.left() + 0.01,
+        "opening clip {} enters the right pane",
+        left_clip.right()
+    );
+    let opening_frame = super::focus_frame_rect(opening_right, viewport);
+    assert!(
+        opening_frame.left() - super::FOCUS_GLOW < opening_left.right(),
+        "this reveal should be the case where the unclipped glow crosses the gap"
+    );
+
+    let ctx = egui::Context::default();
+    let painted = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(viewport),
+            ..Default::default()
+        },
+        |ui| {
+            super::paint_focus_strokes(ui.painter(), right_frame);
+        },
+    );
+    let mut strokes = Vec::new();
+    for clipped in &painted.shapes {
+        collect_focus_strokes(&clipped.shape, &mut strokes);
+    }
+    painted.drop_without_applying_deltas();
+    assert_eq!(strokes.len(), 2, "glow and bright line");
+    for (rect, width, kind) in strokes {
+        assert_eq!(kind, egui::StrokeKind::Outside);
+        assert!(
+            (rect.left() - right_frame.left()).abs() < 0.01,
+            "stroke rect left {}",
+            rect.left()
+        );
+        let mark = right.left() + super::GUTTER_MARK_X;
+        assert!(
+            rect.left() <= mark + 0.01,
+            "outside stroke of width {width} ends at {}, mark at {mark}",
+            rect.left()
+        );
+    }
+}
+
+fn collect_focus_strokes(shape: &egui::Shape, out: &mut Vec<(egui::Rect, f32, egui::StrokeKind)>) {
+    match shape {
+        egui::Shape::Rect(rect) if rect.stroke.width > 0.0 => {
+            out.push((rect.rect, rect.stroke.width, rect.stroke_kind));
+        }
+        egui::Shape::Vec(list) => {
+            for item in list {
+                collect_focus_strokes(item, out);
+            }
+        }
+        _ => {}
+    }
 }
