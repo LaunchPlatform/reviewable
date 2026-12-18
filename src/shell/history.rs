@@ -5,6 +5,8 @@ pub(crate) enum ViewKind {
     None,
     Diff,
     File,
+    /// The settings page. It is not a file, and it fills the editor tab.
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +43,14 @@ impl ViewSnapshot {
             hunk_at: 0,
             hunk_index: None,
             address: String::new(),
+        }
+    }
+
+    /// The settings page, shown as its own editor tab.
+    pub(crate) fn settings() -> Self {
+        Self {
+            kind: ViewKind::Settings,
+            ..Self::blank()
         }
     }
 
@@ -92,6 +102,9 @@ impl TabHistory {
 
 /// Label for one history row: the symbol when the snapshot has one, then the file and line.
 pub(crate) fn history_label(view: &ViewSnapshot) -> String {
+    if view.kind == ViewKind::Settings {
+        return "Settings".to_owned();
+    }
     if view.kind == ViewKind::None || view.path.is_empty() {
         return "New tab".to_owned();
     }
@@ -294,5 +307,6 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
         ViewKind::Diff => format!("{name} diff"),
         ViewKind::File => name.to_owned(),
         ViewKind::None => "New tab".to_owned(),
+        ViewKind::Settings => "Settings".to_owned(),
     }
 }

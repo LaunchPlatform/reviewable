@@ -248,7 +248,7 @@ impl super::ReviewApp {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
-                cmds.push(Cmd::ToggleSettings);
+                cmds.push(Cmd::OpenSettings);
             }
             if self.session.is_some() {
                 let zen_active = self.nav_mode == super::NavMode::Zen;
@@ -1110,6 +1110,10 @@ impl super::ReviewApp {
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
     ) -> (Option<super::IdentHit>, Option<String>) {
+        if self.settings_tab_active() {
+            self.paint_settings_column(ui, rect, cmds);
+            return (None, None);
+        }
         let mut mode = self.diff_mode;
         let mut hit = None;
         let mut divider = None;
@@ -1201,6 +1205,14 @@ impl super::ReviewApp {
         });
         self.keep_split_layout(mode, divider, track);
         (hit, editor_symbol)
+    }
+
+    /// The settings tab fills the center column, including the tab strip in Zen Fullscreen.
+    fn paint_settings_column(&mut self, ui: &mut egui::Ui, rect: egui::Rect, cmds: &mut Vec<Cmd>) {
+        column_ui(ui, rect, "col-center", |ui| {
+            events::tab_bar(ui, &self.tabs, cmds);
+            events::settings_page(ui, &self.preferences, cmds);
+        });
     }
 
     fn keep_split_layout(
@@ -1328,7 +1340,6 @@ impl super::ReviewApp {
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
         }
-        events::settings_window(ui, &self.preferences, cmds);
         if self.note_flags.open {
             events::notes_window(ui, &self.notes, cmds);
         }

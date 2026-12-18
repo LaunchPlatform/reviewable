@@ -1,4 +1,4 @@
-//! Settings window stories.
+//! Settings page stories. The page fills the editor area the story gives it.
 
 use super::Story;
 use super::StoryState;
@@ -88,7 +88,6 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::CodeFont(id) => settings.code_font.clone_from(id),
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
         SettingsEvent::RestoreDefaults => *settings = UserSettings::default(),
-        SettingsEvent::Close => {}
     }
     settings.normalize();
 }

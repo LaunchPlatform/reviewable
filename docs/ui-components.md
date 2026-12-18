@@ -26,7 +26,7 @@ src/ui/drop_overlay.rs     the OS drag-and-drop folder overlay
 src/ui/progress.rs         non-reflowing status-bar, floating overlay, and modal progress widgets
 src/ui/cli_install.rs      the optional `revw` CLI command installer window
 src/ui/about.rs            the bottom-bar version button and "About Reviewable" dialog
-src/ui/settings.rs         theme, fonts, sizes, and the Zen navigation map
+src/ui/settings.rs         settings editor tab: theme, fonts, sizes, and the Zen navigation map
 src/ui/app/events.rs       every component event to Cmd, in one place
 src/ui/fixtures.rs         shared fixture data (cfg test or feature "storybook")
 src/ui/stories/            one file of stories per component, Story registry, Browser
@@ -71,7 +71,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Progress (`progress::show_status`, `progress::show_overlay`, `progress::show`) | `ProgressProps { title, detail, fraction, cancel_label }` | `ProgressEvent::Cancel` | Status bar (with cancel); Status bar (quiet, no cancel); Floating overlay (Zen mode); Modal banner (determinate); Modal banner (indeterminate) |
 | CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint, busy: Option<CliProgressView> }` | `CliInstallEvent::{Install, Uninstall, Refresh, Cancel, Close}` | Not installed; Installing; Installed; Not on PATH; Outdated target; Conflict on PATH |
 | About (`about::show`, `about::show_version_button`) | `AboutProps` | `AboutEvent::Close`, `VersionBadgeEvent::Clicked` | About dialog; Status bar version |
-| Settings (`settings::show`) | `SettingsProps` | `SettingsEvent::{Theme, InterfaceSize, CodeSize, InterfaceFont, CodeFont, ZenHud, RestoreDefaults, Close}` | Defaults; Large code, map hidden |
+| Settings (`settings::show`) | `SettingsProps` | `SettingsEvent::{Theme, InterfaceSize, CodeSize, InterfaceFont, CodeFont, ZenHud, RestoreDefaults}` | Defaults; Large code, map hidden |
 
 The storybook lists the groups in that order, top to bottom of the review window.
 

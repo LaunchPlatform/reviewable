@@ -211,13 +211,13 @@ pub(in crate::ui) fn about_window(ui: &egui::Ui, cmds: &mut Vec<Cmd>) {
     }
 }
 
-/// Draws the settings window and turns each change into a command.
-pub(in crate::ui) fn settings_window(
-    ui: &egui::Ui,
+/// Draws the settings page in the editor tab and turns each change into a command.
+pub(in crate::ui) fn settings_page(
+    ui: &mut egui::Ui,
     preferences: &super::Preferences,
     cmds: &mut Vec<Cmd>,
 ) {
-    for event in preferences.collect(ui) {
+    for event in preferences.page(ui) {
         cmds.push(Cmd::Settings(event));
     }
 }

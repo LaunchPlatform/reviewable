@@ -923,7 +923,7 @@ impl crate::ui::ReviewApp {
             || self.cli_dialog.is_some()
             || self.note_flags.open
             || self.command_panel.is_open()
-            || self.settings_window_open()
+            || self.settings_tab_active()
             || ctx.any_popup_open()
             || ctx.egui_wants_keyboard_input()
             || self.find_has_focus(ctx)
@@ -1143,7 +1143,8 @@ impl crate::ui::ReviewApp {
         anchor: egui::Rect,
         cmds: &mut Vec<Cmd>,
     ) {
-        if !zen_map_allowed(self.nav_mode, self.preferences.zen_hud()) {
+        if self.settings_tab_active() || !zen_map_allowed(self.nav_mode, self.preferences.zen_hud())
+        {
             return;
         }
         let now = ui.ctx().input(|input| input.time);

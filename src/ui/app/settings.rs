@@ -16,11 +16,6 @@ use crate::ui::appearance;
 use crate::ui::settings::SettingsEvent;
 use crate::ui::settings::SettingsProps;
 
-enum SettingsWindow {
-    Closed,
-    Open,
-}
-
 struct SaveRequest {
     generation: u64,
     settings: UserSettings,
@@ -34,7 +29,6 @@ struct SaveFailure {
 /// Background save of `settings.json`, and the font files found on this machine.
 pub(in crate::ui) struct Preferences {
     settings: UserSettings,
-    window: SettingsWindow,
     notice: Option<String>,
     save_generation: u64,
     fonts_ready: bool,
@@ -54,7 +48,6 @@ impl Preferences {
         };
         Self {
             settings: started.settings,
-            window: SettingsWindow::Closed,
             notice: started.warning,
             save_generation: 0,
             fonts_ready: false,
@@ -84,17 +77,6 @@ impl Preferences {
         self.settings.zen_hud
     }
 
-    pub(super) fn is_open(&self) -> bool {
-        matches!(self.window, SettingsWindow::Open)
-    }
-
-    pub(super) fn toggle(&mut self) {
-        self.window = match self.window {
-            SettingsWindow::Closed => SettingsWindow::Open,
-            SettingsWindow::Open => SettingsWindow::Closed,
-        };
-    }
-
     pub(super) fn apply_event(&mut self, event: SettingsEvent) {
         match event {
             SettingsEvent::Theme(theme) => self.settings.theme = theme,
@@ -104,10 +86,6 @@ impl Preferences {
             SettingsEvent::CodeFont(id) => self.settings.code_font = id,
             SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,
             SettingsEvent::RestoreDefaults => self.settings = UserSettings::default(),
-            SettingsEvent::Close => {
-                self.window = SettingsWindow::Closed;
-                return;
-            }
         }
         self.commit();
     }
@@ -142,10 +120,7 @@ impl Preferences {
         appearance::apply_style(ctx, &self.settings, self.probe.faces());
     }
 
-    pub(super) fn collect(&self, ui: &egui::Ui) -> Vec<SettingsEvent> {
-        if !self.is_open() {
-            return Vec::new();
-        }
+    pub(super) fn page(&self, ui: &mut egui::Ui) -> Vec<SettingsEvent> {
         let interface_fonts = interface_choices(self.probe.faces());
         let code_fonts = code_choices(self.probe.faces());
         let props = SettingsProps {
@@ -339,16 +314,8 @@ impl crate::ui::ReviewApp {
                 || input.consume_key(egui::Modifiers::CTRL, egui::Key::Comma)
         });
         if pressed {
-            cmds.push(Cmd::ToggleSettings);
+            cmds.push(Cmd::OpenSettings);
         }
-    }
-
-    pub(super) fn toggle_settings_window(&mut self) {
-        self.preferences.toggle();
-    }
-
-    pub(super) fn settings_window_open(&self) -> bool {
-        self.preferences.is_open()
     }
 
     pub(super) fn apply_settings_event(&mut self, event: SettingsEvent) {
@@ -420,7 +387,7 @@ mod tests {
         let mut app = ReviewApp::new(None);
         app.preferences.settings.code_size = 16.2;
         app.preferences.settings.interface_size = 14.2;
-        app.preferences.toggle();
+        app.open_settings_tab();
         paint(&ctx, &mut app);
         assert!((app.preferences.settings().code_size - 16.2).abs() < 0.01);
         assert!((app.preferences.settings().interface_size - 14.2).abs() < 0.01);

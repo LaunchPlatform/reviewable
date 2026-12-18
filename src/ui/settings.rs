@@ -1,4 +1,6 @@
-//! Settings window: theme, fonts, sizes, and the Zen navigation map.
+//! Settings page: theme, fonts, sizes, and the Zen navigation map.
+//!
+//! The page fills the editor tab. It is not a floating window.
 
 use crate::settings::Face;
 use crate::settings::MAX_CODE_SIZE;
@@ -9,7 +11,7 @@ use crate::settings::ThemeChoice;
 use crate::settings::UserSettings;
 use crate::settings::ZenHud;
 
-/// What the settings window can change.
+/// What the settings page can change.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SettingsEvent {
     Theme(ThemeChoice),
@@ -19,7 +21,6 @@ pub(in crate::ui) enum SettingsEvent {
     CodeFont(String),
     ZenHud(ZenHud),
     RestoreDefaults,
-    Close,
 }
 
 /// Borrowed preferences and the faces available on this machine.
@@ -34,38 +35,56 @@ pub(in crate::ui) struct SettingsProps<'a> {
 
 const CODE_SAMPLE: &str = "fn review(path: &str) -> Diff {";
 const INTERFACE_SAMPLE: &str = "Reviewable";
+const PAGE_PAD: f32 = 28.0;
+const PAGE_MAX: f32 = 760.0;
 
-/// Draws the settings window. `events` are applied by the host.
-pub(in crate::ui) fn show(ui: &egui::Ui, props: &SettingsProps<'_>) -> Vec<SettingsEvent> {
+/// Draws the settings page into the editor tab. `events` are applied by the host.
+pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SettingsProps<'_>) -> Vec<SettingsEvent> {
     let mut events = Vec::new();
-    let mut open = true;
-    egui::Window::new("Settings")
-        .id(ui.make_persistent_id("settings-window"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(460.0)
-        .show(ui.ctx(), |ui| {
-            paint_body(ui, props, &mut events);
-        });
-    if !open {
-        events.push(SettingsEvent::Close);
+    let page = ui.available_rect_before_wrap();
+    if page.width() < 1.0 || page.height() < 1.0 {
+        return events;
     }
+    ui.painter().rect_filled(page, 0.0, ui.visuals().panel_fill);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("settings-page")
+            .max_rect(page)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.set_clip_rect(page.intersect(child.clip_rect()));
+    egui::ScrollArea::vertical()
+        .id_salt(child.make_persistent_id("settings-scroll"))
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            let width = (page.width() - PAGE_PAD * 2.0).clamp(240.0, PAGE_MAX);
+            ui.add_space(PAGE_PAD);
+            ui.horizontal(|ui| {
+                ui.add_space(PAGE_PAD);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    paint_body(ui, props, &mut events);
+                });
+            });
+            ui.add_space(PAGE_PAD);
+        });
+    ui.advance_cursor_after_rect(page);
     events
 }
 
 fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<SettingsEvent>) {
+    ui.label(egui::RichText::new("Settings").heading());
+    ui.add_space(4.0);
+    ui.label(egui::RichText::new("Saved on this machine.").weak());
     if let Some(notice) = props.notice {
+        ui.add_space(8.0);
         ui.label(egui::RichText::new(notice).color(egui::Color32::from_rgb(255, 170, 140)));
-        ui.add_space(6.0);
     }
-    ui.label(egui::RichText::new("Theme").strong());
+    ui.add_space(16.0);
+    section(ui, "Theme", "The window color.");
     theme_row(ui, props.settings.theme, events);
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new("Interface").strong());
-    ui.label(egui::RichText::new("Labels, buttons, and lists.").weak());
+    ui.add_space(18.0);
+    section(ui, "Interface", "Labels, buttons, and lists.");
     let interface_size = size_row(
         ui,
         "interface-size",
@@ -86,12 +105,10 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     );
     let mut sample = props.interface_font.clone();
     sample.size = interface_size;
+    ui.add_space(4.0);
     ui.label(egui::RichText::new(INTERFACE_SAMPLE).font(sample));
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new("Code").strong());
-    ui.label(egui::RichText::new("Diff and file text.").weak());
+    ui.add_space(18.0);
+    section(ui, "Code", "Diff and file text.");
     let code_size = size_row(
         ui,
         "code-size",
@@ -112,18 +129,29 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     );
     let mut code_sample = props.code_font.clone();
     code_sample.size = code_size;
+    ui.add_space(4.0);
     ui.label(egui::RichText::new(CODE_SAMPLE).font(code_sample));
-    ui.add_space(8.0);
-    ui.separator();
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new("Zen navigation").strong());
+    ui.add_space(18.0);
+    section(ui, "Zen navigation", "The map over the code.");
     zen_row(ui, props.settings.zen_hud, events);
     ui.label(
         egui::RichText::new("J, K, and the other Zen keys keep working when the map is hidden.")
             .weak(),
     );
-    ui.add_space(10.0);
-    paint_footer(ui, events);
+    ui.add_space(18.0);
+    if ui
+        .button("Restore defaults")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        events.push(SettingsEvent::RestoreDefaults);
+    }
+}
+
+fn section(ui: &mut egui::Ui, title: &str, detail: &str) {
+    ui.label(egui::RichText::new(title).strong());
+    ui.label(egui::RichText::new(detail).weak());
+    ui.add_space(6.0);
 }
 
 fn theme_row(ui: &mut egui::Ui, current: ThemeChoice, events: &mut Vec<SettingsEvent>) {
@@ -154,6 +182,7 @@ fn size_row(ui: &mut egui::Ui, salt: &str, value: f32, min: f32, max: f32) -> f3
     ui.push_id(salt, |ui| {
         ui.horizontal(|ui| {
             ui.label("Size");
+            ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(160.0);
             ui.add(
                 egui::Slider::new(&mut size, min..=max)
                     .clamping(egui::SliderClamping::Edits)
@@ -179,7 +208,7 @@ fn font_combo(
         ui.label("Font");
         egui::ComboBox::from_id_salt(ui.make_persistent_id(salt))
             .selected_text(label)
-            .width(220.0)
+            .width(280.0)
             .show_ui(ui, |ui| {
                 for face in choices {
                     let response = ui
@@ -221,25 +250,4 @@ fn hud_button(
     if response.clicked() && current != choice {
         events.push(SettingsEvent::ZenHud(choice));
     }
-}
-
-fn paint_footer(ui: &mut egui::Ui, events: &mut Vec<SettingsEvent>) {
-    ui.horizontal(|ui| {
-        if ui
-            .button("Restore defaults")
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            events.push(SettingsEvent::RestoreDefaults);
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .button("Close")
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                events.push(SettingsEvent::Close);
-            }
-        });
-    });
 }

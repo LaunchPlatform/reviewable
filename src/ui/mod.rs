@@ -1610,7 +1610,7 @@ enum Cmd {
     NavG,
     /// A row chosen in the command panel.
     Palette(command_panel::CommandId),
-    ToggleSettings,
+    OpenSettings,
     Settings(settings::SettingsEvent),
 }
 

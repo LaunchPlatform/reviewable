@@ -13,6 +13,8 @@ pub(in crate::ui) struct TabBarProps<'a> {
     pub earlier: &'a [String],
     /// Later views in this tab, for the Forward menu.
     pub later: &'a [String],
+    /// Show a close button when this is the only tab. Used for the settings page.
+    pub close_when_alone: bool,
 }
 
 /// Tab and history labels for a strip, owned so the props can borrow them.
@@ -51,6 +53,8 @@ impl TabBarLabels {
             can_forward: strip.can_forward(),
             earlier: &self.earlier,
             later: &self.later,
+            close_when_alone: strip.tabs().len() == 1
+                && strip.active().view.kind == crate::shell::ViewKind::Settings,
         }
     }
 }
@@ -107,7 +111,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
                 .width()
         })
         .collect();
-    let close_button = if props.tabs.len() > 1 {
+    let close_button = if props.tabs.len() > 1 || props.close_when_alone {
         CloseButton::Shown
     } else {
         CloseButton::Hidden
@@ -822,6 +826,7 @@ mod tests {
             can_forward: false,
             earlier: &[],
             later: &[],
+            close_when_alone: false,
         };
         let mut cursor_gap = 0.0;
         let output = ctx.run_ui(

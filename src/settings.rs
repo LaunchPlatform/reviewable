@@ -62,7 +62,7 @@ impl FaceRole {
     }
 }
 
-/// A face the settings window can offer.
+/// A face the settings page can offer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Face {
     pub(crate) id: String,
