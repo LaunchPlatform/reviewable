@@ -3269,6 +3269,50 @@ fn wrapped_galley_counts_tabs_and_stays_inside_a_scaled_row() {
 }
 
 #[test]
+fn wrapped_strip_leaves_room_under_the_ink() {
+    for zoom in [1.0, 1.25, 1.5, 2.0] {
+        let ctx = egui::Context::default();
+        ctx.set_zoom_factor(zoom);
+        let text = "gjpqy,;".repeat(40);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 400.0),
+            )),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            let plan = super::wrap::measure(
+                ui,
+                super::LineWrap::Wrap,
+                700.0,
+                super::wrap::PaneKind::Single { gutter_extra: 0.0 },
+            );
+            let lines = [text.clone()];
+            let strip = plan.row_height(super::wrap::WrapLines::File(&lines), 0);
+            let job = super::code_job(
+                &text,
+                &[],
+                egui::Color32::WHITE,
+                plan.span_wrap(super::wrap::WrapSpan::Full),
+            );
+            let galley = ui.painter().layout_job(job);
+            assert!(
+                galley.rect.height() + 1.0 <= strip,
+                "zoom {zoom} galley {} strip {strip}",
+                galley.rect.height()
+            );
+            assert!(
+                galley.mesh_bounds.bottom() + 1.0 <= strip,
+                "zoom {zoom} ink {} strip {strip}",
+                galley.mesh_bounds.bottom()
+            );
+        });
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn wrap_mode_folds_a_line_wider_than_the_pane() {
     let ctx = egui::Context::default();
     let mut app = crate::ui::ReviewApp::new(None);
@@ -3304,7 +3348,7 @@ fn wrap_mode_folds_a_line_wider_than_the_pane() {
         geom.galley.rows.len()
     );
     assert!(
-        geom.galley.rect.height() <= geom.rect.height() + 1.0,
+        geom.galley.rect.height() + 1.0 <= geom.rect.height(),
         "galley height {} is clipped by the row {}",
         geom.galley.rect.height(),
         geom.rect.height()

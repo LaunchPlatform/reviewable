@@ -19,6 +19,9 @@ const TEXT_PAD: f32 = 16.0;
 /// A closing split pane is only a few pixels wide. Wrapping to one column
 /// would turn one source line into thousands of rows.
 const MIN_COLUMNS: u32 = 8;
+/// Room under a line that folds. The strip clips to its own rect, and a
+/// multi-row galley fills that rect, so the last visual row needs this gap.
+const INK_SLACK: f32 = 2.0;
 
 /// How a source line uses the width of the code pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -197,7 +200,12 @@ impl WrapPlan {
             ),
             WrapLines::Split(rows) => split_visual(rows.get(row), self),
         };
-        self.pitch * crate::ui::kit::narrow_f32(f64::from(visual))
+        let height = self.pitch * crate::ui::kit::narrow_f32(f64::from(visual));
+        if visual > 1 {
+            height + INK_SLACK
+        } else {
+            height
+        }
     }
 }
 

@@ -681,9 +681,10 @@ pub(super) fn paint_row(
         } else {
             gutter_extra
         };
-        // A wrapped galley fills the strip. The one-pixel inset used for a
-        // single row would clip the last visual line.
-        let text_y = if galley.rows.len() > 1 {
+        // Wrap mode paints on the top of the strip. A folded line keeps two
+        // points under the galley, so the last visual row stays inside the
+        // clip. Scroll mode keeps its one-pixel inset.
+        let text_y = if env.wrap.is_wrap() {
             span_rect.top()
         } else {
             span_rect.top() + 1.0
