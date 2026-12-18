@@ -82,6 +82,10 @@ impl crate::ui::ReviewApp {
         if !pressed {
             return;
         }
+        self.open_project_search();
+    }
+
+    pub(super) fn open_project_search(&mut self) {
         self.side_tab = crate::ui::sidebar::SideTab::Search;
         self.explain_ui.expanded = false;
         self.zen_fullscreen = crate::ui::ZenFullscreen::Off;
@@ -108,6 +112,10 @@ impl crate::ui::ReviewApp {
         if !pressed {
             return;
         }
+        self.open_find_here();
+    }
+
+    pub(super) fn open_find_here(&mut self) {
         let place = if self.diff_mode == DiffMode::Split {
             if self.find.focused() == FindPlace::Right {
                 FindPlace::Right

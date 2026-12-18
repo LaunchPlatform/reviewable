@@ -14,6 +14,7 @@ src/ui/tab_bar.rs          Back and Forward split buttons, tabs
 src/ui/hunk_bar.rs         Previous hunk, counter, Next hunk
 src/ui/minimap/            async code mini-map rail (single or dual split bars) with clickable hunks
 src/ui/find/               find bar: search engine, FindState reducer, bar widget
+src/ui/command_panel.rs    command panel: files, git diffs, and window commands
 src/ui/nav/                keyboard navigation: NavState reducer, floating navigation map
 src/ui/hover_toolbar.rs    the floating bar over a hovered name
 src/ui/sticky_scope.rs     pinned scope names over the code viewport
@@ -55,6 +56,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Hunk bar (`hunk_bar::show`) | `HunkBarProps::new(&marks, current)` | `HunkBarEvent::{Previous, Next}` | None selected; Middle hunk; Single hunk; No hunks |
 | Mini-map (`minimap::show`) | `MinimapProps { reveal, data, load_state, viewport, active_hunk_line, hunk_flash }` | `MinimapEvent::{JumpToHunk, ScrollToRow, ScrubFraction, Cancel}` | Unified diff; Split diff (two bars); Large file with tiny hunks; Read-only file; Loading |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
+| Command panel (`command_panel::show`) | `CommandPanelProps` | `CommandPanelReport` (`CommandPanelEvent::{Query, Mode, Select, Accept, Close}`) | Files; Diffs; Commands; No workspace; No matches |
 | Navigation map (`nav::show`) | `NavMapModel` from `NavState::model` | `NavMapReport` (`NavMapEvent::Key`, rect, hover) | Interactive sandbox; Hunk view; Visual line selection; Selection actions; Branches and commits |
 | Hover toolbar (`hover_toolbar::show`) | `HoverToolbarProps { token, previous, offer }` | `HoverToolbarReport { rect, event: CallPath or References }` | Above the name; Below the name at the top edge; References only |
 | Sticky scopes (`sticky_scope::show`) | `StickyScopeProps { viewport, lines, text_inset, row_height, avoid, edge, column_left }` | `StickyScopeReport { rect, event: Activate { index } }` | Three innermost scopes |

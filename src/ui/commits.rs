@@ -458,10 +458,9 @@ fn show_branch_diff_row(
 }
 
 fn show_hint_line(ui: &mut egui::Ui) {
-    let hint = if cfg!(target_os = "macos") {
-        "Click: commit · Cmd/Shift+click: compare"
-    } else {
-        "Click: commit · Ctrl/Shift+click: compare"
+    let hint = match super::shortcut::CommandKey::current(ui.ctx()) {
+        super::shortcut::CommandKey::Cmd => "Click: commit · Cmd/Shift+click: compare",
+        super::shortcut::CommandKey::Ctrl => "Click: commit · Ctrl/Shift+click: compare",
     };
     let font = egui::TextStyle::Small.resolve(ui.style());
     let row_h = ui.ctx().fonts_mut(|fonts| fonts.row_height(&font));
@@ -978,7 +977,12 @@ fn show_commit_list(ui: &mut egui::Ui, props: &CommitsProps<'_>, event: &mut Opt
                     let response = show_commit_row(ui, index, commit, role, &paint)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_ui(|ui| {
-                            ui.label(commit_tooltip(commit, props.selection, role));
+                            ui.label(commit_tooltip(
+                                commit,
+                                props.selection,
+                                role,
+                                super::shortcut::CommandKey::current(ui.ctx()),
+                            ));
                         });
                     if response.clicked() {
                         *event = Some(CommitsEvent::ClickCommit {
@@ -1036,6 +1040,7 @@ fn commit_tooltip(
     commit: &CommitSummary,
     selection: &CommitSelection,
     role: CommitRowRole,
+    key: super::shortcut::CommandKey,
 ) -> String {
     let date = format_commit_date(commit.time_secs);
     let mut lines = vec![commit.subject.clone(), commit.oid.clone()];
@@ -1047,11 +1052,7 @@ fn commit_tooltip(
     if !commit.branches.is_empty() {
         lines.push(format!("Branches: {}", commit.branches.join(", ")));
     }
-    let mod_key = if cfg!(target_os = "macos") {
-        "Cmd"
-    } else {
-        "Ctrl"
-    };
+    let mod_key = key.name();
     let hint = match selection {
         CommitSelection::None => match role {
             CommitRowRole::BranchHead => format!(

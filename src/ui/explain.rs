@@ -1215,9 +1215,7 @@ fn show_frame(
                 if *title == "Under cursor" {
                     match &panes.current {
                         None => {
-                            ui.label(
-                                "Hover an identifier. Hold Ctrl or Cmd to underline the symbol under the pointer, then click to jump.",
-                            );
+                            ui.label(super::shortcut::CommandKey::current(ui.ctx()).hold_to_jump());
                         }
                         Some(cursor) if cursor.pending_index => {
                             ui.label("Indexing…");
