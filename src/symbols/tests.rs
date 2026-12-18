@@ -1482,6 +1482,20 @@ impl crate::App {
         local.best.start_line,
         line_of(method, "let pending_tabs_rollback = 1")
     );
+    let marks = index.occurrence_marks(method_path, line, column, "pending_tabs_rollback");
+    assert!(
+        marks.iter().any(|mark| mark.line == line),
+        "the write is this field, got {marks:?}"
+    );
+    let local_decl = line_of(method, "let pending_tabs_rollback = 1");
+    assert!(
+        marks.iter().all(|mark| mark.line != local_decl),
+        "the local is not the field, got {marks:?}"
+    );
+    assert_eq!(
+        index.symbol_address(method_path, line, column, "pending_tabs_rollback"),
+        Some(hit.best.address.clone())
+    );
 }
 
 #[test]
@@ -1495,15 +1509,16 @@ fn several_fields_in_other_files_stay_a_candidate_list() {
     fs::write(temp.join("c.rs"), use_file).unwrap();
     let index = index_repo(&temp);
     let line = line_of(use_file, "a.name");
+    let column = field_col(line_text(use_file, line), "name");
     let hit = index
-        .resolve_at_byte(
-            "name",
-            "c.rs",
-            line,
-            field_col(line_text(use_file, line), "name"),
-        )
+        .resolve_at_byte("name", "c.rs", line, column)
         .expect("fields");
     assert!(!hit.unique);
+    assert_eq!(
+        index.occurrence_marks("c.rs", line, column, "name"),
+        Vec::new()
+    );
+    assert!(index.symbol_address("c.rs", line, column, "name").is_none());
     let mut paths = vec![hit.best.path.as_str()];
     paths.extend(hit.alternatives.iter().map(|symbol| symbol.path.as_str()));
     paths.sort_unstable();

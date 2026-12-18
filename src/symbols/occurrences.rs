@@ -10,6 +10,9 @@
 use reviewable_model::KIND_FN;
 use reviewable_model::KIND_VAR;
 use reviewable_model::PackedFile;
+use reviewable_model::model::PackedSite;
+use reviewable_model::model::REF_READ;
+use reviewable_model::model::REF_WRITE;
 
 use super::NameRole;
 use super::Symbol;
@@ -19,6 +22,7 @@ use super::packed::byte_for;
 use super::packed::line_limit;
 use super::packed::line_of_byte;
 use super::packed::line_start;
+use super::packed::span_hit;
 use super::packed::string_id;
 
 /// One name in the open file, in char columns on a 1-based line.
@@ -93,6 +97,7 @@ impl SymbolIndex {
     }
 
     fn marks_of(&self, path: &str, symbol_index: usize, name: &str) -> Vec<SymbolMark> {
+        let sole_field = self.sole_indexed_field(name);
         let symbol = &self.symbols[symbol_index];
         if symbol.address.is_empty() {
             return Vec::new();
@@ -111,8 +116,13 @@ impl SymbolIndex {
         {
             ranges.push(range);
         }
+        // A field read in this file stays unbound when the declaration is
+        // elsewhere. It still belongs to the one field of that name.
         for site in &file.model.sites {
             if site.target == reviewable_model::NONE {
+                if sole_field == Some(symbol_index) && unbound_field_use(&file.model, site, name) {
+                    ranges.push((site.start, site.end));
+                }
                 continue;
             }
             let Some(hit) = self.symbol_in(file_index, site.target) else {
@@ -134,6 +144,21 @@ impl SymbolIndex {
         marks.sort_by_key(|mark| (mark.line, mark.start, mark.end));
         marks.dedup();
         marks
+    }
+
+    /// The one indexed field of `name`. Several fields, or none, are absent.
+    fn sole_indexed_field(&self, name: &str) -> Option<usize> {
+        let mut found = None;
+        for (index, symbol) in self.symbols.iter().enumerate() {
+            if symbol.name != name || !symbol.is_field() {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            found = Some(index);
+        }
+        found
     }
 
     pub(super) fn hovered_symbol(
@@ -174,7 +199,11 @@ impl SymbolIndex {
         if !resolved.unique {
             return None;
         }
-        if self.role_at(path, line, byte_col) == NameRole::Field && !sole_field(&file.model, name) {
+        // Several fields of this name in the open file are not one symbol.
+        // A file that declares none still is, when resolution found one field.
+        if self.role_at(path, line, byte_col) == NameRole::Field
+            && repeated_field(&file.model, name)
+        {
             return None;
         }
         self.symbols
@@ -262,15 +291,27 @@ fn defined_at(file: &PackedFile, byte: u32, name: &str) -> Defined {
     }
 }
 
-fn sole_field(file: &PackedFile, name: &str) -> bool {
+fn repeated_field(file: &PackedFile, name: &str) -> bool {
     let Some(name_id) = string_id(file, name) else {
         return false;
     };
     file.symbols
         .iter()
         .filter(|symbol| symbol.name == name_id && symbol.kind == reviewable_model::KIND_FIELD)
-        .count()
-        == 1
+        .nth(1)
+        .is_some()
+}
+
+fn unbound_field_use(file: &PackedFile, site: &PackedSite, name: &str) -> bool {
+    if !matches!(site.ref_kind, REF_READ | REF_WRITE) {
+        return false;
+    }
+    if !span_hit(&file.field_spans, site.start) {
+        return false;
+    }
+    file.strings
+        .get(crate::idx(site.name))
+        .is_some_and(|text| text == name)
 }
 
 fn name_range(file: &PackedFile, id: u32) -> Option<(u32, u32)> {
