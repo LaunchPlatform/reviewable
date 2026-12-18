@@ -515,6 +515,26 @@ impl super::ReviewApp {
         self.restore(&view, selection, RestoreScroll::Keep, None);
     }
 
+    /// Ctrl+W and Cmd+W close the current tab.
+    ///
+    /// Taken before widgets paint, so a focused text field does not treat the
+    /// chord as "delete previous word". An open menu is dismissed so it cannot
+    /// roll the close back. Shift and Alt stay free. The folder picker and the
+    /// CLI dialog keep the key. The last tab stays open.
+    pub(super) fn take_close_tab_shortcut(&self, ctx: &egui::Context) -> bool {
+        if self.picker.is_some() || self.cli_dialog.is_some() {
+            return false;
+        }
+        let pressed = ctx.input_mut(consume_close_tab_key);
+        if !pressed || self.tabs.tabs().len() <= 1 {
+            return false;
+        }
+        // Menus read egui memory, which still has last frame's popup here.
+        // `Context::any_popup_open` is empty until a popup paints later.
+        egui::Popup::close_all(ctx);
+        true
+    }
+
     pub(super) fn close_tab(&mut self, index: usize) {
         self.sync_tab();
         if self.tabs.tabs().len() <= 1 || index >= self.tabs.tabs().len() {
@@ -610,6 +630,37 @@ impl super::ReviewApp {
             }
         }
     }
+}
+
+/// The first press closes one tab. Repeats are eaten so a held key does not
+/// restart a view load on every frame, and so a text field does not treat the
+/// repeat as "delete previous word".
+fn consume_close_tab_key(input: &mut egui::InputState) -> bool {
+    let mut close = false;
+    input.events.retain(|event| {
+        let egui::Event::Key {
+            key: egui::Key::W,
+            pressed: true,
+            repeat,
+            modifiers,
+            ..
+        } = event
+        else {
+            return true;
+        };
+        if modifiers.alt || modifiers.shift {
+            return true;
+        }
+        let command = modifiers.command || modifiers.ctrl || modifiers.mac_cmd;
+        if !command {
+            return true;
+        }
+        if !repeat {
+            close = true;
+        }
+        false
+    });
+    close
 }
 
 #[cfg(test)]
@@ -724,5 +775,304 @@ mod tests {
         );
         app.sync_tab();
         assert_eq!(app.tab_sync_recomputes, 4);
+    }
+
+    fn key(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn file_tab(path: &str) -> crate::shell::ViewSnapshot {
+        let mut view = crate::shell::ViewSnapshot::blank();
+        view.path = path.to_owned();
+        view.kind = crate::shell::ViewKind::File;
+        view
+    }
+
+    fn open_tabs(app: &mut crate::ui::ReviewApp, paths: &[&str]) {
+        let Some((first, rest)) = paths.split_first() else {
+            return;
+        };
+        app.tabs.active_mut().view = file_tab(first);
+        for path in rest {
+            app.tabs.open_new(file_tab(path));
+            app.selections.push(None);
+        }
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        app: &mut crate::ui::ReviewApp,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn ctrl_or_cmd_w_closes_the_active_tab_and_leaves_the_last_one() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
+        assert_eq!(app.tabs.active().view.path, "src/active.rs");
+
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::W, egui::Modifiers::COMMAND)],
+            0.1,
+        );
+        assert_eq!(app.tabs.tabs().len(), 1);
+        assert_eq!(app.tabs.active().view.path, "src/kept.rs");
+        assert_eq!(app.selections.len(), 1);
+        assert!(app.pending_tabs_rollback.is_none());
+
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::W, egui::Modifiers::CTRL)],
+            0.2,
+        );
+        assert_eq!(app.tabs.tabs().len(), 1, "the last tab stays open");
+        assert_eq!(app.tabs.active().view.path, "src/kept.rs");
+    }
+
+    #[test]
+    fn close_tab_chord_matches_ctrl_and_cmd_without_shift_or_alt() {
+        let cases = [
+            (egui::Modifiers::CTRL, true),
+            (egui::Modifiers::COMMAND, true),
+            (
+                egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                },
+                true,
+            ),
+            (
+                egui::Modifiers {
+                    mac_cmd: true,
+                    command: true,
+                    ..Default::default()
+                },
+                true,
+            ),
+            (egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT), false),
+            (egui::Modifiers::CTRL.plus(egui::Modifiers::ALT), false),
+            (egui::Modifiers::NONE, false),
+        ];
+        for (modifiers, closes) in cases {
+            let ctx = egui::Context::default();
+            let mut app = crate::ui::ReviewApp::new(None);
+            open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
+            run_frame(&ctx, &mut app, vec![key(egui::Key::W, modifiers)], 0.1);
+            let left = app.tabs.tabs().len();
+            if closes {
+                assert_eq!(left, 1, "modifiers {modifiers:?} close the active tab");
+                assert_eq!(app.tabs.active().view.path, "src/kept.rs");
+            } else {
+                assert_eq!(left, 2, "modifiers {modifiers:?} leave both tabs open");
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            0.2,
+        );
+        assert_eq!(app.tabs.tabs().len(), 2, "releasing W does not close a tab");
+    }
+
+    #[test]
+    fn a_repeated_close_tab_chord_does_not_close_another_tab() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/a.rs", "src/b.rs", "src/c.rs"]);
+        app.command_panel
+            .open(crate::ui::command_panel::PanelMode::Files);
+        run_frame(&ctx, &mut app, Vec::new(), 0.05);
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Text("alpha".to_owned())],
+            0.1,
+        );
+        assert_eq!(app.command_panel.query(), "alpha");
+
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::W, egui::Modifiers::CTRL)],
+            0.2,
+        );
+        assert_eq!(app.tabs.tabs().len(), 2);
+        assert_eq!(app.tabs.active().view.path, "src/b.rs");
+
+        let repeat = egui::Event::Key {
+            key: egui::Key::W,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        run_frame(&ctx, &mut app, vec![repeat], 0.3);
+        assert_eq!(
+            app.tabs.tabs().len(),
+            2,
+            "a key repeat does not close again"
+        );
+        assert_eq!(
+            app.command_panel.query(),
+            "alpha",
+            "the repeat is consumed so the field keeps its text"
+        );
+    }
+
+    #[test]
+    fn close_tab_chord_waits_for_the_folder_picker_and_the_cli_dialog() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
+        app.picker = Some(crate::ui::PickerState {
+            browse: None,
+            pending_label: String::new(),
+        });
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::W, egui::Modifiers::COMMAND)],
+            0.1,
+        );
+        assert_eq!(app.tabs.tabs().len(), 2, "the folder picker keeps the key");
+
+        app.picker = None;
+        app.cli_dialog = Some(crate::ui::CliDialog {
+            status: None,
+            feedback: None,
+        });
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::W, egui::Modifiers::CTRL)],
+            0.2,
+        );
+        assert_eq!(app.tabs.tabs().len(), 2, "the CLI dialog keeps the key");
+    }
+
+    #[test]
+    fn close_tab_chord_closes_the_tab_without_editing_a_focused_query() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
+        app.command_panel
+            .open(crate::ui::command_panel::PanelMode::Files);
+        run_frame(&ctx, &mut app, Vec::new(), 0.1);
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Text("alpha".to_owned())],
+            0.2,
+        );
+        assert_eq!(
+            app.command_panel.query(),
+            "alpha",
+            "the command field must be focused before the chord"
+        );
+
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::W, egui::Modifiers::CTRL)],
+            0.3,
+        );
+        assert_eq!(app.tabs.tabs().len(), 1);
+        assert_eq!(app.tabs.active().view.path, "src/kept.rs");
+        assert_eq!(
+            app.command_panel.query(),
+            "alpha",
+            "Ctrl+W closes the tab instead of deleting a word"
+        );
+        assert!(app.command_panel.is_open());
+    }
+
+    #[test]
+    fn close_tab_chord_dismisses_an_open_menu_before_it_can_undo_the_close() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
+
+        let mut popup_id = None;
+        let open_menu = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            time: Some(0.1),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(open_menu, |ui| {
+            let response = ui.button("history");
+            let id = response.id.with("popup");
+            popup_id = Some(id);
+            egui::Popup::menu(&response).id(id).show(|ui| {
+                let _ = ui.button("earlier");
+            });
+            egui::Popup::open_id(ui.ctx(), id);
+        });
+        output.textures_delta.clear();
+        let popup_id = popup_id.expect("menu id");
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+
+        let mut menu_ran = false;
+        let close_tab = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            time: Some(0.2),
+            events: vec![key(egui::Key::W, egui::Modifiers::COMMAND)],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(close_tab, |ui| {
+            assert!(app.take_close_tab_shortcut(ui.ctx()));
+            app.close_tab(app.tabs.active_index());
+            let response = ui.button("history");
+            egui::Popup::menu(&response).id(popup_id).show(|ui| {
+                menu_ran = true;
+                let _ = ui.button("earlier");
+            });
+        });
+        output.textures_delta.clear();
+
+        assert!(!menu_ran, "the menu must not run after the tab closes");
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+        assert_eq!(app.tabs.tabs().len(), 1);
+        assert_eq!(app.tabs.active().view.path, "src/kept.rs");
     }
 }

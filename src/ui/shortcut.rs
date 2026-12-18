@@ -62,6 +62,14 @@ impl CommandKey {
         }
     }
 
+    /// Close the current tab.
+    pub(in crate::ui) fn close_tab(self) -> &'static str {
+        match self {
+            Self::Ctrl => "Ctrl+W",
+            Self::Cmd => "Cmd+W",
+        }
+    }
+
     /// Toggle Zen mode. Alt+Z is the same on every system. The other chord uses this machine's command key.
     pub(in crate::ui) fn zen_toggle(self) -> &'static str {
         match self {
@@ -97,13 +105,14 @@ mod tests {
         }
     }
 
-    fn labels(key: CommandKey) -> [&'static str; 7] {
+    fn labels(key: CommandKey) -> [&'static str; 8] {
         [
             key.name(),
             key.find(),
             key.project_search(),
             key.palette(),
             key.new_tab(),
+            key.close_tab(),
             key.zen_toggle(),
             key.hold_to_jump(),
         ]

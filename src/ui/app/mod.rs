@@ -1481,6 +1481,11 @@ impl super::ReviewApp {
         self.advance_split_reveal(ui.ctx());
         self.sync_minimap();
         self.take_command_panel_shortcut(ui.ctx());
+        // Before widgets paint. A click in this frame then names a tab in the
+        // strip that remains. egui uses Ctrl+W to delete the previous word.
+        if self.take_close_tab_shortcut(ui.ctx()) {
+            self.close_tab(self.tabs.active_index());
+        }
         if self.command_panel.is_open() {
             // Tab switches lists inside the panel. Do not let it walk toolbar focus.
             ui.ctx().memory_mut(|mem| {
