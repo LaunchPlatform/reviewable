@@ -189,6 +189,7 @@ impl super::ReviewApp {
             repaint_ctx: repaint_lock,
             nav_mode: super::NavMode::Off,
             zen_fullscreen: super::ZenFullscreen::Off,
+            line_wrap: super::text_view::LineWrap::Scroll,
             os_fullscreen: super::OsFullscreenSync::Idle,
             nav: super::nav::NavState::new(),
             nav_notice: None,
@@ -1199,6 +1200,7 @@ impl super::ReviewApp {
                     find_bar: self.find.bar_rect(),
                     minimap_load_state,
                     chrome,
+                    line_wrap: self.line_wrap,
                 },
             );
             editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
@@ -2012,6 +2014,7 @@ fn paint_washes(
                 hunk_flash: 0.0,
                 minimap_flash_line: 0,
                 chrome: super::text_view::CenterChrome::Full,
+                line_wrap: app.line_wrap,
             },
         );
         app.diff_mode = mode;

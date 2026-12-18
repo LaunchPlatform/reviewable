@@ -115,6 +115,9 @@ impl crate::ui::ReviewApp {
             CommandId::ShowNotes | CommandId::HideNotes => {
                 self.note_flags.open = !self.note_flags.open;
             }
+            CommandId::WrapLines | CommandId::ScrollLines => {
+                self.line_wrap = self.line_wrap.toggle();
+            }
             CommandId::CloseTab => self.close_tab(self.tabs.active_index()),
             CommandId::CloseOtherTabs => self.close_other_tabs(),
             CommandId::CloseTabsToTheRight => self.close_tabs_to_the_right(),

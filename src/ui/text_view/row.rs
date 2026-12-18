@@ -3,7 +3,6 @@
 use super::CODE_SIZE;
 use super::GUTTER_W;
 use super::PaintEnv;
-use super::ROW_H;
 use super::Span;
 use super::document::note_line_band;
 use super::idents::column_byte;
@@ -578,19 +577,28 @@ fn layout_row_spans(
     gutter_extra: f32,
     split_ratio: f32,
     reveal: f32,
+    wrap: super::wrap::WrapPlan,
 ) -> (Vec<Arc<egui::Galley>>, Vec<f32>, f32, f32) {
     let split = spans.len() > 1;
     let galleys: Vec<_> = spans
         .iter()
-        .map(|span| {
+        .enumerate()
+        .map(|(index, span)| {
             let (_bg, fg) = line_colors(span.kind);
+            let column = if split {
+                super::wrap::WrapSpan::Side(index)
+            } else {
+                super::wrap::WrapSpan::Full
+            };
             ui.painter()
-                .layout_job(code_job(span.text, span.tokens, fg))
+                .layout_job(code_job(span.text, span.tokens, fg, wrap.span_wrap(column)))
         })
         .collect();
     let (widths, gap) = if split {
         let columns = split_columns(available, split_ratio, reveal);
         (vec![columns.left, columns.right], columns.gap)
+    } else if wrap.is_wrap() {
+        (vec![available], 0.0)
     } else {
         let widths = galleys
             .iter()
@@ -611,9 +619,10 @@ pub(super) fn paint_row(
     file: &str,
     row: usize,
     spans: &[Span<'_>],
+    height: f32,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    let available = ui.available_width().max(1.0);
+    let available = env.wrap.row_width(ui.available_width());
     let split = spans.len() > 1;
     let gutter_extra = env.gutter_extra;
     let (galleys, widths, total, gap) = layout_row_spans(
@@ -623,9 +632,10 @@ pub(super) fn paint_row(
         gutter_extra,
         env.split_ratio,
         env.split_reveal,
+        env.wrap,
     );
     let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(total, ROW_H), egui::Sense::click_and_drag());
+        ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
     let row_owns = response_owns_pointer(&response);
     // The viewport rect is stored after these rows paint, so it is empty here.
     // The row response is the press that began on this row. A scrollbar or a
@@ -656,7 +666,7 @@ pub(super) fn paint_row(
     for (index, ((span, width), galley)) in spans.iter().zip(widths).zip(galleys).enumerate() {
         let side = u8::try_from(index).unwrap_or(u8::MAX);
         let span_rect =
-            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, ROW_H));
+            egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(width, height));
         let span_painter = ui
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
@@ -881,10 +891,25 @@ pub(in crate::ui) fn code_job(
     text: &str,
     tokens: &[TokenSpan],
     fallback: egui::Color32,
+    wrap: super::wrap::CodeWrap,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = f32::INFINITY;
-    let format = |color| egui::TextFormat::simple(egui::FontId::monospace(CODE_SIZE), color);
+    let pitch = match wrap {
+        super::wrap::CodeWrap::Scroll => {
+            job.wrap.max_width = f32::INFINITY;
+            None
+        }
+        super::wrap::CodeWrap::Pane { width, pitch } => {
+            job.wrap.max_width = width.max(1.0);
+            job.wrap.break_anywhere = true;
+            Some(pitch)
+        }
+    };
+    let format = |color| {
+        let mut format = egui::TextFormat::simple(egui::FontId::monospace(CODE_SIZE), color);
+        format.line_height = pitch;
+        format
+    };
     if text.is_empty() {
         job.append(" ", 0.0, format(fallback));
         return job;
@@ -944,33 +969,50 @@ pub(super) fn paint_find_hits(
         if hit.row != row || hit.side != side {
             continue;
         }
-        let start = galley.pos_from_cursor(egui::text::CCursor::new(hit.start));
-        let end = galley.pos_from_cursor(egui::text::CCursor::new(hit.end));
-        let x0 = origin.x + start.min.x;
-        let mut x1 = origin.x + end.min.x;
-        if x1 < x0 + 2.0 {
-            x1 = x0 + 4.0;
-        }
-        let rect = egui::Rect::from_min_max(
-            egui::pos2(x0, row_rect.top() + 1.0),
-            egui::pos2(x1, row_rect.bottom() - 1.0),
-        );
         let current = active == Some(index);
         let color = if current {
             egui::Color32::from_rgba_unmultiplied(255, 170, 40, 210)
         } else {
             egui::Color32::from_rgba_unmultiplied(255, 214, 80, 110)
         };
-        painter.rect_filled(rect, 2.0, color);
-        if current {
-            painter.rect_stroke(
-                rect,
-                2.0,
-                egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 214, 102)),
-                egui::StrokeKind::Inside,
-            );
+        for rect in find_hit_rects(galley, origin, row_rect, hit.start, hit.end) {
+            painter.rect_filled(rect, 2.0, color);
+            if current {
+                painter.rect_stroke(
+                    rect,
+                    2.0,
+                    egui::Stroke::new(1.0, egui::Color32::from_rgb(255, 214, 102)),
+                    egui::StrokeKind::Inside,
+                );
+            }
         }
     }
+}
+
+fn find_hit_rects(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    row_rect: egui::Rect,
+    start: usize,
+    end: usize,
+) -> Vec<egui::Rect> {
+    if galley.rows.len() > 1 {
+        return super::wrap::visual_char_rects(galley, start, end)
+            .into_iter()
+            .map(|local| local.translate(origin.to_vec2()))
+            .collect();
+    }
+    let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
+    let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
+    let x0 = origin.x + start_pos.min.x;
+    let mut x1 = origin.x + end_pos.min.x;
+    if x1 < x0 + 2.0 {
+        x1 = x0 + 4.0;
+    }
+    vec![egui::Rect::from_min_max(
+        egui::pos2(x0, row_rect.top() + 1.0),
+        egui::pos2(x1, row_rect.bottom() - 1.0),
+    )]
 }
 
 pub(super) fn paint_occurrences(
@@ -1018,6 +1060,16 @@ fn paint_token_wash(
     color: egui::Color32,
     frame: Option<egui::Stroke>,
 ) {
+    if galley.rows.len() > 1 {
+        for local in super::wrap::visual_char_rects(galley, start, end) {
+            let rect = local.translate(origin.to_vec2());
+            painter.rect_filled(rect, 2.0, color);
+            if let Some(frame) = frame {
+                painter.rect_stroke(rect, 2.0, frame, egui::StrokeKind::Outside);
+            }
+        }
+        return;
+    }
     let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
     let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
     let top = origin.y + start_pos.min.y + 1.0;
@@ -1161,6 +1213,18 @@ pub(super) fn paint_underline(
     end: usize,
 ) {
     let color = ui.visuals().hyperlink_color;
+    if galley.rows.len() > 1 {
+        let stroke = egui::Stroke::new(1.0, color);
+        for local in super::wrap::visual_char_rects(galley, start, end) {
+            let rect = local.translate(origin.to_vec2());
+            let y = rect.bottom() - 1.0;
+            ui.painter().line_segment(
+                [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                stroke,
+            );
+        }
+        return;
+    }
     let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
     let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
     let y = origin.y + start_pos.max.y - 1.0;

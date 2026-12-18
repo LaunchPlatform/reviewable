@@ -1166,6 +1166,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             hunk_flash: 0.0,
             minimap_flash_line: 0,
             chrome: super::CenterChrome::Full,
+            line_wrap: app.line_wrap,
         },
     );
     app.diff_mode = mode;
@@ -2318,8 +2319,10 @@ fn paint_marked_row(
         active_hunk_line: 0,
         hunk_flash: 0.0,
         chrome: super::CenterChrome::Full,
+        line_wrap: super::LineWrap::Scroll,
+        wrap: super::wrap::WrapPlan::scroll(),
     };
-    super::row::paint_row(ui, file, 0, spans, &mut env);
+    super::row::paint_row(ui, file, 0, spans, super::ROW_H, &mut env);
 }
 
 #[test]
@@ -2808,8 +2811,10 @@ fn paint_with_pulse(
         active_hunk_line: 0,
         hunk_flash: 0.0,
         chrome: super::CenterChrome::Full,
+        line_wrap: super::LineWrap::Scroll,
+        wrap: super::wrap::WrapPlan::scroll(),
     };
-    super::row::paint_row(ui, "src/lib.rs", 0, spans, &mut env);
+    super::row::paint_row(ui, "src/lib.rs", 0, spans, super::ROW_H, &mut env);
 }
 
 #[test]
@@ -2962,6 +2967,7 @@ fn paint_center_cmds(
                     hunk_flash: 0.0,
                     minimap_flash_line: 0,
                     chrome: super::CenterChrome::Full,
+                    line_wrap: app.line_wrap,
                 },
             );
         },
@@ -3150,4 +3156,122 @@ fn minimap_scroll_to_row_preserves_selection_and_does_not_flash_highlight() {
         "ScrollToRow must preserve existing code selection"
     );
     assert!(app.code.focused);
+}
+
+#[test]
+fn palette_toggles_line_wrap() {
+    let mut app = crate::ui::ReviewApp::new(None);
+    app.apply(crate::ui::Cmd::Palette(
+        crate::ui::command_panel::CommandId::WrapLines,
+    ));
+    assert_eq!(app.line_wrap, super::LineWrap::Wrap);
+    app.apply(crate::ui::Cmd::Palette(
+        crate::ui::command_panel::CommandId::ScrollLines,
+    ));
+    assert_eq!(app.line_wrap, super::LineWrap::Scroll);
+}
+
+#[test]
+fn wrapped_galley_row_count_matches_the_column_count() {
+    let ctx = egui::Context::default();
+    let text = "a".repeat(80);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(400.0, 200.0),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        ui.ctx().set_visuals(egui::Visuals::dark());
+        let font = egui::FontId::monospace(super::CODE_SIZE);
+        let glyph = ui.ctx().fonts_mut(|fonts| fonts.glyph_width(&font, 'a'));
+        let columns = 20u32;
+        let width = super::wrap::wrap_limit(columns, glyph);
+        let job = super::code_job(
+            &text,
+            &[],
+            egui::Color32::WHITE,
+            super::wrap::CodeWrap::Pane {
+                width,
+                pitch: super::ROW_H,
+            },
+        );
+        let galley = ui.painter().layout_job(job);
+        let expect = super::wrap::visual_rows(&text, columns);
+        assert_eq!(
+            u32::try_from(galley.rows.len()).unwrap_or(0),
+            expect,
+            "galley rows {}, width {}, glyph {glyph}",
+            galley.rows.len(),
+            galley.rect.width()
+        );
+        assert!(
+            galley.rect.height()
+                <= super::ROW_H * crate::ui::kit::narrow_f32(f64::from(expect)) + 1.0,
+            "galley height {}",
+            galley.rect.height()
+        );
+    });
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn wrap_mode_folds_a_line_wider_than_the_pane() {
+    let ctx = egui::Context::default();
+    let mut app = crate::ui::ReviewApp::new(None);
+    let source = format!("{}\nshort\n", "a".repeat(400));
+    app.session = Some(crate::ui::fixtures::file_session(
+        std::path::PathBuf::from("/tmp/reviewable-wrap"),
+        crate::symbols::SymbolIndex::default(),
+        "src/lib.rs",
+        &source,
+    ));
+    app.line_wrap = super::LineWrap::Wrap;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 640.0),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        ui.ctx().set_visuals(egui::Visuals::dark());
+        paint_open_file(&mut app, ui);
+    });
+    output.drop_without_applying_deltas();
+    let geom = app.code.geoms.first().expect("wrapped row");
+    assert!(
+        geom.rect.height() > super::ROW_H + 1.0,
+        "wrapped row height {}",
+        geom.rect.height()
+    );
+    assert!(
+        geom.galley.rows.len() > 1,
+        "galley rows {}",
+        geom.galley.rows.len()
+    );
+    assert!(
+        geom.galley.rect.height() <= geom.rect.height() + 1.0,
+        "galley height {} is clipped by the row {}",
+        geom.galley.rect.height(),
+        geom.rect.height()
+    );
+    assert!(
+        geom.galley.rect.max.x <= geom.rect.width(),
+        "galley width {} exceeds the row {}",
+        geom.galley.rect.max.x,
+        geom.rect.width()
+    );
+    let short = app
+        .code
+        .geoms
+        .iter()
+        .find(|geom| geom.row == 1)
+        .expect("short row");
+    assert_eq!(short.galley.rows.len(), 1, "a short line stays on one row");
+    assert!(
+        short.rect.height() < geom.rect.height(),
+        "the long line must be taller than the short one"
+    );
 }

@@ -16,6 +16,7 @@ use crate::ui::command_panel::PanelMode;
 use crate::ui::command_panel::SessionGate;
 use crate::ui::command_panel::TabGate;
 use crate::ui::command_panel::TreeCap;
+use crate::ui::command_panel::WrapGate;
 use crate::ui::command_panel::ZenGate;
 use crate::ui::command_panel::commands_for;
 use crate::ui::command_panel::show;
@@ -173,6 +174,7 @@ impl StoryState for Fixture {
             session: self.session,
             zen: ZenGate::Off,
             notes: NotesGate::Closed,
+            wrap: WrapGate::Scroll,
             tabs: self.tabs,
         };
         let commands = commands_for(gates, CommandKey::current(ui.ctx()));

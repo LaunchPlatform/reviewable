@@ -3,6 +3,9 @@
 //! The lines float over the viewport. They do not insert a panel, so the code
 //! does not jump when a scope sticks or lets go.
 
+use crate::ui::text_view::CodeWrap;
+use crate::ui::text_view::code_job;
+
 /// One pinned scope, already limited to the innermost few.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct StickyScopeLine<'a> {
@@ -182,7 +185,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &StickyScopeProps<'_>) -> St
                     } else {
                         ui.visuals().text_color()
                     };
-                    let job = crate::ui::text_view::code_job(line.label, line.tokens, fallback);
+                    let job = code_job(line.label, line.tokens, fallback, CodeWrap::Scroll);
                     let galley = ui.painter().layout_job(job);
                     ui.painter().with_clip_rect(text_rect).galley(
                         text_rect.left_top() + egui::vec2(0.0, 1.0),

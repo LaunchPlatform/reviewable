@@ -13,14 +13,21 @@ pub(super) fn note_layout(
     kind: crate::ui::LayoutKind,
     path: &str,
     mapped: &crate::ui::viewer::MappedRows,
+    lines: super::wrap::WrapLines<'_>,
     env: &mut PaintEnv<'_>,
 ) -> std::sync::Arc<crate::ui::viewer::ViewerLayout> {
     let attachments =
         crate::ui::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
+    let wrap_key = env.wrap.key();
     let key = crate::ui::ViewerLayoutKey {
         center_id,
         kind,
         row_height_bits: ROW_H.to_bits(),
+        wrap_mode: wrap_key.mode,
+        wrap_pitch_bits: wrap_key.pitch_bits,
+        wrap_full: wrap_key.full,
+        wrap_left: wrap_key.left,
+        wrap_right: wrap_key.right,
         attachments,
     };
     if let Some(cached) = &env.code.viewer_layout
@@ -28,10 +35,11 @@ pub(super) fn note_layout(
     {
         return std::sync::Arc::clone(&cached.layout);
     }
-    let layout = std::sync::Arc::new(crate::ui::viewer::layout_document(
+    let plan = env.wrap;
+    let layout = std::sync::Arc::new(crate::ui::viewer::layout_rows(
         mapped,
         &key.attachments,
-        ROW_H,
+        |row| plan.row_height(lines, row),
         crate::ui::viewer::review_block_height,
     ));
     env.code.viewer_layout = Some(crate::ui::CachedViewerLayout {
@@ -63,6 +71,16 @@ pub(super) struct DocumentScroll {
     pub(super) draft: Option<(f32, f32)>,
     pub(super) minimap: Option<crate::ui::PendingMinimapScroll>,
     pub(super) total_rows: usize,
+    pub(super) horizontal: HorizontalScroll,
+}
+
+/// Sideways scroll while lines wrap, or while they stay on one row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(super) enum HorizontalScroll {
+    #[default]
+    Free,
+    /// The line fits the pane. A leftover sideways offset is cleared.
+    Start,
 }
 
 pub(super) fn paint_loose_notes(
@@ -77,6 +95,7 @@ pub(super) fn paint_loose_notes(
         crate::ui::LayoutKind::LooseNotes,
         path,
         &mapped,
+        super::wrap::WrapLines::None,
         env,
     );
     if layout.strips.is_empty() {
@@ -164,6 +183,14 @@ fn block_column_at(full: f32, ratio: f32, reveal: f32, side: u8) -> (f32, f32) {
     }
 }
 
+pub(super) fn horizontal_scroll(plan: super::wrap::WrapPlan) -> HorizontalScroll {
+    if plan.is_wrap() {
+        HorizontalScroll::Start
+    } else {
+        HorizontalScroll::Free
+    }
+}
+
 pub(super) fn scroll_document(
     ui: &mut egui::Ui,
     salt: &str,
@@ -182,6 +209,11 @@ pub(super) fn scroll_document(
     let mut area = egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false]);
+    if scroll.horizontal == HorizontalScroll::Start {
+        let y = egui::scroll_area::State::load(ui.ctx(), scroll_id)
+            .map_or(0.0, |state| state.unclamped_offset().y);
+        area = area.scroll_offset(egui::vec2(0.0, y));
+    }
     let instant = scroll.jump.is_some_and(|req| req.motion.instant());
     let overlays: Vec<egui::Rect> = wheel
         .hover_bar
@@ -190,7 +222,7 @@ pub(super) fn scroll_document(
         .collect();
     if instant && let Some(req) = scroll.jump {
         // Drop a leftover ease on this scroll area, then open at the row.
-        let offset = land_scroll_offset(ui, scroll_id, layout, req);
+        let offset = land_scroll_offset(ui, scroll_id, layout, req, scroll.horizontal);
         ui.ctx().data_mut(|data| {
             data.remove::<egui::scroll_area::State>(scroll_id);
         });
@@ -206,13 +238,21 @@ pub(super) fn scroll_document(
         let max_y = (layout.height - viewport_h).max(0.0);
         let doc_y = document_y_for_fraction(layout, scroll.total_rows, fraction);
         let target_y = (doc_y - viewport_h * 0.5).clamp(0.0, max_y);
-        let current_x = egui::scroll_area::State::load(ui.ctx(), scroll_id)
-            .map_or(0.0, |state| state.unclamped_offset().x);
+        let current_x = if scroll.horizontal == HorizontalScroll::Start {
+            0.0
+        } else {
+            egui::scroll_area::State::load(ui.ctx(), scroll_id)
+                .map_or(0.0, |state| state.unclamped_offset().x)
+        };
         area = area
             .animated(false)
             .scroll_offset(egui::vec2(current_x, target_y));
-    } else if let Some(next) = toolbar_scroll_offset(ui, scroll_id, &overlays, wheel.prior_viewport)
+    } else if let Some(mut next) =
+        toolbar_scroll_offset(ui, scroll_id, &overlays, wheel.prior_viewport)
     {
+        if scroll.horizontal == HorizontalScroll::Start {
+            next.x = 0.0;
+        }
         area = area.scroll_offset(next);
         ui.ctx().input_mut(|input| {
             input.smooth_scroll_delta = egui::Vec2::ZERO;
@@ -450,16 +490,22 @@ fn land_scroll_offset(
     scroll_id: egui::Id,
     layout: &crate::ui::viewer::ViewerLayout,
     req: crate::ui::ScrollRequest,
+    horizontal: HorizontalScroll,
 ) -> egui::Vec2 {
     let current = egui::scroll_area::State::load(ui.ctx(), scroll_id)
         .map_or(egui::Vec2::ZERO, |state| state.unclamped_offset());
+    let x = if horizontal == HorizontalScroll::Start {
+        0.0
+    } else {
+        current.x
+    };
     let from_top = match req.motion {
-        crate::ui::ScrollMotion::Hold => return current,
+        crate::ui::ScrollMotion::Hold => return egui::vec2(x, current.y),
         crate::ui::ScrollMotion::Land { from_top } => from_top,
         crate::ui::ScrollMotion::Ease => None,
     };
     let Some((y, height)) = code_span(layout, req) else {
-        return current;
+        return egui::vec2(x, current.y);
     };
     let viewport_h = ui.available_height().max(1.0);
     let max_offset = (layout.height - viewport_h).max(0.0);
@@ -470,7 +516,7 @@ fn land_scroll_offset(
     } else {
         placed_offset(y, height, viewport_h, max_offset)
     };
-    egui::vec2(current.x, target_y)
+    egui::vec2(x, target_y)
 }
 
 fn span_already_placed(

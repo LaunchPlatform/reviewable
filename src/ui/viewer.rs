@@ -225,10 +225,21 @@ pub(super) fn review_block_height(note: &LineAttachment) -> f32 {
     FRAME * 2.0 + INSET * 2.0 + rows * ROW + gaps + editor_pad
 }
 
+#[cfg(test)]
 pub(super) fn layout_document(
     mapped: &MappedRows,
     attachments: &[LineAttachment],
     row_height: f32,
+    block_height: impl Fn(&LineAttachment) -> f32,
+) -> ViewerLayout {
+    layout_rows(mapped, attachments, |_| row_height, block_height)
+}
+
+/// Same document as [`layout_document`], with a height for each source row.
+pub(super) fn layout_rows(
+    mapped: &MappedRows,
+    attachments: &[LineAttachment],
+    mut row_height: impl FnMut(usize) -> f32,
     block_height: impl Fn(&LineAttachment) -> f32,
 ) -> ViewerLayout {
     let mut top = Vec::new();
@@ -272,6 +283,7 @@ pub(super) fn layout_document(
         );
     }
     for (row, slot) in slots.iter().enumerate() {
+        let height = row_height(row);
         strips.push(PlacedStrip {
             strip: Strip::Code {
                 row,
@@ -279,9 +291,9 @@ pub(super) fn layout_document(
                 bookmarks: slot.gutter.len(),
             },
             y,
-            height: row_height,
+            height,
         });
-        y += row_height;
+        y += height;
         for block in &slot.below {
             push_block(
                 &mut strips,

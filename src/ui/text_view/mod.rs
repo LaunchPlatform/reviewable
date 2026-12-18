@@ -42,6 +42,7 @@ mod sticky;
 #[cfg(test)]
 mod tests;
 mod wheel;
+mod wrap;
 
 pub(super) use cells::PaneFrame;
 #[cfg(test)]
@@ -75,6 +76,8 @@ pub(super) use selection::selected_text;
 pub(super) use selection::selection_nonempty;
 #[cfg(test)]
 pub(super) use selection::span_selection;
+pub(super) use wrap::CodeWrap;
+pub(in crate::ui) use wrap::LineWrap;
 
 pub(super) const ROW_H: f32 = 18.0;
 pub(super) const GUTTER_W: f32 = 68.0;
@@ -141,6 +144,8 @@ pub(super) struct PaintEnv<'a> {
     /// `0.0..=1.0` arrival highlight on `active_hunk_line`. Zero means the flash has faded.
     hunk_flash: f32,
     chrome: CenterChrome,
+    line_wrap: LineWrap,
+    wrap: wrap::WrapPlan,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,6 +200,7 @@ pub(super) struct CenterPaint<'a> {
     /// Hunk source line the mini-map flash is lighting. Ignored when `hunk_flash` is zero.
     pub(super) minimap_flash_line: u32,
     pub(super) chrome: CenterChrome,
+    pub(super) line_wrap: LineWrap,
 }
 
 pub(super) struct Span<'a> {
@@ -383,17 +389,14 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         hunk_flash,
         minimap_flash_line,
         chrome,
+        line_wrap,
     } = view;
     let prior_viewport = code.viewport;
     *notes.edit_id = None;
     *deletion_popup = None;
     *find_frame = None;
     let Some(session) = session else {
-        code.geoms.clear();
-        code.deletion_marks.clear();
-        code.viewport = None;
-        code.sticky_rects = sticky::no_pins();
-        empty_state(ui);
+        clear_closed_center(ui, code);
         return None;
     };
     code.geoms.clear();
@@ -448,6 +451,8 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         },
         hunk_flash,
         chrome,
+        line_wrap,
+        wrap: wrap::WrapPlan::scroll(),
     };
     paint_center_body(ui, session, paint_mode, hunk_at, hunk_index, cmds, &mut env)
 }
@@ -471,6 +476,14 @@ fn painted_split(draw_mode: DiffMode, stored: Option<f32>) -> (DiffMode, f32) {
 }
 
 /// A new file or layout starts with a clear selection and no leftover mini-map scroll.
+fn clear_closed_center(ui: &mut egui::Ui, code: &mut CodeState) {
+    code.geoms.clear();
+    code.deletion_marks.clear();
+    code.viewport = None;
+    code.sticky_rects = sticky::no_pins();
+    empty_state(ui);
+}
+
 fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut Option<usize>) {
     if code.view_key == drawn {
         return;
@@ -719,6 +732,38 @@ fn pinned_diff_rect(
     )
 }
 
+fn file_wrap(ui: &egui::Ui, mode: LineWrap, pane: f32) -> wrap::WrapPlan {
+    wrap::measure(ui, mode, pane, wrap::PaneKind::Single { gutter_extra: 0.0 })
+}
+
+fn diff_wrap_lines<'a>(
+    ui: &egui::Ui,
+    env: &mut PaintEnv<'_>,
+    layout: crate::diff::DiffLayout,
+    parsed: &'a ParsedDiff,
+    cache: &'a super::DiffCache,
+    pane: f32,
+) -> wrap::WrapLines<'a> {
+    let split = layout == crate::diff::DiffLayout::Split;
+    let kind = if split {
+        wrap::PaneKind::Split {
+            ratio: env.split_ratio,
+            reveal: env.split_reveal,
+            gutter_extra: env.gutter_extra,
+        }
+    } else {
+        wrap::PaneKind::Single {
+            gutter_extra: env.gutter_extra,
+        }
+    };
+    env.wrap = wrap::measure(ui, env.line_wrap, pane, kind);
+    if split {
+        wrap::WrapLines::Split(&parsed.rows)
+    } else {
+        wrap::WrapLines::Unified(&cache.unified.rows)
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "borrows the precomputed diff cache, highlight sides, and mutable paint environment"
@@ -755,15 +800,16 @@ pub(super) fn show_diff(
         (super::LayoutKind::Unified, &cache.mapped_unified)
     };
     let total_rows = mapped.rows.len();
-    let layout = note_layout(center_id, layout_kind, path, mapped, env);
-    let scroll = env.scroll;
-    let scroll_target = draft_target(&layout, env);
-    let minimap_scroll = env.code.pending_minimap_scroll.take();
     let salt = format!("diff:{}:{path}:{split}", env.tab_id);
     let (full_rect, code_rect, map_rect) = split_code_and_minimap(
         ui.available_rect_before_wrap(),
         super::minimap::rail_width(env.split_reveal),
     );
+    let lines = diff_wrap_lines(ui, env, diff_layout, parsed, cache, code_rect.width());
+    let layout = note_layout(center_id, layout_kind, path, mapped, lines, env);
+    let scroll = env.scroll;
+    let scroll_target = draft_target(&layout, env);
+    let minimap_scroll = env.code.pending_minimap_scroll.take();
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("code-pane", &salt))
@@ -778,6 +824,7 @@ pub(super) fn show_diff(
             draft: scroll_target,
             minimap: minimap_scroll,
             total_rows,
+            horizontal: document::horizontal_scroll(env.wrap),
         },
         CodeWheel {
             hover_bar: env.hover_bar,
@@ -866,6 +913,7 @@ fn paint_diff_strip(
                     path,
                     index,
                     &unified_spans(row, highlights.new_side),
+                    placed.height,
                     env,
                 );
                 paint_deletion_marks(ui, env, &row.marks, &model.marks);
@@ -873,13 +921,14 @@ fn paint_diff_strip(
             } else if diff_layout == crate::diff::DiffLayout::Split {
                 let row = &parsed.rows[index];
                 if matches!(row.left_kind, Some(LineKind::Hunk)) {
-                    paint_row(ui, path, index, &hunk_span(row), env)
+                    paint_row(ui, path, index, &hunk_span(row), placed.height, env)
                 } else {
                     paint_row(
                         ui,
                         path,
                         index,
                         &split_spans(row, highlights.new_side, highlights.old_side),
+                        placed.height,
                         env,
                     )
                 }
@@ -930,10 +979,6 @@ pub(super) fn show_file(
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let total_rows = lines.len();
-    let layout = note_layout(center_id, super::LayoutKind::File, path, &cache.mapped, env);
-    let scroll = env.scroll;
-    let scroll_target = draft_target(&layout, env);
-    let minimap_scroll = env.code.pending_minimap_scroll.take();
     let salt = format!("file:{}:{path}", env.tab_id);
     let available = ui.available_rect_before_wrap();
     let (full_rect, code_rect, map_rect) = if total_rows == 0 {
@@ -942,6 +987,18 @@ pub(super) fn show_file(
         let map_w = super::minimap::widget_width(super::minimap::MinimapMode::Single);
         split_code_and_minimap(available, map_w)
     };
+    env.wrap = file_wrap(ui, env.line_wrap, code_rect.width());
+    let layout = note_layout(
+        center_id,
+        super::LayoutKind::File,
+        path,
+        &cache.mapped,
+        wrap::WrapLines::File(lines),
+        env,
+    );
+    let scroll = env.scroll;
+    let scroll_target = draft_target(&layout, env);
+    let minimap_scroll = env.code.pending_minimap_scroll.take();
     let mut code_ui = ui.new_child(
         egui::UiBuilder::new()
             .id_salt(("code-pane", &salt))
@@ -956,6 +1013,7 @@ pub(super) fn show_file(
             draft: scroll_target,
             minimap: minimap_scroll,
             total_rows,
+            horizontal: document::horizontal_scroll(env.wrap),
         },
         CodeWheel {
             hover_bar: env.hover_bar,
@@ -977,7 +1035,7 @@ pub(super) fn show_file(
                     nav_line: Some(line_no),
                     tokens: line_tokens(colored, Some(line_no)),
                 };
-                paint_row(ui, path, index, &[span], env)
+                paint_row(ui, path, index, &[span], placed.height, env)
             }
             super::viewer::Strip::Block { key, span, .. } => {
                 paint_block_strip(ui, placed, span, key, env, crate::diff::DiffLayout::Unified);

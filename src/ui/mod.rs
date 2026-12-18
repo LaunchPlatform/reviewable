@@ -168,6 +168,8 @@ pub struct ReviewApp {
     repaint_ctx: std::sync::Arc<std::sync::OnceLock<egui::Context>>,
     nav_mode: NavMode,
     zen_fullscreen: ZenFullscreen,
+    /// Soft wrap for source lines wider than the code pane.
+    line_wrap: text_view::LineWrap,
     os_fullscreen: OsFullscreenSync,
     nav: nav::NavState,
     /// Brief local notice shown on the floating navigation map (e.g., stubbed LLM skills).
@@ -1360,6 +1362,11 @@ struct ViewerLayoutKey {
     center_id: u64,
     kind: LayoutKind,
     row_height_bits: u32,
+    wrap_mode: u8,
+    wrap_pitch_bits: u32,
+    wrap_full: u32,
+    wrap_left: u32,
+    wrap_right: u32,
     attachments: Vec<viewer::LineAttachment>,
 }
 
