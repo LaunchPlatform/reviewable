@@ -1548,7 +1548,9 @@ impl crate::ui::ReviewApp {
         let swift_queries = session.index.swift_queries().to_vec();
         let swift_files = session.index.swift_sources();
         let start_rust = !rust_files.is_empty() || swift_files.is_empty();
-        let start_swift = !swift_files.is_empty();
+        let start_swift = session.swift_build_description
+            == crate::ui::trust::SwiftBuildDescription::Present
+            && !swift_files.is_empty();
         if !start_rust && !start_swift {
             return;
         }
@@ -3415,6 +3417,7 @@ mod tests {
         );
         session.trust = TrustChoice::Trusted;
         session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
         app.session = Some(session);
         let cancel = std::sync::atomic::AtomicBool::new(false);
         if crate::sourcekit::resolve_sourcekit_on_host(&cancel).is_some() {
@@ -3473,6 +3476,7 @@ mod tests {
         );
         session.trust = TrustChoice::Syntax;
         session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
         app.session = Some(session);
         app.maybe_start_analysis();
         assert!(app.analysis_wait.is_none());
@@ -3511,6 +3515,7 @@ mod tests {
         );
         session.trust = TrustChoice::Trusted;
         session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
         app.session = Some(session);
         app.maybe_start_analysis();
         if let Some(wait) = &app.analysis_wait {
@@ -3530,6 +3535,39 @@ mod tests {
         assert_eq!(
             app.session.as_ref().expect("session").trust,
             TrustChoice::Trusted
+        );
+    }
+
+    #[test]
+    fn trusted_lone_swift_file_does_not_start_sourcekit() {
+        use crate::analysis::TrustChoice;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files(
+            "sk-lone-ui",
+            &[
+                ("main.swift", "func ping() {}\n"),
+                ("App.xcodeproj/project.pbxproj", "// xcode\n"),
+            ],
+        );
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Absent;
+        app.session = Some(session);
+        app.maybe_start_analysis();
+        assert!(app.analysis_wait.is_none());
+        assert!(
+            !app.analysis_note.contains("sourcekit-lsp"),
+            "{}",
+            app.analysis_note
         );
     }
 }

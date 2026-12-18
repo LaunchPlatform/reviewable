@@ -111,18 +111,17 @@ fn find_build_file(root: &Path) -> bool {
         || find_named(root, "compile_commands.json")
 }
 
+fn skip_swift_walk(name: &str) -> bool {
+    crate::worktree::skip_dir(name) || name == ".build" || name == ".swiftpm"
+}
+
 fn find_named(root: &Path, want: &str) -> bool {
     let mut stack = vec![root.to_path_buf()];
-    let mut seen = 0usize;
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            seen = seen.saturating_add(1);
-            if seen > 8_000 {
-                return false;
-            }
             let path = entry.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
@@ -134,7 +133,7 @@ fn find_named(root: &Path, want: &str) -> bool {
                 continue;
             };
             if meta.is_dir() {
-                if !crate::worktree::skip_dir(&name) {
+                if !skip_swift_walk(&name) {
                     stack.push(path);
                 }
             } else if name == want {
@@ -208,12 +207,24 @@ fn windows_toolchain_lsp(base: Option<&Path>, suffix: &[&str]) -> Option<PathBuf
             .join("usr")
             .join("bin")
             .join("sourcekit-lsp.exe");
-        if candidate.is_file() {
-            found.push(candidate);
+        if usable_lsp(&candidate, HostOs::Windows) {
+            let version = toolchain_dir_version(&entry.file_name().to_string_lossy());
+            found.push((version, candidate));
         }
     }
-    found.sort();
-    found.pop()
+    found
+        .into_iter()
+        .max_by_key(|(version, _)| *version)
+        .map(|(_, path)| path)
+}
+
+fn toolchain_dir_version(name: &str) -> (u32, u32, u32) {
+    let core = name.split('+').next().unwrap_or(name);
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
 }
 
 fn find_on_path(host: &LookupHost, name: &str) -> Option<PathBuf> {
@@ -303,33 +314,14 @@ fn run_command_cancellable(
 }
 
 fn toolchain_version_ok(bin: &Path, cancel: &AtomicBool) -> Result<bool, AnalysisOutcome> {
-    let swift = bin
+    let Some(swift) = bin
         .parent()
         .map(|dir| dir.join(swift_file_name(current_os())))
         .filter(|path| path.is_file())
-        .unwrap_or_else(|| bin.to_path_buf());
+    else {
+        return Ok(false);
+    };
     let mut cmd = Command::new(&swift);
-    cmd.arg("--version");
-    match run_command_cancellable(&mut cmd, cancel) {
-        Ok(CommandRun::Cancelled) => Err(AnalysisOutcome::Cancelled),
-        Ok(CommandRun::Completed(output)) => {
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push('\n');
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            Ok(
-                swift_version_at_least(&text, 6, 1)
-                    || swift_version_at_least_from_lsp(bin, cancel)?,
-            )
-        }
-        Err(_) => Ok(swift_version_at_least_from_lsp(bin, cancel)?),
-    }
-}
-
-fn swift_version_at_least_from_lsp(
-    bin: &Path,
-    cancel: &AtomicBool,
-) -> Result<bool, AnalysisOutcome> {
-    let mut cmd = Command::new(bin);
     cmd.arg("--version");
     match run_command_cancellable(&mut cmd, cancel) {
         Ok(CommandRun::Cancelled) => Err(AnalysisOutcome::Cancelled),
@@ -346,7 +338,7 @@ fn swift_version_at_least_from_lsp(
 pub(crate) fn swift_version_at_least(text: &str, major: u32, minor: u32) -> bool {
     let lower = text.to_ascii_lowercase();
     let Some(index) = lower.find("swift version ") else {
-        return parse_semver_anywhere(text, major, minor);
+        return false;
     };
     parse_semver_anywhere(&text[index..], major, minor)
 }
@@ -550,9 +542,10 @@ where
         rx,
         next: 1,
         stderr: stderr_log,
-        indexing: false,
-        index_finished: false,
+        index_progress_ended: false,
+        index_tokens: HashSet::new(),
         active_progress: HashSet::new(),
+        last_progress_at: None,
     };
     let result = drive_conn(&mut conn, root, files, queries, cancel, report);
     let _ = conn.child.kill();
@@ -566,9 +559,10 @@ struct Conn {
     rx: mpsc::Receiver<Value>,
     next: i64,
     stderr: Arc<Mutex<String>>,
-    indexing: bool,
-    index_finished: bool,
+    index_progress_ended: bool,
+    index_tokens: HashSet<String>,
     active_progress: HashSet<String>,
+    last_progress_at: Option<Instant>,
 }
 
 fn drive_conn<F>(
@@ -667,21 +661,31 @@ fn open_query_documents(
 
 fn wait_until_ready(conn: &mut Conn, cancel: &AtomicBool) -> Result<(), DriveError> {
     // Cold indexing can take as long as a build. Cancel is the user's stop.
+    // SourceKit-LSP titles index progress "Indexing" and prefixes the token
+    // with "indexing". A prepare or package-reload task that ends first is
+    // not readiness. Short indexes can finish inside the progress debounce
+    // and emit nothing, so a quiet server with no progress becomes ready
+    // after SOURCEKIT_PROGRESS_GRACE.
+    const SOURCEKIT_PROGRESS_GRACE: Duration = Duration::from_secs(3);
     let start = Instant::now();
-    let appear = start + Duration::from_secs(8);
     let deadline = start + Duration::from_mins(30);
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(DriveError::Cancelled);
         }
-        if conn.index_finished && conn.active_progress.is_empty() {
+        if conn.index_progress_ended && conn.active_progress.is_empty() {
             return Ok(());
         }
-        if !conn.indexing && Instant::now() >= appear {
-            return Ok(());
+        if conn.active_progress.is_empty() && conn.index_tokens.is_empty() {
+            let quiet_since = conn.last_progress_at.unwrap_or(start);
+            if Instant::now() >= quiet_since + SOURCEKIT_PROGRESS_GRACE {
+                return Ok(());
+            }
         }
         if Instant::now() >= deadline {
-            return Ok(());
+            return Err(DriveError::Failed(
+                "Swift name resolution did not finish. File names still work.".to_owned(),
+            ));
         }
         if !conn.drain(Duration::from_millis(200)) {
             return Err(DriveError::Failed(explain_failure(&stderr_text(
@@ -876,22 +880,45 @@ impl Conn {
             .unwrap_or("");
         match kind {
             "begin" => {
-                self.indexing = true;
+                self.last_progress_at = Some(Instant::now());
                 if let Some(token) = token {
+                    if progress_is_index(message, &token) {
+                        self.index_tokens.insert(token.clone());
+                    }
                     self.active_progress.insert(token);
                 }
             }
+            "report" => {
+                self.last_progress_at = Some(Instant::now());
+            }
             "end" => {
+                self.last_progress_at = Some(Instant::now());
                 if let Some(token) = token {
                     self.active_progress.remove(&token);
-                }
-                if self.active_progress.is_empty() {
-                    self.index_finished = true;
+                    if self.index_tokens.contains(&token) {
+                        self.index_progress_ended = true;
+                    }
                 }
             }
             _ => {}
         }
     }
+}
+
+fn progress_is_index(message: &Value, token: &str) -> bool {
+    if token.to_ascii_lowercase().starts_with("indexing") {
+        return true;
+    }
+    let title = message
+        .pointer("/params/value/title")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let text = message
+        .pointer("/params/value/message")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let combined = format!("{title} {text}").to_ascii_lowercase();
+    combined.contains("index")
 }
 
 fn progress_token(message: &Value) -> Option<String> {
@@ -1083,7 +1110,9 @@ mod tests {
         std::fs::create_dir_all(&user_bin).unwrap();
         std::fs::create_dir_all(&system_bin).unwrap();
         std::fs::write(user_bin.join("sourcekit-lsp.exe"), b"").unwrap();
+        std::fs::write(user_bin.join("swift.exe"), b"").unwrap();
         std::fs::write(system_bin.join("sourcekit-lsp.exe"), b"").unwrap();
+        std::fs::write(system_bin.join("swift.exe"), b"").unwrap();
         let mut lookup = host(HostOs::Windows, OsString::new());
         lookup.local_app_data = Some(user.to_path_buf());
         let found = resolve_sourcekit(&lookup).unwrap();
@@ -1108,6 +1137,44 @@ mod tests {
         );
         let found = resolve_sourcekit(&lookup).unwrap();
         assert_eq!(found, path_dir.join("sourcekit-lsp.exe"));
+    }
+
+    #[test]
+    fn windows_lookup_skips_a_server_without_the_compiler_and_prefers_the_newer_toolchain() {
+        let user = crate::test_support::TempDir::new("sk-win-versions");
+        let incomplete = user
+            .join("Programs")
+            .join("Swift")
+            .join("Toolchains")
+            .join("6.2.0+Asserts")
+            .join("usr")
+            .join("bin");
+        let older = user
+            .join("Programs")
+            .join("Swift")
+            .join("Toolchains")
+            .join("6.2.1+Asserts")
+            .join("usr")
+            .join("bin");
+        let newer = user
+            .join("Programs")
+            .join("Swift")
+            .join("Toolchains")
+            .join("6.10.0+Asserts")
+            .join("usr")
+            .join("bin");
+        std::fs::create_dir_all(&incomplete).unwrap();
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::create_dir_all(&newer).unwrap();
+        std::fs::write(incomplete.join("sourcekit-lsp.exe"), b"").unwrap();
+        std::fs::write(older.join("sourcekit-lsp.exe"), b"").unwrap();
+        std::fs::write(older.join("swift.exe"), b"").unwrap();
+        std::fs::write(newer.join("sourcekit-lsp.exe"), b"").unwrap();
+        std::fs::write(newer.join("swift.exe"), b"").unwrap();
+        let mut lookup = host(HostOs::Windows, OsString::new());
+        lookup.local_app_data = Some(user.to_path_buf());
+        let found = resolve_sourcekit(&lookup).unwrap();
+        assert_eq!(found, newer.join("sourcekit-lsp.exe"));
     }
 
     #[test]
@@ -1156,6 +1223,18 @@ mod tests {
         let server =
             crate::test_support::TempDir::with_files("sk-bsp", &[("buildServer.json", "{}\n")]);
         assert!(has_swift_build_description(&server));
+        let nested = crate::test_support::TempDir::with_files(
+            "sk-nested",
+            &[
+                (
+                    "Packages/Foo/Package.swift",
+                    "// swift-tools-version: 6.1\n",
+                ),
+                ("Packages/Foo/.build/debug/huge", "x\n"),
+            ],
+        );
+        assert!(has_swift_build_description(&nested));
+        assert!(super::has_package_swift(&nested));
     }
 
     #[test]
@@ -1190,6 +1269,11 @@ mod tests {
         assert!(windows.contains("File names still work"), "{windows}");
         assert!(swift_version_at_least("Swift version 6.1.2", 6, 1));
         assert!(!swift_version_at_least("Swift version 6.0.3", 6, 1));
+        assert!(!swift_version_at_least(
+            "sourcekit-lsp\nOVERVIEW: 6.2 language server",
+            6,
+            1
+        ));
     }
 
     #[test]
@@ -1291,6 +1375,52 @@ mod tests {
     }
 
     #[test]
+    fn stub_waits_for_index_progress_after_a_prepare_task() {
+        let root = crate::test_support::TempDir::with_files(
+            "sk-delay-root",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                (
+                    "Sources/Demo/main.swift",
+                    "func ping() {}\nfunc run() { ping() }\n",
+                ),
+            ],
+        );
+        let stub_dir = crate::test_support::TempDir::new("sk-delay-bin");
+        let log = stub_dir.join("log.jsonl");
+        let stub = write_stub(&stub_dir, &log, StubMode::DelayedIndex);
+        let source = "func ping() {}\nfunc run() { ping() }\n";
+        let start = u32::try_from(source.rfind("ping").unwrap()).unwrap();
+        let queries = [AnalysisQuery {
+            file: "Sources/Demo/main.swift".to_owned(),
+            start,
+            end: start + 4,
+            name: "ping".to_owned(),
+        }];
+        let files = [("Sources/Demo/main.swift".to_owned(), source.to_owned())];
+        let cancel = AtomicBool::new(false);
+        let outcome = super::index_with_sourcekit_bin(
+            &root,
+            &files,
+            &queries,
+            &cancel,
+            Some(&stub),
+            &mut |_| {},
+        );
+        let AnalysisOutcome::Ready(links) = outcome else {
+            panic!("stub session should finish, {outcome:?}");
+        };
+        assert_eq!(links.len(), 1, "{links:?}");
+        let recorded = std::fs::read_to_string(&log).unwrap();
+        let index_end = recorded.find("index-end").expect("index end");
+        let definition = recorded.find("definition").expect("definition query");
+        assert!(
+            index_end < definition,
+            "definition ran before index progress ended: {recorded}"
+        );
+    }
+
+    #[test]
     fn cancel_stops_the_stub_child() {
         let root = crate::test_support::TempDir::with_files(
             "sk-cancel-root",
@@ -1339,6 +1469,7 @@ mod tests {
         Ready,
         Outside,
         Hang,
+        DelayedIndex,
     }
 
     fn write_stub(dir: &Path, log: &Path, mode: StubMode) -> std::path::PathBuf {
@@ -1347,6 +1478,7 @@ mod tests {
             StubMode::Ready => "ready",
             StubMode::Outside => "outside",
             StubMode::Hang => "hang",
+            StubMode::DelayedIndex => "delayed",
         };
         let body = format!(
             "#!/usr/bin/env python3\nimport os\nos.environ['REVIEWABLE_STUB_LOG'] = {log:?}\nos.environ['REVIEWABLE_STUB_MODE'] = {mode_text:?}\n{STUB_PY}",
@@ -1427,13 +1559,20 @@ while True:
         if mode == "hang":
             while True:
                 time.sleep(0.2)
+        if mode == "delayed":
+            send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "prepare", "value": {"kind": "begin", "title": "Preparing"}}})
+            send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "prepare", "value": {"kind": "end"}}})
+            log("prepare-end")
+            time.sleep(1.0)
         send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "index", "value": {"kind": "begin", "title": "Indexing"}}})
         send({"jsonrpc": "2.0", "method": "$/progress", "params": {"token": "index", "value": {"kind": "end"}}})
+        log("index-end")
     elif method == "textDocument/didOpen":
         doc = msg["params"]["textDocument"]
         opened[doc["uri"]] = doc["text"]
         log("languageId:" + doc.get("languageId", ""))
     elif method == "textDocument/definition":
+        log("definition")
         uri = msg["params"]["textDocument"]["uri"]
         if mode == "outside":
             result = {"uri": "file:///usr/lib/swift/outside.swift", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
