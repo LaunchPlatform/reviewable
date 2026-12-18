@@ -196,7 +196,7 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
     let branches = prefer_gix(|| oxide::branches(&root), || cli::branches(&root))?.value;
     if branches.is_empty() {
         return Err(GitError::Message(
-            "This repository has no local branches yet.".to_owned(),
+            "This repository has no branches yet.".to_owned(),
         ));
     }
     let default_branch = prefer_gix(
@@ -599,8 +599,60 @@ fn indexable_text(bytes: Vec<u8>) -> Option<String> {
     Some(text)
 }
 
+/// Short name of a branch ref that belongs in the review list.
+///
+/// Local branches stay `feature`. Remote-tracking branches keep the remote,
+/// as in `origin/feature` or `upstream/feature`. `refs/remotes/<remote>/HEAD`
+/// is that remote's default pointer, so it is not its own branch.
+fn branch_from_ref(full: &str) -> Option<&str> {
+    if let Some(name) = full.strip_prefix("refs/heads/") {
+        return (!name.is_empty()).then_some(name);
+    }
+    let name = full.strip_prefix("refs/remotes/")?;
+    if name.is_empty() || is_remote_head(name) {
+        return None;
+    }
+    Some(name)
+}
+
+/// `origin/HEAD` names the remote's default branch. A branch such as
+/// `origin/feature/HEAD` is a real branch and stays.
+fn is_remote_head(short: &str) -> bool {
+    matches!(short.split_once('/'), Some((_, "HEAD")))
+}
+
+/// Branch to treat as the default given the short name `origin/HEAD` points at.
+///
+/// A local branch with the leaf name wins (`main` over `origin/main`). Otherwise
+/// the remote-tracking name itself is used when it is in `branches`.
+fn preferred_default(branches: &[String], origin_head: &str) -> Option<String> {
+    let origin_head = origin_head.trim();
+    if origin_head.is_empty() {
+        return None;
+    }
+    let leaf = origin_head.rsplit('/').next().unwrap_or(origin_head);
+    if branches.iter().any(|branch| branch == leaf) {
+        return Some(leaf.to_owned());
+    }
+    if branches.iter().any(|branch| branch == origin_head) {
+        return Some(origin_head.to_owned());
+    }
+    let remote = format!("origin/{leaf}");
+    if branches.iter().any(|branch| branch == &remote) {
+        return Some(remote);
+    }
+    None
+}
+
 fn fallback_default(branches: &[String]) -> String {
-    for candidate in ["master", "main", "trunk"] {
+    for candidate in [
+        "master",
+        "main",
+        "trunk",
+        "origin/master",
+        "origin/main",
+        "origin/trunk",
+    ] {
         if branches.iter().any(|branch| branch == candidate) {
             return candidate.to_owned();
         }

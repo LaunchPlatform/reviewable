@@ -3738,7 +3738,7 @@ mod tests {
             })
         );
 
-        // Background worker populates remaining local branches without blocking the UI thread.
+        // Background worker populates remaining branches without blocking the UI thread.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.branch_stats_wait.is_some() && std::time::Instant::now() < deadline {
             app.poll_branch_stats(&ctx);

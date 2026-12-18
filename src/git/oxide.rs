@@ -58,17 +58,35 @@ pub(super) fn toplevel(start: &Path) -> Result<PathBuf, GitError> {
 pub(super) fn branches(root: &Path) -> Result<Vec<String>, GitError> {
     let repo = open(root)?;
     let references = repo.references().map_err(gix_err)?;
-    let iter = references.local_branches().map_err(gix_err)?;
     let mut branches = Vec::new();
+    // Finish one iterator before the next. Each holds the packed-refs buffer.
+    append_branch_names(&mut branches, references.local_branches().map_err(gix_err)?)?;
+    append_branch_names(
+        &mut branches,
+        references.remote_branches().map_err(gix_err)?,
+    )?;
+    branches.sort();
+    branches.dedup();
+    Ok(branches)
+}
+
+fn append_branch_names<'repo, I, E>(branches: &mut Vec<String>, iter: I) -> Result<(), GitError>
+where
+    I: IntoIterator<Item = Result<gix::Reference<'repo>, E>>,
+    E: std::fmt::Display,
+{
     for reference in iter {
         let reference = reference.map_err(gix_err)?;
-        let short = reference.name().shorten().to_string();
-        if !short.is_empty() {
-            branches.push(short);
+        if let Some(name) = listed_branch_name(&reference) {
+            branches.push(name);
         }
     }
-    branches.sort();
-    Ok(branches)
+    Ok(())
+}
+
+fn listed_branch_name(reference: &gix::Reference<'_>) -> Option<String> {
+    let full = std::str::from_utf8(reference.name().as_bstr()).ok()?;
+    super::branch_from_ref(full).map(ToOwned::to_owned)
 }
 
 pub(super) fn default_branch(root: &Path, branches: &[String]) -> Result<String, GitError> {
@@ -77,9 +95,8 @@ pub(super) fn default_branch(root: &Path, branches: &[String]) -> Result<String,
         && let gix::refs::TargetRef::Symbolic(name) = reference.target()
     {
         let short = name.shorten().to_string();
-        let leaf = short.rsplit('/').next().unwrap_or(short.as_str());
-        if branches.iter().any(|branch| branch == leaf) {
-            return Ok(leaf.to_owned());
+        if let Some(chosen) = super::preferred_default(branches, &short) {
+            return Ok(chosen);
         }
     }
     Ok(fallback_default(branches))
@@ -370,7 +387,7 @@ pub(super) fn commits(root: &Path, rev: &str, limit: usize) -> Result<CommitPage
         .peel_to_commit()
         .map_err(gix_err)?
         .id;
-    let branch_heads = local_branch_heads(&repo)?;
+    let branch_heads = commit_branch_names(&repo)?;
     let mut walk = repo
         .rev_walk([tip])
         .sorting(gix::revision::walk::Sorting::ByCommitTime(
@@ -428,7 +445,7 @@ pub(super) fn stream_commits(
     if is_cancelled(cancel) {
         return Ok(());
     }
-    let branch_heads = local_branch_heads(&repo)?;
+    let branch_heads = commit_branch_names(&repo)?;
     let mut walk = repo
         .rev_walk([tip])
         .sorting(gix::revision::walk::Sorting::ByCommitTime(
@@ -559,23 +576,35 @@ fn decode_walk_entry(
     })
 }
 
-fn local_branch_heads(
+fn commit_branch_names(
     repo: &gix::Repository,
 ) -> Result<HashMap<gix::ObjectId, Vec<String>>, GitError> {
     let mut by_oid: HashMap<gix::ObjectId, Vec<String>> = HashMap::new();
     let references = repo.references().map_err(gix_err)?;
-    for reference in references.local_branches().map_err(gix_err)? {
-        let mut reference = reference.map_err(gix_err)?;
-        let short = reference.name().shorten().to_string();
-        if short.is_empty() {
-            continue;
-        }
-        if let Ok(id) = reference.peel_to_id() {
-            by_oid.entry(id.detach()).or_default().push(short);
-        }
-    }
+    record_branch_heads(&mut by_oid, references.local_branches().map_err(gix_err)?)?;
+    record_branch_heads(&mut by_oid, references.remote_branches().map_err(gix_err)?)?;
     for names in by_oid.values_mut() {
         names.sort();
     }
     Ok(by_oid)
+}
+
+fn record_branch_heads<'repo, I, E>(
+    by_oid: &mut HashMap<gix::ObjectId, Vec<String>>,
+    iter: I,
+) -> Result<(), GitError>
+where
+    I: IntoIterator<Item = Result<gix::Reference<'repo>, E>>,
+    E: std::fmt::Display,
+{
+    for reference in iter {
+        let mut reference = reference.map_err(gix_err)?;
+        let Some(short) = listed_branch_name(&reference) else {
+            continue;
+        };
+        if let Ok(id) = reference.peel_to_id() {
+            by_oid.entry(id.detach()).or_default().push(short);
+        }
+    }
+    Ok(())
 }

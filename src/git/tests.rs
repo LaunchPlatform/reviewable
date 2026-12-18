@@ -31,6 +31,175 @@ fn branch_list_with_master_and_main_selects_master() {
 }
 
 #[test]
+fn fallback_default_uses_origin_main_when_no_local_default_exists() {
+    let branches = vec!["feature".to_owned(), "origin/main".to_owned()];
+    assert_eq!(super::fallback_default(&branches), "origin/main");
+}
+
+#[test]
+fn preferred_default_keeps_a_local_branch_over_its_remote() {
+    let branches = vec!["main".to_owned(), "origin/main".to_owned()];
+    assert_eq!(
+        super::preferred_default(&branches, "origin/main").as_deref(),
+        Some("main")
+    );
+    let remote_only = vec!["feature".to_owned(), "origin/main".to_owned()];
+    assert_eq!(
+        super::preferred_default(&remote_only, "origin/main").as_deref(),
+        Some("origin/main")
+    );
+    assert_eq!(
+        super::preferred_default(&remote_only, "refs/remotes/origin/main").as_deref(),
+        Some("origin/main")
+    );
+}
+
+#[test]
+fn branch_from_ref_keeps_remote_names_and_skips_remote_head() {
+    assert_eq!(
+        super::branch_from_ref("refs/heads/feature"),
+        Some("feature")
+    );
+    assert_eq!(
+        super::branch_from_ref("refs/heads/feature/HEAD"),
+        Some("feature/HEAD")
+    );
+    assert_eq!(
+        super::branch_from_ref("refs/remotes/origin/pr-123"),
+        Some("origin/pr-123")
+    );
+    assert_eq!(
+        super::branch_from_ref("refs/remotes/upstream/topic"),
+        Some("upstream/topic")
+    );
+    assert_eq!(
+        super::branch_from_ref("refs/remotes/origin/feature/HEAD"),
+        Some("origin/feature/HEAD")
+    );
+    assert_eq!(super::branch_from_ref("refs/remotes/origin/HEAD"), None);
+    assert_eq!(super::branch_from_ref("refs/tags/v1"), None);
+}
+
+fn branch_oid(dir: &std::path::Path, branch: &str) -> String {
+    fs::read_to_string(dir.join(".git/refs/heads").join(branch))
+        .unwrap_or_else(|err| panic!("reading {branch}: {err}"))
+        .trim()
+        .to_owned()
+}
+
+#[test]
+fn remote_tracking_branches_join_the_pr_list() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    git(&temp, &["switch", "-c", "feature"]);
+    fs::write(temp.join("a.txt"), "two\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "feature"]);
+    let main = branch_oid(&temp, "main");
+    let feature = branch_oid(&temp, "feature");
+    git(&temp, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(
+        &temp,
+        &["update-ref", "refs/remotes/origin/pr-123", &feature],
+    );
+    git(&temp, &["update-ref", "refs/remotes/upstream/topic", &main]);
+    git(
+        &temp,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    git(&temp, &["pack-refs", "--all"]);
+
+    let root = super::cli::toplevel(&temp).unwrap();
+    let want = vec![
+        "feature".to_owned(),
+        "main".to_owned(),
+        "origin/main".to_owned(),
+        "origin/pr-123".to_owned(),
+        "upstream/topic".to_owned(),
+    ];
+    assert_eq!(super::cli::branches(&root).unwrap(), want);
+    assert_eq!(super::oxide::branches(&root).unwrap(), want);
+    assert_eq!(super::cli::default_branch(&root, &want), "main");
+    assert_eq!(super::oxide::default_branch(&root, &want).unwrap(), "main");
+
+    let repo = open_repo(&temp).unwrap();
+    assert_eq!(repo.branches, want);
+    assert_eq!(repo.default_branch, "main");
+    assert_eq!(repo.review_branch, "feature");
+    let compared = compare(&repo.root, "main", "origin/pr-123").unwrap();
+    assert!(compared.files.iter().any(|file| file.path == "a.txt"));
+
+    let page = super::oxide::commits(&root, "origin/pr-123", 5).unwrap();
+    let cli_page = super::cli::commits(&root, "origin/pr-123", 5).unwrap();
+    assert_eq!(cli_page, page);
+    assert_eq!(
+        page.commits[0].branches,
+        vec!["feature".to_owned(), "origin/pr-123".to_owned()]
+    );
+}
+
+#[test]
+fn origin_head_is_the_default_when_the_local_branch_is_gone() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    let main = branch_oid(&temp, "main");
+    git(&temp, &["switch", "-c", "feature"]);
+    git(&temp, &["branch", "-D", "main"]);
+    git(&temp, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(
+        &temp,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let repo = open_repo(&temp).unwrap();
+    assert_eq!(repo.default_branch, "origin/main");
+    assert_eq!(repo.review_branch, "feature");
+    assert!(!repo.branches.iter().any(|branch| branch == "origin/HEAD"));
+}
+
+#[test]
+fn a_repository_with_only_remote_branches_still_opens() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::write(temp.join("a.txt"), "one\n").unwrap();
+    git(&temp, &["add", "a.txt"]);
+    git(&temp, &["commit", "-m", "base"]);
+    let main = branch_oid(&temp, "main");
+    git(&temp, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(&temp, &["update-ref", "refs/remotes/other/side", &main]);
+    git(
+        &temp,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    git(&temp, &["switch", "--detach"]);
+    git(&temp, &["branch", "-D", "main"]);
+    let repo = open_repo(&temp).unwrap();
+    assert_eq!(
+        repo.branches,
+        vec!["origin/main".to_owned(), "other/side".to_owned()]
+    );
+    assert_eq!(repo.default_branch, "origin/main");
+    assert_eq!(repo.review_branch, "origin/main");
+}
+
+#[test]
 fn feature_branch_lists_the_changed_file() {
     let temp = temp_git();
     init_repo(&temp);
