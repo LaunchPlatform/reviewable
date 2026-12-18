@@ -1254,6 +1254,11 @@ fn tracking_refspec_writes_only_remote_tracking_refs() {
         super::read::tracking_refspec("origin"),
         "+refs/heads/*:refs/remotes/origin/*"
     );
+    let tip = super::read::tracking_tip("origin", "refs/heads/main").unwrap();
+    assert_eq!(tip.full, "refs/remotes/origin/main");
+    assert_eq!(tip.display, "origin/main");
+    assert!(super::read::tracking_tip("origin", "refs/heads/main").is_some());
+    assert!(super::read::tracking_tip("origin", "refs/notes/x").is_none());
     assert!(!super::read::safe_remote_name("-origin"));
     assert!(!super::read::safe_remote_name("origin*"));
     assert!(super::read::safe_remote_name("origin"));
@@ -1316,14 +1321,6 @@ fn fetch_updates_remote_tracking_refs_and_leaves_the_branch_alone() {
         config_get(&local, "remote.origin.fetch"),
         "+refs/heads/*:refs/heads/*"
     );
-    git(
-        &local,
-        &[
-            "config",
-            "remote.origin.fetch",
-            "+refs/heads/*:refs/remotes/origin/*",
-        ],
-    );
     let behind = read_upstream(&local, &cancel).unwrap().unwrap();
     assert_eq!(
         behind,
@@ -1354,12 +1351,45 @@ fn git_binary_fetch_also_refuses_to_move_local_branches() {
         ],
     );
     let before = rev(&local, "refs/heads/main");
+    git(&local, &["update-ref", "refs/remotes/origin/gone", &before]);
+    git(&local, &["config", "fetch.prune", "true"]);
     let cancel = AtomicBool::new(false);
-    let fetched = super::cli::fetch(&local, &cancel).unwrap();
-    assert_eq!(fetched.remotes, vec!["origin".to_owned()]);
+    super::cli::fetch_remote(&local, "origin", &cancel).unwrap();
     assert_eq!(rev(&local, "refs/heads/main"), before);
     assert_eq!(rev(&local, "refs/remotes/origin/main"), rev(&other, "HEAD"));
+    assert_eq!(rev(&local, "refs/remotes/origin/gone"), before);
     assert_eq!(fs::read_to_string(local.join("file.txt")).unwrap(), "one\n");
+}
+
+#[test]
+fn fetch_reports_a_failed_remote_without_hiding_one_that_succeeded() {
+    let origin = bare_with_file("one\n");
+    let local = clone_of(&origin);
+    let other = clone_of(&origin);
+    fs::write(other.join("file.txt"), "two\n").unwrap();
+    git(&other, &["add", "file.txt"]);
+    git(&other, &["commit", "-m", "two"]);
+    git(&other, &["push"]);
+    git(
+        &local,
+        &["remote", "add", "broken", "/this/path/does/not/exist"],
+    );
+    let cancel = AtomicBool::new(false);
+    let fetched = super::fetch_remotes(&local, &cancel).unwrap().unwrap();
+    assert_eq!(fetched.remotes, vec!["origin".to_owned()]);
+    assert_eq!(fetched.failed.len(), 1);
+    assert!(fetched.summary().contains("1 remote failed."));
+    assert_eq!(rev(&local, "refs/remotes/origin/main"), rev(&other, "HEAD"));
+    let reading = read_upstream(&local, &cancel).unwrap().unwrap();
+    assert_eq!(
+        reading,
+        super::UpstreamReading::Tracked {
+            branch: "main".to_owned(),
+            upstream: "origin/main".to_owned(),
+            ahead: super::CommitDistance::Exact(0),
+            behind: super::CommitDistance::Exact(1),
+        }
+    );
 }
 
 #[test]

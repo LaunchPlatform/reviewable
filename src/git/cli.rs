@@ -28,10 +28,10 @@ use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
 use super::is_empty_tree;
-use super::read::RemoteFetch;
 use super::read::UPSTREAM_COUNT_CAP;
-use super::read::split_remote_names;
+use super::read::configured_label;
 use super::read::tracking_refspec;
+use super::read::tracking_tip;
 use super::short_oid;
 use super::unified::cap_diff;
 use super::unified::identical_unified;
@@ -488,48 +488,40 @@ fn commit_branch_names(root: &Path) -> Result<HashMap<String, Vec<String>>, GitE
     Ok(by_oid)
 }
 
-pub(super) fn fetch(root: &Path, cancel: &AtomicBool) -> Result<RemoteFetch, GitError> {
+pub(super) fn remote_names(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, GitError> {
     let bytes = run_cancellable(root, &["remote"], cancel)?;
-    let names = String::from_utf8_lossy(&bytes)
+    Ok(String::from_utf8_lossy(&bytes)
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(ToOwned::to_owned)
-        .collect::<Vec<_>>();
-    let (accepted, skipped) = split_remote_names(names);
-    if accepted.is_empty() {
-        return Err(GitError::Message(if skipped.is_empty() {
-            "This repository has no remotes to fetch.".to_owned()
-        } else {
-            "Every remote name was refused. Nothing was fetched.".to_owned()
-        }));
-    }
-    for name in &accepted {
-        // Fetch the URL, not the remote name. A configured
-        // `remote.<name>.fetch` can map into `refs/heads/`, and `git fetch <name>`
-        // still honors that mapping. The explicit destination below is the only
-        // refspec this command applies.
-        let url = remote_fetch_url(root, name, cancel)?;
-        let spec = tracking_refspec(name);
-        run_cancellable(
-            root,
-            &[
-                "fetch",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "--no-write-fetch-head",
-                "--end-of-options",
-                url.as_str(),
-                spec.as_str(),
-            ],
-            cancel,
-        )
-        .map_err(|err| redact_fetch_args(err, name))?;
-    }
-    Ok(RemoteFetch {
-        remotes: accepted,
-        skipped,
-    })
+        .collect())
+}
+
+pub(super) fn fetch_remote(root: &Path, name: &str, cancel: &AtomicBool) -> Result<(), GitError> {
+    // Fetch the URL, not the remote name. A configured
+    // `remote.<name>.fetch` can map into `refs/heads/`, and `git fetch <name>`
+    // still honors that mapping. The explicit destination below is the only
+    // refspec this command applies. `--no-prune` keeps a stale remote-tracking
+    // ref when `fetch.prune` is set.
+    let url = remote_fetch_url(root, name, cancel)?;
+    let spec = tracking_refspec(name);
+    run_cancellable(
+        root,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--end-of-options",
+            url.as_str(),
+            spec.as_str(),
+        ],
+        cancel,
+    )
+    .map_err(|err| redact_fetch_args(err, name))?;
+    Ok(())
 }
 
 pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReading, GitError> {
@@ -537,40 +529,87 @@ pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReadi
     let Some(branch) = display_ref(&String::from_utf8_lossy(&branch_bytes)) else {
         return Ok(UpstreamReading::Detached);
     };
-    let upstream_bytes =
-        match run_cancellable(root, &["rev-parse", "--abbrev-ref", "@{upstream}"], cancel) {
-            Ok(bytes) => bytes,
-            Err(GitError::Cancelled) => return Err(GitError::Cancelled),
-            Err(GitError::Failed { .. }) => return Ok(UpstreamReading::Untracked { branch }),
-            Err(err) => return Err(err),
-        };
-    let Some(upstream) = display_ref(&String::from_utf8_lossy(&upstream_bytes)) else {
+    if !super::read::safe_remote_name(&branch) {
+        return Err(GitError::Message(
+            "Refusing to read upstream for a branch name that cannot be passed safely.".to_owned(),
+        ));
+    }
+    let remote_key = format!("branch.{branch}.remote");
+    let merge_key = format!("branch.{branch}.merge");
+    let Some(remote) = config_value(root, &remote_key, cancel)? else {
         return Ok(UpstreamReading::Untracked { branch });
+    };
+    let Some(merge) = config_value(root, &merge_key, cancel)? else {
+        return Ok(UpstreamReading::Untracked { branch });
+    };
+    let Some(tip) = tracking_tip(&remote, &merge) else {
+        return Ok(UpstreamReading::Missing {
+            branch,
+            upstream: configured_label(&merge),
+        });
     };
     match run_cancellable(
         root,
-        &["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"],
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{}^{{commit}}", tip.full),
+        ],
         cancel,
     ) {
         Ok(_) => {}
         Err(GitError::Cancelled) => return Err(GitError::Cancelled),
         Err(GitError::Failed { .. }) => {
-            return Ok(UpstreamReading::Missing { branch, upstream });
+            return Ok(UpstreamReading::Missing {
+                branch,
+                upstream: tip.display,
+            });
         }
         Err(err) => return Err(err),
     }
-    let count_bytes = run_cancellable(
-        root,
-        &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
-        cancel,
-    )?;
-    let (ahead, behind) = parse_ahead_behind(&String::from_utf8_lossy(&count_bytes))?;
+    let ahead = count_commits(root, "HEAD", &tip.full, cancel)?;
+    let behind = count_commits(root, &tip.full, "HEAD", cancel)?;
     Ok(UpstreamReading::Tracked {
         branch,
-        upstream,
+        upstream: tip.display,
         ahead,
         behind,
     })
+}
+
+fn config_value(root: &Path, key: &str, cancel: &AtomicBool) -> Result<Option<String>, GitError> {
+    match run_cancellable(root, &["config", "--get", "--", key], cancel) {
+        Ok(bytes) => Ok(display_ref(&String::from_utf8_lossy(&bytes))),
+        Err(GitError::Cancelled) => Err(GitError::Cancelled),
+        Err(GitError::Failed { code, .. }) if code == "1" => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn count_commits(
+    root: &Path,
+    tip: &str,
+    hidden: &str,
+    cancel: &AtomicBool,
+) -> Result<CommitDistance, GitError> {
+    let limit = UPSTREAM_COUNT_CAP.saturating_add(1).to_string();
+    let max_count = format!("--max-count={limit}");
+    let bytes = run_cancellable(
+        root,
+        &[
+            "rev-list",
+            "--count",
+            max_count.as_str(),
+            "--not",
+            hidden,
+            "--end-of-options",
+            tip,
+        ],
+        cancel,
+    )?;
+    parse_distance(String::from_utf8_lossy(&bytes).trim())
 }
 
 fn remote_fetch_url(root: &Path, name: &str, cancel: &AtomicBool) -> Result<String, GitError> {
@@ -602,18 +641,6 @@ fn display_ref(text: &str) -> Option<String> {
     } else {
         Some(name.to_owned())
     }
-}
-
-fn parse_ahead_behind(text: &str) -> Result<(CommitDistance, CommitDistance), GitError> {
-    let mut parts = text.split_whitespace();
-    let ahead = parts.next().unwrap_or("");
-    let behind = parts.next().unwrap_or("");
-    if parts.next().is_some() || ahead.is_empty() || behind.is_empty() {
-        return Err(GitError::Message(format!(
-            "Could not read ahead/behind counts from {text:?}."
-        )));
-    }
-    Ok((parse_distance(ahead)?, parse_distance(behind)?))
 }
 
 fn parse_distance(text: &str) -> Result<CommitDistance, GitError> {

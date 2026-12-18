@@ -136,6 +136,8 @@ pub(crate) struct FetchReport {
     pub(crate) skipped: Vec<String>,
     /// The system `git` binary ran because gitoxide could not finish the fetch.
     pub(crate) used_binary: bool,
+    /// Remotes that were contacted and did not update. Earlier names in `remotes` did.
+    pub(crate) failed: Vec<String>,
 }
 
 impl FetchReport {
@@ -151,12 +153,19 @@ impl FetchReport {
         } else {
             format!("Fetched {names}.")
         };
-        if self.skipped.is_empty() {
+        let text = if self.skipped.is_empty() {
+            text
+        } else {
+            let count = self.skipped.len();
+            let label = if count == 1 { "name" } else { "names" };
+            format!("{text} Skipped {count} remote {label} with an unsafe name.")
+        };
+        if self.failed.is_empty() {
             return text;
         }
-        let count = self.skipped.len();
-        let label = if count == 1 { "name" } else { "names" };
-        format!("{text} Skipped {count} remote {label} with an unsafe name.")
+        let count = self.failed.len();
+        let label = if count == 1 { "remote" } else { "remotes" };
+        format!("{text} {count} {label} failed.")
     }
 }
 

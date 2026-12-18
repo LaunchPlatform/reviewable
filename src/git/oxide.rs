@@ -22,15 +22,20 @@ use super::commit_subject;
 use super::fallback_default;
 use super::indexable_text;
 use super::is_empty_tree;
-use super::read::RemoteFetch;
 use super::read::UPSTREAM_COUNT_CAP;
-use super::read::split_remote_names;
+use super::read::configured_label;
 use super::read::tracking_refspec;
+use super::read::tracking_tip;
 use super::short_oid;
 use super::unified::diff_sides;
 
 fn gix_err(err: impl std::fmt::Display) -> GitError {
     GitError::Message(err.to_string())
+}
+
+fn remote_label(remote: &gix::Remote<'_>) -> Option<String> {
+    let name = remote.name()?;
+    std::str::from_utf8(name.as_ref()).ok().map(str::to_owned)
 }
 
 fn bstr(text: &str) -> &gix::bstr::BStr {
@@ -607,65 +612,52 @@ fn decode_walk_entry(
     })
 }
 
-pub(super) fn fetch(root: &Path, cancel: &AtomicBool) -> Result<RemoteFetch, GitError> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err(GitError::Cancelled);
-    }
+pub(super) fn remote_names(root: &Path) -> Result<Vec<String>, GitError> {
     let repo = open(root)?;
-    let names = repo
-        .remote_names()
+    repo.remote_names()
         .into_iter()
         .map(|name| {
             std::str::from_utf8(name.as_ref())
                 .map(str::to_owned)
                 .map_err(|_| GitError::Message("A remote name is not UTF-8.".to_owned()))
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    let (accepted, skipped) = split_remote_names(names);
-    if accepted.is_empty() {
-        return Err(GitError::Message(if skipped.is_empty() {
-            "This repository has no remotes to fetch.".to_owned()
-        } else {
-            "Every remote name was refused. Nothing was fetched.".to_owned()
-        }));
+        .collect()
+}
+
+pub(super) fn fetch_remote(root: &Path, name: &str, cancel: &AtomicBool) -> Result<(), GitError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
     }
-    for name in &accepted {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(GitError::Cancelled);
-        }
-        let mut remote = repo
-            .find_remote(name.as_str())
-            .map_err(gix_err)?
-            .with_fetch_tags(gix::remote::fetch::Tags::None);
-        let spec = tracking_refspec(name);
-        remote
-            .replace_refspecs([spec.as_str()], gix::remote::Direction::Fetch)
-            .map_err(gix_err)?;
-        let prepare = remote
-            .connect(gix::remote::Direction::Fetch)
-            .map_err(gix_err)?
-            .prepare_fetch(
-                gix::progress::Discard,
-                gix::remote::ref_map::Options::default(),
-            )
-            .map_err(gix_err)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(GitError::Cancelled);
-        }
-        prepare
-            .receive(gix::progress::Discard, cancel)
-            .map_err(|err| {
-                if cancel.load(Ordering::Relaxed) {
-                    GitError::Cancelled
-                } else {
-                    gix_err(err)
-                }
-            })?;
+    let repo = open(root)?;
+    let mut remote = repo
+        .find_remote(name)
+        .map_err(gix_err)?
+        .with_fetch_tags(gix::remote::fetch::Tags::None);
+    let spec = tracking_refspec(name);
+    remote
+        .replace_refspecs([spec.as_str()], gix::remote::Direction::Fetch)
+        .map_err(gix_err)?;
+    let prepare = remote
+        .connect(gix::remote::Direction::Fetch)
+        .map_err(gix_err)?
+        .prepare_fetch(
+            gix::progress::Discard,
+            gix::remote::ref_map::Options::default(),
+        )
+        .map_err(gix_err)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitError::Cancelled);
     }
-    Ok(RemoteFetch {
-        remotes: accepted,
-        skipped,
-    })
+    prepare
+        .receive(gix::progress::Discard, cancel)
+        .map_err(|err| {
+            if cancel.load(Ordering::Relaxed) {
+                GitError::Cancelled
+            } else {
+                gix_err(err)
+            }
+        })?;
+    Ok(())
 }
 
 pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReading, GitError> {
@@ -680,14 +672,27 @@ pub(super) fn upstream(root: &Path, cancel: &AtomicBool) -> Result<UpstreamReadi
     if branch.is_empty() {
         return Ok(UpstreamReading::Detached);
     }
-    let tracking =
-        match repo.branch_remote_tracking_ref_name(full.as_ref(), gix::remote::Direction::Fetch) {
+    let merge = match repo.branch_remote_ref_name(full.as_ref(), gix::remote::Direction::Fetch) {
+        None => return Ok(UpstreamReading::Untracked { branch }),
+        Some(Ok(name)) => name.to_string(),
+        Some(Err(err)) => return Err(gix_err(err)),
+    };
+    let remote_name = match repo.branch_remote(bstr(&branch), gix::remote::Direction::Fetch) {
+        None => return Ok(UpstreamReading::Untracked { branch }),
+        Some(Ok(remote)) => match remote_label(&remote) {
+            Some(name) => name,
             None => return Ok(UpstreamReading::Untracked { branch }),
-            Some(Ok(name)) => name,
-            Some(Err(err)) => return Err(gix_err(err)),
-        };
-    let upstream_name = tracking.shorten().to_string();
-    let tracking_text = tracking.to_string();
+        },
+        Some(Err(err)) => return Err(gix_err(err)),
+    };
+    let Some(tip) = tracking_tip(&remote_name, &merge) else {
+        return Ok(UpstreamReading::Missing {
+            branch,
+            upstream: configured_label(&merge),
+        });
+    };
+    let upstream_name = tip.display;
+    let tracking_text = tip.full;
     if cancel.load(Ordering::Relaxed) {
         return Err(GitError::Cancelled);
     }
