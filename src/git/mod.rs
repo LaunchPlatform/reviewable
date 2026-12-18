@@ -136,8 +136,25 @@ impl FetchReport {
         }
         let count = self.failed.len();
         let label = if count == 1 { "remote" } else { "remotes" };
-        format!("{text} {count} {label} failed.")
+        let mut text = format!("{text} {count} {label} failed.");
+        for failure in &self.failed {
+            text.push(' ');
+            text.push_str(&one_status_line(failure));
+        }
+        text
     }
+}
+
+/// Collapse a git error onto one status-bar line and keep it short.
+fn one_status_line(text: &str) -> String {
+    const MAX: usize = 180;
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= MAX {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(MAX).collect();
+    cut.push('…');
+    cut
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

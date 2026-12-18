@@ -244,15 +244,35 @@ pub(super) fn configured_label(merge: &str) -> String {
     }
 }
 
+/// A branch name that can sit under `refs/remotes/<remote>/` and be passed to `git merge`.
+///
+/// `+`, `@`, and non-ASCII are real branch characters. `^`, `~`, `:`, and `..` are
+/// revision syntax, so a name that contains them is not the ref fetch wrote.
 fn safe_ref_piece(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('/')
-        && !name.ends_with('/')
-        && !name.contains("..")
-        && !name.contains("//")
-        && name
-            .bytes()
-            .all(|byte| matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' | b'/'))
+    if name.is_empty()
+        || name == "@"
+        || name.starts_with('/')
+        || name.ends_with('/')
+        || name.ends_with('.')
+        || name.starts_with('-')
+        || name.contains("..")
+        || name.contains("//")
+        || name.contains("@{")
+        || name.chars().any(|ch| {
+            ch.is_control() || matches!(ch, ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+    {
+        return false;
+    }
+    name.split('/')
+        .all(|piece| !piece.is_empty() && !piece.ends_with('.') && !component_ends_with_lock(piece))
+}
+
+fn component_ends_with_lock(piece: &str) -> bool {
+    piece.eq_ignore_ascii_case(".lock")
+        || std::path::Path::new(piece)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lock"))
 }
 
 pub(super) fn split_remote_names(

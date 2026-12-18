@@ -529,11 +529,7 @@ pub(super) fn upstream_setup(
     let Some(branch) = display_ref(&String::from_utf8_lossy(&branch_bytes)) else {
         return Ok(super::read::UpstreamSetup::Detached);
     };
-    if !super::read::safe_remote_name(&branch) {
-        return Err(GitError::Message(
-            "Refusing to read upstream for a branch name that cannot be passed safely.".to_owned(),
-        ));
-    }
+    // The key is one argument after `--`, so `feature+wip` is a config lookup, not a flag.
     let remote_key = format!("branch.{branch}.remote");
     let merge_key = format!("branch.{branch}.merge");
     let Some(remote) = config_value(root, &remote_key, cancel)? else {
@@ -650,8 +646,8 @@ fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Ve
         .map_err(|err| GitError::Spawn(err.to_string()))?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let stdout_thread = thread::spawn(move || drain_pipe(stdout));
-    let stderr_thread = thread::spawn(move || drain_pipe(stderr));
+    let stdout_thread = thread::spawn(move || drain_pipe(stdout, PipeCap::Complete));
+    let stderr_thread = thread::spawn(move || drain_pipe(stderr, PipeCap::Prefix));
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -694,21 +690,42 @@ fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Ve
     })
 }
 
-fn drain_pipe(pipe: Option<impl Read>) -> Result<Vec<u8>, String> {
+/// How much of a pipe is the command's result.
+#[derive(Clone, Copy)]
+enum PipeCap {
+    /// Stdout is parsed (`git remote`, `rev-parse`, `config`). A cut list would skip remotes.
+    Complete,
+    /// Stderr is only an error message. Extra bytes are drained so the pipe cannot fill.
+    Prefix,
+}
+
+fn drain_pipe(pipe: Option<impl Read>, cap: PipeCap) -> Result<Vec<u8>, String> {
     let Some(mut pipe) = pipe else {
         return Ok(Vec::new());
+    };
+    let limit = match cap {
+        PipeCap::Complete => 8 * 1024 * 1024,
+        PipeCap::Prefix => 8 * 1024,
     };
     let mut buf = Vec::new();
     let mut chunk = [0_u8; 1024];
     loop {
         match pipe.read(&mut chunk) {
             Ok(0) => return Ok(buf),
-            Ok(read) => {
-                if buf.len() < 8 * 1024 {
-                    let room = 8 * 1024 - buf.len();
-                    buf.extend_from_slice(&chunk[..read.min(room)]);
+            Ok(read) => match cap {
+                PipeCap::Complete => {
+                    if buf.len().saturating_add(read) > limit {
+                        return Err(format!("git output exceeded {limit} bytes."));
+                    }
+                    buf.extend_from_slice(&chunk[..read]);
                 }
-            }
+                PipeCap::Prefix => {
+                    if buf.len() < limit {
+                        let room = limit - buf.len();
+                        buf.extend_from_slice(&chunk[..read.min(room)]);
+                    }
+                }
+            },
             Err(err) => return Err(err.to_string()),
         }
     }

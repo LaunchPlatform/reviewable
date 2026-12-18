@@ -1256,8 +1256,16 @@ fn tracking_refspec_writes_only_remote_tracking_refs() {
     let tip = super::read::tracking_tip("origin", "refs/heads/main").unwrap();
     assert_eq!(tip.full, "refs/remotes/origin/main");
     assert_eq!(tip.display, "origin/main");
+    let plus = super::read::tracking_tip("origin", "refs/heads/feature+wip").unwrap();
+    assert_eq!(plus.full, "refs/remotes/origin/feature+wip");
+    assert_eq!(plus.display, "origin/feature+wip");
+    let at = super::read::tracking_tip("origin", "refs/heads/user@host").unwrap();
+    assert_eq!(at.full, "refs/remotes/origin/user@host");
     assert!(super::read::tracking_tip("origin", "refs/heads/main").is_some());
     assert!(super::read::tracking_tip("origin", "refs/notes/x").is_none());
+    assert!(super::read::tracking_tip("origin", "refs/heads/feature^wip").is_none());
+    assert!(super::read::tracking_tip("origin", "refs/heads/a..b").is_none());
+    assert!(super::read::tracking_tip("origin", "refs/heads/@{1}").is_none());
     assert!(!super::read::safe_remote_name("-origin"));
     assert!(!super::read::safe_remote_name("origin*"));
     assert!(super::read::safe_remote_name("origin"));
@@ -1357,6 +1365,11 @@ fn fetch_reports_a_failed_remote_without_hiding_one_that_succeeded() {
     assert_eq!(fetched.remotes, vec!["origin".to_owned()]);
     assert_eq!(fetched.failed.len(), 1);
     assert!(fetched.summary().contains("1 remote failed."));
+    assert!(
+        fetched.summary().contains("broken:"),
+        "status should keep the failed remote's reason: {}",
+        fetched.summary()
+    );
     assert_eq!(rev(&local, "refs/remotes/origin/main"), rev(&other, "HEAD"));
 }
 
@@ -1404,6 +1417,59 @@ fn pull_refuses_a_branch_without_upstream_and_a_detached_head() {
         detached.to_string().contains("Detached HEAD"),
         "unexpected error: {detached}"
     );
+}
+
+#[test]
+fn pull_fast_forwards_a_branch_whose_name_contains_a_plus() {
+    let origin = bare_with_file("one\n");
+    let local = clone_of(&origin);
+    git(&local, &["switch", "-c", "feature+wip"]);
+    git(&local, &["push", "-u", "origin", "feature+wip"]);
+    let other = clone_of(&origin);
+    git(&other, &["fetch", "origin", "feature+wip"]);
+    git(&other, &["switch", "feature+wip"]);
+    fs::write(other.join("file.txt"), "two\n").unwrap();
+    git(&other, &["add", "file.txt"]);
+    git(&other, &["commit", "-m", "two"]);
+    git(&other, &["push"]);
+    let cancel = AtomicBool::new(false);
+    match super::cli::upstream_setup(&local, &cancel).unwrap() {
+        super::read::UpstreamSetup::Ready { full, display, .. } => {
+            assert_eq!(full, "refs/remotes/origin/feature+wip");
+            assert_eq!(display, "origin/feature+wip");
+        }
+        super::read::UpstreamSetup::Detached => panic!("detached"),
+        super::read::UpstreamSetup::Untracked { branch } => panic!("untracked {branch}"),
+        super::read::UpstreamSetup::Unmapped { branch, upstream } => {
+            panic!("unmapped {branch} {upstream}");
+        }
+    }
+    let report = super::pull_upstream(&local, &cancel).unwrap().unwrap();
+    assert!(report.reload);
+    assert_eq!(report.summary, "Pulled origin/feature+wip.");
+    assert_eq!(fs::read_to_string(local.join("file.txt")).unwrap(), "two\n");
+}
+
+#[test]
+fn cli_remote_list_keeps_every_name_past_eight_kibibytes() {
+    let temp = temp_git();
+    init_repo(&temp);
+    for index in 0..400 {
+        let name = format!("remote-{index:04}-{}", "x".repeat(24));
+        git(
+            &temp,
+            &[
+                "remote",
+                "add",
+                &name,
+                &format!("/tmp/reviewable-missing-{index}"),
+            ],
+        );
+    }
+    let cancel = AtomicBool::new(false);
+    let names = super::cli::remote_names(&temp, &cancel).unwrap();
+    assert_eq!(names.len(), 400);
+    assert_eq!(names[399], format!("remote-0399-{}", "x".repeat(24)));
 }
 
 #[test]
