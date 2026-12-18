@@ -1,12 +1,15 @@
 //! One module per language, plus registration.
 //!
 //! The walker, the cache, addresses, and navigation call [`Language`]. They do
-//! not match on a language name. A new language is a module that implements
-//! this trait and an entry in [`languages`].
+//! not match on a language name. A new programming language is a module that
+//! implements this trait and an entry in [`languages`]. Markdown and config
+//! formats live in `markup` and are selected by [`for_highlight`], not by
+//! [`for_path`], so the symbol index leaves them out.
 
 mod c;
 mod go;
 mod java;
+mod markup;
 mod python;
 mod rust;
 mod script;
@@ -195,8 +198,9 @@ impl Scope<'_> {
 /// A new language implements [`id`](Language::id), [`extensions`](Language::extensions),
 /// [`grammar`](Language::grammar), and [`define`](Language::define). The other
 /// methods have defaults for the node names the shipped grammars share.
-/// Override them when a grammar differs: highlight query, field versus method
-/// uses, ignored binding names, a bare parameter, and the syntax predicates.
+/// Override them when a grammar differs: highlight query, an inline grammar,
+/// field versus method uses, ignored binding names, a bare parameter, and the
+/// syntax predicates.
 pub trait Language: Send + Sync {
     /// Stable lowercase language identifier used in cache keys and lookups.
     fn id(&self) -> &'static str;
@@ -218,6 +222,11 @@ pub trait Language: Send + Sync {
     /// skipped, so one incompatible overlay cannot blank the file.
     fn extra_highlight_queries(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Second grammar for ranges inside the primary tree, such as Markdown inline.
+    fn inline_highlight(&self) -> Option<InlineHighlight> {
+        None
     }
 
     /// A definition introduced by this named node, or `None` to keep walking.
@@ -356,8 +365,38 @@ pub fn select<'a>(registered: &[&'a dyn Language], path: &Path) -> Option<&'a dy
 }
 
 /// Selects a built-in language module matching `path`'s extension.
+///
+/// Highlight-only formats (Markdown, YAML, JSON, TOML, and other config
+/// files) are not returned. Use [`for_highlight`] to color those files.
 pub fn for_path(path: &Path) -> Option<&'static dyn Language> {
     select(languages(), path)
+}
+
+/// Language used to color `path`.
+///
+/// Programming languages come from [`for_path`]. Markdown and config files
+/// come from the highlight-only registry and are not symbol-indexed.
+pub fn for_highlight(path: &Path) -> Option<&'static dyn Language> {
+    let lang = for_path(path).or_else(|| markup::for_path(path))?;
+    if lang.highlight_query().is_some()
+        || !lang.extra_highlight_queries().is_empty()
+        || lang.inline_highlight().is_some()
+    {
+        Some(lang)
+    } else {
+        None
+    }
+}
+
+/// A second grammar applied to ranges of named nodes in the primary tree.
+#[derive(Debug)]
+pub struct InlineHighlight {
+    /// Grammar for the included ranges.
+    pub grammar: tree_sitter::Language,
+    /// Highlight query compiled against [`Self::grammar`].
+    pub query: &'static str,
+    /// Named nodes in the primary tree whose ranges are reparsed.
+    pub content_kinds: &'static [&'static str],
 }
 
 /// Looks up a built-in language module by its stable identifier.
