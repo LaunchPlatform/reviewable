@@ -325,8 +325,8 @@ impl FindState {
         }
     }
 
-    /// The 1-based row to reveal once after a step or an edit, then nothing until the next one.
-    pub(in crate::ui) fn take_scroll_row(&mut self, hits: &[TextHit]) -> Option<u32> {
+    /// The row to reveal once after a step or an edit, then nothing until the next one.
+    pub(in crate::ui) fn take_scroll_row(&mut self, hits: &[TextHit]) -> Option<FindAnchor> {
         if !self.pending_scroll || hits.is_empty() {
             self.pending_scroll = false;
             return None;
@@ -337,8 +337,23 @@ impl FindState {
         };
         let index = self.cursor_on(place).min(hits.len() - 1);
         self.pending_scroll = false;
-        Some(scroll_index(hits[index].row))
+        let hit = &hits[index];
+        Some(FindAnchor {
+            line: scroll_index(hit.row),
+            start: hit.start,
+            side: hit.side,
+            index,
+        })
     }
+}
+
+/// One find hit to bring on screen, including where it sits inside the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) struct FindAnchor {
+    pub(in crate::ui) line: u32,
+    pub(in crate::ui) start: usize,
+    pub(in crate::ui) side: u8,
+    pub(in crate::ui) index: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -387,6 +402,11 @@ fn scroll_index(row: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::FindAction;
+
+    fn scrolled_line(find: &mut FindState, hits: &[TextHit]) -> Option<u32> {
+        find.take_scroll_row(hits).map(|anchor| anchor.line)
+    }
+
     use super::FindEvent;
     use super::FindPlace;
     use super::FindState;
@@ -492,7 +512,10 @@ mod tests {
         find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
         find.on_event(&FindEvent::Step { backward: false }, 3);
         let hits = hits();
-        assert_eq!(find.take_scroll_row(&hits), Some(super::scroll_index(8)));
+        assert_eq!(
+            scrolled_line(&mut find, &hits),
+            Some(super::scroll_index(8))
+        );
         let cursor = find.cursor_on(FindPlace::Single);
         assert_eq!(cursor, 1);
         find.on_event(&FindEvent::Close, 0);
@@ -501,7 +524,7 @@ mod tests {
         assert_eq!(find.cursor_on(FindPlace::Single), cursor);
         assert_eq!(find.query_on(FindPlace::Single), "alpha");
         assert!(find.wants_focus());
-        assert!(find.take_scroll_row(&hits).is_none());
+        assert!(scrolled_line(&mut find, &hits).is_none());
     }
 
     #[test]
@@ -511,13 +534,13 @@ mod tests {
         find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
         find.on_event(&FindEvent::Step { backward: false }, 3);
         let hits = hits();
-        assert!(find.take_scroll_row(&hits).is_some());
+        assert!(scrolled_line(&mut find, &hits).is_some());
         find.on_event(&FindEvent::Close, 0);
         open(&mut find, Some("picked".to_owned()));
         assert_eq!(find.query_on(FindPlace::Single), "picked");
         assert_eq!(find.cursor_on(FindPlace::Single), 0);
         assert!(find.wants_focus());
-        assert!(find.take_scroll_row(&hits).is_none());
+        assert!(scrolled_line(&mut find, &hits).is_none());
     }
 
     #[test]
@@ -525,11 +548,11 @@ mod tests {
         let mut find = FindState::default();
         open(&mut find, None);
         find.on_event(&FindEvent::Query("kept".to_owned()), 0);
-        assert!(find.take_scroll_row(&hits()).is_some());
+        assert!(scrolled_line(&mut find, &hits()).is_some());
         find.on_event(&FindEvent::Close, 0);
         open(&mut find, None);
         assert_eq!(find.query_on(FindPlace::Single), "kept");
-        assert!(find.take_scroll_row(&hits()).is_none());
+        assert!(scrolled_line(&mut find, &hits()).is_none());
     }
 
     #[test]
@@ -538,13 +561,16 @@ mod tests {
         open(&mut find, None);
         find.on_event(&FindEvent::Query("alpha".to_owned()), 0);
         let hits = hits();
-        assert!(find.take_scroll_row(&hits).is_some());
+        assert!(scrolled_line(&mut find, &hits).is_some());
         open(&mut find, None);
         assert_eq!(find.cursor_on(FindPlace::Single), 0);
-        assert!(find.take_scroll_row(&hits).is_none());
+        assert!(scrolled_line(&mut find, &hits).is_none());
         find.on_event(&FindEvent::Step { backward: false }, 3);
         assert_eq!(find.cursor_on(FindPlace::Single), 1);
-        assert_eq!(find.take_scroll_row(&hits), Some(super::scroll_index(8)));
+        assert_eq!(
+            scrolled_line(&mut find, &hits),
+            Some(super::scroll_index(8))
+        );
     }
 
     #[test]

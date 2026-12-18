@@ -410,7 +410,10 @@ fn inspect_span_ident(
         paint_underline(ui, ctx.galley, ctx.text_pos, start, end);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let token = token_rect(ctx.galley, ctx.text_pos, start, end);
+    let token = token_fragments(ctx.galley, ctx.text_pos, start, end)
+        .into_iter()
+        .find(|rect| rect.contains(pos))
+        .unwrap_or_else(|| token_rect(ctx.galley, ctx.text_pos, start, end));
     let byte = column_byte(span.text, start);
     let role = span.nav_line.map_or(NameRole::Value, |line_no| {
         env.index.map_or(NameRole::Value, |index| {
@@ -678,10 +681,14 @@ pub(super) fn paint_row(
         } else {
             gutter_extra
         };
-        let text_pos = egui::pos2(
-            span_rect.left() + GUTTER_W + span_extra,
-            span_rect.top() + 1.0,
-        );
+        // A wrapped galley fills the strip. The one-pixel inset used for a
+        // single row would clip the last visual line.
+        let text_y = if galley.rows.len() > 1 {
+            span_rect.top()
+        } else {
+            span_rect.top() + 1.0
+        };
+        let text_pos = egui::pos2(span_rect.left() + GUTTER_W + span_extra, text_y);
         if let Some(pos) = pointer {
             hover_code_cursor(ui, pos, span_rect, text_pos.x, span.no);
         }
@@ -1325,18 +1332,36 @@ pub(super) fn linkable_idents(
     found
 }
 
+pub(super) fn token_fragments(
+    galley: &egui::Galley,
+    origin: egui::Pos2,
+    start: usize,
+    end: usize,
+) -> Vec<egui::Rect> {
+    if galley.rows.len() > 1 {
+        return super::wrap::visual_char_rects(galley, start, end)
+            .into_iter()
+            .map(|local| local.translate(origin.to_vec2()))
+            .collect();
+    }
+    let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
+    let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
+    vec![egui::Rect::from_min_max(
+        origin + start_pos.min.to_vec2(),
+        origin + egui::vec2(end_pos.min.x.max(start_pos.min.x + 6.0), start_pos.max.y),
+    )]
+}
+
 pub(super) fn token_rect(
     galley: &egui::Galley,
     origin: egui::Pos2,
     start: usize,
     end: usize,
 ) -> egui::Rect {
-    let start_pos = galley.pos_from_cursor(egui::text::CCursor::new(start));
-    let end_pos = galley.pos_from_cursor(egui::text::CCursor::new(end));
-    egui::Rect::from_min_max(
-        origin + start_pos.min.to_vec2(),
-        origin + egui::vec2(end_pos.min.x.max(start_pos.min.x + 6.0), start_pos.max.y),
-    )
+    token_fragments(galley, origin, start, end)
+        .into_iter()
+        .next()
+        .unwrap_or(egui::Rect::from_min_size(origin, egui::Vec2::ZERO))
 }
 
 pub(super) fn line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {

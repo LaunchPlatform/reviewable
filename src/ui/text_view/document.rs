@@ -184,7 +184,7 @@ fn block_column_at(full: f32, ratio: f32, reveal: f32, side: u8) -> (f32, f32) {
 }
 
 pub(super) fn horizontal_scroll(plan: super::wrap::WrapPlan) -> HorizontalScroll {
-    if plan.is_wrap() {
+    if plan.pins_horizontal() {
         HorizontalScroll::Start
     } else {
         HorizontalScroll::Free
@@ -477,7 +477,13 @@ fn code_span(
     };
     let top_y = first.y;
     let height = (last.y + last.height - top_y).max(first.height);
-    Some((top_y, height))
+    if req.inner <= 0.0 {
+        return Some((top_y, height));
+    }
+    let bottom = top_y + height;
+    let y = (top_y + req.inner).min(bottom);
+    let slice = super::ROW_H.min((bottom - y).max(1.0));
+    Some((y, slice))
 }
 
 /// Scroll offset that shows `req` on this frame.

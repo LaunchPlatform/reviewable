@@ -23,5 +23,6 @@ pub use search::find_in_line;
 pub use search::search;
 pub use search::search_with_lines;
 pub use state::FindAction;
+pub(in crate::ui) use state::FindAnchor;
 pub use state::FindPlace;
 pub use state::FindState;

@@ -984,6 +984,8 @@ pub(in crate::ui) struct ScrollRequest {
     pub(in crate::ui) end_line: u32,
     pub(in crate::ui) policy: ScrollPolicy,
     pub(in crate::ui) motion: ScrollMotion,
+    /// Points below the top of `line` when the target sits inside a wrapped row.
+    pub(in crate::ui) inner: f32,
 }
 
 impl ScrollRequest {
@@ -993,6 +995,7 @@ impl ScrollRequest {
             end_line: line,
             policy,
             motion: ScrollMotion::Ease,
+            inner: 0.0,
         }
     }
 
@@ -1002,6 +1005,7 @@ impl ScrollRequest {
             end_line: end_line.max(line),
             policy,
             motion: ScrollMotion::Ease,
+            inner: 0.0,
         }
     }
 

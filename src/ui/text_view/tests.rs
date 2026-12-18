@@ -3212,6 +3212,58 @@ fn wrapped_galley_row_count_matches_the_column_count() {
             "galley height {}",
             galley.rect.height()
         );
+        let rects = super::wrap::visual_char_rects(&galley, 18, 22);
+        assert_eq!(rects.len(), 2, "a span across the break is two fragments");
+        assert!(
+            rects[1].left() < glyph,
+            "the continuation starts at the left, at {}",
+            rects[1].left()
+        );
+    });
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn wrapped_galley_counts_tabs_and_stays_inside_a_scaled_row() {
+    let ctx = egui::Context::default();
+    ctx.set_zoom_factor(1.25);
+    let tabs = "\t".repeat(6);
+    let wide = "字".repeat(5);
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(400.0, 200.0),
+        )),
+        ..Default::default()
+    };
+    let output = ctx.run_ui(input, |ui| {
+        let font = egui::FontId::monospace(super::CODE_SIZE);
+        let glyph = ui.ctx().fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
+        let pitch = ui.ctx().pixels_per_point().max(1.0);
+        let pitch = (super::ROW_H * pitch).round() / pitch;
+        let emoji = "😀".repeat(4);
+        for (text, columns) in [(&tabs, 8u32), (&wide, 4u32), (&emoji, 8u32)] {
+            let width = super::wrap::wrap_limit(columns, glyph);
+            let job = super::code_job(
+                text,
+                &[],
+                egui::Color32::WHITE,
+                super::wrap::CodeWrap::Pane { width, pitch },
+            );
+            let galley = ui.painter().layout_job(job);
+            let expect = super::wrap::visual_rows(text, columns);
+            assert!(
+                u32::try_from(galley.rows.len()).unwrap_or(0) <= expect,
+                "{text:?} galley rows {} estimate {expect}",
+                galley.rows.len()
+            );
+            let strip = pitch * crate::ui::kit::narrow_f32(f64::from(expect));
+            assert!(
+                galley.rect.height() <= strip + 0.5,
+                "{text:?} galley {} strip {strip}",
+                galley.rect.height()
+            );
+        }
     });
     output.drop_without_applying_deltas();
 }

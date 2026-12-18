@@ -235,9 +235,10 @@ pub(super) fn paint_text_selection(painter: &egui::Painter, paint: &SelPaint<'_>
         if !paint.focused {
             return;
         }
-        let cursor = paint
-            .galley
-            .pos_from_cursor(egui::text::CCursor::new(cols.from));
+        let cursor = paint.galley.pos_from_cursor(egui::text::CCursor {
+            index: cols.from.into(),
+            prefer_next_row: wrapped,
+        });
         let x = paint.origin.x + cursor.min.x;
         let (top, bottom) = if wrapped {
             (paint.origin.y + cursor.min.y, paint.origin.y + cursor.max.y)

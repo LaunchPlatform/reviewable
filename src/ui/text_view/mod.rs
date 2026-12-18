@@ -78,6 +78,7 @@ pub(super) use selection::selection_nonempty;
 pub(super) use selection::span_selection;
 pub(super) use wrap::CodeWrap;
 pub(in crate::ui) use wrap::LineWrap;
+pub(in crate::ui) use wrap::wrap_scroll_offset;
 
 pub(super) const ROW_H: f32 = 18.0;
 pub(super) const GUTTER_W: f32 = 68.0;
@@ -88,10 +89,37 @@ pub(super) const SPLIT_FOCUS_STROKE: f32 = 4.0;
 pub(super) const HOVER_PAD: f32 = 6.0;
 
 /// Whole code rows fitting inside `viewport`, or `None` when not yet measured.
-pub(in crate::ui) fn visible_line_count(viewport: Option<egui::Rect>) -> Option<u32> {
+///
+/// `placed` is the last document layout and its vertical scroll. Wrapped rows
+/// are taller than [`ROW_H`], so a page step counts those strips.
+pub(in crate::ui) fn visible_line_count(
+    viewport: Option<egui::Rect>,
+    placed: Option<(&super::viewer::ViewerLayout, f32)>,
+) -> Option<u32> {
     let rect = viewport?;
+    if let Some((layout, scroll_y)) = placed {
+        let count = source_rows_in_view(layout, scroll_y, rect.height());
+        if count > 0 {
+            return Some(count);
+        }
+    }
     let lines = super::kit::floor_u32(rect.height() / ROW_H);
     (lines > 0).then_some(lines)
+}
+
+fn source_rows_in_view(layout: &super::viewer::ViewerLayout, scroll_y: f32, height: f32) -> u32 {
+    let bottom = scroll_y + height;
+    let mut count = 0u32;
+    for placed in &layout.strips {
+        let strip_bottom = placed.y + placed.height;
+        if strip_bottom <= scroll_y || placed.y >= bottom {
+            continue;
+        }
+        if matches!(placed.strip, super::viewer::Strip::Code { .. }) {
+            count = count.saturating_add(1);
+        }
+    }
+    count
 }
 
 pub(super) struct PaintEnv<'a> {

@@ -93,6 +93,8 @@ pub(super) struct WrapPlan {
     full_width: f32,
     left_width: f32,
     right_width: f32,
+    /// The pane is narrower than [`MIN_COLUMNS`], so the galley is wider than the column.
+    overflow: bool,
 }
 
 /// Fields mixed into the document layout cache key.
@@ -117,7 +119,13 @@ impl WrapPlan {
             full_width: 0.0,
             left_width: 0.0,
             right_width: 0.0,
+            overflow: false,
         }
+    }
+
+    /// Wrapped text that fits the pane stays at x = 0. A clamped column can still scroll.
+    pub(super) fn pins_horizontal(self) -> bool {
+        self.is_wrap() && !self.overflow
     }
 
     pub(super) fn is_wrap(self) -> bool {
@@ -126,11 +134,13 @@ impl WrapPlan {
 
     /// Width a single-column row should ask for, so the scroll area does not grow sideways.
     pub(super) fn row_width(self, available: f32) -> f32 {
-        if self.is_wrap() && self.pane > 1.0 {
-            self.pane
-        } else {
-            available.max(1.0)
+        if self.is_wrap() && self.pane > 1.0 && !self.overflow {
+            return self.pane;
         }
+        if self.overflow {
+            return self.full_width + GUTTER_W + TEXT_PAD;
+        }
+        available.max(1.0)
     }
 
     pub(super) fn span_wrap(self, span: WrapSpan) -> CodeWrap {
@@ -204,21 +214,26 @@ pub(super) fn measure(ui: &egui::Ui, mode: LineWrap, pane: f32, kind: PaneKind) 
         return WrapPlan::scroll();
     }
     let pane = (pane - BAR_RESERVE).max(1.0);
-    let pitch = natural.max(ROW_H);
+    let pitch = round_px(natural.max(ROW_H), ui.ctx().pixels_per_point());
     let (full_budget, left_budget, right_budget) = budgets(pane, kind);
-    let full_cols = columns_for(full_budget, glyph);
-    let left_cols = columns_for(left_budget, glyph);
-    let right_cols = columns_for(right_budget, glyph);
+    let full = columns_for(full_budget, glyph);
+    let left = columns_for(left_budget, glyph);
+    let right = columns_for(right_budget, glyph);
+    let overflow = match kind {
+        PaneKind::Single { .. } => full.clamped,
+        PaneKind::Split { .. } => left.clamped || right.clamped,
+    };
     WrapPlan {
         mode: LineWrap::Wrap,
         pitch,
         pane,
-        full_cols,
-        left_cols,
-        right_cols,
-        full_width: wrap_limit(full_cols, glyph),
-        left_width: wrap_limit(left_cols, glyph),
-        right_width: wrap_limit(right_cols, glyph),
+        full_cols: full.columns,
+        left_cols: left.columns,
+        right_cols: right.columns,
+        full_width: wrap_limit(full.columns, glyph),
+        left_width: wrap_limit(left.columns, glyph),
+        right_width: wrap_limit(right.columns, glyph),
+        overflow,
     }
 }
 
@@ -247,11 +262,30 @@ fn column_budget(width: f32, gutter_extra: f32) -> f32 {
     (width - GUTTER_W - gutter_extra - TEXT_PAD).max(1.0)
 }
 
-fn columns_for(budget: f32, glyph: f32) -> u32 {
+struct ColumnFit {
+    columns: u32,
+    clamped: bool,
+}
+
+fn columns_for(budget: f32, glyph: f32) -> ColumnFit {
     if glyph <= 0.0 {
-        return MIN_COLUMNS;
+        return ColumnFit {
+            columns: MIN_COLUMNS,
+            clamped: true,
+        };
     }
-    crate::ui::kit::floor_u32(budget / glyph).max(MIN_COLUMNS)
+    let fit = crate::ui::kit::floor_u32(budget / glyph);
+    ColumnFit {
+        columns: fit.max(MIN_COLUMNS),
+        clamped: fit < MIN_COLUMNS,
+    }
+}
+
+fn round_px(point: f32, pixels_per_point: f32) -> f32 {
+    if pixels_per_point <= 0.0 || !point.is_finite() {
+        return point;
+    }
+    (point * pixels_per_point).round() / pixels_per_point
 }
 
 /// Width that fits `columns` cells and not one more.
@@ -270,14 +304,68 @@ pub(super) fn visual_rows(text: &str, columns: u32) -> u32 {
     }
     let mut col = 0u32;
     let mut rows = 1u32;
-    for _ in text.chars() {
-        if col >= columns {
+    for ch in text.chars() {
+        let cells = cells_of(ch).clamp(1, columns);
+        if col > 0 && col + cells > columns {
             rows = rows.saturating_add(1);
             col = 0;
         }
-        col = col.saturating_add(1);
+        col = col.saturating_add(cells);
     }
     rows.max(1)
+}
+
+/// Visual rows before the character at `start`. An exact fill starts the next row.
+pub(super) fn rows_before(text: &str, columns: u32, start: usize) -> u32 {
+    if columns == 0 || start == 0 {
+        return 0;
+    }
+    let prefix: String = text.chars().take(start).collect();
+    if prefix.is_empty() {
+        return 0;
+    }
+    let rows = visual_rows(&prefix, columns);
+    let cells = prefix
+        .chars()
+        .fold(0u32, |sum, ch| sum.saturating_add(cells_of(ch)));
+    if cells.is_multiple_of(columns) {
+        rows
+    } else {
+        rows.saturating_sub(1)
+    }
+}
+
+/// Document offset, in points, of the visual row that contains `start`.
+pub(in crate::ui) fn wrap_scroll_offset(text: &str, columns: u32, pitch: f32, start: usize) -> f32 {
+    pitch * crate::ui::kit::narrow_f32(f64::from(rows_before(text, columns, start)))
+}
+
+/// Cells egui gives this scalar under the monospace face. A tab is four spaces.
+fn cells_of(ch: char) -> u32 {
+    match ch {
+        '\t' => 4,
+        ch if wide_cell(ch) => 2,
+        _ => 1,
+    }
+}
+
+/// East Asian wide scalars and the emoji block the fallback face draws at two cells.
+fn wide_cell(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{1100}'..='\u{115F}'
+            | '\u{2329}'..='\u{232A}'
+            | '\u{2E80}'..='\u{A4CF}'
+            | '\u{AC00}'..='\u{D7A3}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FE10}'..='\u{FE19}'
+            | '\u{FE30}'..='\u{FE6F}'
+            | '\u{FF00}'..='\u{FF60}'
+            | '\u{FFE0}'..='\u{FFE6}'
+            | '\u{1F300}'..='\u{1F64F}'
+            | '\u{1F900}'..='\u{1F9FF}'
+            | '\u{20000}'..='\u{3FFFD}'
+    )
 }
 
 fn split_visual(row: Option<&SplitRow>, plan: WrapPlan) -> u32 {
@@ -319,8 +407,16 @@ pub(super) fn visual_char_rects(galley: &egui::Galley, from: usize, to: usize) -
 }
 
 fn span_on_row(galley: &egui::Galley, row_rect: egui::Rect, lo: usize, hi: usize) -> egui::Rect {
-    let start = galley.pos_from_cursor(egui::text::CCursor::new(lo));
-    let end = galley.pos_from_cursor(egui::text::CCursor::new(hi));
+    // The index at a soft break is the end of one row and the start of the next.
+    // The inclusive start belongs on this row. The exclusive end stays on it.
+    let start = galley.pos_from_cursor(egui::text::CCursor {
+        index: lo.into(),
+        prefer_next_row: true,
+    });
+    let end = galley.pos_from_cursor(egui::text::CCursor {
+        index: hi.into(),
+        prefer_next_row: false,
+    });
     let mut x0 = start.min.x;
     let wrapped_away = (end.min.y - start.min.y).abs() > 0.5;
     let mut x1 = if wrapped_away {
@@ -342,6 +438,7 @@ fn span_on_row(galley: &egui::Galley, row_rect: egui::Rect, lo: usize, hi: usize
 
 #[cfg(test)]
 mod tests {
+    use super::rows_before;
     use super::visual_rows;
 
     #[test]
@@ -353,5 +450,13 @@ mod tests {
         assert_eq!(visual_rows("abcdefgh", 4), 2);
         assert_eq!(visual_rows(&"a".repeat(20), 8), 3);
         assert_eq!(visual_rows("x", 0), 1);
+        assert_eq!(visual_rows("\t\t", 8), 1);
+        assert_eq!(visual_rows("\t\t\t", 8), 2);
+        assert_eq!(visual_rows("ab\t", 5), 2);
+        assert_eq!(visual_rows("字字字", 4), 2);
+        assert_eq!(rows_before("abcdefghij", 4, 0), 0);
+        assert_eq!(rows_before("abcdefghij", 4, 3), 0);
+        assert_eq!(rows_before("abcdefghij", 4, 4), 1);
+        assert_eq!(rows_before("abcdefghij", 4, 5), 1);
     }
 }
