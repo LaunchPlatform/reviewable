@@ -62,6 +62,9 @@ impl Drop for TempDir {
 }
 
 /// Run the `git` binary in `dir` and fail the test when it exits non-zero.
+///
+/// Commits carry an identity in the environment. A clone does not copy
+/// `user.name`, and CI has no global git identity.
 pub(crate) fn git(dir: &Path, args: &[&str]) {
     let output = Command::new("git")
         .arg("-C")
@@ -69,6 +72,10 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
         .output()
         .unwrap();
     assert!(

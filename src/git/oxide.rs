@@ -628,7 +628,10 @@ pub(super) fn fetch_remote(root: &Path, name: &str, cancel: &AtomicBool) -> Resu
     if cancel.load(Ordering::Relaxed) {
         return Err(GitError::Cancelled);
     }
-    let repo = open(root)?;
+    let mut repo = open(root)?;
+    // Reflog updates need a committer. A missing `user.name` must not turn a
+    // local fetch into a failure; the fallback stays in memory.
+    repo.committer_or_set_generic_fallback().map_err(gix_err)?;
     let mut remote = repo
         .find_remote(name)
         .map_err(gix_err)?
