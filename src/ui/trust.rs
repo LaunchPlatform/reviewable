@@ -8,13 +8,27 @@ pub(in crate::ui) enum TrustBannerEvent {
     Syntax,
 }
 
-pub(in crate::ui) const BANNER_TITLE: &str = "Trust this project?";
-
-pub(in crate::ui) fn banner_body() -> &'static str {
-    "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Build scripts and procedural macros stay off."
+/// Whether the open repository has a `Package.swift`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum SwiftPackage {
+    Absent,
+    Present,
 }
 
-pub(in crate::ui) fn show(ui: &mut egui::Ui) -> TrustBannerEvent {
+pub(in crate::ui) const BANNER_TITLE: &str = "Trust this project?";
+
+pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {
+    match package {
+        SwiftPackage::Absent => {
+            "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Build scripts and procedural macros stay off."
+        }
+        SwiftPackage::Present => {
+            "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Build scripts and procedural macros stay off. Trust prepares the package from Package.resolved and can run package plugins."
+        }
+    }
+}
+
+pub(in crate::ui) fn show(ui: &mut egui::Ui, package: SwiftPackage) -> TrustBannerEvent {
     let mut event = TrustBannerEvent::None;
     let fill = ui.visuals().extreme_bg_color;
     egui::Frame::new()
@@ -27,7 +41,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui) -> TrustBannerEvent {
                 }
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new(BANNER_TITLE).strong());
-                    ui.label(banner_body());
+                    ui.label(banner_body(package));
                 });
                 if ui.button("Trust project").clicked() {
                     event = TrustBannerEvent::Trust;
@@ -44,11 +58,24 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui) -> TrustBannerEvent {
 mod tests {
     #[test]
     fn banner_explains_what_trust_adds() {
-        let body = super::banner_body();
+        let body = super::banner_body(super::SwiftPackage::Absent);
         assert!(body.contains("imports"));
         assert!(body.contains("macros"));
         assert!(!body.to_lowercase().contains("rust-analyzer"));
         assert!(!body.to_lowercase().contains("parser"));
         assert!(!body.to_lowercase().contains("untrusted"));
+        assert!(!body.contains("package plugins"));
+    }
+
+    #[test]
+    fn banner_mentions_plugins_only_when_package_swift_is_present() {
+        let body = super::banner_body(super::SwiftPackage::Present);
+        assert!(body.contains("Package.resolved"), "{body}");
+        assert!(body.contains("package plugins"), "{body}");
+        assert!(!body.to_lowercase().contains("rust-analyzer"));
+        assert!(!body.to_lowercase().contains("parser"));
+        assert!(!body.to_lowercase().contains("untrusted"));
+        let without = super::banner_body(super::SwiftPackage::Absent);
+        assert!(!without.contains("package plugins"), "{without}");
     }
 }

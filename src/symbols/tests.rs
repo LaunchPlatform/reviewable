@@ -2361,6 +2361,64 @@ fn semantic_hit_overrides_the_module_walk() {
 }
 
 #[test]
+fn rust_and_swift_links_both_survive_set_semantic() {
+    let temp = TempDir::with_files(
+        "semantic-merge",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            ("src/lib.rs", "use crate::ui::widget;\n"),
+            ("src/ui.rs", "pub fn widget() {}\n"),
+            ("Package.swift", "// swift-tools-version: 6.1\n"),
+            (
+                "Sources/Demo/main.swift",
+                "func ping() {}\nfunc run() { ping() }\n",
+            ),
+        ],
+    );
+    let mut index = index_repo(&temp);
+    let rust = "use crate::ui::widget;\n";
+    let rust_start = u32::try_from(rust.find("widget").unwrap()).unwrap();
+    index.set_semantic(vec![super::SemanticLink {
+        file: "src/lib.rs".to_owned(),
+        start: rust_start,
+        end: rust_start + 6,
+        target_file: "src/ui.rs".to_owned(),
+        target_line: 1,
+        target_name: "widget".to_owned(),
+    }]);
+    let swift = "func ping() {}\nfunc run() { ping() }\n";
+    let swift_start = u32::try_from(swift.rfind("ping").unwrap()).unwrap();
+    let swift_col = u32::try_from(swift.lines().nth(1).unwrap().find("ping").unwrap()).unwrap();
+    index.set_semantic(vec![super::SemanticLink {
+        file: "Sources/Demo/main.swift".to_owned(),
+        start: swift_start,
+        end: swift_start + 4,
+        target_file: "Sources/Demo/main.swift".to_owned(),
+        target_line: 1,
+        target_name: "ping".to_owned(),
+    }]);
+    let rust_hit = index
+        .resolve_at_byte("widget", "src/lib.rs", 1, rust_start)
+        .expect("rust widget");
+    assert_eq!(rust_hit.best.path, "src/ui.rs");
+    let swift_hit = index
+        .resolve_at_byte("ping", "Sources/Demo/main.swift", 2, swift_col)
+        .expect("swift ping");
+    assert_eq!(swift_hit.best.path, "Sources/Demo/main.swift");
+    assert_eq!(swift_hit.best.name, "ping");
+    assert!(
+        index
+            .swift_queries()
+            .iter()
+            .any(|query| query.name == "ping"),
+        "swift call sites should be harvested"
+    );
+}
+
+#[test]
 fn index_repo_reports_progress_and_stops_promptly_when_cancelled() {
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;

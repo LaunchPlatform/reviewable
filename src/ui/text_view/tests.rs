@@ -1086,6 +1086,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         index: crate::symbols::SymbolIndex::default(),
         index_ready: false,
         trust: crate::analysis::TrustChoice::Syntax,
+        swift_package: crate::ui::trust::SwiftPackage::Absent,
         center: crate::ui::Center::file(
             "src/demo.rs".to_owned(),
             lines,

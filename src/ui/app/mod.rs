@@ -1565,7 +1565,13 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
         if ask && !zen_fullscreen {
-            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui) {
+            let package = self
+                .session
+                .as_ref()
+                .map_or(super::trust::SwiftPackage::Absent, |session| {
+                    session.swift_package
+                });
+            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui, package) {
                 super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
                 super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
                 super::trust::TrustBannerEvent::None => {}
