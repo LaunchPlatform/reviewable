@@ -1676,6 +1676,91 @@ fn attribute_names_do_not_resolve_to_value_bindings() {
     assert_script_attributes(&index, "web.ts", ATTR_TYPESCRIPT, "start: number");
 }
 
+#[test]
+fn python_else_assignment_highlights_with_the_same_local() {
+    let source = "\
+def other():
+    encrypted_token = 0
+
+def create(raw_token, auth_session):
+    encrypted_token: str | None = None
+    if auth_session is not None:
+        if auth_session.public_key is not None:
+            encrypted_token = seal(auth_session.public_key, raw_token)
+        else:
+            encrypted_token = encrypt(raw_token)
+    def assign():
+        auth_session.encrypted_token = encrypted_token
+        return encrypted_token  # closed
+    return encrypted_token  # created
+";
+    let temp = temp_dir();
+    fs::write(temp.join("create.py"), source).unwrap();
+    let index = index_repo(&temp);
+    let path = "create.py";
+    let from_decl = token_marks(&index, source, path, "encrypted_token: str | None = None");
+    let from_else = token_marks(&index, source, path, "encrypted_token = encrypt(raw_token)");
+    assert_eq!(
+        from_else, from_decl,
+        "the else assignment is the same variable as the declaration"
+    );
+    for needle in [
+        "encrypted_token: str | None = None",
+        "encrypted_token = seal(auth_session.public_key, raw_token)",
+        "encrypted_token = encrypt(raw_token)",
+        "auth_session.encrypted_token = encrypted_token",
+        "encrypted_token  # closed",
+        "encrypted_token  # created",
+    ] {
+        let spot = token_spot(source, needle);
+        assert!(
+            from_decl.contains(&spot),
+            "{needle} should light up, got {from_decl:?}"
+        );
+    }
+    let other = token_spot(source, "encrypted_token = 0");
+    assert!(
+        !from_decl.contains(&other),
+        "the other function stays dark, got {from_decl:?}"
+    );
+    let attr_line = line_of(source, "auth_session.encrypted_token = encrypted_token");
+    let attr_col = usize::try_from(field_col(line_text(source, attr_line), "encrypted_token"))
+        .expect("column");
+    assert!(
+        from_decl
+            .iter()
+            .all(|(line, start)| *line != attr_line || *start != attr_col),
+        "the attribute is not the local, got {from_decl:?}"
+    );
+}
+
+fn token_marks(
+    index: &super::SymbolIndex,
+    source: &str,
+    path: &str,
+    needle: &str,
+) -> Vec<(u32, usize)> {
+    let (line, start) = token_spot(source, needle);
+    let mut marks: Vec<(u32, usize)> = index
+        .occurrence_marks(
+            path,
+            line,
+            u32::try_from(start).expect("column"),
+            "encrypted_token",
+        )
+        .iter()
+        .map(|mark| (mark.line, mark.start))
+        .collect();
+    marks.sort_unstable();
+    marks
+}
+
+fn token_spot(source: &str, needle: &str) -> (u32, usize) {
+    let line = line_of(source, needle);
+    let col = value_col(line_text(source, line), "encrypted_token");
+    (line, usize::try_from(col).expect("column"))
+}
+
 const NESTED_MAIN_RS: &str = "\
 fn parse(src: &str) {
     let name = \"x\";

@@ -161,6 +161,8 @@ pub struct Scope<'a> {
     pub scope_end: u32,
     /// Symbols emitted so far during the walk.
     pub symbols: &'a [PackedSym],
+    /// Interned names for [`Self::symbols`], in the same order as the string table.
+    pub strings: &'a [String],
 }
 
 impl Scope<'_> {
