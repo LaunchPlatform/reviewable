@@ -132,6 +132,53 @@ const YAML_KEY_QUERY: &str = "\
 /// The upstream INI query leaves values plain.
 const INI_VALUE_QUERY: &str = "(setting (setting_value) @string)\n";
 
+/// The upstream TOML query captures the whole pair as `@property`, which paints
+/// `=` the same color as a key. Keys are already `@type`. Dotted keys stay
+/// `@property` on the key alone.
+const TOML_QUERY: &str = "\
+(bare_key) @type
+
+(quoted_key) @string
+
+(pair
+  (dotted_key
+    (bare_key) @property))
+
+(boolean) @boolean
+
+(comment) @comment
+
+(string) @string
+
+[
+  (integer)
+  (float)
+] @number
+
+[
+  (offset_date_time)
+  (local_date_time)
+  (local_date)
+  (local_time)
+] @string.special
+
+[
+  \".\"
+  \",\"
+] @punctuation.delimiter
+
+\"=\" @operator
+
+[
+  \"[\"
+  \"]\"
+  \"[[\"
+  \"]]\"
+  \"{\"
+  \"}\"
+] @punctuation.bracket
+";
+
 /// `tree-sitter-hcl` ships no highlight query.
 const HCL_QUERY: &str = "\
 (comment) @comment
@@ -217,7 +264,7 @@ impl Language for HighlightLang {
             Kind::Markdown => Some(tree_sitter_md::HIGHLIGHT_QUERY_BLOCK),
             Kind::Yaml => Some(tree_sitter_yaml::HIGHLIGHTS_QUERY),
             Kind::Json => Some(tree_sitter_json::HIGHLIGHTS_QUERY),
-            Kind::Toml => Some(tree_sitter_toml_ng::HIGHLIGHTS_QUERY),
+            Kind::Toml => Some(TOML_QUERY),
             Kind::Ini => Some(tree_sitter_ini::HIGHLIGHTS_QUERY),
             Kind::Xml => Some(tree_sitter_xml::XML_HIGHLIGHT_QUERY),
             Kind::Properties => Some(tree_sitter_properties::HIGHLIGHTS_QUERY),
@@ -278,13 +325,15 @@ impl Language for HighlightLang {
 
 pub(super) fn for_path(path: &Path) -> Option<&'static dyn Language> {
     let name = path.file_name().and_then(|name| name.to_str())?;
-    if is_dotenv_name(name) {
-        return Some(&PROPERTIES);
-    }
+    // A real extension wins over the dotenv prefix, so `.env.yaml` stays YAML.
+    // `.env` and `.env.local` have no highlight extension and fall through.
     if let Some(ext) = path.extension().and_then(|ext| ext.to_str())
         && let Some(lang) = ALL.iter().find(|lang| lang.extensions.contains(&ext))
     {
         return Some(*lang);
+    }
+    if is_dotenv_name(name) {
+        return Some(&PROPERTIES);
     }
     if let Some(lang) = ALL.iter().find(|lang| lang.filenames.contains(&name)) {
         return Some(*lang);
@@ -334,6 +383,10 @@ mod tests {
             (".env", "properties"),
             (".env.local", "properties"),
             (".env.production", "properties"),
+            (".env.yaml", "yaml"),
+            (".env.json", "json"),
+            (".env.toml", "toml"),
+            (".env.md", "markdown"),
             ("main.tf", "hcl"),
             ("main.tfvars", "hcl"),
             ("deploy.hcl", "hcl"),

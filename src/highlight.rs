@@ -76,7 +76,7 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
             continue;
         };
         compiled = true;
-        collect_captures(&query, tree.root_node(), source, &mut raw, &mut order);
+        collect_captures(&query, tree.root_node(), source, None, &mut raw, &mut order);
     }
     if apply_inline(lang, tree.root_node(), source, &mut raw, &mut order) {
         compiled = true;
@@ -101,39 +101,51 @@ fn apply_inline(
     let Some(inline) = lang.inline_highlight() else {
         return false;
     };
-    let ranges = inline_ranges(root, inline.content_kinds);
-    if ranges.is_empty() {
+    // One included-range parse would lex every paragraph as a single inline
+    // document, so an unclosed backtick in one paragraph swallows the next.
+    let pieces = inline_pieces(root, inline.content_kinds);
+    if pieces.is_empty() {
         return false;
     }
     let mut parser = Parser::new();
-    if parser.set_language(&inline.grammar).is_err() || parser.set_included_ranges(&ranges).is_err()
-    {
+    if parser.set_language(&inline.grammar).is_err() {
         return false;
     }
-    let Some(tree) = parser.parse(source, None) else {
-        return false;
-    };
     let Ok(query) = Query::new(&inline.grammar, inline.query) else {
         return false;
     };
-    collect_captures(&query, tree.root_node(), source, raw, order);
-    true
+    let mut parsed = false;
+    for ranges in &pieces {
+        if parser.set_included_ranges(ranges).is_err() {
+            continue;
+        }
+        let Some(tree) = parser.parse(source, None) else {
+            continue;
+        };
+        parsed = true;
+        collect_captures(&query, tree.root_node(), source, Some(ranges), raw, order);
+    }
+    parsed
 }
 
-fn inline_ranges(root: Node<'_>, kinds: &[&str]) -> Vec<Range> {
-    let mut ranges = Vec::new();
-    collect_inline_ranges(root, kinds, &mut ranges);
-    ranges
+fn inline_pieces(root: Node<'_>, kinds: &[&str]) -> Vec<Vec<Range>> {
+    let mut pieces = Vec::new();
+    collect_inline_pieces(root, kinds, &mut pieces);
+    pieces
 }
 
-fn collect_inline_ranges(node: Node<'_>, kinds: &[&str], out: &mut Vec<Range>) {
+fn collect_inline_pieces(node: Node<'_>, kinds: &[&str], out: &mut Vec<Vec<Range>>) {
     if kinds.contains(&node.kind()) {
-        push_inline_gaps(node, out);
+        let mut ranges = Vec::new();
+        push_inline_gaps(node, &mut ranges);
+        if !ranges.is_empty() {
+            out.push(ranges);
+        }
         return;
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_inline_ranges(child, kinds, out);
+        collect_inline_pieces(child, kinds, out);
     }
 }
 
@@ -192,6 +204,7 @@ fn collect_captures(
     query: &Query,
     root: tree_sitter::Node<'_>,
     source: &str,
+    clip: Option<&[Range]>,
     raw: &mut Vec<RawSpan>,
     order: &mut u32,
 ) {
@@ -209,16 +222,33 @@ fn collect_captures(
         };
         let start = capture.node.start_byte();
         let end = capture.node.end_byte();
-        if start < end && end <= source.len() {
-            raw.push(RawSpan {
-                start,
-                end,
-                kind,
-                order: *order,
-            });
-            *order = order.saturating_add(1);
+        if start >= end || end > source.len() {
+            continue;
+        }
+        // An inline node can exclude a block-quote marker that still sits
+        // inside the capture's byte span. Keep only the bytes that were parsed.
+        if let Some(ranges) = clip {
+            for range in ranges {
+                let lo = start.max(range.start_byte);
+                let hi = end.min(range.end_byte);
+                if lo < hi {
+                    push_raw(raw, order, lo, hi, kind);
+                }
+            }
+        } else {
+            push_raw(raw, order, start, end, kind);
         }
     }
+}
+
+fn push_raw(raw: &mut Vec<RawSpan>, order: &mut u32, start: usize, end: usize, kind: TokenKind) {
+    raw.push(RawSpan {
+        start,
+        end,
+        kind,
+        order: *order,
+    });
+    *order = order.saturating_add(1);
 }
 
 fn paint_lines(source: &str, raw: &mut [RawSpan]) -> Highlighted {
@@ -617,6 +647,7 @@ mod tests {
         let lines: Vec<&str> = source.lines().collect();
         assert_span(lines[0], &highlighted.lines[0], TokenKind::Type, "package");
         assert_span(lines[1], &highlighted.lines[1], TokenKind::Type, "name");
+        assert_span(lines[1], &highlighted.lines[1], TokenKind::Punct, "=");
         assert_span(
             lines[1],
             &highlighted.lines[1],
@@ -656,6 +687,40 @@ mod tests {
         );
         assert_span(lines[4], &highlighted.lines[4], TokenKind::Type, "*em*");
         assert!(can_highlight("docs/guide.markdown"));
+    }
+
+    #[test]
+    fn markdown_inline_spans_stay_inside_their_paragraph() {
+        let source = "The character ` is special.\n\nClose it with `code`.\n";
+        let highlighted = highlight_source("README.md", source).expect("markdown");
+        assert!(
+            highlighted.lines[1]
+                .iter()
+                .all(|span| span.kind != TokenKind::String),
+            "blank line {:?}",
+            highlighted.lines[1]
+        );
+        let lines: Vec<&str> = source.lines().collect();
+        assert_span(lines[2], &highlighted.lines[2], TokenKind::String, "`code`");
+
+        let quote = "> *hello\n> world*\n";
+        let quoted = highlight_source("README.md", quote).expect("quote");
+        let quote_lines: Vec<&str> = quote.lines().collect();
+        for (line, spans) in quote_lines.iter().zip(&quoted.lines) {
+            assert!(
+                spans.iter().any(|span| {
+                    span.kind == TokenKind::Punct
+                        && slice(line, span.start, span.end).starts_with('>')
+                }),
+                "quote marker on {line:?}, spans={spans:?}"
+            );
+            assert!(
+                spans
+                    .iter()
+                    .all(|span| span.start > 0 || span.kind == TokenKind::Punct),
+                "marker stayed punctuation on {line:?}, spans={spans:?}"
+            );
+        }
     }
 
     #[test]
