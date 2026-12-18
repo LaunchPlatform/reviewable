@@ -1144,41 +1144,45 @@ fn paint_row(
     let placement = pointer_placement(ui);
     let alternate = alternate_choice(row, placement);
     ui.push_id(index, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let side = if alternate.is_some() { 56.0 } else { 0.0 };
-            let button_w = (ui.available_width() - side).max(40.0);
-            let label = row_label(ui, row);
-            let response = ui
-                .add_sized(
-                    egui::vec2(button_w, ui.spacing().interact_size.y),
-                    egui::Button::selectable(marked, label),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if reveal && marked {
-                response.scroll_to_me(Some(egui::Align::Center));
-            }
-            if response.hovered() {
-                *hover = Some(index);
-            }
-            if response.clicked() {
-                clicked = Some(choice_for(row, placement));
-            }
-            if let Some(choice) = alternate.clone() {
-                let (alt_label, tip) = match row {
-                    RowKind::File(_) => ("Diff", "Open the git diff"),
-                    RowKind::Diff(_) => ("File", "Open the file"),
-                    RowKind::Command(_) => ("", ""),
-                };
-                let alt = ui
-                    .button(alt_label)
-                    .on_hover_text(tip)
+        // `horizontal` centers text inside a stretched button. A file list reads from the left.
+        ui.with_layout(
+            egui::Layout::left_to_right(egui::Align::Center).with_main_align(egui::Align::LEFT),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let side = if alternate.is_some() { 56.0 } else { 0.0 };
+                let button_w = (ui.available_width() - side).max(40.0);
+                let label = row_label(ui, row);
+                let response = ui
+                    .add_sized(
+                        egui::vec2(button_w, ui.spacing().interact_size.y),
+                        egui::Button::selectable(marked, label),
+                    )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if alt.clicked() {
-                    clicked = Some(choice);
+                if reveal && marked {
+                    response.scroll_to_me(Some(egui::Align::Center));
                 }
-            }
-        });
+                if response.hovered() {
+                    *hover = Some(index);
+                }
+                if response.clicked() {
+                    clicked = Some(choice_for(row, placement));
+                }
+                if let Some(choice) = alternate.clone() {
+                    let (alt_label, tip) = match row {
+                        RowKind::File(_) => ("Diff", "Open the git diff"),
+                        RowKind::Diff(_) => ("File", "Open the file"),
+                        RowKind::Command(_) => ("", ""),
+                    };
+                    let alt = ui
+                        .button(alt_label)
+                        .on_hover_text(tip)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if alt.clicked() {
+                        clicked = Some(choice);
+                    }
+                }
+            },
+        );
     });
     clicked
 }
