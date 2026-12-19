@@ -10,6 +10,7 @@ mod paths;
 mod scope_headers;
 mod search;
 mod shell;
+mod sourcekit;
 mod symbols;
 #[cfg(test)]
 mod test_support;

@@ -223,6 +223,7 @@ where
     if is_cancelled(cancel) {
         return Ok(None);
     }
+    let (swift_package, swift_build_description) = swift_open_flags(root, &request.diff_review);
     Ok(Some(crate::ui::PreparedCompareData {
         diff_base: request.diff_base,
         diff_review: request.diff_review,
@@ -237,6 +238,8 @@ where
         base_oid,
         branch_endpoints,
         commit_stream,
+        swift_package,
+        swift_build_description,
     }))
 }
 
@@ -577,6 +580,30 @@ pub(super) enum LoadRepoOutcome {
     Cancelled,
 }
 
+pub(super) fn swift_open_flags(
+    root: &Path,
+    review: &str,
+) -> (
+    crate::ui::trust::SwiftPackage,
+    crate::ui::trust::SwiftBuildDescription,
+) {
+    let package = if crate::sourcekit::has_package_swift(root)
+        || crate::sourcekit::revision_has_package_swift(root, review)
+    {
+        crate::ui::trust::SwiftPackage::Present
+    } else {
+        crate::ui::trust::SwiftPackage::Absent
+    };
+    let build = if crate::sourcekit::has_swift_build_description(root) {
+        crate::ui::trust::SwiftBuildDescription::Present
+    } else if crate::sourcekit::revision_has_swift_build_description(root, review) {
+        crate::ui::trust::SwiftBuildDescription::ReviewOnly
+    } else {
+        crate::ui::trust::SwiftBuildDescription::Absent
+    };
+    (package, build)
+}
+
 /// Loads repository metadata, initial comparison, first page of commits, trust state,
 /// and the first changed file's diff while reporting stage progress and checking `cancel`.
 pub(super) fn load_repo_bundle_with_progress<F>(
@@ -643,6 +670,7 @@ where
     let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
     let (branch_review_oid, branch_merge_base_oid) = branch_diff_endpoints(&root, &base, &review);
     let trust = crate::analysis::load_trust(&root);
+    let (swift_package, swift_build_description) = swift_open_flags(&root, &review);
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
@@ -676,6 +704,8 @@ where
         branch_review_oid,
         branch_merge_base_oid,
         trust,
+        swift_package,
+        swift_build_description,
         initial_diff,
     }))
 }
@@ -707,6 +737,8 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         branch_review_oid,
         branch_merge_base_oid,
         trust,
+        swift_package,
+        swift_build_description,
         initial_diff,
     } = prepared;
     let review = repo.review_branch;
@@ -763,6 +795,8 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         index: SymbolIndex::default(),
         index_ready: false,
         trust,
+        swift_package,
+        swift_build_description,
         center,
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
@@ -1367,12 +1401,30 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_compare_data(&mut self, data: crate::ui::PreparedCompareData) -> Option<String> {
+        let previous = self
+            .session
+            .as_ref()
+            .map(|session| session.swift_build_description);
         let (stream_error, review_branch) = {
             let session = self.session.as_mut()?;
             let stream_error = Self::apply_compare_data_in(session, data);
             let review_branch = session.review_branch.clone();
             (stream_error, review_branch)
         };
+        let next = self
+            .session
+            .as_ref()
+            .map(|session| session.swift_build_description);
+        if previous == Some(crate::ui::trust::SwiftBuildDescription::Present)
+            && next != Some(crate::ui::trust::SwiftBuildDescription::Present)
+        {
+            self.cancel_analysis();
+            if let Some(session) = &mut self.session {
+                session.index.clear_semantic();
+            }
+        } else if next == Some(crate::ui::trust::SwiftBuildDescription::Present) {
+            self.maybe_start_analysis();
+        }
         self.nav.settle_branch_preview(&review_branch);
         let loaded_commit =
             self.session
@@ -1402,6 +1454,8 @@ impl crate::ui::ReviewApp {
         session.compare_note = data.compare_note;
         session.review_oid = data.review_oid;
         session.base_oid = data.base_oid;
+        session.swift_package = data.swift_package;
+        session.swift_build_description = data.swift_build_description;
         if data.compare_kind == crate::git::CompareKind::Branches {
             session.review_branch = data.review_branch;
             session.base_branch = data.base_branch;

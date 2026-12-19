@@ -423,6 +423,49 @@ pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<Str
     Ok(bytes.and_then(indexable_text))
 }
 
+pub(super) fn revision_has_file(
+    root: &Path,
+    rev: &str,
+    names: &[&str],
+    skip_dir: fn(&str) -> bool,
+) -> Result<bool, GitError> {
+    let repo = open(root)?;
+    let id = repo.rev_parse_single(bstr(rev)).map_err(gix_err)?.detach();
+    let tree_id = repo
+        .find_object(id)
+        .map_err(gix_err)?
+        .peel_to_commit()
+        .map_err(gix_err)?
+        .tree_id()
+        .map_err(gix_err)?
+        .detach();
+    tree_has_file(&repo, tree_id, names, skip_dir)
+}
+
+fn tree_has_file(
+    repo: &gix::Repository,
+    tree_id: gix::ObjectId,
+    names: &[&str],
+    skip_dir: fn(&str) -> bool,
+) -> Result<bool, GitError> {
+    let tree = repo.find_tree(tree_id).map_err(gix_err)?;
+    for entry in tree.iter() {
+        let entry = entry.map_err(gix_err)?;
+        let Ok(name) = std::str::from_utf8(entry.inner.filename) else {
+            continue;
+        };
+        if entry.inner.mode.is_tree() {
+            if !skip_dir(name) && tree_has_file(repo, entry.inner.oid.to_owned(), names, skip_dir)?
+            {
+                return Ok(true);
+            }
+        } else if !entry.inner.mode.is_link() && names.contains(&name) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {
     let repo = open(root).ok()?;
     let id = repo.rev_parse_single(bstr(rev)).ok()?.detach();

@@ -74,6 +74,8 @@ pub(super) struct ModuleIndex {
     semantic_spans: Vec<SpanHit>,
     semantic_calls: Vec<ResolvedCall>,
     queries: Vec<AnalysisQuery>,
+    swift_queries: Vec<AnalysisQuery>,
+    semantic_links: Vec<SemanticLink>,
     /// Function name bytes that carry `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
     test_names: HashMap<String, HashSet<u32>>,
 }
@@ -137,7 +139,9 @@ impl super::SymbolIndex {
         self.modules.syntax_spans = syntax_spans;
         self.modules.syntax_calls = syntax_calls;
         self.modules.queries = built.queries;
+        self.modules.swift_queries = harvest_swift_queries(self);
         self.modules.test_names = built.tests;
+        self.modules.semantic_links.clear();
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
@@ -172,6 +176,15 @@ impl super::SymbolIndex {
         &self.modules.queries
     }
 
+    pub(crate) fn swift_queries(&self) -> &[AnalysisQuery] {
+        &self.modules.swift_queries
+    }
+
+    /// `true` after a language server has attached at least one definition.
+    pub(crate) fn has_semantic_links(&self) -> bool {
+        !self.modules.semantic_links.is_empty()
+    }
+
     pub(crate) fn rust_sources(&self) -> Vec<(String, String)> {
         self.files
             .iter()
@@ -180,10 +193,46 @@ impl super::SymbolIndex {
             .collect()
     }
 
+    pub(crate) fn swift_sources(&self) -> Vec<(String, String)> {
+        self.files
+            .iter()
+            .filter(|file| file.grammar == "swift")
+            .map(|file| (file.path.clone(), file.source.clone()))
+            .collect()
+    }
+
+    /// Merge `links` into the semantic index. A later analyzer must not wipe
+    /// links the first analyzer already stored for a different site.
     pub(crate) fn set_semantic(&mut self, links: Vec<SemanticLink>) {
+        for link in links {
+            if let Some(existing) = self
+                .modules
+                .semantic_links
+                .iter_mut()
+                .find(|seen| seen.file == link.file && seen.start == link.start)
+            {
+                *existing = link;
+            } else {
+                self.modules.semantic_links.push(link);
+            }
+        }
+        self.rebuild_semantic();
+    }
+
+    pub(crate) fn clear_semantic(&mut self) {
+        self.modules.semantic_links.clear();
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
+        self.rebuild_call_graph();
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    fn rebuild_semantic(&mut self) {
+        self.modules.semantic_symbols.clear();
+        self.modules.semantic_spans.clear();
+        self.modules.semantic_calls.clear();
+        let links = self.modules.semantic_links.clone();
         for link in links {
             let indexed =
                 self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name);
@@ -221,14 +270,6 @@ impl super::SymbolIndex {
                 target,
             });
         }
-        self.rebuild_call_graph();
-        self.revision = self.revision.saturating_add(1);
-    }
-
-    pub(crate) fn clear_semantic(&mut self) {
-        self.modules.semantic_symbols.clear();
-        self.modules.semantic_spans.clear();
-        self.modules.semantic_calls.clear();
         self.rebuild_call_graph();
         self.revision = self.revision.saturating_add(1);
     }
@@ -588,6 +629,89 @@ fn build_modules(
         spans,
         queries,
         tests,
+    }
+}
+
+fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
+    let mut calls = Vec::new();
+    let mut names = Vec::new();
+    for file in &index.files {
+        if file.grammar != "swift" {
+            continue;
+        }
+        for site in &file.model.sites {
+            let Some(name) = file.model.strings.get(crate::idx(site.name)) else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let query = AnalysisQuery {
+                file: file.path.clone(),
+                start: site.start,
+                end: site.end,
+                name: name.clone(),
+            };
+            if site.ref_kind == REF_CALL {
+                calls.push(query);
+            } else if matches!(
+                site.ref_kind,
+                reviewable_model::model::REF_TYPE
+                    | reviewable_model::model::REF_IMPORT
+                    | reviewable_model::model::REF_VALUE
+                    | reviewable_model::model::REF_READ
+            ) {
+                names.push(query);
+            }
+        }
+    }
+    calls.sort_by(|left, right| {
+        left.file
+            .cmp(&right.file)
+            .then_with(|| left.start.cmp(&right.start))
+    });
+    names.sort_by(|left, right| {
+        left.file
+            .cmp(&right.file)
+            .then_with(|| left.start.cmp(&right.start))
+    });
+    let mut queries = take_queries_round_robin(calls, CALL_QUERY_CAP);
+    let mut seen: HashSet<(String, u32)> = queries
+        .iter()
+        .map(|query| (query.file.clone(), query.start))
+        .collect();
+    let total_cap = queries.len().saturating_add(QUERY_CAP);
+    for query in take_queries_round_robin(names, QUERY_CAP) {
+        push_query_capped(&mut queries, &mut seen, query, total_cap);
+    }
+    queries
+}
+
+/// Take calls from each file in turn so one large file cannot use the whole cap.
+fn take_queries_round_robin(queries: Vec<AnalysisQuery>, cap: usize) -> Vec<AnalysisQuery> {
+    let mut by_file: BTreeMap<String, Vec<AnalysisQuery>> = BTreeMap::new();
+    for query in queries {
+        by_file.entry(query.file.clone()).or_default().push(query);
+    }
+    let mut queues: Vec<std::collections::VecDeque<AnalysisQuery>> =
+        by_file.into_values().map(Into::into).collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    loop {
+        let mut progressed = false;
+        for queue in &mut queues {
+            let Some(query) = queue.pop_front() else {
+                continue;
+            };
+            progressed = true;
+            push_query_capped(&mut out, &mut seen, query, cap);
+            if out.len() >= cap {
+                return out;
+            }
+        }
+        if !progressed {
+            return out;
+        }
     }
 }
 

@@ -262,6 +262,8 @@ struct PreparedRepo {
     branch_review_oid: Option<String>,
     branch_merge_base_oid: Option<String>,
     trust: crate::analysis::TrustChoice,
+    swift_package: trust::SwiftPackage,
+    swift_build_description: trust::SwiftBuildDescription,
     initial_diff: Option<Result<InitialDiff, String>>,
 }
 
@@ -331,6 +333,8 @@ struct PreparedCompareData {
     base_oid: String,
     branch_endpoints: Option<(Option<String>, Option<String>)>,
     commit_stream: Option<Result<crate::git::CommitStream, String>>,
+    swift_package: trust::SwiftPackage,
+    swift_build_description: trust::SwiftBuildDescription,
 }
 
 struct PreparedCompare {
@@ -919,6 +923,8 @@ struct Session {
     index: SymbolIndex,
     index_ready: bool,
     trust: crate::analysis::TrustChoice,
+    swift_package: trust::SwiftPackage,
+    swift_build_description: trust::SwiftBuildDescription,
     center: Center,
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
