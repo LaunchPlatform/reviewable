@@ -401,7 +401,7 @@ impl super::ReviewApp {
                             ui.label("Choose whether to trust this project.");
                         }
                         crate::analysis::TrustChoice::Syntax => {
-                            ui.label(super::trust::SYNTAX_ONLY);
+                            super::trust::show_status(ui, trust);
                             if ui
                                 .small_button(super::trust::TRUST_PROJECT)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -412,9 +412,20 @@ impl super::ReviewApp {
                             }
                         }
                         crate::analysis::TrustChoice::Trusted => {
-                            ui.label(super::trust::TRUSTED);
+                            super::trust::show_status(ui, trust);
                             if !analysis_running && !self.analysis_note.is_empty() {
                                 ui.label(&self.analysis_note);
+                            } else if !analysis_running && session.index_ready {
+                                let swift_files = !session.index.swift_sources().is_empty();
+                                if swift_files
+                                    && session.swift_build_description
+                                        == super::trust::SwiftBuildDescription::Absent
+                                {
+                                    ui.label(super::trust::NO_SWIFT_BUILD)
+                                        .on_hover_text(super::trust::NO_SWIFT_BUILD_DETAIL);
+                                } else if swift_files && !session.index.has_semantic_links() {
+                                    ui.label(super::trust::NO_SWIFT_LINKS);
+                                }
                             }
                             if ui
                                 .small_button(super::trust::USE_SYNTAX_ONLY)
@@ -2248,7 +2259,7 @@ mod status_bar_about_tests {
         let syntax = run_frame(&ctx, &mut app, 0.0, Vec::new());
         let syntax_texts: Vec<&str> = syntax.iter().map(|(text, _)| text.as_str()).collect();
         assert!(
-            syntax_texts.contains(&crate::ui::trust::SYNTAX_ONLY),
+            syntax_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
             "{syntax_texts:?}"
         );
         assert!(
@@ -2264,7 +2275,7 @@ mod status_bar_about_tests {
         let trusted = run_frame(&ctx, &mut app, 0.1, Vec::new());
         let trusted_texts: Vec<&str> = trusted.iter().map(|(text, _)| text.as_str()).collect();
         assert!(
-            trusted_texts.contains(&crate::ui::trust::TRUSTED),
+            trusted_texts.contains(&crate::ui::trust::TRUSTED_STATUS),
             "{trusted_texts:?}"
         );
         assert!(
@@ -2272,10 +2283,85 @@ mod status_bar_about_tests {
             "{trusted_texts:?}"
         );
         assert!(
-            !trusted_texts.contains(&crate::ui::trust::SYNTAX_ONLY),
+            !trusted_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
             "{trusted_texts:?}"
         );
         assert!(!trusted_texts.contains(&"Names only"));
+    }
+
+    #[test]
+    fn trusted_swift_without_a_build_description_says_the_server_was_not_started() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-swift-no-build",
+            &[("main.swift", "func ping() {}\n")],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Absent;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::TRUSTED_STATUS),
+            "{painted:?}"
+        );
+        assert!(
+            painted.contains(&crate::ui::trust::NO_SWIFT_BUILD),
+            "{painted:?}"
+        );
+    }
+
+    #[test]
+    fn trusted_swift_package_says_when_sourcekit_did_not_resolve_names() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-swift-no-links",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                ("Sources/Demo/main.swift", "func ping() {}\n"),
+            ],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "Sources/Demo/main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::NO_SWIFT_LINKS),
+            "{painted:?}"
+        );
+
+        "sourcekit-lsp was not found. File names still work.".clone_into(&mut app.analysis_note);
+        let failed = run_frame(&ctx, &mut app, 0.1, Vec::new());
+        let failed_texts: Vec<&str> = failed.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            failed_texts
+                .iter()
+                .any(|text| text.contains("sourcekit-lsp was not found")),
+            "{failed_texts:?}"
+        );
+        assert!(
+            !failed_texts.contains(&crate::ui::trust::NO_SWIFT_LINKS),
+            "{failed_texts:?}"
+        );
     }
 
     #[test]

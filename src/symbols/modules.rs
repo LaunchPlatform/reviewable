@@ -180,6 +180,11 @@ impl super::SymbolIndex {
         &self.modules.swift_queries
     }
 
+    /// `true` after a language server has attached at least one definition.
+    pub(crate) fn has_semantic_links(&self) -> bool {
+        !self.modules.semantic_links.is_empty()
+    }
+
     pub(crate) fn rust_sources(&self) -> Vec<(String, String)> {
         self.files
             .iter()
@@ -670,22 +675,44 @@ fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
             .cmp(&right.file)
             .then_with(|| left.start.cmp(&right.start))
     });
-    let mut queries = Vec::new();
-    let mut seen = HashSet::new();
-    for query in calls {
-        if queries.len() >= CALL_QUERY_CAP {
-            break;
-        }
-        push_query_capped(&mut queries, &mut seen, query, CALL_QUERY_CAP);
-    }
+    let mut queries = take_queries_round_robin(calls, CALL_QUERY_CAP);
+    let mut seen: HashSet<(String, u32)> = queries
+        .iter()
+        .map(|query| (query.file.clone(), query.start))
+        .collect();
     let total_cap = queries.len().saturating_add(QUERY_CAP);
-    for query in names {
-        if queries.len() >= total_cap {
-            break;
-        }
+    for query in take_queries_round_robin(names, QUERY_CAP) {
         push_query_capped(&mut queries, &mut seen, query, total_cap);
     }
     queries
+}
+
+/// Take calls from each file in turn so one large file cannot use the whole cap.
+fn take_queries_round_robin(queries: Vec<AnalysisQuery>, cap: usize) -> Vec<AnalysisQuery> {
+    let mut by_file: BTreeMap<String, Vec<AnalysisQuery>> = BTreeMap::new();
+    for query in queries {
+        by_file.entry(query.file.clone()).or_default().push(query);
+    }
+    let mut queues: Vec<std::collections::VecDeque<AnalysisQuery>> =
+        by_file.into_values().map(Into::into).collect();
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    loop {
+        let mut progressed = false;
+        for queue in &mut queues {
+            let Some(query) = queue.pop_front() else {
+                continue;
+            };
+            progressed = true;
+            push_query_capped(&mut out, &mut seen, query, cap);
+            if out.len() >= cap {
+                return out;
+            }
+        }
+        if !progressed {
+            return out;
+        }
+    }
 }
 
 fn empty_built() -> Built {
