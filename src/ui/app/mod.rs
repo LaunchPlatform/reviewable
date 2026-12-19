@@ -22,6 +22,7 @@ use layout::jump_pulse;
 
 mod command_panel;
 mod commands;
+mod document;
 pub(super) mod events;
 mod find_bar;
 mod jobs;

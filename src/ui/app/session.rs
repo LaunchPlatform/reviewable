@@ -855,8 +855,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn install_prepared(&mut self, prepared: crate::ui::PreparedRepo) {
         self.cancel_index();
         self.cancel_analysis();
-        self.cancel_highlight();
-        self.cancel_minimap();
+        self.cancel_document_jobs();
         self.cancel_global_search();
         self.cancel_view_load();
         let (session, split_file, load_error) = build_session(prepared);
@@ -1268,9 +1267,7 @@ impl crate::ui::ReviewApp {
         if !cleared {
             return;
         }
-        self.highlight_wait = None;
-        self.stop_scope_scan();
-        self.cancel_minimap();
+        self.cancel_document_jobs();
     }
 
     pub(super) fn install_prepared_view(&mut self, prepared: crate::ui::PreparedView) {
@@ -1341,9 +1338,7 @@ impl crate::ui::ReviewApp {
                             session.scroll_name.clear();
                             session.highlights = None;
                         }
-                        self.highlight_wait = None;
-                        self.stop_scope_scan();
-                        self.cancel_minimap();
+                        self.cancel_document_jobs();
                         self.jump = None;
                         self.jump_span = None;
                     }
