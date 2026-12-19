@@ -101,6 +101,24 @@ pub(crate) fn has_swift_build_description(root: &Path) -> bool {
         || find_build_file(root)
 }
 
+/// `true` when the tree of `rev` contains a Swift build description.
+///
+/// SourceKit-LSP still reads the checked-out files. This only says the revision
+/// being reviewed has `Package.swift`, `buildServer.json`, or `compile_commands.json`.
+pub(crate) fn revision_has_swift_build_description(root: &Path, rev: &str) -> bool {
+    crate::git::revision_has_file(
+        root,
+        rev,
+        &["Package.swift", "buildServer.json", "compile_commands.json"],
+        skip_swift_walk,
+    )
+}
+
+/// `true` when the tree of `rev` contains a `Package.swift`.
+pub(crate) fn revision_has_package_swift(root: &Path, rev: &str) -> bool {
+    crate::git::revision_has_file(root, rev, &["Package.swift"], skip_swift_walk)
+}
+
 fn named_file(root: &Path, name: &str) -> bool {
     root.join(name).is_file()
 }

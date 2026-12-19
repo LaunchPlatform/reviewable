@@ -443,6 +443,14 @@ impl super::ReviewApp {
                                 {
                                     ui.label(super::trust::NO_SWIFT_BUILD)
                                         .on_hover_text(super::trust::NO_SWIFT_BUILD_DETAIL);
+                                } else if swift_files
+                                    && session.swift_build_description
+                                        == super::trust::SwiftBuildDescription::ReviewOnly
+                                {
+                                    ui.label(super::trust::SWIFT_BUILD_NOT_CHECKED_OUT)
+                                        .on_hover_text(
+                                            super::trust::SWIFT_BUILD_NOT_CHECKED_OUT_DETAIL,
+                                        );
                                 } else if swift_files && !session.index.has_semantic_links() {
                                     ui.label(super::trust::NO_SWIFT_LINKS);
                                 }
@@ -2351,6 +2359,54 @@ mod status_bar_about_tests {
             painted
                 .iter()
                 .all(|text| !text.contains("sourcekit-lsp was not found")),
+            "{painted:?}"
+        );
+    }
+
+    #[test]
+    fn review_branch_with_package_swift_is_not_reported_as_missing() {
+        let dir = crate::test_support::TempDir::new("ui-swift-review-package");
+        crate::test_support::git(&dir, &["init", "-b", "main"]);
+        std::fs::create_dir_all(dir.join("Sources")).unwrap();
+        std::fs::write(dir.join("Sources/App.swift"), "func ping() {}\n").unwrap();
+        crate::test_support::git(&dir, &["add", "."]);
+        crate::test_support::git(&dir, &["commit", "-m", "base"]);
+        crate::test_support::git(&dir, &["checkout", "-b", "feature"]);
+        std::fs::write(dir.join("Package.swift"), "// swift-tools-version: 6.1\n").unwrap();
+        crate::test_support::git(&dir, &["add", "Package.swift"]);
+        crate::test_support::git(&dir, &["commit", "-m", "package"]);
+        crate::test_support::git(&dir, &["checkout", "main"]);
+
+        let opened = super::session::load_repo_bundle(&dir, crate::ui::OpenKind::AnyPath)
+            .expect("repository opens");
+        assert_eq!(
+            opened.swift_build_description,
+            crate::ui::trust::SwiftBuildDescription::Absent
+        );
+        let (_, review) = super::session::swift_open_flags(&dir, "feature");
+        assert_eq!(review, crate::ui::trust::SwiftBuildDescription::ReviewOnly);
+
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "Sources/App.swift",
+            "func ping() {}\n",
+        );
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::ReviewOnly;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::SWIFT_BUILD_NOT_CHECKED_OUT),
+            "{painted:?}"
+        );
+        assert!(
+            !painted.contains(&crate::ui::trust::NO_SWIFT_BUILD),
             "{painted:?}"
         );
     }

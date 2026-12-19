@@ -336,6 +336,8 @@ struct PreparedCompareData {
     base_oid: String,
     branch_endpoints: Option<(Option<String>, Option<String>)>,
     commit_stream: Option<Result<crate::git::CommitStream, String>>,
+    swift_package: trust::SwiftPackage,
+    swift_build_description: trust::SwiftBuildDescription,
 }
 
 struct PreparedCompare {

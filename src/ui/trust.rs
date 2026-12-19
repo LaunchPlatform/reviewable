@@ -19,6 +19,8 @@ pub(in crate::ui) enum SwiftPackage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum SwiftBuildDescription {
     Absent,
+    /// The revision being reviewed has a build description. The checked-out files do not.
+    ReviewOnly,
     Present,
 }
 
@@ -31,6 +33,9 @@ pub(in crate::ui) const TRUSTED_STATUS: &str = "Trust status: Trusted";
 pub(in crate::ui) const NO_SWIFT_BUILD: &str =
     "No Package.swift, buildServer.json, or compile_commands.json.";
 pub(in crate::ui) const NO_SWIFT_BUILD_DETAIL: &str = "SourceKit-LSP starts only when the repository has one of those files. Installing the Swift toolchain does not start it by itself. File names still work.";
+pub(in crate::ui) const SWIFT_BUILD_NOT_CHECKED_OUT: &str =
+    "This review has a Swift build description. The checked-out files do not.";
+pub(in crate::ui) const SWIFT_BUILD_NOT_CHECKED_OUT_DETAIL: &str = "SourceKit-LSP reads the checked-out files. Check out the revision you are reviewing, then refresh. File names still work.";
 pub(in crate::ui) const NO_SWIFT_LINKS: &str =
     "SourceKit-LSP did not resolve names. File names still work.";
 
