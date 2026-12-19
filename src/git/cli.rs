@@ -346,7 +346,24 @@ pub(super) fn revision_file(
     cancel: &AtomicBool,
 ) -> Result<usize, GitError> {
     let mut best = names.len();
-    let bytes = run_cancellable(root, &["ls-tree", "-r", "-z", rev], cancel)?;
+    visit_revision_files(root, rev, skip_dir, cancel, |path, _| {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if let Some(rank) = names[..best].iter().position(|&name| name == file) {
+            best = rank;
+        }
+        best != 0
+    })?;
+    Ok(best)
+}
+
+pub(super) fn visit_revision_files(
+    root: &Path,
+    rev: &str,
+    skip_dir: fn(&str) -> bool,
+    cancel: &AtomicBool,
+    mut visit: impl FnMut(&str, u64) -> bool,
+) -> Result<(), GitError> {
+    let bytes = run_cancellable(root, &["ls-tree", "-r", "-l", "-z", rev], cancel)?;
     for record in bytes.split(|byte| *byte == 0) {
         if cancel.load(Ordering::Relaxed) {
             return Err(GitError::Cancelled);
@@ -357,30 +374,28 @@ pub(super) fn revision_file(
         let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
             continue;
         };
-        let mode = record
-            .get(..6)
-            .and_then(|bytes| std::str::from_utf8(bytes).ok())
-            .unwrap_or("");
-        if !matches!(mode, "100644" | "100755") {
+        let Ok(header) = std::str::from_utf8(&record[..tab]) else {
+            continue;
+        };
+        let mut fields = header.split_ascii_whitespace();
+        if !matches!(fields.next(), Some("100644" | "100755")) {
             continue;
         }
+        let Some(size) = fields.next_back().and_then(|size| size.parse::<u64>().ok()) else {
+            return Err(GitError::Message(
+                "Could not determine Git blob size".to_owned(),
+            ));
+        };
         let Ok(path) = std::str::from_utf8(&record[tab + 1..]) else {
             continue;
         };
         let mut parts = path.split('/');
-        let Some(file) = parts.next_back() else {
-            continue;
-        };
-        if let Some(rank) = names[..best].iter().position(|&name| name == file)
-            && parts.all(|dir| !skip_dir(dir))
-        {
-            best = rank;
-            if best == 0 {
-                break;
-            }
+        parts.next_back();
+        if parts.all(|dir| !skip_dir(dir)) && !visit(path, size) {
+            break;
         }
     }
-    Ok(best)
+    Ok(())
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
@@ -739,7 +754,11 @@ fn display_ref(text: &str) -> Option<String> {
 
 /// Run `git` and kill it when `cancel` is set. Stdout and stderr are drained so a
 /// chatty fetch cannot fill the pipe and stall.
-fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>, GitError> {
+pub(super) fn run_cancellable(
+    root: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, GitError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(GitError::Cancelled);
     }
@@ -761,6 +780,13 @@ fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Ve
     let stderr = child.stderr.take();
     let stdout_thread = thread::spawn(move || drain_pipe(stdout, PipeCap::Complete));
     let stderr_thread = thread::spawn(move || drain_pipe(stderr, PipeCap::Prefix));
+    // Local blob lookups usually finish in a few milliseconds. Avoid
+    // charging the network operation polling delay for every fallback read.
+    let interval = if args.first() == Some(&"cat-file") {
+        2
+    } else {
+        30
+    };
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -771,7 +797,7 @@ fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Ve
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => thread::sleep(Duration::from_millis(30)),
+            Ok(None) => thread::sleep(Duration::from_millis(interval)),
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();

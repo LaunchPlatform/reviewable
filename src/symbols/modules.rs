@@ -14,8 +14,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use reviewable_model::NONE;
 use reviewable_model::model::REF_CALL;
@@ -64,7 +65,7 @@ pub(super) enum SpanTarget {
     Module(usize),
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct ModuleIndex {
     module_symbols: Vec<Symbol>,
     module_spans: Vec<SpanHit>,
@@ -82,7 +83,7 @@ pub(super) struct ModuleIndex {
     test_names: HashMap<String, HashSet<u32>>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct SpanHit {
     pub(super) file: String,
     pub(super) start: u32,
@@ -91,7 +92,11 @@ pub(super) struct SpanHit {
 }
 
 impl super::SymbolIndex {
-    pub(super) fn attach_modules(&mut self, root: &Path) {
+    pub(super) fn attach_modules(
+        &mut self,
+        manifests: &BTreeMap<String, String>,
+        cancel: &AtomicBool,
+    ) {
         let rust_files: BTreeMap<String, String> = self
             .files
             .iter()
@@ -99,7 +104,10 @@ impl super::SymbolIndex {
             .map(|file| (file.path.clone(), file.source.clone()))
             .collect();
         let (syntax_calls, syntax_spans) =
-            super::rust_types::resolve_rust_method_calls(self, &rust_files);
+            super::rust_types::resolve_rust_method_calls(self, &rust_files, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let indexed_fn_names: HashSet<&str> = self
             .symbols
             .iter()
@@ -135,7 +143,16 @@ impl super::SymbolIndex {
                 .cmp(&right.file)
                 .then_with(|| left.start.cmp(&right.start))
         });
-        let built = build_modules(root, &rust_files, &indexed_fn_names, &unresolved_calls);
+        let built = build_modules(
+            manifests,
+            &rust_files,
+            &indexed_fn_names,
+            &unresolved_calls,
+            cancel,
+        );
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         self.modules.module_symbols = built.symbols;
         self.modules.module_spans = built.spans;
         self.modules.syntax_spans = syntax_spans;
@@ -149,7 +166,6 @@ impl super::SymbolIndex {
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
-        self.rebuild_call_graph();
     }
 
     /// `symbol_index` is a `#[test]` function, including `tokio::test` and `async_std::test`.
@@ -505,6 +521,7 @@ struct FileInfo {
 
 fn parse_rust_files(
     files: &BTreeMap<String, String>,
+    cancel: &AtomicBool,
 ) -> Option<(BTreeSet<String>, BTreeMap<String, FileInfo>)> {
     let mut present = BTreeSet::new();
     let mut infos = BTreeMap::new();
@@ -516,6 +533,9 @@ fn parse_rust_files(
         return None;
     }
     for (path, source) in files {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         present.insert(path.clone());
         let Some(tree) = parser.parse(source, None) else {
             continue;
@@ -549,17 +569,18 @@ fn parse_rust_files(
 }
 
 fn build_modules(
-    root: &Path,
+    manifests: &BTreeMap<String, String>,
     files: &BTreeMap<String, String>,
     indexed_fn_names: &HashSet<&str>,
     unresolved_calls: &[AnalysisQuery],
+    cancel: &AtomicBool,
 ) -> Built {
-    let Some((present, infos)) = parse_rust_files(files) else {
+    let Some((present, infos)) = parse_rust_files(files, cancel) else {
         return empty_built();
     };
     let mut mods = Vec::new();
     let mut claimed = HashSet::new();
-    for root_file in crate_roots(root, &present) {
+    for root_file in crate_roots(manifests, &present) {
         if !claimed.insert(root_file.clone()) {
             continue;
         }
@@ -596,6 +617,9 @@ fn build_modules(
     }
     let total_cap = queries.len().saturating_add(QUERY_CAP);
     for info in infos.values() {
+        if cancel.load(Ordering::Relaxed) {
+            return empty_built();
+        }
         for raw in &info.paths {
             resolve_path(
                 raw,
@@ -1276,13 +1300,11 @@ fn child_dir(file: &str, kind: ModuleFileKind) -> String {
     join_rel(&parent, stem)
 }
 
-fn crate_roots(root: &Path, present: &BTreeSet<String>) -> Vec<String> {
+fn crate_roots(manifests: &BTreeMap<String, String>, present: &BTreeSet<String>) -> Vec<String> {
     let mut roots = Vec::new();
     let mut seen = HashSet::new();
-    for package in packages(root) {
-        let manifest =
-            fs::read_to_string(root.join(&package).join("Cargo.toml")).unwrap_or_default();
-        for rel in roots_of_package(&package, &manifest, present) {
+    for (package, manifest) in manifests {
+        for rel in roots_of_package(package, manifest, present) {
             if seen.insert(rel.clone()) {
                 roots.push(rel);
             }
@@ -1297,42 +1319,6 @@ fn crate_roots(root: &Path, present: &BTreeSet<String>) -> Vec<String> {
     }
     roots.sort();
     roots
-}
-
-fn packages(root: &Path) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if meta.is_dir() {
-                if !crate::worktree::skip_dir(&name) {
-                    stack.push(path);
-                }
-            } else if name == "Cargo.toml" {
-                let rel = path
-                    .parent()
-                    .and_then(|parent| parent.strip_prefix(root).ok())
-                    .map(|parent| parent.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default();
-                found.push(rel);
-            }
-        }
-    }
-    found.sort();
-    found
 }
 
 fn roots_of_package(package: &str, manifest: &str, present: &BTreeSet<String>) -> Vec<String> {

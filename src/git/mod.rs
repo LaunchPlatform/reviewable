@@ -5,6 +5,7 @@ mod cli;
 mod cli_output;
 mod oxide;
 mod read;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 mod unified;
@@ -20,6 +21,7 @@ use crate::worktree::working_tree;
 
 pub(crate) use read::fetch_remotes;
 pub(crate) use read::pull_upstream;
+pub(crate) use snapshot::revision_sources;
 
 /// Unchanged lines kept around a change. Large enough that the review shows
 /// the whole file, with additions and deletions highlighted in place.
@@ -736,13 +738,17 @@ fn check_rev_name(name: &str) -> Result<(), GitError> {
 /// Text of a blob small enough to index, without carriage returns.
 ///
 /// A binary blob, a blob over the cap, or invalid UTF-8 is `None`.
-fn indexable_text(bytes: Vec<u8>) -> Option<String> {
+fn raw_indexable_text(bytes: Vec<u8>) -> Option<String> {
     if u64::try_from(bytes.len()).map_or(true, |len| len > reviewable_model::MAX_FILE_BYTES)
         || bytes.contains(&0)
     {
         return None;
     }
-    let mut text = String::from_utf8(bytes).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn indexable_text(bytes: Vec<u8>) -> Option<String> {
+    let mut text = raw_indexable_text(bytes)?;
     if text.contains('\r') {
         text.retain(|ch| ch != '\r');
     }
