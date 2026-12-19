@@ -3,7 +3,7 @@
 //! `pub(in crate::ui)` is a path, and the parse already has the segments. This
 //! walk is the part a name lookup cannot do: `crate`, `self`, and `super`
 //! plus `mod` items and `#[path]`. It does not expand macros, honor `#[cfg]`,
-//! or follow a `use` alias. Those stay with rust-analyzer, and only after the
+//! or expand glob imports. Those stay with rust-analyzer, and only after the
 //! project is trusted.
 //!
 //! Each file is parsed once. Tree-sitter drops the previous tree when the same
@@ -158,6 +158,7 @@ impl super::SymbolIndex {
             &rust_files,
             &indexed_fn_names,
             &unresolved_calls,
+            self,
             cancel,
         );
         if cancel.load(Ordering::Relaxed) {
@@ -306,6 +307,17 @@ impl super::SymbolIndex {
         }
         self.rebuild_call_graph();
         self.revision = self.revision.saturating_add(1);
+    }
+
+    pub(super) fn enum_qualifiers(&self) -> HashMap<(&str, u32), usize> {
+        self.modules
+            .module_spans
+            .iter()
+            .filter_map(|span| match span.target {
+                SpanTarget::Indexed(index) => Some(((span.file.as_str(), span.start), index)),
+                SpanTarget::Module(_) => None,
+            })
+            .collect()
     }
 
     pub(super) fn semantic_spans(&self) -> &[SpanHit] {
@@ -523,7 +535,22 @@ enum SegKind {
     Name,
 }
 
+/// A bare enum qualifier binds in the innermost block or module that
+/// declares or explicitly imports it. Items are visible before declaration.
+struct TypeBinding {
+    at: u32,
+    scope: std::ops::Range<u32>,
+    target: TypeTarget,
+}
+
+enum TypeTarget {
+    Declaration(u32),
+    Import(Vec<Seg>),
+}
+
+#[derive(Default)]
 struct FileInfo {
+    bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
     mods: Vec<Decl>,
     paths: Vec<RawPath>,
@@ -553,30 +580,13 @@ fn parse_rust_files(
         let Some(tree) = parser.parse(source, None) else {
             continue;
         };
-        let mut paths = Vec::new();
-        let mut uses = Vec::new();
-        let mut methods = Vec::new();
-        let mut tests = Vec::new();
-        harvest(
-            tree.root_node(),
-            source,
-            path,
-            &mut paths,
-            &mut uses,
-            &mut methods,
-            &mut tests,
-        );
-        infos.insert(
-            path.clone(),
-            FileInfo {
-                source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
-                mods: extract_mods(tree.root_node(), source),
-                paths,
-                uses,
-                methods,
-                tests,
-            },
-        );
+        let mut info = FileInfo {
+            source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
+            mods: extract_mods(tree.root_node(), source),
+            ..FileInfo::default()
+        };
+        harvest(tree.root_node(), source, path, &mut info);
+        infos.insert(path.clone(), info);
     }
     Some((present, infos))
 }
@@ -586,6 +596,7 @@ fn build_modules(
     files: &BTreeMap<String, String>,
     indexed_fn_names: &HashSet<&str>,
     unresolved_calls: &[AnalysisQuery],
+    index: &super::SymbolIndex,
     cancel: &AtomicBool,
 ) -> Built {
     let Some((present, infos)) = parse_rust_files(files, cancel) else {
@@ -629,11 +640,21 @@ fn build_modules(
         push_query_capped(&mut queries, &mut seen, query.clone(), CALL_QUERY_CAP);
     }
     let total_cap = queries.len().saturating_add(QUERY_CAP);
+    let enums = EnumPaths::new(index, &mods);
     for info in infos.values() {
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
         }
         for raw in &info.paths {
+            if let Some(span) = enums.resolve(raw, &mods, info) {
+                spans.push(span);
+            }
+            if matches!(
+                raw.segments.first().map(|seg| &seg.kind),
+                Some(SegKind::Name)
+            ) {
+                continue;
+            }
             resolve_path(
                 raw,
                 &mods,
@@ -905,25 +926,57 @@ fn decl_from(item: Node<'_>, src: &str) -> Decl {
     }
 }
 
-fn harvest(
-    node: Node<'_>,
-    src: &str,
-    file: &str,
-    raw_paths: &mut Vec<RawPath>,
-    use_idents: &mut Vec<AnalysisQuery>,
-    methods: &mut Vec<AnalysisQuery>,
-    tests: &mut Vec<u32>,
-) {
+fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
+    let (name, target) = match node.kind() {
+        "enum_item" | "struct_item" | "union_item" | "type_item" | "mod_item" | "trait_item" => {
+            let name = node.child_by_field_name("name")?;
+            (
+                node_text(src, name).to_owned(),
+                TypeTarget::Declaration(node_start(name)),
+            )
+        }
+        "use_declaration" => {
+            let arg = node.child_by_field_name("argument")?;
+            let alias = arg.child_by_field_name("alias");
+            let path = if alias.is_some() {
+                arg.child_by_field_name("path")?
+            } else {
+                arg
+            };
+            let segments = segments_of(path, src)?;
+            let name = match alias {
+                Some(alias) => node_text(src, alias).to_owned(),
+                None => segments.last()?.name.clone(),
+            };
+            (name, TypeTarget::Import(segments))
+        }
+        _ => return None,
+    };
+    let parent = node.parent()?;
+    Some((
+        name,
+        TypeBinding {
+            at: node_start(node),
+            scope: node_start(parent)..node_end(parent),
+            target,
+        },
+    ))
+}
+
+fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
+    if let Some((name, binding)) = type_binding(node, src) {
+        info.bindings.entry(name).or_default().push(binding);
+    }
     if matches!(node.kind(), "function_item" | "function_signature_item")
         && has_test_attribute(node, src)
         && let Some(name) = node.child_by_field_name("name")
     {
-        tests.push(node_start(name));
+        info.tests.push(node_start(name));
     }
     if node.kind() == "visibility_modifier"
         && let Some(raw) = visibility_path(node, src, file)
     {
-        raw_paths.push(raw);
+        info.paths.push(raw);
     }
     if matches!(node.kind(), "scoped_identifier" | "scoped_type_identifier")
         && !inside_visibility(node)
@@ -933,10 +986,10 @@ fn harvest(
         )
         && let Some(raw) = scoped_path(node, src, file)
     {
-        raw_paths.push(raw);
+        info.paths.push(raw);
     }
     if node.kind() == "use_declaration" {
-        collect_use_idents(node, src, file, use_idents);
+        collect_use_idents(node, src, file, &mut info.uses);
     }
     if node.kind() == "field_identifier"
         && let Some(parent) = node.parent()
@@ -948,7 +1001,7 @@ fn harvest(
     {
         let name = node_text(src, node);
         if !name.is_empty() {
-            methods.push(AnalysisQuery {
+            info.methods.push(AnalysisQuery {
                 file: file.to_owned(),
                 start: node_start(node),
                 end: node_end(node),
@@ -958,7 +1011,7 @@ fn harvest(
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        harvest(child, src, file, raw_paths, use_idents, methods, tests);
+        harvest(child, src, file, info);
     }
 }
 
@@ -1003,12 +1056,6 @@ fn visibility_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
 
 fn scoped_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
     let segments = segments_of(node, src)?;
-    if segments
-        .first()
-        .is_some_and(|seg| matches!(seg.kind, SegKind::Name))
-    {
-        return None;
-    }
     Some(RawPath {
         file: file.to_owned(),
         at: node_start(node),
@@ -1080,6 +1127,135 @@ fn collect_use_idents(node: Node<'_>, src: &str, file: &str, out: &mut Vec<Analy
     }
 }
 
+/// Tree-sitter parses the qualifier in `OpenKind::Reconcile` as a value
+/// identifier. Its type role depends on this snapshot's module tree and
+/// enum definitions, so keep the correction out of the blob cache.
+#[derive(Default)]
+struct EnumPaths<'a> {
+    definitions: HashMap<(&'a str, Option<usize>, &'a str), Option<usize>>,
+    variants: HashSet<(usize, &'a str)>,
+    declarations: HashMap<(&'a str, u32), usize>,
+    names: HashSet<&'a str>,
+}
+
+impl<'a> EnumPaths<'a> {
+    fn new(index: &'a super::SymbolIndex, mods: &[Mod]) -> Self {
+        use reviewable_model::model::KIND_ENUM;
+        use reviewable_model::model::KIND_MOD;
+        use reviewable_model::model::ROLE_VARIANT;
+
+        let mut paths = Self::default();
+        for (slot, &(file_id, packed_id)) in index.origin.iter().enumerate() {
+            let file = &index.files[crate::idx(file_id)];
+            if file.grammar != "rust" {
+                continue;
+            }
+            let symbol = &file.model.symbols[crate::idx(packed_id)];
+            let name = index.symbols[slot].name.as_str();
+            if symbol.kind == KIND_ENUM {
+                paths
+                    .declarations
+                    .insert((&file.path, symbol.name_byte), slot);
+                if symbol.parent != NONE
+                    && file.model.symbols[crate::idx(symbol.parent)].kind != KIND_MOD
+                {
+                    continue;
+                }
+                let module = module_at(mods, &file.path, symbol.name_byte);
+                paths.names.insert(name);
+                paths
+                    .definitions
+                    .entry((&file.path, module, name))
+                    .and_modify(|target| *target = None)
+                    .or_insert(Some(slot));
+            } else if symbol.role == ROLE_VARIANT
+                && let Some(parent) = index.symbol_position(file_id, symbol.parent)
+            {
+                paths.variants.insert((parent, name));
+            }
+        }
+        paths
+    }
+
+    fn resolve(&self, raw: &RawPath, mods: &[Mod], info: &FileInfo) -> Option<SpanHit> {
+        let [prefix @ .., qualifier, variant] = raw.segments.as_slice() else {
+            return None;
+        };
+        let target = if prefix.is_empty() {
+            let bindings = info.bindings.get(&qualifier.name)?;
+            let visible = bindings
+                .iter()
+                .filter(|binding| binding.scope.contains(&raw.at));
+            let nearest = visible
+                .clone()
+                .min_by_key(|binding| binding.scope.end - binding.scope.start)?;
+            if visible
+                .filter(|binding| binding.scope == nearest.scope)
+                .count()
+                != 1
+            {
+                return None;
+            }
+            // A child module does not inherit its parent's unqualified names.
+            if module_at(mods, &raw.file, nearest.at) != module_at(mods, &raw.file, raw.at) {
+                return None;
+            }
+            match &nearest.target {
+                TypeTarget::Declaration(byte) => {
+                    *self.declarations.get(&(raw.file.as_str(), *byte))?
+                }
+                TypeTarget::Import(path) => {
+                    let (item, modules) = path.split_last()?;
+                    let mut module = module_at(mods, &raw.file, raw.at)?;
+                    if matches!(modules.first().map(|seg| &seg.kind), Some(SegKind::Name)) {
+                        module = crate_of(mods, module);
+                    }
+                    self.definition(module, modules, &item.name, mods)?
+                }
+            }
+        } else {
+            if !self.names.contains(qualifier.name.as_str()) {
+                return None;
+            }
+            let module = module_at(mods, &raw.file, raw.at)?;
+            self.definition(module, prefix, &qualifier.name, mods)?
+        };
+        self.variants
+            .contains(&(target, variant.name.as_str()))
+            .then(|| SpanHit {
+                file: raw.file.clone(),
+                start: qualifier.start,
+                end: qualifier.end,
+                target: SpanTarget::Indexed(target),
+            })
+    }
+
+    fn definition(
+        &self,
+        mut module: usize,
+        prefix: &[Seg],
+        name: &str,
+        mods: &[Mod],
+    ) -> Option<usize> {
+        for seg in prefix {
+            module = step_module(mods, module, seg)?;
+        }
+        self.definitions
+            .get(&(mods[module].body_file.as_str(), Some(module), name))
+            .copied()
+            .flatten()
+    }
+}
+
+fn step_module(mods: &[Mod], cursor: usize, seg: &Seg) -> Option<usize> {
+    match seg.kind {
+        SegKind::Crate => Some(crate_of(mods, cursor)),
+        SegKind::SelfKw => Some(cursor),
+        SegKind::Super => mods[cursor].parent,
+        SegKind::Name => mods[cursor].children.get(&seg.name).copied(),
+    }
+}
+
 fn resolve_path(
     raw: &RawPath,
     mods: &[Mod],
@@ -1094,12 +1270,7 @@ fn resolve_path(
         return;
     };
     for (index, seg) in raw.segments.iter().enumerate() {
-        let next = match seg.kind {
-            SegKind::Crate => Some(crate_of(mods, cursor)),
-            SegKind::SelfKw => Some(cursor),
-            SegKind::Super => mods[cursor].parent,
-            SegKind::Name => mods[cursor].children.get(&seg.name).copied(),
-        };
+        let next = step_module(mods, cursor, seg);
         let Some(next) = next else {
             queue_unresolved(raw, index, queries, seen, cap);
             break;
