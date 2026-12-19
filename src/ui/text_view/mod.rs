@@ -152,6 +152,7 @@ pub(super) struct PaintEnv<'a> {
     /// Optional active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) whose border
     /// is highlighted during Zen split navigation.
     nav_split_focus: Option<u8>,
+    nav_hunk: Option<&'a crate::diff::HunkMark>,
     scroll: Option<crate::ui::ScrollRequest>,
     split_ratio: f32,
     /// `0.0` hides the left pane. `1.0` is the resting split. The open stops there.
@@ -205,6 +206,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) pulse: f32,
     pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     pub(super) nav_split_focus: Option<u8>,
+    pub(super) zen_level: Option<super::nav::NavLevel>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
     pub(super) divider_drag: SplitDividerState,
@@ -406,10 +408,25 @@ fn clear_row_geometry(code: &mut CodeState) {
     code.viewport = None;
 }
 
+impl<'a> CenterPaint<'a> {
+    fn focused_hunk(&self) -> Option<&'a crate::diff::HunkMark> {
+        if self.zen_level != Some(super::nav::NavLevel::Hunk) {
+            return None;
+        }
+        let Center::Diff { cache, .. } = &self.session?.center else {
+            return None;
+        };
+        let index = cache.active_hunk_index(self.hunk_index, self.hunk_at)?;
+        cache.hunk_marks.get(index)
+    }
+}
+
 pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
+    let nav_hunk = view.focused_hunk();
     let CenterPaint {
+        hunk_at,
+        hunk_index,
         session,
-        mode,
         scroll,
         pulse,
         nav_line_pulse,
@@ -427,9 +444,6 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         pin_washes,
         pins,
         gutter_span,
-        hunk_at,
-        hunk_index,
-        note_count,
         find_hits,
         find_active,
         find_frame,
@@ -443,6 +457,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         minimap_flash_line,
         chrome,
         line_wrap,
+        ..
     } = view;
     let prior_viewport = code.viewport;
     *notes.edit_id = None;
@@ -456,12 +471,13 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
     // The header can switch Unified / Split before this column returns.
     // Keep this frame on the layout already on screen. Later frames open the
     // left pane, or close it, while the scroll lands on the same row.
-    let (paint_mode, reveal) = painted_split(*mode, code.split_reveal);
+    let (paint_mode, reveal) = painted_split(*view.mode, code.split_reveal);
     if chrome == CenterChrome::Full {
-        paint_center_header(ui, &session.center, mode, note_count, cmds);
+        paint_center_header(ui, &session.center, view.mode, view.note_count, cmds);
     }
     reset_code_for_view(code, view_key(session, paint_mode), open_deletion);
     let mut env = PaintEnv {
+        nav_hunk,
         code,
         pointer: pointer_frame(ui.ctx()),
         line: session.highlight_line,
@@ -965,6 +981,7 @@ pub(super) fn show_diff(
             .id_salt(("code-pane", &salt))
             .max_rect(code_rect),
     );
+    let mut origin = None;
     let (hit, viewport, offset) = scroll_document(
         &mut code_ui,
         &salt,
@@ -982,6 +999,8 @@ pub(super) fn show_diff(
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| {
+            // Capture the painted origin before egui updates the scroll offset for the next frame.
+            origin.get_or_insert_with(|| ui.cursor().top() - placed.y);
             paint_diff_strip(
                 ui,
                 path,
@@ -995,6 +1014,7 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
+    paint_hunk_frame(ui, &layout, viewport, origin, diff_layout, env);
     env.code.sticky_rects = pinned_diff_rect(
         ui,
         &layout,
@@ -1028,6 +1048,37 @@ pub(super) fn show_diff(
         return Some(deleted);
     }
     hit
+}
+
+fn paint_hunk_frame(
+    ui: &egui::Ui,
+    layout: &super::viewer::ViewerLayout,
+    viewport: Option<egui::Rect>,
+    origin: Option<f32>,
+    diff_layout: crate::diff::DiffLayout,
+    env: &PaintEnv<'_>,
+) {
+    let (Some(mark), Some(viewport), Some(origin)) = (env.nav_hunk, viewport, origin) else {
+        return;
+    };
+    let (start, end) = match diff_layout {
+        crate::diff::DiffLayout::Split => (mark.split_row, mark.split_end_row),
+        crate::diff::DiffLayout::Unified => (mark.unified_row, mark.unified_end_row),
+    };
+    if let (Some(first), Some(last)) = (
+        document::find_code_strip(layout, start),
+        document::find_code_strip(layout, end),
+    ) {
+        let rect = egui::Rect::from_x_y_ranges(
+            viewport.x_range(),
+            origin + first.y..=origin + last.y + last.height,
+        );
+        row::paint_focus_border(
+            &ui.painter_at(viewport),
+            rect,
+            env.pulse.max(env.hunk_flash),
+        );
+    }
 }
 
 #[expect(

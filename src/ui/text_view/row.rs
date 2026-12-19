@@ -199,6 +199,12 @@ fn paint_active_line_border(painter: &egui::Painter, rect: egui::Rect, emphasis:
             egui::Color32::from_rgba_unmultiplied(150, 205, 255, wash),
         );
     }
+    paint_focus_border(painter, rect, emphasis);
+}
+
+/// Hunk arrivals use only this stroke so the diff colors remain steady.
+pub(super) fn paint_focus_border(painter: &egui::Painter, rect: egui::Rect, emphasis: f32) {
+    let emphasis = emphasis.clamp(0.0, 1.0);
     let alpha = super::super::kit::clamped_u8(176.0 + emphasis * 79.0);
     let red = super::super::kit::clamped_u8(72.0 + emphasis * 58.0);
     let green = super::super::kit::clamped_u8(148.0 + emphasis * 62.0);
@@ -289,15 +295,16 @@ fn paint_span_visuals(
     galley: &Arc<egui::Galley>,
     env: &PaintEnv<'_>,
 ) {
-    let highlight = span_line_highlight(ctx, span, env);
     let (bg, fg) = line_colors(span.kind);
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
-    if let LineHighlight::Active { pulse } = highlight {
-        paint_active_line_border(painter, ctx.span_rect, pulse);
+    if env.nav_hunk.is_none() {
+        if let LineHighlight::Active { pulse } = span_line_highlight(ctx, span, env) {
+            paint_active_line_border(painter, ctx.span_rect, pulse);
+        }
+        paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     }
-    paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     if let Some((marked_side, start, end)) = env.gutter_span
         && marked_side == ctx.side
         && let Some(line_no) = span.no

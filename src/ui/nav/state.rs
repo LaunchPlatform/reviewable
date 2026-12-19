@@ -733,6 +733,12 @@ impl NavState {
         self.line_cursor = line.map_or(0, |target_line| target_line.max(1));
     }
 
+    /// A scope header targets a specific line, even when reached from a hunk.
+    pub(in crate::ui) fn sync_to_scope_line(&mut self, line: u32) {
+        self.level = NavLevel::Line;
+        self.reset_file_cursor(line);
+    }
+
     /// Syncs navigation state after a mouse click on a diff hunk in the hunk bar.
     pub(in crate::ui) fn sync_to_hunk(&mut self, mode: crate::ui::DiffMode, side: Option<u8>) {
         self.level = NavLevel::Hunk;

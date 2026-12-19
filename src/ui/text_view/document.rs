@@ -336,7 +336,7 @@ fn strip_sort_key(strip: crate::ui::viewer::Strip) -> (usize, u8) {
     }
 }
 
-fn find_code_strip(
+pub(super) fn find_code_strip(
     layout: &crate::ui::viewer::ViewerLayout,
     target_row: usize,
 ) -> Option<&crate::ui::viewer::PlacedStrip> {

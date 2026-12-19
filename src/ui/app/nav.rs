@@ -327,14 +327,7 @@ fn center_metrics(
     match center {
         Center::Diff { parsed, cache, .. } => {
             let marks = &cache.hunk_marks;
-            let active_hunk = if marks.is_empty() {
-                None
-            } else {
-                hunk_index
-                    .filter(|idx| *idx < marks.len())
-                    .or_else(|| marks.iter().position(|mark| mark.line == hunk_at))
-                    .or(Some(0))
-            };
+            let active_hunk = cache.active_hunk_index(hunk_index, hunk_at);
             let unified = (file_view == FileView::Unified).then_some(&cache.unified);
             let hunks = marks
                 .iter()
@@ -2276,6 +2269,21 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_scope_from_a_zen_hunk_focuses_the_scope_line() {
+        let mut app = split_test_app();
+        app.apply_nav_key(NavKey::L, 0.8);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        app.apply(crate::ui::Cmd::RevealScope {
+            row: 2,
+            line: 1,
+            side: Some(0),
+        });
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.line_cursor(), 1);
+    }
+
+    #[test]
     fn revealing_a_scope_scrolls_to_the_row_and_flashes_the_line() {
         let mut app = test_app();
         app.frame_time = 4.0;
@@ -4107,7 +4115,7 @@ mod tests {
     }
 
     #[test]
-    fn split_right_jk_highlights_only_the_right_pane_even_when_line_numbers_diverge() {
+    fn split_jk_frames_the_whole_hunk_then_only_the_focused_line_when_numbers_diverge() {
         let diff = "\
 @@ -1,4 +1,7 @@
  context_1
@@ -4161,18 +4169,22 @@ mod tests {
         let viewport = app.code.viewport.expect("code viewport measured");
         let left_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 0);
         let right_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 1);
-        assert!(
-            !right_hunk_rects.is_empty(),
-            "active line highlight painted in Split right"
-        );
-        assert!(
-            right_hunk_rects
-                .iter()
-                .all(|r| r.center().x >= right_pane.left() && r.center().x <= right_pane.right()),
-            "Split right hunk J/K must highlight only the right pane, got {right_hunk_rects:?} (left={left_pane:?}, right={right_pane:?})"
+        let changed_row = app
+            .code
+            .geoms
+            .iter()
+            .find(|geom| geom.side == 1 && geom.line_no == Some(6))
+            .expect("second hunk on review line 6");
+        assert_eq!(
+            right_hunk_rects,
+            [egui::Rect::from_x_y_ranges(
+                viewport.x_range(),
+                changed_row.rect.y_range()
+            )],
+            "J frames the second hunk across both panes"
         );
 
-        // Drill into Line level and step with J/K: still highlights only the right pane.
+        // Drilling into Line limits the frame to the focused pane.
         app.apply_nav_key(NavKey::L, 3.0);
         app.apply_nav_key(NavKey::K, 3.1);
         let right_line_rects = paint_and_find_highlights(&mut app, 4.5);
@@ -4792,6 +4804,47 @@ mod tests {
         app.hunk_at = 0;
         app.hunk_index = None;
         app
+    }
+
+    #[test]
+    fn zen_frame_tracks_the_navigation_unit() {
+        let diff = "@@ -1,6 +1,5 @@\n same\n-old\n-older\n-oldest\n+new\n+newer\n tail\n end\n";
+        for (mode, rows) in [(DiffMode::Unified, 2.0), (DiffMode::Split, 3.0)] {
+            let mut app = diff_test_app(diff);
+            if mode == DiffMode::Split {
+                app.apply_nav_key(NavKey::Tab, 0.1);
+                app.split_reveal.advance(0.1, 1.0);
+            }
+            let ctx = egui::Context::default();
+            for (level, height) in [(NavLevel::Hunk, rows), (NavLevel::Line, 1.0)] {
+                app.apply_nav_key(NavKey::L, 1.0);
+                assert_eq!(app.nav.level(), level);
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.paint_center_column(ui, ui.max_rect(), None, 1.0, None, &mut Vec::new());
+                });
+                let mut frames = Vec::new();
+                let mut washes = 0;
+                for shape in &out.shapes {
+                    if let egui::Shape::Rect(rect) = &shape.shape {
+                        if rect.stroke.color == egui::Color32::from_rgb(130, 210, 255) {
+                            frames.push(rect.rect.height());
+                        }
+                        if rect.fill == egui::Color32::from_rgba_unmultiplied(150, 205, 255, 130) {
+                            washes += 1;
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+                assert_eq!(
+                    frames,
+                    [height * crate::ui::text_view::ROW_H],
+                    "{mode:?} {level:?}"
+                );
+                if level == NavLevel::Hunk {
+                    assert_eq!(washes, 0, "hunk arrival pulses only the outline");
+                }
+            }
+        }
     }
 
     struct HudSummary {
