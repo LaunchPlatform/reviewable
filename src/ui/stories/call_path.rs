@@ -12,6 +12,29 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
+            name: "Same name in two modules",
+            make: || {
+                let mut path =
+                    fixtures::call_path("commit_id", &[&["checked", "commit_id", "commit_id"]]);
+                path.definitions = 3;
+                for (site, (file, line)) in path.chains[0].iter_mut().zip([
+                    ("src/analysis/providers.rs", 145),
+                    ("src/git/mod.rs", 685),
+                    ("src/git/cli.rs", 261),
+                ]) {
+                    file.clone_into(&mut site.path);
+                    site.line = line;
+                    site.address = format!("reviewable://worktree/{file}#sym/fn:{}@b1", site.name);
+                }
+                path.address.clone_from(&path.chains[0][2].address);
+                Box::new(Fixture::new(CallPathView::new(
+                    path,
+                    &crate::symbols::SymbolIndex::default(),
+                )))
+            },
+        },
+        Story {
+            group: GROUP,
             name: "One caller",
             make: || {
                 Box::new(Fixture::new(fixtures::call_path_view(

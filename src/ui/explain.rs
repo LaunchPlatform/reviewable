@@ -134,7 +134,7 @@ impl ExplainUiState {
 pub(in crate::ui) struct ExplainProps<'a> {
     /// Absent until a repository is open.
     pub repo: Option<ExplainRepo<'a>>,
-    /// Name under the pointer in the code view. Its graph box is outlined.
+    /// Symbol address under the pointer in the code view. Its graph box is outlined.
     pub editor_symbol: Option<&'a str>,
 }
 

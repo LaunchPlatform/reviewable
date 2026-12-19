@@ -1273,7 +1273,14 @@ impl super::ReviewApp {
                     line_wrap: self.line_wrap,
                 },
             );
-            editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
+            editor_symbol = hit.as_ref().and_then(|hit| {
+                let session = self.session.as_ref()?;
+                let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
+                super::explain::call_path_in(&session.explain, pane)?;
+                let index = session.index_for(pane)?;
+                let file = session.source_path(pane, &hit.file);
+                index.symbol_address(file, hit.line?, hit.column?, &hit.name)
+            });
         });
         self.keep_split_layout(mode, divider, track);
         (hit, editor_symbol)
