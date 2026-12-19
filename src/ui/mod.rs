@@ -240,6 +240,7 @@ struct BranchStatsWait {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpenKind {
+    Reconcile,
     AnyPath,
     DroppedFolder,
 }
@@ -272,6 +273,7 @@ enum OpenUpdate {
 }
 
 struct OpenWait {
+    reconciling: bool,
     generation: u64,
     started_at: std::time::Instant,
     title: String,
@@ -578,6 +580,7 @@ enum GitFinish {
 }
 
 struct GitWait {
+    update_claimed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     generation: u64,
     started_at: std::time::Instant,
     title: &'static str,

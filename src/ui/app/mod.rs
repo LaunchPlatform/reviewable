@@ -283,7 +283,11 @@ impl super::ReviewApp {
                 title: &wait.title,
                 detail: wait.stage,
                 fraction: wait.fraction,
-                cancel: events::ProgressCancel::Open,
+                cancel: if wait.reconciling {
+                    events::ProgressCancel::None
+                } else {
+                    events::ProgressCancel::Open
+                },
             });
         }
         if let Some(wait) = &self.view_wait
@@ -307,7 +311,14 @@ impl super::ReviewApp {
                 title: wait.title,
                 detail: &wait.detail,
                 fraction: None,
-                cancel: events::ProgressCancel::Git,
+                cancel: if wait
+                    .update_claimed
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    events::ProgressCancel::None
+                } else {
+                    events::ProgressCancel::Git
+                },
             });
         }
         if self.cli_dialog.is_none()
@@ -4122,6 +4133,7 @@ mod worker_progress_and_repaint_tests {
 
         let (_open_tx, open_rx) = mpsc::channel();
         app.open_wait = Some(OpenWait {
+            reconciling: false,
             generation: 1,
             started_at: Instant::now(),
             title: "Opening reviewable".to_owned(),

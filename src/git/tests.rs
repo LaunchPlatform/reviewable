@@ -1563,13 +1563,13 @@ fn pull_refuses_a_branch_without_upstream_and_a_detached_head() {
     let local = clone_of(&origin);
     let cancel = AtomicBool::new(false);
     git(&local, &["switch", "-c", "topic"]);
-    let untracked = super::pull_upstream(&local, &cancel).unwrap_err();
+    let untracked = super::pull_upstream(&local, || true, &cancel).unwrap_err();
     assert!(
         untracked.to_string().contains("topic has no upstream"),
         "unexpected error: {untracked}"
     );
     git(&local, &["switch", "--detach", "HEAD"]);
-    let detached = super::pull_upstream(&local, &cancel).unwrap_err();
+    let detached = super::pull_upstream(&local, || true, &cancel).unwrap_err();
     assert!(
         detached.to_string().contains("Detached HEAD"),
         "unexpected error: {detached}"
@@ -1601,7 +1601,17 @@ fn pull_fast_forwards_a_branch_whose_name_contains_a_plus() {
             panic!("unmapped {branch} {upstream}");
         }
     }
-    let report = super::pull_upstream(&local, &cancel).unwrap().unwrap();
+    let before = rev(&local, "HEAD");
+    assert!(
+        super::pull_upstream(&local, || false, &cancel)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(rev(&local, "HEAD"), before);
+    assert_eq!(fs::read_to_string(local.join("file.txt")).unwrap(), "one\n");
+    let report = super::pull_upstream(&local, || true, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(report.reload);
     assert_eq!(report.summary, "Pulled origin/feature+wip.");
     assert_eq!(fs::read_to_string(local.join("file.txt")).unwrap(), "two\n");
@@ -1648,7 +1658,9 @@ fn pull_fast_forwards_the_checked_out_branch_and_the_worktree() {
     );
     let before = rev(&local, "HEAD");
     let cancel = AtomicBool::new(false);
-    let report = super::pull_upstream(&local, &cancel).unwrap().unwrap();
+    let report = super::pull_upstream(&local, || true, &cancel)
+        .unwrap()
+        .unwrap();
     assert!(report.reload);
     assert_eq!(report.summary, "Pulled origin/main.");
     assert_ne!(rev(&local, "HEAD"), before);
@@ -1672,7 +1684,7 @@ fn pull_leaves_a_dirty_overlapping_file_unchanged() {
     fs::write(local.join("file.txt"), "dirty\n").unwrap();
     let before = rev(&local, "HEAD");
     let cancel = AtomicBool::new(false);
-    let err = super::pull_upstream(&local, &cancel).unwrap_err();
+    let err = super::pull_upstream(&local, || true, &cancel).unwrap_err();
     let message = err.to_string().to_ascii_lowercase();
     assert!(
         message.contains("local changes") || message.contains("overwritten"),
@@ -1699,7 +1711,7 @@ fn pull_leaves_a_diverged_branch_and_its_worktree_unchanged() {
     git(&other, &["push"]);
     let before = rev(&local, "HEAD");
     let cancel = AtomicBool::new(false);
-    let err = super::pull_upstream(&local, &cancel).unwrap_err();
+    let err = super::pull_upstream(&local, || true, &cancel).unwrap_err();
     assert!(
         err.to_string()
             .to_ascii_lowercase()
