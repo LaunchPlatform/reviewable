@@ -182,7 +182,15 @@ struct BarInteraction {
     cursor: Option<egui::CursorIcon>,
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct Summary<'a> {
+    pub(in crate::ui) count: usize,
+    pub(in crate::ui) active_label: Option<&'a str>,
+    pub(in crate::ui) pending: Option<std::time::Instant>,
+}
+
 fn paint_bar_contents(
+    summary: Summary<'_>,
     ui: &mut egui::Ui,
     model: &FindModel<'_>,
     initial_edit_id: egui::Id,
@@ -235,7 +243,7 @@ fn paint_bar_contents(
             state.case_toggled = true;
             refocus = true;
         }
-        let availability = if model.matches.is_empty() {
+        let availability = if summary.count == 0 {
             ButtonAvailability::Disabled
         } else {
             ButtonAvailability::Enabled
@@ -257,12 +265,22 @@ fn paint_bar_contents(
             refocus = true;
         }
         if !model.query.is_empty() {
-            let count = ui
-                .label(egui::RichText::new(match_label(model.active, model.matches.len())).weak());
-            if let Some(hit) = model.matches.get(model.active)
-                && !hit.label.is_empty()
+            let count = ui.label(
+                egui::RichText::new(if let Some(started) = summary.pending {
+                    if started.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY {
+                        "Searching…".to_owned()
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    match_label(model.active, summary.count)
+                })
+                .weak(),
+            );
+            if let Some(label) = summary.active_label
+                && !label.is_empty()
             {
-                count.on_hover_text(hit.label);
+                count.on_hover_text(label);
             }
         }
         let dismiss = ui
@@ -283,6 +301,22 @@ fn paint_bar_contents(
 
 /// Paints the floating bar. Widget state stays in egui memory, salted from `ui`.
 pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> FindReport {
+    show_summary(
+        ui,
+        model,
+        Summary {
+            count: model.matches.len(),
+            active_label: model.matches.get(model.active).map(|m| m.label),
+            pending: None,
+        },
+    )
+}
+
+pub(in crate::ui) fn show_summary(
+    ui: &mut egui::Ui,
+    model: &FindModel<'_>,
+    summary: Summary<'_>,
+) -> FindReport {
     let anchor = model.anchor;
     let bar_id = ui.make_persistent_id("find-bar");
     let initial_edit_id = ui.make_persistent_id("find-query");
@@ -304,7 +338,7 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> FindReport {
         .constrain_to(anchor)
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                paint_bar_contents(ui, model, initial_edit_id, width, &mut state);
+                paint_bar_contents(summary, ui, model, initial_edit_id, width, &mut state);
             });
         });
     let edit_id = state.edit_id.unwrap_or(initial_edit_id);
@@ -328,7 +362,7 @@ pub fn show(ui: &mut egui::Ui, model: &FindModel<'_>) -> FindReport {
     }
     let edited = state.query_edited || state.case_toggled;
     if !edited
-        && !model.matches.is_empty()
+        && (summary.count > 0 || summary.pending.is_some())
         && let Some(backward) = state.stepped
     {
         report.events.push(FindEvent::Step { backward });

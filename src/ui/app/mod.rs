@@ -24,7 +24,7 @@ pub(super) mod command_panel;
 mod commands;
 mod document;
 pub(super) mod events;
-mod find_bar;
+pub(super) mod find_bar;
 mod jobs;
 mod layout;
 mod nav;
@@ -159,6 +159,7 @@ impl super::ReviewApp {
             note_edit_id: None,
             find: super::find::FindState::default(),
             find_cache: None,
+            find_job: find_bar::PendingFind::default(),
             #[cfg(test)]
             find_recomputes: 0,
             find_frame: None,
@@ -1516,6 +1517,7 @@ impl super::ReviewApp {
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
         self.ranking.poll();
+        self.poll_find();
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
