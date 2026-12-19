@@ -121,11 +121,21 @@ pub(super) fn paint_inline_block(
     let mut used = 0.0;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let (fill, stroke) = match crate::ui::appearance::Shade::current(ui) {
+            crate::ui::appearance::Shade::Dark => (
+                egui::Color32::from_rgb(22, 32, 48),
+                egui::Color32::from_rgb(72, 120, 184),
+            ),
+            crate::ui::appearance::Shade::Light => (
+                egui::Color32::from_rgb(236, 242, 252),
+                egui::Color32::from_rgb(120, 156, 204),
+            ),
+        };
         let mut frame = egui::Frame::NONE;
         frame.inner_margin = egui::Margin::same(8);
         if key != DRAFT_KEY {
-            frame.fill = egui::Color32::from_rgb(22, 32, 48);
-            frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(72, 120, 184));
+            frame.fill = fill;
+            frame.stroke = egui::Stroke::new(1., stroke);
             frame.corner_radius = egui::CornerRadius::same(4);
         }
         let response = frame.show(ui, |ui| {

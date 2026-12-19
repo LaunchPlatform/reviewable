@@ -46,6 +46,14 @@ impl CommandKey {
         }
     }
 
+    /// Open the settings tab.
+    pub(in crate::ui) fn settings(self) -> &'static str {
+        match self {
+            Self::Ctrl => "Ctrl+,",
+            Self::Cmd => "Cmd+,",
+        }
+    }
+
     /// Open the command panel on the file list.
     pub(in crate::ui) fn palette(self) -> &'static str {
         match self {

@@ -553,6 +553,10 @@ fn map_zen_shortcut(
     }
 }
 
+fn zen_map_allowed(mode: crate::ui::NavMode, hud: crate::settings::ZenHud) -> bool {
+    mode == crate::ui::NavMode::Zen && hud == crate::settings::ZenHud::Shown
+}
+
 impl crate::ui::ReviewApp {
     /// Toggles Zen keyboard navigation mode, releasing widget focus and showing the minimap on entry.
     pub(super) fn toggle_zen_mode(&mut self, ctx: &egui::Context) {
@@ -927,6 +931,7 @@ impl crate::ui::ReviewApp {
             || self.cli_dialog.is_some()
             || self.note_flags.open
             || self.command_panel.is_open()
+            || self.internal_page().is_some()
             || ctx.any_popup_open()
             || ctx.egui_wants_keyboard_input()
             || self.find_has_focus(ctx)
@@ -1155,7 +1160,9 @@ impl crate::ui::ReviewApp {
         anchor: egui::Rect,
         cmds: &mut Vec<Cmd>,
     ) {
-        if self.nav_mode != NavMode::Zen {
+        if self.internal_page().is_some()
+            || !zen_map_allowed(self.nav_mode, self.preferences.zen_hud())
+        {
             return;
         }
         let now = ui.ctx().input(|input| input.time);
@@ -1170,6 +1177,10 @@ impl crate::ui::ReviewApp {
         let notice = self.nav_notice.as_ref().map(|(text, _)| text.as_str());
         let hovered = snap
             .with_ctx(|ctx| super::events::nav_map(ui, &self.nav, ctx, now, anchor, notice, cmds));
+        #[cfg(test)]
+        {
+            self.zen_map_frames = self.zen_map_frames.saturating_add(1);
+        }
         self.nav.set_hover(hovered, now);
         if self.nav.needs_repaint(now) {
             ui.ctx().request_repaint();
@@ -1584,7 +1595,9 @@ impl crate::ui::ReviewApp {
     }
 
     fn focus_nav_line(&mut self, line: u32) -> Option<u32> {
-        let policy = if self.nav_mode == NavMode::Zen {
+        let policy = if self.nav_mode == NavMode::Zen
+            && self.preferences.zen_hud() == crate::settings::ZenHud::Shown
+        {
             crate::ui::ScrollPolicy::AvoidBottom(ZEN_HUD_CLEARANCE)
         } else {
             crate::ui::ScrollPolicy::IfOffscreen
@@ -3744,6 +3757,73 @@ mod tests {
         app.apply_nav_key(NavKey::L, 1.0);
         assert_eq!(app.nav.level(), NavLevel::Line);
         app
+    }
+
+    #[test]
+    fn hidden_zen_map_keeps_line_keys_and_skips_the_hud() {
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
+        app.preferences.settings_mut().zen_hud = crate::settings::ZenHud::Hidden;
+        let before = app.nav.line_cursor();
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            700.0,
+            vec![key_event(egui::Key::J, egui::Modifiers::NONE)],
+            2.0,
+        );
+        assert_eq!(app.zen_map_frames, 0);
+        assert_ne!(app.nav.line_cursor(), before);
+        assert_eq!(
+            app.session.as_ref().expect("session").scroll_policy,
+            crate::ui::ScrollPolicy::IfOffscreen
+        );
+        let mut shown = line_nav_app();
+        shown.apply_nav_key(NavKey::J, 2.1);
+        assert_eq!(
+            shown.session.as_ref().expect("session").scroll_policy,
+            crate::ui::ScrollPolicy::AvoidBottom(210.0)
+        );
+    }
+
+    #[test]
+    fn shown_zen_map_paints_and_a_larger_code_size_makes_taller_rows() {
+        let ctx = egui::Context::default();
+        let mut shown = line_nav_app();
+        run_sized_frame(&ctx, &mut shown, 700.0, Vec::new(), 2.0);
+        assert!(shown.zen_map_frames >= 1, "the map paints while Zen is on");
+
+        let mut app = line_nav_app();
+        app.preferences.settings_mut().code_size = 22.0;
+        app.preferences.settings_mut().normalize();
+        run_sized_frame(&ctx, &mut app, 700.0, Vec::new(), 2.1);
+        run_sized_frame(&ctx, &mut app, 700.0, Vec::new(), 2.2);
+        let row = app.code.geoms.first().expect("a code row").rect.height();
+        let expected = app.preferences.settings().row_height();
+        assert!(
+            (row - expected).abs() < 0.5,
+            "row {row} should follow the code size"
+        );
+        assert!(row > crate::ui::text_view::ROW_H);
+        app.apply_nav_key(NavKey::Top, 2.3);
+        run_sized_frame(&ctx, &mut app, 700.0, Vec::new(), 2.35);
+        let page = crate::ui::kit::floor_u32(app.code.viewport.unwrap().height() / expected);
+        let default_page =
+            crate::ui::text_view::visible_line_count(app.code.viewport, None).expect("viewport");
+        assert!(page < default_page);
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            700.0,
+            vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
+            2.4,
+        );
+        let after = app
+            .session
+            .as_ref()
+            .and_then(|session| session.highlight_line)
+            .expect("paged line");
+        assert_eq!(after, 1 + (page - 2));
     }
 
     #[test]

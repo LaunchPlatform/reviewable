@@ -34,6 +34,9 @@ impl TabBarLabels {
                     crate::shell::ViewKind::Internal(crate::shell::InternalPage::GitHub) => {
                         Some("github-logo")
                     }
+                    crate::shell::ViewKind::Internal(crate::shell::InternalPage::Settings) => {
+                        Some("gear")
+                    }
                     _ => None,
                 })
                 .collect(),

@@ -2332,6 +2332,7 @@ fn paint_marked_row(
         chrome: super::CenterChrome::Full,
         line_wrap: super::LineWrap::Scroll,
         wrap: super::wrap::WrapPlan::scroll(),
+        metrics: crate::ui::appearance::CodeMetrics::default(),
     };
     super::row::paint_row(ui, file, 0, spans, super::ROW_H, &mut env);
 }
@@ -2828,6 +2829,7 @@ fn paint_with_pulse(
         chrome: super::CenterChrome::Full,
         line_wrap: super::LineWrap::Scroll,
         wrap: super::wrap::WrapPlan::scroll(),
+        metrics: crate::ui::appearance::CodeMetrics::default(),
     };
     super::row::paint_row(ui, "src/lib.rs", 0, spans, super::ROW_H, &mut env);
 }
@@ -3244,6 +3246,8 @@ fn wrapped_galley_row_count_matches_the_column_count() {
                 width,
                 pitch: super::ROW_H,
             },
+            &egui::FontId::monospace(super::CODE_SIZE),
+            crate::ui::appearance::Shade::Dark,
         );
         let galley = ui.painter().layout_job(job);
         let expect = super::wrap::visual_rows(&text, columns);
@@ -3297,6 +3301,8 @@ fn wrapped_galley_counts_tabs_and_stays_inside_a_scaled_row() {
                 &[],
                 egui::Color32::WHITE,
                 super::wrap::CodeWrap::Pane { width, pitch },
+                &egui::FontId::monospace(super::CODE_SIZE),
+                crate::ui::appearance::Shade::Dark,
             );
             let galley = ui.painter().layout_job(job);
             let expect = super::wrap::visual_rows(text, columns);
@@ -3343,6 +3349,8 @@ fn wrapped_strip_leaves_room_under_the_ink() {
                 &[],
                 egui::Color32::WHITE,
                 plan.span_wrap(super::wrap::WrapSpan::Full),
+                &egui::FontId::monospace(super::CODE_SIZE),
+                crate::ui::appearance::Shade::Dark,
             );
             let galley = ui.painter().layout_job(job);
             assert!(

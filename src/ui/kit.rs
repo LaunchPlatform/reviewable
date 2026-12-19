@@ -9,8 +9,8 @@ use iconflow::Style;
 use iconflow::fonts;
 use iconflow::try_icon;
 
-/// Installs the Phosphor icon fonts and the file-type icon font on `ctx`.
-pub fn install_fonts(ctx: &egui::Context) {
+/// Phosphor and file-type fonts, before any machine faces are added.
+pub(in crate::ui) fn base_font_definitions() -> egui::FontDefinitions {
     let mut definitions = egui::FontDefinitions::default();
     let fallback_fonts: Vec<String> = definitions.font_data.keys().cloned().collect();
     for font in fonts() {
@@ -30,7 +30,12 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
     }
     super::file_icons::install_file_icon_font(&mut definitions);
-    ctx.set_fonts(definitions);
+    definitions
+}
+
+/// Installs the Phosphor icon fonts and the file-type icon font on `ctx`.
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(base_font_definitions());
 }
 
 /// A Phosphor glyph and its 16 pt font. `None` when the pack has no such icon.

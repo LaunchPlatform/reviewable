@@ -1,7 +1,6 @@
 //! The scrolled document: code rows interleaved with inline note blocks.
 
 use super::PaintEnv;
-use super::ROW_H;
 use super::split_columns;
 use super::wheel::CodeWheel;
 use super::wheel::toolbar_scroll_offset;
@@ -22,7 +21,7 @@ pub(super) fn note_layout(
     let key = crate::ui::ViewerLayoutKey {
         center_id,
         kind,
-        row_height_bits: ROW_H.to_bits(),
+        row_height_bits: env.metrics.row_h.to_bits(),
         wrap_mode: wrap_key.mode,
         wrap_pitch_bits: wrap_key.pitch_bits,
         wrap_full: wrap_key.full,

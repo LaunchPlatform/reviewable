@@ -35,6 +35,9 @@ mod revision;
 #[cfg(test)]
 mod revision_tests;
 mod session;
+mod settings;
+
+pub(in crate::ui) use settings::Preferences;
 
 pub(super) use jobs::ViewLoadMode;
 pub(super) use nav::DeferredNavLoad;
@@ -131,7 +134,10 @@ impl super::ReviewApp {
             minimap_generation: 0,
             minimap_source: None,
             minimap_cancelled_doc: None,
-            styled: false,
+            column_shade: super::appearance::Shade::Dark,
+            preferences: Preferences::new(std::sync::Arc::clone(&repaint_lock)),
+            #[cfg(test)]
+            zen_map_frames: 0,
             sidebar_width: 280.0,
             git_split_ratio: 0.5,
             explain_width: 360.0,
@@ -248,6 +254,7 @@ impl super::ReviewApp {
             {
                 cmds.push(Cmd::Cli(super::CliAction::Open));
             }
+            cmds.extend(events::settings_button(ui));
             if self.session.is_some() {
                 let zen_active = self.nav_mode == super::NavMode::Zen;
                 let zen_button = egui::Button::new(if zen_active { "Zen ●" } else { "Zen" })
@@ -1170,7 +1177,7 @@ impl super::ReviewApp {
             column_ui(ui, content, "col-center", |ui| {
                 events::tab_bar(ui, &self.tabs, cmds);
                 ui.push_id(self.tabs.active().id, |ui| {
-                    events::internal_page(ui, page, &self.github.view, cmds);
+                    events::internal_page(ui, page, &self.github.view, &self.preferences, cmds);
                 });
             });
             ui.advance_cursor_after_rect(area);
@@ -1647,11 +1654,8 @@ impl super::ReviewApp {
 
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let _ = self.repaint_ctx.set(ui.ctx().clone());
-        if !self.styled {
-            ui.ctx().set_visuals(egui::Visuals::dark());
-            super::kit::install_fonts(ui.ctx());
-            self.styled = true;
-        }
+        self.sync_appearance(ui.ctx());
+        self.column_shade = super::appearance::Shade::current(ui);
         self.frame_time = ui.ctx().input(|input| input.time);
         self.observe_zen_fullscreen_viewport(ui.ctx());
         self.sync_find_view();
@@ -1672,6 +1676,9 @@ impl super::ReviewApp {
             self.take_global_search_shortcut(ui.ctx());
         }
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
+        if self.picker.is_none() && self.cli_dialog.is_none() && !self.command_panel.is_open() {
+            Self::take_settings_shortcut(ui.ctx(), &mut cmds);
+        }
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen {
@@ -1698,6 +1705,7 @@ impl super::ReviewApp {
             self.paint_status_bar(ui, &mut cmds);
         }
         let area = ui.available_rect_before_wrap();
+        super::appearance::paint_column_ground(ui, area);
         let open_path = self
             .session
             .as_ref()
@@ -1766,6 +1774,16 @@ impl eframe::App for super::ReviewApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint_ui(ui);
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if visuals.dark_mode {
+            // eframe's default clear. Dark mode leaves it showing between the
+            // panels, so a different color would change the editor ground.
+            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        } else {
+            egui::Color32::WHITE.to_normalized_gamma_f32()
+        }
     }
 }
 

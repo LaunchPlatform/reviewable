@@ -262,6 +262,7 @@ impl crate::ui::ReviewApp {
                         )
                     });
                 Some(crate::ui::MinimapSourceKey::Diff {
+                    shade: self.column_shade,
                     parsed: Arc::clone(parsed),
                     layout,
                     new_side,
@@ -278,6 +279,7 @@ impl crate::ui::ReviewApp {
                     .filter(|hl| hl.path == *path)
                     .and_then(|hl| hl.new_side.as_ref().map(Arc::clone));
                 Some(crate::ui::MinimapSourceKey::File {
+                    shade: self.column_shade,
                     lines: Arc::clone(lines),
                     colored,
                 })
@@ -323,8 +325,10 @@ impl crate::ui::ReviewApp {
         }
         self.minimap_generation = self.minimap_generation.saturating_add(1);
         let generation = self.minimap_generation;
+        let shade = source.shade();
         let input = match source {
             crate::ui::MinimapSourceKey::Diff {
+                shade: _,
                 parsed,
                 layout,
                 new_side,
@@ -335,7 +339,7 @@ impl crate::ui::ReviewApp {
                 new_side,
                 old_side,
             },
-            crate::ui::MinimapSourceKey::File { lines, colored } => {
+            crate::ui::MinimapSourceKey::File { lines, colored, .. } => {
                 crate::ui::minimap::MinimapInput::File { lines, colored }
             }
         };
@@ -362,6 +366,7 @@ impl crate::ui::ReviewApp {
                     &input,
                     &worker_cancel,
                     &mut on_tick,
+                    shade,
                 ) {
                     Some(data) => crate::ui::MinimapUpdate::Done(data),
                     None => crate::ui::MinimapUpdate::Cancelled,
