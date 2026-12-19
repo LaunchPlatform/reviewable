@@ -139,9 +139,6 @@ pub struct ReviewApp {
     command_panel: command_panel::CommandPanelState,
     ranking: app::command_panel::Ranking,
     global_search: GlobalSearchState,
-    search_debounce: Option<std::time::Instant>,
-    search_wait: Option<SearchWait>,
-    search_generation: u64,
     analysis_wait: Option<AnalysisWait>,
     analysis_note: String,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
@@ -431,6 +428,9 @@ struct ActiveSearchHit {
 
 #[derive(Default)]
 struct GlobalSearchState {
+    debounce: Option<std::time::Instant>,
+    wait: Option<SearchWait>,
+    generation: u64,
     query: String,
     case: crate::search::MatchCase,
     word: crate::search::MatchWord,

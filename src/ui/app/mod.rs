@@ -29,6 +29,7 @@ mod jobs;
 mod layout;
 mod nav;
 mod picker;
+mod project_search;
 mod session;
 
 pub(super) use jobs::ViewLoadMode;
@@ -166,9 +167,6 @@ impl super::ReviewApp {
             ranking: command_panel::Ranking::default(),
             command_panel: super::command_panel::CommandPanelState::default(),
             global_search: super::GlobalSearchState::default(),
-            search_debounce: None,
-            search_wait: None,
-            search_generation: 0,
             analysis_wait: None,
             analysis_note: String::new(),
             pins: Vec::new(),
@@ -1111,7 +1109,6 @@ impl super::ReviewApp {
                     self.git_split_ratio,
                     self.session.as_ref(),
                     &self.global_search,
-                    self.search_wait.as_ref(),
                     cmds,
                 );
                 if focus.took_search_focus {
@@ -2730,7 +2727,7 @@ mod global_search_tests {
 
     fn wait_for_search(app: &mut ReviewApp, ctx: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app.search_wait.is_some() {
+        while app.global_search.wait.is_some() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "timed out waiting for background project search"
@@ -2847,11 +2844,11 @@ mod global_search_tests {
             "shared_token".to_owned(),
         )));
         assert!(
-            app.search_wait.is_none(),
+            app.global_search.wait.is_none(),
             "typing must debounce before starting a background search"
         );
         assert!(
-            app.search_debounce.is_some(),
+            app.global_search.debounce.is_some(),
             "typing should schedule a debounce deadline"
         );
 
@@ -2866,14 +2863,14 @@ mod global_search_tests {
         );
 
         // Once the debounce deadline elapses, one background search runs and populates results.
-        app.search_debounce = Some(
+        app.global_search.debounce = Some(
             std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_millis(1))
                 .expect("instant subtraction"),
         );
         app.poll_background(&ctx);
         assert!(
-            app.search_debounce.is_none(),
+            app.global_search.debounce.is_none(),
             "debounce deadline should clear when search starts"
         );
         wait_for_search(&mut app, &ctx);
@@ -2881,8 +2878,8 @@ mod global_search_tests {
 
         // Hold an in-flight channel deterministically to verify fast-vs-slow progress visibility.
         let (_tx, rx) = std::sync::mpsc::channel();
-        app.search_wait = Some(crate::ui::SearchWait {
-            generation: app.search_generation.saturating_add(1),
+        app.global_search.wait = Some(crate::ui::SearchWait {
+            generation: app.global_search.generation.saturating_add(1),
             started_at: std::time::Instant::now(),
             detail: "42 / 200 files · 5 matches".to_owned(),
             fraction: Some(0.21),
@@ -2902,7 +2899,7 @@ mod global_search_tests {
         );
 
         // Past SEARCH_PROGRESS_DELAY, inline sidebar progress + Cancel appear (still no top banner).
-        if let Some(wait) = &mut app.search_wait {
+        if let Some(wait) = &mut app.global_search.wait {
             wait.started_at = std::time::Instant::now()
                 .checked_sub(super::SEARCH_PROGRESS_DELAY + std::time::Duration::from_millis(50))
                 .expect("instant subtraction");
@@ -2994,6 +2991,28 @@ mod global_search_tests {
         assert_eq!(app.tabs.tabs().len(), tab_count_before + 1);
         let session = app.session.as_ref().expect("session open");
         assert!(matches!(&session.center, Center::File { path, .. } if path == "src/alpha.rs"));
+    }
+
+    #[test]
+    fn replacing_search_results_clears_selection_only_after_completion() {
+        let repo = make_repo("global-search-replace");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
+        app.global_search.searched_query = "shared_token".into();
+        app.global_search.active_hit = Some(crate::ui::ActiveSearchHit {
+            path: "src/alpha.rs".into(),
+            line: 1,
+            start: 7,
+        });
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+            "shared".into(),
+        )));
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Cancel));
+        assert!(app.global_search.active_hit.is_some());
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
+        wait_for_search(&mut app, &ctx);
+        assert_eq!(app.global_search.searched_query, "shared");
+        assert!(app.global_search.active_hit.is_none());
     }
 
     fn inject_view_wait(
@@ -3206,7 +3225,7 @@ mod global_search_tests {
         )));
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
         assert!(
-            app.search_wait.is_some(),
+            app.global_search.wait.is_some(),
             "explicit submit should bypass debounce and start immediately"
         );
         wait_for_search(&mut app, &ctx);
@@ -3217,13 +3236,14 @@ mod global_search_tests {
             "helper".to_owned(),
         )));
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
-        if let Some(wait) = &mut app.search_wait {
+        if let Some(wait) = &mut app.global_search.wait {
             wait.started_at = std::time::Instant::now()
                 .checked_sub(super::SEARCH_PROGRESS_DELAY + std::time::Duration::from_millis(50))
                 .expect("instant subtraction");
         }
         let cancel_flag = std::sync::Arc::clone(
-            &app.search_wait
+            &app.global_search
+                .wait
                 .as_ref()
                 .expect("second search should start")
                 .cancel,
@@ -3234,11 +3254,11 @@ mod global_search_tests {
             "cancel must signal cooperative cancellation"
         );
         assert!(
-            app.search_wait.is_none(),
+            app.global_search.wait.is_none(),
             "cancel must dismiss the progress UI immediately"
         );
         assert!(
-            app.search_debounce.is_none(),
+            app.global_search.debounce.is_none(),
             "cancel must clear any pending debounce timer"
         );
 
