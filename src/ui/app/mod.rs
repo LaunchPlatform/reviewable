@@ -413,22 +413,25 @@ impl super::ReviewApp {
                             ui.label("Choose whether to trust this project.");
                         }
                         crate::analysis::TrustChoice::Syntax => {
-                            ui.label("Names only");
+                            ui.label(super::trust::SYNTAX_ONLY);
                             if ui
-                                .small_button("Trust project")
+                                .small_button(super::trust::TRUST_PROJECT)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Switch to trusted analysis.")
                                 .clicked()
                             {
                                 cmd = Some(Cmd::TrustProject);
                             }
                         }
                         crate::analysis::TrustChoice::Trusted => {
+                            ui.label(super::trust::TRUSTED);
                             if !analysis_running && !self.analysis_note.is_empty() {
                                 ui.label(&self.analysis_note);
                             }
                             if ui
-                                .small_button("Names only")
+                                .small_button(super::trust::USE_SYNTAX_ONLY)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Switch to syntax only. The language server stops.")
                                 .clicked()
                             {
                                 cmd = Some(Cmd::SyntaxOnly);
@@ -2239,6 +2242,55 @@ mod status_bar_about_tests {
             version_after_error.right() > WIDTH - 32.0 && version_after_error.right() <= WIDTH,
             "version badge stays pinned to the far right even with a long error, got {version_after_error:?}"
         );
+    }
+
+    #[test]
+    fn status_bar_shows_the_current_trust_mode_apart_from_the_switch_button() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-trust-mode",
+            &[("src/lib.rs", "pub fn alpha() {}\n")],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            crate::symbols::SymbolIndex::default(),
+            "src/lib.rs",
+            "pub fn alpha() {}\n",
+        ));
+
+        app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::Syntax;
+        let syntax = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let syntax_texts: Vec<&str> = syntax.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            syntax_texts.contains(&crate::ui::trust::SYNTAX_ONLY),
+            "{syntax_texts:?}"
+        );
+        assert!(
+            syntax_texts.contains(&crate::ui::trust::TRUST_PROJECT),
+            "{syntax_texts:?}"
+        );
+        assert!(
+            !syntax_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
+            "{syntax_texts:?}"
+        );
+
+        app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::Trusted;
+        let trusted = run_frame(&ctx, &mut app, 0.1, Vec::new());
+        let trusted_texts: Vec<&str> = trusted.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            trusted_texts.contains(&crate::ui::trust::TRUSTED),
+            "{trusted_texts:?}"
+        );
+        assert!(
+            trusted_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
+            "{trusted_texts:?}"
+        );
+        assert!(
+            !trusted_texts.contains(&crate::ui::trust::SYNTAX_ONLY),
+            "{trusted_texts:?}"
+        );
+        assert!(!trusted_texts.contains(&"Names only"));
     }
 
     #[test]

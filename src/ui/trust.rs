@@ -23,6 +23,10 @@ pub(in crate::ui) enum SwiftBuildDescription {
 }
 
 pub(in crate::ui) const BANNER_TITLE: &str = "Trust this project?";
+pub(in crate::ui) const TRUST_PROJECT: &str = "Trust project";
+pub(in crate::ui) const SYNTAX_ONLY: &str = "Syntax only";
+pub(in crate::ui) const USE_SYNTAX_ONLY: &str = "Use syntax only";
+pub(in crate::ui) const TRUSTED: &str = "Trusted";
 
 pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {
     match package {
@@ -50,10 +54,10 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, package: SwiftPackage) -> TrustBann
                     ui.label(egui::RichText::new(BANNER_TITLE).strong());
                     ui.label(banner_body(package));
                 });
-                if ui.button("Trust project").clicked() {
+                if ui.button(TRUST_PROJECT).clicked() {
                     event = TrustBannerEvent::Trust;
                 }
-                if ui.button("Names only").clicked() {
+                if ui.button(SYNTAX_ONLY).clicked() {
                     event = TrustBannerEvent::Syntax;
                 }
             });
@@ -84,5 +88,12 @@ mod tests {
         assert!(!body.to_lowercase().contains("untrusted"));
         let without = super::banner_body(super::SwiftPackage::Absent);
         assert!(!without.contains("package plugins"), "{without}");
+    }
+
+    #[test]
+    fn banner_buttons_name_the_two_choices() {
+        assert_eq!(super::TRUST_PROJECT, "Trust project");
+        assert_eq!(super::SYNTAX_ONLY, "Syntax only");
+        assert_eq!(super::USE_SYNTAX_ONLY, "Use syntax only");
     }
 }

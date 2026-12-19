@@ -2,13 +2,13 @@
 
 This is the source of truth for the demo video and the stills. The producer reads each timeline fence. It refuses to record when `timeline.json` does not match those fences. Edit a fence, then run `uv run python -m reviewable_demo --write-timeline` before a video run.
 
-The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Names only closes the trust banner. The example is a Rust egui file row, the same shape as Reviewable's own row widget: a galley measured into a `rect`, a `response` from `ui.interact`, and a hint chip whose closure rebinds `ui` and `title`. The diff opens on `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. The explain column starts at x = 1560.
+The window is 1920 by 1080, undecorated, at the origin. Click targets in the fences were measured on that window after Syntax only closes the trust banner. The example is a Rust egui file row, the same shape as Reviewable's own row widget: a galley measured into a `rect`, a `response` from `ui.interact`, and a hint chip whose closure rebinds `ui` and `title`. The diff opens on `CentralPanel`, `ui.heading`, `ui.label`, and `ui.button`. The explain column starts at x = 1560.
 
 Reviewable is a desktop app. There is no page to open. The producer starts the `reviewable` binary on the example repo it builds under `demo/work/repo`.
 
 The structural Explain panel is in the product. Call path fills it from the Tree-sitter index. It does not call a language model. Ask AI, Wait what, and Custom skill are labels on the Zen selection node. Choosing one only posts a notice that LLM skills are not wired. This video does not select them. The last scene is a card the producer draws. It is not a control in the app.
 
-The example calls are plain function names in one file: `show` calls `header` and `body`, and `body` calls `row` from two sites. `header` also calls `row`, so `show` and `header` both reach `row`. Names only keeps the textual index, and that index draws this path. The video does not start rust-analyzer.
+The example calls are plain function names in one file: `show` calls `header` and `body`, and `body` calls `row` from two sites. `header` also calls `row`, so `show` and `header` both reach `row`. Syntax only keeps the textual index, and that index draws this path. The video does not start rust-analyzer.
 
 `docs/navigation.md` still says the keyboard design is not implemented. The window implements Zen, the nav map, and the H J K L keys. The scenes follow the window.
 
@@ -25,7 +25,7 @@ key_hold_s: 0.7
 
 ## Scene intro
 
-The viewer sees the diff already open. Names only was chosen before the recording, so the trust banner is gone and the textual index is what call path uses. The window does not move. A dim sits over the UI, and the title is centered in a large face.
+The viewer sees the diff already open. Syntax only was chosen before the recording, so the trust banner is gone and the textual index is what call path uses. The window does not move. A dim sits over the UI, and the title is centered in a large face.
 
 The name is a very large face in the center, fully drawn on the first frame. The tag line under it is smaller, and it says code review. The title holds, then fades out into the first feature. The whole intro is two seconds. No keys are pressed.
 
