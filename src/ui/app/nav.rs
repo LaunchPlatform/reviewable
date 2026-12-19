@@ -4987,7 +4987,7 @@ mod tests {
 ";
         let mut app = diff_test_app(diff);
         if let Some(session) = &mut app.session {
-            session.changes = vec![
+            session.changes = std::sync::Arc::from([
                 crate::git::ChangedFile {
                     status: "M".to_owned(),
                     path: "src/lib.rs".to_owned(),
@@ -5006,7 +5006,7 @@ mod tests {
                         removed: 0,
                     },
                 },
-            ];
+            ]);
         }
         app.apply_nav_key(NavKey::Tab, 1.0);
         app.apply_nav_key(NavKey::Tab, 1.1);

@@ -38,6 +38,7 @@ mod tabs;
 mod text_view;
 mod trust;
 mod viewer;
+mod worker;
 
 use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
@@ -135,11 +136,13 @@ pub struct ReviewApp {
     note_edit_id: Option<egui::Id>,
     find: find::FindState,
     find_cache: Option<FindCache>,
+    find_job: app::find_bar::PendingFind,
     #[cfg(test)]
     find_recomputes: u64,
     /// Code viewport from the last paint, so the find bar can float on it.
     find_frame: Option<text_view::PaneFrame>,
     command_panel: command_panel::CommandPanelState,
+    ranking: app::command_panel::Ranking,
     global_search: GlobalSearchState,
     search_debounce: Option<std::time::Instant>,
     search_wait: Option<SearchWait>,
@@ -245,6 +248,7 @@ struct BranchStatsWait {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OpenKind {
+    Reconcile,
     AnyPath,
     DroppedFolder,
 }
@@ -256,8 +260,9 @@ struct InitialDiff {
 }
 
 struct PreparedRepo {
+    catalog: std::sync::Arc<[String]>,
     repo: crate::git::Repo,
-    changes: Vec<ChangedFile>,
+    changes: std::sync::Arc<[ChangedFile]>,
     three_dot: bool,
     compare_note: String,
     compare_error: Option<String>,
@@ -277,6 +282,7 @@ enum OpenUpdate {
 }
 
 struct OpenWait {
+    reconciling: bool,
     generation: u64,
     started_at: std::time::Instant,
     title: String,
@@ -329,7 +335,7 @@ struct PreparedCompareData {
     review_branch: String,
     base_branch: String,
     selection: commits::CommitSelection,
-    changes: Vec<ChangedFile>,
+    changes: std::sync::Arc<[ChangedFile]>,
     three_dot: bool,
     compare_note: String,
     review_oid: String,
@@ -583,6 +589,7 @@ enum GitFinish {
 }
 
 struct GitWait {
+    update_claimed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     generation: u64,
     started_at: std::time::Instant,
     title: &'static str,
@@ -708,20 +715,7 @@ impl AnalysisWait {
     }
 }
 
-struct HighlightWait {
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    rx: mpsc::Receiver<HighlightDone>,
-}
-
-struct HighlightJob {
-    generation: u64,
-    root: PathBuf,
-    path: String,
-    base: String,
-    review: String,
-    three_dot: bool,
-    file_lines: Option<std::sync::Arc<[String]>>,
-}
+type HighlightWait = worker::Worker<Option<HighlightDone>>;
 
 struct HighlightDone {
     generation: u64,
@@ -739,20 +733,7 @@ struct FileHighlights {
     old_side: Option<std::sync::Arc<Highlighted>>,
 }
 
-struct ScopeWait {
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    rx: mpsc::Receiver<ScopeDone>,
-}
-
-struct ScopeJob {
-    generation: u64,
-    root: PathBuf,
-    path: String,
-    base: String,
-    review: String,
-    three_dot: bool,
-    file_lines: Option<std::sync::Arc<[String]>>,
-}
+type ScopeWait = worker::Worker<Option<ScopeDone>>;
 
 struct ScopeDone {
     generation: u64,
@@ -939,6 +920,7 @@ impl CommitHistory {
 }
 
 struct Session {
+    catalog: std::sync::Arc<[String]>,
     root: PathBuf,
     branches: Vec<String>,
     remote_tips: Vec<crate::git::RemoteTip>,
@@ -956,7 +938,7 @@ struct Session {
     branch_merge_base_oid: Option<String>,
     three_dot: bool,
     compare_note: String,
-    changes: Vec<ChangedFile>,
+    changes: std::sync::Arc<[ChangedFile]>,
     history: CommitHistory,
     tree: TreeNode,
     tree_truncated: bool,
@@ -1104,6 +1086,7 @@ enum FileExtent {
     Full,
     Truncated,
 }
+#[derive(Clone)]
 enum Center {
     None,
     Diff {
@@ -1112,14 +1095,14 @@ enum Center {
         parsed: std::sync::Arc<ParsedDiff>,
         /// The system git binary produced this diff after gitoxide failed.
         fallback: bool,
-        cache: Box<DiffCache>,
+        cache: std::sync::Arc<DiffCache>,
     },
     File {
         id: u64,
         path: String,
         lines: std::sync::Arc<[String]>,
         truncated: bool,
-        cache: FileCache,
+        cache: std::sync::Arc<FileCache>,
     },
 }
 
@@ -1131,7 +1114,7 @@ impl Center {
 
     fn diff(path: String, parsed: ParsedDiff, origin: DiffOrigin) -> Self {
         let parsed = std::sync::Arc::new(parsed);
-        let cache = Box::new(DiffCache::new(&parsed));
+        let cache = std::sync::Arc::new(DiffCache::new(&parsed));
         Self::Diff {
             id: Self::next_id(),
             path,
@@ -1143,7 +1126,7 @@ impl Center {
 
     fn file(path: String, lines: impl Into<std::sync::Arc<[String]>>, extent: FileExtent) -> Self {
         let lines = lines.into();
-        let cache = FileCache::new(lines.len());
+        let cache = std::sync::Arc::new(FileCache::new(lines.len()));
         Self::File {
             id: Self::next_id(),
             path,
@@ -1498,7 +1481,7 @@ struct TabSyncCache {
     review_oid: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FindCacheKey {
     center_id: u64,
     mode: DiffMode,

@@ -6,7 +6,7 @@
 //! and the host's [`FindAction`]s. The bar stays at the upper right of one code
 //! frame. None of these know the review window.
 
-mod bar;
+pub(super) mod bar;
 mod search;
 mod state;
 

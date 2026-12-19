@@ -1074,7 +1074,8 @@ fn open_file_app() -> crate::ui::ReviewApp {
         branch_merge_base_oid: None,
         three_dot: false,
         compare_note: String::new(),
-        changes: Vec::new(),
+        changes: std::sync::Arc::default(),
+        catalog: std::sync::Arc::default(),
         history: crate::ui::CommitHistory::default(),
         tree: crate::worktree::TreeNode {
             name: String::new(),

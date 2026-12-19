@@ -51,9 +51,55 @@ impl crate::ui::ReviewApp {
             let mode = panel.mode();
             let selected = panel.selected();
             let focus = panel.focus_request();
-            let recent = recent_paths(&self.tabs, self.session.as_ref());
-            let files = file_entries(self.session.as_ref());
-            let diffs = diff_entries(self.session.as_ref());
+            let effective = panel.effective_mode();
+            if let Some(session) = &self.session
+                && effective != PanelMode::Commands
+            {
+                let active = self.tabs.active_index();
+                let recent = std::iter::once(self.tabs.active())
+                    .chain(
+                        self.tabs
+                            .tabs()
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, t)| (i != active).then_some(t)),
+                    )
+                    .map(|t| &t.view.path)
+                    .filter(|p| !p.is_empty())
+                    .cloned()
+                    .collect();
+                let input = Input {
+                    paths: Arc::clone(&session.catalog),
+                    changes: Arc::clone(&session.changes),
+                    query: query.clone(),
+                    mode: effective,
+                    recent,
+                };
+                if let Err(err) = self.ranking.update(ui.ctx(), input) {
+                    self.ranking.started = None;
+                    self.error = Some(err.to_string());
+                }
+            } else {
+                self.ranking = Ranking::default();
+            }
+            let files: Vec<_> = self
+                .ranking
+                .results
+                .files
+                .iter()
+                .map(|(path, mark)| PanelFile { path, mark: *mark })
+                .collect();
+            let diffs: Vec<_> = self
+                .ranking
+                .results
+                .diffs
+                .iter()
+                .map(|file| PanelDiff {
+                    path: &file.path,
+                    status: &file.status,
+                    stat: file.stat,
+                })
+                .collect();
             let commands = crate::ui::command_panel::commands_for(
                 command_gates(self),
                 crate::ui::shortcut::CommandKey::current(ui.ctx()),
@@ -80,11 +126,17 @@ impl crate::ui::ReviewApp {
                 files: &files,
                 diffs: &diffs,
                 commands: &commands,
-                recent: &recent,
+                recent: &[],
+                pending: self.ranking.started,
+                queued: panel.queued,
+                ranked_total: Some(self.ranking.results.total),
                 session,
                 tree,
             };
             super::events::command_panel(ui, &mut panel, &props, cmds);
+        }
+        if !panel.is_open() {
+            self.ranking = Ranking::default();
         }
         self.command_panel = panel;
     }
@@ -134,87 +186,183 @@ fn command_gates(app: &crate::ui::ReviewApp) -> CommandGates {
     }
 }
 
-fn recent_paths<'a>(
-    tabs: &'a crate::shell::TabStrip,
-    session: Option<&'a crate::ui::Session>,
-) -> Vec<&'a str> {
-    let deleted = deleted_paths(session);
-    let open = tabs.tabs();
-    let active = tabs.active_index();
+use crate::ui::command_panel::{LIST_CAP, filter_text, rank_label};
+use crate::ui::worker::Worker;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(super) fn catalog(tree: &TreeNode, cancel: &AtomicBool) -> Arc<[String]> {
+    let mut stack = vec![tree];
     let mut paths = Vec::new();
-    if let Some(tab) = open.get(active)
-        && !tab.view.path.is_empty()
-        && !deleted.contains(tab.view.path.as_str())
-    {
-        paths.push(tab.view.path.as_str());
-    }
-    for (index, tab) in open.iter().enumerate() {
-        if index == active || tab.view.path.is_empty() || deleted.contains(tab.view.path.as_str()) {
-            continue;
+    while let Some(node) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
         }
-        paths.push(tab.view.path.as_str());
+        if !node.is_dir && !node.rel.is_empty() {
+            paths.push(node.rel.clone());
+        }
+        stack.extend(node.children.iter().rev());
     }
-    paths
+    paths.into()
 }
 
-fn deleted_paths(session: Option<&crate::ui::Session>) -> HashSet<&str> {
-    let Some(session) = session else {
-        return HashSet::new();
-    };
-    session
-        .changes
-        .iter()
-        .filter(|file| file.status == "D")
-        .map(|file| file.path.as_str())
-        .collect()
+#[derive(Clone)]
+struct Input {
+    paths: Arc<[String]>,
+    changes: Arc<[crate::git::ChangedFile]>,
+    recent: Vec<String>,
+    query: String,
+    mode: PanelMode,
 }
 
-fn file_entries(session: Option<&crate::ui::Session>) -> Vec<PanelFile<'_>> {
-    let Some(session) = session else {
-        return Vec::new();
-    };
-    let changed: HashSet<&str> = session
-        .changes
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect();
-    let mut paths = Vec::new();
-    collect_paths(&session.tree, &mut paths);
-    paths
-        .into_iter()
-        .map(|path| PanelFile {
-            path,
-            mark: if changed.contains(path) {
-                FileMark::Changed
+impl Input {
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.paths, &other.paths)
+            && Arc::ptr_eq(&self.changes, &other.changes)
+            && self.recent == other.recent
+            && self.mode == other.mode
+            && self.query == other.query
+    }
+
+    fn rank(&self, cancel: &AtomicBool) -> Results {
+        let mut changed = std::collections::HashMap::new();
+        for file in self.changes.iter() {
+            if cancel.load(Ordering::Relaxed) {
+                return Results::default();
+            }
+            changed.insert(file.path.as_str(), file.status.as_str());
+        }
+        let mut seen = HashSet::new();
+        let files = self
+            .recent
+            .iter()
+            .filter(|p| changed.get(p.as_str()) != Some(&"D"))
+            .chain(self.paths.iter());
+        let diffs = self.changes.iter().map(|file| &file.path);
+        let mut best = std::collections::BinaryHeap::new();
+        let filter = filter_text(&self.query);
+        let mut result = Results::default();
+        let paths: Box<dyn Iterator<Item = &String> + '_> = if self.mode == PanelMode::Diffs {
+            Box::new(diffs)
+        } else {
+            Box::new(files)
+        };
+        for (i, path) in paths.enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return Results::default();
+            }
+            if self.mode == PanelMode::Files && !seen.insert(path) {
+                continue;
+            }
+            let score = if filter.is_empty() {
+                0
+            } else if let Some(score) = rank_label(path, filter) {
+                score
             } else {
-                FileMark::Plain
-            },
-        })
-        .collect()
+                continue;
+            };
+            result.total += 1;
+            best.push((score, i, path));
+            if best.len() > LIST_CAP {
+                best.pop();
+            }
+        }
+        for (_, i, path) in best.into_sorted_vec() {
+            if self.mode == PanelMode::Diffs {
+                result.diffs.push(self.changes[i].clone());
+            } else {
+                result.files.push((
+                    path.clone(),
+                    if changed.contains_key(path.as_str()) {
+                        FileMark::Changed
+                    } else {
+                        FileMark::Plain
+                    },
+                ));
+            }
+        }
+        result
+    }
 }
 
-fn collect_paths<'a>(node: &'a TreeNode, out: &mut Vec<&'a str>) {
-    if !node.is_dir && !node.rel.is_empty() {
-        out.push(node.rel.as_str());
+#[derive(Default)]
+struct Results {
+    files: Vec<(String, FileMark)>,
+    diffs: Vec<crate::git::ChangedFile>,
+    total: usize,
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct Ranking {
+    started: Option<std::time::Instant>,
+    generation: u64,
+    input: Option<Input>,
+    worker: Option<Worker<(u64, Results)>>,
+    results: Results,
+    due: Option<std::time::Instant>,
+}
+
+impl Ranking {
+    pub(super) fn poll(&mut self) -> Result<(), std::sync::mpsc::TryRecvError> {
+        if let Some(result) = Worker::poll(&mut self.worker) {
+            self.started = None;
+            let (generation, results) = result?;
+            if generation == self.generation {
+                self.results = results;
+            }
+        }
+        Ok(())
     }
-    for child in &node.children {
-        collect_paths(child, out);
+
+    fn update(&mut self, ctx: &egui::Context, input: Input) -> std::io::Result<()> {
+        if !self.input.as_ref().is_some_and(|old| old.same(&input)) {
+            self.started = Some(std::time::Instant::now());
+            ctx.request_repaint_after(super::PROGRESS_SHOW_DELAY);
+            self.worker = None;
+            self.generation = self.generation.saturating_add(1);
+            self.results = Results::default();
+            self.due = Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_millis(if input.query.is_empty() { 0 } else { 60 }),
+            );
+            self.input = Some(input.clone());
+        }
+        if let Some(due) = self.due {
+            let remaining = due.saturating_duration_since(std::time::Instant::now());
+            if !remaining.is_zero() {
+                ctx.request_repaint_after(remaining);
+                return Ok(());
+            }
+            self.due = None;
+            let generation = self.generation;
+            self.worker = Some(Worker::start(
+                "reviewable-panel",
+                ctx.clone(),
+                move |cancel| (generation, input.rank(cancel)),
+            )?);
+        }
+        Ok(())
     }
 }
 
-fn diff_entries(session: Option<&crate::ui::Session>) -> Vec<PanelDiff<'_>> {
-    let Some(session) = session else {
-        return Vec::new();
-    };
-    session
-        .changes
-        .iter()
-        .map(|file| PanelDiff {
-            path: file.path.as_str(),
-            status: file.status.as_str(),
-            stat: file.stat,
-        })
-        .collect()
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+    #[test]
+    fn ranking_caps_rows_preserves_recent_order_and_ignores_cancelled_work() {
+        let input = Input {
+            paths: (0..100).map(|i| format!("{i}.rs")).collect(),
+            changes: Arc::default(),
+            recent: vec!["99.rs".into()],
+            query: String::new(),
+            mode: PanelMode::Files,
+        };
+        let rows = input.rank(&AtomicBool::new(false));
+        assert_eq!(rows.files[0].0, "99.rs");
+        assert_eq!(rows.total, 100);
+        assert_eq!(rows.files.len(), LIST_CAP);
+        assert_eq!(input.rank(&AtomicBool::new(true)).total, 0);
+    }
 }
 
 fn consume_palette_shortcut(input: &mut egui::InputState) -> Option<PanelMode> {

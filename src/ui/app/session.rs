@@ -230,7 +230,7 @@ where
         review_branch: request.review_branch,
         base_branch: request.base_branch,
         selection: request.selection,
-        changes: compared.files,
+        changes: compared.files.into(),
         three_dot: compared.three_dot,
         compare_note: compared.note,
         review_oid,
@@ -664,9 +664,11 @@ where
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
+    let catalog = super::command_panel::catalog(&repo.tree, cancel);
     LoadRepoOutcome::Ready(Box::new(crate::ui::PreparedRepo {
+        catalog,
         repo,
-        changes,
+        changes: changes.into(),
         three_dot,
         compare_note,
         compare_error,
@@ -696,6 +698,7 @@ pub(super) fn load_repo_bundle(
 
 fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>, Option<String>) {
     let crate::ui::PreparedRepo {
+        catalog,
         repo,
         changes,
         three_dot,
@@ -756,6 +759,7 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         branch_merge_base_oid,
         three_dot,
         compare_note,
+        catalog,
         changes,
         history,
         tree: repo.tree,
@@ -855,8 +859,7 @@ impl crate::ui::ReviewApp {
     pub(super) fn install_prepared(&mut self, prepared: crate::ui::PreparedRepo) {
         self.cancel_index();
         self.cancel_analysis();
-        self.cancel_highlight();
-        self.cancel_minimap();
+        self.cancel_document_jobs();
         self.cancel_global_search();
         self.cancel_view_load();
         let (session, split_file, load_error) = build_session(prepared);
@@ -1268,9 +1271,7 @@ impl crate::ui::ReviewApp {
         if !cleared {
             return;
         }
-        self.highlight_wait = None;
-        self.stop_scope_scan();
-        self.cancel_minimap();
+        self.cancel_document_jobs();
     }
 
     pub(super) fn install_prepared_view(&mut self, prepared: crate::ui::PreparedView) {
@@ -1341,9 +1342,7 @@ impl crate::ui::ReviewApp {
                             session.scroll_name.clear();
                             session.highlights = None;
                         }
-                        self.highlight_wait = None;
-                        self.stop_scope_scan();
-                        self.cancel_minimap();
+                        self.cancel_document_jobs();
                         self.jump = None;
                         self.jump_span = None;
                     }
@@ -1695,7 +1694,7 @@ mod tests {
         assert_eq!(session.review_branch, "main");
         assert_eq!(session.base_branch, "main");
         assert_eq!(session.history.commits.len(), 2);
-        assert_eq!(session.changes, Vec::new());
+        assert!(session.changes.is_empty());
         assert_eq!(session.branch_review_oid, None);
         assert_eq!(session.branch_merge_base_oid, None);
 
@@ -1829,7 +1828,7 @@ mod tests {
         let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
 
         let initial_branch = app.session.as_ref().unwrap().review_branch.clone();
-        let initial_changes = app.session.as_ref().unwrap().changes.clone();
+        let initial_changes = std::sync::Arc::clone(&app.session.as_ref().unwrap().changes);
 
         // Start a branch switch, then cancel immediately before polling.
         app.apply(Cmd::SelectBranch("main".to_owned()));

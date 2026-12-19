@@ -20,10 +20,11 @@ use layout::column_widths;
 use layout::handle_rect;
 use layout::jump_pulse;
 
-mod command_panel;
+pub(super) mod command_panel;
 mod commands;
+mod document;
 pub(super) mod events;
-mod find_bar;
+pub(super) mod find_bar;
 pub(super) mod github;
 mod jobs;
 mod layout;
@@ -163,9 +164,11 @@ impl super::ReviewApp {
             note_edit_id: None,
             find: super::find::FindState::default(),
             find_cache: None,
+            find_job: find_bar::PendingFind::default(),
             #[cfg(test)]
             find_recomputes: 0,
             find_frame: None,
+            ranking: command_panel::Ranking::default(),
             command_panel: super::command_panel::CommandPanelState::default(),
             global_search: super::GlobalSearchState::default(),
             search_debounce: None,
@@ -290,7 +293,11 @@ impl super::ReviewApp {
                 title: &wait.title,
                 detail: wait.stage,
                 fraction: wait.fraction,
-                cancel: events::ProgressCancel::Open,
+                cancel: if wait.reconciling {
+                    events::ProgressCancel::None
+                } else {
+                    events::ProgressCancel::Open
+                },
             });
         }
         if let Some(wait) = &self.view_wait
@@ -314,7 +321,14 @@ impl super::ReviewApp {
                 title: wait.title,
                 detail: &wait.detail,
                 fraction: None,
-                cancel: events::ProgressCancel::Git,
+                cancel: if wait
+                    .update_claimed
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    events::ProgressCancel::None
+                } else {
+                    events::ProgressCancel::Git
+                },
             });
         }
         if self.cli_dialog.is_none()
@@ -1527,6 +1541,10 @@ impl super::ReviewApp {
     }
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
+        if self.ranking.poll().is_err() {
+            self.error = Some("Command panel worker stopped unexpectedly.".into());
+        }
+        self.poll_find();
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
@@ -4147,6 +4165,7 @@ mod worker_progress_and_repaint_tests {
 
         let (_open_tx, open_rx) = mpsc::channel();
         app.open_wait = Some(OpenWait {
+            reconciling: false,
             generation: 1,
             started_at: Instant::now(),
             title: "Opening reviewable".to_owned(),
@@ -4411,10 +4430,10 @@ mod worker_progress_and_repaint_tests {
 
         // Attach invisible highlight_wait, hover_probe, and trust_pending states that have not completed yet.
         let (_hl_tx, hl_rx) = mpsc::channel();
-        app.highlight_wait = Some(HighlightWait {
-            cancel: Arc::new(AtomicBool::new(false)),
-            rx: hl_rx,
-        });
+        app.highlight_wait = Some(HighlightWait::fixture(
+            Arc::new(AtomicBool::new(false)),
+            hl_rx,
+        ));
         let (_probe_tx, probe_rx) = mpsc::channel();
         app.hover_probe = Some(HoverProbeWait {
             generation: 1,
