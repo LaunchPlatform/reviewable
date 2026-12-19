@@ -8,6 +8,7 @@ Makes code review so enjoyable, you'll beg for more.
 
 ## Features
 
+- **Secure by default.** You shouldn’t have to trust a project to review it. Opening a fresh clone in Reviewable won’t run its code on your machine.
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
