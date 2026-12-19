@@ -6,6 +6,7 @@
 //! processes the blob again.
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -261,12 +262,15 @@ fn touch(path: &Path) {
 }
 
 fn write_atomic(path: &Path, bytes: &AlignedVec) -> Result<(), CacheError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|err| CacheError::io(parent, err))?;
-    }
-    let tmp = path.with_extension(format!("rkyv.tmp-{}", std::process::id()));
-    fs::write(&tmp, bytes.as_slice()).map_err(|err| CacheError::io(&tmp, err))?;
-    fs::rename(&tmp, path).map_err(|err| CacheError::io(path, err))?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|err| CacheError::io(parent, err))?;
+    // Concurrent writers for the same cache key must never share a staging file.
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(parent).map_err(|err| CacheError::io(parent, err))?;
+    tmp.write_all(bytes.as_slice())
+        .map_err(|err| CacheError::io(tmp.path(), err))?;
+    tmp.persist(path)
+        .map_err(|err| CacheError::io(path, err.error))?;
     Ok(())
 }
 
@@ -346,9 +350,8 @@ impl std::error::Error for CacheError {
 
 #[cfg(test)]
 mod tests {
+    use rkyv::util::AlignedVec;
     use std::fs;
-    use std::path::PathBuf;
-    use std::time::SystemTime;
 
     use super::Cache;
     use crate::extract::extract_with;
@@ -357,22 +360,38 @@ mod tests {
     use crate::language::by_id;
     use crate::model::publish;
 
-    struct TempDir(PathBuf);
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    #[test]
+    fn concurrent_writes_publish_one_complete_entry() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("same.rkyv");
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for tag in 1..=4 {
+                let path = &path;
+                let start = &start;
+                scope.spawn(move || {
+                    let mut bytes = AlignedVec::new();
+                    bytes.extend_from_slice(&vec![tag; 65536]);
+                    start.wait();
+                    super::write_atomic(path, &bytes).unwrap();
+                });
+            }
+        });
+        let published = fs::read(path).unwrap();
+        assert_eq!(published.len(), 65536);
+        assert!((1..=4).contains(&published[0]));
+        assert!(published.iter().all(|byte| *byte == published[0]));
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
-    fn temp_dir() -> TempDir {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("reviewable-cache-{nanos}-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
+    #[test]
+    fn failed_publish_removes_the_staging_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("occupied.rkyv");
+        fs::create_dir(&path).unwrap();
+        assert!(super::write_atomic(&path, &AlignedVec::new()).is_err());
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
     fn model(src: &str) -> crate::model::PackedFile {
@@ -384,8 +403,8 @@ mod tests {
 
     #[test]
     fn hit_miss_grammar_edit_and_a_rejected_file() {
-        let temp = temp_dir();
-        let cache = Cache::open(&temp.0);
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::open(temp.path());
         let source = "fn parse() {}\n";
         let id = blob_id(source.as_bytes(), ObjectHash::Sha1);
         let mut builds = 0;
@@ -445,8 +464,8 @@ mod tests {
 
     #[test]
     fn a_previous_format_is_not_a_hit() {
-        let temp = temp_dir();
-        let cache = Cache::open(&temp.0);
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::open(temp.path());
         let source = "fn parse() {}\n";
         let id = blob_id(source.as_bytes(), ObjectHash::Sha1);
         let stale = temp
@@ -473,8 +492,8 @@ mod tests {
 
     #[test]
     fn eviction_drops_tree_archives_before_protected_blobs() {
-        let temp = temp_dir();
-        let cache = Cache::open(&temp.0);
+        let temp = tempfile::tempdir().unwrap();
+        let cache = Cache::open(temp.path());
         let source = "fn parse() {}\n";
         let id = blob_id(source.as_bytes(), ObjectHash::Sha1);
         let file = model(source);
@@ -492,7 +511,7 @@ mod tests {
         let tree_id = format!("ab{}", "cd".repeat(19));
         cache.store_tree(&tree_id, &tree).unwrap();
         assert!(cache.tree_path(&tree_id).exists());
-        let tight = Cache::open(&temp.0).with_budget(1);
+        let tight = Cache::open(temp.path()).with_budget(1);
         tight.evict(std::slice::from_ref(&id)).unwrap();
         assert!(
             !tight.tree_path(&tree_id).exists(),

@@ -4014,6 +4014,7 @@ dependencies = [
  "rkyv",
  "sha1",
  "sha2",
+ "tempfile",
  "tree-sitter",
  "tree-sitter-c",
  "tree-sitter-go",

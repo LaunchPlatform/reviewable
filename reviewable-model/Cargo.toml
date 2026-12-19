@@ -13,6 +13,7 @@ directories = "6"
 rkyv = { version = "0.8", features = ["bytecheck"] }
 sha1 = "0.11"
 sha2 = "0.11"
+tempfile = "3"
 tree-sitter = "0.27"
 tree-sitter-c = "0.24"
 tree-sitter-go = "0.25"
