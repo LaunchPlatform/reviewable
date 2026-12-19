@@ -347,6 +347,7 @@ struct PreparedCompare {
 }
 
 struct RestoreLayout {
+    reference: Option<crate::shell::ReferenceTarget>,
     diff_mode: DiffMode,
     line: u32,
     highlight_side: Option<u8>,
@@ -637,6 +638,9 @@ enum CliAction {
 enum IndexUpdate {
     Progress(crate::symbols::IndexProgress),
     Done(Box<SymbolIndex>),
+    Current(Box<SymbolIndex>),
+    Before(Box<SymbolIndex>),
+    Failed(String),
     Cancelled,
 }
 
@@ -903,6 +907,7 @@ struct Session {
     tree: TreeNode,
     tree_truncated: bool,
     index: SymbolIndex,
+    before_index: Option<Box<SymbolIndex>>,
     index_ready: bool,
     trust: crate::analysis::TrustChoice,
     swift_package: trust::SwiftPackage,
@@ -1063,6 +1068,7 @@ enum Center {
         id: u64,
         path: String,
         lines: std::sync::Arc<[String]>,
+        blob: Option<crate::worktree::LoadedBlob>,
         truncated: bool,
         cache: std::sync::Arc<FileCache>,
     },
@@ -1093,6 +1099,7 @@ impl Center {
             id: Self::next_id(),
             path,
             lines,
+            blob: None,
             truncated: extent == FileExtent::Truncated,
             cache,
         }
@@ -1217,6 +1224,7 @@ struct GutterDrag {
 
 #[derive(Clone)]
 struct MenuIdent {
+    view_key: String,
     name: String,
     file: String,
     line: Option<u32>,
@@ -1273,6 +1281,7 @@ struct SymbolPin {
 
 /// Uses of one pinned symbol in the file that is open.
 struct PinWash {
+    pane: explain::ExplainPane,
     color: PinColor,
     marks: Vec<crate::symbols::SymbolMark>,
 }
@@ -1406,6 +1415,7 @@ struct CodeState {
 }
 
 struct JumpMotion {
+    side: Option<u8>,
     view_key: String,
     line: u32,
     name: String,
@@ -1584,6 +1594,7 @@ enum Cmd {
     },
     /// Jump to one use and select the name. `start` and `end` are char columns.
     OpenReference {
+        pane: explain::ExplainPane,
         path: String,
         line: u32,
         name: String,

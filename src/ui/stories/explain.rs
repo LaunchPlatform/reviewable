@@ -162,6 +162,8 @@ impl StoryState for Fixture {
                 panes: &self.panes,
                 index: &self.index,
                 index_ready: true,
+                before_index: Some(&self.index),
+                indexing: false,
                 diff: self
                     .diff
                     .as_ref()

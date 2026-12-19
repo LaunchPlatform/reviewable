@@ -132,9 +132,12 @@ pub(super) struct PaintEnv<'a> {
     line: Option<u32>,
     line_side: Option<u8>,
     index: Option<&'a SymbolIndex>,
+    before_index: Option<&'a SymbolIndex>,
+    before_path: Option<&'a str>,
     tab_id: u64,
     occurrence: Option<&'a str>,
     /// Resolved names of the hovered symbol, in the open file.
+    mark_pane: Option<super::explain::ExplainPane>,
     symbol_marks: &'a [crate::symbols::SymbolMark],
     /// Kept marks. A range that is also hovered keeps this color.
     pin_washes: &'a [super::PinWash],
@@ -210,6 +213,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) cmds: &'a mut Vec<Cmd>,
     pub(super) tab_id: u64,
     pub(super) occurrence: Option<&'a str>,
+    pub(super) mark_pane: Option<super::explain::ExplainPane>,
     pub(super) symbol_marks: &'a [crate::symbols::SymbolMark],
     pub(super) pin_washes: &'a [super::PinWash],
     pub(super) pins: &'a [super::SymbolPin],
@@ -386,6 +390,22 @@ fn paint_center_body(
     }
 }
 
+fn before_path(session: &Session) -> Option<&str> {
+    match &session.center {
+        Center::Diff { path, .. } => {
+            Some(session.source_path(super::explain::ExplainPane::Before, path))
+        }
+        _ => None,
+    }
+}
+
+fn clear_row_geometry(code: &mut CodeState) {
+    code.geoms.clear();
+    code.deletion_marks.clear();
+    code.frame.scrolled = false;
+    code.viewport = None;
+}
+
 pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
     let CenterPaint {
         session,
@@ -402,6 +422,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         cmds,
         tab_id,
         occurrence,
+        mark_pane,
         symbol_marks,
         pin_washes,
         pins,
@@ -431,10 +452,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         clear_closed_center(ui, code);
         return None;
     };
-    code.geoms.clear();
-    code.deletion_marks.clear();
-    code.frame.scrolled = false;
-    code.viewport = None;
+    clear_row_geometry(code);
     // The header can switch Unified / Split before this column returns.
     // Keep this frame on the layout already on screen. Later frames open the
     // left pane, or close it, while the scroll lands on the same row.
@@ -448,7 +466,9 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         pointer: pointer_frame(ui.ctx()),
         line: session.highlight_line,
         line_side: session.highlight_side,
-        index: session.index_ready.then_some(&session.index),
+        index: session.index_for(super::explain::ExplainPane::Current),
+        before_index: session.index_for(super::explain::ExplainPane::Before),
+        before_path: before_path(session),
         pulse,
         nav_line_pulse,
         nav_split_focus,
@@ -460,6 +480,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         track,
         tab_id,
         occurrence,
+        mark_pane,
         symbol_marks,
         pin_washes,
         pins,
@@ -509,9 +530,7 @@ fn painted_split(draw_mode: DiffMode, stored: Option<f32>) -> (DiffMode, f32) {
 
 /// A new file or layout starts with a clear selection and no leftover mini-map scroll.
 fn clear_closed_center(ui: &mut egui::Ui, code: &mut CodeState) {
-    code.geoms.clear();
-    code.deletion_marks.clear();
-    code.viewport = None;
+    clear_row_geometry(code);
     code.sticky_rects = sticky::no_pins();
     empty_state(ui);
 }
@@ -1301,15 +1320,7 @@ pub(super) fn split_spans<'a>(
             kind: row.left_kind,
             no: row.left_no,
             text: row.left_text.as_deref().unwrap_or(""),
-            // The symbol index is the review file. A context row can show the
-            // same text on the base while `left_no` is a different line after
-            // an insertion. `right_no` is the review line for that text.
-            // A removed line is not in the review index.
-            nav_line: match row.left_kind {
-                Some(LineKind::Context) => row.right_no,
-                Some(LineKind::Removed) => row.left_no,
-                Some(LineKind::Added | LineKind::Hunk) | None => None,
-            },
+            nav_line: row.left_no,
             tokens: left_split_tokens(row, new_side, old_side),
         },
         Span {
@@ -1393,9 +1404,9 @@ pub(super) fn view_key(session: &Session, mode: DiffMode) -> String {
             } else {
                 "unified"
             };
-            format!("diff:{path}:{layout}")
+            format!("diff:{}:{path}:{layout}", session.center.id())
         }
-        Center::File { path, .. } => format!("file:{path}"),
+        Center::File { path, .. } => format!("file:{}:{path}", session.center.id()),
     }
 }
 
@@ -1430,7 +1441,11 @@ pub(super) fn diff_row_for_side_line(
                 .or_else(|| parsed.rows.iter().position(|row| row.left_no == Some(line))),
         }
     } else {
-        crate::diff::unified_row_for_line(unified, line)
+        match preferred_side {
+            Some(0) => unified.rows.iter().position(|row| row.old_no == Some(line)),
+            Some(1) => unified.rows.iter().position(|row| row.new_no == Some(line)),
+            _ => crate::diff::unified_row_for_line(unified, line),
+        }
     }?;
     u32::try_from(index)
         .ok()

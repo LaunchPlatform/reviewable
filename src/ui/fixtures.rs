@@ -366,6 +366,7 @@ pub(in crate::ui) fn file_session(
         tree: tree(&[]),
         tree_truncated: false,
         index,
+        before_index: None,
         index_ready: true,
         trust: crate::analysis::TrustChoice::Syntax,
         swift_package: crate::ui::trust::SwiftPackage::Absent,

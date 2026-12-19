@@ -31,6 +31,8 @@ mod nav;
 mod picker;
 mod project_search;
 mod revision;
+#[cfg(test)]
+mod revision_tests;
 mod session;
 
 pub(super) use jobs::ViewLoadMode;
@@ -534,36 +536,25 @@ impl super::ReviewApp {
     }
 
     /// Call path for a function. References for one resolved symbol.
-    ///
-    /// A removed diff line is another revision, so references stay off.
     fn toolbar_offers(&self, hit: &super::IdentHit) -> (bool, bool) {
         let Some(session) = &self.session else {
             return (false, false);
         };
-        if !session.index_ready {
+        let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
+        let Some(index) = session.index_for(pane) else {
+            return (false, false);
+        };
+        let file = session.source_path(pane, &hit.file);
+        if let Some(text) = &hit.removed_line
+            && hit
+                .line
+                .is_none_or(|line| index.line_text(file, line) != Some(text.as_str()))
+        {
             return (false, false);
         }
-        if let Some(text) = &hit.removed_line {
-            let lines = match &session.center {
-                Center::Diff { parsed, .. } => parsed.lines.as_slice(),
-                _ => &[],
-            };
-            let calls = super::explain::removed_line_offers_toolbar(
-                &session.index,
-                &hit.file,
-                &hit.name,
-                text,
-                lines,
-            );
-            return (calls, false);
-        }
         (
-            session
-                .index
-                .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role),
-            session
-                .index
-                .offers_references(&hit.name, &hit.file, hit.line, hit.column, hit.role),
+            index.shows_toolbar(&hit.name, file, hit.line, hit.column, hit.role),
+            index.offers_references(&hit.name, file, hit.line, hit.column, hit.role),
         )
     }
 
@@ -580,48 +571,54 @@ impl super::ReviewApp {
         let Some(session) = &self.session else {
             return Vec::new();
         };
-        if !session.index_ready {
+        let pane = hover
+            .explain
+            .unwrap_or(super::explain::ExplainPane::Current);
+        let Some(index) = session.index_for(pane) else {
             return Vec::new();
-        }
+        };
+        let file = session.source_path(pane, &hover.file);
         let Some(shown) = shown_hover_line(session, hover, self.diff_mode) else {
             return Vec::new();
         };
-        let Some(indexed) = session.index.line_text(&hover.file, line) else {
+        let Some(indexed) = index.line_text(file, line) else {
             return Vec::new();
         };
         if shown != indexed {
             return Vec::new();
         }
         let byte = super::text_view::column_byte(indexed, hover.start);
-        session
-            .index
-            .occurrence_marks(&hover.file, line, byte, &hover.name)
+        index.occurrence_marks(file, line, byte, &hover.name)
     }
 
     /// Kept marks for the file that is open. Another file in the same repository keeps its pins.
     fn pin_washes(&self) -> Vec<super::PinWash> {
+        use super::explain::ExplainPane;
         let Some(session) = &self.session else {
             return Vec::new();
         };
-        if !session.index_ready {
-            return Vec::new();
-        }
         let Some(path) = session::selected_path(session) else {
             return Vec::new();
         };
         let mut washes = Vec::new();
-        for pin in &self.pins {
-            if pin.file != path {
+        for pane in [ExplainPane::Current, ExplainPane::Before] {
+            let Some(index) = session.index_for(pane) else {
                 continue;
+            };
+            let file = session.source_path(pane, path);
+            for pin in &self.pins {
+                if pin.file != path && pin.file != file {
+                    continue;
+                }
+                let marks = index.marks_for_address(file, &pin.address);
+                if !marks.is_empty() {
+                    washes.push(super::PinWash {
+                        pane,
+                        color: pin.color,
+                        marks,
+                    });
+                }
             }
-            let marks = session.index.marks_for_address(&pin.file, &pin.address);
-            if marks.is_empty() {
-                continue;
-            }
-            washes.push(super::PinWash {
-                color: pin.color,
-                marks,
-            });
         }
         washes
     }
@@ -967,8 +964,10 @@ impl super::ReviewApp {
             self.jump = None;
         } else if let Some(request) = request {
             let now = ctx.input(|input| input.time);
+            let side = taken.as_ref().and_then(|jump| jump.side);
             let name = taken.map_or_else(String::new, |jump| jump.name);
             self.jump = Some(JumpMotion {
+                side,
                 view_key: jump_key.unwrap_or_default(),
                 line: request.line,
                 name,
@@ -1149,6 +1148,7 @@ impl super::ReviewApp {
                 node_hover = events::explain(
                     ui,
                     &mut self.explain_ui,
+                    self.index_wait.as_ref(),
                     self.session.as_ref(),
                     editor_symbol.as_deref(),
                     cmds,
@@ -1244,6 +1244,7 @@ impl super::ReviewApp {
                     cmds,
                     tab_id,
                     occurrence: occurrence.as_deref(),
+                    mark_pane: self.hover.as_ref().and_then(|hover| hover.explain),
                     symbol_marks: &symbol_marks,
                     pin_washes: &pin_washes,
                     pins: &pins,
@@ -2066,6 +2067,7 @@ fn paint_washes(
                 cmds: &mut cmds,
                 tab_id: app.tabs.active().id,
                 occurrence: None,
+                mark_pane: None,
                 symbol_marks: marks,
                 pin_washes: &pin_washes,
                 pins: &pins,
@@ -4569,7 +4571,7 @@ mod worker_progress_and_repaint_tests {
         // schedules a single wake-up timer for the remaining grace period.
         let (tx, rx) = mpsc::channel();
         app.index_wait = Some(IndexWait {
-            generation: 1,
+            generation: app.index_generation,
             started_at: Instant::now(),
             detail: "Scanning files…".to_owned(),
             fraction: None,
@@ -4597,8 +4599,9 @@ mod worker_progress_and_repaint_tests {
 
         // A slow job past PROGRESS_SHOW_DELAY reveals cleanly in the status bar.
         let (_slow_tx, slow_rx) = mpsc::channel();
+        app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
         app.analysis_wait = Some(AnalysisWait {
-            generation: 1,
+            generation: app.analysis_generation,
             started_at: Instant::now()
                 .checked_sub(PROGRESS_SHOW_DELAY + Duration::from_millis(25))
                 .unwrap_or_else(Instant::now),

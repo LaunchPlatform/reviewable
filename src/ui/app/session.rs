@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::mpsc;
 
 use crate::symbols::NameRole;
-use crate::symbols::SymbolIndex;
 use crate::ui::Center;
 use crate::ui::CursorInfo;
 use crate::ui::IndexWait;
 use crate::ui::Session;
 use crate::ui::commits::CommitClick;
 use crate::ui::commits::CommitSelection;
+use crate::ui::explain::ExplainPane;
 
 /// Initial number of commits loaded for a branch in the Git sidebar tab.
 const INITIAL_COMMITS_LIMIT: usize = 200;
@@ -123,6 +123,7 @@ pub(in crate::ui) enum RestoreTarget {
 }
 
 pub(in crate::ui) struct RestoreJobRequest {
+    pub(in crate::ui) saved_endpoints: Option<crate::shell::DiffEndpoints>,
     pub(in crate::ui) root: std::path::PathBuf,
     pub(in crate::ui) compare: Option<RestoreCompareRequest>,
     pub(in crate::ui) current_base: String,
@@ -293,6 +294,19 @@ impl DiffJobRequest {
                 crate::git::ChangedFile::diff_paths,
             )
     }
+
+    /// A different review can pair a different old path with the same
+    /// display path, even when its merge base has not changed.
+    fn matches_target(&self, target: &crate::shell::ReferenceTarget, side: Option<u8>) -> bool {
+        let crate::shell::ReferenceSource::Commit(oid) = &target.source else {
+            return false;
+        };
+        match side {
+            Some(0) => *oid == self.base && target.source_path == self.paths().before,
+            Some(1) => *oid == self.review && target.source_path == self.path,
+            _ => false,
+        }
+    }
 }
 
 fn load_diff_view<F>(
@@ -337,6 +351,7 @@ where
 
 fn load_file_view<F>(
     req: FileJobRequest,
+    expected_blob: Option<&str>,
     cancel: &std::sync::atomic::AtomicBool,
     report: &mut F,
 ) -> Result<Option<crate::ui::LoadedFileView>, String>
@@ -347,8 +362,12 @@ where
         return Ok(None);
     }
     report("Reading file…", 0.45);
-    let loaded = match crate::worktree::read_worktree_file_cancellable(&req.root, &req.path, cancel)
-    {
+    let loaded = match crate::worktree::read_worktree_file_cancellable(
+        &req.root,
+        &req.path,
+        expected_blob,
+        cancel,
+    ) {
         Ok(crate::worktree::ReadFileOutcome::Ready(loaded)) => loaded,
         Ok(crate::worktree::ReadFileOutcome::Cancelled) => return Ok(None),
         Err(err) => return Err(err.to_string()),
@@ -394,7 +413,7 @@ where
         }
         ViewJob::File(req) => {
             let root = req.root.clone();
-            match load_file_view(req, cancel, &mut report) {
+            match load_file_view(req, None, cancel, &mut report) {
                 Ok(Some(file)) => {
                     ViewLoadOutcome::Ready(Box::new(crate::ui::PreparedView::File { root, file }))
                 }
@@ -478,6 +497,54 @@ where
     )))
 }
 
+fn stale_reference() -> ViewLoadOutcome {
+    ViewLoadOutcome::Error(
+        "The reference no longer matches this revision. Refresh the reference list.".to_owned(),
+    )
+}
+
+impl crate::ui::RestoreLayout {
+    fn expected_blob(&self, path: &str) -> Result<Option<&str>, ()> {
+        let Some(target) = &self.reference else {
+            return Ok(None);
+        };
+        match &target.source {
+            crate::shell::ReferenceSource::Worktree(blob) if target.source_path == path => {
+                Ok(Some(blob))
+            }
+            _ => Err(()),
+        }
+    }
+
+    fn matches_selection(&self, center: &crate::ui::RestoredCenter) -> bool {
+        let Some(target) = &self.reference else {
+            return true;
+        };
+        let Some(line_index) = self.line.checked_sub(1) else {
+            return false;
+        };
+        let text = match center {
+            crate::ui::RestoredCenter::Diff(diff) => {
+                diff.parsed
+                    .rows
+                    .iter()
+                    .find_map(|row| match self.highlight_side {
+                        Some(0) if row.left_no == Some(self.line) => row.left_text.as_deref(),
+                        Some(1) if row.right_no == Some(self.line) => row.right_text.as_deref(),
+                        _ => None,
+                    })
+            }
+            crate::ui::RestoredCenter::File(file) => file
+                .loaded
+                .lines
+                .get(crate::idx(line_index))
+                .map(String::as_str),
+            crate::ui::RestoredCenter::None => None,
+        };
+        text.is_some_and(|text| target.matches_text(text))
+    }
+}
+
 fn run_restore_job<F>(
     req: RestoreJobRequest,
     cancel: &std::sync::atomic::AtomicBool,
@@ -500,6 +567,13 @@ where
         Some(data) => (data.before_oid().to_owned(), data.review_oid.clone()),
         None => (req.current_base, req.current_review),
     };
+    if let Some(saved) = req.saved_endpoints
+        && (saved.before != diff_base || saved.review != diff_review)
+    {
+        return ViewLoadOutcome::Error(
+            "The saved comparison changed. Reopen the diff to view the new revisions.".to_owned(),
+        );
+    }
     let center = match req.target {
         RestoreTarget::None => crate::ui::RestoredCenter::None,
         RestoreTarget::Diff {
@@ -524,6 +598,11 @@ where
                 name,
                 jump_span,
             };
+            if let Some(target) = &req.layout.reference
+                && !diff_req.matches_target(target, req.layout.highlight_side)
+            {
+                return stale_reference();
+            }
             match load_diff_view(diff_req, cancel, report) {
                 Ok(Some(diff)) => crate::ui::RestoredCenter::Diff(diff),
                 Ok(None) => return ViewLoadOutcome::Cancelled,
@@ -545,7 +624,10 @@ where
                 name,
                 jump_span,
             };
-            match load_file_view(file_req, cancel, report) {
+            let Ok(blob) = req.layout.expected_blob(&file_req.path) else {
+                return stale_reference();
+            };
+            match load_file_view(file_req, blob, cancel, report) {
                 Ok(Some(file)) => crate::ui::RestoredCenter::File(file),
                 Ok(None) => return ViewLoadOutcome::Cancelled,
                 Err(err) => return ViewLoadOutcome::Error(err),
@@ -554,6 +636,9 @@ where
     };
     if is_cancelled(cancel) {
         return ViewLoadOutcome::Cancelled;
+    }
+    if !req.layout.matches_selection(&center) {
+        return stale_reference();
     }
     ViewLoadOutcome::Ready(Box::new(crate::ui::PreparedView::Restore(
         crate::ui::PreparedRestore {
@@ -841,7 +926,8 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         history,
         tree: repo.tree,
         tree_truncated: repo.tree_truncated,
-        index: SymbolIndex::default(),
+        index: crate::symbols::SymbolIndex::default(),
+        before_index: None,
         index_ready: false,
         trust,
         swift_package,
@@ -888,6 +974,7 @@ impl crate::ui::ReviewApp {
 
     fn start_indexer(&mut self, root: &Path) -> Option<String> {
         self.cancel_index();
+        let sources = self.session.as_ref()?.sources();
         let generation = self.index_generation;
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel = std::sync::Arc::clone(&cancel);
@@ -897,24 +984,33 @@ impl crate::ui::ReviewApp {
         match std::thread::Builder::new()
             .name("reviewable-index".to_owned())
             .spawn(move || {
-                let progress_tx = tx.clone();
-                let progress_notify = std::sync::Arc::clone(&notify);
-                let outcome = crate::symbols::index_repo_with_progress(
-                    &index_root,
-                    &worker_cancel,
-                    |progress| {
-                        let _ = progress_tx.send(crate::ui::IndexUpdate::Progress(progress));
-                        super::jobs::wake_ui(&progress_notify);
-                    },
-                );
-                let final_msg = match outcome {
-                    crate::symbols::IndexOutcome::Ready(index) => {
-                        crate::ui::IndexUpdate::Done(index)
-                    }
-                    crate::symbols::IndexOutcome::Cancelled => crate::ui::IndexUpdate::Cancelled,
+                use crate::symbols::IndexOutcome;
+                use crate::ui::IndexUpdate;
+                let send = |update| {
+                    let _ = tx.send(update);
+                    super::jobs::wake_ui(&notify);
                 };
-                let _ = tx.send(final_msg);
-                super::jobs::wake_ui(&notify);
+                let progress = |value| send(IndexUpdate::Progress(value));
+                let mut batch = crate::symbols::IndexBatch::new(&index_root, &worker_cancel);
+                let result = match batch.build(sources.current.as_deref(), progress) {
+                    Ok(IndexOutcome::Ready(index)) => {
+                        let update = if let Some(before) = sources.before {
+                            send(IndexUpdate::Current(index));
+                            match batch.build(Some(&before), progress) {
+                                Ok(IndexOutcome::Ready(old)) => IndexUpdate::Before(old),
+                                Ok(IndexOutcome::Cancelled) => IndexUpdate::Cancelled,
+                                Err(message) => IndexUpdate::Failed(message),
+                            }
+                        } else {
+                            IndexUpdate::Done(index)
+                        };
+                        batch.finish();
+                        update
+                    }
+                    Ok(IndexOutcome::Cancelled) => IndexUpdate::Cancelled,
+                    Err(message) => IndexUpdate::Failed(message),
+                };
+                send(result);
             }) {
             Ok(_) => {
                 self.index_wait = Some(IndexWait {
@@ -945,7 +1041,6 @@ impl crate::ui::ReviewApp {
         let root = session.root.clone();
         self.path_input = root.display().to_string();
         self.close_picker();
-        let index_error = self.start_indexer(&root);
         let same_root = self
             .session
             .as_ref()
@@ -961,6 +1056,7 @@ impl crate::ui::ReviewApp {
             self.global_search.clear_results();
         }
         self.session = Some(session);
+        let index_error = self.start_indexer(&root);
         if same_root && !self.global_search.query.is_empty() {
             self.start_global_search();
         }
@@ -1358,6 +1454,7 @@ impl crate::ui::ReviewApp {
             self.nav.clear_list_cursors();
             return;
         }
+        let previous = self.session.as_ref().map(Session::sources);
         match prepared {
             crate::ui::PreparedView::Compare(prepared) => {
                 self.pending_tabs_rollback = None;
@@ -1431,25 +1528,46 @@ impl crate::ui::ReviewApp {
                 self.restoring = false;
             }
         }
+        self.refresh_sources(previous.as_ref());
+    }
+
+    fn refresh_sources(&mut self, previous: Option<&super::revision::Sources>) {
+        if previous != self.session.as_ref().map(Session::sources).as_ref()
+            || self.session.as_ref().is_some_and(|s| {
+                if s.index_ready {
+                    s.worktree_changed(&s.index)
+                } else {
+                    self.index_wait.is_none() && matches!(s.center, Center::File { .. })
+                }
+            })
+        {
+            self.restart_index();
+        }
+    }
+
+    pub(in crate::ui) fn restart_index(&mut self) {
+        if let Some(session) = &mut self.session {
+            let root = session.root.clone();
+            session.index = crate::symbols::SymbolIndex::default();
+            session.index_ready = false;
+            session.before_index = None;
+            session.explain = crate::ui::explain::ExplainPanes::default();
+            self.hover = None;
+            self.occurrence = None;
+            self.edge_cursor = None;
+            self.before_edge = None;
+            self.tab_sync = None;
+            self.cancel_analysis();
+            if let Some(error) = self.start_indexer(&root) {
+                self.error = Some(error);
+            }
+        }
     }
 
     fn apply_compare_data(&mut self, data: crate::ui::PreparedCompareData) -> Option<String> {
         let session = self.session.as_mut()?;
-        let previous = session.swift_build_description;
         let stream_error = Self::apply_compare_data_in(session, data);
         let review_branch = session.review_branch.clone();
-        let next = session.swift_build_description;
-        // The servers analyze the checkout, which usually stays the same while browsing revisions.
-        let present = crate::ui::trust::SwiftBuildDescription::Present;
-        if (previous == present) != (next == present) && session.index.has_swift_sources() {
-            self.cancel_analysis();
-            if previous == present
-                && let Some(session) = &mut self.session
-            {
-                session.index.clear_semantic();
-            }
-            self.maybe_start_analysis();
-        }
         self.nav.settle_branch_preview(&review_branch);
         let loaded_commit =
             self.session
@@ -1567,6 +1685,9 @@ impl crate::ui::ReviewApp {
                 crate::ui::FileExtent::Full
             };
             session.center = Center::file(file.path, file.loaded.lines, extent);
+            if let Center::File { blob, .. } = &mut session.center {
+                *blob = Some(file.loaded.blob);
+            }
             session.highlight_line = file.scroll_to.or(file.highlight_only);
             session.highlight_side = None;
             session.scroll_line = file.scroll_to;
@@ -1595,19 +1716,6 @@ impl crate::ui::ReviewApp {
         self.nav.settle_file_preview(&path);
     }
 
-    pub(in crate::ui) fn diff_commit_oid(&self, side: u8) -> Option<String> {
-        let session = self.session.as_ref()?;
-        if !matches!(session.center, crate::ui::Center::Diff { .. }) {
-            return None;
-        }
-        let oid = if self.diff_mode == crate::ui::DiffMode::Split && side == 0 {
-            session.before_oid()?
-        } else {
-            &session.review_oid
-        };
-        (!oid.is_empty() && !crate::git::is_empty_tree(oid)).then(|| oid.to_owned())
-    }
-
     pub(super) fn cursor_from(
         &self,
         name: &str,
@@ -1615,16 +1723,17 @@ impl crate::ui::ReviewApp {
         line: Option<u32>,
         column: Option<u32>,
         role: NameRole,
+        pane: Option<ExplainPane>,
     ) -> CursorInfo {
         let Some(session) = &self.session else {
             return empty_cursor(name, file, IndexStatus::Ready);
         };
-        if !session.index_ready {
+        let pane = pane.unwrap_or(ExplainPane::Current);
+        let Some(index) = session.index_for(pane) else {
             return empty_cursor(name, file, IndexStatus::Pending);
-        }
-        let resolved = session
-            .index
-            .resolve_at_column(name, file, line, column, role);
+        };
+        let file = session.source_path(pane, file);
+        let resolved = index.resolve_at_column(name, file, line, column, role);
         let (best, alternatives) = match resolved {
             Some(item) if item.unique => (
                 Some(item.best.clone()),
@@ -1637,7 +1746,7 @@ impl crate::ui::ReviewApp {
             }
             None => (None, Vec::new()),
         };
-        let enclosing = line.and_then(|line| session.index.enclosing_function(file, line).cloned());
+        let enclosing = line.and_then(|line| index.enclosing_function(file, line).cloned());
         CursorInfo {
             query: name.to_owned(),
             best,
@@ -1648,17 +1757,26 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn cursor_pinned(&self, name: &str, path: &str, line: u32) -> CursorInfo {
+    pub(super) fn cursor_pinned(
+        &self,
+        name: &str,
+        path: &str,
+        line: u32,
+        pane: Option<ExplainPane>,
+    ) -> CursorInfo {
         let Some(session) = &self.session else {
             return empty_cursor(name, path, IndexStatus::Ready);
         };
-        if !session.index_ready {
+        let side = pane.unwrap_or(ExplainPane::Current);
+        let Some(index) = session.index_for(side) else {
             return empty_cursor(name, path, IndexStatus::Pending);
-        }
-        let Some(resolved) = session.index.pin(name, path, line) else {
-            return self.cursor_from(name, path, Some(line), None, NameRole::Value);
         };
-        let enclosing = session.index.enclosing_function(path, line).cloned();
+        let display_path = path;
+        let path = session.source_path(side, display_path);
+        let Some(resolved) = index.pin(name, path, line) else {
+            return self.cursor_from(name, display_path, Some(line), None, NameRole::Value, pane);
+        };
+        let enclosing = index.enclosing_function(path, line).cloned();
         CursorInfo {
             query: name.to_owned(),
             best: Some(resolved.best.clone()),
@@ -1994,6 +2112,7 @@ mod tests {
             file: LoadedFileView {
                 path: "stale.rs".to_owned(),
                 loaded: crate::worktree::LoadedFile {
+                    blob: crate::worktree::LoadedBlob::Unindexed,
                     lines: Arc::from(vec!["// stale".to_owned()]),
                     truncated: false,
                 },
@@ -2025,6 +2144,36 @@ mod tests {
             ),
             "stale generation result must never overwrite the active view"
         );
+    }
+
+    #[test]
+    fn restored_reference_rejects_a_different_rename_at_the_same_base() {
+        let request = |old_path: &str| super::DiffJobRequest {
+            root: std::path::PathBuf::new(),
+            base: "base".to_owned(),
+            review: "review".to_owned(),
+            changes: Arc::from([crate::git::ChangedFile {
+                path: "moved.rs".to_owned(),
+                old_path: Some(old_path.to_owned()),
+                status: "R".to_owned(),
+                stat: crate::git::FileStat::Renamed,
+            }]),
+            path: "moved.rs".to_owned(),
+            context: crate::git::FULL_FILE_CONTEXT,
+            scroll_to: Some(1),
+            highlight_only: None,
+            name: "call".to_owned(),
+            jump_span: Some((0, 4)),
+        };
+        let target = crate::shell::ReferenceTarget {
+            source: crate::shell::ReferenceSource::Commit("base".to_owned()),
+            source_path: "old.rs".to_owned(),
+            span: (0, 4),
+            token: "call".to_owned(),
+        };
+        assert!(request("old.rs").matches_target(&target, Some(0)));
+        assert!(!request("other.rs").matches_target(&target, Some(0)));
+        assert!(!request("old.rs").matches_target(&target, Some(1)));
     }
 
     #[test]

@@ -4,6 +4,7 @@ use super::Center;
 use super::CodeSelection;
 use super::DiffMode;
 use super::JumpLoad;
+use super::explain::ExplainPane;
 
 /// A jump keeps the whole file, same as selecting the file from the change list.
 pub(super) const JUMP_DIFF_CONTEXT: u32 = crate::git::FULL_FILE_CONTEXT;
@@ -40,6 +41,13 @@ pub(super) fn jump_load(source: JumpSource, path: &str, line: u32, name: &str) -
             line,
             name: name.to_owned(),
         },
+    }
+}
+
+fn diff_endpoints(session: &super::Session) -> crate::shell::DiffEndpoints {
+    crate::shell::DiffEndpoints {
+        before: session.before_oid().unwrap_or_default().to_owned(),
+        review: session.review_oid.clone(),
     }
 }
 
@@ -168,8 +176,36 @@ impl super::ReviewApp {
             Center::Diff { path, .. } => (path.clone(), crate::shell::ViewKind::Diff),
             Center::File { path, .. } => (path.clone(), crate::shell::ViewKind::File),
         };
+        let endpoints = (kind == crate::shell::ViewKind::Diff).then(|| diff_endpoints(session));
+        let active = &self.tabs.active().view;
+        let reference = active
+            .reference
+            .as_ref()
+            .filter(|_| {
+                active.path == path
+                    && active.kind == kind
+                    && active.endpoints == endpoints
+                    && active.highlight_side == session.highlight_side
+                    && active.name == session.land_name
+                    && active.line == session.highlight_line.unwrap_or(0)
+                    && active.review == session.diff_review
+                    && active.base == session.diff_base
+            })
+            .cloned();
+        let address = if reference.is_some() {
+            active.address.clone()
+        } else {
+            self.view_address(
+                &path,
+                session.highlight_line.unwrap_or(0),
+                &session.land_name,
+                session.highlight_side,
+            )
+        };
         crate::shell::ViewSnapshot {
-            path: path.clone(),
+            endpoints,
+            reference,
+            path,
             kind,
             line: session.highlight_line.unwrap_or(0),
             name: session.land_name.clone(),
@@ -185,11 +221,7 @@ impl super::ReviewApp {
             highlight_side: session.highlight_side,
             hunk_at: self.hunk_at,
             hunk_index: self.hunk_index,
-            address: self.view_address(
-                &path,
-                session.highlight_line.unwrap_or(0),
-                &session.land_name,
-            ),
+            address,
         }
     }
 
@@ -230,7 +262,12 @@ impl super::ReviewApp {
         let unchanged = self.tab_sync.as_ref().is_some_and(|cached| {
             cached.key == key
                 && cached.review_oid == session.review_oid
+                && active_view.endpoints.as_ref().is_none_or(|saved| {
+                    saved.before == session.before_oid().unwrap_or_default()
+                        && saved.review == session.review_oid
+                })
                 && active_view.path == center_path
+                && active_view.highlight_side == session.highlight_side
                 && active_view.name == session.land_name
                 && active_view.review == session.diff_review
                 && active_view.base == session.diff_base
@@ -264,31 +301,113 @@ impl super::ReviewApp {
             JumpSource::Diff => crate::shell::ViewKind::Diff,
             JumpSource::File => crate::shell::ViewKind::File,
         };
+        view.endpoints = match source {
+            JumpSource::Diff => self.session.as_ref().map(diff_endpoints),
+            JumpSource::File => None,
+        };
         view.line = line;
         name.clone_into(&mut view.name);
+        view.reference = None;
         view.highlight_side = None;
         view.hunk_at = 0;
         view.hunk_index = None;
-        view.address = self.view_address(path, line, name);
+        view.address = self.view_address(path, line, name, None);
         view
     }
 
-    fn view_address(&self, path: &str, line: u32, name: &str) -> String {
+    /// Resolve a definition by its address in the drawn pane. The syntax
+    /// node may begin on a different line from the name itself.
+    pub(super) fn definition_view(
+        &self,
+        address: &str,
+        name: &str,
+        pane: ExplainPane,
+    ) -> Option<crate::shell::ViewSnapshot> {
+        let session = self.session.as_ref()?;
+        let index = session.index_for(pane)?;
+        let (symbol, line, target) = if let Some(symbol) = index.symbol_by_address(address) {
+            let mark = index.definition_mark(address)?;
+            let target = super::references::reference_target(
+                session,
+                pane,
+                &symbol.path,
+                mark.line,
+                (mark.start, mark.end),
+            )?;
+            (symbol, mark.line, target)
+        } else {
+            // An out-of-line module starts at the top of its file. Place
+            // a caret instead of selecting an unrelated token on that line.
+            let module = index.module_destination(address, name)?;
+            let target = super::references::line_target(session, pane, &module.path)?;
+            (module, module.start_line, target)
+        };
+        let source = match session.center {
+            Center::Diff { .. } => JumpSource::Diff,
+            Center::File { .. } => JumpSource::File,
+            Center::None => return None,
+        };
+        let mut view = self.jumped_view_on(&symbol.path, line, &symbol.name, source, pane);
+        address.clone_into(&mut view.address);
+        view.reference = Some(target);
+        Some(view)
+    }
+
+    /// A symbol target uses the source path, while the changed-files list
+    /// and diff loader identify a rename by its destination.
+    pub(super) fn jumped_view_on(
+        &self,
+        path: &str,
+        line: u32,
+        name: &str,
+        source: JumpSource,
+        pane: ExplainPane,
+    ) -> crate::shell::ViewSnapshot {
+        let mut view = self.jumped_view(path, line, name, source);
+        if matches!(source, JumpSource::Diff) {
+            let before = pane == ExplainPane::Before;
+            view.highlight_side = Some(u8::from(!before));
+            if before {
+                // Unified mode hides deleted rows behind a gutter marker.
+                view.split = true;
+                if let Some(change) = self.session.as_ref().and_then(|session| {
+                    session
+                        .changes
+                        .iter()
+                        .find(|change| change.old_path.as_deref() == Some(path))
+                }) {
+                    view.path.clone_from(&change.path);
+                }
+            }
+            view.address = self.view_address(&view.path, line, name, view.highlight_side);
+        }
+        view
+    }
+
+    fn view_address(&self, path: &str, line: u32, name: &str, side: Option<u8>) -> String {
         if path.is_empty() {
             return String::new();
         }
+        let pane = if side == Some(0) {
+            ExplainPane::Before
+        } else {
+            ExplainPane::Current
+        };
+        let session = self.session.as_ref();
+        let path = session.map_or(path, |session| session.source_path(pane, path));
         if !name.is_empty()
-            && let Some(session) = &self.session
-            && let Some(symbol) = session.index.symbol_at(path, line, name)
+            && let Some(index) = session.and_then(|s| s.index_for(pane))
+            && let Some(symbol) = index.symbol_at(path, line, name)
         {
             return symbol.address.clone();
         }
-        let commit = self.session.as_ref().and_then(|session| {
-            let diff = matches!(session.center, super::Center::Diff { .. });
-            if diff && !session.review_oid.is_empty() {
-                Some(session.review_oid.as_str())
-            } else {
-                None
+        let commit = session.and_then(|session| {
+            if !matches!(session.center, Center::Diff { .. }) {
+                return None;
+            }
+            match pane {
+                ExplainPane::Before => session.before_oid(),
+                ExplainPane::Current => Some(session.review_oid.as_str()),
             }
         });
         if line == 0 {
@@ -340,7 +459,13 @@ impl super::ReviewApp {
         jump_span: Option<(usize, usize)>,
     ) {
         self.tab_sync = None;
+        let jump_span = view
+            .reference
+            .as_ref()
+            .map(|target| target.span)
+            .or(jump_span);
         let layout = super::RestoreLayout {
+            reference: view.reference.clone(),
             diff_mode: if view.split {
                 DiffMode::Split
             } else {
@@ -380,6 +505,7 @@ impl super::ReviewApp {
             current_base: session.before_oid().unwrap_or_default().to_owned(),
             current_review: session.review_oid.clone(),
             current_changes: std::sync::Arc::clone(&session.changes),
+            saved_endpoints: view.endpoints.clone(),
             target,
             layout,
         }));
@@ -421,6 +547,10 @@ impl super::ReviewApp {
         self.pending_tabs_rollback = None;
         self.restoring = true;
         self.apply_layout_only(layout);
+        let was_diff = self
+            .session
+            .as_ref()
+            .is_some_and(|s| matches!(s.center, Center::Diff { .. }));
         self.jump = None;
         if let Some(session) = &mut self.session {
             session.center = Center::None;
@@ -433,6 +563,9 @@ impl super::ReviewApp {
             session.highlights = None;
         }
         self.cancel_document_jobs();
+        if was_diff {
+            self.restart_index();
+        }
         if let Some(session) = &self.session {
             self.code.view_key = super::text_view::view_key(session, self.diff_mode);
         }
@@ -700,6 +833,43 @@ mod tests {
         assert!(app.highlight_wait.is_none());
         assert!(app.scope_wait.is_none());
         assert!(app.minimap_wait.is_none());
+    }
+
+    #[test]
+    fn definition_history_uses_the_name_token_on_its_own_line() {
+        let source = "pub fn\r\n    target() {}\r\n";
+        let dir =
+            crate::test_support::TempDir::with_files("definition-mark", &[("lib.rs", source)]);
+        let index = crate::symbols::index_repo(&dir);
+        let address = index
+            .symbol_at("lib.rs", 1, "target")
+            .unwrap()
+            .address
+            .clone();
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "lib.rs",
+            source,
+        ));
+        let pane = super::ExplainPane::Current;
+        let dest = app
+            .definition_view(&address, "target", pane)
+            .expect("definition");
+        assert_eq!(dest.line, 2);
+        let target = dest.reference.as_ref().unwrap();
+        assert_eq!(target.span, (4, 10));
+        assert_eq!(target.token, "target");
+        assert_eq!(target.source_path, "lib.rs");
+        assert!(
+            app.definition_view(&address, "target", super::ExplainPane::Before)
+                .is_none()
+        );
+        assert!(
+            app.definition_view("reviewable://commit/elsewhere/lib.rs", "target", pane)
+                .is_none()
+        );
     }
 
     #[test]

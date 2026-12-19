@@ -432,6 +432,7 @@ fn global_search_event_to_cmd(event: GlobalSearchEvent) -> GlobalSearchCmd {
 pub(in crate::ui) fn explain(
     ui: &mut egui::Ui,
     state: &mut ExplainUiState,
+    indexing: Option<&super::super::IndexWait>,
     session: Option<&Session>,
     editor_symbol: Option<&str>,
     cmds: &mut Vec<Cmd>,
@@ -441,6 +442,8 @@ pub(in crate::ui) fn explain(
             panes: &session.explain,
             index: &session.index,
             index_ready: session.index_ready,
+            before_index: session.before_index.as_deref(),
+            indexing: indexing.is_some(),
             diff: match &session.center {
                 Center::Diff { path, parsed, .. } => Some((path.as_str(), parsed.lines.as_slice())),
                 _ => None,
@@ -471,12 +474,14 @@ pub(in crate::ui) fn explain(
                 cmds.push(Cmd::CycleEdge { from, to, pane });
             }
             ExplainEvent::OpenReference {
+                pane,
                 path,
                 line,
                 name,
                 start,
                 end,
             } => cmds.push(Cmd::OpenReference {
+                pane,
                 path,
                 line,
                 name,

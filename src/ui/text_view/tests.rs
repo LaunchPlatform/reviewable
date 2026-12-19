@@ -1085,6 +1085,7 @@ fn open_file_app() -> crate::ui::ReviewApp {
         },
         tree_truncated: false,
         index: crate::symbols::SymbolIndex::default(),
+        before_index: None,
         index_ready: false,
         trust: crate::analysis::TrustChoice::Syntax,
         swift_package: crate::ui::trust::SwiftPackage::Absent,
@@ -1143,6 +1144,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             cmds: &mut cmds,
             tab_id,
             occurrence: occurrence.as_deref(),
+            mark_pane: None,
             symbol_marks: &[],
             pin_washes: &[],
             pins: &[],
@@ -2285,8 +2287,11 @@ fn paint_marked_row(
         line: None,
         line_side: None,
         index,
+        before_index: None,
+        before_path: None,
         tab_id: 1,
         occurrence: None,
+        mark_pane: None,
         symbol_marks: marks,
         pin_washes: &[],
         pins: &[],
@@ -2535,7 +2540,7 @@ pub fn read_file(path: &Path) -> bool {
     let [left, right] = super::split_spans(fn_row, Some(&new_hl), Some(&old_hl));
     assert_eq!(left.tokens, super::line_tokens(Some(&old_hl), Some(4)));
     assert_eq!(right.tokens, super::line_tokens(Some(&new_hl), Some(5)));
-    assert_eq!(left.nav_line, Some(5));
+    assert_eq!(left.nav_line, Some(4));
     assert_eq!(right.nav_line, Some(5));
     assert_eq!(left.tokens, right.tokens);
     assert!(
@@ -2777,8 +2782,11 @@ fn paint_with_pulse(
         line,
         line_side,
         index: None,
+        before_index: None,
+        before_path: None,
         tab_id: 1,
         occurrence: None,
+        mark_pane: None,
         symbol_marks: &[],
         pin_washes: &[],
         pins: &[],
@@ -2867,6 +2875,37 @@ fn split_highlight_matches_only_active_pane_and_unified_matches_single_pane() {
 }
 
 #[test]
+fn explicit_reference_side_wins_even_when_both_lines_contain_the_name() {
+    let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-é call()\n+    call()\n");
+    let unified = crate::diff::unified_model(&parsed.lines);
+    let row = parsed
+        .rows
+        .iter()
+        .position(|row| row.left_no == Some(1))
+        .unwrap();
+    assert_eq!(parsed.rows[row].right_no, Some(1));
+    for (side, start) in [(0, 2), (1, 4)] {
+        let selected = super::selection::jump_caret(
+            &parsed,
+            &unified,
+            crate::ui::DiffMode::Split,
+            row,
+            "call",
+            Some((start, start + 4)),
+            Some(side),
+        );
+        assert_eq!(selected.side, side);
+        assert_eq!(selected.anchor.col, start);
+        assert_eq!(selected.head.col, start + 4);
+    }
+    assert!(
+        super::diff_row_for_side_line(&parsed, &unified, 1, crate::ui::DiffMode::Unified, Some(0),)
+            .is_none(),
+        "a deleted line cannot select its replacement"
+    );
+}
+
+#[test]
 fn diff_row_for_side_line_is_strict_per_split_pane() {
     let diff = "\
 @@ -1,2 +1,5 @@
@@ -2944,6 +2983,7 @@ fn paint_center_cmds(
                     cmds: &mut cmds,
                     tab_id,
                     occurrence: None,
+                    mark_pane: None,
                     symbol_marks: &[],
                     pin_washes: &[],
                     pins: &[],

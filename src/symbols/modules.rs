@@ -92,9 +92,19 @@ pub(super) struct SpanHit {
 }
 
 impl super::SymbolIndex {
+    /// Module paths can lead to the beginning of another file, with no
+    /// declaration token there. Several inline modules can share one line.
+    pub(crate) fn module_destination(&self, address: &str, name: &str) -> Option<&Symbol> {
+        self.modules
+            .module_symbols
+            .iter()
+            .find(|symbol| symbol.address == address && symbol.name == name)
+    }
+
     pub(super) fn attach_modules(
         &mut self,
         manifests: &BTreeMap<String, String>,
+        oid: Option<&str>,
         cancel: &AtomicBool,
     ) {
         let rust_files: BTreeMap<String, String> = self
@@ -154,6 +164,9 @@ impl super::SymbolIndex {
             return;
         }
         self.modules.module_symbols = built.symbols;
+        for module in &mut self.modules.module_symbols {
+            module.address = reviewable_model::line_address(oid, &module.path, module.start_line);
+        }
         self.modules.module_spans = built.spans;
         self.modules.syntax_spans = syntax_spans;
         self.modules.syntax_calls = syntax_calls;

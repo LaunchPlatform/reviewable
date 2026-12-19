@@ -18,6 +18,8 @@ const TREE_BUDGET: usize = 8_000;
 pub(crate) enum WorktreeError {
     #[error("Path is outside the repository.")]
     OutsideRepo,
+    #[error("This file changed since indexing. Refresh the repository before jumping.")]
+    Changed,
     #[error("Could not read {path}: {source}")]
     Read {
         path: String,
@@ -35,8 +37,40 @@ pub(crate) struct TreeNode {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LoadedFile {
+    pub(crate) blob: LoadedBlob,
     pub(crate) lines: Arc<[String]>,
     pub(crate) truncated: bool,
+}
+
+/// Compute both Git IDs on the file worker so an ordinary read never needs
+/// a repository probe. Hash the exact bytes, including the final newline,
+/// for comparison with whichever object format the index uses.
+#[derive(Clone, Debug)]
+pub(crate) enum LoadedBlob {
+    Source { sha1: String, sha256: String },
+    Unindexed,
+}
+
+impl LoadedBlob {
+    fn from_bytes(bytes: &[u8]) -> Self {
+        use reviewable_model::ObjectHash;
+        use reviewable_model::blob_id;
+
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > reviewable_model::MAX_FILE_BYTES
+            || bytes.contains(&0)
+            || std::str::from_utf8(bytes).is_err()
+        {
+            return Self::Unindexed;
+        }
+        Self::Source {
+            sha1: blob_id(bytes, ObjectHash::Sha1),
+            sha256: blob_id(bytes, ObjectHash::Sha256),
+        }
+    }
+
+    pub(crate) fn matches(&self, expected: &str) -> bool {
+        matches!(self, Self::Source { sha1, sha256 } if expected == sha1 || expected == sha256)
+    }
 }
 
 #[derive(Debug)]
@@ -51,6 +85,7 @@ pub(crate) enum ReadFileOutcome {
 pub(crate) fn read_worktree_file_cancellable(
     root: &Path,
     rel: &str,
+    expected_blob: Option<&str>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<ReadFileOutcome, WorktreeError> {
     let is_cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
@@ -92,8 +127,19 @@ pub(crate) fn read_worktree_file_cancellable(
     if is_cancelled() {
         return Ok(ReadFileOutcome::Cancelled);
     }
+    let blob = if !truncated
+        && (expected_blob.is_some() || reviewable_model::for_path(Path::new(rel)).is_some())
+    {
+        LoadedBlob::from_bytes(&bytes)
+    } else {
+        LoadedBlob::Unindexed
+    };
+    if expected_blob.is_some_and(|expected| !blob.matches(expected)) {
+        return Err(WorktreeError::Changed);
+    }
     let text = String::from_utf8_lossy(&bytes);
     Ok(ReadFileOutcome::Ready(LoadedFile {
+        blob,
         lines: Arc::from(split_lines(&text)),
         truncated,
     }))
@@ -263,7 +309,7 @@ mod tests {
         rel: &str,
     ) -> Result<ReadFileOutcome, super::WorktreeError> {
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        read_worktree_file_cancellable(root, rel, &cancel)
+        read_worktree_file_cancellable(root, rel, None, &cancel)
     }
 
     fn flatten(node: &TreeNode) -> Vec<String> {
@@ -333,10 +379,31 @@ mod tests {
     }
 
     #[test]
+    fn reference_read_rejects_a_changed_file_even_when_the_target_line_is_identical() {
+        let temp = TempDir::with_files("read-guard", &[("a.txt", "é\r\nnew\r\n")]);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        for hash in [
+            reviewable_model::ObjectHash::Sha1,
+            reviewable_model::ObjectHash::Sha256,
+        ] {
+            let old = reviewable_model::blob_id("é\r\nold\r\n".as_bytes(), hash);
+            let new = reviewable_model::blob_id("é\r\nnew\r\n".as_bytes(), hash);
+            assert!(matches!(
+                read_worktree_file_cancellable(&temp, "a.txt", Some(&old), &cancel),
+                Err(super::WorktreeError::Changed)
+            ));
+            assert!(matches!(
+                read_worktree_file_cancellable(&temp, "a.txt", Some(&new), &cancel),
+                Ok(ReadFileOutcome::Ready(_))
+            ));
+        }
+    }
+
+    #[test]
     fn cancellable_read_stops_immediately_when_cancelled() {
         let temp = TempDir::with_files("read-cancel", &[("a.txt", "one\ntwo\n")]);
         let cancel = std::sync::atomic::AtomicBool::new(true);
-        let outcome = super::read_worktree_file_cancellable(&temp, "a.txt", &cancel).unwrap();
+        let outcome = super::read_worktree_file_cancellable(&temp, "a.txt", None, &cancel).unwrap();
         assert!(
             matches!(outcome, super::ReadFileOutcome::Cancelled),
             "pre-cancelled read must return Cancelled"

@@ -1,7 +1,6 @@
 //! Applying queued UI commands.
 
 use super::picker::PickerTarget;
-use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::tabs::JumpSource;
 use crate::ui::tabs::TabTarget;
@@ -183,14 +182,14 @@ impl crate::ui::ReviewApp {
                 explain,
             } => self.store_references(&name, &file, line, column, role, explain),
             Cmd::OpenReference {
+                pane,
                 path,
                 line,
                 name,
                 start,
                 end,
             } => {
-                self.open_reference(&path, line, &name, start, end);
-                self.nav_sync_file(Some(line));
+                self.open_reference(&path, line, &name, start, end, pane);
             }
             Cmd::OpenSymbol {
                 path,
@@ -199,8 +198,7 @@ impl crate::ui::ReviewApp {
                 address,
                 pane,
             } => {
-                self.apply_open_symbol(&path, line, &name, address, pane);
-                self.nav_sync_file(Some(line));
+                self.apply_open_symbol(&path, line, &name, &address, pane);
             }
             Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
             _ => {}
@@ -277,7 +275,7 @@ impl crate::ui::ReviewApp {
         role: crate::symbols::NameRole,
         explain: Option<crate::ui::explain::ExplainPane>,
     ) {
-        let info = self.cursor_from(name, file, line, column, role);
+        let info = self.cursor_from(name, file, line, column, role, explain);
         if let Some(session) = &mut self.session {
             crate::ui::explain::place_explain_focus(&mut session.explain, explain, info);
         }
@@ -401,16 +399,35 @@ impl crate::ui::ReviewApp {
 
     fn apply_goto(&mut self, goto: &GotoTarget<'_>) {
         self.jump_span = None;
-        let info = self.cursor_from(goto.name, goto.file, goto.line, goto.column, goto.role);
+        let info = self.cursor_from(
+            goto.name,
+            goto.file,
+            goto.line,
+            goto.column,
+            goto.role,
+            goto.explain,
+        );
         let found = info
             .best
             .as_ref()
-            .map(|symbol| (symbol.path.clone(), symbol.start_line, symbol.name.clone()));
+            .map(|symbol| (symbol.address.clone(), symbol.name.clone()));
         if let Some(session) = &mut self.session {
             crate::ui::explain::place_explain_focus(&mut session.explain, goto.explain, info);
         }
-        if let Some((path, line, landed)) = found {
-            let dest = self.jumped_view(&path, line, &landed, goto.source);
+        if let Some((address, name)) = found {
+            let pane = goto
+                .explain
+                .unwrap_or(crate::ui::explain::ExplainPane::Current);
+            let Some(dest) = self.definition_view(&address, &name, pane) else {
+                self.error = Some("The definition is unavailable in this revision.".to_owned());
+                return;
+            };
+            if matches!(goto.source, JumpSource::Diff)
+                != (dest.kind == crate::shell::ViewKind::Diff)
+            {
+                self.error = Some("The view changed before the definition could open.".to_owned());
+                return;
+            }
             match goto.target {
                 TabTarget::NewTab => self.navigate(&dest, TabTarget::NewTab),
                 TabTarget::Current => self.remember_visit(&dest),
@@ -423,24 +440,21 @@ impl crate::ui::ReviewApp {
         path: &str,
         line: u32,
         name: &str,
-        address: String,
+        address: &str,
         pane: crate::ui::explain::ExplainPane,
     ) {
         self.jump_span = None;
-        let info = self.cursor_pinned(name, path, line);
-        let source = if self
-            .session
-            .as_ref()
-            .is_some_and(|session| matches!(session.center, Center::Diff { .. }))
-        {
-            JumpSource::Diff
-        } else {
-            JumpSource::File
+        let Some(dest) = self.definition_view(address, name, pane).filter(|dest| {
+            dest.name == name
+                && dest
+                    .reference
+                    .as_ref()
+                    .is_some_and(|target| target.source_path == path)
+        }) else {
+            self.error = Some("The definition is unavailable in this revision.".to_owned());
+            return;
         };
-        let mut dest = self.jumped_view(path, line, name, source);
-        if address.starts_with("reviewable://") {
-            dest.address = address;
-        }
+        let info = self.cursor_pinned(name, &dest.path, line, Some(pane));
         self.remember_visit(&dest);
         let mut expanded = self.explain_ui.expanded;
         if let Some(session) = &mut self.session {
@@ -536,9 +550,7 @@ impl crate::ui::ReviewApp {
             .map(str::to_owned)
         {
             let mut draft = crate::shell::NoteDraft::on_file(&path);
-            if let Some(oid) = self.diff_commit_oid(0) {
-                draft.address = crate::symbols::line_note_address(Some(&oid), &path, 0, 0);
-            }
+            self.pin_note_address(&mut draft);
             self.draft = Some(draft);
             self.note_flags.draft_scroll = true;
             self.note_flags.draft_focus = true;
