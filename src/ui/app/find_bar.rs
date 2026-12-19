@@ -1,64 +1,125 @@
 //! Glue between the find bar model and the open diff or file.
 
+#[cfg(test)]
 use crate::ui::Center;
 use crate::ui::DiffMode;
 use crate::ui::FindCache;
 use crate::ui::FindCacheKey;
 use crate::ui::find::CaseMatching;
 use crate::ui::find::FindAction;
-use crate::ui::find::FindMatch;
 use crate::ui::find::FindPlace;
 use crate::ui::find::FindReport;
 use crate::ui::find::SearchMatches;
 use crate::ui::text_view::painted_cells;
+use crate::ui::worker::Worker;
+
+#[derive(Default)]
+pub(in crate::ui) struct PendingFind {
+    key: Option<FindCacheKey>,
+    generation: u64,
+    steps: Vec<crate::ui::find::FindEvent>,
+    started: Option<std::time::Instant>,
+    worker: Option<Worker<(u64, FindCache)>>,
+}
 
 impl crate::ui::ReviewApp {
-    /// Ensures `self.find_cache` matches the current open find query, view,
-    /// diff mode, and pane. Returns `true` when cached results are ready.
-    pub(super) fn ensure_find_cache(&mut self) -> bool {
+    fn find_key(&self) -> Option<FindCacheKey> {
         if !self.find.is_open() {
+            return None;
+        }
+        let place = self.find.bar_place();
+        Some(FindCacheKey {
+            center_id: self.session.as_ref()?.center.id(),
+            mode: self.painted_diff_mode(),
+            place,
+            query: self.find.query_on(place).to_owned(),
+            case: if self.find.case_on(place) {
+                CaseMatching::Sensitive
+            } else {
+                CaseMatching::Insensitive
+            },
+        })
+    }
+
+    pub(super) fn poll_find(&mut self) {
+        if let Some((generation, cache)) = Worker::poll(&mut self.find_job.worker)
+            && generation == self.find_job.generation
+            && self.find_key().as_ref() == Some(&cache.key)
+        {
+            for step in self.find_job.steps.drain(..) {
+                self.find.on_event(&step, cache.matches.hits.len());
+            }
+            self.find_cache = Some(cache);
+            self.find_job.started = None;
+        }
+    }
+
+    pub(super) fn ensure_find_cache(&mut self) -> bool {
+        let Some(key) = self.find_key() else {
+            self.find_job = PendingFind::default();
             self.find_cache = None;
+            return false;
+        };
+        if self
+            .find_cache
+            .as_ref()
+            .is_some_and(|cache| cache.key == key)
+        {
+            return true;
+        }
+        self.find_cache = None;
+        let job = &mut self.find_job;
+        let ctx = self.repaint_ctx.get().cloned().unwrap_or_default();
+        if job.key.as_ref() != Some(&key) {
+            job.steps.clear();
+            job.worker = None;
+            job.generation = job.generation.saturating_add(1);
+            job.key = Some(key.clone());
+            job.started = Some(std::time::Instant::now());
+            ctx.request_repaint_after(super::PROGRESS_SHOW_DELAY);
+        }
+        if key.query.is_empty() {
+            job.started = None;
+            self.find_cache = Some(FindCache {
+                key,
+                matches: SearchMatches::default(),
+            });
+            return true;
+        }
+        let Some(start) = job.started else {
+            return false;
+        };
+        if job.worker.is_some() {
+            return false;
+        }
+        let remaining = std::time::Duration::from_millis(60).saturating_sub(start.elapsed());
+        if !remaining.is_zero() {
+            ctx.request_repaint_after(remaining);
             return false;
         }
         let Some(session) = &self.session else {
-            self.find_cache = None;
             return false;
         };
-        let center_id = session.center.id();
-        let mode = self.painted_diff_mode();
-        let place = self.find.bar_place();
-        let query = self.find.query_on(place);
-        let case = if self.find.case_on(place) {
-            CaseMatching::Sensitive
-        } else {
-            CaseMatching::Insensitive
-        };
-        let cache_hit = self.find_cache.as_ref().is_some_and(|cached| {
-            cached.key.center_id == center_id
-                && cached.key.mode == mode
-                && cached.key.place == place
-                && cached.key.case == case
-                && cached.key.query == query
-        });
-        if cache_hit {
-            return true;
+        let center = session.center.clone();
+        let generation = job.generation;
+        match Worker::start("reviewable-find", ctx, move |cancel| {
+            let cells = painted_cells(&center, key.mode)
+                .take_while(|_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
+                .filter(|cell| key.mode != DiffMode::Split || cell.1 == key.place.side());
+            let matches = crate::ui::find::search_with_lines(cells, &key.query, key.case);
+            (generation, FindCache { key, matches })
+        }) {
+            Ok(worker) => job.worker = Some(worker),
+            Err(err) => {
+                job.started = None;
+                self.error = Some(err.to_string());
+            }
         }
-        let matches = search_on_side(&session.center, mode, query, case, place.side());
-        self.find_cache = Some(FindCache {
-            key: FindCacheKey {
-                center_id,
-                mode,
-                place,
-                query: query.to_owned(),
-                case,
-            },
-            matches,
-        });
         #[cfg(test)]
         {
             self.find_recomputes += 1;
         }
-        true
+        false
     }
 
     pub(super) fn sync_find_view(&mut self) {
@@ -148,33 +209,51 @@ impl crate::ui::ReviewApp {
 
     /// Paints the open bar over its pane and applies what it reports.
     pub(super) fn show_find_bar(&mut self, ui: &mut egui::Ui) {
-        if !self.ensure_find_cache() {
+        if !self.find.is_open() || self.session.is_none() {
             self.find.on_report(&FindReport::default(), 0);
             return;
         }
-        let (report, count) = {
-            let matches: Vec<FindMatch<'_>> = self
+        self.ensure_find_cache();
+        let (mut report, count) = {
+            let place = self.find.bar_place();
+            let count = self
                 .find_cache
                 .as_ref()
-                .map(|cached| {
-                    (0..cached.matches.hits.len())
-                        .map(|index| FindMatch {
-                            label: cached.matches.label(index),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let place = self.find.bar_place();
+                .map_or(0, |cache| cache.matches.hits.len());
+            let label = self
+                .find_cache
+                .as_ref()
+                .map(|cache| cache.matches.label(self.find.cursor_on(place)));
             let anchor = self.find_frame.map(|frame| frame.pane(place.side()));
-            let model = anchor.and_then(|anchor| self.find.model(&matches, anchor));
+            let model = anchor.and_then(|anchor| self.find.model(&[], anchor));
             let report = model.map(|mut model| {
+                let summary = crate::ui::find::bar::Summary {
+                    count,
+                    active_label: label,
+                    pending: self.find_job.started,
+                };
                 model.clear_scrollbar =
                     self.painted_diff_mode() != DiffMode::Split || model.place == FindPlace::Right;
-                ui.push_id(model.place, |ui| crate::ui::find::show(ui, &model))
-                    .inner
+                ui.push_id(model.place, |ui| {
+                    crate::ui::find::bar::show_summary(ui, &model, summary)
+                })
+                .inner
             });
-            (report.unwrap_or_default(), matches.len())
+            (report.unwrap_or_default(), count)
         };
+        if !report.events.is_empty() {
+            ui.ctx().request_repaint();
+        }
+        if self.find_job.started.is_some() {
+            report.events.retain(|event| {
+                if matches!(event, crate::ui::find::FindEvent::Step { .. }) {
+                    self.find_job.steps.push(event.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         self.find.on_report(&report, count);
     }
 
@@ -184,7 +263,9 @@ impl crate::ui::ReviewApp {
         &mut self,
     ) -> (Option<usize>, Option<crate::ui::find::FindAnchor>) {
         if !self.ensure_find_cache() {
-            self.find.clamp_cursor(0);
+            if self.find_job.started.is_none() {
+                self.find.clamp_cursor(0);
+            }
             return (None, None);
         }
         let hits = self
@@ -208,6 +289,7 @@ impl crate::ui::ReviewApp {
 }
 
 /// Matches and captured line labels on the side the bar is open on. Split view drops the other pane.
+#[cfg(test)]
 fn search_on_side(
     center: &Center,
     mode: DiffMode,
@@ -419,6 +501,40 @@ mod tests {
         }
     }
 
+    fn wait(app: &mut crate::ui::ReviewApp) {
+        let start = std::time::Instant::now();
+        while !app.ensure_find_cache() {
+            app.poll_find();
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_pending_query_cannot_replace_a_newer_result() {
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "lib.rs",
+            "alpha beta beta",
+        ));
+        app.find.on_action(&FindAction::Open {
+            place: FindPlace::Single,
+            selection: Some("alpha".into()),
+        });
+        assert!(!app.ensure_find_cache());
+        app.find_job.started =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(1));
+        assert!(!app.ensure_find_cache());
+        assert!(app.find_job.worker.is_some());
+        app.find.on_event(&FindEvent::Query("beta".into()), 0);
+        wait(&mut app);
+        let cache = app.find_cache.expect("cached");
+        assert_eq!(cache.key.query, "beta");
+        assert_eq!(cache.matches.hits.len(), 2);
+    }
+
     #[test]
     fn find_cache_reuses_results_across_frames_and_invalidates_on_input_change() {
         let diff_a = "\
@@ -457,8 +573,7 @@ mod tests {
             selection: Some("alpha".to_owned()),
         });
         app.sync_find_view();
-        assert!(app.ensure_find_cache());
-        let _ = app.prepare_find_scroll();
+        wait(&mut app);
         assert_eq!(app.find_recomputes, 1);
 
         let expected_unified = app.find_cache.as_ref().expect("cached").matches.hits.len();
@@ -466,14 +581,13 @@ mod tests {
 
         for _ in 0..5 {
             app.sync_find_view();
-            assert!(app.ensure_find_cache());
-            let _ = app.prepare_find_scroll();
+            wait(&mut app);
         }
         assert_eq!(app.find_recomputes, 1);
 
         // Case-sensitivity toggle invalidates cache once.
         app.find.on_event(&FindEvent::Case(true), expected_unified);
-        let _ = app.prepare_find_scroll();
+        wait(&mut app);
         assert_eq!(app.find_recomputes, 2);
         assert_eq!(
             app.find_cache.as_ref().expect("cached").matches.hits.len(),
@@ -482,7 +596,7 @@ mod tests {
 
         // Query edit invalidates cache once.
         app.find.on_event(&FindEvent::Query("Alpha".to_owned()), 2);
-        let _ = app.prepare_find_scroll();
+        wait(&mut app);
         assert_eq!(app.find_recomputes, 3);
         assert_eq!(
             app.find_cache.as_ref().expect("cached").matches.hits.len(),
@@ -496,7 +610,7 @@ mod tests {
             place: FindPlace::Left,
             selection: Some("left".to_owned()),
         });
-        let _ = app.prepare_find_scroll();
+        wait(&mut app);
         assert_eq!(app.find_recomputes, 4);
         assert_eq!(
             app.find_cache.as_ref().expect("cached").matches.hits.len(),
@@ -506,7 +620,7 @@ mod tests {
             place: FindPlace::Right,
             selection: Some("left".to_owned()),
         });
-        let _ = app.prepare_find_scroll();
+        wait(&mut app);
         assert_eq!(app.find_recomputes, 5);
         assert_eq!(
             app.find_cache.as_ref().expect("cached").matches.hits.len(),
@@ -520,10 +634,10 @@ mod tests {
             place: FindPlace::Single,
             selection: Some("alpha".to_owned()),
         });
-        let _ = app.prepare_find_scroll();
+        wait(&mut app);
         let before_reload = app.find_recomputes;
         app.session.as_mut().expect("session").center = diff(diff_b);
-        let _ = app.prepare_find_scroll();
+        wait(&mut app);
         assert_eq!(app.find_recomputes, before_reload + 1);
         assert_eq!(
             app.find_cache.as_ref().expect("cached").matches.hits.len(),
