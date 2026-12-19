@@ -669,16 +669,6 @@ struct HighlightWait {
     rx: mpsc::Receiver<HighlightDone>,
 }
 
-struct HighlightJob {
-    generation: u64,
-    root: PathBuf,
-    path: String,
-    base: String,
-    review: String,
-    three_dot: bool,
-    file_lines: Option<std::sync::Arc<[String]>>,
-}
-
 struct HighlightDone {
     generation: u64,
     path: String,
@@ -698,16 +688,6 @@ struct FileHighlights {
 struct ScopeWait {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rx: mpsc::Receiver<ScopeDone>,
-}
-
-struct ScopeJob {
-    generation: u64,
-    root: PathBuf,
-    path: String,
-    base: String,
-    review: String,
-    three_dot: bool,
-    file_lines: Option<std::sync::Arc<[String]>>,
 }
 
 struct ScopeDone {

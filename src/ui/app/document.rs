@@ -9,11 +9,38 @@ use super::jobs::wake_ui;
 use crate::ui::Center;
 use crate::ui::FileHighlights;
 use crate::ui::HighlightDone;
-use crate::ui::HighlightJob;
 use crate::ui::HighlightWait;
 use crate::ui::ScopeDone;
-use crate::ui::ScopeJob;
 use crate::ui::ScopeWait;
+
+struct DocumentJob {
+    generation: u64,
+    root: std::path::PathBuf,
+    path: String,
+    base: String,
+    review: String,
+    three_dot: bool,
+    file_lines: Option<Arc<[String]>>,
+}
+
+impl DocumentJob {
+    fn from_session(session: &crate::ui::Session, generation: u64) -> Option<Self> {
+        let (path, file_lines) = match &session.center {
+            Center::None => return None,
+            Center::Diff { path, .. } => (path, None),
+            Center::File { path, lines, .. } => (path, Some(Arc::clone(lines))),
+        };
+        Some(Self {
+            generation,
+            root: session.root.clone(),
+            path: path.clone(),
+            base: session.diff_base.clone(),
+            review: session.diff_review.clone(),
+            three_dot: session.three_dot,
+            file_lines,
+        })
+    }
+}
 
 fn join_lines(lines: &[String]) -> String {
     let mut out = String::new();
@@ -26,7 +53,7 @@ fn join_lines(lines: &[String]) -> String {
     out
 }
 
-fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<HighlightDone> {
+fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone> {
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -91,7 +118,7 @@ fn run_highlight(job: HighlightJob, cancel: &AtomicBool) -> Option<HighlightDone
     })
 }
 
-fn run_scopes(job: ScopeJob, cancel: &AtomicBool) -> Option<ScopeDone> {
+fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -186,7 +213,7 @@ impl crate::ui::ReviewApp {
         self.highlight_generation = self.highlight_generation.saturating_add(1);
     }
 
-    pub(super) fn store_highlight(&mut self, done: HighlightDone) {
+    fn store_highlight(&mut self, done: HighlightDone) {
         if done.generation != self.highlight_generation {
             return;
         }
@@ -217,7 +244,7 @@ impl crate::ui::ReviewApp {
         self.sync_minimap();
     }
 
-    pub(super) fn cancel_minimap(&mut self) {
+    fn cancel_minimap(&mut self) {
         if let Some(wait) = self.minimap_wait.take() {
             wait.cancel.store(true, Ordering::Relaxed);
         }
@@ -474,7 +501,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn store_scopes(&mut self, done: ScopeDone) {
+    fn store_scopes(&mut self, done: ScopeDone) {
         if done.generation != self.scope_generation {
             return;
         }
@@ -503,12 +530,11 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn start_scopes(&mut self) {
+    fn start_scopes(&mut self) {
         self.stop_scope_scan();
-        let Some(mut job) = self.prepare_scopes() else {
+        let Some(job) = self.prepare_scopes() else {
             return;
         };
-        job.generation = self.scope_generation;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
@@ -531,45 +557,23 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn prepare_scopes(&self) -> Option<ScopeJob> {
+    fn prepare_scopes(&self) -> Option<DocumentJob> {
         let session = self.session.as_ref()?;
-        match &session.center {
-            Center::Diff { path, .. } => Some(ScopeJob {
-                generation: 0,
-                root: session.root.clone(),
-                path: path.clone(),
-                base: session.diff_base.clone(),
-                review: session.diff_review.clone(),
-                three_dot: session.three_dot,
-                file_lines: None,
-            }),
-            Center::File { path, lines, .. } if !lines.is_empty() => Some(ScopeJob {
-                generation: 0,
-                root: session.root.clone(),
-                path: path.clone(),
-                base: session.diff_base.clone(),
-                review: session.diff_review.clone(),
-                three_dot: session.three_dot,
-                file_lines: Some(Arc::clone(lines)),
-            }),
-            Center::None | Center::File { .. } => None,
+        if matches!(&session.center, Center::File { lines, .. } if lines.is_empty()) {
+            return None;
         }
+        DocumentJob::from_session(session, self.scope_generation)
     }
 
     pub(super) fn start_highlight(&mut self) {
         self.cancel_highlight();
         self.start_scopes();
-        let prepared = self.prepare_highlight();
-        let Some(mut job) = prepared else {
-            if let Some(session) = &mut self.session {
-                session.highlights = None;
-            }
-            return;
-        };
         if let Some(session) = &mut self.session {
             session.highlights = None;
         }
-        job.generation = self.highlight_generation;
+        let Some(job) = self.prepare_highlight() else {
+            return;
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
@@ -592,36 +596,19 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn prepare_highlight(&self) -> Option<HighlightJob> {
+    fn prepare_highlight(&self) -> Option<DocumentJob> {
         let session = self.session.as_ref()?;
-        match &session.center {
-            Center::Diff { path, .. } if crate::highlight::can_highlight(path) => {
-                Some(HighlightJob {
-                    generation: 0,
-                    root: session.root.clone(),
-                    path: path.clone(),
-                    base: session.diff_base.clone(),
-                    review: session.diff_review.clone(),
-                    three_dot: session.three_dot,
-                    file_lines: None,
-                })
-            }
+        if matches!(
+            session.center,
             Center::File {
-                path,
-                lines,
-                truncated,
+                truncated: true,
                 ..
-            } if !truncated && crate::highlight::can_highlight(path) => Some(HighlightJob {
-                generation: 0,
-                root: session.root.clone(),
-                path: path.clone(),
-                base: session.diff_base.clone(),
-                review: session.diff_review.clone(),
-                three_dot: session.three_dot,
-                file_lines: Some(Arc::clone(lines)),
-            }),
-            Center::None | Center::Diff { .. } | Center::File { .. } => None,
+            }
+        ) {
+            return None;
         }
+        DocumentJob::from_session(session, self.highlight_generation)
+            .filter(|job| crate::highlight::can_highlight(&job.path))
     }
 }
 
@@ -634,29 +621,16 @@ mod tests {
     use crate::git::DiffRange;
     use crate::test_support::TempDir;
     use crate::test_support::git;
-    use crate::ui::HighlightJob;
-    use crate::ui::ScopeJob;
 
+    use super::DocumentJob;
     use super::run_highlight;
 
     const BASE: &str = "fn shared() {}\n";
     const MAIN_TIP: &str = "fn shared() {}\nfn main_only() {}\nfn more() {}\n";
     const FEATURE: &str = "fn shared() {}\nfn feature() {}\n";
 
-    fn job(root: &Path, range: DiffRange, file_lines: Option<Arc<[String]>>) -> HighlightJob {
-        HighlightJob {
-            generation: 7,
-            root: root.to_path_buf(),
-            path: "lib.rs".to_owned(),
-            base: "main".to_owned(),
-            review: "feature".to_owned(),
-            three_dot: matches!(range, DiffRange::ThreeDot),
-            file_lines,
-        }
-    }
-
-    fn scope_job(root: &Path, range: DiffRange, file_lines: Option<Arc<[String]>>) -> ScopeJob {
-        ScopeJob {
+    fn job(root: &Path, range: DiffRange, file_lines: Option<Arc<[String]>>) -> DocumentJob {
+        DocumentJob {
             generation: 7,
             root: root.to_path_buf(),
             path: "lib.rs".to_owned(),
@@ -730,7 +704,7 @@ mod tests {
 
         let temp = diverged();
         let cancel = AtomicBool::new(false);
-        let done = super::run_scopes(scope_job(&temp, DiffRange::ThreeDot, None), &cancel)
+        let done = super::run_scopes(job(&temp, DiffRange::ThreeDot, None), &cancel)
             .expect("un-cancelled scope scan completes");
         assert!(
             done.scopes
@@ -758,7 +732,7 @@ mod tests {
             "}".to_owned(),
             "}".to_owned(),
         ]);
-        let mut cpp = scope_job(&temp, DiffRange::ThreeDot, Some(Arc::clone(&lines)));
+        let mut cpp = job(&temp, DiffRange::ThreeDot, Some(Arc::clone(&lines)));
         cpp.path = "widget.cpp".to_owned();
         let scanned = super::run_scopes(cpp, &cancel).expect("cpp scopes");
         assert!(
