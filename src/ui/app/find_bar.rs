@@ -1,6 +1,5 @@
 //! Glue between the find bar model and the open diff or file.
 
-#[cfg(test)]
 use crate::ui::Center;
 use crate::ui::DiffMode;
 use crate::ui::FindCache;
@@ -108,10 +107,14 @@ impl crate::ui::ReviewApp {
         let center = session.center.clone();
         let generation = job.generation;
         match Worker::start("reviewable-find", ctx, move |cancel| {
-            let cells = painted_cells(&center, key.mode)
-                .take_while(|_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
-                .filter(|cell| key.mode != DiffMode::Split || cell.1 == key.place.side());
-            let matches = crate::ui::find::search_with_lines(cells, &key.query, key.case);
+            let matches = search_cancellable(
+                &center,
+                key.mode,
+                &key.query,
+                key.case,
+                key.place.side(),
+                cancel,
+            );
             (generation, FindCache { key, matches })
         }) {
             Ok(worker) => job.worker = Some(worker),
@@ -302,9 +305,28 @@ fn search_on_side(
     case: CaseMatching,
     side: u8,
 ) -> SearchMatches {
+    search_cancellable(
+        center,
+        mode,
+        query,
+        case,
+        side,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+}
+
+fn search_cancellable(
+    center: &Center,
+    mode: DiffMode,
+    query: &str,
+    case: CaseMatching,
+    side: u8,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> SearchMatches {
     let side = u8::from(side == 1);
-    let cells =
-        painted_cells(center, mode).filter(|cell| mode != DiffMode::Split || cell.1 == side);
+    let cells = painted_cells(center, mode)
+        .take_while(|_| !cancel.load(std::sync::atomic::Ordering::Relaxed))
+        .filter(|cell| mode != DiffMode::Split || cell.1 == side);
     crate::ui::find::search_with_lines(cells, query, case)
 }
 
@@ -504,6 +526,29 @@ mod tests {
                 line_at(&center, mode, hit.row, hit.side)
             );
         }
+    }
+
+    #[test]
+    #[ignore = "manual performance baseline"]
+    fn perf_find_100k() {
+        let center = Center::file(
+            "large.rs".into(),
+            vec!["let value = value + 1;".to_owned(); 100_000],
+            crate::ui::FileExtent::Full,
+        );
+        crate::test_support::measure(
+            "find_100k",
+            || {
+                search_on_side(
+                    &center,
+                    DiffMode::Unified,
+                    "value",
+                    CaseMatching::Insensitive,
+                    0,
+                )
+            },
+            |matches| assert_eq!(matches.hits.len(), 200_000),
+        );
     }
 
     fn wait(app: &mut crate::ui::ReviewApp) {
