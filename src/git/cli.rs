@@ -309,6 +309,41 @@ pub(super) fn file_diff(
     Ok(cap_diff(text))
 }
 
+pub(super) fn revision_has_file(
+    root: &Path,
+    rev: &str,
+    names: &[&str],
+    skip_dir: fn(&str) -> bool,
+) -> Result<bool, GitError> {
+    let bytes = run(root, &["ls-tree", "-r", "-z", rev])?;
+    for record in bytes.split(|byte| *byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let mode = record
+            .get(..6)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .unwrap_or("");
+        if mode == "120000" {
+            continue;
+        }
+        let Ok(path) = std::str::from_utf8(&record[tab + 1..]) else {
+            continue;
+        };
+        let mut parts = path.split('/');
+        let Some(file) = parts.next_back() else {
+            continue;
+        };
+        if names.contains(&file) && parts.all(|dir| !skip_dir(dir)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
     if is_empty_tree(rev) {
         return Ok(None);
