@@ -23,18 +23,19 @@ applied their coordinates to the review. In the review, line 611 of
    retained obsolete sites when a provider returned fewer answers.
 3. **Missing Rust uses.** The three reported positions are type annotations.
    In expressions such as `crate::ui::OpenKind::Reconcile`, the grammar emits
-   an identifier for the qualifier. The syntax resolver now checks the
+   an identifier for the qualifier. The proposed syntax resolver checks the
    enclosing module and enum variant before assigning the type reference.
    Ambiguous paths and unsupported import aliases can still require a provider.
 4. **Repeated work.** Recompiling the same grammar queries for every file
    makes even warm indexes expensive. Compiled queries can be shared across
    repositories. Resolved references cannot.
 
-The baseline includes #78–#79 and the merged #80–#88 refactor stack. This
-implementation builds on #75 at `603c388`, including its trust prompt, server
-discovery, readiness protocol and stub servers.
+The baseline at `936c560` includes #78, #79, #80, #81 and #83 through #88.
+Swift support from #75 merged at `7923181` with branch tip `603c388`.
+The rollout below reuses its trust prompt, server discovery, readiness
+protocol and stub servers.
 
-## Source ownership
+## Proposed source ownership
 
 | Consumer | Input |
 | --- | --- |
@@ -62,7 +63,7 @@ There is no filesystem watcher. Reopening a changed file checks its content
 against the worktree index. A change confined to another file can require
 an explicit refresh.
 
-A visit keeps the side, source path, commit or worktree blob identity, line,
+Indexed definitions, references and call-site visits keep the side, source path, commit or worktree blob identity, line,
 character span and expected text. Restore validates the loaded destination
 before replacing the editor. A missing or changed destination fails the
 visit and preserves the previous view. Before-side navigation opens split
@@ -70,7 +71,9 @@ view so a removed target is visible.
 
 ## Cache and resource policy
 
-The active comparison retains up to two resolved indexes. Opening a plain
+The active comparison covers two source snapshots. Semantic enrichment
+keeps the current syntax index for immediate trust revocation. Workers can
+also hold transient copies while constructing a new graph. Opening a plain
 file selects a worktree index. No index is created for every branch or every
 history entry. The existing format-versioned blob cache shares extraction by
 grammar and content. Unchanged paths with matching blob IDs and grammars also
@@ -101,8 +104,12 @@ a server. Rust adds a module walk, receiver types and enum qualification.
 Swift and Rust can request semantic enrichment of the current index.
 
 Trust permits execution. It does not establish compatibility or readiness.
-The provider worker checks sources and build inputs against the checkout
-before and after a run. A missing, incompatible, cancelled or untrusted
+The provider worker checks indexed sources for its language and known build
+inputs such as Cargo.lock and Package.resolved against the checkout before
+and after a successful run. External dependencies and transitive build state
+remain outside this check. Only a unique indexed declaration matching the
+target path, name and line can receive a link. Same-line overloads may
+remain unresolved. A missing, incompatible, cancelled or untrusted
 provider leaves syntax available. Rust and Swift can finish independently.
 Each publication replaces the provider's own links, including empty results.
 The session generation, root, active revision and trust guard installation.
