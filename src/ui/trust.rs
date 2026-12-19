@@ -28,8 +28,9 @@ pub(in crate::ui) const SYNTAX_ONLY: &str = "Syntax only";
 pub(in crate::ui) const USE_SYNTAX_ONLY: &str = "Use syntax only";
 pub(in crate::ui) const SYNTAX_STATUS: &str = "Trust status: Syntax only";
 pub(in crate::ui) const TRUSTED_STATUS: &str = "Trust status: Trusted";
-pub(in crate::ui) const NO_SWIFT_BUILD: &str = "SourceKit-LSP was not started.";
-pub(in crate::ui) const NO_SWIFT_BUILD_DETAIL: &str = "Indexing needs Package.swift, buildServer.json, or compile_commands.json. File names still work.";
+pub(in crate::ui) const NO_SWIFT_BUILD: &str =
+    "No Package.swift, buildServer.json, or compile_commands.json.";
+pub(in crate::ui) const NO_SWIFT_BUILD_DETAIL: &str = "SourceKit-LSP starts only when the repository has one of those files. Installing the Swift toolchain does not start it by itself. File names still work.";
 pub(in crate::ui) const NO_SWIFT_LINKS: &str =
     "SourceKit-LSP did not resolve names. File names still work.";
 

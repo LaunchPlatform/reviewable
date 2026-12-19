@@ -2319,7 +2319,7 @@ mod status_bar_about_tests {
     }
 
     #[test]
-    fn trusted_swift_without_a_build_description_says_the_server_was_not_started() {
+    fn trusted_swift_without_a_build_description_names_the_missing_files() {
         let dir = crate::test_support::TempDir::with_files(
             "ui-swift-no-build",
             &[("main.swift", "func ping() {}\n")],
@@ -2345,6 +2345,12 @@ mod status_bar_about_tests {
         );
         assert!(
             painted.contains(&crate::ui::trust::NO_SWIFT_BUILD),
+            "{painted:?}"
+        );
+        assert!(
+            painted
+                .iter()
+                .all(|text| !text.contains("sourcekit-lsp was not found")),
             "{painted:?}"
         );
     }
