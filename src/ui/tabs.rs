@@ -676,14 +676,14 @@ mod tests {
         let highlight = Arc::new(AtomicBool::new(false));
         let scope = Arc::new(AtomicBool::new(false));
         let minimap = Arc::new(AtomicBool::new(false));
-        app.highlight_wait = Some(crate::ui::HighlightWait {
-            cancel: Arc::clone(&highlight),
-            rx: mpsc::channel().1,
-        });
-        app.scope_wait = Some(crate::ui::ScopeWait {
-            cancel: Arc::clone(&scope),
-            rx: mpsc::channel().1,
-        });
+        app.highlight_wait = Some(crate::ui::HighlightWait::fixture(
+            Arc::clone(&highlight),
+            mpsc::channel().1,
+        ));
+        app.scope_wait = Some(crate::ui::ScopeWait::fixture(
+            Arc::clone(&scope),
+            mpsc::channel().1,
+        ));
         app.minimap_wait = Some(crate::ui::MinimapWait {
             generation: app.minimap_generation,
             progress_visible: false,

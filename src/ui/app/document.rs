@@ -180,22 +180,9 @@ fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
 
 impl crate::ui::ReviewApp {
     pub(super) fn poll_highlight(&mut self, ctx: &egui::Context) {
-        let received = {
-            let Some(wait) = &self.highlight_wait else {
-                return;
-            };
-            wait.rx.try_recv()
-        };
-        match received {
-            Ok(done) => {
-                self.highlight_wait = None;
-                self.store_highlight(done);
-                ctx.request_repaint();
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.highlight_wait = None;
-            }
+        if let Some(Ok(Some(done))) = HighlightWait::poll(&mut self.highlight_wait) {
+            self.store_highlight(done);
+            ctx.request_repaint();
         }
     }
 
@@ -206,9 +193,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn cancel_highlight(&mut self) {
-        if let Some(wait) = self.highlight_wait.take() {
-            wait.cancel.store(true, Ordering::Relaxed);
-        }
+        self.highlight_wait = None;
         self.highlight_generation = self.highlight_generation.saturating_add(1);
     }
 
@@ -471,29 +456,14 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn poll_scopes(&mut self, ctx: &egui::Context) {
-        let received = {
-            let Some(wait) = &self.scope_wait else {
-                return;
-            };
-            wait.rx.try_recv()
-        };
-        match received {
-            Ok(done) => {
-                self.scope_wait = None;
-                self.store_scopes(done);
-                ctx.request_repaint();
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.scope_wait = None;
-            }
+        if let Some(Ok(Some(done))) = ScopeWait::poll(&mut self.scope_wait) {
+            self.store_scopes(done);
+            ctx.request_repaint();
         }
     }
 
     fn stop_scope_scan(&mut self) {
-        if let Some(wait) = self.scope_wait.take() {
-            wait.cancel.store(true, Ordering::Relaxed);
-        }
+        self.scope_wait = None;
         self.scope_generation = self.scope_generation.saturating_add(1);
         if let Some(session) = &mut self.session {
             session.scope_cache = None;
@@ -534,21 +504,13 @@ impl crate::ui::ReviewApp {
         let Some(job) = self.prepare_scopes() else {
             return;
         };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let worker_cancel = Arc::clone(&cancel);
-        let (tx, rx) = mpsc::channel();
         let notify = Arc::clone(&self.repaint_ctx);
-        match std::thread::Builder::new()
-            .name("reviewable-scopes".to_owned())
-            .spawn(move || {
-                if let Some(done) = run_scopes(job, &worker_cancel) {
-                    let _ = tx.send(done);
-                }
-                wake_ui(&notify);
-            }) {
-            Ok(_) => {
-                self.scope_wait = Some(ScopeWait { cancel, rx });
-            }
+        match ScopeWait::spawn(
+            "reviewable-scopes",
+            move || wake_ui(&notify),
+            move |cancel| run_scopes(job, cancel),
+        ) {
+            Ok(wait) => self.scope_wait = Some(wait),
             Err(err) => {
                 self.scope_wait = None;
                 self.error = Some(format!("Could not start scope scan: {err}"));
@@ -573,21 +535,13 @@ impl crate::ui::ReviewApp {
         let Some(job) = self.prepare_highlight() else {
             return;
         };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let worker_cancel = Arc::clone(&cancel);
-        let (tx, rx) = mpsc::channel();
         let notify = Arc::clone(&self.repaint_ctx);
-        match std::thread::Builder::new()
-            .name("reviewable-highlight".to_owned())
-            .spawn(move || {
-                if let Some(done) = run_highlight(job, &worker_cancel) {
-                    let _ = tx.send(done);
-                }
-                wake_ui(&notify);
-            }) {
-            Ok(_) => {
-                self.highlight_wait = Some(HighlightWait { cancel, rx });
-            }
+        match HighlightWait::spawn(
+            "reviewable-highlight",
+            move || wake_ui(&notify),
+            move |cancel| run_highlight(job, cancel),
+        ) {
+            Ok(wait) => self.highlight_wait = Some(wait),
             Err(err) => {
                 self.highlight_wait = None;
                 self.error = Some(format!("Could not start highlighting: {err}"));
