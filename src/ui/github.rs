@@ -222,24 +222,20 @@ fn repositories(ui: &mut egui::Ui, state: &View, access: &[Access]) {
     if access.iter().all(|a| a.repos.is_empty()) {
         ui.label("No repositories available. Select repositories on GitHub or ask your organization owner to approve access, then refresh.");
     }
-    egui::ScrollArea::vertical()
-        .max_height(190.)
-        .show(ui, |ui| {
-            for installation in access {
-                ui.horizontal_wrapped(|ui| {
-                    identity(
-                        ui,
-                        state,
-                        &installation.owner,
-                        installation.avatar_url.as_ref(),
-                        Identity::Owner,
-                    );
-                });
-                for repo in &installation.repos {
-                    ui.hyperlink_to(repo, format!("https://github.com/{repo}"));
-                }
-            }
+    for installation in access {
+        ui.horizontal_wrapped(|ui| {
+            identity(
+                ui,
+                state,
+                &installation.owner,
+                installation.avatar_url.as_ref(),
+                Identity::Owner,
+            );
         });
+        for repo in &installation.repos {
+            ui.hyperlink_to(repo, format!("https://github.com/{repo}"));
+        }
+    }
 }
 
 fn actions(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
@@ -333,6 +329,55 @@ fn actions(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
 mod tests {
     use super::{View, show};
     use crate::github::Access;
+
+    #[test]
+    fn repositories_fit_above_actions_in_a_short_window() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let state = View {
+            login: Some("octocat".into()),
+            access: Some(vec![Access {
+                owner: "example".into(),
+                avatar_url: None,
+                repos: vec!["example/first".into(), "example/last".into()],
+            }]),
+            ..View::default()
+        };
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(820., 600.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = show(ui, &state);
+            },
+        );
+        output.textures_delta.clear();
+        let bounds = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| {
+                    if let egui::Shape::Text(t) = &shape.shape
+                        && t.galley.text() == label
+                    {
+                        let rect = t.galley.rect.translate(t.pos.to_vec2());
+                        assert!(
+                            shape.clip_rect.contains_rect(rect),
+                            "{label} clipped by {:?}",
+                            shape.clip_rect
+                        );
+                        return Some(rect);
+                    }
+                    None
+                })
+                .unwrap_or_else(|| panic!("missing {label}"))
+        };
+        assert!(bounds("example/last").bottom() < bounds("Select repositories").top());
+    }
 
     #[test]
     fn github_page_has_readable_controls_at_narrow_and_wide_widths() {
