@@ -318,10 +318,29 @@ fn format_index_progress(progress: crate::symbols::IndexProgress) -> (String, Op
 }
 
 fn format_analysis_progress(progress: crate::analysis::AnalysisProgress) -> (String, Option<f32>) {
+    let swift = progress.analyzer == crate::analysis::AnalyzerKind::Swift;
     match progress.stage {
-        crate::analysis::AnalysisStage::Locating => ("Finding rust-analyzer…".to_owned(), None),
-        crate::analysis::AnalysisStage::Starting => ("Starting rust-analyzer…".to_owned(), None),
-        crate::analysis::AnalysisStage::LoadingWorkspace => ("Loading workspace…".to_owned(), None),
+        crate::analysis::AnalysisStage::Locating => {
+            if swift {
+                ("Finding sourcekit-lsp…".to_owned(), None)
+            } else {
+                ("Finding rust-analyzer…".to_owned(), None)
+            }
+        }
+        crate::analysis::AnalysisStage::Starting => {
+            if swift {
+                ("Starting sourcekit-lsp…".to_owned(), None)
+            } else {
+                ("Starting rust-analyzer…".to_owned(), None)
+            }
+        }
+        crate::analysis::AnalysisStage::LoadingWorkspace => {
+            if swift {
+                ("Indexing Swift…".to_owned(), None)
+            } else {
+                ("Loading workspace…".to_owned(), None)
+            }
+        }
         crate::analysis::AnalysisStage::Querying => {
             let total = progress.total.unwrap_or(0);
             if total > 0 {
@@ -370,6 +389,92 @@ fn run_trust_persist_worker(
             result,
         });
         wake_ui(&current.notify);
+    }
+}
+
+struct AnalysisJob<'a> {
+    root: &'a std::path::Path,
+    start_rust: bool,
+    start_swift: bool,
+    rust_files: &'a [(String, String)],
+    rust_queries: &'a [crate::symbols::AnalysisQuery],
+    swift_files: &'a [(String, String)],
+    swift_queries: &'a [crate::symbols::AnalysisQuery],
+    cancel: &'a AtomicBool,
+    tx: &'a mpsc::Sender<crate::ui::AnalysisUpdate>,
+    notify: &'a Arc<OnceLock<egui::Context>>,
+}
+
+fn run_trusted_analysis(job: &AnalysisJob<'_>) -> crate::analysis::AnalysisOutcome {
+    let mut links = Vec::new();
+    let mut notes = Vec::new();
+    if job.start_rust {
+        match crate::analysis::index_with_rust_analyzer_with_progress(
+            job.root,
+            job.rust_files,
+            job.rust_queries,
+            job.cancel,
+            |progress| {
+                let _ = job.tx.send(crate::ui::AnalysisUpdate::Progress(progress));
+                wake_ui(job.notify);
+            },
+        ) {
+            crate::analysis::AnalysisOutcome::Ready(found) => links.extend(found),
+            crate::analysis::AnalysisOutcome::ReadyNote { links: found, note } => {
+                links.extend(found);
+                notes.push(note);
+            }
+            crate::analysis::AnalysisOutcome::Cancelled => {
+                return crate::analysis::AnalysisOutcome::Cancelled;
+            }
+            crate::analysis::AnalysisOutcome::Failed(message) => notes.push(message),
+        }
+    }
+    if job.cancel.load(Ordering::Relaxed) {
+        return crate::analysis::AnalysisOutcome::Cancelled;
+    }
+    if job.start_swift {
+        match crate::sourcekit::index_with_sourcekit_with_progress(
+            job.root,
+            job.swift_files,
+            job.swift_queries,
+            job.cancel,
+            |progress| {
+                let _ = job.tx.send(crate::ui::AnalysisUpdate::Progress(progress));
+                wake_ui(job.notify);
+            },
+        ) {
+            crate::analysis::AnalysisOutcome::Ready(found) => links.extend(found),
+            crate::analysis::AnalysisOutcome::ReadyNote { links: found, note } => {
+                links.extend(found);
+                notes.push(note);
+            }
+            crate::analysis::AnalysisOutcome::Cancelled => {
+                return crate::analysis::AnalysisOutcome::Cancelled;
+            }
+            crate::analysis::AnalysisOutcome::Failed(message) => notes.push(message),
+        }
+    }
+    if job.cancel.load(Ordering::Relaxed) {
+        return crate::analysis::AnalysisOutcome::Cancelled;
+    }
+    if notes.is_empty() {
+        crate::analysis::AnalysisOutcome::Ready(links)
+    } else if links.is_empty() {
+        crate::analysis::AnalysisOutcome::Failed(notes.join(" "))
+    } else {
+        crate::analysis::AnalysisOutcome::ReadyNote {
+            links,
+            note: notes.join(" "),
+        }
+    }
+}
+
+fn apply_semantic_links(app: &mut crate::ui::ReviewApp, links: Vec<crate::symbols::SemanticLink>) {
+    if let Some(session) = &mut app.session {
+        session.index.set_semantic(links);
+        crate::ui::explain::refresh_call_paths(&mut session.explain, &session.index);
+        crate::ui::explain::refresh_references(&mut session.explain, &session.index);
     }
 }
 
@@ -1129,31 +1234,49 @@ impl crate::ui::ReviewApp {
         let Some(session) = &self.session else {
             return;
         };
-        let queries = session.index.semantic_queries().to_vec();
-        let files = session.index.rust_sources();
+        let rust_queries = session.index.semantic_queries().to_vec();
+        let rust_files = session.index.rust_sources();
+        let swift_queries = session.index.swift_queries().to_vec();
+        let start_rust = !rust_files.is_empty();
+        let start_swift = session.swift_build_description
+            == crate::ui::trust::SwiftBuildDescription::Present
+            && session.index.has_swift_sources();
+        if !start_rust && !start_swift {
+            return;
+        }
+        let swift_files = if start_swift {
+            session.index.swift_sources()
+        } else {
+            Vec::new()
+        };
         let root = session.root.clone();
         self.analysis_generation = self.analysis_generation.saturating_add(1);
         let generation = self.analysis_generation;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
-        "Finding rust-analyzer…".clone_into(&mut self.analysis_note);
+        let initial = if start_rust {
+            "Finding rust-analyzer…"
+        } else {
+            "Finding sourcekit-lsp…"
+        };
+        initial.clone_into(&mut self.analysis_note);
         let (tx, rx) = mpsc::channel();
         let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
-            .name("reviewable-rust-analyzer".to_owned())
+            .name("reviewable-analysis".to_owned())
             .spawn(move || {
-                let progress_tx = tx.clone();
-                let progress_notify = Arc::clone(&notify);
-                let outcome = crate::analysis::index_with_rust_analyzer_with_progress(
-                    &root,
-                    &files,
-                    &queries,
-                    &worker_cancel,
-                    |progress| {
-                        let _ = progress_tx.send(crate::ui::AnalysisUpdate::Progress(progress));
-                        wake_ui(&progress_notify);
-                    },
-                );
+                let outcome = run_trusted_analysis(&AnalysisJob {
+                    root: &root,
+                    start_rust,
+                    start_swift,
+                    rust_files: &rust_files,
+                    rust_queries: &rust_queries,
+                    swift_files: &swift_files,
+                    swift_queries: &swift_queries,
+                    cancel: &worker_cancel,
+                    tx: &tx,
+                    notify: &notify,
+                });
                 let _ = tx.send(crate::ui::AnalysisUpdate::Done(outcome));
                 wake_ui(&notify);
             }) {
@@ -1161,7 +1284,7 @@ impl crate::ui::ReviewApp {
                 self.analysis_wait = Some(crate::ui::AnalysisWait {
                     generation,
                     started_at: std::time::Instant::now(),
-                    detail: "Finding rust-analyzer…".to_owned(),
+                    detail: initial.to_owned(),
                     fraction: None,
                     cancel,
                     rx,
@@ -1213,18 +1336,12 @@ impl crate::ui::ReviewApp {
                     }
                     match outcome {
                         crate::analysis::AnalysisOutcome::Ready(links) => {
-                            if let Some(session) = &mut self.session {
-                                session.index.set_semantic(links);
-                                super::super::explain::refresh_call_paths(
-                                    &mut session.explain,
-                                    &session.index,
-                                );
-                                super::super::explain::refresh_references(
-                                    &mut session.explain,
-                                    &session.index,
-                                );
-                            }
+                            apply_semantic_links(self, links);
                             self.analysis_note.clear();
+                        }
+                        crate::analysis::AnalysisOutcome::ReadyNote { links, note } => {
+                            apply_semantic_links(self, links);
+                            self.analysis_note = note;
                         }
                         crate::analysis::AnalysisOutcome::Cancelled => {
                             self.analysis_note.clear();
@@ -2107,6 +2224,186 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(local.join("file.txt")).unwrap(),
             "one\n"
+        );
+    }
+
+    #[test]
+    fn trusted_swift_package_without_sourcekit_shows_the_missing_server_sentence() {
+        use std::time::Duration;
+        use std::time::Instant;
+
+        use crate::analysis::TrustChoice;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files(
+            "sk-missing",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                ("Sources/Demo/main.swift", "func ping() {}\n"),
+            ],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "Sources/Demo/main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
+        app.session = Some(session);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        if crate::sourcekit::resolve_sourcekit_on_host(&cancel).is_some() {
+            return;
+        }
+        app.maybe_start_analysis();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while app.analysis_wait.is_some() {
+            app.poll_analysis(&ctx);
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            app.analysis_note.contains("was not found"),
+            "missing server note: {}",
+            app.analysis_note
+        );
+        assert!(
+            app.analysis_note.contains("File names still work"),
+            "{}",
+            app.analysis_note
+        );
+        assert!(
+            app.session
+                .as_ref()
+                .expect("session")
+                .index
+                .symbols
+                .iter()
+                .any(|symbol| symbol.name == "ping"),
+            "syntax index stays in place"
+        );
+    }
+
+    #[test]
+    fn names_only_does_not_show_the_missing_sourcekit_sentence() {
+        use crate::analysis::TrustChoice;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files(
+            "sk-names-only",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                ("Sources/Demo/main.swift", "func ping() {}\n"),
+            ],
+        );
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "Sources/Demo/main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = TrustChoice::Syntax;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
+        app.session = Some(session);
+        app.maybe_start_analysis();
+        assert!(app.analysis_wait.is_none());
+        assert!(
+            !app.analysis_note.contains("sourcekit-lsp"),
+            "{}",
+            app.analysis_note
+        );
+    }
+
+    #[test]
+    fn cancel_sourcekit_leaves_the_syntax_index() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+        use std::time::Instant;
+
+        use crate::analysis::TrustChoice;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files(
+            "sk-cancel-ui",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                ("Sources/Demo/main.swift", "func ping() {}\n"),
+            ],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let before = index.symbols.len();
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "Sources/Demo/main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
+        app.session = Some(session);
+        app.maybe_start_analysis();
+        if let Some(wait) = &app.analysis_wait {
+            wait.cancel.store(true, Ordering::Relaxed);
+        }
+        app.cancel_analysis();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.analysis_wait.is_some() && Instant::now() < deadline {
+            app.poll_analysis(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(app.analysis_wait.is_none());
+        assert_eq!(
+            app.session.as_ref().expect("session").index.symbols.len(),
+            before
+        );
+        assert_eq!(
+            app.session.as_ref().expect("session").trust,
+            TrustChoice::Trusted
+        );
+    }
+
+    #[test]
+    fn trusted_lone_swift_file_does_not_start_sourcekit() {
+        use crate::analysis::TrustChoice;
+        use crate::ui::ReviewApp;
+
+        let dir = TempDir::with_files(
+            "sk-lone-ui",
+            &[
+                ("main.swift", "func ping() {}\n"),
+                ("App.xcodeproj/project.pbxproj", "// xcode\n"),
+            ],
+        );
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Absent;
+        app.session = Some(session);
+        app.maybe_start_analysis();
+        assert!(app.analysis_wait.is_none());
+        assert!(
+            !app.analysis_note.contains("sourcekit-lsp"),
+            "{}",
+            app.analysis_note
         );
     }
 }

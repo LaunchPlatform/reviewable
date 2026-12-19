@@ -648,6 +648,28 @@ pub(crate) fn commit_id(root: &Path, rev: &str) -> Option<String> {
     oxide::commit_id(root, rev)
 }
 
+/// Find the highest-priority regular file in a revision, in order of `names`.
+pub(crate) fn revision_file<'a>(
+    root: &Path,
+    rev: &str,
+    names: &[&'a str],
+    skip_dir: fn(&str) -> bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<&'a str> {
+    if check_rev_name(rev).is_err()
+        || is_empty_tree(rev)
+        || cancel.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return None;
+    }
+    let found = prefer_gix(
+        || oxide::revision_file(root, rev, names, skip_dir, cancel),
+        || cli::revision_file(root, rev, names, skip_dir, cancel),
+    )
+    .ok()?;
+    names.get(found.value).copied()
+}
+
 /// Object hash of the repository at `root`, or `None` when it is not a repository.
 ///
 /// `extensions.objectFormat = sha256` selects SHA-256. The hash is part of the

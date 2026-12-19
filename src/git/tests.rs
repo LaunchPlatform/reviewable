@@ -1790,3 +1790,56 @@ fn sum_file_stats_saturates_instead_of_wrapping() {
         }
     );
 }
+
+#[test]
+fn revision_has_file_finds_a_manifest_that_the_checkout_does_not() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::create_dir_all(temp.join("Sources")).unwrap();
+    fs::write(temp.join("Sources/App.swift"), "func ping() {}\n").unwrap();
+    git(&temp, &["add", "."]);
+    git(&temp, &["commit", "-m", "base"]);
+    git(&temp, &["checkout", "-b", "feature"]);
+    fs::write(temp.join("Package.swift"), "// swift-tools-version: 6.1\n").unwrap();
+    fs::create_dir_all(temp.join("Packages/Foo/.build")).unwrap();
+    fs::write(
+        temp.join("Packages/Foo/.build/Package.swift"),
+        "// generated\n",
+    )
+    .unwrap();
+    git(
+        &temp,
+        &[
+            "add",
+            "-f",
+            "Package.swift",
+            "Packages/Foo/.build/Package.swift",
+        ],
+    );
+    git(&temp, &["commit", "-m", "package"]);
+    git(&temp, &["checkout", "main"]);
+
+    let skip = |name: &str| name == ".build" || name == ".git";
+    assert!(!temp.join("Package.swift").is_file());
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let names = ["Package.swift", "App.swift"];
+    for (rev, rank) in [("main", 1), ("feature", 0)] {
+        assert_eq!(
+            super::revision_file(&temp, rev, &names, skip, &cancel),
+            Some(names[rank])
+        );
+        assert_eq!(
+            super::cli::revision_file(&temp, rev, &names, skip, &cancel).unwrap(),
+            rank
+        );
+    }
+    assert_eq!(
+        super::revision_file(&temp, "feature", &["compile_commands.json"], skip, &cancel),
+        None
+    );
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        super::revision_file(&temp, "feature", &names, skip, &cancel),
+        None
+    );
+}

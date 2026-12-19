@@ -413,25 +413,48 @@ impl super::ReviewApp {
                             ui.label("Choose whether to trust this project.");
                         }
                         crate::analysis::TrustChoice::Syntax => {
-                            ui.label("Names only");
+                            super::trust::show_status(ui, trust);
                             if ui
-                                .small_button("Trust project")
+                                .small_button(super::trust::TRUST_PROJECT)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Switch to trusted analysis.")
                                 .clicked()
                             {
                                 cmd = Some(Cmd::TrustProject);
                             }
                         }
                         crate::analysis::TrustChoice::Trusted => {
-                            if !analysis_running && !self.analysis_note.is_empty() {
-                                ui.label(&self.analysis_note);
-                            }
                             if ui
-                                .small_button("Names only")
+                                .small_button(super::trust::USE_SYNTAX_ONLY)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Switch to syntax only. The language server stops.")
                                 .clicked()
                             {
                                 cmd = Some(Cmd::SyntaxOnly);
+                            }
+                            super::trust::show_status(ui, trust);
+                            if !analysis_running && !self.analysis_note.is_empty() {
+                                ui.label(&self.analysis_note);
+                            } else if !analysis_running && session.index_ready {
+                                let swift_files = session.index.has_swift_sources();
+                                if swift_files
+                                    && session.swift_build_description
+                                        == super::trust::SwiftBuildDescription::Absent
+                                {
+                                    ui.label(super::trust::NO_SWIFT_BUILD)
+                                        .on_hover_text(super::trust::NO_SWIFT_BUILD_DETAIL);
+                                } else if (swift_files
+                                    || session.swift_package == super::trust::SwiftPackage::Present)
+                                    && session.swift_build_description
+                                        == super::trust::SwiftBuildDescription::ReviewOnly
+                                {
+                                    ui.label(super::trust::SWIFT_BUILD_NOT_CHECKED_OUT)
+                                        .on_hover_text(
+                                            super::trust::SWIFT_BUILD_NOT_CHECKED_OUT_DETAIL,
+                                        );
+                                } else if swift_files && !session.index.has_swift_links() {
+                                    ui.label(super::trust::NO_SWIFT_LINKS);
+                                }
                             }
                         }
                     }
@@ -1580,7 +1603,13 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
         if ask && !zen_fullscreen {
-            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui) {
+            let package = self
+                .session
+                .as_ref()
+                .map_or(super::trust::SwiftPackage::Absent, |session| {
+                    session.swift_package
+                });
+            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui, package) {
                 super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
                 super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
                 super::trust::TrustBannerEvent::None => {}
@@ -2232,6 +2261,198 @@ mod status_bar_about_tests {
         assert!(
             version_after_error.right() > WIDTH - 32.0 && version_after_error.right() <= WIDTH,
             "version badge stays pinned to the far right even with a long error, got {version_after_error:?}"
+        );
+    }
+
+    #[test]
+    fn status_bar_shows_the_current_trust_mode_apart_from_the_switch_button() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-trust-mode",
+            &[("src/lib.rs", "pub fn alpha() {}\n")],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            crate::symbols::SymbolIndex::default(),
+            "src/lib.rs",
+            "pub fn alpha() {}\n",
+        ));
+
+        app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::Syntax;
+        let syntax = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let syntax_texts: Vec<&str> = syntax.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            syntax_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
+            "{syntax_texts:?}"
+        );
+        assert!(
+            syntax_texts.contains(&crate::ui::trust::TRUST_PROJECT),
+            "{syntax_texts:?}"
+        );
+        assert!(
+            !syntax_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
+            "{syntax_texts:?}"
+        );
+
+        app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::Trusted;
+        let trusted = run_frame(&ctx, &mut app, 0.1, Vec::new());
+        let trusted_texts: Vec<&str> = trusted.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            trusted_texts.contains(&crate::ui::trust::TRUSTED_STATUS),
+            "{trusted_texts:?}"
+        );
+        assert!(
+            trusted_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
+            "{trusted_texts:?}"
+        );
+        let switch = trusted
+            .iter()
+            .find(|(text, _)| text == crate::ui::trust::USE_SYNTAX_ONLY)
+            .map(|(_, rect)| *rect)
+            .expect("Use syntax only is painted");
+        let status = trusted
+            .iter()
+            .find(|(text, _)| text == crate::ui::trust::TRUSTED_STATUS)
+            .map(|(_, rect)| *rect)
+            .expect("trusted status is painted");
+        assert!(
+            switch.right() <= status.left(),
+            "Use syntax only sits before the trusted status, switch {switch:?} status {status:?}"
+        );
+        assert!(
+            !trusted_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
+            "{trusted_texts:?}"
+        );
+        assert!(!trusted_texts.contains(&"Names only"));
+    }
+
+    #[test]
+    fn trusted_swift_without_a_build_description_names_the_missing_files() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-swift-no-build",
+            &[("main.swift", "func ping() {}\n")],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Absent;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::TRUSTED_STATUS),
+            "{painted:?}"
+        );
+        assert!(
+            painted.contains(&crate::ui::trust::NO_SWIFT_BUILD),
+            "{painted:?}"
+        );
+        assert!(
+            painted
+                .iter()
+                .all(|text| !text.contains("sourcekit-lsp was not found")),
+            "{painted:?}"
+        );
+    }
+
+    #[test]
+    fn review_branch_with_package_swift_is_not_reported_as_missing() {
+        let dir = crate::test_support::TempDir::new("ui-swift-review-package");
+        crate::test_support::git(&dir, &["init", "-b", "main"]);
+        std::fs::write(dir.join("README.md"), "demo\n").unwrap();
+        crate::test_support::git(&dir, &["add", "."]);
+        crate::test_support::git(&dir, &["commit", "-m", "base"]);
+        crate::test_support::git(&dir, &["checkout", "-b", "feature"]);
+        std::fs::write(dir.join("Package.swift"), "// swift-tools-version: 6.1\n").unwrap();
+        crate::test_support::git(&dir, &["add", "Package.swift"]);
+        crate::test_support::git(&dir, &["commit", "-m", "package"]);
+        crate::test_support::git(&dir, &["checkout", "main"]);
+
+        let opened = super::session::load_repo_bundle(&dir, crate::ui::OpenKind::AnyPath)
+            .expect("repository opens");
+        assert_eq!(
+            opened.swift_build_description,
+            crate::ui::trust::SwiftBuildDescription::Absent
+        );
+        let (package, review) = super::session::swift_open_flags(
+            &dir,
+            "feature",
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert_eq!(review, crate::ui::trust::SwiftBuildDescription::ReviewOnly);
+
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session =
+            crate::ui::fixtures::file_session(dir.to_path_buf(), index, "README.md", "demo\n");
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_package = package;
+        session.swift_build_description = review;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::SWIFT_BUILD_NOT_CHECKED_OUT),
+            "{painted:?}"
+        );
+        assert!(
+            !painted.contains(&crate::ui::trust::NO_SWIFT_BUILD),
+            "{painted:?}"
+        );
+    }
+
+    #[test]
+    fn trusted_swift_package_says_when_sourcekit_did_not_resolve_names() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-swift-no-links",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                ("Sources/Demo/main.swift", "func ping() {}\n"),
+            ],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "Sources/Demo/main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::NO_SWIFT_LINKS),
+            "{painted:?}"
+        );
+
+        "sourcekit-lsp was not found. File names still work.".clone_into(&mut app.analysis_note);
+        let failed = run_frame(&ctx, &mut app, 0.1, Vec::new());
+        let failed_texts: Vec<&str> = failed.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            failed_texts
+                .iter()
+                .any(|text| text.contains("sourcekit-lsp was not found")),
+            "{failed_texts:?}"
+        );
+        assert!(
+            !failed_texts.contains(&crate::ui::trust::NO_SWIFT_LINKS),
+            "{failed_texts:?}"
         );
     }
 
@@ -3971,6 +4192,8 @@ mod worker_progress_and_repaint_tests {
     #[test]
     fn index_progress_renders_quietly_in_status_bar_and_cooperative_cancel_keeps_session() {
         let (_dir, mut app) = app_with_file_session("ui-index-progress");
+        // A minimap completion requests an immediate repaint unrelated to progress animation.
+        app.cancel_minimap_by_user();
         app.progress_show_delay = Duration::ZERO;
         let ctx = egui::Context::default();
         let (_tx, rx) = mpsc::channel();
@@ -4021,6 +4244,8 @@ mod worker_progress_and_repaint_tests {
     #[test]
     fn analysis_progress_status_bar_cancel_is_non_destructive_and_preserves_trust() {
         let (_dir, mut app) = app_with_file_session("ui-ra-progress");
+        // A minimap completion requests an immediate repaint unrelated to progress animation.
+        app.cancel_minimap_by_user();
         app.progress_show_delay = Duration::ZERO;
         app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
         let ctx = egui::Context::default();

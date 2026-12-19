@@ -423,6 +423,55 @@ pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<Str
     Ok(bytes.and_then(indexable_text))
 }
 
+pub(super) fn revision_file(
+    root: &Path,
+    rev: &str,
+    names: &[&str],
+    skip_dir: fn(&str) -> bool,
+    cancel: &AtomicBool,
+) -> Result<usize, GitError> {
+    let mut best = names.len();
+    let repo = open(root)?;
+    let id = repo.rev_parse_single(bstr(rev)).map_err(gix_err)?.detach();
+    let tree_id = repo
+        .find_object(id)
+        .map_err(gix_err)?
+        .peel_to_commit()
+        .map_err(gix_err)?
+        .tree_id()
+        .map_err(gix_err)?
+        .detach();
+    let mut stack = vec![tree_id];
+    while let Some(id) = stack.pop() {
+        if is_cancelled(cancel) {
+            return Err(GitError::Cancelled);
+        }
+        let tree = repo.find_tree(id).map_err(gix_err)?;
+        for entry in tree.iter() {
+            if is_cancelled(cancel) {
+                return Err(GitError::Cancelled);
+            }
+            let entry = entry.map_err(gix_err)?;
+            let Ok(name) = std::str::from_utf8(entry.inner.filename) else {
+                continue;
+            };
+            if entry.inner.mode.is_tree() && !skip_dir(name) {
+                stack.push(entry.inner.oid.to_owned());
+            } else if entry.inner.mode.is_blob()
+                && let Some(rank) = names[..best]
+                    .iter()
+                    .position(|&candidate| candidate == name)
+            {
+                best = rank;
+                if best == 0 {
+                    return Ok(best);
+                }
+            }
+        }
+    }
+    Ok(best)
+}
+
 pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {
     let repo = open(root).ok()?;
     let id = repo.rev_parse_single(bstr(rev)).ok()?.detach();
