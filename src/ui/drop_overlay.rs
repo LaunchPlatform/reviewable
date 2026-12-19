@@ -353,6 +353,7 @@ fn item_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::path::Path;
     use std::path::PathBuf;
 
