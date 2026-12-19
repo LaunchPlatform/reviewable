@@ -8,6 +8,7 @@ Makes code review so enjoyable, you'll beg for more.
 
 ## Features
 
+- **Review without running code.** Choose **Names only** to browse files and follow calls in a freshly cloned project. Reviewable reads the source without building or running the project.
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
