@@ -955,7 +955,7 @@ pub(super) fn show_diff(
         diff_code_rects(ui, env, diff_layout, parsed, cache);
     let gaps = split.then_some((parsed.rows.as_slice(), env.split_reveal));
     let layout = note_layout(center_id, layout_kind, path, mapped, lines, gaps, env);
-    let gap_y = gap_scroll_y(env, path, parsed, cache, &layout, layout_kind);
+    let gap_y = gap_scroll_y(ui, env, path, parsed, cache, &layout, layout_kind);
     let scroll = env.scroll;
     let scroll_target = draft_target(&layout, env);
     let minimap_scroll = env.code.pending_minimap_scroll.take();
@@ -1043,6 +1043,7 @@ fn clear_stale_deletion(unified: Option<&crate::diff::UnifiedModel>, env: &mut P
 }
 
 fn gap_scroll_y(
+    ui: &egui::Ui,
     env: &mut PaintEnv<'_>,
     path: &str,
     parsed: &ParsedDiff,
@@ -1052,9 +1053,29 @@ fn gap_scroll_y(
 ) -> Option<f32> {
     match kind {
         super::LayoutKind::Split => gap_scroll_split(env, &parsed.rows, layout),
-        super::LayoutKind::Unified => gap_scroll_unified(env, path, parsed, cache, layout),
+        super::LayoutKind::Unified => gap_scroll_unified(ui, env, path, parsed, cache, layout),
         super::LayoutKind::File | super::LayoutKind::LooseNotes => None,
     }
+}
+
+/// Split wrap used while the pane was closing.
+///
+/// The unified frame measures a single column. Rebuilding the last split
+/// layout from that plan would change wrapped deletion heights and move the
+/// scroll offset.
+fn split_wrap_plan(ui: &egui::Ui, env: &PaintEnv<'_>) -> wrap::WrapPlan {
+    let available = ui.available_rect_before_wrap();
+    let pane = wrap_pane_width(available, crate::diff::DiffLayout::Split, 0.0);
+    wrap::measure(
+        ui,
+        env.line_wrap,
+        pane,
+        wrap::PaneKind::Split {
+            ratio: env.split_ratio,
+            reveal: 1.0,
+            gutter_extra: 0.0,
+        },
+    )
 }
 
 fn gap_motion_lands(env: &PaintEnv<'_>) -> bool {
@@ -1087,6 +1108,7 @@ fn gap_scroll_split(
 /// had the last time it was shown. Always publish the split offset, in unified
 /// rows, so that area does not jump back.
 fn gap_scroll_unified(
+    ui: &egui::Ui,
     env: &mut PaintEnv<'_>,
     path: &str,
     parsed: &ParsedDiff,
@@ -1097,13 +1119,12 @@ fn gap_scroll_unified(
     let offset_y = env.code.scroll_offset.map_or(0.0, |offset| offset.y);
     let attachments =
         crate::ui::notes::inline_attachments(path, env.notes.notes, env.notes.draft.as_ref());
+    let wrap = split_wrap_plan(ui, env);
     let from = crate::ui::viewer::layout_rows(
         &cache.mapped_split,
         &attachments,
         |row| {
-            let full = env
-                .wrap
-                .row_height(wrap::WrapLines::Split(&parsed.rows), row);
+            let full = wrap.row_height(wrap::WrapLines::Split(&parsed.rows), row);
             gap_close::row_height_at(&parsed.rows, previous, row, full)
         },
         crate::ui::viewer::review_block_height,

@@ -3907,6 +3907,91 @@ fn closing_split_keeps_a_scrolled_line_when_unified_takes_over() {
     );
 }
 
+/// Wrapped deletions are taller in the split pane than in the unified column.
+/// The handoff has to rebuild that split height, or the line under the gap jumps.
+#[test]
+fn closing_wrapped_split_keeps_the_line_under_a_deletion_gap() {
+    let long = "abcdefghijklmnopqrstuvwxyz".repeat(8);
+    let mut diff = format!(
+        "\
+@@ -1,40 +1,38 @@
+ keep_a
+-{long}
+-{long}b
+-{long}c
++short
+ keep_b
+"
+    );
+    {
+        use std::fmt::Write as _;
+        for n in 0..36 {
+            let _ = writeln!(diff, " line_{n}");
+        }
+    }
+    let mut app = open_file_app();
+    app.line_wrap = super::LineWrap::Wrap;
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "src/lib.rs".to_owned(),
+        crate::diff::parse_unified(&diff),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    let ctx = egui::Context::default();
+    paint_wide(&ctx, &mut app, 0.2);
+    app.diff_mode = crate::ui::DiffMode::Split;
+    let secs = f64::from(super::SPLIT_REVEAL_SECS);
+    paint_wide(&ctx, &mut app, 1.0);
+    paint_wide(&ctx, &mut app, 1.0 + secs + 0.05);
+    {
+        let session = app.session.as_mut().expect("session");
+        session.highlight_line = None;
+        session.scroll_row = Some((28, 28));
+        session.scroll_motion = crate::ui::ScrollMotion::Land { from_top: None };
+        session.scroll_policy = crate::ui::ScrollPolicy::Center;
+    }
+    paint_wide(&ctx, &mut app, 2.0);
+    let offset = app.code.scroll_offset.expect("scrolled split").y;
+    assert!(
+        offset > 200.0,
+        "the land should leave the wrapped deletions above the viewport, offset {offset}"
+    );
+    let line = app
+        .code
+        .geoms
+        .iter()
+        .find(|geom| geom.side == 1 && geom.line_no.is_some())
+        .and_then(|geom| geom.line_no)
+        .expect("a review line on screen");
+    assert!(
+        line > 3,
+        "the viewport should start below the deletion gap, line {line}"
+    );
+    let parked = review_line_top(&app, line);
+
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    {
+        let session = app.session.as_mut().expect("session");
+        session.scroll_row = Some((1, 1));
+        session.scroll_motion = crate::ui::ScrollMotion::Land {
+            from_top: Some(parked),
+        };
+    }
+    let close_at = 2.1;
+    paint_wide(&ctx, &mut app, close_at);
+    paint_wide(&ctx, &mut app, close_at + secs * 0.92);
+    let late = review_line_top(&app, line);
+    paint_wide(&ctx, &mut app, close_at + secs + 0.05);
+    let settled = review_line_top(&app, line);
+    assert!(
+        (late - parked).abs() < 4.0,
+        "the wrapped close should keep line {line} put, {parked} -> {late}"
+    );
+    assert!(
+        (settled - late).abs() < 3.0,
+        "unified should keep the wrapped split offset, {late} -> {settled}"
+    );
+}
+
 #[test]
 fn a_different_file_does_not_keep_the_closing_reveal() {
     assert!(super::same_diff_document(
