@@ -26,7 +26,12 @@ pub(in crate::ui) const BANNER_TITLE: &str = "Trust this project?";
 pub(in crate::ui) const TRUST_PROJECT: &str = "Trust project";
 pub(in crate::ui) const SYNTAX_ONLY: &str = "Syntax only";
 pub(in crate::ui) const USE_SYNTAX_ONLY: &str = "Use syntax only";
-pub(in crate::ui) const TRUSTED: &str = "Trusted";
+pub(in crate::ui) const SYNTAX_STATUS: &str = "Trust status: Syntax only";
+pub(in crate::ui) const TRUSTED_STATUS: &str = "Trust status: Trusted";
+pub(in crate::ui) const NO_SWIFT_BUILD: &str = "SourceKit-LSP was not started.";
+pub(in crate::ui) const NO_SWIFT_BUILD_DETAIL: &str = "Indexing needs Package.swift, buildServer.json, or compile_commands.json. File names still work.";
+pub(in crate::ui) const NO_SWIFT_LINKS: &str =
+    "SourceKit-LSP did not resolve names. File names still work.";
 
 pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {
     match package {
@@ -37,6 +42,26 @@ pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {
             "Names and modules come from the files as written. Trusting this project also resolves imports, types, and macros. Build scripts and procedural macros stay off. Trust prepares the package from Package.resolved and can run package plugins."
         }
     }
+}
+
+/// Paint the current trust mode. The label is the mode, not the switch.
+pub(in crate::ui) fn show_status(ui: &mut egui::Ui, choice: crate::analysis::TrustChoice) {
+    let (icon, label, tip) = match choice {
+        crate::analysis::TrustChoice::Trusted => (
+            "shield-check",
+            TRUSTED_STATUS,
+            "Trusted lets the language server resolve imports, types, and calls.",
+        ),
+        crate::analysis::TrustChoice::Syntax | crate::analysis::TrustChoice::Ask => (
+            "shield",
+            SYNTAX_STATUS,
+            "Names come from the files. The language server stays off.",
+        ),
+    };
+    if let Some((glyph, font)) = phosphor_icon(icon) {
+        ui.label(egui::RichText::new(glyph.to_string()).font(font));
+    }
+    ui.label(label).on_hover_text(tip);
 }
 
 pub(in crate::ui) fn show(ui: &mut egui::Ui, package: SwiftPackage) -> TrustBannerEvent {
@@ -95,5 +120,9 @@ mod tests {
         assert_eq!(super::TRUST_PROJECT, "Trust project");
         assert_eq!(super::SYNTAX_ONLY, "Syntax only");
         assert_eq!(super::USE_SYNTAX_ONLY, "Use syntax only");
+        assert_eq!(super::SYNTAX_STATUS, "Trust status: Syntax only");
+        assert_eq!(super::TRUSTED_STATUS, "Trust status: Trusted");
+        assert!(crate::ui::kit::phosphor_icon("shield").is_some());
+        assert!(crate::ui::kit::phosphor_icon("shield-check").is_some());
     }
 }

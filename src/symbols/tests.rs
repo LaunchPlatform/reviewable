@@ -3192,3 +3192,55 @@ fn a_config_key_is_not_a_call_path() {
         );
     }
 }
+
+#[test]
+fn swift_function_offers_call_path_before_sourcekit() {
+    let source = "func ping() {}\nfunc run() { ping() }\n";
+    let temp = TempDir::with_files(
+        "swift-call-path",
+        &[
+            ("Package.swift", "// swift-tools-version: 6.1\n"),
+            ("Sources/Demo/main.swift", source),
+        ],
+    );
+    let index = index_repo(&temp);
+    let call_col = u32::try_from(source.lines().nth(1).unwrap().find("ping").unwrap()).unwrap();
+    assert!(index.shows_toolbar(
+        "ping",
+        "Sources/Demo/main.swift",
+        Some(1),
+        Some(5),
+        NameRole::Value
+    ));
+    assert!(index.shows_toolbar(
+        "ping",
+        "Sources/Demo/main.swift",
+        Some(2),
+        Some(call_col),
+        NameRole::Value
+    ));
+}
+
+#[test]
+fn swift_queries_keep_a_later_file_when_an_earlier_file_fills_the_cap() {
+    let mut early = String::from("func ping() {}\nfunc run() {\n");
+    for _ in 0..2_100 {
+        early.push_str("    ping()\n");
+    }
+    early.push_str("}\n");
+    let temp = TempDir::with_files(
+        "swift-query-cap",
+        &[
+            ("A.swift", &early),
+            ("Z.swift", "func later() {}\nfunc use() { later() }\n"),
+        ],
+    );
+    let index = index_repo(&temp);
+    assert!(
+        index
+            .swift_queries()
+            .iter()
+            .any(|query| query.file == "Z.swift" && query.name == "later"),
+        "a later Swift file must still be queried after an earlier file fills the call cap"
+    );
+}
