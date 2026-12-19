@@ -23,7 +23,7 @@ use super::Cmd;
 
 impl crate::ui::ReviewApp {
     pub(super) fn take_command_panel_shortcut(&mut self, ctx: &egui::Context) {
-        if self.picker.is_some() || self.cli_dialog.is_some() {
+        if self.picker.is_some() || self.cli_dialog.is_some() || self.github_dialog.is_some() {
             return;
         }
         let Some(mode) = ctx.input_mut(consume_palette_shortcut) else {

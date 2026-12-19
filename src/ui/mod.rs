@@ -18,6 +18,7 @@ pub mod find;
 #[cfg(any(test, feature = "storybook"))]
 mod fixtures;
 mod folder_picker;
+mod github;
 mod global_search;
 mod hover_toolbar;
 mod hunk_bar;
@@ -69,6 +70,10 @@ pub struct ReviewApp {
     cli_dialog: Option<CliDialog>,
     cli_wait: Option<CliWait>,
     cli_generation: u64,
+    github_dialog: Option<GitHubDialog>,
+    github_wait: Option<GitHubWait>,
+    github_generation: u64,
+    github_store: std::sync::Arc<dyn crate::github::TokenStore>,
     git_wait: Option<GitWait>,
     git_generation: u64,
     /// Last fetch or pull sentence, shown in the status bar.
@@ -621,6 +626,45 @@ enum CliAction {
     Refresh,
     Cancel,
     Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GitHubAction {
+    Open,
+    SignIn,
+    SignOut,
+    Refresh,
+    PostConversation,
+    PostInline,
+    Cancel,
+    Close,
+}
+
+struct GitHubDialog {
+    login: Option<String>,
+    status: String,
+    draft: String,
+    comments: Vec<crate::github::PullComment>,
+    pull: Option<crate::github::PullTarget>,
+}
+
+impl GitHubDialog {
+    fn new() -> Self {
+        Self {
+            login: None,
+            status: String::new(),
+            draft: String::new(),
+            comments: Vec::new(),
+            pull: None,
+        }
+    }
+}
+
+struct GitHubWait {
+    generation: u64,
+    detail: String,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<app::github::GitHubUpdate>,
 }
 
 enum IndexUpdate {
@@ -1594,6 +1638,7 @@ enum Cmd {
     ToggleAbout,
     CloseAbout,
     Cli(CliAction),
+    GitHub(GitHubAction),
     CycleEdge {
         from: String,
         to: String,
