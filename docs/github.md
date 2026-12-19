@@ -8,7 +8,7 @@ Reviewable connects one GitHub.com account on this computer. Local review works 
    This opens **GitHub connection** in your current tab. Use Back and Forward to revisit pages. Ctrl/Cmd-click or middle-click the status button, or press Ctrl/Cmd+Enter in the command panel, to open a new tab.
 2. Choose **Continue with GitHub**. Click **Copy code and open GitHub**.
 3. On [github.com/login/device](https://github.com/login/device), paste only the code you just requested in Reviewable. Check the account and app name before authorizing. Never enter a code sent by another person.
-4. Return to Reviewable. Check the displayed username. Previously accessible repositories appear automatically.
+4. Return to Reviewable. Check the displayed username. Previously accessible repositories appear automatically. Select a username, organization or repository to open it on GitHub. Public profile thumbnails load from avatars.githubusercontent.com without credentials. If an image is unavailable, the account icon remains visible.
 5. To add access, choose **Select repositories**. On GitHub select the personal account or organization, **Only select repositories**, then the repositories to share. Click **Install** or **Request**. An organization owner may need to approve the request. For organizations using SAML, establish an active SSO session before authorizing.
 6. Return to Reviewable and check the list. Choose **Refresh access** after any later approval. You can leave the page and continue reviewing locally even if no repositories are available.
 

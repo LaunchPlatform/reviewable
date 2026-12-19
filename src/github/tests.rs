@@ -131,7 +131,10 @@ fn restore_rotates_and_checks_identity_then_disconnects() {
     let store = saved();
     let mut account = Account::default();
     exchange(&api);
-    api.reply("/user", json!({"id":42,"login":"new"}));
+    api.reply(
+        "/user",
+        json!({"id":42,"login":"new","avatar_url":"https://avatars.githubusercontent.com/u/42"}),
+    );
     api.reply(
         "/user/installations?per_page=100&page=1",
         json!({"installations":[]}),
@@ -148,7 +151,7 @@ fn restore_rotates_and_checks_identity_then_disconnects() {
         )
         .unwrap();
     assert!(
-        matches!(&updates.borrow()[..],[Update::Profile(login,Persistence::Saved,_),Update::Access(access)] if login=="new" && access.is_empty())
+        matches!(&updates.borrow()[..],[Update::Profile(login,Some(url),Persistence::Saved,_),Update::Access(access)] if url.ends_with("/42") && login=="new" && access.is_empty())
     );
     assert_eq!(
         store.0.borrow().as_ref().unwrap()["tokens"]["refresh"],
@@ -179,7 +182,7 @@ fn revoked_refresh_requires_sign_in() {
 #[test]
 fn lists_selected_repositories_across_pages() {
     let api = Mock::default();
-    api.reply("/user/installations?per_page=100&page=1",json!({"installations":[{"id":9,"account":{"login":"org"}},{"id":10,"account":{"login":"suspended"},"suspended_at":"today"}]}));
+    api.reply("/user/installations?per_page=100&page=1",json!({"installations":[{"id":9,"account":{"login":"org","avatar_url":"https://avatars.githubusercontent.com/u/9?v=4"}},{"id":10,"account":{"login":"suspended"},"suspended_at":"today"}]}));
     let repos: Vec<_> = (0..100)
         .map(|i| json!({"full_name":format!("org/{i}")}))
         .collect();
@@ -193,6 +196,10 @@ fn lists_selected_repositories_across_pages() {
     );
     let access = installations::list(&api, "access", &AtomicBool::default()).unwrap();
     assert_eq!(access.len(), 1);
+    assert_eq!(
+        access[0].avatar_url.as_deref(),
+        Some("https://avatars.githubusercontent.com/u/9?v=4")
+    );
     assert_eq!(access[0].repos.len(), 101);
     assert_eq!(access[0].repos.last().unwrap(), "org/private");
 }

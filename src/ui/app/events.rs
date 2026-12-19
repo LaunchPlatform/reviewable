@@ -757,8 +757,12 @@ pub(super) fn github_badge(ui: &mut egui::Ui, state: &crate::ui::github::View) -
         .login
         .as_ref()
         .map_or_else(|| "GitHub".to_owned(), |login| format!("@{login}"));
+    let mut badge = egui::Button::new(title).small();
+    if let Some((glyph, font)) = crate::ui::kit::phosphor_icon("github-logo") {
+        badge = badge.left_text(egui::RichText::new(glyph.to_string()).font(font));
+    }
     let response = ui
-        .small_button(title)
+        .add(badge)
         .on_hover_text("GitHub connection · Ctrl/Cmd-click or middle-click for a new tab");
     let placement = if response.middle_clicked() {
         crate::ui::command_panel::TabPlacement::NewTab

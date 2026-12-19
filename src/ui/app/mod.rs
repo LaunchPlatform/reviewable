@@ -2324,6 +2324,22 @@ mod status_bar_about_tests {
     }
 
     #[test]
+    fn github_status_pairs_the_handle_with_the_service_logo() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.github.view.login = Some("octocat".into());
+        let texts = run_frame(&ctx, &mut app, 0., Vec::new());
+        let logo = crate::ui::kit::phosphor_icon("github-logo")
+            .unwrap()
+            .0
+            .to_string();
+        let handle = texts.iter().find(|(t, _)| t == "@octocat").unwrap().1;
+        assert!(texts.iter().any(|(t, r)| t == &logo
+            && r.right() <= handle.left()
+            && (r.center().y - handle.center().y).abs() < 5.));
+    }
+
+    #[test]
     fn version_badge_sits_at_rightmost_edge_of_status_bar() {
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);

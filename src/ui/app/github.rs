@@ -12,6 +12,7 @@ type Channel = (mpsc::Sender<(u64, Message)>, mpsc::Receiver<(u64, Message)>);
 
 enum Message {
     Update(Update),
+    Avatar(String, egui::ColorImage),
     Finished(Result<(), Error>),
     Browser(Result<(), String>),
 }
@@ -48,6 +49,7 @@ impl Connection {
     }
 
     fn start(&mut self, job: Job, ctx: &egui::Context) {
+        self.cancel.store(true, Ordering::Relaxed);
         self.generation += 1;
         self.view.error = None;
         self.view.code = None;
@@ -149,12 +151,64 @@ impl Connection {
         }
     }
 
+    fn load_avatars(&mut self, ctx: &egui::Context) {
+        let mut urls = Vec::new();
+        for url in self
+            .view
+            .avatar_url
+            .iter()
+            .chain(
+                self.view
+                    .access
+                    .iter()
+                    .flatten()
+                    .filter_map(|owner| owner.avatar_url.as_ref()),
+            )
+            .take(64)
+        {
+            if !urls.contains(url) {
+                urls.push(url.clone());
+            }
+        }
+        self.view.avatars.retain(|url, _| urls.contains(url));
+        urls.retain(|url| !self.view.avatars.contains_key(url));
+        if urls.is_empty() {
+            return;
+        }
+        let cancel = Arc::clone(&self.cancel);
+        let send = self.sender(ctx);
+        std::thread::spawn(move || {
+            for url in urls {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(image) = crate::github::avatar::fetch(&url) {
+                    let size = [
+                        usize::try_from(image.width()).expect("bounded thumbnail width"),
+                        usize::try_from(image.height()).expect("bounded thumbnail height"),
+                    ];
+                    send(Message::Avatar(
+                        url,
+                        egui::ColorImage::from_rgba_unmultiplied(size, &image),
+                    ));
+                }
+            }
+        });
+    }
+
     fn receive(&mut self, msg: Message, ctx: &egui::Context) {
         match msg {
+            Message::Avatar(url, image) => {
+                self.view.avatars.insert(
+                    url,
+                    ctx.load_texture("GitHub avatar", image, egui::TextureOptions::LINEAR),
+                );
+            }
             Message::Browser(result) => self.view.link_error = result.err(),
             Message::Update(Update::Authorized(session)) => self.start(Job::Commit(session), ctx),
             Message::Update(Update::Code(code)) => self.view.code = Some(code),
-            Message::Update(Update::Profile(login, storage, delay)) => {
+            Message::Update(Update::Profile(login, avatar, storage, delay)) => {
+                self.view.avatar_url = avatar;
                 self.view.login = Some(login);
                 self.view.persistence = storage;
                 self.refresh_at = Instant::now().checked_add(delay);
@@ -173,6 +227,9 @@ impl Connection {
                 self.view.busy = None;
                 self.view.signing_in = false;
                 self.view.code = None;
+                if result.is_ok() && self.view.login.is_some() {
+                    self.load_avatars(ctx);
+                }
                 if let Err(error) = result {
                     self.view.error = Some(error);
                     self.view.access = None;
@@ -181,6 +238,8 @@ impl Connection {
                     }
                     if error == Error::Expired {
                         self.view.login = None;
+                        self.view.avatar_url = None;
+                        self.view.avatars.clear();
                         self.refresh_at = None;
                         self.returning = false;
                     } else if self.view.login.is_some() && self.refresh_at.is_none() {

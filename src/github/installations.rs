@@ -15,6 +15,7 @@ struct Installation {
 #[derive(Deserialize)]
 struct Owner {
     login: String,
+    avatar_url: Option<String>,
 }
 #[derive(Deserialize)]
 struct Repositories {
@@ -27,6 +28,7 @@ struct Repository {
 
 pub(crate) struct Access {
     pub owner: String,
+    pub avatar_url: Option<String>,
     pub repos: Vec<String>,
 }
 
@@ -60,6 +62,7 @@ pub(super) fn list(api: &impl Transport, token: &str, cancel: &AtomicBool) -> Re
             repos.sort_unstable();
             access.push(Access {
                 owner: install.account.login,
+                avatar_url: install.account.avatar_url,
                 repos,
             });
         }

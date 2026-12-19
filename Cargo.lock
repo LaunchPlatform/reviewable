@@ -2946,6 +2946,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4427,6 +4429,7 @@ dependencies = [
  "egui",
  "gix",
  "iconflow",
+ "image",
  "keyring",
  "reviewable-model",
  "serde",

@@ -4,6 +4,8 @@ use crate::github::{Access, Error, Persistence};
 #[derive(Default)]
 pub(super) struct View {
     pub login: Option<String>,
+    pub avatar_url: Option<String>,
+    pub avatars: std::collections::HashMap<String, egui::TextureHandle>,
     pub code: Option<String>,
     pub access: Option<Vec<Access>>,
     pub persistence: Persistence,
@@ -47,7 +49,7 @@ pub(super) fn show(ui: &mut egui::Ui, state: &View) -> Option<Event> {
                             ui.set_min_width(ui.available_width());
                             account(ui, state, &mut event);
                         });
-                    offline_note(ui);
+
                     ui.add_space(20.);
                 });
             });
@@ -69,44 +71,50 @@ fn page_style(ui: &mut egui::Ui) {
     style.spacing.interact_size.y = 44.;
 }
 
-fn primary(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let width = ui.available_width().min(248.);
-    ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .strong()
-                .color(egui::Color32::WHITE),
-        )
-        .wrap()
-        .min_size(egui::vec2(width, 52.))
-        .corner_radius(9.)
-        .fill(egui::Color32::from_rgb(91, 73, 190)),
-    )
+#[derive(Clone, Copy)]
+enum ActionStyle {
+    Primary,
+    Secondary,
+}
+#[derive(Clone, Copy)]
+enum Identity {
+    Account,
+    Owner,
+}
+fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> egui::Response {
+    let mut button = egui::Button::new(label);
+    if let Some((glyph, mut font)) = super::kit::phosphor_icon(symbol) {
+        font.size = 20.;
+        button = button.left_text(egui::RichText::new(glyph.to_string()).font(font));
+    }
+    if matches!(style, ActionStyle::Primary) {
+        button = button
+            .min_size(egui::vec2(ui.available_width().min(268.), 52.))
+            .corner_radius(9.)
+            .fill(egui::Color32::from_rgb(91, 73, 190));
+    }
+    ui.add(button.wrap())
 }
 
-fn offline_note(ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        // Temporary Reviewable monogram until the product mark is ready.
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(26., 26.), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(rect, 5., egui::Color32::from_rgb(97, 79, 196));
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "R",
-            egui::FontId::proportional(16.),
-            egui::Color32::WHITE,
-        );
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(
-                    "Local review works offline. Your files and notes stay on this computer.",
-                )
-                .weak(),
-            )
-            .wrap(),
-        );
-    });
+fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, kind: Identity) {
+    let personal = matches!(kind, Identity::Account);
+    let size = if personal { 42. } else { 32. };
+    if let Some(texture) = url.and_then(|key| state.avatars.get(key)) {
+        ui.add(egui::Image::new((texture.id(), egui::Vec2::splat(size))).corner_radius(size / 2.));
+    } else {
+        icon(ui, "user-circle", size);
+    }
+    let label = if personal {
+        format!("@{login}")
+    } else {
+        login.to_owned()
+    };
+    ui.hyperlink_to(
+        egui::RichText::new(label)
+            .strong()
+            .size(if personal { 22. } else { 18. }),
+        format!("https://github.com/{login}"),
+    );
 }
 
 fn header(ui: &mut egui::Ui) {
@@ -125,7 +133,7 @@ fn icon(ui: &mut egui::Ui, name: &str, size: f32) {
 
 fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
     let status = match (&state.login, state.signing_in, state.busy) {
-        (Some(login), _, _) => format!("Connected as @{login}"),
+        (Some(_), _, _) => "Connected".to_owned(),
         (None, true, _) => "Signing in".to_owned(),
         (None, false, Some(_)) => "Checking connection".to_owned(),
         _ => "Not connected".to_owned(),
@@ -141,6 +149,17 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
         icon(ui, symbol, 24.);
         ui.strong(egui::RichText::new(status).size(22.));
     });
+    if let Some(login) = &state.login {
+        ui.horizontal_wrapped(|ui| {
+            identity(
+                ui,
+                state,
+                login,
+                state.avatar_url.as_ref(),
+                Identity::Account,
+            );
+        });
+    }
     if let Some(error) = state.error {
         ui.colored_label(ui.visuals().warn_fg_color, error.to_string());
     }
@@ -151,7 +170,14 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
     if let Some(code) = &state.code {
         ui.label("Enter this code only at github.com/login/device. Never share it.");
         ui.label(egui::RichText::new(code).monospace().size(30.));
-        if primary(ui, "Copy code and open GitHub").clicked() {
+        if button(
+            ui,
+            "copy",
+            "Copy code and open GitHub",
+            ActionStyle::Primary,
+        )
+        .clicked()
+        {
             ui.ctx().copy_text(code.clone());
             *event = Some(Event::Verify);
         }
@@ -161,13 +187,13 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
             ui.label("Session only. Your keyring is unavailable.");
         }
         if let Some(access) = &state.access {
-            repositories(ui, access);
+            repositories(ui, state, access);
         }
     } else if state.busy.is_none() {
         ui.label("Connect GitHub on this computer. You can choose repositories after signing in.");
         if state.persistence == Persistence::Unavailable {
             ui.label("Sign in for this session only, or unlock your keyring.");
-            if ui.button("Retry keyring").clicked() {
+            if button(ui, "key", "Retry keyring", ActionStyle::Secondary).clicked() {
                 *event = Some(Event::Restore);
             }
         }
@@ -182,12 +208,12 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
     } else {
         actions(ui, state, event);
     }
-    if state.signing_in && ui.button("Cancel sign-in").clicked() {
+    if state.signing_in && button(ui, "x", "Cancel sign-in", ActionStyle::Secondary).clicked() {
         *event = Some(Event::Cancel);
     }
 }
 
-fn repositories(ui: &mut egui::Ui, access: &[Access]) {
+fn repositories(ui: &mut egui::Ui, state: &View, access: &[Access]) {
     ui.separator();
     ui.horizontal_wrapped(|ui| {
         icon(ui, "git-branch", 22.);
@@ -200,34 +226,79 @@ fn repositories(ui: &mut egui::Ui, access: &[Access]) {
         .max_height(190.)
         .show(ui, |ui| {
             for installation in access {
-                ui.strong(&installation.owner);
+                ui.horizontal_wrapped(|ui| {
+                    identity(
+                        ui,
+                        state,
+                        &installation.owner,
+                        installation.avatar_url.as_ref(),
+                        Identity::Owner,
+                    );
+                });
                 for repo in &installation.repos {
-                    ui.label(repo);
+                    ui.hyperlink_to(repo, format!("https://github.com/{repo}"));
                 }
             }
         });
 }
 
 fn actions(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
-    if state.error == Some(Error::Removal) && ui.button("Retry credential removal").clicked() {
+    if state.error == Some(Error::Removal)
+        && button(
+            ui,
+            "trash",
+            "Retry credential removal",
+            ActionStyle::Secondary,
+        )
+        .clicked()
+    {
         *event = Some(Event::Disconnect);
     }
     if state.login.is_none() {
-        if primary(ui, "Continue with GitHub").clicked() {
+        if button(
+            ui,
+            "github-logo",
+            "Continue with GitHub",
+            ActionStyle::Primary,
+        )
+        .clicked()
+        {
             *event = Some(Event::SignIn);
         }
-        if state.error == Some(Error::Network) && ui.button("Retry saved connection").clicked() {
+        if state.error == Some(Error::Network)
+            && button(
+                ui,
+                "arrows-clockwise",
+                "Retry saved connection",
+                ActionStyle::Secondary,
+            )
+            .clicked()
+        {
             *event = Some(Event::Restore);
         }
     } else {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Select repositories").clicked() {
+            if button(
+                ui,
+                "folder-plus",
+                "Select repositories",
+                ActionStyle::Secondary,
+            )
+            .clicked()
+            {
                 *event = Some(Event::Install);
             }
-            if ui.button("Manage access").clicked() {
+            if button(ui, "gear", "Manage access", ActionStyle::Secondary).clicked() {
                 *event = Some(Event::Manage);
             }
-            if ui.button("Refresh access").clicked() {
+            if button(
+                ui,
+                "arrows-clockwise",
+                "Refresh access",
+                ActionStyle::Secondary,
+            )
+            .clicked()
+            {
                 *event = Some(Event::Refresh);
             }
         });
@@ -241,10 +312,17 @@ fn actions(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
         ui.separator();
         ui.label("Disconnect removes credentials from this computer. Revoke access separately on GitHub.");
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Disconnect GitHub").clicked() {
+            if button(ui, "sign-out", "Disconnect GitHub", ActionStyle::Secondary).clicked() {
                 *event = Some(Event::Disconnect);
             }
-            if ui.button("Review authorizations").clicked() {
+            if button(
+                ui,
+                "arrow-square-out",
+                "Review authorizations",
+                ActionStyle::Secondary,
+            )
+            .clicked()
+            {
                 *event = Some(Event::Revoke);
             }
         });
@@ -264,6 +342,7 @@ mod tests {
                 View {
                     login: Some("octocat".into()),
                     access: Some(vec![Access {
+                        avatar_url: None,
                         owner: "example".into(),
                         repos: vec!["example/reviewable".into()],
                     }]),
@@ -296,6 +375,15 @@ mod tests {
                     .0
                     .to_string();
                 let mut has_logo = false;
+                let mut has_action_icon = false;
+                let symbol = if state.login.is_some() {
+                    "folder-plus"
+                } else if state.code.is_some() {
+                    "copy"
+                } else {
+                    "github-logo"
+                };
+                let action_icon = crate::ui::kit::phosphor_icon(symbol).unwrap().0.to_string();
                 let mut title = false;
                 let mut button = false;
                 for clipped in &output.shapes {
@@ -303,6 +391,8 @@ mod tests {
                         let label = text.galley.text();
                         assert_ne!(label, "Reviewable", "the heading should identify the page");
                         has_logo |= label == logo;
+                        has_action_icon |= label == action_icon;
+                        assert!(!label.contains("Local review works offline"));
                         let bounds = text.galley.rect.translate(text.pos.to_vec2());
                         assert!(
                             bounds.right() <= width && bounds.left() >= 0.,
@@ -318,7 +408,7 @@ mod tests {
                     }
                 }
                 assert!(
-                    title && button && has_logo,
+                    title && button && has_logo && has_action_icon,
                     "expected a large title and readable action at {width}"
                 );
             }

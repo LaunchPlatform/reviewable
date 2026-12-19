@@ -1,5 +1,6 @@
 //! GitHub.com account for this desktop profile. No repository content is transferred.
 mod auth;
+pub(crate) mod avatar;
 mod client;
 mod credentials;
 mod installations;
@@ -61,6 +62,8 @@ fn check(cancel: &AtomicBool) -> Result<()> {
 pub(crate) struct User {
     pub id: u64,
     pub login: String,
+    #[serde(skip_serializing)]
+    pub avatar_url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,7 +83,7 @@ pub(crate) enum Job {
 pub(crate) enum Update {
     Code(String),
     Authorized(Session),
-    Profile(String, Persistence, Duration),
+    Profile(String, Option<String>, Persistence, Duration),
     Access(Vec<Access>),
     SignedOut,
 }
@@ -186,6 +189,7 @@ impl Account {
         }
         send(Update::Profile(
             session.user.login.clone(),
+            session.user.avatar_url.clone(),
             self.persistence,
             session.tokens.refresh_in(),
         ));

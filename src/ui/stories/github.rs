@@ -47,6 +47,7 @@ pub(super) fn stories() -> Vec<Story> {
                 Box::new(Fixture(View {
                     login: Some("octocat".into()),
                     access: Some(vec![Access {
+                        avatar_url: None,
                         owner: "LaunchPlatform".into(),
                         repos: vec!["LaunchPlatform/reviewable".into()],
                     }]),
