@@ -18,6 +18,7 @@ use super::pointer::CodeActivity;
 use super::pointer::JumpModifier;
 use super::pointer::OriginFallback;
 use super::pointer::PointerClaim;
+use super::pointer::PointerFrame;
 use super::pointer::PointerIntent;
 use super::pointer::PointerOwnership;
 use super::pointer::PointerTarget;
@@ -624,6 +625,29 @@ fn layout_row_spans(
     (galleys, widths, total, gap)
 }
 
+/// Whether this row began the press, or a scrollbar or nav button already owns it.
+///
+/// The viewport rect is stored after these rows paint, so it is empty here.
+/// The row response is the press that began on this row.
+fn row_pointer_ownership(
+    response: &egui::Response,
+    pointer: &PointerFrame,
+    viewport: Option<egui::Rect>,
+) -> PointerOwnership {
+    let row_owns = response_owns_pointer(response);
+    let fallback = if pointer.button.pressed || pointer.click == ClickKind::Double {
+        OriginFallback::UsePos
+    } else {
+        OriginFallback::Strict
+    };
+    PointerOwnership {
+        press_in_code: row_owns
+            || press_started_in_code(pointer.press_origin, pointer.pos, fallback, viewport),
+        code_owns_pointer: row_owns,
+        other_owns_pointer: pointer.pointer_in_use && !row_owns,
+    }
+}
+
 pub(super) fn paint_row(
     ui: &mut egui::Ui,
     file: &str,
@@ -633,6 +657,17 @@ pub(super) fn paint_row(
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
     let available = env.wrap.row_width(ui.available_width());
+    let height = if height.is_finite() {
+        height.max(0.0)
+    } else {
+        0.0
+    };
+    // A deletion gap that has nearly closed should not keep a hit target.
+    // The space is still reserved so the rows under it stay on the layout.
+    if height < 0.5 {
+        ui.allocate_exact_size(egui::vec2(available, height), egui::Sense::hover());
+        return None;
+    }
     let split = spans.len() > 1;
     let gutter_extra = env.gutter_extra;
     let (galleys, widths, total, gap) = layout_row_spans(
@@ -646,27 +681,7 @@ pub(super) fn paint_row(
     );
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
-    let row_owns = response_owns_pointer(&response);
-    // The viewport rect is stored after these rows paint, so it is empty here.
-    // The row response is the press that began on this row. A scrollbar or a
-    // nav button has its own response, and this one stays idle.
-    let fallback = if env.pointer.button.pressed || env.pointer.click == ClickKind::Double {
-        OriginFallback::UsePos
-    } else {
-        OriginFallback::Strict
-    };
-    let press_in_code = row_owns
-        || press_started_in_code(
-            env.pointer.press_origin,
-            env.pointer.pos,
-            fallback,
-            env.code.viewport,
-        );
-    let ownership = PointerOwnership {
-        press_in_code,
-        code_owns_pointer: row_owns,
-        other_owns_pointer: env.pointer.pointer_in_use && !row_owns,
-    };
+    let ownership = row_pointer_ownership(&response, &env.pointer, env.code.viewport);
     let pointer = response
         .hover_pos()
         .or_else(|| response.interact_pointer_pos());

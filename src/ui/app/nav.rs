@@ -2359,10 +2359,17 @@ mod tests {
         for step in 1..=8 {
             paint(&mut app, 3.0 + f64::from(step) * 0.05);
         }
-        let later = app.code.scroll_offset.expect("split scroll").y;
+        let settled = row_on_screen(&app, split_row).expect("the hunk stays on screen");
         assert!(
-            (later - landed).abs() < 1.0,
-            "the switch must not ease afterward, {landed} -> {later}"
+            (settled - after).abs() < 2.0,
+            "opening the deletion rows must not slide the hunk, {after} -> {settled}"
+        );
+        let later = app.code.scroll_offset.expect("split scroll").y;
+        paint(&mut app, 3.0 + 0.5);
+        let held = app.code.scroll_offset.expect("split scroll").y;
+        assert!(
+            (held - later).abs() < 1.0,
+            "the switch must not ease after the pane is open, {later} -> {held}"
         );
     }
 
