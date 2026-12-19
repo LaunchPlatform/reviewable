@@ -223,7 +223,7 @@ def _wait_for_window(display: str, app: subprocess.Popen[bytes], log_path: Path)
 
 
 def _dismiss_trust_banner(env: dict[str, str]):
-    """Choose Names only before the recording starts.
+    """Choose Syntax only before the recording starts.
 
     The trust banner is setup, not a scene. The intro should open on the diff.
     """
