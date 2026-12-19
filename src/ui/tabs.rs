@@ -354,27 +354,13 @@ impl super::ReviewApp {
             hunk_index: view.hunk_index,
             selection,
         };
-        let Some((root, current_base, current_review, current_range, compare)) =
-            self.session.as_ref().map(|session| {
-                let range = if session.three_dot {
-                    crate::git::DiffRange::ThreeDot
-                } else {
-                    crate::git::DiffRange::TwoDot
-                };
-                (
-                    session.root.clone(),
-                    session.diff_base.clone(),
-                    session.diff_review.clone(),
-                    range,
-                    restore_compare_for(session, view),
-                )
-            })
-        else {
+        let Some(session) = self.session.as_ref() else {
             self.pending_tabs_rollback = None;
             self.apply_layout_only(&layout);
             return;
         };
 
+        let compare = restore_compare_for(session, view);
         let target = restore_target_for(view, scroll_mode, jump_span);
         if compare.is_none() && matches!(target, super::app::RestoreTarget::None) {
             self.apply_blank_restore(&layout);
@@ -389,11 +375,11 @@ impl super::ReviewApp {
             "Restoring view".to_owned()
         };
         let job = super::app::ViewJob::Restore(Box::new(super::app::RestoreJobRequest {
-            root,
+            root: session.root.clone(),
             compare,
-            current_base,
-            current_review,
-            current_range,
+            current_base: session.before_oid().unwrap_or_default().to_owned(),
+            current_review: session.review_oid.clone(),
+            current_changes: std::sync::Arc::clone(&session.changes),
             target,
             layout,
         }));

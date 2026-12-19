@@ -30,6 +30,7 @@ mod layout;
 mod nav;
 mod picker;
 mod project_search;
+mod revision;
 mod session;
 
 pub(super) use jobs::ViewLoadMode;
