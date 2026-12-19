@@ -13,6 +13,8 @@
 //! also a field write or a field read. `(local) = 1` writes `local`.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use crate::highlight::Highlighted;
 use crate::highlight::TokenSpan;
@@ -146,8 +148,11 @@ enum Cover {
 }
 
 impl SymbolIndex {
-    pub(super) fn rebuild_references(&mut self) {
-        self.fill_highlights();
+    pub(super) fn rebuild_references(&mut self, cancel: &AtomicBool) {
+        self.fill_highlights(cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let refs = {
             let locators = locator_index(&self.symbols);
             let fields = sole_names(&self.symbols, Symbol::is_field);
@@ -167,6 +172,9 @@ impl SymbolIndex {
             };
             let mut refs = vec![Vec::new(); self.symbols.len()];
             for (file_index, file) in self.files.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
                 let Ok(file_id) = u32::try_from(file_index) else {
                     continue;
                 };
@@ -192,7 +200,7 @@ impl SymbolIndex {
             }
             refs
         };
-        self.ref_sites = refs;
+        self.ref_sites = refs.into();
     }
 
     /// The hover toolbar can list references for this name.
@@ -266,9 +274,12 @@ impl SymbolIndex {
         }
     }
 
-    fn fill_highlights(&mut self) {
+    fn fill_highlights(&mut self, cancel: &AtomicBool) {
         let mut fresh = Vec::new();
         for file in &self.files {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
             if self.highlights.contains_key(&file.path) {
                 continue;
             }
@@ -277,7 +288,7 @@ impl SymbolIndex {
             fresh.push((file.path.clone(), painted));
         }
         for (path, painted) in fresh {
-            self.highlights.insert(path, painted);
+            std::sync::Arc::make_mut(&mut self.highlights).insert(path, painted);
         }
     }
 
@@ -523,7 +534,7 @@ fn spans_by_file(spans: &[SpanHit]) -> HashMap<&str, Vec<&SpanHit>> {
 fn locator_index(symbols: &[Symbol]) -> HashMap<(&str, &str), usize> {
     let mut map = HashMap::new();
     for (index, symbol) in symbols.iter().enumerate() {
-        let Some((_, fragment)) = symbol.address.split_once('#') else {
+        let Some((_, fragment)) = symbol.address.rsplit_once('#') else {
             continue;
         };
         map.entry((symbol.path.as_str(), fragment)).or_insert(index);
@@ -572,7 +583,7 @@ fn insert_call<'a>(calls: &mut HashMap<(&'a str, u32), usize>, call: &'a Resolve
 }
 
 fn call_symbol(locators: &HashMap<(&str, &str), usize>, target: &str) -> Option<usize> {
-    let (path, fragment) = target.split_once('#')?;
+    let (path, fragment) = target.rsplit_once('#')?;
     locators.get(&(path, fragment)).copied()
 }
 

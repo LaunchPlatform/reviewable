@@ -433,6 +433,23 @@ pub(super) fn revision_file(
     cancel: &AtomicBool,
 ) -> Result<usize, GitError> {
     let mut best = names.len();
+    visit_revision_files(root, rev, skip_dir, cancel, |path, _| {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if let Some(rank) = names[..best].iter().position(|&name| name == file) {
+            best = rank;
+        }
+        best != 0
+    })?;
+    Ok(best)
+}
+
+pub(super) fn visit_revision_files(
+    root: &Path,
+    rev: &str,
+    skip_dir: fn(&str) -> bool,
+    cancel: &AtomicBool,
+    mut visit: impl FnMut(&str, gix::ObjectId) -> bool,
+) -> Result<gix::Repository, GitError> {
     let repo = open(root)?;
     let id = repo.rev_parse_single(bstr(rev)).map_err(gix_err)?.detach();
     let tree_id = repo
@@ -443,8 +460,8 @@ pub(super) fn revision_file(
         .tree_id()
         .map_err(gix_err)?
         .detach();
-    let mut stack = vec![tree_id];
-    while let Some(id) = stack.pop() {
+    let mut stack = vec![(String::new(), tree_id)];
+    'walk: while let Some((prefix, id)) = stack.pop() {
         if is_cancelled(cancel) {
             return Err(GitError::Cancelled);
         }
@@ -458,20 +475,15 @@ pub(super) fn revision_file(
                 continue;
             };
             if entry.inner.mode.is_tree() && !skip_dir(name) {
-                stack.push(entry.inner.oid.to_owned());
+                stack.push((format!("{prefix}{name}/"), entry.object_id()));
             } else if entry.inner.mode.is_blob()
-                && let Some(rank) = names[..best]
-                    .iter()
-                    .position(|&candidate| candidate == name)
+                && !visit(&format!("{prefix}{name}"), entry.object_id())
             {
-                best = rank;
-                if best == 0 {
-                    return Ok(best);
-                }
+                break 'walk;
             }
         }
     }
-    Ok(best)
+    Ok(repo)
 }
 
 pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {

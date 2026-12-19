@@ -11,6 +11,8 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use reviewable_model::Focus;
 use reviewable_model::NONE;
@@ -161,6 +163,7 @@ impl MethodLookup {
 pub(super) fn resolve_rust_method_calls(
     index: &SymbolIndex,
     files: &BTreeMap<String, String>,
+    cancel: &AtomicBool,
 ) -> (Vec<ResolvedCall>, Vec<SpanHit>) {
     let mut parser = Parser::new();
     if parser
@@ -172,6 +175,9 @@ pub(super) fn resolve_rust_method_calls(
     let mut parsed = Vec::with_capacity(files.len());
     let mut catalog = TypeCatalog::default();
     for (path, source) in files {
+        if cancel.load(Ordering::Relaxed) {
+            return (Vec::new(), Vec::new());
+        }
         let Some(tree) = parser.parse(source, None) else {
             continue;
         };
@@ -183,6 +189,9 @@ pub(super) fn resolve_rust_method_calls(
     let mut spans = Vec::new();
     let mut seen: HashSet<(String, u32)> = HashSet::new();
     for (path, source, tree) in &parsed {
+        if cancel.load(Ordering::Relaxed) {
+            return (Vec::new(), Vec::new());
+        }
         let mut walker = FileWalker {
             index,
             catalog: &catalog,
