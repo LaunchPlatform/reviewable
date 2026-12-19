@@ -16,8 +16,8 @@ use super::ROW_H;
 /// Room kept clear of the vertical scrollbar, and the gap after the glyphs.
 const BAR_RESERVE: f32 = 14.0;
 const TEXT_PAD: f32 = 16.0;
-/// A closing split pane is only a few pixels wide. Wrapping to one column
-/// would turn one source line into thousands of rows.
+/// A pane narrower than eight columns keeps horizontal scroll. Wrapping to
+/// one column would turn one source line into thousands of rows.
 const MIN_COLUMNS: u32 = 8;
 /// Room under a line that folds. The strip clips to its own rect, and a
 /// multi-row galley fills that rect, so the last visual row needs this gap.
@@ -129,6 +129,25 @@ impl WrapPlan {
     /// Wrapped text that fits the pane stays at x = 0. A clamped column can still scroll.
     pub(super) fn pins_horizontal(self) -> bool {
         self.is_wrap() && !self.overflow
+    }
+
+    /// Paint rows in the live code pane. Column counts stay as measured.
+    pub(super) fn paint_in(mut self, live: f32) -> Self {
+        if self.is_wrap() && !self.overflow && live.is_finite() {
+            self.pane = (live - BAR_RESERVE).max(1.0);
+        }
+        self
+    }
+
+    /// Horizontal inset of review text. Split wrap is measured after the
+    /// deletion gutter has gone, so the glyphs stay on that plan while the
+    /// panes move.
+    pub(super) fn text_inset(self, column: WrapSpan, live: f32) -> f32 {
+        match column {
+            WrapSpan::Side(0) => 0.0,
+            WrapSpan::Side(_) if self.is_wrap() => 0.0,
+            WrapSpan::Side(_) | WrapSpan::Full => live,
+        }
     }
 
     pub(super) fn is_wrap(self) -> bool {
