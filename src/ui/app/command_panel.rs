@@ -349,6 +349,29 @@ impl Ranking {
 mod ranking_tests {
     use super::*;
     #[test]
+    #[ignore = "manual performance baseline"]
+    fn perf_palette_50k() {
+        let input = Input {
+            paths: (0..50_000)
+                .map(|i| format!("src/module_{i}/widget.rs"))
+                .collect(),
+            changes: Arc::default(),
+            recent: vec![],
+            query: "widget".into(),
+            mode: PanelMode::Files,
+        };
+        let cancel = AtomicBool::new(false);
+        crate::test_support::measure(
+            "palette_50k",
+            || input.rank(&cancel),
+            |result| {
+                assert_eq!(result.total, 50_000);
+                assert_eq!(result.files.len(), LIST_CAP);
+            },
+        );
+    }
+
+    #[test]
     fn ranking_caps_rows_preserves_recent_order_and_ignores_cancelled_work() {
         let input = Input {
             paths: (0..100).map(|i| format!("{i}.rs")).collect(),
