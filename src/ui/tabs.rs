@@ -691,17 +691,23 @@ mod tests {
             rx: mpsc::channel().1,
         });
 
-        app.apply_blank_restore(&crate::ui::RestoreLayout {
-            diff_mode: super::DiffMode::Unified,
-            line: 0,
-            highlight_side: None,
-            split_ratio: 0.5,
-            split_path: String::new(),
-            hunk_at: 0,
-            hunk_index: None,
-            selection: None,
-        });
+        app.session = Some(crate::ui::fixtures::file_session(
+            std::path::PathBuf::from("repo"),
+            crate::symbols::SymbolIndex::default(),
+            "lib.rs",
+            "fn example() {}",
+        ));
+        app.restore(
+            &crate::shell::ViewSnapshot::blank(),
+            None,
+            super::RestoreScroll::Keep,
+            None,
+        );
 
+        assert!(matches!(
+            app.session.as_ref().expect("session").center,
+            super::Center::None
+        ));
         assert!(highlight.load(Ordering::Relaxed));
         assert!(scope.load(Ordering::Relaxed));
         assert!(minimap.load(Ordering::Relaxed));

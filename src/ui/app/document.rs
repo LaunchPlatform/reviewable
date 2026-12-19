@@ -40,6 +40,18 @@ impl DocumentJob {
             file_lines,
         })
     }
+
+    fn old_revision(&self, cancel: &AtomicBool) -> Option<String> {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        Some(if self.three_dot {
+            crate::git::merge_base_commit(&self.root, &self.base, &self.review)
+                .unwrap_or_else(|| self.base.clone())
+        } else {
+            self.base.clone()
+        })
+    }
 }
 
 fn join_lines(lines: &[String]) -> String {
@@ -84,15 +96,7 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|text| crate::highlight::highlight_source(&job.path, &text))
         .map(Arc::new);
-    if cancel.load(Ordering::Relaxed) {
-        return None;
-    }
-    let old_rev = if job.three_dot {
-        crate::git::merge_base_commit(&job.root, &job.base, &job.review)
-            .unwrap_or_else(|| job.base.clone())
-    } else {
-        job.base.clone()
-    };
+    let old_rev = job.old_revision(cancel)?;
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -145,12 +149,7 @@ fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
         Some(text) => crate::scope_headers::scan_file_with(&job.path, text, cancel)?,
         None => Vec::new(),
     };
-    let old_rev = if job.three_dot {
-        crate::git::merge_base_commit(&job.root, &job.base, &job.review)
-            .unwrap_or_else(|| job.base.clone())
-    } else {
-        job.base.clone()
-    };
+    let old_rev = job.old_revision(cancel)?;
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -767,6 +766,26 @@ mod tests {
             .expect("truncated text still queues a scan");
         assert!(queued.file_lines.is_some());
         assert_eq!(queued.path, "widget.cpp");
+    }
+
+    #[test]
+    fn truncated_rust_keeps_scopes_but_skips_highlighting() {
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            std::path::PathBuf::from("repo"),
+            crate::symbols::SymbolIndex::default(),
+            "lib.rs",
+            "fn example() {}",
+        ));
+        assert!(app.prepare_highlight().is_some());
+        let crate::ui::Center::File { truncated, .. } =
+            &mut app.session.as_mut().expect("session").center
+        else {
+            panic!("expected a file");
+        };
+        *truncated = true;
+        assert!(app.prepare_highlight().is_none());
+        assert!(app.prepare_scopes().is_some());
     }
 
     #[test]
