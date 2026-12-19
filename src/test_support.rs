@@ -84,3 +84,24 @@ pub(crate) fn git(dir: &Path, args: &[&str]) {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// Collect comparable samples without timing fixture construction or validation.
+pub(crate) fn measure<T>(name: &str, mut work: impl FnMut() -> T, check: impl Fn(&T)) {
+    use std::io::Write as _;
+    let mut samples = [0u128; 7];
+    for sample in &mut samples {
+        let start = std::time::Instant::now();
+        let result = std::hint::black_box(work());
+        *sample = start.elapsed().as_micros();
+        check(&result);
+    }
+    samples.sort_unstable();
+    writeln!(
+        std::io::stdout().lock(),
+        "{name} min_us={} median_us={} max_us={}",
+        samples[0],
+        samples[3],
+        samples[6]
+    )
+    .unwrap();
+}
