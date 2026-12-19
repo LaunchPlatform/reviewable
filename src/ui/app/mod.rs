@@ -1516,7 +1516,9 @@ impl super::ReviewApp {
     }
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
-        self.ranking.poll();
+        if self.ranking.poll().is_err() {
+            self.error = Some("Command panel worker stopped unexpectedly.".into());
+        }
         self.poll_find();
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
@@ -4402,10 +4404,10 @@ mod worker_progress_and_repaint_tests {
 
         // Attach invisible highlight_wait, hover_probe, and trust_pending states that have not completed yet.
         let (_hl_tx, hl_rx) = mpsc::channel();
-        app.highlight_wait = Some(HighlightWait {
-            cancel: Arc::new(AtomicBool::new(false)),
-            rx: hl_rx,
-        });
+        app.highlight_wait = Some(HighlightWait::fixture(
+            Arc::new(AtomicBool::new(false)),
+            hl_rx,
+        ));
         let (_probe_tx, probe_rx) = mpsc::channel();
         app.hover_probe = Some(HoverProbeWait {
             generation: 1,
