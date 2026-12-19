@@ -1,0 +1,136 @@
+# Code intelligence for the displayed revision
+
+## Findings from issue #89
+
+In a checkout of `2fdcf45`, comparing `1730339` to `bceb62f` exposed three
+wrong `OpenKind` references. The old session indexed files on disk and then
+applied their coordinates to the review. In the review, line 611 of
+`session.rs` returns `LoadRepoOutcome::Cancelled`.
+
+| Function | Checkout line | Review line |
+| --- | ---: | ---: |
+| start_open_repo | 825 | 595 |
+| load_repo_bundle_with_progress | 611 | 584 |
+| load_repo_bundle | 716 | 686 |
+
+1. **Wrong navigation.** The index, project manifests and symbol addresses all
+   came from the checkout. Reference events dropped the originating pane and
+   the caret guessed the side from the spelling. A line offset cannot recover
+   a definition that exists only on the other side.
+2. **Stale enrichment.** The Swift work in #75 detects review-only build
+   descriptions, but both language servers run against the checkout. Identical
+   build file names do not imply identical sources. A combined link map also
+   retained obsolete sites when a provider returned fewer answers.
+3. **Missing Rust uses.** The three reported positions are type annotations.
+   In expressions such as `crate::ui::OpenKind::Reconcile`, the grammar emits
+   an identifier for the qualifier. The syntax resolver now checks the
+   enclosing module and enum variant before assigning the type reference.
+   Ambiguous paths and unsupported import aliases can still require a provider.
+4. **Repeated work.** Recompiling the same grammar queries for every file
+   makes even warm indexes expensive. Compiled queries can be shared across
+   repositories. Resolved references cannot.
+
+The baseline includes #78–#79 and the merged #80–#88 refactor stack. This
+implementation builds on #75 at `603c388`, including its trust prompt, server
+discovery, readiness protocol and stub servers.
+
+## Source ownership
+
+| Consumer | Input |
+| --- | --- |
+| Current commit, split right, unified additions and context | Pinned review commit |
+| Before, split left, removed lines | Pinned merge base for three-dot comparisons, explicit base for two-dot comparisons |
+| Historical commit or range | Selected endpoints, with an empty tree before a root commit |
+| Files, command panel file catalog and project search | Local working tree |
+| In-file find and minimap | Loaded document or pane |
+| Highlighting and scope headers | Loaded file lines or pinned blobs with their respective paths |
+| Explain, Ctrl/Cmd-click, references, pins, edge and call-path navigation | Index of the originating pane |
+
+Workers resolve branch labels before loading a comparison. The original path
+of a rename is used on the left. Gitoxide reads regular files from the pinned
+tree with Git as fallback. A missing blob never authorizes a checkout read.
+The indexer collects Cargo manifests alongside source files. Raw UTF-8 byte
+offsets identify names in Git objects. Display selections use character
+columns. LSP requests use UTF-16 positions. The CR in CRLF belongs to the raw
+blob. Files with unsupported text or sizes can make an index partial.
+
+The current index is published first. The same worker builds the original
+index next. Switching between Files and a diff, changing endpoints or replacing
+the session cancels obsolete work and drops its receiver. Generations guard
+completion. A refresh after a pull or a worktree edit resolves fresh inputs.
+There is no filesystem watcher. Reopening a changed file checks its content
+against the worktree index. A change confined to another file can require
+an explicit refresh.
+
+A visit keeps the side, source path, commit or worktree blob identity, line,
+character span and expected text. Restore validates the loaded destination
+before replacing the editor. A missing or changed destination fails the
+visit and preserves the previous view. Before-side navigation opens split
+view so a removed target is visible.
+
+## Cache and resource policy
+
+The active comparison retains up to two resolved indexes. Opening a plain
+file selects a worktree index. No index is created for every branch or every
+history entry. The existing format-versioned blob cache shares extraction by
+grammar and content. Unchanged paths with matching blob IDs and grammars also
+share the same immutable file model in memory across the two panes. The project cache verifies the ordered paths, grammars
+and blobs. Project resolution, Rust module paths, type facts and call edges
+are rebuilt for the selected snapshot even when only a manifest changed.
+No provider results are persisted. A new commit does not invalidate unchanged
+file archives. A change in persisted extraction semantics requires a format
+version bump.
+
+The worker respects the existing file count and byte limits. Cache maintenance
+protects the union of both snapshots' blobs in one batch. Set
+`REVIEWABLE_CACHE_BYTES` for a soft disk budget and
+`REVIEWABLE_CACHE_DIAGNOSTICS=1` for counts and timing. The disk budget is
+opt-in. See [performance measurements](performance.md).
+
+A single mutable graph would need dependency invalidation for changed imports,
+manifest roots and new competing definitions. Separate resolution makes these
+changes explicit. The cost is separate project tables and a second resolution pass. Measure those costs before adding prefetching or
+incremental project updates.
+
+## Language boundary
+
+Python uses the built-in language registry for detection, grammar, definitions,
+scopes and reference roles. The common extractor produces packed facts. Shared
+resolution and the UI consume those facts for any snapshot without starting
+a server. Rust adds a module walk, receiver types and enum qualification.
+Swift and Rust can request semantic enrichment of the current index.
+
+Trust permits execution. It does not establish compatibility or readiness.
+The provider worker checks sources and build inputs against the checkout
+before and after a run. A missing, incompatible, cancelled or untrusted
+provider leaves syntax available. Rust and Swift can finish independently.
+Each publication replaces the provider's own links, including empty results.
+The session generation, root, active revision and trust guard installation.
+Switching to syntax only cancels the analysis and clears semantic links.
+The original pane uses syntax. Reviewable does not prepare or execute a
+historical Swift package to answer a query.
+
+To add Kotlin, register a grammar and `.kt` and `.kts` detection, implement
+the existing Language hooks for declaration spans, scopes, imports and use
+roles, and supply highlight queries. Test shadowing and qualified references
+with the same divergent comparison fixture. Add a project resolver only for
+language-specific rules. A future semantic adapter must declare its source
+and build inputs, trust requirements and supported queries, convert protocol
+positions against the supplied text, and return validated in-project links.
+It must not select Git revisions or implement navigation.
+
+## Review and rollout
+
+Review in dependency order. Run the workspace checks and challenge each
+boundary with a counterexample before widening support.
+
+1. Source reader and project resolution. Test cold and warm caches, manifest-only
+   changes, an empty tree, deletion, invalid revisions and cancellation.
+2. Pane routing and history. Run the OpenKind fixture, rename and branch movement
+   tests, repeated calls, Unicode, CRLF and a dirty target with the same token.
+3. Providers. Inject late and empty responses, revoke trust during a run and
+   edit a build file without changing the caller. Verify the other provider
+   keeps its links.
+4. Performance. Compare release medians and peak memory on the same host.
+   Historical semantic workspaces remain a separate proposal requiring
+   isolation, explicit execution policy and resource limits.
