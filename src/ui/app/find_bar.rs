@@ -167,7 +167,7 @@ impl crate::ui::ReviewApp {
             self.start_global_search();
         } else if !self.global_search.query.is_empty()
             && self.global_search.searched_query != self.global_search.query
-            && self.search_wait.is_none()
+            && self.global_search.wait.is_none()
         {
             self.start_global_search();
         }

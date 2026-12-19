@@ -18,7 +18,6 @@ use crate::ui::GlobalSearchState;
 use crate::ui::Hover;
 use crate::ui::PickerState;
 use crate::ui::PickerWait;
-use crate::ui::SearchWait;
 use crate::ui::Session;
 use crate::ui::about::AboutEvent;
 use crate::ui::about::AboutProps;
@@ -289,7 +288,6 @@ pub(in crate::ui) fn sidebar(
     git_split_ratio: f32,
     session: Option<&Session>,
     search: &GlobalSearchState,
-    search_wait: Option<&SearchWait>,
     cmds: &mut Vec<Cmd>,
 ) -> SidebarFocus {
     let props = SidebarProps {
@@ -330,7 +328,9 @@ pub(in crate::ui) fn sidebar(
                     line: hit.line,
                     start: hit.start,
                 }),
-                searching: search_wait
+                searching: search
+                    .wait
+                    .as_ref()
                     .filter(|wait| wait.progress_visible())
                     .map(|wait| SearchProgressView {
                         detail: &wait.detail,
