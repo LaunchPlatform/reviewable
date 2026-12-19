@@ -223,7 +223,11 @@ where
     if is_cancelled(cancel) {
         return Ok(None);
     }
-    let (swift_package, swift_build_description) = swift_open_flags(root, &request.diff_review);
+    let (swift_package, swift_build_description) =
+        swift_open_flags(root, &request.diff_review, cancel);
+    if is_cancelled(cancel) {
+        return Ok(None);
+    }
     Ok(Some(crate::ui::PreparedCompareData {
         diff_base: request.diff_base,
         diff_review: request.diff_review,
@@ -583,23 +587,29 @@ pub(super) enum LoadRepoOutcome {
 pub(super) fn swift_open_flags(
     root: &Path,
     review: &str,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> (
     crate::ui::trust::SwiftPackage,
     crate::ui::trust::SwiftBuildDescription,
 ) {
-    let package = if crate::sourcekit::has_package_swift(root)
-        || crate::sourcekit::revision_has_package_swift(root, review)
-    {
-        crate::ui::trust::SwiftPackage::Present
+    use crate::sourcekit::SwiftBuild;
+    use crate::ui::trust::{SwiftBuildDescription, SwiftPackage};
+    let checkout = crate::sourcekit::checkout_build(root, cancel);
+    if checkout == SwiftBuild::Package {
+        return (SwiftPackage::Present, SwiftBuildDescription::Present);
+    }
+    let revision = crate::sourcekit::revision_build(root, review, cancel);
+    let package = if revision == SwiftBuild::Package {
+        SwiftPackage::Present
     } else {
-        crate::ui::trust::SwiftPackage::Absent
+        SwiftPackage::Absent
     };
-    let build = if crate::sourcekit::has_swift_build_description(root) {
-        crate::ui::trust::SwiftBuildDescription::Present
-    } else if crate::sourcekit::revision_has_swift_build_description(root, review) {
-        crate::ui::trust::SwiftBuildDescription::ReviewOnly
+    let build = if checkout == SwiftBuild::Other {
+        SwiftBuildDescription::Present
+    } else if revision != SwiftBuild::Absent {
+        SwiftBuildDescription::ReviewOnly
     } else {
-        crate::ui::trust::SwiftBuildDescription::Absent
+        SwiftBuildDescription::Absent
     };
     (package, build)
 }
@@ -670,7 +680,7 @@ where
     let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
     let (branch_review_oid, branch_merge_base_oid) = branch_diff_endpoints(&root, &base, &review);
     let trust = crate::analysis::load_trust(&root);
-    let (swift_package, swift_build_description) = swift_open_flags(&root, &review);
+    let (swift_package, swift_build_description) = swift_open_flags(&root, &review, cancel);
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
@@ -1400,28 +1410,20 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_compare_data(&mut self, data: crate::ui::PreparedCompareData) -> Option<String> {
-        let previous = self
-            .session
-            .as_ref()
-            .map(|session| session.swift_build_description);
-        let (stream_error, review_branch) = {
-            let session = self.session.as_mut()?;
-            let stream_error = Self::apply_compare_data_in(session, data);
-            let review_branch = session.review_branch.clone();
-            (stream_error, review_branch)
-        };
-        let next = self
-            .session
-            .as_ref()
-            .map(|session| session.swift_build_description);
-        if previous == Some(crate::ui::trust::SwiftBuildDescription::Present)
-            && next != Some(crate::ui::trust::SwiftBuildDescription::Present)
-        {
+        let session = self.session.as_mut()?;
+        let previous = session.swift_build_description;
+        let stream_error = Self::apply_compare_data_in(session, data);
+        let review_branch = session.review_branch.clone();
+        let next = session.swift_build_description;
+        // The servers analyze the checkout, which usually stays the same while browsing revisions.
+        let present = crate::ui::trust::SwiftBuildDescription::Present;
+        if (previous == present) != (next == present) && session.index.has_swift_sources() {
             self.cancel_analysis();
-            if let Some(session) = &mut self.session {
+            if previous == present
+                && let Some(session) = &mut self.session
+            {
                 session.index.clear_semantic();
             }
-        } else if next == Some(crate::ui::trust::SwiftBuildDescription::Present) {
             self.maybe_start_analysis();
         }
         self.nav.settle_branch_preview(&review_branch);

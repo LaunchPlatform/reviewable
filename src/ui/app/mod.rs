@@ -436,14 +436,15 @@ impl super::ReviewApp {
                             if !analysis_running && !self.analysis_note.is_empty() {
                                 ui.label(&self.analysis_note);
                             } else if !analysis_running && session.index_ready {
-                                let swift_files = !session.index.swift_sources().is_empty();
+                                let swift_files = session.index.has_swift_sources();
                                 if swift_files
                                     && session.swift_build_description
                                         == super::trust::SwiftBuildDescription::Absent
                                 {
                                     ui.label(super::trust::NO_SWIFT_BUILD)
                                         .on_hover_text(super::trust::NO_SWIFT_BUILD_DETAIL);
-                                } else if swift_files
+                                } else if (swift_files
+                                    || session.swift_package == super::trust::SwiftPackage::Present)
                                     && session.swift_build_description
                                         == super::trust::SwiftBuildDescription::ReviewOnly
                                 {
@@ -451,7 +452,7 @@ impl super::ReviewApp {
                                         .on_hover_text(
                                             super::trust::SWIFT_BUILD_NOT_CHECKED_OUT_DETAIL,
                                         );
-                                } else if swift_files && !session.index.has_semantic_links() {
+                                } else if swift_files && !session.index.has_swift_links() {
                                     ui.label(super::trust::NO_SWIFT_LINKS);
                                 }
                             }
@@ -2367,8 +2368,7 @@ mod status_bar_about_tests {
     fn review_branch_with_package_swift_is_not_reported_as_missing() {
         let dir = crate::test_support::TempDir::new("ui-swift-review-package");
         crate::test_support::git(&dir, &["init", "-b", "main"]);
-        std::fs::create_dir_all(dir.join("Sources")).unwrap();
-        std::fs::write(dir.join("Sources/App.swift"), "func ping() {}\n").unwrap();
+        std::fs::write(dir.join("README.md"), "demo\n").unwrap();
         crate::test_support::git(&dir, &["add", "."]);
         crate::test_support::git(&dir, &["commit", "-m", "base"]);
         crate::test_support::git(&dir, &["checkout", "-b", "feature"]);
@@ -2383,21 +2383,22 @@ mod status_bar_about_tests {
             opened.swift_build_description,
             crate::ui::trust::SwiftBuildDescription::Absent
         );
-        let (_, review) = super::session::swift_open_flags(&dir, "feature");
+        let (package, review) = super::session::swift_open_flags(
+            &dir,
+            "feature",
+            &std::sync::atomic::AtomicBool::new(false),
+        );
         assert_eq!(review, crate::ui::trust::SwiftBuildDescription::ReviewOnly);
 
         let ctx = egui::Context::default();
         let mut app = ReviewApp::new(None);
         let index = crate::symbols::index_repo(&dir);
-        let mut session = crate::ui::fixtures::file_session(
-            dir.to_path_buf(),
-            index,
-            "Sources/App.swift",
-            "func ping() {}\n",
-        );
+        let mut session =
+            crate::ui::fixtures::file_session(dir.to_path_buf(), index, "README.md", "demo\n");
         session.trust = crate::analysis::TrustChoice::Trusted;
         session.index_ready = true;
-        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::ReviewOnly;
+        session.swift_package = package;
+        session.swift_build_description = review;
         app.session = Some(session);
         let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
         let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();

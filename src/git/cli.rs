@@ -309,14 +309,19 @@ pub(super) fn file_diff(
     Ok(cap_diff(text))
 }
 
-pub(super) fn revision_has_file(
+pub(super) fn revision_file(
     root: &Path,
     rev: &str,
     names: &[&str],
     skip_dir: fn(&str) -> bool,
-) -> Result<bool, GitError> {
-    let bytes = run(root, &["ls-tree", "-r", "-z", rev])?;
+    cancel: &AtomicBool,
+) -> Result<usize, GitError> {
+    let mut best = names.len();
+    let bytes = run_cancellable(root, &["ls-tree", "-r", "-z", rev], cancel)?;
     for record in bytes.split(|byte| *byte == 0) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(GitError::Cancelled);
+        }
         if record.is_empty() {
             continue;
         }
@@ -327,7 +332,7 @@ pub(super) fn revision_has_file(
             .get(..6)
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .unwrap_or("");
-        if mode == "120000" {
+        if !matches!(mode, "100644" | "100755") {
             continue;
         }
         let Ok(path) = std::str::from_utf8(&record[tab + 1..]) else {
@@ -337,11 +342,16 @@ pub(super) fn revision_has_file(
         let Some(file) = parts.next_back() else {
             continue;
         };
-        if names.contains(&file) && parts.all(|dir| !skip_dir(dir)) {
-            return Ok(true);
+        if let Some(rank) = names[..best].iter().position(|&name| name == file)
+            && parts.all(|dir| !skip_dir(dir))
+        {
+            best = rank;
+            if best == 0 {
+                break;
+            }
         }
     }
-    Ok(false)
+    Ok(best)
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {

@@ -88,78 +88,60 @@ fn swift_file_name(os: HostOs) -> &'static str {
     }
 }
 
-/// `true` when the repository contains a `Package.swift`.
-pub(crate) fn has_package_swift(root: &Path) -> bool {
-    named_file(root, "Package.swift") || find_named(root, "Package.swift")
-}
+const BUILD_FILES: &[&str] = &["Package.swift", "buildServer.json", "compile_commands.json"];
 
-/// `true` when `root` has a Swift build description SourceKit-LSP can use.
-pub(crate) fn has_swift_build_description(root: &Path) -> bool {
-    named_file(root, "Package.swift")
-        || named_file(root, "buildServer.json")
-        || named_file(root, "compile_commands.json")
-        || find_build_file(root)
-}
-
-/// `true` when the tree of `rev` contains a Swift build description.
-///
-/// SourceKit-LSP still reads the checked-out files. This only says the revision
-/// being reviewed has `Package.swift`, `buildServer.json`, or `compile_commands.json`.
-pub(crate) fn revision_has_swift_build_description(root: &Path, rev: &str) -> bool {
-    crate::git::revision_has_file(
-        root,
-        rev,
-        &["Package.swift", "buildServer.json", "compile_commands.json"],
-        skip_swift_walk,
-    )
-}
-
-/// `true` when the tree of `rev` contains a `Package.swift`.
-pub(crate) fn revision_has_package_swift(root: &Path, rev: &str) -> bool {
-    crate::git::revision_has_file(root, rev, &["Package.swift"], skip_swift_walk)
-}
-
-fn named_file(root: &Path, name: &str) -> bool {
-    root.join(name).is_file()
-}
-
-fn find_build_file(root: &Path) -> bool {
-    find_named(root, "Package.swift")
-        || find_named(root, "buildServer.json")
-        || find_named(root, "compile_commands.json")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SwiftBuild {
+    Package,
+    Other,
+    Absent,
 }
 
 fn skip_swift_walk(name: &str) -> bool {
     crate::worktree::skip_dir(name) || name == ".build" || name == ".swiftpm"
 }
 
-fn find_named(root: &Path, want: &str) -> bool {
+/// Prefer a package over other build descriptions so the trust prompt mentions plugins.
+pub(crate) fn checkout_build(root: &Path, cancel: &AtomicBool) -> SwiftBuild {
+    let mut found = SwiftBuild::Absent;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return SwiftBuild::Absent;
+        }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                continue;
+            if cancel.load(Ordering::Relaxed) {
+                return SwiftBuild::Absent;
             }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if meta.is_dir() {
-                if !skip_swift_walk(&name) {
-                    stack.push(path);
+            let filename = entry.file_name();
+            let Some(name) = filename.to_str() else {
+                continue;
+            };
+            if kind.is_dir() && !skip_swift_walk(name) {
+                stack.push(entry.path());
+            } else if kind.is_file() && BUILD_FILES.contains(&name) {
+                if name == "Package.swift" {
+                    return SwiftBuild::Package;
                 }
-            } else if name == want {
-                return true;
+                found = SwiftBuild::Other;
             }
         }
     }
-    false
+    found
+}
+
+pub(crate) fn revision_build(root: &Path, rev: &str, cancel: &AtomicBool) -> SwiftBuild {
+    match crate::git::revision_file(root, rev, BUILD_FILES, skip_swift_walk, cancel) {
+        Some("Package.swift") => SwiftBuild::Package,
+        Some(_) => SwiftBuild::Other,
+        None => SwiftBuild::Absent,
+    }
 }
 
 /// Status sentence when a trusted Swift package cannot find the server.
@@ -184,25 +166,15 @@ fn resolve_macos(host: &LookupHost) -> Option<PathBuf> {
     {
         return Some(path.clone());
     }
-    find_on_path(host, lsp_file_name(host.os)).filter(|path| usable_lsp(path, host.os))
+    find_on_path(host)
 }
 
 fn resolve_linux(host: &LookupHost) -> Option<PathBuf> {
-    find_on_path(host, lsp_file_name(host.os)).filter(|path| usable_lsp(path, host.os))
+    find_on_path(host)
 }
 
 fn resolve_windows(host: &LookupHost) -> Option<PathBuf> {
-    if let Some(swift) = find_on_path(host, swift_file_name(host.os))
-        && let Some(dir) = swift.parent()
-    {
-        let sibling = dir.join(lsp_file_name(host.os));
-        if sibling.is_file() {
-            return Some(sibling);
-        }
-    }
-    if let Some(path) = find_on_path(host, lsp_file_name(host.os))
-        && usable_lsp(&path, host.os)
-    {
+    if let Some(path) = find_on_path(host) {
         return Some(path);
     }
     windows_toolchain_lsp(
@@ -245,15 +217,10 @@ fn toolchain_dir_version(name: &str) -> (u32, u32, u32) {
     (major, minor, patch)
 }
 
-fn find_on_path(host: &LookupHost, name: &str) -> Option<PathBuf> {
-    let path_var = host.path_var.as_ref()?;
-    for dir in std::env::split_paths(path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+fn find_on_path(host: &LookupHost) -> Option<PathBuf> {
+    std::env::split_paths(host.path_var.as_ref()?)
+        .map(|dir| dir.join(lsp_file_name(host.os)))
+        .find(|path| usable_lsp(path, host.os))
 }
 
 fn usable_lsp(path: &Path, os: HostOs) -> bool {
@@ -447,15 +414,15 @@ pub(crate) fn index_with_sourcekit_with_progress<F>(
 where
     F: FnMut(AnalysisProgress),
 {
-    index_with_sourcekit_bin(root, files, queries, cancel, None, &mut report)
+    index_with_sourcekit_command(root, files, queries, cancel, None, &mut report)
 }
 
-pub(crate) fn index_with_sourcekit_bin<F>(
+pub(crate) fn index_with_sourcekit_command<F>(
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
-    bin_override: Option<&Path>,
+    command_override: Option<Command>,
     report: &mut F,
 ) -> AnalysisOutcome
 where
@@ -465,21 +432,21 @@ where
         return AnalysisOutcome::Cancelled;
     }
     report(progress(AnalysisStage::Locating, 0, None));
-    if !has_swift_build_description(root) {
+    let build = checkout_build(root, cancel);
+    if cancel.load(Ordering::Relaxed) {
+        return AnalysisOutcome::Cancelled;
+    }
+    if build == SwiftBuild::Absent {
         return AnalysisOutcome::Ready(Vec::new());
     }
-    let bin = if let Some(bin) = bin_override {
-        bin.to_path_buf()
+    let command = if let Some(command) = command_override {
+        command
     } else {
-        match resolve_sourcekit_on_host(cancel) {
+        let bin = match resolve_sourcekit_on_host(cancel) {
             Some(bin) => bin,
             None if cancel.load(Ordering::Relaxed) => return AnalysisOutcome::Cancelled,
-            None => {
-                return AnalysisOutcome::Failed(missing_sourcekit_message(current_os()));
-            }
-        }
-    };
-    if bin_override.is_none() {
+            None => return AnalysisOutcome::Failed(missing_sourcekit_message(current_os())),
+        };
         match toolchain_version_ok(&bin, cancel) {
             Ok(true) => {}
             Ok(false) => {
@@ -487,13 +454,14 @@ where
             }
             Err(outcome) => return outcome,
         }
-    }
+        Command::new(bin)
+    };
     if cancel.load(Ordering::Relaxed) {
         return AnalysisOutcome::Cancelled;
     }
     report(progress(AnalysisStage::Starting, 0, None));
     let root = crate::analysis::analyzer_root(root);
-    match drive(&bin, &root, files, queries, cancel, report) {
+    match drive(command, &root, files, queries, cancel, report) {
         Ok(links) => AnalysisOutcome::Ready(links),
         Err(DriveError::Cancelled) => AnalysisOutcome::Cancelled,
         Err(DriveError::Failed(err)) => AnalysisOutcome::Failed(err),
@@ -515,7 +483,7 @@ enum DriveError {
 }
 
 fn drive<F>(
-    bin: &Path,
+    mut command: Command,
     root: &Path,
     files: &[(String, String)],
     queries: &[AnalysisQuery],
@@ -531,7 +499,7 @@ where
     let scratch = scratch_path(root);
     let _ = fs::create_dir_all(&scratch);
     let stderr_log = Arc::new(Mutex::new(String::new()));
-    let mut child = Command::new(bin)
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -747,14 +715,11 @@ where
                     }),
                 )
                 .map_err(DriveError::Failed)?;
-            let message = match conn.wait_id(id, cancel, Duration::from_secs(30)) {
-                Ok(message) => Some(message),
-                Err(DriveError::Cancelled) => return Err(DriveError::Cancelled),
-                Err(DriveError::Failed(_)) => None,
-            };
-            if let Some(target) = message
-                .as_ref()
-                .and_then(|msg| crate::analysis::first_location(msg.get("result"), root))
+            let message = conn.wait_id(id, cancel, Duration::from_secs(30))?;
+            // Multiple definitions do not identify a unique jump or call edge.
+            if let Some(result) = message.get("result")
+                && result.as_array().is_none_or(|items| items.len() <= 1)
+                && let Some(target) = crate::analysis::first_location(Some(result), root)
             {
                 links.push(SemanticLink {
                     file: query.file.clone(),
@@ -1061,8 +1026,9 @@ pub(crate) fn write_executable(path: &Path, contents: &str) {
 mod tests {
     use super::HostOs;
     use super::LookupHost;
+    use super::SwiftBuild;
     use super::background_preparation_mode;
-    use super::has_swift_build_description;
+    use super::checkout_build;
     use super::initialization_options;
     use super::missing_sourcekit_message;
     use super::resolve_sourcekit;
@@ -1106,6 +1072,14 @@ mod tests {
         let copied = crate::test_support::TempDir::new("sk-copied");
         write_executable(&copied.join("sourcekit-lsp"), "#!/bin/sh\n");
         assert!(resolve_sourcekit(&host(HostOs::Linux, path_var(&[&copied]))).is_none());
+        let valid = crate::test_support::TempDir::new("sk-valid");
+        write_executable(&valid.join("sourcekit-lsp"), "");
+        write_executable(&valid.join("swift"), "");
+        let lookup = host(HostOs::Linux, path_var(&[&copied, &valid]));
+        assert_eq!(
+            resolve_sourcekit(&lookup),
+            Some(valid.join("sourcekit-lsp"))
+        );
     }
 
     #[test]
@@ -1218,8 +1192,8 @@ mod tests {
                 ("App.xcodeproj/project.pbxproj", "// xcode\n"),
             ],
         );
-        assert!(!has_swift_build_description(&lone));
         let cancel = AtomicBool::new(false);
+        assert_eq!(checkout_build(&lone, &cancel), SwiftBuild::Absent);
         let outcome = super::index_with_sourcekit_with_progress(
             &lone,
             &[("main.swift".to_owned(), "print(1)\n".to_owned())],
@@ -1232,15 +1206,15 @@ mod tests {
             "sk-pkg",
             &[("Package.swift", "// swift-tools-version: 6.1\n")],
         );
-        assert!(has_swift_build_description(&package));
+        assert_eq!(checkout_build(&package, &cancel), SwiftBuild::Package);
         let compile = crate::test_support::TempDir::with_files(
             "sk-cmds",
             &[("compile_commands.json", "[]\n")],
         );
-        assert!(has_swift_build_description(&compile));
+        assert_eq!(checkout_build(&compile, &cancel), SwiftBuild::Other);
         let server =
             crate::test_support::TempDir::with_files("sk-bsp", &[("buildServer.json", "{}\n")]);
-        assert!(has_swift_build_description(&server));
+        assert_eq!(checkout_build(&server, &cancel), SwiftBuild::Other);
         let nested = crate::test_support::TempDir::with_files(
             "sk-nested",
             &[
@@ -1248,11 +1222,15 @@ mod tests {
                     "Packages/Foo/Package.swift",
                     "// swift-tools-version: 6.1\n",
                 ),
+                ("compile_commands.json", "[]"),
                 ("Packages/Foo/.build/debug/huge", "x\n"),
             ],
         );
-        assert!(has_swift_build_description(&nested));
-        assert!(super::has_package_swift(&nested));
+        assert_eq!(checkout_build(&nested, &cancel), SwiftBuild::Package);
+        assert_eq!(
+            checkout_build(&nested, &AtomicBool::new(true)),
+            SwiftBuild::Absent
+        );
     }
 
     #[test]
@@ -1319,12 +1297,12 @@ mod tests {
         }];
         let files = [("Sources/Demo/main.swift".to_owned(), source.to_owned())];
         let cancel = AtomicBool::new(false);
-        let outcome = super::index_with_sourcekit_bin(
+        let outcome = super::index_with_sourcekit_command(
             &root,
             &files,
             &queries,
             &cancel,
-            Some(&stub),
+            Some(stub),
             &mut |_| {},
         );
         let AnalysisOutcome::Ready(links) = outcome else {
@@ -1350,14 +1328,16 @@ mod tests {
         );
         let scratch = initialization_options(&root, super::current_os());
         let scratch_path = scratch["swiftPM"]["scratchPath"].as_str().unwrap();
-        assert!(recorded.contains(scratch_path), "{recorded}");
+        assert!(
+            recorded.contains(&serde_json::json!(scratch_path).to_string()),
+            "{recorded}"
+        );
         if cfg!(windows) {
             assert!(recorded.contains("noLazy"), "{recorded}");
         }
     }
 
-    #[test]
-    fn stub_drops_a_definition_outside_the_repository() {
+    fn run_definition_stub(mode: StubMode) -> AnalysisOutcome {
         let root = crate::test_support::TempDir::with_files(
             "sk-out-root",
             &[
@@ -1367,7 +1347,7 @@ mod tests {
         );
         let stub_dir = crate::test_support::TempDir::new("sk-out-bin");
         let log = stub_dir.join("log.jsonl");
-        let stub = write_stub(&stub_dir, &log, StubMode::Outside);
+        let stub = write_stub(&stub_dir, &log, mode);
         let source = "func run() { outside() }\n";
         let start = u32::try_from(source.find("outside").unwrap()).unwrap();
         let queries = [AnalysisQuery {
@@ -1378,18 +1358,30 @@ mod tests {
         }];
         let files = [("Sources/Demo/main.swift".to_owned(), source.to_owned())];
         let cancel = AtomicBool::new(false);
-        let outcome = super::index_with_sourcekit_bin(
+        super::index_with_sourcekit_command(
             &root,
             &files,
             &queries,
             &cancel,
-            Some(&stub),
+            Some(stub),
             &mut |_| {},
-        );
-        let AnalysisOutcome::Ready(links) = outcome else {
-            panic!("stub session should finish, {outcome:?}");
-        };
-        assert!(links.is_empty(), "{links:?}");
+        )
+    }
+
+    #[test]
+    fn stub_drops_outside_and_ambiguous_definitions() {
+        for mode in [StubMode::Outside, StubMode::Ambiguous] {
+            let outcome = run_definition_stub(mode);
+            assert!(matches!(outcome, AnalysisOutcome::Ready(links) if links.is_empty()));
+        }
+    }
+
+    #[test]
+    fn disconnect_during_definition_fails_analysis() {
+        assert!(matches!(
+            run_definition_stub(StubMode::Disconnect),
+            AnalysisOutcome::Failed(_)
+        ));
     }
 
     #[test]
@@ -1417,12 +1409,12 @@ mod tests {
         }];
         let files = [("Sources/Demo/main.swift".to_owned(), source.to_owned())];
         let cancel = AtomicBool::new(false);
-        let outcome = super::index_with_sourcekit_bin(
+        let outcome = super::index_with_sourcekit_command(
             &root,
             &files,
             &queries,
             &cancel,
-            Some(&stub),
+            Some(stub),
             &mut |_| {},
         );
         let AnalysisOutcome::Ready(links) = outcome else {
@@ -1457,7 +1449,7 @@ mod tests {
             flag.store(true, Ordering::Relaxed);
         });
         let started = Instant::now();
-        let outcome = super::index_with_sourcekit_bin(
+        let outcome = super::index_with_sourcekit_command(
             &root,
             &[(
                 "Sources/Demo/main.swift".to_owned(),
@@ -1470,7 +1462,7 @@ mod tests {
                 name: "ping".to_owned(),
             }],
             &cancel,
-            Some(&stub),
+            Some(stub),
             &mut |_| {},
         );
         killer.join().unwrap();
@@ -1488,22 +1480,28 @@ mod tests {
         Outside,
         Hang,
         DelayedIndex,
+        Disconnect,
+        Ambiguous,
     }
 
-    fn write_stub(dir: &Path, log: &Path, mode: StubMode) -> std::path::PathBuf {
-        let script = dir.join("sourcekit-lsp");
+    fn write_stub(dir: &Path, log: &Path, mode: StubMode) -> std::process::Command {
+        let script = dir.join("sourcekit-lsp.py");
         let mode_text = match mode {
             StubMode::Ready => "ready",
             StubMode::Outside => "outside",
             StubMode::Hang => "hang",
             StubMode::DelayedIndex => "delayed",
+            StubMode::Disconnect => "disconnect",
+            StubMode::Ambiguous => "ambiguous",
         };
-        let body = format!(
-            "#!/usr/bin/env python3\nimport os\nos.environ['REVIEWABLE_STUB_LOG'] = {log:?}\nos.environ['REVIEWABLE_STUB_MODE'] = {mode_text:?}\n{STUB_PY}",
-            log = log.display().to_string(),
-        );
-        write_executable(&script, &body);
-        script
+        std::fs::write(&script, STUB_PY).unwrap();
+        let mut command =
+            std::process::Command::new(if cfg!(windows) { "python" } else { "python3" });
+        command
+            .arg(script)
+            .env("REVIEWABLE_STUB_LOG", log)
+            .env("REVIEWABLE_STUB_MODE", mode_text);
+        command
     }
 
     const STUB_PY: &str = r#"
@@ -1592,10 +1590,14 @@ while True:
     elif method == "textDocument/definition":
         log("definition")
         uri = msg["params"]["textDocument"]["uri"]
+        if mode == "disconnect":
+            break
         if mode == "outside":
             result = {"uri": "file:///usr/lib/swift/outside.swift", "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
         else:
             result = {"uri": uri, "range": {"start": {"line": 0, "character": 5}, "end": {"line": 0, "character": 9}}}
+        if mode == "ambiguous":
+            result = [result, dict(result, uri=uri + ".other")]
         send({"jsonrpc": "2.0", "id": ident, "result": result})
     elif method == "shutdown":
         send({"jsonrpc": "2.0", "id": ident, "result": None})

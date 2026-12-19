@@ -1237,18 +1237,19 @@ impl crate::ui::ReviewApp {
         let rust_queries = session.index.semantic_queries().to_vec();
         let rust_files = session.index.rust_sources();
         let swift_queries = session.index.swift_queries().to_vec();
-        let swift_files = session.index.swift_sources();
-        let start_rust = !rust_files.is_empty() || swift_files.is_empty();
+        let start_rust = !rust_files.is_empty();
         let start_swift = session.swift_build_description
             == crate::ui::trust::SwiftBuildDescription::Present
-            && !swift_files.is_empty();
+            && session.index.has_swift_sources();
         if !start_rust && !start_swift {
             return;
         }
+        let swift_files = if start_swift {
+            session.index.swift_sources()
+        } else {
+            Vec::new()
+        };
         let root = session.root.clone();
-        if let Some(session) = &mut self.session {
-            session.index.clear_semantic();
-        }
         self.analysis_generation = self.analysis_generation.saturating_add(1);
         let generation = self.analysis_generation;
         let cancel = Arc::new(AtomicBool::new(false));

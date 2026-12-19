@@ -75,7 +75,9 @@ pub(super) struct ModuleIndex {
     semantic_calls: Vec<ResolvedCall>,
     queries: Vec<AnalysisQuery>,
     swift_queries: Vec<AnalysisQuery>,
-    semantic_links: Vec<SemanticLink>,
+    has_swift_sources: bool,
+    has_swift_links: bool,
+    semantic_links: BTreeMap<(String, u32), SemanticLink>,
     /// Function name bytes that carry `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
     test_names: HashMap<String, HashSet<u32>>,
 }
@@ -139,8 +141,10 @@ impl super::SymbolIndex {
         self.modules.syntax_spans = syntax_spans;
         self.modules.syntax_calls = syntax_calls;
         self.modules.queries = built.queries;
+        self.modules.has_swift_sources = self.files.iter().any(|file| file.grammar == "swift");
         self.modules.swift_queries = harvest_swift_queries(self);
         self.modules.test_names = built.tests;
+        self.modules.has_swift_links = false;
         self.modules.semantic_links.clear();
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
@@ -180,9 +184,12 @@ impl super::SymbolIndex {
         &self.modules.swift_queries
     }
 
-    /// `true` after a language server has attached at least one definition.
-    pub(crate) fn has_semantic_links(&self) -> bool {
-        !self.modules.semantic_links.is_empty()
+    pub(crate) fn has_swift_sources(&self) -> bool {
+        self.modules.has_swift_sources
+    }
+
+    pub(crate) fn has_swift_links(&self) -> bool {
+        self.modules.has_swift_links
     }
 
     pub(crate) fn rust_sources(&self) -> Vec<(String, String)> {
@@ -205,21 +212,15 @@ impl super::SymbolIndex {
     /// links the first analyzer already stored for a different site.
     pub(crate) fn set_semantic(&mut self, links: Vec<SemanticLink>) {
         for link in links {
-            if let Some(existing) = self
-                .modules
+            self.modules
                 .semantic_links
-                .iter_mut()
-                .find(|seen| seen.file == link.file && seen.start == link.start)
-            {
-                *existing = link;
-            } else {
-                self.modules.semantic_links.push(link);
-            }
+                .insert((link.file.clone(), link.start), link);
         }
         self.rebuild_semantic();
     }
 
     pub(crate) fn clear_semantic(&mut self) {
+        self.modules.has_swift_links = false;
         self.modules.semantic_links.clear();
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
@@ -232,8 +233,12 @@ impl super::SymbolIndex {
         self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
-        let links = self.modules.semantic_links.clone();
-        for link in links {
+        for link in self.modules.semantic_links.values() {
+            self.modules.has_swift_links |= self
+                .file_at
+                .get(&link.file)
+                .and_then(|&index| self.files.get(index))
+                .is_some_and(|file| file.grammar == "swift");
             let indexed =
                 self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name);
             let target = if let Some(target_index) = indexed {
@@ -264,7 +269,7 @@ impl super::SymbolIndex {
                 SpanTarget::Module(symbol)
             };
             self.modules.semantic_spans.push(SpanHit {
-                file: link.file,
+                file: link.file.clone(),
                 start: link.start,
                 end: link.end,
                 target,

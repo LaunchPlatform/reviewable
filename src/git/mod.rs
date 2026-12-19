@@ -648,23 +648,26 @@ pub(crate) fn commit_id(root: &Path, rev: &str) -> Option<String> {
     oxide::commit_id(root, rev)
 }
 
-/// `true` when the tree of `rev` contains one of `names` outside a skipped directory.
-///
-/// A symlink with that name does not count. A revision that cannot be read is `false`.
-pub(crate) fn revision_has_file(
+/// Find the highest-priority regular file in a revision, in order of `names`.
+pub(crate) fn revision_file<'a>(
     root: &Path,
     rev: &str,
-    names: &[&str],
+    names: &[&'a str],
     skip_dir: fn(&str) -> bool,
-) -> bool {
-    if check_rev_name(rev).is_err() || is_empty_tree(rev) {
-        return false;
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<&'a str> {
+    if check_rev_name(rev).is_err()
+        || is_empty_tree(rev)
+        || cancel.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return None;
     }
-    prefer_gix(
-        || oxide::revision_has_file(root, rev, names, skip_dir),
-        || cli::revision_has_file(root, rev, names, skip_dir),
+    let found = prefer_gix(
+        || oxide::revision_file(root, rev, names, skip_dir, cancel),
+        || cli::revision_file(root, rev, names, skip_dir, cancel),
     )
-    .is_ok_and(|found| found.value)
+    .ok()?;
+    names.get(found.value).copied()
 }
 
 /// Object hash of the repository at `root`, or `None` when it is not a repository.

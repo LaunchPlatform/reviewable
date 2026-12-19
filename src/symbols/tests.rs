@@ -2389,6 +2389,8 @@ fn rust_and_swift_links_both_survive_set_semantic() {
         target_line: 1,
         target_name: "widget".to_owned(),
     }]);
+    assert!(index.has_swift_sources());
+    assert!(!index.has_swift_links());
     let swift = "func ping() {}\nfunc run() { ping() }\n";
     let swift_start = u32::try_from(swift.rfind("ping").unwrap()).unwrap();
     let swift_col = u32::try_from(swift.lines().nth(1).unwrap().find("ping").unwrap()).unwrap();
@@ -2400,6 +2402,7 @@ fn rust_and_swift_links_both_survive_set_semantic() {
         target_line: 1,
         target_name: "ping".to_owned(),
     }]);
+    assert!(index.has_swift_links());
     let rust_hit = index
         .resolve_at_byte("widget", "src/lib.rs", 1, rust_start)
         .expect("rust widget");
