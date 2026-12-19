@@ -11,6 +11,6 @@ Each workload reports the minimum, median and maximum of seven samples in micros
 - The command panel ranks 50,000 matching paths and retains 40 results.
 - Find scans 100,000 lines and captures 200,000 hits.
 - Repository loading prepares the initial diff, metadata and file catalog for a branch with 500 added files.
-- Cold indexing uses a fresh model cache per sample. Warm indexing reuses the last populated cache. The OS page cache stays warm in both cases.
+- Indexing uses a separate 50-file Rust fixture. Cold indexing uses a fresh model cache per sample. Warm indexing reuses the last populated cache. The OS page cache stays warm in both cases.
 
 These timings exclude UI rendering, debounce delays and compilation. Measure frame latency separately with a profiler while navigating the app.

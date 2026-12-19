@@ -1638,28 +1638,36 @@ mod tests {
                 assert_eq!(repo.catalog.len(), 502);
             },
         );
+        // Keep the debug-profile smoke run practical. Index a separate, smaller fixture.
+        let dir = TempDir::new("benchmark-sources");
+        for i in 0..50 {
+            dir.write(
+                &format!("src/item_{i}.rs"),
+                &format!("pub fn item_{i}() {{}}\n"),
+            );
+        }
         let archives = TempDir::new("benchmark-cache");
         let mut pass = 0;
         crate::test_support::measure(
-            "cold_index_500",
+            "cold_index_50",
             || {
                 pass += 1;
                 let cache = reviewable_model::Cache::open(archives.join(pass.to_string()));
                 crate::symbols::index_repo_cached(&dir, Some(&cache))
             },
-            |index| assert!(index.symbols.len() >= 500),
+            |index| assert!(index.symbols.len() >= 50),
         );
         let cache = reviewable_model::Cache::open(archives.join(pass.to_string()));
-        let hash = crate::git::object_hash(&dir).expect("object format");
-        for i in 0..500 {
+        let hash = reviewable_model::ObjectHash::Sha1;
+        for i in 0..50 {
             let source = fs::read(dir.join(format!("src/item_{i}.rs"))).unwrap();
             let id = reviewable_model::blob_id(&source, hash);
             assert!(cache.load_blob("rust", &id).unwrap().is_some());
         }
         crate::test_support::measure(
-            "warm_index_500",
+            "warm_index_50",
             || crate::symbols::index_repo_cached(&dir, Some(&cache)),
-            |index| assert!(index.symbols.len() >= 500),
+            |index| assert!(index.symbols.len() >= 50),
         );
     }
 
