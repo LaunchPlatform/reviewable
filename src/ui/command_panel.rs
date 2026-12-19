@@ -18,7 +18,7 @@ use super::sidebar::removed_count_color;
 /// How many rows the list will show before the rest scroll into reach.
 const VISIBLE_ROWS: usize = 8;
 /// Ranked matches kept after a query. The rest stay out of the list.
-const LIST_CAP: usize = 40;
+pub(super) const LIST_CAP: usize = 40;
 
 /// Which list the panel is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -175,6 +175,9 @@ pub(in crate::ui) struct CommandPanelProps<'a> {
     pub(in crate::ui) query: &'a str,
     pub(in crate::ui) selected: usize,
     pub(in crate::ui) focus: FocusRequest,
+    pub(super) pending: Option<std::time::Instant>,
+    pub(super) queued: Option<TabPlacement>,
+    pub(super) ranked_total: Option<usize>,
     pub(in crate::ui) files: &'a [PanelFile<'a>],
     pub(in crate::ui) diffs: &'a [PanelDiff<'a>],
     pub(in crate::ui) commands: &'a [CommandSpec],
@@ -213,6 +216,7 @@ pub(in crate::ui) enum PanelChoice {
 /// Events from one frame, plus whether the field took the focus it was offered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui) struct CommandPanelReport {
+    pub(super) queued: Option<TabPlacement>,
     pub(in crate::ui) events: Vec<CommandPanelEvent>,
     pub(in crate::ui) took_focus: bool,
     pub(in crate::ui) edit_id: Option<egui::Id>,
@@ -221,6 +225,7 @@ pub(in crate::ui) struct CommandPanelReport {
 /// Open flag, query, selection, and the field id from the last paint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::ui) struct CommandPanelState {
+    pub(super) queued: Option<TabPlacement>,
     presence: PanelPresence,
     mode: PanelMode,
     query: String,
@@ -239,6 +244,7 @@ enum PanelPresence {
 impl Default for CommandPanelState {
     fn default() -> Self {
         Self {
+            queued: None,
             presence: PanelPresence::Closed,
             mode: PanelMode::Files,
             query: String::new(),
@@ -283,6 +289,7 @@ impl CommandPanelState {
     pub(in crate::ui) fn open(&mut self, mode: PanelMode) {
         self.presence = PanelPresence::Open;
         self.mode = mode;
+        self.queued = None;
         self.query.clear();
         self.selected = 0;
         self.focus = FocusRequest::Grab;
@@ -290,6 +297,7 @@ impl CommandPanelState {
 
     pub(in crate::ui) fn close(&mut self) {
         self.presence = PanelPresence::Closed;
+        self.queued = None;
         self.query.clear();
         self.selected = 0;
         self.focus = FocusRequest::Keep;
@@ -300,6 +308,7 @@ impl CommandPanelState {
     }
 
     pub(in crate::ui) fn on_report(&mut self, report: &CommandPanelReport) {
+        self.queued = report.queued;
         if let Some(id) = report.edit_id {
             self.edit_id = Some(id);
         }
@@ -534,7 +543,7 @@ fn strip_mode_prefix(query: &str) -> String {
     rest.trim_start().to_owned()
 }
 
-fn filter_text(query: &str) -> &str {
+pub(super) fn filter_text(query: &str) -> &str {
     let trimmed = query.trim_start();
     let rest = trimmed
         .strip_prefix('>')
@@ -654,7 +663,7 @@ fn rank_command(command: &CommandSpec, filter: &str) -> Option<i32> {
 ///
 /// Every whitespace-separated token must match. A token that starts a file name
 /// ranks ahead of the same letters later in a path.
-fn rank_label(label: &str, query: &str) -> Option<i32> {
+pub(super) fn rank_label(label: &str, query: &str) -> Option<i32> {
     let mut total: i32 = 0;
     let mut any = false;
     for token in query.split_whitespace() {
@@ -876,6 +885,22 @@ struct Rows<'a> {
 }
 
 fn build_rows<'a>(props: &CommandPanelProps<'a>, query: &str, mode: PanelMode) -> Rows<'a> {
+    if let Some(total) = props.ranked_total
+        && mode != PanelMode::Commands
+    {
+        let kind = if query != props.query || mode != forced_mode(props.query).unwrap_or(props.mode)
+        {
+            return Rows {
+                kind: Vec::new(),
+                total: 0,
+            };
+        } else if mode == PanelMode::Files {
+            props.files.iter().copied().map(RowKind::File).collect()
+        } else {
+            props.diffs.iter().copied().map(RowKind::Diff).collect()
+        };
+        return Rows { kind, total };
+    }
     match mode {
         PanelMode::Files => {
             let listed = list_files(props.files, props.recent, query);
@@ -1065,6 +1090,18 @@ fn seal_report_with(
     edit_id: egui::Id,
     seal: &ReportSeal<'_>,
 ) {
+    let changed =
+        seal.query != props.query || seal.mode != forced_mode(props.query).unwrap_or(props.mode);
+    if changed {
+        ui.ctx().request_repaint();
+    }
+    let accept = seal.accept.or(if changed { None } else { props.queued });
+    if seal.mode != PanelMode::Commands
+        && props.ranked_total.is_some()
+        && (changed || props.pending.is_some())
+    {
+        report.queued = accept;
+    }
     if seal.query != props.query {
         report
             .events
@@ -1081,7 +1118,7 @@ fn seal_report_with(
         report.events.push(CommandPanelEvent::Accept(choice));
         return;
     }
-    if let Some(placement) = seal.accept
+    if let Some(placement) = accept
         && let Some(row) = seal.rows.kind.get(seal.selected)
     {
         surrender(ui, edit_id);
@@ -1437,7 +1474,15 @@ fn footer_message(
             key.new_tab()
         ),
     };
-    let status = if rows.kind.is_empty() {
+    let status = if let Some(started) = props.pending
+        && mode != PanelMode::Commands
+    {
+        if started.elapsed() >= super::app::PROGRESS_SHOW_DELAY {
+            "Searching…".to_owned()
+        } else {
+            String::new()
+        }
+    } else if rows.kind.is_empty() {
         empty_message(props, mode).to_owned()
     } else if rows.total > rows.kind.len() {
         format!(

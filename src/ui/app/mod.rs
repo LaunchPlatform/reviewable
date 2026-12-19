@@ -20,7 +20,7 @@ use layout::column_widths;
 use layout::handle_rect;
 use layout::jump_pulse;
 
-mod command_panel;
+pub(super) mod command_panel;
 mod commands;
 mod document;
 pub(super) mod events;
@@ -162,6 +162,7 @@ impl super::ReviewApp {
             #[cfg(test)]
             find_recomputes: 0,
             find_frame: None,
+            ranking: command_panel::Ranking::default(),
             command_panel: super::command_panel::CommandPanelState::default(),
             global_search: super::GlobalSearchState::default(),
             search_debounce: None,
@@ -1514,6 +1515,7 @@ impl super::ReviewApp {
     }
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
+        self.ranking.poll();
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
