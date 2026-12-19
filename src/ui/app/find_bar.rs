@@ -42,10 +42,15 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn poll_find(&mut self) {
-        if let Some((generation, cache)) = Worker::poll(&mut self.find_job.worker)
-            && generation == self.find_job.generation
-            && self.find_key().as_ref() == Some(&cache.key)
-        {
+        let Some(result) = Worker::poll(&mut self.find_job.worker) else {
+            return;
+        };
+        let Ok((generation, cache)) = result else {
+            self.find_job.started = None;
+            self.error = Some("Find worker stopped unexpectedly.".into());
+            return;
+        };
+        if generation == self.find_job.generation && self.find_key().as_ref() == Some(&cache.key) {
             for step in self.find_job.steps.drain(..) {
                 self.find.on_event(&step, cache.matches.hits.len());
             }

@@ -303,13 +303,15 @@ pub(in crate::ui) struct Ranking {
 }
 
 impl Ranking {
-    pub(super) fn poll(&mut self) {
-        if let Some((generation, results)) = Worker::poll(&mut self.worker)
-            && self.generation == generation
-        {
+    pub(super) fn poll(&mut self) -> Result<(), std::sync::mpsc::TryRecvError> {
+        if let Some(result) = Worker::poll(&mut self.worker) {
             self.started = None;
-            self.results = results;
+            let (generation, results) = result?;
+            if generation == self.generation {
+                self.results = results;
+            }
         }
+        Ok(())
     }
 
     fn update(&mut self, ctx: &egui::Context, input: Input) -> std::io::Result<()> {
