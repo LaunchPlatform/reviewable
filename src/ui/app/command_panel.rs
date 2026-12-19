@@ -75,8 +75,9 @@ impl crate::ui::ReviewApp {
                     mode: effective,
                     recent,
                 };
-                if let Err(err) = self.ranking.update(ui.ctx(), input) {
+                if let Err(err) = self.ranking.update(ui.ctx(), input, &mut panel.queued) {
                     self.ranking.started = None;
+                    self.ranking.results = Results::default();
                     self.error = Some(err.to_string());
                 }
             } else {
@@ -216,12 +217,11 @@ struct Input {
 }
 
 impl Input {
-    fn same(&self, other: &Self) -> bool {
+    fn same_source(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.paths, &other.paths)
             && Arc::ptr_eq(&self.changes, &other.changes)
             && self.recent == other.recent
             && self.mode == other.mode
-            && self.query == other.query
     }
 
     fn rank(&self, cancel: &AtomicBool) -> Results {
@@ -306,6 +306,7 @@ impl Ranking {
     pub(super) fn poll(&mut self) -> Result<(), std::sync::mpsc::TryRecvError> {
         if let Some(result) = Worker::poll(&mut self.worker) {
             self.started = None;
+            self.results = Results::default();
             let (generation, results) = result?;
             if generation == self.generation {
                 self.results = results;
@@ -314,13 +315,28 @@ impl Ranking {
         Ok(())
     }
 
-    fn update(&mut self, ctx: &egui::Context, input: Input) -> std::io::Result<()> {
-        if !self.input.as_ref().is_some_and(|old| old.same(&input)) {
-            self.started = Some(std::time::Instant::now());
-            ctx.request_repaint_after(super::PROGRESS_SHOW_DELAY);
+    fn update(
+        &mut self,
+        ctx: &egui::Context,
+        input: Input,
+        queued: &mut Option<crate::ui::command_panel::TabPlacement>,
+    ) -> std::io::Result<()> {
+        let previous = self.input.as_ref().filter(|old| old.same_source(&input));
+        if previous.is_none_or(|old| old.query != input.query) {
+            // Keep the last complete list and its progress timer across edits only.
+            if previous.is_none() {
+                if self.input.is_some() {
+                    *queued = None;
+                }
+                self.results = Results::default();
+                self.started = None;
+            }
+            if self.started.is_none() {
+                self.started = Some(std::time::Instant::now());
+                ctx.request_repaint_after(super::PROGRESS_SHOW_DELAY);
+            }
             self.worker = None;
             self.generation = self.generation.saturating_add(1);
-            self.results = Results::default();
             self.due = Some(
                 std::time::Instant::now()
                     + std::time::Duration::from_millis(if input.query.is_empty() { 0 } else { 60 }),
@@ -348,6 +364,36 @@ impl Ranking {
 #[cfg(test)]
 mod ranking_tests {
     use super::*;
+    #[test]
+    fn edits_preserve_rows_and_progress_until_the_source_changes() {
+        let ctx = egui::Context::default();
+        let mut input = Input {
+            paths: vec!["main.rs".to_owned()].into(),
+            changes: Arc::default(),
+            recent: vec![],
+            query: String::new(),
+            mode: PanelMode::Files,
+        };
+        let mut ranking = Ranking {
+            input: Some(input.clone()),
+            results: input.rank(&AtomicBool::new(false)),
+            ..Ranking::default()
+        };
+        let mut queued = None;
+        input.query = "m".into();
+        ranking.update(&ctx, input.clone(), &mut queued).unwrap();
+        let started = ranking.started.unwrap();
+        input.query = "ma".into();
+        ranking.update(&ctx, input.clone(), &mut queued).unwrap();
+        assert_eq!(ranking.started, Some(started));
+        assert_eq!(ranking.results.files[0].0, "main.rs");
+        queued = Some(crate::ui::command_panel::TabPlacement::Current);
+        input.paths = vec!["math.rs".to_owned()].into();
+        ranking.update(&ctx, input, &mut queued).unwrap();
+        assert_eq!(ranking.results.files, []);
+        assert!(queued.is_none());
+    }
+
     #[test]
     #[ignore = "manual performance baseline"]
     fn perf_palette_50k() {
