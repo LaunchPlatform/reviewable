@@ -274,6 +274,24 @@ fn write_atomic(path: &Path, bytes: &AlignedVec) -> Result<(), CacheError> {
         tempfile::NamedTempFile::new_in(parent).map_err(|err| CacheError::io(parent, err))?;
     tmp.write_all(bytes.as_slice())
         .map_err(|err| CacheError::io(tmp.path(), err))?;
+    // Close the writer before publishing. On Windows a competing replacement
+    // can fail while the published file still has an open handle.
+    let tmp = tmp.into_temp_path();
+    #[cfg(windows)]
+    let tmp = {
+        let mut pending = tmp;
+        for delay in [1, 4, 16, 64] {
+            match pending.persist(path) {
+                Ok(()) => return Ok(()),
+                Err(err) if matches!(err.error.raw_os_error(), Some(5 | 32)) => {
+                    pending = err.path;
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+                Err(err) => return Err(CacheError::io(path, err.error)),
+            }
+        }
+        pending
+    };
     tmp.persist(path)
         .map_err(|err| CacheError::io(path, err.error))?;
     Ok(())
