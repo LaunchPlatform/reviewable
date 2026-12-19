@@ -160,6 +160,9 @@ pub struct ReviewApp {
     trust_worker: Option<TrustPersistWorker>,
     trust_generation: u64,
     trust_pending: Option<u64>,
+    /// A background open can read an old grant while a revocation is still
+    /// queued or after persistence failed. Only cache restrictions here.
+    trust_restrictions: std::collections::HashMap<PathBuf, crate::analysis::TrustChoice>,
     #[cfg(test)]
     trust_dir_override: Option<PathBuf>,
     progress_show_delay: std::time::Duration,
@@ -661,7 +664,12 @@ impl IndexWait {
 
 enum AnalysisUpdate {
     Progress(crate::analysis::AnalysisProgress),
-    Done(crate::analysis::AnalysisOutcome),
+    Provider {
+        root: std::path::PathBuf,
+        oid: Option<String>,
+        index: std::sync::Arc<crate::symbols::SymbolIndex>,
+    },
+    Done(String),
 }
 
 struct AnalysisWait {
@@ -906,7 +914,8 @@ struct Session {
     history: CommitHistory,
     tree: TreeNode,
     tree_truncated: bool,
-    index: SymbolIndex,
+    index: std::sync::Arc<SymbolIndex>,
+    syntax_index: Option<std::sync::Arc<SymbolIndex>>,
     before_index: Option<Box<SymbolIndex>>,
     index_ready: bool,
     trust: crate::analysis::TrustChoice,

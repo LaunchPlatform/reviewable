@@ -2339,14 +2339,17 @@ fn semantic_hit_overrides_the_module_walk() {
     );
     let mut index = index_repo(&temp);
     let start = u32::try_from(lib.find("widget").unwrap()).unwrap();
-    index.set_semantic(vec![super::SemanticLink {
-        file: "src/lib.rs".to_owned(),
-        start,
-        end: start + 6,
-        target_file: "src/ui.rs".to_owned(),
-        target_line: 1,
-        target_name: "widget".to_owned(),
-    }]);
+    index.replace_semantic(
+        crate::analysis::AnalyzerKind::Rust,
+        vec![super::SemanticLink {
+            file: "src/lib.rs".to_owned(),
+            start,
+            end: start + 6,
+            target_file: "src/ui.rs".to_owned(),
+            target_line: 1,
+            target_name: "widget".to_owned(),
+        }],
+    );
     let hit = index
         .resolve_at_byte("widget", "src/lib.rs", 1, start)
         .expect("widget");
@@ -2361,7 +2364,33 @@ fn semantic_hit_overrides_the_module_walk() {
 }
 
 #[test]
-fn rust_and_swift_links_both_survive_set_semantic() {
+fn provider_targets_require_one_exact_indexed_declaration() {
+    let file = "src/lib.rs";
+    let source = "fn caller() { run(); }\nfn rerun() {}\n// run\nfn run() {} fn run() {}\n";
+    let temp = TempDir::with_files("provider-false-target", &[(file, source)]);
+    let mut index = index_repo(&temp);
+    let start = u32::try_from(source.find("run").unwrap()).unwrap();
+    for line in 1..=5 {
+        index.replace_semantic(
+            crate::analysis::AnalyzerKind::Rust,
+            vec![super::SemanticLink {
+                file: file.to_owned(),
+                start,
+                end: start + 3,
+                target_file: file.to_owned(),
+                target_line: line,
+                target_name: "run".to_owned(),
+            }],
+        );
+        assert!(
+            index.semantic_spans().is_empty(),
+            "unexpected target at line {line}"
+        );
+    }
+}
+
+#[test]
+fn replacing_swift_links_retains_rust_results() {
     let temp = TempDir::with_files(
         "semantic-merge",
         &[
@@ -2381,27 +2410,33 @@ fn rust_and_swift_links_both_survive_set_semantic() {
     let mut index = index_repo(&temp);
     let rust = "use crate::ui::widget;\n";
     let rust_start = u32::try_from(rust.find("widget").unwrap()).unwrap();
-    index.set_semantic(vec![super::SemanticLink {
-        file: "src/lib.rs".to_owned(),
-        start: rust_start,
-        end: rust_start + 6,
-        target_file: "src/ui.rs".to_owned(),
-        target_line: 1,
-        target_name: "widget".to_owned(),
-    }]);
+    index.replace_semantic(
+        crate::analysis::AnalyzerKind::Rust,
+        vec![super::SemanticLink {
+            file: "src/lib.rs".to_owned(),
+            start: rust_start,
+            end: rust_start + 6,
+            target_file: "src/ui.rs".to_owned(),
+            target_line: 1,
+            target_name: "widget".to_owned(),
+        }],
+    );
     assert!(index.has_swift_sources());
     assert!(!index.has_swift_links());
     let swift = "func ping() {}\nfunc run() { ping() }\n";
     let swift_start = u32::try_from(swift.rfind("ping").unwrap()).unwrap();
     let swift_col = u32::try_from(swift.lines().nth(1).unwrap().find("ping").unwrap()).unwrap();
-    index.set_semantic(vec![super::SemanticLink {
-        file: "Sources/Demo/main.swift".to_owned(),
-        start: swift_start,
-        end: swift_start + 4,
-        target_file: "Sources/Demo/main.swift".to_owned(),
-        target_line: 1,
-        target_name: "ping".to_owned(),
-    }]);
+    index.replace_semantic(
+        crate::analysis::AnalyzerKind::Swift,
+        vec![super::SemanticLink {
+            file: "Sources/Demo/main.swift".to_owned(),
+            start: swift_start,
+            end: swift_start + 4,
+            target_file: "Sources/Demo/main.swift".to_owned(),
+            target_line: 1,
+            target_name: "ping".to_owned(),
+        }],
+    );
     assert!(index.has_swift_links());
     let rust_hit = index
         .resolve_at_byte("widget", "src/lib.rs", 1, rust_start)
@@ -2419,6 +2454,13 @@ fn rust_and_swift_links_both_survive_set_semantic() {
             .any(|query| query.name == "ping"),
         "swift call sites should be harvested"
     );
+    assert_eq!(index.semantic_spans().len(), 2);
+    index.replace_semantic(crate::analysis::AnalyzerKind::Swift, Vec::new());
+    assert!(!index.has_swift_links());
+    assert_eq!(index.semantic_spans().len(), 1);
+    assert_eq!(index.semantic_spans()[0].file, "src/lib.rs");
+    index.replace_semantic(crate::analysis::AnalyzerKind::Rust, Vec::new());
+    assert!(index.semantic_spans().is_empty());
 }
 
 #[test]
@@ -2636,14 +2678,17 @@ fn dynamic_caller() {
 
     let start = u32::try_from(caller.find("on_g_press").unwrap()).unwrap();
     let end = start + u32::try_from("on_g_press".len()).unwrap();
-    index.set_semantic(vec![super::SemanticLink {
-        file: "src/caller.rs".to_owned(),
-        start,
-        end,
-        target_file: "src/state.rs".to_owned(),
-        target_line: on_g.start_line,
-        target_name: "on_g_press".to_owned(),
-    }]);
+    index.replace_semantic(
+        crate::analysis::AnalyzerKind::Rust,
+        vec![super::SemanticLink {
+            file: "src/caller.rs".to_owned(),
+            start,
+            end,
+            target_file: "src/state.rs".to_owned(),
+            target_line: on_g.start_line,
+            target_name: "on_g_press".to_owned(),
+        }],
+    );
 
     let path = index.call_path_for(&on_g.address);
     assert!(
@@ -3026,14 +3071,17 @@ fn run(nav: NavState) {
 
     let start = u32::try_from(caller.find("on_g_press").unwrap()).unwrap();
     let end = start + u32::try_from("on_g_press".len()).unwrap();
-    index.set_semantic(vec![super::SemanticLink {
-        file: "src/caller.rs".to_owned(),
-        start,
-        end,
-        target_file: "src/state.rs".to_owned(),
-        target_line: target_type.start_line,
-        target_name: "TargetType".to_owned(),
-    }]);
+    index.replace_semantic(
+        crate::analysis::AnalyzerKind::Rust,
+        vec![super::SemanticLink {
+            file: "src/caller.rs".to_owned(),
+            start,
+            end,
+            target_file: "src/state.rs".to_owned(),
+            target_line: target_type.start_line,
+            target_name: "TargetType".to_owned(),
+        }],
+    );
     assert!(
         index.call_path_for(&on_g.address).chains.is_empty(),
         "semantic non-function resolution must override syntax call edge"

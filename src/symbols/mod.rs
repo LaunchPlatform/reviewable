@@ -588,6 +588,7 @@ impl SymbolIndex {
         self.revision = self.revision.saturating_add(1);
     }
 
+    #[cfg(test)]
     pub(super) fn rebuild_call_graph(&mut self) {
         self.rebuild_call_graph_cancellable(&AtomicBool::new(false));
     }

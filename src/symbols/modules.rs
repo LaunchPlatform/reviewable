@@ -3,7 +3,7 @@
 //! `pub(in crate::ui)` is a path, and the parse already has the segments. This
 //! walk is the part a name lookup cannot do: `crate`, `self`, and `super`
 //! plus `mod` items and `#[path]`. It does not expand macros, honor `#[cfg]`,
-//! or expand glob imports. Those stay with rust-analyzer, and only after the
+//! or follow a `use` alias. Those stay with rust-analyzer, and only after the
 //! project is trusted.
 //!
 //! Each file is parsed once. Tree-sitter drops the previous tree when the same
@@ -23,6 +23,8 @@ use reviewable_model::model::REF_CALL;
 use reviewable_model::model::REF_VALUE;
 use tree_sitter::Node;
 use tree_sitter::Parser;
+
+use crate::analysis::AnalyzerKind;
 
 use super::Symbol;
 use super::packed::byte_on_line;
@@ -71,14 +73,13 @@ pub(super) struct ModuleIndex {
     module_spans: Vec<SpanHit>,
     syntax_spans: Vec<SpanHit>,
     syntax_calls: Vec<ResolvedCall>,
-    semantic_symbols: Vec<Symbol>,
     semantic_spans: Vec<SpanHit>,
     semantic_calls: Vec<ResolvedCall>,
     queries: Vec<AnalysisQuery>,
     swift_queries: Vec<AnalysisQuery>,
     has_swift_sources: bool,
     has_swift_links: bool,
-    semantic_links: BTreeMap<(String, u32), SemanticLink>,
+    semantic_links: BTreeMap<(AnalyzerKind, String, u32), SemanticLink>,
     /// Function name bytes that carry `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
     test_names: HashMap<String, HashSet<u32>>,
 }
@@ -177,7 +178,6 @@ impl super::SymbolIndex {
         self.modules.test_names = built.tests;
         self.modules.has_swift_links = false;
         self.modules.semantic_links.clear();
-        self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
     }
@@ -214,6 +214,10 @@ impl super::SymbolIndex {
         &self.modules.swift_queries
     }
 
+    pub(crate) fn has_rust_sources(&self) -> bool {
+        self.files.iter().any(|file| file.grammar == "rust")
+    }
+
     pub(crate) fn has_swift_sources(&self) -> bool {
         self.modules.has_swift_sources
     }
@@ -238,74 +242,91 @@ impl super::SymbolIndex {
             .collect()
     }
 
-    /// Merge `links` into the semantic index. A later analyzer must not wipe
-    /// links the first analyzer already stored for a different site.
-    pub(crate) fn set_semantic(&mut self, links: Vec<SemanticLink>) {
+    pub(crate) fn has_semantic(&self, provider: AnalyzerKind) -> bool {
+        self.modules
+            .semantic_links
+            .keys()
+            .any(|(kind, _, _)| *kind == provider)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_semantic(&mut self, provider: AnalyzerKind, links: Vec<SemanticLink>) {
+        self.replace_semantic_cancellable(provider, links, &AtomicBool::new(false));
+    }
+
+    /// A provider publishes a complete set for this index. An empty response
+    /// removes stale links while preserving other providers' contributions.
+    /// Cancelled copies belong to the worker and must never be published.
+    pub(crate) fn replace_semantic_cancellable(
+        &mut self,
+        provider: AnalyzerKind,
+        links: Vec<SemanticLink>,
+        cancel: &AtomicBool,
+    ) {
+        let previous = self.modules.semantic_links.len();
+        self.modules
+            .semantic_links
+            .retain(|(owner, _, _), _| *owner != provider);
+        if links.is_empty() && self.modules.semantic_links.len() == previous {
+            return;
+        }
         for link in links {
             self.modules
                 .semantic_links
-                .insert((link.file.clone(), link.start), link);
+                .insert((provider, link.file.clone(), link.start), link);
         }
-        self.rebuild_semantic();
+        self.rebuild_semantic(cancel);
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_semantic(&mut self) {
         self.modules.has_swift_links = false;
         self.modules.semantic_links.clear();
-        self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
         self.rebuild_call_graph();
         self.revision = self.revision.saturating_add(1);
     }
 
-    fn rebuild_semantic(&mut self) {
-        self.modules.semantic_symbols.clear();
+    fn rebuild_semantic(&mut self, cancel: &AtomicBool) {
+        self.modules.has_swift_links = false;
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
         for link in self.modules.semantic_links.values() {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(target_index) =
+                self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name)
+            else {
+                continue;
+            };
             self.modules.has_swift_links |= self
                 .file_at
                 .get(&link.file)
                 .and_then(|&index| self.files.get(index))
                 .is_some_and(|file| file.grammar == "swift");
-            let indexed =
-                self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name);
-            let target = if let Some(target_index) = indexed {
-                if self
-                    .symbols
-                    .get(target_index)
-                    .is_some_and(Symbol::is_function)
-                    && let Some((caller_index, start, end, value)) =
-                        self.call_site_at(&link.file, link.start)
-                {
-                    self.modules.semantic_calls.push(ResolvedCall {
-                        caller_index,
-                        target_index,
-                        path: link.file.clone(),
-                        start,
-                        end,
-                        value,
-                    });
-                }
-                SpanTarget::Indexed(target_index)
-            } else {
-                let symbol = self.modules.semantic_symbols.len();
-                self.modules.semantic_symbols.push(module_symbol(
-                    &link.target_name,
-                    &link.target_file,
-                    link.target_line,
-                ));
-                SpanTarget::Module(symbol)
-            };
+            if self.symbols[target_index].is_function()
+                && let Some((caller_index, start, end, value)) =
+                    self.call_site_at(&link.file, link.start)
+            {
+                self.modules.semantic_calls.push(ResolvedCall {
+                    caller_index,
+                    target_index,
+                    path: link.file.clone(),
+                    start,
+                    end,
+                    value,
+                });
+            }
             self.modules.semantic_spans.push(SpanHit {
                 file: link.file.clone(),
                 start: link.start,
                 end: link.end,
-                target,
+                target: SpanTarget::Indexed(target_index),
             });
         }
-        self.rebuild_call_graph();
+        self.rebuild_call_graph_cancellable(cancel);
         self.revision = self.revision.saturating_add(1);
     }
 
@@ -354,32 +375,15 @@ impl super::SymbolIndex {
         out
     }
 
+    // The LSP adapter currently retains only a target line. A provider may
+    // augment an exact, unique declaration in this index, never manufacture
+    // a target from a same-named comment, a signature range, or a substring.
     fn match_indexed_symbol(&self, path: &str, line: u32, name: &str) -> Option<usize> {
-        let mut best: Option<(u8, u32, usize)> = None;
-        for (index, symbol) in self.symbols.iter().enumerate() {
-            if symbol.path != path || symbol.name != name {
-                continue;
-            }
-            let name_line = self.symbol_name_line(index);
-            let rank = if name_line == Some(line) {
-                0
-            } else if symbol.start_line == line {
-                1
-            } else if symbol.start_line <= line && line <= symbol.signature_end_line {
-                2
-            } else {
-                continue;
-            };
-            let kind_bias = u8::from(!symbol.is_function());
-            let key = (
-                rank * 2 + kind_bias,
-                symbol.end_line.saturating_sub(symbol.start_line),
-            );
-            if best.is_none_or(|(best_rank, best_span, _)| key < (best_rank, best_span)) {
-                best = Some((key.0, key.1, index));
-            }
-        }
-        best.map(|(_, _, index)| index)
+        let mut matches = self.by_name.get(name)?.iter().copied().filter(|&index| {
+            self.symbols[index].path == path && self.symbol_name_line(index) == Some(line)
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 
     fn symbol_name_line(&self, symbol_index: usize) -> Option<u32> {
@@ -429,31 +433,25 @@ impl super::SymbolIndex {
         let line = line?;
         let packed = self.packed(file)?;
         let byte = byte_on_line(packed, line, column);
-        symbol_covering(
-            &self.modules.semantic_spans,
-            &self.symbols,
-            &self.modules.semantic_symbols,
-            file,
-            byte,
-        )
-        .or_else(|| {
-            symbol_covering(
-                &self.modules.syntax_spans,
-                &self.symbols,
-                &self.modules.module_symbols,
-                file,
-                byte,
-            )
-        })
-        .or_else(|| {
-            symbol_covering(
-                &self.modules.module_spans,
-                &self.symbols,
-                &self.modules.module_symbols,
-                file,
-                byte,
-            )
-        })
+        symbol_covering(&self.modules.semantic_spans, &self.symbols, &[], file, byte)
+            .or_else(|| {
+                symbol_covering(
+                    &self.modules.syntax_spans,
+                    &self.symbols,
+                    &self.modules.module_symbols,
+                    file,
+                    byte,
+                )
+            })
+            .or_else(|| {
+                symbol_covering(
+                    &self.modules.module_spans,
+                    &self.symbols,
+                    &self.modules.module_symbols,
+                    file,
+                    byte,
+                )
+            })
     }
 }
 

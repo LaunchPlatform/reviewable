@@ -926,7 +926,8 @@ fn build_session(prepared: crate::ui::PreparedRepo) -> (Session, Option<String>,
         history,
         tree: repo.tree,
         tree_truncated: repo.tree_truncated,
-        index: crate::symbols::SymbolIndex::default(),
+        index: std::sync::Arc::default(),
+        syntax_index: None,
         before_index: None,
         index_ready: false,
         trust,
@@ -1037,8 +1038,11 @@ impl crate::ui::ReviewApp {
         self.cancel_document_jobs();
         self.cancel_global_search();
         self.cancel_view_load();
-        let (session, split_file, load_error) = build_session(prepared);
+        let (mut session, split_file, load_error) = build_session(prepared);
         let root = session.root.clone();
+        if let Some(choice) = self.trust_restrictions.get(&root) {
+            session.trust = *choice;
+        }
         self.path_input = root.display().to_string();
         self.close_picker();
         let same_root = self
@@ -1050,11 +1054,13 @@ impl crate::ui::ReviewApp {
             self.notes.clear();
             self.note_flags.open = false;
             self.pins.clear();
-            self.hover = None;
             self.open_deletion = None;
             self.deletion_popup = None;
             self.global_search.clear_results();
         }
+        self.hover = None;
+        self.edge_cursor = None;
+        self.before_edge = None;
         self.session = Some(session);
         let index_error = self.start_indexer(&root);
         if same_root && !self.global_search.query.is_empty() {
@@ -1548,7 +1554,8 @@ impl crate::ui::ReviewApp {
     pub(in crate::ui) fn restart_index(&mut self) {
         if let Some(session) = &mut self.session {
             let root = session.root.clone();
-            session.index = crate::symbols::SymbolIndex::default();
+            session.index = std::sync::Arc::default();
+            session.syntax_index = None;
             session.index_ready = false;
             session.before_index = None;
             session.explain = crate::ui::explain::ExplainPanes::default();
@@ -1881,6 +1888,29 @@ mod tests {
         git(&temp, &["add", "feat.rs"]);
         git(&temp, &["commit", "-m", "c3: add feature"]);
         temp
+    }
+
+    #[test]
+    fn refresh_cannot_restore_a_revoked_trust_grant() {
+        use crate::analysis::TrustChoice;
+
+        let dir = repo_with_branches_and_commits();
+        let mut prepared = super::load_repo_bundle(&dir, crate::ui::OpenKind::AnyPath).unwrap();
+        prepared.trust = TrustChoice::Trusted;
+        let mut app = ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            prepared.repo.root.clone(),
+            crate::symbols::SymbolIndex::default(),
+            "app.rs",
+            "fn v1() {}\n",
+        );
+        session.trust = TrustChoice::Trusted;
+        app.session = Some(session);
+        app.choose_trust_in(TrustChoice::Syntax, Some(dir.join("trust")));
+        // Simulate completion of an open that read trust before the change.
+        app.install_prepared(prepared);
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Syntax);
+        app.cancel_index();
     }
 
     fn wait_for_view(app: &mut ReviewApp, ctx: &egui::Context) {
