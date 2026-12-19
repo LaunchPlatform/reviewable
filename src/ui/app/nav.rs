@@ -2269,6 +2269,21 @@ mod tests {
     }
 
     #[test]
+    fn clicking_a_scope_from_a_zen_hunk_focuses_the_scope_line() {
+        let mut app = split_test_app();
+        app.apply_nav_key(NavKey::L, 0.8);
+        assert_eq!(app.nav.level(), NavLevel::Hunk);
+        app.apply(crate::ui::Cmd::RevealScope {
+            row: 2,
+            line: 1,
+            side: Some(0),
+        });
+        assert_eq!(app.nav.level(), NavLevel::Line);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        assert_eq!(app.nav.line_cursor(), 1);
+    }
+
+    #[test]
     fn revealing_a_scope_scrolls_to_the_row_and_flashes_the_line() {
         let mut app = test_app();
         app.frame_time = 4.0;
@@ -4100,7 +4115,7 @@ mod tests {
     }
 
     #[test]
-    fn split_right_jk_highlights_only_the_right_pane_even_when_line_numbers_diverge() {
+    fn split_jk_frames_the_whole_hunk_then_only_the_focused_line_when_numbers_diverge() {
         let diff = "\
 @@ -1,4 +1,7 @@
  context_1
@@ -4154,18 +4169,22 @@ mod tests {
         let viewport = app.code.viewport.expect("code viewport measured");
         let left_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 0);
         let right_pane = crate::ui::text_view::split_pane_rect(viewport, app.split_ratio, 1);
-        assert!(
-            !right_hunk_rects.is_empty(),
-            "active line highlight painted in Split right"
-        );
-        assert!(
-            right_hunk_rects
-                .iter()
-                .all(|r| r.center().x >= right_pane.left() && r.center().x <= right_pane.right()),
-            "Split right hunk J/K must highlight only the right pane, got {right_hunk_rects:?} (left={left_pane:?}, right={right_pane:?})"
+        let changed_row = app
+            .code
+            .geoms
+            .iter()
+            .find(|geom| geom.side == 1 && geom.line_no == Some(6))
+            .expect("second hunk on review line 6");
+        assert_eq!(
+            right_hunk_rects,
+            [egui::Rect::from_x_y_ranges(
+                viewport.x_range(),
+                changed_row.rect.y_range()
+            )],
+            "J frames the second hunk across both panes"
         );
 
-        // Drill into Line level and step with J/K: still highlights only the right pane.
+        // Drilling into Line limits the frame to the focused pane.
         app.apply_nav_key(NavKey::L, 3.0);
         app.apply_nav_key(NavKey::K, 3.1);
         let right_line_rects = paint_and_find_highlights(&mut app, 4.5);

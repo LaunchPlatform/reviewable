@@ -524,6 +524,11 @@ impl crate::ui::ReviewApp {
             self.nav.sync_diff_layout_for_side(self.diff_mode, side);
         }
         if line > 0 {
+            if self.nav_mode == crate::ui::NavMode::Zen
+                && self.nav.level() == crate::ui::nav::NavLevel::Hunk
+            {
+                self.nav.sync_to_scope_line(line);
+            }
             self.start_nav_line_pulse(side, line, self.frame_time);
         }
     }
