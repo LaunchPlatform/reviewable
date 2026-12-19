@@ -9,6 +9,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 use rkyv::util::AlignedVec;
@@ -175,12 +176,32 @@ impl Cache {
     ///
     /// Returns [`CacheError::Io`] if scanning the cache directory fails.
     pub fn evict(&self, protected: &[String]) -> Result<(), CacheError> {
+        self.evict_cancellable(protected, &AtomicBool::new(false))
+    }
+
+    /// Runs one maintenance pass. Cancellation stops scanning or deleting entries.
+    /// Existing protected blobs remain available even over budget.
+    ///
+    /// # Errors
+    /// Returns an I/O error when a directory cannot be scanned.
+    pub fn evict_cancellable(
+        &self,
+        protected: &[String],
+        cancel: &AtomicBool,
+    ) -> Result<(), CacheError> {
         let Some(budget) = self.budget else {
             return Ok(());
         };
         let mut files = Vec::new();
-        collect(&self.root.join("code").join(FORMAT_VERSION), &mut files)?;
+        let version = self.root.join("code").join(FORMAT_VERSION);
+        collect(&version.join("trees"), Kind::Tree, &mut files, cancel)?;
+        collect(&version.join("blobs"), Kind::Blob, &mut files, cancel)?;
         let mut total: u64 = files.iter().map(|file| file.len).sum();
+        if total <= budget || cancel.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let protected: std::collections::HashSet<_> = protected.iter().collect();
+
         files.sort_by(|left, right| {
             left.tree
                 .cmp(&right.tree)
@@ -188,10 +209,10 @@ impl Cache {
                 .then(left.modified.cmp(&right.modified))
         });
         for file in files {
-            if total <= budget {
+            if total <= budget || cancel.load(Ordering::Relaxed) {
                 break;
             }
-            if !file.tree && protected.iter().any(|id| id == &file.key) {
+            if !file.tree && protected.contains(&file.key) {
                 continue;
             }
             if fs::remove_file(&file.path).is_ok() {
@@ -210,12 +231,26 @@ struct Listed {
     key: String,
 }
 
-fn collect(dir: &Path, out: &mut Vec<Listed>) -> Result<(), CacheError> {
-    if !dir.exists() {
+#[derive(Clone, Copy)]
+enum Kind {
+    Tree,
+    Blob,
+}
+
+fn collect(
+    dir: &Path,
+    kind: Kind,
+    out: &mut Vec<Listed>,
+    cancel: &AtomicBool,
+) -> Result<(), CacheError> {
+    if cancel.load(Ordering::Relaxed) || !dir.exists() {
         return Ok(());
     }
     let entries = fs::read_dir(dir).map_err(|err| CacheError::io(dir, err))?;
     for entry in entries {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let entry = entry.map_err(|err| CacheError::io(dir, err))?;
         let path = entry.path();
         let meta = match entry.metadata() {
@@ -225,7 +260,7 @@ fn collect(dir: &Path, out: &mut Vec<Listed>) -> Result<(), CacheError> {
             Err(err) => return Err(CacheError::io(&path, err)),
         };
         if meta.is_dir() {
-            collect(&path, out)?;
+            collect(&path, kind, out, cancel)?;
             continue;
         }
         if path.extension().and_then(|ext| ext.to_str()) != Some("rkyv") {
@@ -236,9 +271,7 @@ fn collect(dir: &Path, out: &mut Vec<Listed>) -> Result<(), CacheError> {
             .and_then(|stem| stem.to_str())
             .unwrap_or_default()
             .to_owned();
-        let tree = path
-            .components()
-            .any(|component| component.as_os_str() == "trees");
+        let tree = matches!(kind, Kind::Tree);
         out.push(Listed {
             path,
             len: meta.len(),
@@ -517,7 +550,7 @@ mod tests {
     #[test]
     fn eviction_drops_tree_archives_before_protected_blobs() {
         let temp = tempfile::tempdir().unwrap();
-        let cache = Cache::open(temp.path());
+        let cache = Cache::open(temp.path().join("trees"));
         let source = "fn parse() {}\n";
         let id = blob_id(source.as_bytes(), ObjectHash::Sha1);
         let file = model(source);
@@ -535,7 +568,11 @@ mod tests {
         let tree_id = format!("ab{}", "cd".repeat(19));
         cache.store_tree(&tree_id, &tree).unwrap();
         assert!(cache.tree_path(&tree_id).exists());
-        let tight = Cache::open(temp.path()).with_budget(1);
+        let tight = Cache::open(temp.path().join("trees")).with_budget(1);
+        tight
+            .evict_cancellable(&[], &std::sync::atomic::AtomicBool::new(true))
+            .unwrap();
+        assert!(cache.tree_path(&tree_id).exists());
         tight.evict(std::slice::from_ref(&id)).unwrap();
         assert!(
             !tight.tree_path(&tree_id).exists(),

@@ -332,11 +332,11 @@ ProjectDirs::from("io.amendable", "Amendable", "reviewable")
 The files under that directory are:
 
 ```text
-code/v3/blobs/<grammar>/<aa>/<blob-id>.rkyv
-code/v3/trees/<aa>/<tree-id>.rkyv
+code/<FORMAT_VERSION>/blobs/<grammar>/<aa>/<blob-id>.rkyv
+code/<FORMAT_VERSION>/trees/<aa>/<tree-id>.rkyv
 ```
 
-`<aa>` is the first two hex digits of the object id. The id is the full lowercase hex Git reports. `v3` is the format version. It changes when the model, the grammars, or the processor change. An old version directory is left in place until eviction removes it. We do not rewrite old archives. A miss under the current version runs the processor again.
+`<aa>` is the first two hex digits of the object id. The id is the full lowercase hex Git reports. The format version comes from `reviewable_model::cache::FORMAT_VERSION`. It changes when the model, the grammars, or the processor change. Maintenance leaves other format directories alone. We do not rewrite old archives. A miss under the current version runs the processor again.
 
 The URL carries the commit id. The file cache key is the blob id plus the grammar. Opening `reviewable://commit/<oid>/<path>` reads that commit's tree, takes the blob id of the path, and loads the archive for that blob and grammar. Another commit that still has those bytes pays for the tree lookup and then uses the same archive. A rename of a file whose bytes did not change does the same.
 
@@ -346,7 +346,7 @@ A worktree view uses that same blob archive. Its blob id is the hash Git would s
 
 A write goes to a temporary file in the same directory, then renames into place. When `access` rejects a file, we delete it and process again. The processor is deterministic for one blob, one grammar, and one format version. If two processes fill the same key, each may write, and the rename leaves one complete archive. Both results are the same bytes.
 
-An archive remains valid until the format version changes or the cache has to shrink. A newer commit is not a reason to delete it. Past the cache's byte budget, tree indexes go first, because they are a join over file models that can be rebuilt from archives. After that, the least recently used blob archives go. Reading an archive updates its last-use time. Anything the open window has loaded stays. The budget is a setting. The findings put the recommended archive at about the size of the source. The number for the budget stays unset until we choose a disk limit. Eviction is for disk pressure.
+An archive remains valid until the format version changes or the cache has to shrink. A newer commit is not a reason to delete it. Past the cache's byte budget, tree indexes go first, because they are a join over file models that can be rebuilt from archives. After that, the least recently used blob archives go. Reading an archive updates its last-use time. Set `REVIEWABLE_CACHE_BYTES` to an unsigned decimal byte count to enable a soft limit for the current format. The default is unlimited. The indexing worker runs one maintenance pass after building the index, protecting the current index’s blob IDs. Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` to print cache counts, write volume and maintenance timing to stderr without source text or paths.
 
 The prototype's size cap still applies until the processor exists. A blob over 256 KiB is not processed. The findings saw two Django tests over that cap. Its address opens the bytes, and it has no symbol model. Symlinks, gitlinks, and paths with no grammar are not processed.
 
