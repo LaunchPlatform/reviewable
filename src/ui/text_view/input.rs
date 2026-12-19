@@ -68,13 +68,12 @@ impl crate::ui::ReviewApp {
         };
         let mut draft =
             crate::shell::NoteDraft::from_lines(&path, drag.anchor, drag.head, drag.side, origin);
-        if let Some(oid) = self.diff_commit_oid(drag.side) {
-            draft.address = crate::symbols::line_note_address(
-                Some(&oid),
-                &path,
-                draft.start_line,
-                draft.end_line,
-            );
+        self.pin_note_address(&mut draft);
+        if self.nav_mode == crate::ui::NavMode::Zen {
+            draft.source = crate::shell::DraftSource::Zen;
+            draft.set_mode(self.nav.selection_action().composer());
+            self.nav
+                .adopt_line_selection(draft.start_line, draft.end_line);
         }
         self.draft = Some(draft);
         self.note_flags.draft_scroll = true;
@@ -388,6 +387,7 @@ impl crate::ui::ReviewApp {
                     row,
                     &jump.name,
                     jump.span,
+                    jump.side,
                 ))
             }
             Center::None => None,

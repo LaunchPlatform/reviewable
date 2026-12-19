@@ -369,7 +369,7 @@ pub(super) fn file_diff(
     root: &Path,
     base: &str,
     review: &str,
-    path: &str,
+    paths: super::DiffPaths<'_>,
     range: DiffRange,
     context: u32,
 ) -> Result<String, GitError> {
@@ -390,12 +390,14 @@ pub(super) fn file_diff(
             },
             DiffRange::TwoDot => base.to_owned(),
         };
-        blob_bytes(&repo, &old_rev, path)?
+        blob_bytes(&repo, &old_rev, paths.before)?
     };
-    let new_bytes = blob_bytes(&repo, review, path)?;
+    let new_bytes = blob_bytes(&repo, review, paths.current)?;
     // A missing path is `Ok(None)`. Both sides missing is a failed read, not
     // an empty file. `prefer_gix` then runs the git binary.
-    if old_bytes.is_none() && new_bytes.is_none() {
+    if (old_bytes.is_none() && new_bytes.is_none())
+        || (paths.before != paths.current && (old_bytes.is_none() || new_bytes.is_none()))
+    {
         return Err(GitError::Message("Could not read this file.".to_owned()));
     }
     diff_sides(old_bytes.as_deref(), new_bytes.as_deref(), context)
@@ -421,6 +423,67 @@ pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<Str
     repo.rev_parse_single(bstr(rev)).map_err(gix_err)?;
     let bytes = blob_bytes(&repo, rev, path)?;
     Ok(bytes.and_then(indexable_text))
+}
+
+pub(super) fn revision_file(
+    root: &Path,
+    rev: &str,
+    names: &[&str],
+    skip_dir: fn(&str) -> bool,
+    cancel: &AtomicBool,
+) -> Result<usize, GitError> {
+    let mut best = names.len();
+    visit_revision_files(root, rev, skip_dir, cancel, |path, _| {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if let Some(rank) = names[..best].iter().position(|&name| name == file) {
+            best = rank;
+        }
+        best != 0
+    })?;
+    Ok(best)
+}
+
+pub(super) fn visit_revision_files(
+    root: &Path,
+    rev: &str,
+    skip_dir: fn(&str) -> bool,
+    cancel: &AtomicBool,
+    mut visit: impl FnMut(&str, gix::ObjectId) -> bool,
+) -> Result<gix::Repository, GitError> {
+    let repo = open(root)?;
+    let id = repo.rev_parse_single(bstr(rev)).map_err(gix_err)?.detach();
+    let tree_id = repo
+        .find_object(id)
+        .map_err(gix_err)?
+        .peel_to_commit()
+        .map_err(gix_err)?
+        .tree_id()
+        .map_err(gix_err)?
+        .detach();
+    let mut stack = vec![(String::new(), tree_id)];
+    'walk: while let Some((prefix, id)) = stack.pop() {
+        if is_cancelled(cancel) {
+            return Err(GitError::Cancelled);
+        }
+        let tree = repo.find_tree(id).map_err(gix_err)?;
+        for entry in tree.iter() {
+            if is_cancelled(cancel) {
+                return Err(GitError::Cancelled);
+            }
+            let entry = entry.map_err(gix_err)?;
+            let Ok(name) = std::str::from_utf8(entry.inner.filename) else {
+                continue;
+            };
+            if entry.inner.mode.is_tree() && !skip_dir(name) {
+                stack.push((format!("{prefix}{name}/"), entry.object_id()));
+            } else if entry.inner.mode.is_blob()
+                && !visit(&format!("{prefix}{name}"), entry.object_id())
+            {
+                break 'walk;
+            }
+        }
+    }
+    Ok(repo)
 }
 
 pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {

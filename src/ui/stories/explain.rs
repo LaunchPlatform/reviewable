@@ -162,12 +162,14 @@ impl StoryState for Fixture {
                 panes: &self.panes,
                 index: &self.index,
                 index_ready: true,
+                before_index: Some(&self.index),
+                indexing: false,
                 diff: self
                     .diff
                     .as_ref()
                     .map(|parsed| ("src/parser.rs", parsed.lines.as_slice())),
             }),
-            editor_symbol: Some("run"),
+            editor_symbol: Some("reviewable://commit/abc/src/symbols.rs#sym/fn:run@b14"),
         };
         let width = if self.state.expanded { 900.0 } else { 420.0 };
         let height = ui.available_height().max(360.0);

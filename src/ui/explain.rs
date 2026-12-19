@@ -134,7 +134,7 @@ impl ExplainUiState {
 pub(in crate::ui) struct ExplainProps<'a> {
     /// Absent until a repository is open.
     pub repo: Option<ExplainRepo<'a>>,
-    /// Name under the pointer in the code view. Its graph box is outlined.
+    /// Symbol address under the pointer in the code view. Its graph box is outlined.
     pub editor_symbol: Option<&'a str>,
 }
 
@@ -143,6 +143,8 @@ pub(in crate::ui) struct ExplainRepo<'a> {
     pub index: &'a SymbolIndex,
     /// The index finished building. Until then the status line says so.
     pub index_ready: bool,
+    pub before_index: Option<&'a SymbolIndex>,
+    pub indexing: bool,
     /// Path and lines of the open diff. `None` when a file or nothing is open.
     pub diff: Option<(&'a str, &'a [DiffLine])>,
 }
@@ -168,6 +170,7 @@ pub(in crate::ui) enum ExplainEvent {
     },
     /// A row in the references list. `start` and `end` are char columns.
     OpenReference {
+        pane: ExplainPane,
         path: String,
         line: u32,
         name: String,
@@ -291,30 +294,22 @@ pub(super) fn place_references(panes: &mut ExplainPanes, pane: ExplainPane, list
     }
 }
 
-/// Rebuild open reference lists against `index` after semantic analysis finishes.
-pub(super) fn refresh_references(panes: &mut ExplainPanes, index: &crate::symbols::SymbolIndex) {
-    for slot in [&mut panes.current_refs, &mut panes.before_refs] {
-        let Some(list) = slot.as_ref() else {
-            continue;
-        };
-        if list.address.is_empty() {
-            continue;
-        }
-        *slot = index.references_for_address(&list.address);
+/// Checkout-backed providers only enrich the current index. Preserve the
+/// independent inspection of the original side.
+pub(super) fn refresh_current(panes: &mut ExplainPanes, index: &crate::symbols::SymbolIndex) {
+    // CursorInfo stores resolved declarations, but not the original query
+    // coordinates needed to recompute them under different provider links.
+    panes.current = None;
+    if let Some(list) = &panes.current_refs
+        && !list.address.is_empty()
+    {
+        panes.current_refs = index.references_for_address(&list.address);
     }
-}
-
-/// Rebuild open call paths against `index` after background semantic analysis finishes.
-pub(super) fn refresh_call_paths(panes: &mut ExplainPanes, index: &crate::symbols::SymbolIndex) {
-    for slot in [&mut panes.current_path, &mut panes.before_path] {
-        let Some(view) = slot.as_ref() else {
-            continue;
-        };
-        if view.path.address.is_empty() {
-            continue;
-        }
+    if let Some(view) = &panes.current_path
+        && !view.path.address.is_empty()
+    {
         let refreshed = index.call_path_for(&view.path.address);
-        *slot = Some(CallPathView::new(refreshed, index));
+        panes.current_path = Some(CallPathView::new(refreshed, index));
     }
 }
 
@@ -794,6 +789,7 @@ impl ExplainEvent {
                 start,
                 end,
             } => Self::OpenReference {
+                pane,
                 path,
                 line,
                 name,
@@ -1231,15 +1227,26 @@ fn show_frame(
 }
 
 fn paint_index_status(ui: &mut egui::Ui, repo: &ExplainRepo<'_>) -> bool {
-    if !repo.index_ready {
-        ui.label("Indexing…");
-        return true;
-    }
-    if repo.index.truncated || repo.index.files_skipped > 0 {
-        ui.label("Some files were not indexed.");
-        return true;
-    }
-    false
+    let partial = |index: &SymbolIndex| index.truncated || index.files_skipped > 0;
+    let message = if !repo.index_ready {
+        if repo.indexing {
+            "Indexing…"
+        } else {
+            "Index unavailable. Refresh the repository."
+        }
+    } else if repo.diff.is_some() && repo.before_index.is_none() {
+        if repo.indexing {
+            "Indexing the original revision…"
+        } else {
+            "Original revision index unavailable."
+        }
+    } else if partial(repo.index) || repo.before_index.is_some_and(partial) {
+        "Some files were not indexed."
+    } else {
+        return false;
+    };
+    ui.label(message);
+    true
 }
 
 #[cfg(test)]

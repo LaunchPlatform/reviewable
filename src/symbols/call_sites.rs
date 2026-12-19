@@ -133,7 +133,7 @@ fn located_call(
         end_col: span.end_col,
         text: span.text,
         callee: target_name.to_owned(),
-        address: Address::worktree(&caller.path)
+        address: symbol_location(caller)
             .with_focus(Focus::Reference {
                 start: u32::try_from(start).unwrap_or(name_start),
                 end: u32::try_from(end).unwrap_or(name_end),
@@ -305,6 +305,11 @@ fn next_line_byte(text: &str, line_start: usize) -> usize {
         .map_or(text.len(), |index| line_start + index)
 }
 
+fn symbol_location(symbol: &Symbol) -> Address {
+    reviewable_model::address::parse(&symbol.address)
+        .unwrap_or_else(|| Address::worktree(&symbol.path))
+}
+
 fn reference_address(symbol: &Symbol, body_start_offset: usize, body_end_offset: usize) -> String {
     let start = symbol
         .body_start
@@ -312,7 +317,7 @@ fn reference_address(symbol: &Symbol, body_start_offset: usize, body_end_offset:
     let end = symbol
         .body_start
         .saturating_add(u32::try_from(body_end_offset).unwrap_or(0));
-    Address::worktree(&symbol.path)
+    symbol_location(symbol)
         .with_focus(Focus::Reference { start, end })
         .to_string()
 }

@@ -8,6 +8,7 @@ Makes code review so enjoyable, you'll beg for more.
 
 ## Features
 
+- **Secure by default.** You shouldn’t have to trust a project to review it. Opening a fresh clone in Reviewable won’t run its code on your machine.
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.
@@ -19,7 +20,7 @@ Makes code review so enjoyable, you'll beg for more.
 ## Coming soon
 
 - **Explain code.** Deeper help for a selection. Coming soon.
-- **Ask AI, Wait what, and custom skills.** The labels are in Zen. Coming soon.
+- **A language model for Ask question, Wait what, and custom skills.** The composer tabs are in the app. They store a note on this machine. Calling a model is coming soon.
 - **GitLab and Amendable.** A review already runs on a local checkout. Connecting those forges is coming soon.
 
 GitHub is optional. Sign in with a GitHub App using the system browser. Reviewable can then read and write pull-request comments as you. Local notes stay on this machine until you post a comment. Set `REVIEWABLE_GITHUB_CLIENT_ID` and `REVIEWABLE_GITHUB_CLIENT_SECRET` to the GitHub App credentials, and register the App callback URL as `http://127.0.0.1/oauth/callback`.

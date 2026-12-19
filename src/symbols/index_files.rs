@@ -1,11 +1,13 @@
-//! Walk a working tree into published file models.
+//! Walk a working tree or pinned commit into published file models.
 //!
 //! The cache key is the blob id and the grammar. A hit loads the archive with
 //! `rkyv::access` and copies the stored tables. It does not parse the blob again.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -43,24 +45,30 @@ pub(super) struct IndexedSource {
     pub(super) source: String,
 }
 
-pub(super) struct WorktreeIndex {
-    pub(super) files: Vec<IndexedSource>,
+/// Only live for one comparison. Resolution stays outside these file facts.
+pub(super) type SharedFiles = BTreeMap<String, Arc<IndexedSource>>;
+
+pub(super) struct SnapshotIndex {
+    pub(super) files: Vec<Arc<IndexedSource>>,
+    pub(super) manifests: BTreeMap<String, String>,
     pub(super) tree: TreeModel,
     pub(super) files_skipped: usize,
     pub(super) truncated: bool,
 }
 
-pub(super) fn index_worktree_with_progress<F>(
+pub(super) fn index_snapshot<F>(
     root: &Path,
+    oid: Option<&str>,
     cache: Option<&Cache>,
+    shared: &mut SharedFiles,
     cancel: &AtomicBool,
     report: &mut F,
-) -> Option<WorktreeIndex>
+) -> Result<Option<SnapshotIndex>, String>
 where
     F: FnMut(super::IndexProgress),
 {
     if cancel.load(Ordering::Relaxed) {
-        return None;
+        return Ok(None);
     }
     report(super::IndexProgress {
         stage: super::IndexStage::Collecting,
@@ -68,16 +76,60 @@ where
         total: None,
     });
     let hash = repo_hash(root);
-    if cancel.load(Ordering::Relaxed) {
-        return None;
-    }
-    let mut paths = Vec::new();
     let mut truncated = false;
-    let mut files_skipped = 0usize;
-    if !collect(root, &mut paths, &mut truncated, cancel) {
-        return None;
+    let mut paths: Vec<String> = Vec::new();
+    let mut revision = None;
+    if let Some(oid) = oid {
+        let tree = match crate::git::revision_sources(
+            root,
+            oid,
+            |path| indexable(Path::new(path)),
+            MAX_FILES,
+            cancel,
+        ) {
+            Ok(tree) => tree,
+            Err(crate::git::GitError::Cancelled) => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        truncated = tree.truncated;
+        paths.extend(tree.paths().map(str::to_owned));
+        revision = Some(tree);
+    } else {
+        let mut local = Vec::new();
+        if !collect(root, &mut local, &mut truncated, cancel) {
+            return Ok(None);
+        }
+        paths.extend(local.iter().filter_map(|path| rel_slash(root, path)));
+        paths.sort();
     }
-    paths.sort();
+    let read = |path: &str| match &revision {
+        // Keep CRLF intact for raw Git byte addresses. A solitary CR is
+        // removed by the diff renderer and would shift columns mid-line.
+        Some(tree) => tree.read(path).filter(|text| {
+            text.match_indices('\r')
+                .all(|(at, _)| text.as_bytes().get(at + 1) == Some(&b'\n'))
+        }),
+        None => read_source(&root.join(path)),
+    };
+    Ok(
+        index_files(paths, read, hash, cache, shared, cancel, report).map(|mut index| {
+            index.truncated = truncated;
+            index
+        }),
+    )
+}
+
+fn index_files(
+    paths: Vec<String>,
+    read: impl Fn(&str) -> Option<String>,
+    hash: ObjectHash,
+    cache: Option<&Cache>,
+    shared: &mut SharedFiles,
+    cancel: &AtomicBool,
+    report: &mut impl FnMut(super::IndexProgress),
+) -> Option<SnapshotIndex> {
+    let mut manifests = BTreeMap::new();
+    let mut files_skipped = 0;
     let total = paths.len();
     report(super::IndexProgress {
         stage: super::IndexStage::Indexing,
@@ -85,32 +137,50 @@ where
         total: Some(total),
     });
     let mut files = Vec::new();
+    let mut stats = CacheStats::default();
     let mut parser: Option<(String, Parser)> = None;
-    let mut processed = 0usize;
     let mut last_report = Instant::now();
-    for path in paths {
+    for (offset, path) in paths.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        processed += 1;
-        if let Some(lang) = for_path(&path) {
-            if let Some(source) = read_source(&path) {
+        let processed = offset + 1;
+        if let Some(source) = read(&path) {
+            let local_path = Path::new(&path);
+            if local_path
+                .file_name()
+                .is_some_and(|name| name == "Cargo.toml")
+            {
+                let package = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                manifests.insert(package.to_owned(), source.clone());
+            }
+            if let Some(lang) = for_path(local_path) {
+                // Hash the original bytes, including CRLF, just like Git.
                 let id = blob_id(source.as_bytes(), hash);
-                let grammar = lang.id();
-                if let Some(model) = load_model(cache, &mut parser, lang, grammar, &id, &source) {
-                    files.push(IndexedSource {
-                        path: rel_slash(root, &path).unwrap_or_else(|| path.display().to_string()),
+                if let Some(file) = shared.get(&path)
+                    && file.blob_id == id
+                    && file.grammar == lang.id()
+                {
+                    files.push(Arc::clone(file));
+                    stats.hits += 1;
+                } else if let Some(model) =
+                    load_model(cache, &mut parser, lang, &id, &source, &mut stats)
+                {
+                    let file = Arc::new(IndexedSource {
+                        path,
                         blob_id: id,
-                        grammar: grammar.to_owned(),
+                        grammar: lang.id().to_owned(),
                         model,
                         source,
                     });
+                    shared.insert(file.path.clone(), Arc::clone(&file));
+                    files.push(file);
                 } else {
                     files_skipped += 1;
                 }
-            } else {
-                files_skipped += 1;
             }
+        } else {
+            files_skipped += 1;
         }
         if processed.is_multiple_of(PROGRESS_FILE_STRIDE)
             || processed == total
@@ -132,35 +202,92 @@ where
         indexed: total,
         total: Some(total),
     });
-    let tree = load_tree(cache, &files);
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    Some(WorktreeIndex {
+    let tree = load_tree(cache, &files, &mut stats, cancel);
+    if std::env::var("REVIEWABLE_CACHE_DIAGNOSTICS").as_deref() == Ok("1") {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "cache hits={} misses={} read_errors={} write_errors={} bytes_written={}",
+            stats.hits,
+            stats.misses,
+            stats.read_errors,
+            stats.write_errors,
+            stats.bytes_written
+        );
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    Some(SnapshotIndex {
+        manifests,
         files,
         tree,
         files_skipped,
-        truncated,
+        truncated: false,
     })
+}
+
+#[derive(Default)]
+struct CacheStats {
+    hits: usize,
+    misses: usize,
+    read_errors: usize,
+    write_errors: usize,
+    bytes_written: usize,
+}
+
+impl CacheStats {
+    fn read<T, E>(&mut self, result: Result<Option<T>, E>) -> Option<T> {
+        match result {
+            Ok(Some(value)) => {
+                self.misses += 1;
+                Some(value)
+            }
+            Ok(None) => {
+                self.misses += 1;
+                None
+            }
+            Err(_) => {
+                self.read_errors += 1;
+                None
+            }
+        }
+    }
+    fn write<E>(&mut self, result: &Result<usize, E>) {
+        match result {
+            Ok(len) => self.bytes_written += len,
+            Err(_) => self.write_errors += 1,
+        }
+    }
 }
 
 fn load_model(
     cache: Option<&Cache>,
     parser: &mut Option<(String, Parser)>,
     lang: &dyn Language,
-    grammar: &str,
     blob_id: &str,
     source: &str,
+    stats: &mut CacheStats,
 ) -> Option<PackedFile> {
+    let grammar = lang.id();
     if let Some(cache) = cache
-        && let Ok(Some(bytes)) = cache.load_blob(grammar, blob_id)
+        && let Some(bytes) = stats.read(cache.load_blob(grammar, blob_id))
         && let Some(model) = from_archived_bytes(&bytes)
     {
+        stats.misses -= 1;
+        stats.hits += 1;
         return Some(model);
     }
     let model = process(parser, lang, source)?;
     if let Some(cache) = cache {
-        let _ = cache.store_blob(grammar, blob_id, &model);
+        stats.write(
+            &cache
+                .store_blob(grammar, blob_id, &model)
+                .map(|bytes| bytes.len()),
+        );
     }
     Some(model)
 }
@@ -183,16 +310,32 @@ fn process(
     Some(publish(extracted.file))
 }
 
-fn load_tree(cache: Option<&Cache>, files: &[IndexedSource]) -> TreeModel {
+fn load_tree(
+    cache: Option<&Cache>,
+    files: &[Arc<IndexedSource>],
+    stats: &mut CacheStats,
+    cancel: &AtomicBool,
+) -> TreeModel {
     let pairs: Vec<(String, String)> = files
         .iter()
         .map(|file| (file.path.clone(), file.blob_id.clone()))
         .collect();
     let key = content_key(&pairs);
     if let Some(cache) = cache
-        && let Ok(Some(bytes)) = cache.load_tree(&key)
+        && let Some(bytes) = stats.read(cache.load_tree(&key))
         && let Some(model) = tree_from_archived_bytes(&bytes)
+        && model.paths.iter().eq(files.iter().map(|file| &file.path))
+        && model
+            .blob_ids
+            .iter()
+            .eq(files.iter().map(|file| &file.blob_id))
+        && model
+            .grammars
+            .iter()
+            .eq(files.iter().map(|file| &file.grammar))
     {
+        stats.misses -= 1;
+        stats.hits += 1;
         return model;
     }
     let inputs: Vec<TreeInput<'_>> = files
@@ -205,14 +348,20 @@ fn load_tree(cache: Option<&Cache>, files: &[IndexedSource]) -> TreeModel {
         })
         .collect();
     let model = build_tree(&inputs);
-    if let Some(cache) = cache {
-        let _ = cache.store_tree(&key, &model);
+    if !cancel.load(Ordering::Relaxed)
+        && let Some(cache) = cache
+    {
+        stats.write(&cache.store_tree(&key, &model).map(|bytes| bytes.len()));
     }
     model
 }
 
 fn repo_hash(root: &Path) -> ObjectHash {
     crate::git::object_hash(root).unwrap_or(ObjectHash::Sha1)
+}
+
+fn indexable(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "Cargo.toml") || for_path(path).is_some()
 }
 
 fn collect(
@@ -256,7 +405,7 @@ fn collect(
             if !skip_dir(&name) && !collect(&path, files, truncated, cancel) {
                 return false;
             }
-        } else if meta.is_file() && for_path(&path).is_some() {
+        } else if meta.is_file() && indexable(&path) {
             files.push(path);
         }
     }

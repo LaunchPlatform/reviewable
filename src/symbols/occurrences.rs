@@ -11,7 +11,9 @@ use reviewable_model::KIND_FN;
 use reviewable_model::KIND_VAR;
 use reviewable_model::PackedFile;
 use reviewable_model::model::PackedSite;
+use reviewable_model::model::REF_CALL;
 use reviewable_model::model::REF_READ;
+use reviewable_model::model::REF_VALUE;
 use reviewable_model::model::REF_WRITE;
 
 use super::NameRole;
@@ -47,6 +49,20 @@ impl SymbolIndex {
             end -= 1;
         }
         Some(file.source[start..end].trim_end_matches(['\r', '\n']))
+    }
+
+    /// Use the identifying token, which can occur after the first line of a declaration.
+    pub(crate) fn definition_mark(&self, address: &str) -> Option<SymbolMark> {
+        let index = self.symbol_index_by_address(address)?;
+        let symbol = self.symbols.get(index)?;
+        let &(file_id, id) = self.origin.get(index)?;
+        let file = self.files.get(crate::idx(file_id))?;
+        let (start, end) = name_range(&file.model, id)?;
+        mark_on_line(&file.source, &file.model, start, end, &symbol.name)
+    }
+
+    pub(crate) fn source_blob_id(&self, path: &str) -> Option<&str> {
+        Some(&self.files.get(*self.file_at.get(path)?)?.blob_id)
     }
 
     /// Names in `path` that are the same symbol as the name at `byte_col`.
@@ -119,6 +135,10 @@ impl SymbolIndex {
         // A field read in this file stays unbound when the declaration is
         // elsewhere. It still belongs to the one field of that name.
         for site in &file.model.sites {
+            // Project resolution below supersedes the blob's local guess.
+            if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
+                continue;
+            }
             if site.target == reviewable_model::NONE {
                 if sole_field == Some(symbol_index) && unbound_field_use(&file.model, site, name) {
                     ranges.push((site.start, site.end));
@@ -132,7 +152,7 @@ impl SymbolIndex {
                 ranges.push((site.start, site.end));
             }
         }
-        self.cross_file_calls(path, symbol, &mut ranges);
+        self.project_calls(path, symbol, &mut ranges);
         ranges.sort_unstable();
         ranges.dedup();
         let mut marks = Vec::new();
@@ -243,7 +263,7 @@ impl SymbolIndex {
         self.symbol_position(u32::try_from(file_index).ok()?, found?)
     }
 
-    fn cross_file_calls(&self, path: &str, symbol: &Symbol, ranges: &mut Vec<(u32, u32)>) {
+    fn project_calls(&self, path: &str, symbol: &Symbol, ranges: &mut Vec<(u32, u32)>) {
         for call in &self.tree.calls {
             let Some(call_path) = self.tree.paths.get(crate::idx(call.path_index)) else {
                 continue;

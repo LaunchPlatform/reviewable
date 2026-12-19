@@ -18,7 +18,6 @@ use crate::ui::GlobalSearchState;
 use crate::ui::Hover;
 use crate::ui::PickerState;
 use crate::ui::PickerWait;
-use crate::ui::SearchWait;
 use crate::ui::Session;
 use crate::ui::about::AboutEvent;
 use crate::ui::about::AboutProps;
@@ -333,7 +332,6 @@ pub(in crate::ui) fn sidebar(
     git_split_ratio: f32,
     session: Option<&Session>,
     search: &GlobalSearchState,
-    search_wait: Option<&SearchWait>,
     cmds: &mut Vec<Cmd>,
 ) -> SidebarFocus {
     let props = SidebarProps {
@@ -374,7 +372,9 @@ pub(in crate::ui) fn sidebar(
                     line: hit.line,
                     start: hit.start,
                 }),
-                searching: search_wait
+                searching: search
+                    .wait
+                    .as_ref()
                     .filter(|wait| wait.progress_visible())
                     .map(|wait| SearchProgressView {
                         detail: &wait.detail,
@@ -476,6 +476,7 @@ fn global_search_event_to_cmd(event: GlobalSearchEvent) -> GlobalSearchCmd {
 pub(in crate::ui) fn explain(
     ui: &mut egui::Ui,
     state: &mut ExplainUiState,
+    indexing: Option<&super::super::IndexWait>,
     session: Option<&Session>,
     editor_symbol: Option<&str>,
     cmds: &mut Vec<Cmd>,
@@ -485,6 +486,8 @@ pub(in crate::ui) fn explain(
             panes: &session.explain,
             index: &session.index,
             index_ready: session.index_ready,
+            before_index: session.before_index.as_deref(),
+            indexing: indexing.is_some(),
             diff: match &session.center {
                 Center::Diff { path, parsed, .. } => Some((path.as_str(), parsed.lines.as_slice())),
                 _ => None,
@@ -515,12 +518,14 @@ pub(in crate::ui) fn explain(
                 cmds.push(Cmd::CycleEdge { from, to, pane });
             }
             ExplainEvent::OpenReference {
+                pane,
                 path,
                 line,
                 name,
                 start,
                 end,
             } => cmds.push(Cmd::OpenReference {
+                pane,
                 path,
                 line,
                 name,

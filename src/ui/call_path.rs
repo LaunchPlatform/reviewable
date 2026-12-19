@@ -133,7 +133,7 @@ pub(super) fn remembered_show_tests(stored: Option<bool>) -> bool {
 
 pub(in crate::ui) struct CallPathProps<'a> {
     pub view: &'a CallPathView,
-    /// Name under the pointer in the code view. Its box is outlined.
+    /// Symbol address under the pointer in the code view. Its box is outlined.
     pub editor_symbol: Option<&'a str>,
 }
 
@@ -280,6 +280,17 @@ struct PathArrow {
     rect: egui::Rect,
 }
 
+fn step_label(chain: &[crate::graph::CallNode], node: &crate::graph::CallNode) -> String {
+    if chain
+        .iter()
+        .any(|other| other.name == node.name && other.id != node.id)
+    {
+        format!("{} · {}", node.name, source_label(&node.path, node.line))
+    } else {
+        node.name.clone()
+    }
+}
+
 fn paint_path_list(
     ui: &mut egui::Ui,
     path_rect: egui::Rect,
@@ -346,7 +357,8 @@ fn paint_path_list(
                             }
                         }
                         let clicked = ui
-                            .small_button(&node.name)
+                            .small_button(step_label(chain, node))
+                            .on_hover_text(format!("{}:{}", node.path, node.line))
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked();
                         if node.test {
@@ -817,6 +829,54 @@ pub(super) fn call_node_widget_id(ui: &egui::Ui, index: usize, address: &str) ->
     ui.make_persistent_id(("call-node", index, address))
 }
 
+fn source_label(path: &str, line: u32) -> String {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    format!("{file}:{line}")
+}
+
+fn node_role(node: &PlacedNode) -> (&'static str, &'static str) {
+    if node.target {
+        ("Target", "target")
+    } else if node.test {
+        ("Test caller", "flask")
+    } else {
+        ("Caller", "arrow-bend-down-right")
+    }
+}
+
+struct NodeColors {
+    fill: egui::Color32,
+    name: egui::Color32,
+    detail: egui::Color32,
+}
+
+// Path focus changes borders and edges. Text remains opaque in every state.
+fn node_colors(visuals: &egui::Visuals, node: &PlacedNode) -> NodeColors {
+    use egui::Color32 as Color;
+    match (visuals.dark_mode, node.target) {
+        (true, true) => NodeColors {
+            fill: Color::from_rgb(12, 67, 96),
+            name: Color::WHITE,
+            detail: Color::from_rgb(193, 228, 249),
+        },
+        (true, false) => NodeColors {
+            fill: Color::from_gray(30),
+            name: Color::from_gray(245),
+            detail: Color::from_gray(195),
+        },
+        (false, true) => NodeColors {
+            fill: Color::from_rgb(216, 239, 255),
+            name: Color::from_rgb(8, 42, 65),
+            detail: Color::from_rgb(23, 76, 106),
+        },
+        (false, false) => NodeColors {
+            fill: Color::from_gray(247),
+            name: Color::from_gray(25),
+            detail: Color::from_gray(76),
+        },
+    }
+}
+
 pub(super) fn paint_node(
     ui: &mut egui::Ui,
     origin: egui::Pos2,
@@ -838,20 +898,23 @@ pub(super) fn paint_node(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let visuals = ui.visuals();
-    let base_fill = if node.target {
-        visuals.selection.bg_fill
-    } else if response.hovered() {
-        visuals.widgets.hovered.bg_fill
-    } else {
-        visuals.extreme_bg_color
-    };
-    let base_stroke = if node.target {
+    let (role, _) = node_role(node);
+    let response = response.on_hover_text(format!(
+        "{} · {} {}\n{}:{}",
+        role, node.kind, node.name, node.path, node.line
+    ));
+    let colors = node_colors(visuals, node);
+    let fill = colors.fill;
+    let stroke_color = if node.target || matches!(tone, PathTone::Bright) {
         visuals.hyperlink_color
     } else {
-        visuals.widgets.inactive.fg_stroke.color
+        let stroke = visuals.widgets.inactive.fg_stroke.color;
+        if matches!(tone, PathTone::Dim) {
+            stroke.gamma_multiply(0.5)
+        } else {
+            stroke
+        }
     };
-    let fill = tone_color(base_fill, tone);
-    let stroke_color = tone_color(base_stroke, tone);
     let width = match tone {
         PathTone::Bright => 2.4,
         PathTone::Dim => 1.0,
@@ -871,7 +934,7 @@ pub(super) fn paint_node(
         egui::Stroke::new(width, stroke_color),
         egui::StrokeKind::Inside,
     );
-    let linked = editor_symbol == Some(node.name.as_str());
+    let linked = editor_symbol == Some(node.id.as_str());
     if linked || response.hovered() {
         painter.rect_stroke(
             rect,
@@ -880,32 +943,7 @@ pub(super) fn paint_node(
             egui::StrokeKind::Outside,
         );
     }
-    let name_color = tone_color(visuals.strong_text_color(), tone);
-    let kind_color = tone_color(visuals.weak_text_color(), tone);
-    let inner = (rect.width() - 16.0).max(8.0);
-    paint_fitted_label(
-        ui,
-        rect.center().x,
-        rect.top() + 8.0,
-        inner,
-        &node.name,
-        egui::FontId::proportional(13.0),
-        name_color,
-    );
-    let kind = if node.test {
-        "test"
-    } else {
-        node.kind.as_str()
-    };
-    paint_fitted_label(
-        ui,
-        rect.center().x,
-        rect.bottom() - 22.0,
-        inner,
-        kind,
-        egui::FontId::proportional(11.0),
-        kind_color,
-    );
+    paint_node_labels(ui, rect, node, &colors);
     if response.clicked() && !node.path.is_empty() && node.line > 0 {
         events.push(CallPathEvent::Open {
             path: node.path.clone(),
@@ -915,6 +953,52 @@ pub(super) fn paint_node(
         });
     }
     response.hovered().then(|| node.id.clone())
+}
+
+fn paint_node_labels(ui: &egui::Ui, rect: egui::Rect, node: &PlacedNode, colors: &NodeColors) {
+    let (role, icon) = node_role(node);
+    let painter = ui.painter();
+    let inner = (rect.width() - 16.0).max(8.0);
+    let icon_width = if let Some((glyph, font)) = super::kit::phosphor_icon(icon)
+        && ui
+            .ctx()
+            .fonts(|fonts| fonts.definitions().families.contains_key(&font.family))
+    {
+        painter.text(
+            rect.left_center() + egui::vec2(18.0, 0.0),
+            egui::Align2::CENTER_CENTER,
+            glyph,
+            font,
+            colors.name,
+        );
+        24.0
+    } else {
+        0.0
+    };
+    let center = rect.center().x + icon_width * 0.5;
+    paint_fitted_label(
+        ui,
+        center,
+        rect.top() + 8.0,
+        inner - icon_width,
+        &node.name,
+        egui::FontId::proportional(14.0),
+        colors.name,
+    );
+    let detail = if node.path.is_empty() {
+        role.to_owned()
+    } else {
+        source_label(&node.path, node.line)
+    };
+    paint_fitted_label(
+        ui,
+        center,
+        rect.bottom() - 23.0,
+        inner - icon_width,
+        &detail,
+        egui::FontId::proportional(12.0),
+        colors.detail,
+    );
 }
 
 pub(super) fn paint_fitted_label(
@@ -939,18 +1023,6 @@ pub(super) fn paint_fitted_label(
     let galley = ui.painter().layout_job(job);
     let x = center_x - galley.rect.width() * 0.5;
     ui.painter().galley(egui::pos2(x, top), galley, color);
-}
-
-pub(super) fn tone_color(color: egui::Color32, tone: PathTone) -> egui::Color32 {
-    match tone {
-        PathTone::Normal => color,
-        PathTone::Bright => {
-            let lift =
-                |channel: u8| u8::try_from((u16::from(channel) * 2 + 255) / 3).unwrap_or(u8::MAX);
-            egui::Color32::from_rgb(lift(color.r()), lift(color.g()), lift(color.b()))
-        }
-        PathTone::Dim => egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 70),
-    }
 }
 
 /// Every row uses the Phosphor path icon. `row` does not change the glyph.
@@ -1011,8 +1083,8 @@ impl super::ReviewApp {
         let sites = self
             .session
             .as_ref()
-            .filter(|session| session.index_ready)
-            .map(|session| crate::symbols::sites_for_edge(&session.index, from, to))
+            .and_then(|session| session.index_for(pane))
+            .map(|index| crate::symbols::sites_for_edge(index, from, to))
             .unwrap_or_default();
         let cursor = match pane {
             super::explain::ExplainPane::Current => &mut self.edge_cursor,
@@ -1032,8 +1104,15 @@ impl super::ReviewApp {
             super::tabs::JumpSource::File
         };
         let span = (site.start_col, site.end_col);
-        let dest = self.jumped_view(&site.path, site.line, &site.callee, source);
-        self.navigate_with_span(&dest, super::tabs::TabTarget::Current, Some(span));
+        let Some(target) = self.session.as_ref().and_then(|session| {
+            super::references::reference_target(session, pane, &site.path, site.line, span)
+        }) else {
+            self.error = Some("The indexed call site is unavailable.".to_owned());
+            return;
+        };
+        let mut dest = self.jumped_view_on(&site.path, site.line, &site.callee, source, pane);
+        dest.reference = Some(target);
+        self.navigate(&dest, super::tabs::TabTarget::Current);
     }
 
     pub(super) fn store_call_path(
@@ -1043,28 +1122,30 @@ impl super::ReviewApp {
         line: Option<u32>,
         explain: Option<super::explain::ExplainPane>,
     ) {
+        let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
         let outcome = self.session.as_ref().map(|session| {
-            if !session.index_ready {
+            let Some(index) = session.index_for(pane) else {
                 return Err("The index is still running.".to_owned());
-            }
+            };
             let from_file = if file.is_empty() {
                 open_path(session)
             } else {
                 file.to_owned()
             };
+            let from_file = session.source_path(pane, &from_file);
             let at = line.or(session.highlight_line);
             if let Some(line) = at
-                && let Some(pinned) = session.index.pin(name, &from_file, line)
+                && let Some(pinned) = index.pin(name, from_file, line)
                 && pinned.best.is_function()
             {
                 let symbol = pinned.best.clone();
-                return Ok((session.index.call_path_for(&symbol.address), Some(symbol)));
+                return Ok((index.call_path_for(&symbol.address), Some(symbol)));
             }
-            let resolved = session.index.resolve_at(name, &from_file, at);
+            let resolved = index.resolve_at(name, from_file, at);
             match resolved {
                 Some(resolved) if resolved.unique && resolved.best.is_function() => {
                     let symbol = resolved.best.clone();
-                    Ok((session.index.call_path_for(&symbol.address), Some(symbol)))
+                    Ok((index.call_path_for(&symbol.address), Some(symbol)))
                 }
                 Some(resolved) if !resolved.unique => {
                     Err("Several symbols share that name.".to_owned())
@@ -1075,26 +1156,20 @@ impl super::ReviewApp {
         match outcome {
             Some(Ok((path, visit))) => {
                 if let Some(symbol) = visit {
-                    let source = if self
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }))
-                    {
-                        super::tabs::JumpSource::Diff
-                    } else {
-                        super::tabs::JumpSource::File
+                    let Some(dest) = self.definition_view(&symbol.address, &symbol.name, pane)
+                    else {
+                        self.error = Some(
+                            "The function is no longer available in this revision.".to_owned(),
+                        );
+                        return;
                     };
-                    let mut dest =
-                        self.jumped_view(&symbol.path, symbol.start_line, &symbol.name, source);
-                    if symbol.address.starts_with("reviewable://") {
-                        dest.address = symbol.address;
-                    }
                     // Record the function before a later explain click replaces the view.
                     self.remember_visit(&dest);
                 }
-                let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
-                if let Some(session) = &mut self.session {
-                    let view = CallPathView::new(path, &session.index);
+                if let Some(session) = &mut self.session
+                    && let Some(index) = session.index_for(pane)
+                {
+                    let view = CallPathView::new(path, index);
                     super::explain::place_call_path(&mut session.explain, pane, view);
                 }
                 self.explain_ui.open = true;
@@ -1554,6 +1629,50 @@ mod tests {
     }
 
     #[test]
+    fn narrow_panels_preserve_space_for_the_icon_and_both_label_rows() {
+        let view = crate::ui::fixtures::shared_edge_view();
+        let fitted = crate::graph::fit_to_width(&view.diagram, 120.0);
+        assert!(fitted.width > 120.0);
+        assert!(
+            fitted
+                .nodes
+                .iter()
+                .all(|node| node.w >= 109.9 && node.h >= 55.9)
+        );
+    }
+
+    #[test]
+    fn node_roles_have_distinct_icons_and_readable_labels() {
+        fn luminance(color: egui::Color32) -> f32 {
+            let rgb = egui::Rgba::from(color);
+            0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+        }
+        let mut icons = std::collections::HashSet::new();
+        let mut node = crate::ui::fixtures::shared_edge_view()
+            .diagram
+            .nodes
+            .remove(0);
+        for (target, test) in [(true, false), (false, false), (false, true)] {
+            node.target = target;
+            node.test = test;
+            let (_, icon) = super::node_role(&node);
+            let (glyph, _) = crate::ui::kit::phosphor_icon(icon).expect("role icon");
+            assert!(icons.insert(glyph));
+            for visuals in [egui::Visuals::dark(), egui::Visuals::light()] {
+                let palette = super::node_colors(&visuals, &node);
+                let bg = luminance(palette.fill);
+                for ink in [palette.name, palette.detail] {
+                    assert_eq!(ink.a(), 255);
+                    let fg = luminance(ink);
+                    assert!((fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5);
+                }
+            }
+        }
+        assert_eq!(super::source_label("src/git/mod.rs", 685), "mod.rs:685");
+        assert_eq!(super::source_label("src/git/cli.rs", 261), "cli.rs:261");
+    }
+
+    #[test]
     fn two_path_rows_use_the_same_icon() {
         let first = super::path_icon(0).expect("path icon");
         let second = super::path_icon(1).expect("path icon");
@@ -1772,6 +1891,8 @@ mod tests {
         assert_eq!(visits.len(), 2, "a recursive visit stays a second box");
         let first = &drawn.nodes[visits[0]];
         let second = &drawn.nodes[visits[1]];
+        assert!(!first.target);
+        assert!(second.target);
         assert_eq!(first.id, address);
         assert_eq!(second.id, address);
         assert_eq!(first.path, second.path);
@@ -1989,7 +2110,7 @@ fn checks_via_production() { production(); }
     fn fitted_diagram_borrows_when_wide_enough_and_caches_scaled_result() {
         let view = crate::ui::fixtures::shared_edge_view();
         let wide_width = view.production.width + 64.0;
-        let narrow_width = (view.production.width * 0.5).max(80.0);
+        let narrow_width = (view.production.width * 0.8).max(80.0);
         let ctx = egui::Context::default();
 
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

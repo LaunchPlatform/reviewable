@@ -30,6 +30,10 @@ mod jobs;
 mod layout;
 mod nav;
 mod picker;
+mod project_search;
+mod revision;
+#[cfg(test)]
+mod revision_tests;
 mod session;
 
 pub(super) use jobs::ViewLoadMode;
@@ -171,9 +175,6 @@ impl super::ReviewApp {
             ranking: command_panel::Ranking::default(),
             command_panel: super::command_panel::CommandPanelState::default(),
             global_search: super::GlobalSearchState::default(),
-            search_debounce: None,
-            search_wait: None,
-            search_generation: 0,
             analysis_wait: None,
             analysis_note: String::new(),
             pins: Vec::new(),
@@ -189,6 +190,7 @@ impl super::ReviewApp {
             trust_worker: None,
             trust_generation: 0,
             trust_pending: None,
+            trust_restrictions: std::collections::HashMap::new(),
             #[cfg(test)]
             trust_dir_override: None,
             progress_show_delay: PROGRESS_SHOW_DELAY,
@@ -423,25 +425,48 @@ impl super::ReviewApp {
                             ui.label("Choose whether to trust this project.");
                         }
                         crate::analysis::TrustChoice::Syntax => {
-                            ui.label("Names only");
+                            super::trust::show_status(ui, trust);
                             if ui
-                                .small_button("Trust project")
+                                .small_button(super::trust::TRUST_PROJECT)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Switch to trusted analysis.")
                                 .clicked()
                             {
                                 cmd = Some(Cmd::TrustProject);
                             }
                         }
                         crate::analysis::TrustChoice::Trusted => {
-                            if !analysis_running && !self.analysis_note.is_empty() {
-                                ui.label(&self.analysis_note);
-                            }
                             if ui
-                                .small_button("Names only")
+                                .small_button(super::trust::USE_SYNTAX_ONLY)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Switch to syntax only. The language server stops.")
                                 .clicked()
                             {
                                 cmd = Some(Cmd::SyntaxOnly);
+                            }
+                            super::trust::show_status(ui, trust);
+                            if !analysis_running && !self.analysis_note.is_empty() {
+                                ui.label(&self.analysis_note);
+                            } else if !analysis_running && session.index_ready {
+                                let swift_files = session.index.has_swift_sources();
+                                if swift_files
+                                    && session.swift_build_description
+                                        == super::trust::SwiftBuildDescription::Absent
+                                {
+                                    ui.label(super::trust::NO_SWIFT_BUILD)
+                                        .on_hover_text(super::trust::NO_SWIFT_BUILD_DETAIL);
+                                } else if (swift_files
+                                    || session.swift_package == super::trust::SwiftPackage::Present)
+                                    && session.swift_build_description
+                                        == super::trust::SwiftBuildDescription::ReviewOnly
+                                {
+                                    ui.label(super::trust::SWIFT_BUILD_NOT_CHECKED_OUT)
+                                        .on_hover_text(
+                                            super::trust::SWIFT_BUILD_NOT_CHECKED_OUT_DETAIL,
+                                        );
+                                } else if swift_files && !session.index.has_swift_links() {
+                                    ui.label(super::trust::NO_SWIFT_LINKS);
+                                }
                             }
                         }
                     }
@@ -520,36 +545,25 @@ impl super::ReviewApp {
     }
 
     /// Call path for a function. References for one resolved symbol.
-    ///
-    /// A removed diff line is another revision, so references stay off.
     fn toolbar_offers(&self, hit: &super::IdentHit) -> (bool, bool) {
         let Some(session) = &self.session else {
             return (false, false);
         };
-        if !session.index_ready {
+        let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
+        let Some(index) = session.index_for(pane) else {
+            return (false, false);
+        };
+        let file = session.source_path(pane, &hit.file);
+        if let Some(text) = &hit.removed_line
+            && hit
+                .line
+                .is_none_or(|line| index.line_text(file, line) != Some(text.as_str()))
+        {
             return (false, false);
         }
-        if let Some(text) = &hit.removed_line {
-            let lines = match &session.center {
-                Center::Diff { parsed, .. } => parsed.lines.as_slice(),
-                _ => &[],
-            };
-            let calls = super::explain::removed_line_offers_toolbar(
-                &session.index,
-                &hit.file,
-                &hit.name,
-                text,
-                lines,
-            );
-            return (calls, false);
-        }
         (
-            session
-                .index
-                .shows_toolbar(&hit.name, &hit.file, hit.line, hit.column, hit.role),
-            session
-                .index
-                .offers_references(&hit.name, &hit.file, hit.line, hit.column, hit.role),
+            index.shows_toolbar(&hit.name, file, hit.line, hit.column, hit.role),
+            index.offers_references(&hit.name, file, hit.line, hit.column, hit.role),
         )
     }
 
@@ -566,48 +580,54 @@ impl super::ReviewApp {
         let Some(session) = &self.session else {
             return Vec::new();
         };
-        if !session.index_ready {
+        let pane = hover
+            .explain
+            .unwrap_or(super::explain::ExplainPane::Current);
+        let Some(index) = session.index_for(pane) else {
             return Vec::new();
-        }
+        };
+        let file = session.source_path(pane, &hover.file);
         let Some(shown) = shown_hover_line(session, hover, self.diff_mode) else {
             return Vec::new();
         };
-        let Some(indexed) = session.index.line_text(&hover.file, line) else {
+        let Some(indexed) = index.line_text(file, line) else {
             return Vec::new();
         };
         if shown != indexed {
             return Vec::new();
         }
         let byte = super::text_view::column_byte(indexed, hover.start);
-        session
-            .index
-            .occurrence_marks(&hover.file, line, byte, &hover.name)
+        index.occurrence_marks(file, line, byte, &hover.name)
     }
 
     /// Kept marks for the file that is open. Another file in the same repository keeps its pins.
     fn pin_washes(&self) -> Vec<super::PinWash> {
+        use super::explain::ExplainPane;
         let Some(session) = &self.session else {
             return Vec::new();
         };
-        if !session.index_ready {
-            return Vec::new();
-        }
         let Some(path) = session::selected_path(session) else {
             return Vec::new();
         };
         let mut washes = Vec::new();
-        for pin in &self.pins {
-            if pin.file != path {
+        for pane in [ExplainPane::Current, ExplainPane::Before] {
+            let Some(index) = session.index_for(pane) else {
                 continue;
+            };
+            let file = session.source_path(pane, path);
+            for pin in &self.pins {
+                if pin.file != path && pin.file != file {
+                    continue;
+                }
+                let marks = index.marks_for_address(file, &pin.address);
+                if !marks.is_empty() {
+                    washes.push(super::PinWash {
+                        pane,
+                        color: pin.color,
+                        marks,
+                    });
+                }
             }
-            let marks = session.index.marks_for_address(&pin.file, &pin.address);
-            if marks.is_empty() {
-                continue;
-            }
-            washes.push(super::PinWash {
-                color: pin.color,
-                marks,
-            });
         }
         washes
     }
@@ -953,8 +973,10 @@ impl super::ReviewApp {
             self.jump = None;
         } else if let Some(request) = request {
             let now = ctx.input(|input| input.time);
+            let side = taken.as_ref().and_then(|jump| jump.side);
             let name = taken.map_or_else(String::new, |jump| jump.name);
             self.jump = Some(JumpMotion {
+                side,
                 view_key: jump_key.unwrap_or_default(),
                 line: request.line,
                 name,
@@ -1119,7 +1141,6 @@ impl super::ReviewApp {
                     self.git_split_ratio,
                     self.session.as_ref(),
                     &self.global_search,
-                    self.search_wait.as_ref(),
                     cmds,
                 );
                 if focus.took_search_focus {
@@ -1136,6 +1157,7 @@ impl super::ReviewApp {
                 node_hover = events::explain(
                     ui,
                     &mut self.explain_ui,
+                    self.index_wait.as_ref(),
                     self.session.as_ref(),
                     editor_symbol.as_deref(),
                     cmds,
@@ -1231,6 +1253,7 @@ impl super::ReviewApp {
                     cmds,
                     tab_id,
                     occurrence: occurrence.as_deref(),
+                    mark_pane: self.hover.as_ref().and_then(|hover| hover.explain),
                     symbol_marks: &symbol_marks,
                     pin_washes: &pin_washes,
                     pins: &pins,
@@ -1258,7 +1281,14 @@ impl super::ReviewApp {
                     line_wrap: self.line_wrap,
                 },
             );
-            editor_symbol = hit.as_ref().map(|hit| hit.name.clone());
+            editor_symbol = hit.as_ref().and_then(|hit| {
+                let session = self.session.as_ref()?;
+                let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
+                super::explain::call_path_in(&session.explain, pane)?;
+                let index = session.index_for(pane)?;
+                let file = session.source_path(pane, &hit.file);
+                index.symbol_address(file, hit.line?, hit.column?, &hit.name)
+            });
         });
         self.keep_split_layout(mode, divider, track);
         (hit, editor_symbol)
@@ -1565,6 +1595,28 @@ impl super::ReviewApp {
         self.poll_branch_stats(ctx);
     }
 
+    fn apply_navigation_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Cmd> {
+        let mut cmds = Vec::new();
+        // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
+        // before in-file Find and before any widget paints so egui's Tab focus traversal
+        // never moves focus into inputs while Zen mode is active.
+        self.take_nav_shortcuts(ctx, &mut cmds);
+        // Apply the key before the composer and the map paint, so Tab changes both this frame.
+        let mut later = Vec::new();
+        for cmd in cmds {
+            if matches!(cmd, Cmd::NavKey(_)) {
+                self.apply(cmd);
+            } else {
+                later.push(cmd);
+            }
+        }
+        self.sync_zen_composer();
+        if !self.command_panel.is_open() {
+            self.take_find_shortcut(ctx);
+        }
+        later
+    }
+
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let _ = self.repaint_ctx.set(ui.ctx().clone());
         if !self.styled {
@@ -1591,14 +1643,7 @@ impl super::ReviewApp {
         } else {
             self.take_global_search_shortcut(ui.ctx());
         }
-        let mut cmds = Vec::new();
-        // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
-        // before in-file Find and before any widget paints so egui's Tab focus traversal
-        // never moves focus into inputs while Zen mode is active.
-        self.take_nav_shortcuts(ui.ctx(), &mut cmds);
-        if !self.command_panel.is_open() {
-            self.take_find_shortcut(ui.ctx());
-        }
+        let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen {
@@ -1609,7 +1654,13 @@ impl super::ReviewApp {
             .as_ref()
             .is_some_and(|session| session.trust == crate::analysis::TrustChoice::Ask);
         if ask && !zen_fullscreen {
-            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui) {
+            let package = self
+                .session
+                .as_ref()
+                .map_or(super::trust::SwiftPackage::Absent, |session| {
+                    session.swift_package
+                });
+            egui::Panel::top("trust").show(ui, |ui| match super::trust::show(ui, package) {
                 super::trust::TrustBannerEvent::Trust => cmds.push(Cmd::TrustProject),
                 super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
                 super::trust::TrustBannerEvent::None => {}
@@ -1624,6 +1675,10 @@ impl super::ReviewApp {
             .as_ref()
             .and_then(session::selected_path)
             .map(str::to_owned);
+        let composer_was_zen = self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
@@ -1633,6 +1688,15 @@ impl super::ReviewApp {
                 let above = Self::anchor_above_chip(anchor, chip);
                 events::overlay_progress(ui, above, &progress, &mut cmds);
             }
+        }
+        self.mirror_composer_mode_to_nav();
+        if composer_was_zen
+            && self
+                .draft
+                .as_ref()
+                .is_none_or(|draft| draft.source != crate::shell::DraftSource::Zen)
+        {
+            self.nav.clear_visual_lines();
         }
         self.paint_nav_map(ui, area, &mut cmds);
         self.paint_command_panel(ui, &mut cmds);
@@ -2065,6 +2129,7 @@ fn paint_washes(
                 cmds: &mut cmds,
                 tab_id: app.tabs.active().id,
                 occurrence: None,
+                mark_pane: None,
                 symbol_marks: marks,
                 pin_washes: &pin_washes,
                 pins: &pins,
@@ -2261,6 +2326,198 @@ mod status_bar_about_tests {
         assert!(
             version_after_error.right() > WIDTH - 32.0 && version_after_error.right() <= WIDTH,
             "version badge stays pinned to the far right even with a long error, got {version_after_error:?}"
+        );
+    }
+
+    #[test]
+    fn status_bar_shows_the_current_trust_mode_apart_from_the_switch_button() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-trust-mode",
+            &[("src/lib.rs", "pub fn alpha() {}\n")],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            crate::symbols::SymbolIndex::default(),
+            "src/lib.rs",
+            "pub fn alpha() {}\n",
+        ));
+
+        app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::Syntax;
+        let syntax = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let syntax_texts: Vec<&str> = syntax.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            syntax_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
+            "{syntax_texts:?}"
+        );
+        assert!(
+            syntax_texts.contains(&crate::ui::trust::TRUST_PROJECT),
+            "{syntax_texts:?}"
+        );
+        assert!(
+            !syntax_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
+            "{syntax_texts:?}"
+        );
+
+        app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::Trusted;
+        let trusted = run_frame(&ctx, &mut app, 0.1, Vec::new());
+        let trusted_texts: Vec<&str> = trusted.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            trusted_texts.contains(&crate::ui::trust::TRUSTED_STATUS),
+            "{trusted_texts:?}"
+        );
+        assert!(
+            trusted_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
+            "{trusted_texts:?}"
+        );
+        let switch = trusted
+            .iter()
+            .find(|(text, _)| text == crate::ui::trust::USE_SYNTAX_ONLY)
+            .map(|(_, rect)| *rect)
+            .expect("Use syntax only is painted");
+        let status = trusted
+            .iter()
+            .find(|(text, _)| text == crate::ui::trust::TRUSTED_STATUS)
+            .map(|(_, rect)| *rect)
+            .expect("trusted status is painted");
+        assert!(
+            switch.right() <= status.left(),
+            "Use syntax only sits before the trusted status, switch {switch:?} status {status:?}"
+        );
+        assert!(
+            !trusted_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
+            "{trusted_texts:?}"
+        );
+        assert!(!trusted_texts.contains(&"Names only"));
+    }
+
+    #[test]
+    fn trusted_swift_without_a_build_description_names_the_missing_files() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-swift-no-build",
+            &[("main.swift", "func ping() {}\n")],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Absent;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::TRUSTED_STATUS),
+            "{painted:?}"
+        );
+        assert!(
+            painted.contains(&crate::ui::trust::NO_SWIFT_BUILD),
+            "{painted:?}"
+        );
+        assert!(
+            painted
+                .iter()
+                .all(|text| !text.contains("sourcekit-lsp was not found")),
+            "{painted:?}"
+        );
+    }
+
+    #[test]
+    fn review_branch_with_package_swift_is_not_reported_as_missing() {
+        let dir = crate::test_support::TempDir::new("ui-swift-review-package");
+        crate::test_support::git(&dir, &["init", "-b", "main"]);
+        std::fs::write(dir.join("README.md"), "demo\n").unwrap();
+        crate::test_support::git(&dir, &["add", "."]);
+        crate::test_support::git(&dir, &["commit", "-m", "base"]);
+        crate::test_support::git(&dir, &["checkout", "-b", "feature"]);
+        std::fs::write(dir.join("Package.swift"), "// swift-tools-version: 6.1\n").unwrap();
+        crate::test_support::git(&dir, &["add", "Package.swift"]);
+        crate::test_support::git(&dir, &["commit", "-m", "package"]);
+        crate::test_support::git(&dir, &["checkout", "main"]);
+
+        let opened = super::session::load_repo_bundle(&dir, crate::ui::OpenKind::AnyPath)
+            .expect("repository opens");
+        assert_eq!(
+            opened.swift_build_description,
+            crate::ui::trust::SwiftBuildDescription::Absent
+        );
+        let (package, review) = super::session::swift_open_flags(
+            &dir,
+            "feature",
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert_eq!(review, crate::ui::trust::SwiftBuildDescription::ReviewOnly);
+
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session =
+            crate::ui::fixtures::file_session(dir.to_path_buf(), index, "README.md", "demo\n");
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_package = package;
+        session.swift_build_description = review;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::SWIFT_BUILD_NOT_CHECKED_OUT),
+            "{painted:?}"
+        );
+        assert!(
+            !painted.contains(&crate::ui::trust::NO_SWIFT_BUILD),
+            "{painted:?}"
+        );
+    }
+
+    #[test]
+    fn trusted_swift_package_says_when_sourcekit_did_not_resolve_names() {
+        let dir = crate::test_support::TempDir::with_files(
+            "ui-swift-no-links",
+            &[
+                ("Package.swift", "// swift-tools-version: 6.1\n"),
+                ("Sources/Demo/main.swift", "func ping() {}\n"),
+            ],
+        );
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let index = crate::symbols::index_repo(&dir);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            index,
+            "Sources/Demo/main.swift",
+            "func ping() {}\n",
+        );
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        session.index_ready = true;
+        session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Present;
+        app.session = Some(session);
+        let texts = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let painted: Vec<&str> = texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            painted.contains(&crate::ui::trust::NO_SWIFT_LINKS),
+            "{painted:?}"
+        );
+
+        "sourcekit-lsp was not found. File names still work.".clone_into(&mut app.analysis_note);
+        let failed = run_frame(&ctx, &mut app, 0.1, Vec::new());
+        let failed_texts: Vec<&str> = failed.iter().map(|(text, _)| text.as_str()).collect();
+        assert!(
+            failed_texts
+                .iter()
+                .any(|text| text.contains("sourcekit-lsp was not found")),
+            "{failed_texts:?}"
+        );
+        assert!(
+            !failed_texts.contains(&crate::ui::trust::NO_SWIFT_LINKS),
+            "{failed_texts:?}"
         );
     }
 
@@ -2756,7 +3013,7 @@ mod global_search_tests {
 
     fn wait_for_search(app: &mut ReviewApp, ctx: &egui::Context) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while app.search_wait.is_some() {
+        while app.global_search.wait.is_some() {
             assert!(
                 std::time::Instant::now() < deadline,
                 "timed out waiting for background project search"
@@ -2873,11 +3130,11 @@ mod global_search_tests {
             "shared_token".to_owned(),
         )));
         assert!(
-            app.search_wait.is_none(),
+            app.global_search.wait.is_none(),
             "typing must debounce before starting a background search"
         );
         assert!(
-            app.search_debounce.is_some(),
+            app.global_search.debounce.is_some(),
             "typing should schedule a debounce deadline"
         );
 
@@ -2892,14 +3149,14 @@ mod global_search_tests {
         );
 
         // Once the debounce deadline elapses, one background search runs and populates results.
-        app.search_debounce = Some(
+        app.global_search.debounce = Some(
             std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_millis(1))
                 .expect("instant subtraction"),
         );
         app.poll_background(&ctx);
         assert!(
-            app.search_debounce.is_none(),
+            app.global_search.debounce.is_none(),
             "debounce deadline should clear when search starts"
         );
         wait_for_search(&mut app, &ctx);
@@ -2907,8 +3164,8 @@ mod global_search_tests {
 
         // Hold an in-flight channel deterministically to verify fast-vs-slow progress visibility.
         let (_tx, rx) = std::sync::mpsc::channel();
-        app.search_wait = Some(crate::ui::SearchWait {
-            generation: app.search_generation.saturating_add(1),
+        app.global_search.wait = Some(crate::ui::SearchWait {
+            generation: app.global_search.generation.saturating_add(1),
             started_at: std::time::Instant::now(),
             detail: "42 / 200 files · 5 matches".to_owned(),
             fraction: Some(0.21),
@@ -2928,7 +3185,7 @@ mod global_search_tests {
         );
 
         // Past SEARCH_PROGRESS_DELAY, inline sidebar progress + Cancel appear (still no top banner).
-        if let Some(wait) = &mut app.search_wait {
+        if let Some(wait) = &mut app.global_search.wait {
             wait.started_at = std::time::Instant::now()
                 .checked_sub(super::SEARCH_PROGRESS_DELAY + std::time::Duration::from_millis(50))
                 .expect("instant subtraction");
@@ -3020,6 +3277,28 @@ mod global_search_tests {
         assert_eq!(app.tabs.tabs().len(), tab_count_before + 1);
         let session = app.session.as_ref().expect("session open");
         assert!(matches!(&session.center, Center::File { path, .. } if path == "src/alpha.rs"));
+    }
+
+    #[test]
+    fn replacing_search_results_clears_selection_only_after_completion() {
+        let repo = make_repo("global-search-replace");
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
+        app.global_search.searched_query = "shared_token".into();
+        app.global_search.active_hit = Some(crate::ui::ActiveSearchHit {
+            path: "src/alpha.rs".into(),
+            line: 1,
+            start: 7,
+        });
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::QueryChanged(
+            "shared".into(),
+        )));
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Cancel));
+        assert!(app.global_search.active_hit.is_some());
+        app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
+        wait_for_search(&mut app, &ctx);
+        assert_eq!(app.global_search.searched_query, "shared");
+        assert!(app.global_search.active_hit.is_none());
     }
 
     fn inject_view_wait(
@@ -3232,7 +3511,7 @@ mod global_search_tests {
         )));
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
         assert!(
-            app.search_wait.is_some(),
+            app.global_search.wait.is_some(),
             "explicit submit should bypass debounce and start immediately"
         );
         wait_for_search(&mut app, &ctx);
@@ -3243,13 +3522,14 @@ mod global_search_tests {
             "helper".to_owned(),
         )));
         app.apply(Cmd::GlobalSearch(GlobalSearchCmd::Submit));
-        if let Some(wait) = &mut app.search_wait {
+        if let Some(wait) = &mut app.global_search.wait {
             wait.started_at = std::time::Instant::now()
                 .checked_sub(super::SEARCH_PROGRESS_DELAY + std::time::Duration::from_millis(50))
                 .expect("instant subtraction");
         }
         let cancel_flag = std::sync::Arc::clone(
-            &app.search_wait
+            &app.global_search
+                .wait
                 .as_ref()
                 .expect("second search should start")
                 .cancel,
@@ -3260,11 +3540,11 @@ mod global_search_tests {
             "cancel must signal cooperative cancellation"
         );
         assert!(
-            app.search_wait.is_none(),
+            app.global_search.wait.is_none(),
             "cancel must dismiss the progress UI immediately"
         );
         assert!(
-            app.search_debounce.is_none(),
+            app.global_search.debounce.is_none(),
             "cancel must clear any pending debounce timer"
         );
 
@@ -3977,6 +4257,8 @@ mod worker_progress_and_repaint_tests {
     #[test]
     fn index_progress_renders_quietly_in_status_bar_and_cooperative_cancel_keeps_session() {
         let (_dir, mut app) = app_with_file_session("ui-index-progress");
+        // A minimap completion requests an immediate repaint unrelated to progress animation.
+        app.cancel_minimap_by_user();
         app.progress_show_delay = Duration::ZERO;
         let ctx = egui::Context::default();
         let (_tx, rx) = mpsc::channel();
@@ -4027,6 +4309,8 @@ mod worker_progress_and_repaint_tests {
     #[test]
     fn analysis_progress_status_bar_cancel_is_non_destructive_and_preserves_trust() {
         let (_dir, mut app) = app_with_file_session("ui-ra-progress");
+        // A minimap completion requests an immediate repaint unrelated to progress animation.
+        app.cancel_minimap_by_user();
         app.progress_show_delay = Duration::ZERO;
         app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
         let ctx = egui::Context::default();
@@ -4349,7 +4633,7 @@ mod worker_progress_and_repaint_tests {
         // schedules a single wake-up timer for the remaining grace period.
         let (tx, rx) = mpsc::channel();
         app.index_wait = Some(IndexWait {
-            generation: 1,
+            generation: app.index_generation,
             started_at: Instant::now(),
             detail: "Scanning files…".to_owned(),
             fraction: None,
@@ -4377,8 +4661,9 @@ mod worker_progress_and_repaint_tests {
 
         // A slow job past PROGRESS_SHOW_DELAY reveals cleanly in the status bar.
         let (_slow_tx, slow_rx) = mpsc::channel();
+        app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
         app.analysis_wait = Some(AnalysisWait {
-            generation: 1,
+            generation: app.analysis_generation,
             started_at: Instant::now()
                 .checked_sub(PROGRESS_SHOW_DELAY + Duration::from_millis(25))
                 .unwrap_or_else(Instant::now),

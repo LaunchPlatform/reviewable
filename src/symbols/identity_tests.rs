@@ -1017,3 +1017,118 @@ fn c_files_do_not_share_a_show_node() {
     ref_is_not_the_definition(&index, run, a_show);
     assert_name_does_not_merge(&index, "show");
 }
+
+#[test]
+fn rust_module_calls_reach_the_backend_instead_of_the_wrapper() {
+    let dir = write_tree(
+        "commit-id",
+        &[
+            (
+                "src/lib.rs",
+                "mod git; fn resolve() { crate::git::commit_id(); }",
+            ),
+            (
+                "src/git/mod.rs",
+                "mod cli; mod oxide; pub fn commit_id() -> Option<()> { oxide::commit_id().or_else(|| cli::commit_id()) }",
+            ),
+            (
+                "src/git/cli.rs",
+                "pub(super) fn commit_id() -> Option<()> { None }",
+            ),
+            (
+                "src/git/oxide.rs",
+                "pub(super) fn commit_id() -> Option<()> { None }",
+            ),
+        ],
+    );
+    let index = index_repo(&dir);
+    let defs = functions(&index, "commit_id");
+    let wrapper = require(&defs, "src/git/mod.rs", "");
+    let cli = require(&defs, "src/git/cli.rs", "");
+    let oxide = require(&defs, "src/git/oxide.rs", "");
+    for backend in [cli, oxide] {
+        assert_callers(&index.call_path_for(&backend.address), &[wrapper]);
+    }
+    let path = index.call_path_for(&wrapper.address);
+    assert_callers(&path, &functions(&index, "resolve"));
+    assert_callees(&path, &[cli, oxide]);
+    // Only the declaration belongs to the wrapper in its own file.
+    assert_eq!(
+        index
+            .marks_for_address(&wrapper.path, &wrapper.address)
+            .len(),
+        1
+    );
+    for backend in [cli, oxide] {
+        assert_eq!(
+            index
+                .marks_for_address(&wrapper.path, &backend.address)
+                .len(),
+            1
+        );
+        let refs = index.references_for_address(&backend.address).unwrap();
+        assert_eq!(refs.sites.len(), 1);
+        assert_eq!(refs.sites[0].path, wrapper.path);
+    }
+}
+
+#[test]
+fn rust_inline_modules_keep_self_super_and_recursion_distinct() {
+    let dir = write_tree(
+        "self-super",
+        &[(
+            "src/lib.rs",
+            "
+fn run() {}
+mod nested {
+    pub fn run() { self::run(); super::run(); }
+    fn start() { self::run(); }
+}
+",
+        )],
+    );
+    let index = index_repo(&dir);
+    let root = index.symbol_at("src/lib.rs", 2, "run").unwrap();
+    let inner = index.symbol_at("src/lib.rs", 4, "run").unwrap();
+    let start = index.symbol_at("src/lib.rs", 5, "start").unwrap();
+    assert_callers(&index.call_path_for(&root.address), &[inner]);
+    assert_callers(&index.call_path_for(&inner.address), &[inner, start]);
+    assert_callees(&index.call_path_for(&inner.address), &[root, inner]);
+}
+
+#[test]
+#[ignore = "requires the original commit from PR #97"]
+fn commit_id_on_original_review_commit() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let oid = "2bb72f5369cdd2ae2c358237787bd48c3e4e6390";
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let super::IndexOutcome::Ready(index) =
+        super::index_cached(root, Some(oid), None, &cancel, |_| {}).unwrap()
+    else {
+        panic!("index cancelled")
+    };
+    let defs = functions(&index, "commit_id");
+    let wrapper = require(&defs, "src/git/mod.rs", "");
+    let resolve = require(
+        &functions(&index, "resolve_revision"),
+        "src/ui/app/session.rs",
+        "",
+    );
+    for file in ["src/git/cli.rs", "src/git/oxide.rs"] {
+        let backend = require(&defs, file, "");
+        let path = index.call_path_for(&backend.address);
+        assert_callers(&path, &[wrapper]);
+        assert!(
+            path.chains
+                .iter()
+                .any(|chain| chain.first().unwrap().address == resolve.address)
+        );
+        let sites = sites_for_edge(&index, &wrapper.address, &backend.address);
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].line, 687);
+    }
+    assert_eq!(
+        sites_for_edge(&index, &wrapper.address, &wrapper.address),
+        []
+    );
+}

@@ -1,4 +1,4 @@
-//! Name index of a working tree, built from the published file model.
+//! Name index of a pinned commit or working tree, built from the published file model.
 //!
 //! Resolution is textual. It is not a typechecker. A click uses the symbol
 //! address, so two bindings that share a display name stay distinct.
@@ -29,10 +29,13 @@ mod references;
 mod resolve;
 mod rust_types;
 #[cfg(test)]
+mod snapshot_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -49,7 +52,7 @@ use reviewable_model::line_span_address;
 use reviewable_model::symbol_address;
 
 use index_files::IndexedSource;
-use index_files::index_worktree_with_progress;
+use index_files::index_snapshot;
 
 pub(crate) use modules::AnalysisQuery;
 pub(crate) use modules::SemanticLink;
@@ -196,14 +199,14 @@ fn same_chain(left: &[CallSite], right: &[CallSite]) -> bool {
         })
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct CallGraphIndex {
     /// Target function symbol index -> deduplicated caller function indices
-    /// from `tree.calls` (cross-file) and typed/semantic extra calls.
-    extra_callers: HashMap<usize, Vec<usize>>,
+    /// from `tree.calls` and typed/semantic extra calls.
+    callers: HashMap<usize, Vec<usize>>,
     /// Origin function symbol index -> deduplicated callee function indices
     /// from `tree.calls` and typed/semantic extra calls.
-    extra_callees: HashMap<usize, Vec<usize>>,
+    callees: HashMap<usize, Vec<usize>>,
     /// `(caller_symbol_index, target_symbol_index)` -> byte spans `(start, end)`
     /// from `tree.calls` and typed/semantic extra calls.
     edge_spans: HashMap<(usize, usize), Vec<(u32, u32)>>,
@@ -212,7 +215,12 @@ struct CallGraphIndex {
 }
 
 impl CallGraphIndex {
-    fn build(symbols: &[Symbol], tree: &TreeModel, extra_calls: &[&modules::ResolvedCall]) -> Self {
+    fn build(
+        symbols: &[Symbol],
+        tree: &TreeModel,
+        extra_calls: &[&modules::ResolvedCall],
+        cancel: &AtomicBool,
+    ) -> Self {
         let mut out = Self::default();
         if symbols.is_empty() {
             return out;
@@ -220,10 +228,13 @@ impl CallGraphIndex {
         if !tree.calls.is_empty() {
             let mut fn_by_locator: HashMap<(&str, &str), usize> = HashMap::new();
             for (index, symbol) in symbols.iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return out;
+                }
                 if !symbol.is_function() {
                     continue;
                 }
-                if let Some((_, fragment)) = symbol.address.split_once('#') {
+                if let Some((_, fragment)) = symbol.address.rsplit_once('#') {
                     fn_by_locator
                         .entry((symbol.path.as_str(), fragment))
                         .or_insert(index);
@@ -231,7 +242,10 @@ impl CallGraphIndex {
             }
             if !fn_by_locator.is_empty() {
                 for call in &tree.calls {
-                    let Some((target_path, target_fragment)) = call.target.split_once('#') else {
+                    if cancel.load(Ordering::Relaxed) {
+                        return out;
+                    }
+                    let Some((target_path, target_fragment)) = call.target.rsplit_once('#') else {
                         continue;
                     };
                     let Some(&target_index) = fn_by_locator.get(&(target_path, target_fragment))
@@ -249,9 +263,6 @@ impl CallGraphIndex {
                     else {
                         continue;
                     };
-                    if origin_path != target_path {
-                        out.push_caller(target_index, origin_index);
-                    }
                     let kind = if call.value {
                         CallEdgeKind::Value
                     } else {
@@ -262,11 +273,13 @@ impl CallGraphIndex {
             }
         }
         for call in extra_calls {
+            if cancel.load(Ordering::Relaxed) {
+                return out;
+            }
             if symbols.get(call.caller_index).is_none() || symbols.get(call.target_index).is_none()
             {
                 continue;
             }
-            out.push_caller(call.target_index, call.caller_index);
             let kind = if call.value {
                 CallEdgeKind::Value
             } else {
@@ -282,13 +295,6 @@ impl CallGraphIndex {
         out
     }
 
-    fn push_caller(&mut self, target_index: usize, caller_index: usize) {
-        let entries = self.extra_callers.entry(target_index).or_default();
-        if !entries.contains(&caller_index) {
-            entries.push(caller_index);
-        }
-    }
-
     fn record_edge(
         &mut self,
         caller_index: usize,
@@ -296,14 +302,19 @@ impl CallGraphIndex {
         span: (u32, u32),
         kind: CallEdgeKind,
     ) {
-        if target_index != caller_index {
-            let entries = self.extra_callees.entry(caller_index).or_default();
-            if !entries.contains(&target_index) {
-                entries.push(target_index);
-            }
-        }
         let edge = (caller_index, target_index);
-        self.edge_spans.entry(edge).or_default().push(span);
+        let spans = self.edge_spans.entry(edge).or_default();
+        if spans.is_empty() {
+            self.callers
+                .entry(target_index)
+                .or_default()
+                .push(caller_index);
+            self.callees
+                .entry(caller_index)
+                .or_default()
+                .push(target_index);
+        }
+        spans.push(span);
         match kind {
             CallEdgeKind::Value => {
                 self.edge_kinds.entry(edge).or_insert(CallEdgeKind::Value);
@@ -315,7 +326,7 @@ impl CallGraphIndex {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct SymbolIndex {
     pub(crate) symbols: Vec<Symbol>,
     by_name: HashMap<String, Vec<usize>>,
@@ -327,19 +338,19 @@ pub(crate) struct SymbolIndex {
     /// into `symbols` without rebuilding still fall back safely.
     indexed_symbols_len: usize,
     revision: u64,
-    files: Vec<IndexedSource>,
+    files: Vec<Arc<IndexedSource>>,
     file_at: HashMap<String, usize>,
     /// Parallel to `symbols`: file index and packed symbol id.
     origin: Vec<(u32, u32)>,
     /// Inverse of `origin`, so a packed id finds its symbol without a scan.
     position: HashMap<(u32, u32), usize>,
-    tree: TreeModel,
+    tree: Arc<TreeModel>,
     modules: modules::ModuleIndex,
     /// Parallel to `symbols`. One entry per use, including the preview's syntax colors.
-    ref_sites: Vec<Vec<references::StoredRef>>,
+    ref_sites: Arc<[Vec<references::StoredRef>]>,
     /// Highlight of each indexed file. Built with the index, so a reference
     /// click does not parse.
-    highlights: HashMap<String, crate::highlight::Highlighted>,
+    highlights: Arc<HashMap<String, crate::highlight::Highlighted>>,
     pub(crate) files_indexed: usize,
     pub(crate) files_skipped: usize,
     pub(crate) truncated: bool,
@@ -471,8 +482,8 @@ impl SymbolIndex {
 
     fn project_cancellable<F>(
         &mut self,
-        root: &Path,
-        scanned: index_files::WorktreeIndex,
+        oid: Option<&str>,
+        scanned: index_files::SnapshotIndex,
         cancel: &AtomicBool,
         report: &mut F,
     ) -> bool
@@ -483,7 +494,7 @@ impl SymbolIndex {
             self.truncated = true;
         }
         self.files_skipped = scanned.files_skipped;
-        self.tree = scanned.tree;
+        self.tree = Arc::new(scanned.tree);
         for file in scanned.files {
             if cancel.load(Ordering::Relaxed) {
                 return false;
@@ -492,7 +503,10 @@ impl SymbolIndex {
                 self.truncated = true;
             }
             let file_index = u32::try_from(self.files.len()).unwrap_or(u32::MAX);
-            let base = Address::worktree(&file.path);
+            let base = oid.map_or_else(
+                || Address::worktree(&file.path),
+                |id| Address::commit(id, &file.path),
+            );
             for (packed_id, symbol) in file.model.symbols.iter().copied().enumerate() {
                 let id = u32::try_from(packed_id).unwrap_or(NONE);
                 let name = file
@@ -519,11 +533,18 @@ impl SymbolIndex {
             indexed: self.files_indexed,
             total: Some(self.files_indexed),
         });
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
         self.rebuild();
         if cancel.load(Ordering::Relaxed) {
             return false;
         }
-        self.attach_modules(root);
+        self.attach_modules(&scanned.manifests, oid, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        self.rebuild_call_graph_cancellable(cancel);
         !cancel.load(Ordering::Relaxed)
     }
 
@@ -555,19 +576,25 @@ impl SymbolIndex {
                     .or_insert(index);
             }
         }
-        self.rebuild_call_graph();
+        // Build references and call edges once, after all syntax resolvers
+        // have attached their targets for this snapshot.
         self.indexed_symbols_len = self.symbols.len();
         self.revision = self.revision.saturating_add(1);
     }
 
+    #[cfg(test)]
     pub(super) fn rebuild_call_graph(&mut self) {
+        self.rebuild_call_graph_cancellable(&AtomicBool::new(false));
+    }
+
+    fn rebuild_call_graph_cancellable(&mut self, cancel: &AtomicBool) {
         let extra = self.extra_calls();
-        self.call_graph = CallGraphIndex::build(&self.symbols, &self.tree, &extra);
-        self.rebuild_references();
+        self.call_graph = CallGraphIndex::build(&self.symbols, &self.tree, &extra, cancel);
+        self.rebuild_references(cancel);
     }
 }
 
-/// Phase of worktree symbol indexing reported to the progress UI.
+/// Phase of snapshot symbol indexing reported to the progress UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IndexStage {
     Collecting,
@@ -576,7 +603,7 @@ pub(crate) enum IndexStage {
     ResolvingModules,
 }
 
-/// Snapshot of progress emitted by [`index_repo_with_progress`].
+/// Snapshot of progress emitted by [`IndexBatch::build`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct IndexProgress {
     pub(crate) stage: IndexStage,
@@ -609,41 +636,130 @@ pub(crate) fn index_repo_cached(
     }
 }
 
-pub(crate) fn index_repo_with_progress<F>(
+/// One worker indexes the worktree or the two sides of a comparison.
+/// Keep the first side's blob ids after handing its index to the UI, so
+/// the second side's cache maintenance cannot discard them.
+pub(crate) struct IndexBatch<'a> {
+    root: &'a Path,
+    cancel: &'a AtomicBool,
+    cache: Option<reviewable_model::Cache>,
+    budget: Option<u64>,
+    protected: Vec<String>,
+    shared: index_files::SharedFiles,
+}
+
+impl<'a> IndexBatch<'a> {
+    pub(crate) fn new(root: &'a Path, cancel: &'a AtomicBool) -> Self {
+        Self {
+            root,
+            cancel,
+            cache: reviewable_model::Cache::project(),
+            budget: std::env::var("REVIEWABLE_CACHE_BYTES")
+                .ok()
+                .and_then(|s| s.parse().ok()),
+            protected: Vec::new(),
+            shared: index_files::SharedFiles::new(),
+        }
+    }
+
+    pub(crate) fn build(
+        &mut self,
+        oid: Option<&str>,
+        report: impl FnMut(IndexProgress),
+    ) -> Result<IndexOutcome, String> {
+        let outcome = index_shared(
+            self.root,
+            oid,
+            self.cache.as_ref(),
+            &mut self.shared,
+            self.cancel,
+            report,
+        )?;
+        if self.budget.is_some()
+            && let IndexOutcome::Ready(index) = &outcome
+        {
+            self.protected
+                .extend(index.files.iter().map(|file| file.blob_id.clone()));
+        }
+        Ok(outcome)
+    }
+
+    /// Writes use the unbudgeted handle. Walk the cache once per completed batch.
+    pub(crate) fn finish(self) {
+        if let (Some(cache), Some(bytes)) = (self.cache, self.budget)
+            && !self.cancel.load(Ordering::Relaxed)
+        {
+            let start = std::time::Instant::now();
+            let result = cache
+                .with_budget(bytes)
+                .evict_cancellable(&self.protected, self.cancel);
+            if std::env::var("REVIEWABLE_CACHE_DIAGNOSTICS").as_deref() == Ok("1") {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "cache maintenance budget={bytes} elapsed_ms={} failed={}",
+                    start.elapsed().as_millis(),
+                    result.is_err()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn index_repo_cached_with_progress<F>(
     root: &Path,
+    cache: Option<&reviewable_model::Cache>,
     cancel: &AtomicBool,
     report: F,
 ) -> IndexOutcome
 where
     F: FnMut(IndexProgress),
 {
-    let cache = reviewable_model::Cache::project();
-    index_repo_cached_with_progress(root, cache.as_ref(), cancel, report)
+    // Only commit enumeration can fail. Worktree scans skip unreadable files.
+    index_cached(root, None, cache, cancel, report).unwrap_or(IndexOutcome::Cancelled)
 }
 
-pub(crate) fn index_repo_cached_with_progress<F>(
+#[cfg(test)]
+fn index_cached<F>(
     root: &Path,
+    oid: Option<&str>,
     cache: Option<&reviewable_model::Cache>,
     cancel: &AtomicBool,
-    mut report: F,
-) -> IndexOutcome
+    report: F,
+) -> Result<IndexOutcome, String>
 where
     F: FnMut(IndexProgress),
 {
-    if cancel.load(Ordering::Relaxed) {
-        return IndexOutcome::Cancelled;
-    }
-    let Some(scanned) = index_worktree_with_progress(root, cache, cancel, &mut report) else {
-        return IndexOutcome::Cancelled;
+    index_shared(
+        root,
+        oid,
+        cache,
+        &mut index_files::SharedFiles::new(),
+        cancel,
+        report,
+    )
+}
+
+fn index_shared<F>(
+    root: &Path,
+    oid: Option<&str>,
+    cache: Option<&reviewable_model::Cache>,
+    shared: &mut index_files::SharedFiles,
+    cancel: &AtomicBool,
+    mut report: F,
+) -> Result<IndexOutcome, String>
+where
+    F: FnMut(IndexProgress),
+{
+    let Some(scanned) = index_snapshot(root, oid, cache, shared, cancel, &mut report)? else {
+        return Ok(IndexOutcome::Cancelled);
     };
-    if cancel.load(Ordering::Relaxed) {
-        return IndexOutcome::Cancelled;
-    }
     let mut index = SymbolIndex::default();
-    if !index.project_cancellable(root, scanned, cancel, &mut report) {
-        return IndexOutcome::Cancelled;
+    if !index.project_cancellable(oid, scanned, cancel, &mut report) {
+        return Ok(IndexOutcome::Cancelled);
     }
-    IndexOutcome::Ready(Box::new(index))
+    Ok(IndexOutcome::Ready(Box::new(index)))
 }
 
 fn project_symbol(file: &IndexedSource, symbol: &PackedSym, name: &str, address: String) -> Symbol {
@@ -745,13 +861,13 @@ fn same_symbol(left: &Symbol, right: &Symbol) -> bool {
 }
 
 fn call_targets_symbol(call_target: &str, symbol: &Symbol) -> bool {
-    let Some((path, fragment)) = call_target.split_once('#') else {
+    let Some((path, fragment)) = call_target.rsplit_once('#') else {
         return false;
     };
     if path != symbol.path {
         return false;
     }
-    let Some((_, address_fragment)) = symbol.address.split_once('#') else {
+    let Some((_, address_fragment)) = symbol.address.rsplit_once('#') else {
         return false;
     };
     fragment == address_fragment

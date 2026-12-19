@@ -1006,6 +1006,27 @@ fn diverged_repo() -> TempDir {
 }
 
 #[test]
+fn cli_mode_only_diff_keeps_the_pinned_text_on_both_sides() {
+    let temp = temp_git();
+    init_repo(&temp);
+    temp.write("mode.rs", "fn shared() {}\n");
+    git(&temp, &["add", "--chmod=-x", "mode.rs"]);
+    git(&temp, &["commit", "-m", "base"]);
+    git(&temp, &["switch", "-c", "feature"]);
+    git(&temp, &["update-index", "--chmod=+x", "mode.rs"]);
+    git(&temp, &["commit", "-m", "executable"]);
+    temp.write("mode.rs", "fn dirty() {}\n");
+    let base = super::commit_id(&temp, "main").unwrap();
+    let review = super::commit_id(&temp, "feature").unwrap();
+    let paths = super::DiffPaths {
+        before: "mode.rs",
+        current: "mode.rs",
+    };
+    let diff = super::cli::file_diff(&temp, &base, &review, paths, DiffRange::TwoDot, 3).unwrap();
+    assert_eq!(diff, super::unified::identical_unified("fn shared() {}\n"));
+}
+
+#[test]
 fn gitoxide_and_the_binary_agree_on_a_diverged_history() {
     let temp = diverged_repo();
     let root = super::cli::toplevel(&temp).unwrap();
@@ -1045,12 +1066,24 @@ fn gitoxide_and_the_binary_agree_on_a_diverged_history() {
         "three-dot compares against the merge base"
     );
 
-    for path in ["src/lib.rs", "new.txt", "gone.txt"] {
+    for change in &cli_files {
+        let paths = change.diff_paths();
         let cli =
-            super::cli::file_diff(&root, "main", "feature", path, DiffRange::ThreeDot, 3).unwrap();
-        let gix = super::oxide::file_diff(&root, "main", "feature", path, DiffRange::ThreeDot, 3)
+            super::cli::file_diff(&root, "main", "feature", paths, DiffRange::ThreeDot, 3).unwrap();
+        let gix = super::oxide::file_diff(&root, "main", "feature", paths, DiffRange::ThreeDot, 3)
             .unwrap();
-        assert_eq!(diff_body(&gix), diff_body(&cli), "{path}");
+        assert_eq!(diff_body(&gix), diff_body(&cli), "{}", change.path);
+        if change.path == "new_name.rs" {
+            let body: Vec<_> = diff_body(&gix)
+                .into_iter()
+                .filter(|(kind, ..)| *kind != crate::diff::LineKind::Hunk)
+                .collect();
+            assert_eq!(body.len(), 4);
+            assert!(
+                body.iter()
+                    .all(|(_, old, new, _)| old.is_some() && old == new)
+            );
+        }
     }
 
     for (rev, path) in [
@@ -1788,5 +1821,58 @@ fn sum_file_stats_saturates_instead_of_wrapping() {
             added: u32::MAX,
             removed: u32::MAX,
         }
+    );
+}
+
+#[test]
+fn revision_has_file_finds_a_manifest_that_the_checkout_does_not() {
+    let temp = temp_git();
+    init_repo(&temp);
+    fs::create_dir_all(temp.join("Sources")).unwrap();
+    fs::write(temp.join("Sources/App.swift"), "func ping() {}\n").unwrap();
+    git(&temp, &["add", "."]);
+    git(&temp, &["commit", "-m", "base"]);
+    git(&temp, &["checkout", "-b", "feature"]);
+    fs::write(temp.join("Package.swift"), "// swift-tools-version: 6.1\n").unwrap();
+    fs::create_dir_all(temp.join("Packages/Foo/.build")).unwrap();
+    fs::write(
+        temp.join("Packages/Foo/.build/Package.swift"),
+        "// generated\n",
+    )
+    .unwrap();
+    git(
+        &temp,
+        &[
+            "add",
+            "-f",
+            "Package.swift",
+            "Packages/Foo/.build/Package.swift",
+        ],
+    );
+    git(&temp, &["commit", "-m", "package"]);
+    git(&temp, &["checkout", "main"]);
+
+    let skip = |name: &str| name == ".build" || name == ".git";
+    assert!(!temp.join("Package.swift").is_file());
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let names = ["Package.swift", "App.swift"];
+    for (rev, rank) in [("main", 1), ("feature", 0)] {
+        assert_eq!(
+            super::revision_file(&temp, rev, &names, skip, &cancel),
+            Some(names[rank])
+        );
+        assert_eq!(
+            super::cli::revision_file(&temp, rev, &names, skip, &cancel).unwrap(),
+            rank
+        );
+    }
+    assert_eq!(
+        super::revision_file(&temp, "feature", &["compile_commands.json"], skip, &cancel),
+        None
+    );
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        super::revision_file(&temp, "feature", &names, skip, &cancel),
+        None
     );
 }

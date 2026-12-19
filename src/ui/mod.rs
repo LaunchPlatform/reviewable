@@ -144,9 +144,6 @@ pub struct ReviewApp {
     command_panel: command_panel::CommandPanelState,
     ranking: app::command_panel::Ranking,
     global_search: GlobalSearchState,
-    search_debounce: Option<std::time::Instant>,
-    search_wait: Option<SearchWait>,
-    search_generation: u64,
     analysis_wait: Option<AnalysisWait>,
     analysis_note: String,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
@@ -168,6 +165,9 @@ pub struct ReviewApp {
     trust_worker: Option<TrustPersistWorker>,
     trust_generation: u64,
     trust_pending: Option<u64>,
+    /// A background open can read an old grant while a revocation is still
+    /// queued or after persistence failed. Only cache restrictions here.
+    trust_restrictions: std::collections::HashMap<PathBuf, crate::analysis::TrustChoice>,
     #[cfg(test)]
     trust_dir_override: Option<PathBuf>,
     progress_show_delay: std::time::Duration,
@@ -272,6 +272,8 @@ struct PreparedRepo {
     branch_review_oid: Option<String>,
     branch_merge_base_oid: Option<String>,
     trust: crate::analysis::TrustChoice,
+    swift_package: trust::SwiftPackage,
+    swift_build_description: trust::SwiftBuildDescription,
     initial_diff: Option<Result<InitialDiff, String>>,
 }
 
@@ -342,6 +344,8 @@ struct PreparedCompareData {
     base_oid: String,
     branch_endpoints: Option<(Option<String>, Option<String>)>,
     commit_stream: Option<Result<crate::git::CommitStream, String>>,
+    swift_package: trust::SwiftPackage,
+    swift_build_description: trust::SwiftBuildDescription,
 }
 
 struct PreparedCompare {
@@ -351,6 +355,7 @@ struct PreparedCompare {
 }
 
 struct RestoreLayout {
+    reference: Option<crate::shell::ReferenceTarget>,
     diff_mode: DiffMode,
     line: u32,
     highlight_side: Option<u8>,
@@ -436,6 +441,9 @@ struct ActiveSearchHit {
 
 #[derive(Default)]
 struct GlobalSearchState {
+    debounce: Option<std::time::Instant>,
+    wait: Option<SearchWait>,
+    generation: u64,
     query: String,
     case: crate::search::MatchCase,
     word: crate::search::MatchWord,
@@ -677,6 +685,9 @@ struct GitHubWait {
 enum IndexUpdate {
     Progress(crate::symbols::IndexProgress),
     Done(Box<SymbolIndex>),
+    Current(Box<SymbolIndex>),
+    Before(Box<SymbolIndex>),
+    Failed(String),
     Cancelled,
 }
 
@@ -697,7 +708,12 @@ impl IndexWait {
 
 enum AnalysisUpdate {
     Progress(crate::analysis::AnalysisProgress),
-    Done(crate::analysis::AnalysisOutcome),
+    Provider {
+        root: std::path::PathBuf,
+        oid: Option<String>,
+        index: std::sync::Arc<crate::symbols::SymbolIndex>,
+    },
+    Done(String),
 }
 
 struct AnalysisWait {
@@ -942,9 +958,13 @@ struct Session {
     history: CommitHistory,
     tree: TreeNode,
     tree_truncated: bool,
-    index: SymbolIndex,
+    index: std::sync::Arc<SymbolIndex>,
+    syntax_index: Option<std::sync::Arc<SymbolIndex>>,
+    before_index: Option<Box<SymbolIndex>>,
     index_ready: bool,
     trust: crate::analysis::TrustChoice,
+    swift_package: trust::SwiftPackage,
+    swift_build_description: trust::SwiftBuildDescription,
     center: Center,
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
@@ -1101,6 +1121,7 @@ enum Center {
         id: u64,
         path: String,
         lines: std::sync::Arc<[String]>,
+        blob: Option<crate::worktree::LoadedBlob>,
         truncated: bool,
         cache: std::sync::Arc<FileCache>,
     },
@@ -1131,6 +1152,7 @@ impl Center {
             id: Self::next_id(),
             path,
             lines,
+            blob: None,
             truncated: extent == FileExtent::Truncated,
             cache,
         }
@@ -1255,6 +1277,7 @@ struct GutterDrag {
 
 #[derive(Clone)]
 struct MenuIdent {
+    view_key: String,
     name: String,
     file: String,
     line: Option<u32>,
@@ -1311,6 +1334,7 @@ struct SymbolPin {
 
 /// Uses of one pinned symbol in the file that is open.
 struct PinWash {
+    pane: explain::ExplainPane,
     color: PinColor,
     marks: Vec<crate::symbols::SymbolMark>,
 }
@@ -1444,6 +1468,7 @@ struct CodeState {
 }
 
 struct JumpMotion {
+    side: Option<u8>,
     view_key: String,
     line: u32,
     name: String,
@@ -1622,6 +1647,7 @@ enum Cmd {
     },
     /// Jump to one use and select the name. `start` and `end` are char columns.
     OpenReference {
+        pane: explain::ExplainPane,
         path: String,
         line: u32,
         name: String,

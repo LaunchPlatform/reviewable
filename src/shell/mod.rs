@@ -6,11 +6,16 @@
 mod history;
 mod notes;
 
+pub(crate) use history::DiffEndpoints;
+pub(crate) use history::ReferenceSource;
+pub(crate) use history::ReferenceTarget;
 pub(crate) use history::TabStrip;
 pub(crate) use history::ViewKind;
 pub(crate) use history::ViewSnapshot;
 pub(crate) use history::history_label;
 pub(crate) use history::tab_label;
+pub(crate) use notes::ComposerMode;
+pub(crate) use notes::DraftSource;
 pub(crate) use notes::LineOrigin;
 pub(crate) use notes::Note;
 pub(crate) use notes::NoteDraft;
@@ -142,6 +147,8 @@ mod tests {
 
     fn place(path: &str, line: u32) -> ViewSnapshot {
         ViewSnapshot {
+            endpoints: None,
+            reference: None,
             path: path.to_owned(),
             kind: ViewKind::Diff,
             line,
@@ -156,6 +163,29 @@ mod tests {
             hunk_index: None,
             address: String::new(),
         }
+    }
+
+    #[test]
+    fn history_distinguishes_opposite_sides_and_repeated_references_on_one_line() {
+        let mut left = named("lib.rs", 10, "call");
+        left.highlight_side = Some(0);
+        left.reference = Some(super::ReferenceTarget {
+            source: super::ReferenceSource::Commit("rev".to_owned()),
+            source_path: "lib.rs".to_owned(),
+            span: (0, 4),
+            token: "call".to_owned(),
+        });
+        let mut right = left.clone();
+        right.highlight_side = Some(1);
+        let mut second = right.clone();
+        second.reference.as_mut().unwrap().span = (8, 12);
+        let mut strip = TabStrip::new(left.clone());
+        strip.record_jump(right.clone());
+        strip.record_jump(second.clone());
+        assert_eq!(strip.go_back(), Some(right.clone()));
+        assert_eq!(strip.go_back(), Some(left));
+        assert_eq!(strip.go_forward(), Some(right));
+        assert_eq!(strip.go_forward(), Some(second));
     }
 
     #[test]
@@ -308,12 +338,13 @@ mod tests {
         let mut notes = Vec::new();
         let mut draft = NoteDraft::from_lines("src/ui.rs", 14, 10, 1, LineOrigin::Review);
         draft.body = "why this range".to_owned();
-        draft.question = true;
+        draft.set_mode(crate::shell::ComposerMode::AskQuestion);
         store_range_note(&mut notes, &draft);
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].path, "src/ui.rs");
         assert_eq!(notes[0].start_line, 10);
         assert_eq!(notes[0].end_line, 14);
+        assert_eq!(notes[0].mode, crate::shell::ComposerMode::AskQuestion);
         assert!(notes[0].question);
         assert!(!notes[0].file_level);
         assert!(!notes[0].submitted);

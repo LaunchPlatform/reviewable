@@ -5,6 +5,7 @@ mod cli;
 mod cli_output;
 mod oxide;
 mod read;
+mod snapshot;
 #[cfg(test)]
 mod tests;
 mod unified;
@@ -20,7 +21,8 @@ use crate::worktree::working_tree;
 
 pub(crate) use read::fetch_remotes;
 pub(crate) use read::pull_upstream;
-pub(crate) use unified::identical_unified;
+pub(crate) use snapshot::provider_sources;
+pub(crate) use snapshot::revision_sources;
 
 /// Unchanged lines kept around a change. Large enough that the review shows
 /// the whole file, with additions and deletions highlighted in place.
@@ -355,13 +357,26 @@ pub(crate) fn branch_diff_stat(root: &Path, base: &str, branch: &str) -> FileSta
 }
 
 pub(crate) fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, GitError> {
+    compare_branches(root, base, review, base, review)
+}
+
+/// Read the pinned revisions while keeping the selected branch names in the UI.
+pub(crate) fn compare_branches(
+    root: &Path,
+    base: &str,
+    review: &str,
+    base_label: &str,
+    review_label: &str,
+) -> Result<Compare, GitError> {
     check_rev_name(base)?;
     check_rev_name(review)?;
-    if base == review {
+    if base_label == review_label {
         return Ok(Compare {
             files: Vec::new(),
             three_dot: true,
-            note: format!("Review branch and base are both {base}, so there is no branch diff."),
+            note: format!(
+                "Review branch and base are both {base_label}, so there is no branch diff."
+            ),
         });
     }
     let listed = prefer_gix(
@@ -371,10 +386,10 @@ pub(crate) fn compare(root: &Path, base: &str, review: &str) -> Result<Compare, 
     let three_dot = listed.value.0;
     let files = listed.value.1;
     let note = if three_dot {
-        format!("Changes on {review} since the merge base with {base}.")
+        format!("Changes on {review_label} since the merge base with {base_label}.")
     } else {
         format!(
-            "No merge base between {base} and {review}. Showing the tip-to-tip diff. Pick another base if this cut is wrong."
+            "No merge base between {base_label} and {review_label}. Showing the tip-to-tip diff. Pick another base if this cut is wrong."
         )
     };
     Ok(Compare {
@@ -579,6 +594,23 @@ fn commit_subject(message: &str) -> String {
         .to_owned()
 }
 
+/// For a rename or copy the left and right blobs have different paths.
+#[derive(Clone, Copy)]
+pub(crate) struct DiffPaths<'a> {
+    pub(crate) before: &'a str,
+    pub(crate) current: &'a str,
+}
+
+impl ChangedFile {
+    pub(crate) fn diff_paths(&self) -> DiffPaths<'_> {
+        DiffPaths {
+            before: self.old_path.as_deref().unwrap_or(&self.path),
+            current: &self.path,
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn file_diff(
     root: &Path,
     base: &str,
@@ -586,7 +618,17 @@ pub(crate) fn file_diff(
     path: &str,
     range: DiffRange,
 ) -> Result<GitText, GitError> {
-    file_diff_with_context(root, base, review, path, range, FULL_FILE_CONTEXT)
+    file_diff_with_context(
+        root,
+        base,
+        review,
+        DiffPaths {
+            before: path,
+            current: path,
+        },
+        range,
+        FULL_FILE_CONTEXT,
+    )
 }
 
 /// Unified diff of one file. `context` is how many unchanged lines stay around
@@ -595,20 +637,20 @@ pub(crate) fn file_diff_with_context(
     root: &Path,
     base: &str,
     review: &str,
-    path: &str,
+    paths: DiffPaths<'_>,
     range: DiffRange,
     context: u32,
 ) -> Result<GitText, GitError> {
     check_rev_name(base)?;
     check_rev_name(review)?;
-    if !safe_rel(path) {
+    if !safe_rel(paths.before) || !safe_rel(paths.current) {
         return Err(GitError::Message(
             "Refusing to diff a path outside the repository.".to_owned(),
         ));
     }
     let loaded = prefer_gix(
-        || oxide::file_diff(root, base, review, path, range, context),
-        || cli::file_diff(root, base, review, path, range, context),
+        || oxide::file_diff(root, base, review, paths, range, context),
+        || cli::file_diff(root, base, review, paths, range, context),
     )?;
     Ok(GitText {
         text: loaded.value,
@@ -645,7 +687,29 @@ pub(crate) fn merge_base_commit(root: &Path, base: &str, review: &str) -> Option
 /// Full lowercase commit id for `rev`, or `None` when it does not resolve.
 pub(crate) fn commit_id(root: &Path, rev: &str) -> Option<String> {
     check_rev_name(rev).ok()?;
-    oxide::commit_id(root, rev)
+    oxide::commit_id(root, rev).or_else(|| cli::commit_id(root, rev))
+}
+
+/// Find the highest-priority regular file in a revision, in order of `names`.
+pub(crate) fn revision_file<'a>(
+    root: &Path,
+    rev: &str,
+    names: &[&'a str],
+    skip_dir: fn(&str) -> bool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<&'a str> {
+    if check_rev_name(rev).is_err()
+        || is_empty_tree(rev)
+        || cancel.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return None;
+    }
+    let found = prefer_gix(
+        || oxide::revision_file(root, rev, names, skip_dir, cancel),
+        || cli::revision_file(root, rev, names, skip_dir, cancel),
+    )
+    .ok()?;
+    names.get(found.value).copied()
 }
 
 /// Object hash of the repository at `root`, or `None` when it is not a repository.
@@ -675,13 +739,17 @@ fn check_rev_name(name: &str) -> Result<(), GitError> {
 /// Text of a blob small enough to index, without carriage returns.
 ///
 /// A binary blob, a blob over the cap, or invalid UTF-8 is `None`.
-fn indexable_text(bytes: Vec<u8>) -> Option<String> {
+fn raw_indexable_text(bytes: Vec<u8>) -> Option<String> {
     if u64::try_from(bytes.len()).map_or(true, |len| len > reviewable_model::MAX_FILE_BYTES)
         || bytes.contains(&0)
     {
         return None;
     }
-    let mut text = String::from_utf8(bytes).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+fn indexable_text(bytes: Vec<u8>) -> Option<String> {
+    let mut text = raw_indexable_text(bytes)?;
     if text.contains('\r') {
         text.retain(|ch| ch != '\r');
     }

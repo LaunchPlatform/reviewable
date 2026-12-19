@@ -258,11 +258,17 @@ pub(super) fn name_status(
     ))
 }
 
+pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^{{commit}}");
+    let bytes = run(root, &["rev-parse", "--verify", "--end-of-options", &spec]).ok()?;
+    Some(std::str::from_utf8(&bytes).ok()?.trim().to_owned())
+}
+
 pub(super) fn file_diff(
     root: &Path,
     base: &str,
     review: &str,
-    path: &str,
+    paths: super::DiffPaths<'_>,
     range: DiffRange,
     context: u32,
 ) -> Result<String, GitError> {
@@ -271,6 +277,23 @@ pub(super) fn file_diff(
     } else {
         base
     };
+    let path = paths.current;
+    if paths.before != path {
+        // Pathspec filtering can hide one half of a rename. Read both blobs
+        // explicitly, even for a pure rename with no text changes.
+        let old_rev = match range {
+            DiffRange::ThreeDot => merge_base(root, resolved_base, review)?.ok_or_else(|| {
+                GitError::Message("Missing merge base for renamed file.".to_owned())
+            })?,
+            DiffRange::TwoDot => resolved_base.to_owned(),
+        };
+        let old = run(
+            root,
+            &["cat-file", "blob", &format!("{old_rev}:{}", paths.before)],
+        )?;
+        let new = run(root, &["cat-file", "blob", &format!("{review}:{path}")])?;
+        return super::unified::diff_sides(Some(&old), Some(&new), context);
+    }
     let spec = match range {
         DiffRange::ThreeDot => format!("{resolved_base}...{review}"),
         DiffRange::TwoDot => format!("{resolved_base}..{review}"),
@@ -279,8 +302,11 @@ pub(super) fn file_diff(
     let bytes = run(
         root,
         &[
+            "--literal-pathspecs",
             "diff",
             "--no-color",
+            "--no-textconv",
+            "--no-ext-diff",
             unified.as_str(),
             spec.as_str(),
             "--",
@@ -288,7 +314,11 @@ pub(super) fn file_diff(
         ],
     )?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    if !text.trim().is_empty() {
+    // A mode-only change has a nonempty header but no hunk. Display
+    // context only after verifying that the pinned blobs are identical.
+    if text.lines().any(|line| {
+        line.starts_with("@@ ") || line.starts_with("Binary files ") || line == "GIT binary patch"
+    }) {
         return Ok(cap_diff(text));
     }
     let old_rev = match range {
@@ -297,16 +327,75 @@ pub(super) fn file_diff(
         }
         DiffRange::TwoDot => resolved_base.to_owned(),
     };
-    let new_text = show_raw(root, review, path).unwrap_or_default();
-    let old_text = if is_empty_tree(&old_rev) {
-        String::new()
-    } else {
-        show_raw(root, &old_rev, path).unwrap_or_default()
-    };
-    if new_text == old_text && !new_text.is_empty() && !new_text.contains('\0') {
-        return Ok(identical_unified(&new_text));
+    if !is_empty_tree(&old_rev)
+        && let Ok(old) = run(root, &["cat-file", "blob", &format!("{old_rev}:{path}")])
+        && !old.contains(&0)
+        && let Ok(new) = run(root, &["cat-file", "blob", &format!("{review}:{path}")])
+        && old == new
+    {
+        return Ok(identical_unified(&String::from_utf8_lossy(&new)));
     }
     Ok(cap_diff(text))
+}
+
+pub(super) fn revision_file(
+    root: &Path,
+    rev: &str,
+    names: &[&str],
+    skip_dir: fn(&str) -> bool,
+    cancel: &AtomicBool,
+) -> Result<usize, GitError> {
+    let mut best = names.len();
+    visit_revision_files(root, rev, skip_dir, cancel, |path, _| {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if let Some(rank) = names[..best].iter().position(|&name| name == file) {
+            best = rank;
+        }
+        best != 0
+    })?;
+    Ok(best)
+}
+
+pub(super) fn visit_revision_files(
+    root: &Path,
+    rev: &str,
+    skip_dir: fn(&str) -> bool,
+    cancel: &AtomicBool,
+    mut visit: impl FnMut(&str, u64) -> bool,
+) -> Result<(), GitError> {
+    let bytes = run_cancellable(root, &["ls-tree", "-r", "-l", "-z", rev], cancel)?;
+    for record in bytes.split(|byte| *byte == 0) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(GitError::Cancelled);
+        }
+        if record.is_empty() {
+            continue;
+        }
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let Ok(header) = std::str::from_utf8(&record[..tab]) else {
+            continue;
+        };
+        let mut fields = header.split_ascii_whitespace();
+        if !matches!(fields.next(), Some("100644" | "100755")) {
+            continue;
+        }
+        let Some(size) = fields.next_back().and_then(|size| size.parse::<u64>().ok()) else {
+            return Err(GitError::Message(
+                "Could not determine Git blob size".to_owned(),
+            ));
+        };
+        let Ok(path) = std::str::from_utf8(&record[tab + 1..]) else {
+            continue;
+        };
+        let mut parts = path.split('/');
+        parts.next_back();
+        if parts.all(|dir| !skip_dir(dir)) && !visit(path, size) {
+            break;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
@@ -665,7 +754,11 @@ fn display_ref(text: &str) -> Option<String> {
 
 /// Run `git` and kill it when `cancel` is set. Stdout and stderr are drained so a
 /// chatty fetch cannot fill the pipe and stall.
-fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Vec<u8>, GitError> {
+pub(super) fn run_cancellable(
+    root: &Path,
+    args: &[&str],
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, GitError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(GitError::Cancelled);
     }
@@ -687,6 +780,13 @@ fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Ve
     let stderr = child.stderr.take();
     let stdout_thread = thread::spawn(move || drain_pipe(stdout, PipeCap::Complete));
     let stderr_thread = thread::spawn(move || drain_pipe(stderr, PipeCap::Prefix));
+    // Local blob lookups usually finish in a few milliseconds. Avoid
+    // charging the network operation polling delay for every fallback read.
+    let interval = if args.first() == Some(&"cat-file") {
+        2
+    } else {
+        30
+    };
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
@@ -697,7 +797,7 @@ fn run_cancellable(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Ve
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) => thread::sleep(Duration::from_millis(30)),
+            Ok(None) => thread::sleep(Duration::from_millis(interval)),
             Err(err) => {
                 let _ = child.kill();
                 let _ = child.wait();

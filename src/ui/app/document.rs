@@ -19,7 +19,7 @@ struct DocumentJob {
     path: String,
     base: String,
     review: String,
-    three_dot: bool,
+    old_path: String,
     file_lines: Option<Arc<[String]>>,
 }
 
@@ -34,22 +34,12 @@ impl DocumentJob {
             generation,
             root: session.root.clone(),
             path: path.clone(),
-            base: session.diff_base.clone(),
-            review: session.diff_review.clone(),
-            three_dot: session.three_dot,
+            base: session.before_oid().unwrap_or_default().to_owned(),
+            review: session.review_oid.clone(),
+            old_path: session
+                .source_path(crate::ui::explain::ExplainPane::Before, path)
+                .to_owned(),
             file_lines,
-        })
-    }
-
-    fn old_revision(&self, cancel: &AtomicBool) -> Option<String> {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        Some(if self.three_dot {
-            crate::git::merge_base_commit(&self.root, &self.base, &self.review)
-                .unwrap_or_else(|| self.base.clone())
-        } else {
-            self.base.clone()
         })
     }
 }
@@ -96,17 +86,16 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
         .filter(|_| !cancel.load(Ordering::Relaxed))
         .and_then(|text| crate::highlight::highlight_source(&job.path, &text))
         .map(Arc::new);
-    let old_rev = job.old_revision(cancel)?;
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let old_blob = crate::git::show_blob(&job.root, &old_rev, &job.path);
+    let old_blob = crate::git::show_blob(&job.root, &job.base, &job.old_path);
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
     let old_side = old_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
-        .and_then(|text| crate::highlight::highlight_source(&job.path, &text))
+        .and_then(|text| crate::highlight::highlight_source(&job.old_path, &text))
         .map(Arc::new);
     if cancel.load(Ordering::Relaxed) {
         return None;
@@ -149,16 +138,15 @@ fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
         Some(text) => crate::scope_headers::scan_file_with(&job.path, text, cancel)?,
         None => Vec::new(),
     };
-    let old_rev = job.old_revision(cancel)?;
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let old_blob = crate::git::show_blob(&job.root, &old_rev, &job.path);
+    let old_blob = crate::git::show_blob(&job.root, &job.base, &job.old_path);
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
     let old_scopes = match old_blob.as_deref() {
-        Some(text) => crate::scope_headers::scan_file_with(&job.path, text, cancel)?,
+        Some(text) => crate::scope_headers::scan_file_with(&job.old_path, text, cancel)?,
         None => Vec::new(),
     };
     if cancel.load(Ordering::Relaxed) {
@@ -210,8 +198,8 @@ impl crate::ui::ReviewApp {
             }
             (None, Center::Diff { path, .. }) => {
                 path == &done.path
-                    && session.diff_base == done.base
-                    && session.diff_review == done.review
+                    && session.before_oid().unwrap_or_default() == done.base
+                    && session.review_oid == done.review
             }
             _ => false,
         };
@@ -483,8 +471,8 @@ impl crate::ui::ReviewApp {
             }
             (None, Center::Diff { path, .. }) => {
                 path == &done.path
-                    && session.diff_base == done.base
-                    && session.diff_review == done.review
+                    && session.before_oid().unwrap_or_default() == done.base
+                    && session.review_oid == done.review
             }
             _ => false,
         };
@@ -560,8 +548,10 @@ impl crate::ui::ReviewApp {
         ) {
             return None;
         }
-        DocumentJob::from_session(session, self.highlight_generation)
-            .filter(|job| crate::highlight::can_highlight(&job.path))
+        DocumentJob::from_session(session, self.highlight_generation).filter(|job| {
+            crate::highlight::can_highlight(&job.path)
+                || (job.file_lines.is_none() && crate::highlight::can_highlight(&job.old_path))
+        })
     }
 }
 
@@ -587,9 +577,14 @@ mod tests {
             generation: 7,
             root: root.to_path_buf(),
             path: "lib.rs".to_owned(),
-            base: "main".to_owned(),
-            review: "feature".to_owned(),
-            three_dot: matches!(range, DiffRange::ThreeDot),
+            base: match range {
+                DiffRange::ThreeDot => {
+                    crate::git::merge_base_commit(root, "main", "feature").unwrap()
+                }
+                DiffRange::TwoDot => crate::git::commit_id(root, "main").unwrap(),
+            },
+            review: crate::git::commit_id(root, "feature").unwrap(),
+            old_path: "lib.rs".to_owned(),
             file_lines,
         }
     }
@@ -625,6 +620,48 @@ mod tests {
         let two_dot = run_highlight(job(&temp, DiffRange::TwoDot, None), &cancel)
             .expect("un-cancelled highlight completes");
         assert_eq!(two_dot.old_side.as_deref(), highlight(MAIN_TIP).as_ref());
+    }
+
+    #[test]
+    fn renamed_document_workers_follow_pinned_blobs_after_branch_moves() {
+        let temp = diverged();
+        git(&temp, &["switch", "-q", "feature"]);
+        git(&temp, &["mv", "lib.rs", "moved.rs"]);
+        git(&temp, &["commit", "-qm", "rename"]);
+        let prepare = || {
+            let mut job = job(&temp, DiffRange::ThreeDot, None);
+            job.path = "moved.rs".to_owned();
+            job
+        };
+        let highlight = prepare();
+        let scopes = prepare();
+        temp.write("moved.rs", "fn unrelated() {}\n");
+        git(&temp, &["commit", "-qam", "advance feature"]);
+        let cancel = AtomicBool::new(false);
+        let colors = run_highlight(highlight, &cancel).unwrap();
+        assert_eq!(
+            colors.old_side.as_deref(),
+            crate::highlight::highlight_source("lib.rs", BASE).as_ref()
+        );
+        assert_eq!(
+            colors.new_side.as_deref(),
+            crate::highlight::highlight_source("moved.rs", FEATURE).as_ref()
+        );
+        let result = super::run_scopes(scopes, &cancel).unwrap();
+        assert!(
+            result
+                .scopes
+                .old
+                .iter()
+                .any(|scope| scope.label.contains("fn shared"))
+        );
+        assert!(
+            result
+                .scopes
+                .new
+                .iter()
+                .any(|scope| scope.label.contains("fn feature"))
+        );
     }
 
     #[test]
