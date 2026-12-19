@@ -113,8 +113,17 @@ pub(crate) fn sign_in(
             "GitHub sign-in state did not match".to_owned(),
         ));
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitHubError::Cancelled);
+    }
     let tokens = exchange_code(config, &redirect, &callback.code, &pkce.verifier)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitHubError::Cancelled);
+    }
     let user = fetch_user(config, &tokens.access_token)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitHubError::Cancelled);
+    }
     let session = StoredSession {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
@@ -168,14 +177,25 @@ pub(crate) fn sign_out(config: &AppConfig, store: &dyn TokenStore) -> Result<(),
     store.clear()
 }
 
+/// One GitHub JSON page and the next `Link` URL, if any.
+pub(super) struct ApiPage {
+    pub(super) value: Value,
+    pub(super) next: Option<String>,
+}
+
 /// HTTP helper used by comment calls.
 pub(super) fn api_get(url: &str, token: &str) -> Result<Value, GitHubError> {
+    Ok(api_get_page(url, token)?.value)
+}
+
+/// GET that keeps GitHub's pagination cursor.
+pub(super) fn api_get_page(url: &str, token: &str) -> Result<ApiPage, GitHubError> {
     api_request("GET", url, token, None)
 }
 
 /// HTTP helper used by comment calls.
 pub(super) fn api_post(url: &str, token: &str, body: &Value) -> Result<Value, GitHubError> {
-    api_request("POST", url, token, Some(body))
+    Ok(api_request("POST", url, token, Some(body))?.value)
 }
 
 fn authorize_url(config: &AppConfig, redirect: &str, pkce: &Pkce) -> String {
@@ -200,7 +220,11 @@ fn wait_for_callback(listener: &TcpListener, cancel: &AtomicBool) -> Result<Call
             return Err(GitHubError::Cancelled);
         }
         match listener.accept() {
-            Ok((stream, _)) => return read_callback(stream),
+            Ok((stream, _)) => {
+                if let Some(callback) = read_callback(stream, cancel)? {
+                    return Ok(callback);
+                }
+            }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -213,21 +237,49 @@ fn wait_for_callback(listener: &TcpListener, cancel: &AtomicBool) -> Result<Call
     }
 }
 
-fn read_callback(mut stream: TcpStream) -> Result<Callback, GitHubError> {
+fn read_callback(
+    mut stream: TcpStream,
+    cancel: &AtomicBool,
+) -> Result<Option<Callback>, GitHubError> {
     stream
         .set_nonblocking(false)
         .map_err(|err| GitHubError::Message(format!("loopback stream: {err}")))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .map_err(|err| GitHubError::Message(format!("loopback timeout: {err}")))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(GitHubError::Cancelled);
+    }
     let mut buf = [0_u8; 4096];
-    let n = stream
-        .read(&mut buf)
-        .map_err(|err| GitHubError::Message(format!("loopback read failed: {err}")))?;
+    let n = match stream.read(&mut buf) {
+        Ok(n) => n,
+        Err(err)
+            if err.kind() == std::io::ErrorKind::WouldBlock
+                || err.kind() == std::io::ErrorKind::TimedOut =>
+        {
+            return Ok(None);
+        }
+        Err(err) => {
+            return Err(GitHubError::Message(format!("loopback read failed: {err}")));
+        }
+    };
     let request = String::from_utf8_lossy(&buf[..n]);
-    let path = request
+    let target = request
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .unwrap_or("");
-    let query = path.split_once('?').map_or("", |(_, query)| query);
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    if path != LOOPBACK_PATH {
+        let body = "Not the GitHub sign-in callback.";
+        let response = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        return Ok(None);
+    }
+    let query = target.split_once('?').map_or("", |(_, query)| query);
     let mut code = None;
     let mut state = None;
     let mut error = None;
@@ -259,7 +311,7 @@ fn read_callback(mut stream: TcpStream) -> Result<Callback, GitHubError> {
     }
     match (code, state) {
         (Some(code), Some(state)) if !code.is_empty() && !state.is_empty() => {
-            Ok(Callback { code, state })
+            Ok(Some(Callback { code, state }))
         }
         _ => Err(GitHubError::Message(
             "GitHub sign-in callback was missing a code".to_owned(),
@@ -305,6 +357,10 @@ fn refresh_tokens(config: &AppConfig, refresh_token: &str) -> Result<TokenRespon
 
 fn token_request(config: &AppConfig, form: &[(&str, &str)]) -> Result<TokenResponse, GitHubError> {
     let mut response = ureq::post(&config.token_url)
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
         .header("Accept", "application/json")
         .header("User-Agent", USER_AGENT)
         .send_form(form.iter().copied())
@@ -365,6 +421,10 @@ fn revoke_token(config: &AppConfig, token: &str) {
     );
     let body = serde_json::json!({ "access_token": token });
     let _ = ureq::delete(&url)
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", USER_AGENT)
         .header(
@@ -380,16 +440,24 @@ fn api_request(
     url: &str,
     token: &str,
     body: Option<&Value>,
-) -> Result<Value, GitHubError> {
+) -> Result<ApiPage, GitHubError> {
     let auth = format!("Bearer {token}");
     let mut response = match (method, body) {
         ("GET", _) => ureq::get(url)
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build()
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", USER_AGENT)
             .header("Authorization", &auth)
             .header("X-GitHub-Api-Version", "2022-11-28")
             .call(),
         ("POST", Some(body)) => ureq::post(url)
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build()
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", USER_AGENT)
             .header("Authorization", &auth)
@@ -403,6 +471,11 @@ fn api_request(
     }
     .map_err(|err| GitHubError::Message(format!("GitHub request failed: {err}")))?;
     let status = response.status();
+    let next = response
+        .headers()
+        .get("link")
+        .and_then(|value| value.to_str().ok())
+        .and_then(next_link);
     let text = response
         .body_mut()
         .read_to_string()
@@ -413,12 +486,40 @@ fn api_request(
         ));
     }
     if !status.is_success() {
-        return Err(GitHubError::Message(format!(
-            "GitHub returned {}: {text}",
-            status.as_u16()
+        return Err(GitHubError::Message(github_error_message(
+            status.as_u16(),
+            &text,
         )));
     }
-    serde_json::from_str(&text).map_err(|err| GitHubError::Message(format!("GitHub JSON: {err}")))
+    let value = serde_json::from_str(&text)
+        .map_err(|err| GitHubError::Message(format!("GitHub JSON: {err}")))?;
+    Ok(ApiPage { value, next })
+}
+
+fn github_error_message(status: u16, text: &str) -> String {
+    let message = serde_json::from_str::<Value>(text).ok().and_then(|value| {
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+    });
+    match message {
+        Some(message) => format!("GitHub returned {status}: {message}"),
+        None => format!("GitHub returned {status}: {text}"),
+    }
+}
+
+fn next_link(header: &str) -> Option<String> {
+    for part in header.split(',') {
+        let part = part.trim();
+        if !(part.contains("rel=\"next\"") || part.contains("rel=next")) {
+            continue;
+        }
+        let start = part.find('<')? + 1;
+        let end = part[start..].find('>')? + start;
+        return Some(part[start..end].to_owned());
+    }
+    None
 }
 
 fn needs_refresh(expires_at: Option<u64>) -> bool {

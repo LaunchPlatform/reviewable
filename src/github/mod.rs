@@ -23,8 +23,7 @@ pub(crate) use oauth::refresh_session;
 pub(crate) use oauth::sign_in;
 pub(crate) use oauth::sign_out;
 pub(crate) use remote::GitHubRepo;
-pub(crate) use remote::origin_fetch_url;
-pub(crate) use remote::parse_github_remote;
+pub(crate) use remote::github_repo_for_root;
 #[cfg(test)]
 pub(crate) use store::MemoryStore;
 pub(crate) use store::TokenStore;

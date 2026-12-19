@@ -15,10 +15,9 @@ use crate::github::PullTarget;
 use crate::github::TokenStore;
 use crate::github::create_comment;
 use crate::github::find_open_pull;
+use crate::github::github_repo_for_root;
 use crate::github::keychain_store;
 use crate::github::list_comments;
-use crate::github::origin_fetch_url;
-use crate::github::parse_github_remote;
 use crate::github::refresh_session;
 use crate::github::sign_in;
 use crate::github::sign_out;
@@ -32,6 +31,7 @@ pub(in crate::ui) enum GitHubUpdate {
         login: String,
     },
     SignedOut,
+    NoSession,
     Comments {
         pull: PullTarget,
         comments: Vec<PullComment>,
@@ -141,7 +141,12 @@ impl crate::ui::ReviewApp {
         let branch = self
             .session
             .as_ref()
-            .and_then(|session| session.checked_out_branch.clone());
+            .map(|session| session.review_branch.clone());
+        let review_oid = self
+            .session
+            .as_ref()
+            .map(|session| session.review_oid.clone())
+            .unwrap_or_default();
         let draft = self
             .github_dialog
             .as_ref()
@@ -170,6 +175,7 @@ impl crate::ui::ReviewApp {
                     cancel: &worker_cancel,
                     root: root.as_deref(),
                     branch: branch.as_deref(),
+                    review_oid: &review_oid,
                     draft: &draft,
                     path: &path,
                     line,
@@ -211,7 +217,7 @@ impl crate::ui::ReviewApp {
             return;
         };
         match update {
-            GitHubUpdate::Progress(_) | GitHubUpdate::Cancelled => {}
+            GitHubUpdate::Progress(_) | GitHubUpdate::Cancelled | GitHubUpdate::NoSession => {}
             GitHubUpdate::SignedIn { login } => {
                 dialog.login = Some(login);
                 "Signed in to GitHub.".clone_into(&mut dialog.status);
@@ -269,6 +275,7 @@ struct GitHubJob<'a> {
     cancel: &'a AtomicBool,
     root: Option<&'a std::path::Path>,
     branch: Option<&'a str>,
+    review_oid: &'a str,
     draft: &'a str,
     path: &'a str,
     line: u32,
@@ -281,8 +288,6 @@ fn run_github_op(job: &GitHubJob<'_>) -> GitHubUpdate {
         config,
         store,
         cancel,
-        root,
-        branch,
         path,
         line,
         side,
@@ -296,7 +301,7 @@ fn run_github_op(job: &GitHubJob<'_>) -> GitHubUpdate {
             Ok(Some(session)) => GitHubUpdate::SignedIn {
                 login: session.login,
             },
-            Ok(None) => GitHubUpdate::SignedOut,
+            Ok(None) => GitHubUpdate::NoSession,
             Err(err) => GitHubUpdate::Failed(err.to_string()),
         },
         GitHubOp::SignIn => match sign_in(config, store, cancel, |url| {
@@ -310,21 +315,22 @@ fn run_github_op(job: &GitHubJob<'_>) -> GitHubUpdate {
             Ok(()) => GitHubUpdate::SignedOut,
             Err(err) => GitHubUpdate::Failed(err.to_string()),
         },
-        GitHubOp::Refresh => load_comments(config, store, root, branch),
+        GitHubOp::Refresh => load_comments(job),
         GitHubOp::PostConversation => post_comment(job, None),
         GitHubOp::PostInline => post_comment(job, Some((path, line, side))),
     }
 }
 
-fn load_comments(
-    config: &AppConfig,
-    store: &dyn TokenStore,
-    root: Option<&std::path::Path>,
-    branch: Option<&str>,
-) -> GitHubUpdate {
-    match pull_and_token(config, store, root, branch) {
+fn load_comments(job: &GitHubJob<'_>) -> GitHubUpdate {
+    if job.cancel.load(Ordering::Relaxed) {
+        return GitHubUpdate::Cancelled;
+    }
+    match pull_and_token(job) {
         Ok((token, repo, pull)) => {
-            match list_comments(&config.api_base, &token, &repo, pull.number) {
+            if job.cancel.load(Ordering::Relaxed) {
+                return GitHubUpdate::Cancelled;
+            }
+            match list_comments(&job.config.api_base, &token, &repo, pull.number) {
                 Ok(comments) => GitHubUpdate::Comments { pull, comments },
                 Err(err) => GitHubUpdate::Failed(err.to_string()),
             }
@@ -334,8 +340,19 @@ fn load_comments(
 }
 
 fn post_comment(job: &GitHubJob<'_>, inline: Option<(&str, u32, CommentSide)>) -> GitHubUpdate {
-    match pull_and_token(job.config, job.store, job.root, job.branch) {
+    if job.cancel.load(Ordering::Relaxed) {
+        return GitHubUpdate::Cancelled;
+    }
+    match pull_and_token(job) {
         Ok((token, repo, pull)) => {
+            if inline.is_some() && job.review_oid != pull.head_sha {
+                return GitHubUpdate::Failed(
+                    "Open the pull request head before commenting on a line.".to_owned(),
+                );
+            }
+            if job.cancel.load(Ordering::Relaxed) {
+                return GitHubUpdate::Cancelled;
+            }
             let new = NewComment {
                 body: job.draft.to_owned(),
                 path: inline
@@ -357,22 +374,26 @@ fn post_comment(job: &GitHubJob<'_>, inline: Option<(&str, u32, CommentSide)>) -
 }
 
 fn pull_and_token(
-    config: &AppConfig,
-    store: &dyn TokenStore,
-    root: Option<&std::path::Path>,
-    branch: Option<&str>,
+    job: &GitHubJob<'_>,
 ) -> Result<(String, crate::github::GitHubRepo, PullTarget), String> {
-    let session = refresh_session(config, store).map_err(|err| err.to_string())?;
-    let root = root.ok_or_else(|| "Open a repository to load pull request comments.".to_owned())?;
-    let branch = branch
+    let session = refresh_session(job.config, job.store).map_err(|err| err.to_string())?;
+    let root = job
+        .root
+        .ok_or_else(|| "Open a repository to load pull request comments.".to_owned())?;
+    let branch = job
+        .branch
         .filter(|branch| !branch.is_empty())
-        .ok_or_else(|| "Check out a branch to find its pull request.".to_owned())?;
-    let url =
-        origin_fetch_url(root).ok_or_else(|| "This repository has no origin remote.".to_owned())?;
-    let repo = parse_github_remote(&url)
-        .ok_or_else(|| "origin is not a github.com repository.".to_owned())?;
-    let pull = find_open_pull(&config.api_base, &session.access_token, &repo, branch)
-        .map_err(|err| err.to_string())?;
+        .ok_or_else(|| "Open a branch review to find its pull request.".to_owned())?;
+    let repo = github_repo_for_root(root)
+        .ok_or_else(|| "No github.com remote named upstream or origin.".to_owned())?;
+    let pull = find_open_pull(
+        &job.config.api_base,
+        &session.access_token,
+        &repo,
+        branch,
+        job.review_oid,
+    )
+    .map_err(|err| err.to_string())?;
     Ok((session.access_token, repo, pull))
 }
 

@@ -4,7 +4,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::oauth::GitHubError;
-use super::oauth::api_get;
+use super::oauth::api_get_page;
 use super::oauth::api_post;
 use super::remote::GitHubRepo;
 
@@ -31,6 +31,7 @@ pub(crate) struct PullComment {
 pub(crate) struct PullTarget {
     pub(crate) number: u64,
     pub(crate) head_sha: String,
+    pub(crate) head_ref: String,
     pub(crate) title: String,
 }
 
@@ -59,7 +60,10 @@ impl CommentSide {
     }
 }
 
-/// Finds the open pull request whose head is `owner:branch`.
+/// Finds the open pull request for the revision on screen.
+///
+/// A head SHA match wins. Otherwise the head branch must match, including a
+/// fork head whose ref is the reviewed branch.
 ///
 /// # Errors
 ///
@@ -69,22 +73,60 @@ pub(crate) fn find_open_pull(
     token: &str,
     repo: &GitHubRepo,
     branch: &str,
+    review_oid: &str,
 ) -> Result<PullTarget, GitHubError> {
+    let branch = review_branch_name(branch);
     let url = format!(
-        "{}/repos/{}/{}/pulls?head={}:{}&state=open",
+        "{}/repos/{}/{}/pulls?state=open&per_page=100",
         api_base.trim_end_matches('/'),
         repo.owner,
-        repo.name,
-        repo.owner,
-        branch
+        repo.name
     );
-    let value = api_get(&url, token)?;
-    let Some(first) = value.as_array().and_then(|items| items.first()) else {
-        return Err(GitHubError::Message(format!(
+    let pulls = get_pages(token, &url)?;
+    let mut branch_matches = Vec::new();
+    for item in &pulls {
+        let pull = parse_pull(item)?;
+        if !review_oid.is_empty() && pull.head_sha == review_oid {
+            return Ok(pull);
+        }
+        if pull.head_ref == branch {
+            branch_matches.push(pull);
+        }
+    }
+    match branch_matches.len() {
+        1 => Ok(branch_matches.remove(0)),
+        0 => Err(GitHubError::Message(format!(
             "No open pull request for branch {branch}."
-        )));
-    };
-    parse_pull(first)
+        ))),
+        _ => Err(GitHubError::Message(format!(
+            "Several open pull requests match branch {branch}."
+        ))),
+    }
+}
+
+fn absolutize(current: &str, next: &str) -> String {
+    if next.starts_with("http://") || next.starts_with("https://") {
+        return next.to_owned();
+    }
+    let origin = current
+        .split_once("://")
+        .and_then(|(scheme, rest)| {
+            rest.split_once('/')
+                .map(|(host, _)| format!("{scheme}://{host}"))
+        })
+        .unwrap_or_default();
+    if next.starts_with('/') {
+        format!("{origin}{next}")
+    } else {
+        next.to_owned()
+    }
+}
+
+fn review_branch_name(branch: &str) -> &str {
+    branch
+        .strip_prefix("origin/")
+        .or_else(|| branch.strip_prefix("upstream/"))
+        .unwrap_or(branch)
 }
 
 /// Lists conversation comments and inline review comments.
@@ -99,27 +141,49 @@ pub(crate) fn list_comments(
     pull: u64,
 ) -> Result<Vec<PullComment>, GitHubError> {
     let base = api_base.trim_end_matches('/');
-    let conversation = api_get(
+    let conversation = get_pages(
+        token,
         &format!(
-            "{base}/repos/{}/{}/issues/{pull}/comments",
+            "{base}/repos/{}/{}/issues/{pull}/comments?per_page=100",
             repo.owner, repo.name
         ),
-        token,
     )?;
-    let review = api_get(
+    let review = get_pages(
+        token,
         &format!(
-            "{base}/repos/{}/{}/pulls/{pull}/comments",
+            "{base}/repos/{}/{}/pulls/{pull}/comments?per_page=100",
             repo.owner, repo.name
         ),
-        token,
     )?;
     let mut comments = Vec::new();
     comments.extend(parse_comment_list(
-        &conversation,
+        &Value::Array(conversation),
         CommentKind::Conversation,
     )?);
-    comments.extend(parse_comment_list(&review, CommentKind::Review)?);
+    comments.extend(parse_comment_list(
+        &Value::Array(review),
+        CommentKind::Review,
+    )?);
     Ok(comments)
+}
+
+fn get_pages(token: &str, url: &str) -> Result<Vec<Value>, GitHubError> {
+    let mut next = Some(url.to_owned());
+    let mut items = Vec::new();
+    for _ in 0..20 {
+        let Some(page_url) = next.take() else {
+            break;
+        };
+        let page = api_get_page(&page_url, token)?;
+        let Some(page_items) = page.value.as_array() else {
+            return Err(GitHubError::Message(
+                "GitHub list response was not an array".to_owned(),
+            ));
+        };
+        items.extend(page_items.iter().cloned());
+        next = page.next.map(|next| absolutize(&page_url, &next));
+    }
+    Ok(items)
 }
 
 /// Posts a conversation comment, or an inline review comment when `path` and `line` are set.
@@ -188,9 +252,16 @@ fn parse_pull(value: &Value) -> Result<PullTarget, GitHubError> {
         .and_then(Value::as_str)
         .ok_or_else(|| GitHubError::Message("pull request had no head sha".to_owned()))?
         .to_owned();
+    let head_ref = value
+        .get("head")
+        .and_then(|head| head.get("ref"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
     Ok(PullTarget {
         number,
         head_sha,
+        head_ref,
         title,
     })
 }
@@ -263,11 +334,12 @@ mod tests {
         let pull = parse_pull(&json!({
             "number": 12,
             "title": "Add auth",
-            "head": { "sha": "abc123" }
+            "head": { "sha": "abc123", "ref": "topic" }
         }))
         .expect("pull");
         assert_eq!(pull.number, 12);
         assert_eq!(pull.head_sha, "abc123");
+        assert_eq!(pull.head_ref, "topic");
 
         let comment = parse_comment(
             &json!({
@@ -292,12 +364,15 @@ mod tests {
             owner: "LaunchPlatform".to_owned(),
             name: "reviewable".to_owned(),
         };
-        let pull = find_open_pull(&github.base, "ghu_test", &repo, "topic").expect("pull");
+        let pull =
+            find_open_pull(&github.base, "ghu_test", &repo, "topic", "abc123").expect("pull");
         assert_eq!(pull.number, 12);
         let comments = list_comments(&github.base, "ghu_test", &repo, pull.number).expect("list");
-        assert_eq!(comments.len(), 2);
+        assert_eq!(comments.len(), 3);
+        assert_eq!(comments[1].body, "Second page.");
         assert_eq!(comments[0].kind, CommentKind::Conversation);
-        assert_eq!(comments[1].kind, CommentKind::Review);
+        assert_eq!(comments[1].kind, CommentKind::Conversation);
+        assert_eq!(comments[2].kind, CommentKind::Review);
 
         let conversation = create_comment(
             &github.base,
@@ -330,6 +405,14 @@ mod tests {
         .expect("inline");
         assert_eq!(inline.kind, CommentKind::Review);
         assert_eq!(inline.path.as_deref(), Some("src/lib.rs"));
+
+        let unauthorized =
+            super::super::oauth::api_get(&format!("{}/unauthorized", github.base), "bad")
+                .expect_err("401");
+        assert!(
+            unauthorized.to_string().contains("Sign in again"),
+            "{unauthorized}"
+        );
         drop(github);
     }
 
@@ -354,9 +437,12 @@ mod tests {
                             let mut buf = [0_u8; 8192];
                             let n = stream.read(&mut buf).unwrap_or(0);
                             let req = String::from_utf8_lossy(&buf[..n]);
-                            let (status, body) = mock_response(&req);
+                            let (status, body, link) = mock_response(&req);
+                            let link_header = link
+                                .map(|link| format!("Link: {link}\r\n"))
+                                .unwrap_or_default();
                             let response = format!(
-                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{link_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                                 body.len()
                             );
                             let _ = stream.write_all(response.as_bytes());
@@ -385,34 +471,49 @@ mod tests {
         }
     }
 
-    fn mock_response(req: &str) -> (&'static str, &'static str) {
+    fn mock_response(req: &str) -> (&'static str, &'static str, Option<String>) {
         if req.starts_with("GET /repos/LaunchPlatform/reviewable/pulls?") {
             (
                 "200 OK",
-                r#"[{"number":12,"title":"Add auth","head":{"sha":"abc123"}}]"#,
+                r#"[{"number":12,"title":"Add auth","head":{"sha":"abc123","ref":"topic"}}]"#,
+                None,
+            )
+        } else if req.starts_with("GET /repos/LaunchPlatform/reviewable/issues/12/comments")
+            && req.contains("page=2")
+        {
+            (
+                "200 OK",
+                r#"[{"id":5,"body":"Second page.","user":{"login":"octocat"}}]"#,
+                None,
             )
         } else if req.starts_with("GET /repos/LaunchPlatform/reviewable/issues/12/comments") {
             (
                 "200 OK",
                 r#"[{"id":1,"body":"Ship it.","user":{"login":"octocat"}}]"#,
+                Some("</repos/LaunchPlatform/reviewable/issues/12/comments?per_page=100&page=2>; rel=\"next\"".to_owned()),
             )
         } else if req.starts_with("GET /repos/LaunchPlatform/reviewable/pulls/12/comments") {
             (
                 "200 OK",
                 r#"[{"id":2,"body":"nit","user":{"login":"octocat"},"path":"src/lib.rs","line":4}]"#,
+                None,
             )
         } else if req.starts_with("POST /repos/LaunchPlatform/reviewable/issues/12/comments") {
             (
                 "201 Created",
                 r#"{"id":3,"body":"Looks good.","user":{"login":"octocat"}}"#,
+                None,
             )
         } else if req.starts_with("POST /repos/LaunchPlatform/reviewable/pulls/12/comments") {
             (
                 "201 Created",
                 r#"{"id":4,"body":"Nit.","user":{"login":"octocat"},"path":"src/lib.rs","line":4}"#,
+                None,
             )
+        } else if req.contains("/unauthorized") {
+            ("401 Unauthorized", r#"{"message":"Bad credentials"}"#, None)
         } else {
-            ("404 Not Found", r#"{"message":"no"}"#)
+            ("404 Not Found", r#"{"message":"no"}"#, None)
         }
     }
 }

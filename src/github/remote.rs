@@ -9,16 +9,27 @@ pub(crate) struct GitHubRepo {
     pub(crate) name: String,
 }
 
-/// Fetch URL of `origin`, using gitoxide and then the `git` binary.
-pub(crate) fn origin_fetch_url(root: &Path) -> Option<String> {
+/// GitHub repository for this checkout. Prefers `upstream` when that remote is GitHub.
+pub(crate) fn github_repo_for_root(root: &Path) -> Option<GitHubRepo> {
+    for name in ["upstream", "origin"] {
+        if let Some(url) = remote_fetch_url(root, name)
+            && let Some(repo) = parse_github_remote(&url)
+        {
+            return Some(repo);
+        }
+    }
+    None
+}
+
+fn remote_fetch_url(root: &Path, name: &str) -> Option<String> {
     if let Ok(repo) = gix::open(root)
-        && let Ok(remote) = repo.find_remote("origin")
+        && let Ok(remote) = repo.find_remote(name)
         && let Some(url) = remote.url(gix::remote::Direction::Fetch)
     {
         return Some(url.to_bstring().to_string());
     }
     let output = std::process::Command::new("git")
-        .args(["remote", "get-url", "origin"])
+        .args(["remote", "get-url", name])
         .current_dir(root)
         .output()
         .ok()?;
@@ -33,19 +44,7 @@ pub(crate) fn origin_fetch_url(root: &Path) -> Option<String> {
 /// `owner` and `name` when `url` is a github.com remote.
 pub(crate) fn parse_github_remote(url: &str) -> Option<GitHubRepo> {
     let trimmed = url.trim().trim_end_matches('/').trim_end_matches(".git");
-    let path = if let Some(rest) = trimmed.strip_prefix("git@github.com:") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("ssh://git@github.com/") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
-        rest
-    } else if let Some(rest) = trimmed.strip_prefix("http://github.com/") {
-        rest
-    } else {
-        let host_at = trimmed.find("github.com")?;
-        let after = &trimmed[host_at + "github.com".len()..];
-        after.strip_prefix([':', '/'])?
-    };
+    let path = github_path(trimmed)?;
     let mut parts = path.split('/').filter(|part| !part.is_empty());
     let owner = parts.next()?;
     let name = parts.next()?;
@@ -59,6 +58,20 @@ pub(crate) fn parse_github_remote(url: &str) -> Option<GitHubRepo> {
         owner: owner.to_owned(),
         name: name.to_owned(),
     })
+}
+
+fn github_path(url: &str) -> Option<&str> {
+    const PREFIXES: &[&str] = &[
+        "git@github.com:",
+        "git@www.github.com:",
+        "ssh://git@github.com/",
+        "ssh://git@www.github.com/",
+        "https://github.com/",
+        "https://www.github.com/",
+        "http://github.com/",
+        "http://www.github.com/",
+    ];
+    PREFIXES.iter().find_map(|prefix| url.strip_prefix(prefix))
 }
 
 fn is_github_name(name: &str) -> bool {
@@ -89,8 +102,17 @@ mod tests {
         );
         assert_eq!(
             parse_github_remote("ssh://git@github.com/LaunchPlatform/reviewable"),
-            Some(want)
+            Some(want.clone())
         );
         assert_eq!(parse_github_remote("https://gitlab.com/a/b.git"), None);
+        assert_eq!(parse_github_remote("https://notgithub.com/foo/bar"), None);
+        assert_eq!(
+            parse_github_remote("https://github.com.evil.example/foo/bar"),
+            None
+        );
+        assert_eq!(
+            parse_github_remote("https://www.github.com/LaunchPlatform/reviewable.git"),
+            Some(want)
+        );
     }
 }

@@ -68,7 +68,7 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &mut GitHubProps<'_>) -> Option<
 fn paint_body(ui: &mut egui::Ui, props: &mut GitHubProps<'_>) -> Option<GitHubEvent> {
     if !props.configured {
         ui.label(
-            "Set REVIEWABLE_GITHUB_CLIENT_ID and REVIEWABLE_GITHUB_CLIENT_SECRET to the GitHub App credentials, then restart Reviewable.",
+            "Set REVIEWABLE_GITHUB_CLIENT_ID and REVIEWABLE_GITHUB_CLIENT_SECRET, register the GitHub App callback as http://127.0.0.1/oauth/callback, then restart Reviewable.",
         );
         return None;
     }
