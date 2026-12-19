@@ -98,8 +98,6 @@ pub(super) struct WrapPlan {
     right_width: f32,
     /// The pane is narrower than [`MIN_COLUMNS`], so the galley is wider than the column.
     overflow: bool,
-    /// Right wrap was measured with the live deletion gutter while Split closes.
-    right_live_gutter: bool,
 }
 
 /// Fields mixed into the document layout cache key.
@@ -125,7 +123,6 @@ impl WrapPlan {
             left_width: 0.0,
             right_width: 0.0,
             overflow: false,
-            right_live_gutter: false,
         }
     }
 
@@ -142,13 +139,12 @@ impl WrapPlan {
         self
     }
 
-    /// Horizontal inset of review text. Resting split wrap is measured after
-    /// the deletion gutter has gone, so those glyphs stay on that plan. While
-    /// Split closes, the right pane follows the live gutter with its wrap.
+    /// Horizontal inset of review text. Split wrap is measured after the
+    /// deletion gutter has gone, so the glyphs stay on that plan while the
+    /// panes move.
     pub(super) fn text_inset(self, column: WrapSpan, live: f32) -> f32 {
         match column {
             WrapSpan::Side(0) => 0.0,
-            WrapSpan::Side(_) if self.right_live_gutter => live,
             WrapSpan::Side(_) if self.is_wrap() => 0.0,
             WrapSpan::Side(_) | WrapSpan::Full => live,
         }
@@ -265,80 +261,7 @@ pub(super) fn measure(ui: &egui::Ui, mode: LineWrap, pane: f32, kind: PaneKind) 
         left_width: wrap_limit(left.columns, glyph),
         right_width: wrap_limit(right.columns, glyph),
         overflow,
-        right_live_gutter: false,
     }
-}
-
-/// Split is closing into Unified. The left pane keeps the resting wrap. The
-/// right pane, and a hunk row that spans the frame, wrap to this frame's width.
-pub(super) fn measure_closing_split(
-    ui: &egui::Ui,
-    mode: LineWrap,
-    live_pane: f32,
-    rest_pane: f32,
-    ratio: f32,
-    reveal: f32,
-    gutter_extra: f32,
-) -> WrapPlan {
-    let rest = measure(
-        ui,
-        mode,
-        rest_pane,
-        PaneKind::Split {
-            ratio,
-            reveal: 1.0,
-            gutter_extra: 0.0,
-        },
-    );
-    let mut live = measure(
-        ui,
-        mode,
-        live_pane,
-        PaneKind::Split {
-            ratio,
-            reveal,
-            gutter_extra,
-        },
-    );
-    if !live.is_wrap() || !rest.is_wrap() {
-        return live;
-    }
-    live.left_cols = rest.left_cols;
-    live.left_width = rest.left_width;
-    live.overflow = closing_overflow(ui, live_pane, rest_pane, ratio, reveal, gutter_extra);
-    live.right_live_gutter = true;
-    live
-}
-
-fn closing_overflow(
-    ui: &egui::Ui,
-    live_pane: f32,
-    rest_pane: f32,
-    ratio: f32,
-    reveal: f32,
-    gutter_extra: f32,
-) -> bool {
-    let font = egui::FontId::monospace(CODE_SIZE);
-    let glyph = ui.ctx().fonts_mut(|fonts| fonts.glyph_width(&font, '0'));
-    let rest_inner = (rest_pane - BAR_RESERVE).max(1.0);
-    let live_inner = (live_pane - BAR_RESERVE).max(1.0);
-    let (_, left_budget, _) = budgets(
-        rest_inner,
-        PaneKind::Split {
-            ratio,
-            reveal: 1.0,
-            gutter_extra: 0.0,
-        },
-    );
-    let (_, _, right_budget) = budgets(
-        live_inner,
-        PaneKind::Split {
-            ratio,
-            reveal,
-            gutter_extra,
-        },
-    );
-    columns_for(left_budget, glyph).clamped || columns_for(right_budget, glyph).clamped
 }
 
 fn budgets(pane: f32, kind: PaneKind) -> (f32, f32, f32) {

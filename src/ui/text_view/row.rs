@@ -681,8 +681,7 @@ pub(super) fn paint_row(
             .painter()
             .with_clip_rect(span_rect.intersect(ui.clip_rect()));
         // Scroll mode keeps the deletion gutter on the review pane while the
-        // split moves. Resting wrap is measured without it. Closing wrap
-        // follows the live gutter with the widening right pane.
+        // split moves. Wrap mode is measured without it, so the glyphs stay put.
         let span_extra = env
             .wrap
             .text_inset(span_column(spans.len(), index), gutter_extra);

@@ -153,9 +153,6 @@ pub(super) struct PaintEnv<'a> {
     split_ratio: f32,
     /// `0.0` hides the left pane. `1.0` is the resting split. The open stops there.
     split_reveal: f32,
-    /// Layout the header has chosen. Split rows stay painted while this is
-    /// Unified and the left pane is still closing.
-    diff_mode: DiffMode,
     divider_drag: SplitDividerState,
     divider: &'a mut Option<egui::Rect>,
     track: &'a mut Option<egui::Rect>,
@@ -458,7 +455,6 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         scroll,
         split_ratio,
         split_reveal: reveal,
-        diff_mode: *mode,
         divider_drag,
         divider,
         track,
@@ -840,28 +836,12 @@ fn file_wrap(ui: &egui::Ui, mode: LineWrap, pane: f32) -> wrap::WrapPlan {
     wrap::measure(ui, mode, pane, wrap::PaneKind::Single { gutter_extra: 0.0 })
 }
 
-/// Code width wrap measures against. Opening Split grows the mini-map rail, so
-/// that wrap uses the resting rail. Closing follows the live rail with the
-/// right pane.
-fn wrap_pane_width(
-    available: egui::Rect,
-    layout: crate::diff::DiffLayout,
-    live_width: f32,
-    env: &PaintEnv<'_>,
-) -> f32 {
-    if layout != crate::diff::DiffLayout::Split || split_closing(env, layout) {
+/// Code width wrap measures against. The mini-map rail grows with the split
+/// animation, so a split wrap uses the resting rail instead of this frame's.
+fn wrap_pane_width(available: egui::Rect, layout: crate::diff::DiffLayout, live_width: f32) -> f32 {
+    if layout != crate::diff::DiffLayout::Split {
         return live_width;
     }
-    split_code_and_minimap(available, super::minimap::rail_width(1.0))
-        .1
-        .width()
-}
-
-fn split_closing(env: &PaintEnv<'_>, layout: crate::diff::DiffLayout) -> bool {
-    layout == crate::diff::DiffLayout::Split && env.diff_mode == DiffMode::Unified
-}
-
-fn resting_split_pane(available: egui::Rect) -> f32 {
     split_code_and_minimap(available, super::minimap::rail_width(1.0))
         .1
         .width()
@@ -882,8 +862,8 @@ fn diff_code_rects<'a>(
     let available = ui.available_rect_before_wrap();
     let (full_rect, code_rect, map_rect) =
         split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
-    let pane = wrap_pane_width(available, layout, code_rect.width(), env);
-    let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane, available);
+    let pane = wrap_pane_width(available, layout, code_rect.width());
+    let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
     env.wrap = env.wrap.paint_in(code_rect.width());
     (full_rect, code_rect, map_rect, lines)
 }
@@ -895,43 +875,22 @@ fn diff_wrap_lines<'a>(
     parsed: &'a ParsedDiff,
     cache: &'a super::DiffCache,
     pane: f32,
-    available: egui::Rect,
 ) -> wrap::WrapLines<'a> {
     let split = layout == crate::diff::DiffLayout::Split;
-    // Opening changes clip widths. Wrap stays on the resting split so the
-    // shrinking right pane does not reflow on every frame. Closing lets the
-    // growing right pane wrap to the width on screen.
-    env.wrap = if split_closing(env, layout) {
-        wrap::measure_closing_split(
-            ui,
-            env.line_wrap,
-            pane,
-            resting_split_pane(available),
-            env.split_ratio,
-            env.split_reveal,
-            env.gutter_extra,
-        )
-    } else if split {
-        wrap::measure(
-            ui,
-            env.line_wrap,
-            pane,
-            wrap::PaneKind::Split {
-                ratio: env.split_ratio,
-                reveal: 1.0,
-                gutter_extra: 0.0,
-            },
-        )
+    // The pane animation changes clip widths. Wrap stays on the resting
+    // split so row heights do not reflow on every frame of that move.
+    let kind = if split {
+        wrap::PaneKind::Split {
+            ratio: env.split_ratio,
+            reveal: 1.0,
+            gutter_extra: 0.0,
+        }
     } else {
-        wrap::measure(
-            ui,
-            env.line_wrap,
-            pane,
-            wrap::PaneKind::Single {
-                gutter_extra: env.gutter_extra,
-            },
-        )
+        wrap::PaneKind::Single {
+            gutter_extra: env.gutter_extra,
+        }
     };
+    env.wrap = wrap::measure(ui, env.line_wrap, pane, kind);
     if split {
         wrap::WrapLines::Split(&parsed.rows)
     } else {
