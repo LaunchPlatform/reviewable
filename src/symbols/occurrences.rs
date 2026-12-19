@@ -11,7 +11,9 @@ use reviewable_model::KIND_FN;
 use reviewable_model::KIND_VAR;
 use reviewable_model::PackedFile;
 use reviewable_model::model::PackedSite;
+use reviewable_model::model::REF_CALL;
 use reviewable_model::model::REF_READ;
+use reviewable_model::model::REF_VALUE;
 use reviewable_model::model::REF_WRITE;
 
 use super::NameRole;
@@ -133,6 +135,10 @@ impl SymbolIndex {
         // A field read in this file stays unbound when the declaration is
         // elsewhere. It still belongs to the one field of that name.
         for site in &file.model.sites {
+            // Project resolution below supersedes the blob's local guess.
+            if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
+                continue;
+            }
             if site.target == reviewable_model::NONE {
                 if sole_field == Some(symbol_index) && unbound_field_use(&file.model, site, name) {
                     ranges.push((site.start, site.end));
@@ -146,7 +152,7 @@ impl SymbolIndex {
                 ranges.push((site.start, site.end));
             }
         }
-        self.cross_file_calls(path, symbol, &mut ranges);
+        self.project_calls(path, symbol, &mut ranges);
         ranges.sort_unstable();
         ranges.dedup();
         let mut marks = Vec::new();
@@ -257,7 +263,7 @@ impl SymbolIndex {
         self.symbol_position(u32::try_from(file_index).ok()?, found?)
     }
 
-    fn cross_file_calls(&self, path: &str, symbol: &Symbol, ranges: &mut Vec<(u32, u32)>) {
+    fn project_calls(&self, path: &str, symbol: &Symbol, ranges: &mut Vec<(u32, u32)>) {
         for call in &self.tree.calls {
             let Some(call_path) = self.tree.paths.get(crate::idx(call.path_index)) else {
                 continue;

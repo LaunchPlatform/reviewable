@@ -21,6 +21,7 @@ use crate::worktree::working_tree;
 
 pub(crate) use read::fetch_remotes;
 pub(crate) use read::pull_upstream;
+pub(crate) use snapshot::provider_sources;
 pub(crate) use snapshot::revision_sources;
 
 /// Unchanged lines kept around a change. Large enough that the review shows

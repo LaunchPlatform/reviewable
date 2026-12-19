@@ -17,7 +17,13 @@ Reviewable is a desktop prototype. Product intent lives in [docs/design.md](docs
 - Git data comes from gitoxide (`gix`) first. The `git` binary on `PATH` (Git for Windows on Windows) runs only for a call gitoxide could not finish.
 - Addresses, the file model, and the rkyv cache live in `reviewable-model` and are described in `docs/design.md`. A symbol address is `reviewable://commit/<oid>/<path>#sym/<kind>:<name>@b<byte>` (or `reviewable://worktree/<path>` for the Files tab). The cache key is `code/<FORMAT_VERSION>/blobs/<grammar>/<aa>/<blob-id>.rkyv`, not the path. Diagram node ids and call edges are those addresses, so two functions with the same display name stay distinct. Resolution is still textual: the tightest scope wins, and several remaining definitions stay a candidate list instead of jumping to the nearer file. Rust module paths (`crate`, `self`, `super`, and `pub(in ...)`) also resolve through a module walk that does not run the code. The first time a repository opens, a banner asks whether to trust it. Syntax only keeps that walk and the textual index. Trusting the project runs `rust-analyzer` as a separate process for imports, types, and macros, with build scripts and procedural macros left off. The choice is stored per repository root. A function passed by value (`any(name)`, `module::name`) is a caller of the function address it resolves to, and that edge is a value pass rather than a direct call. A same-named function does not take that edge. Measurements are in `docs/code-model-findings.md`. `experiments/code-model` is a separate Cargo workspace and is not part of the app.
 
-Before handing work back:
+## Regression tests for bug fixes
+
+1. Start from the reported failure. Reduce the real example to the smallest self-contained fixture that still reproduces it. Keep the conditions that matter, such as two modules defining the same name or a checkout that differs from the displayed commit.
+2. Before changing production code, add a regression test and run it. Confirm it fails for the reported reason. Assert the exact observable result and rule out plausible wrong results, such as a call pointing back to its caller.
+3. Fix the underlying behavior, rerun the unchanged test and keep it in the normal suite. Check nearby cases that share the same failure mechanism. When the original example is available, verify it too and report what failed before and passed afterward.
+
+## Before handing work back
 
 - If you have an open PR and the user asks for changes, fetch `origin/master`, rebase the PR branch onto the latest `origin/master`, and push with `--force-with-lease` before asking the user to review again.
 

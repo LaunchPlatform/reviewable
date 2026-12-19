@@ -169,6 +169,7 @@ impl SymbolIndex {
                 types: &types,
                 named: &named,
                 calls: &calls,
+                qualifiers: self.enum_qualifiers(),
             };
             let mut refs = vec![Vec::new(); self.symbols.len()];
             for (file_index, file) in self.files.iter().enumerate() {
@@ -249,7 +250,7 @@ impl SymbolIndex {
             .get(symbol_index)
             .map_or(empty, Vec::as_slice);
         for record in records {
-            if let Some(site) = self.site_row(record.file_id, record.site_id, &record.colors) {
+            if let Some(site) = self.site_row(record, symbol) {
                 sites.push(site);
             }
         }
@@ -292,10 +293,10 @@ impl SymbolIndex {
         }
     }
 
-    fn site_row(&self, file_id: u32, site_id: u32, colors: &[TokenSpan]) -> Option<ReferenceSite> {
-        let file_index = crate::idx(file_id);
+    fn site_row(&self, record: &StoredRef, target: &Symbol) -> Option<ReferenceSite> {
+        let file_index = crate::idx(record.file_id);
         let file = self.files.get(file_index)?;
-        let site = file.model.sites.get(crate::idx(site_id))?;
+        let site = file.model.sites.get(crate::idx(record.site_id))?;
         let line = line_of_byte(&file.model, site.start);
         let line_at = line_start(&file.model, line);
         let source_line = self.line_text(&file.path, line).unwrap_or("");
@@ -307,10 +308,15 @@ impl SymbolIndex {
             line,
             start,
             end,
-            access: ReferenceAccess::from_kind(site.ref_kind),
+            access: if site.ref_kind == REF_READ && target.kind == "enum" && file.grammar == "rust"
+            {
+                ReferenceAccess::Type
+            } else {
+                ReferenceAccess::from_kind(site.ref_kind)
+            },
             enclosing: self.enclosing_name(file_index, site.origin),
             preview: preview_line(source_line),
-            colors: colors.to_vec(),
+            colors: record.colors.clone(),
         })
     }
 
@@ -428,6 +434,7 @@ impl SymbolIndex {
 }
 
 struct TargetMaps<'a> {
+    qualifiers: HashMap<(&'a str, u32), usize>,
     fields: &'a HashMap<&'a str, usize>,
     consts: &'a HashMap<&'a str, usize>,
     types: &'a HashMap<&'a str, usize>,
@@ -450,6 +457,12 @@ fn site_target(
             None => {}
         }
     }
+    if let Some(target) = maps.qualifiers.get(&(path, site.start)) {
+        return Some(*target);
+    }
+    if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
+        return maps.calls.get(&(path, site.start)).copied();
+    }
     if site.target != NONE {
         let position = index.symbol_position(file_id, site.target);
         let kept = site.ref_kind != REF_TYPE
@@ -464,9 +477,6 @@ fn site_target(
         .model
         .strings
         .get(crate::idx(site.name))?;
-    if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
-        return maps.calls.get(&(path, site.start)).copied();
-    }
     let file = index.files.get(crate::idx(file_id))?;
     if matches!(site.ref_kind, REF_READ | REF_WRITE) {
         if span_hit(&file.model.field_spans, site.start) {
@@ -996,6 +1006,149 @@ fn callback(f: fn()) { f(); }
         let text = index.line_text("c.rs", 1).unwrap();
         let column = u32::try_from(text.find("LIMIT").unwrap()).unwrap();
         assert!(!index.offers_references("LIMIT", "c.rs", Some(1), Some(column), NameRole::Value));
+    }
+
+    #[test]
+    fn rust_enum_qualifiers_are_type_mentions_in_the_resolved_module() {
+        let temp = TempDir::new("refs-enum-qualifiers");
+        fs::create_dir(temp.join("src")).unwrap();
+        fs::write(temp.join("src/lib.rs"), "mod ui; mod other; mod jobs;\n").unwrap();
+        fs::write(
+            temp.join("src/ui.rs"),
+            "pub enum OpenKind { Reconcile }\nfn local() { let _ = OpenKind::Reconcile; }\n",
+        )
+        .unwrap();
+        fs::write(
+            temp.join("src/other.rs"),
+            "pub enum OpenKind { Reconcile }\n",
+        )
+        .unwrap();
+        fs::write(
+            temp.join("src/jobs.rs"),
+            "\
+fn start() {
+    let _ = crate::ui::OpenKind::Reconcile;
+    let _ = crate::other::OpenKind::Reconcile;
+    let _ = crate::ui::OpenKind::missing;
+    let _ = crate::missing::OpenKind::Reconcile;
+}
+",
+        )
+        .unwrap();
+
+        let index = index_repo(&temp);
+        let result = at(&index, "src/ui.rs", "OpenKind", NameRole::Value);
+        let ReferenceLookup::Ready(list) = &result else {
+            panic!("{result:?}");
+        };
+        assert_eq!(
+            list.sites
+                .iter()
+                .map(|site| (site.path.as_str(), site.line, site.access))
+                .collect::<Vec<_>>(),
+            [
+                ("src/jobs.rs", 2, ReferenceAccess::Type),
+                ("src/ui.rs", 2, ReferenceAccess::Type)
+            ]
+        );
+        let site = &list.sites[0];
+        assert_eq!(
+            &index.line_text(&site.path, site.line).unwrap()[site.start..site.end],
+            "OpenKind"
+        );
+        assert_eq!(
+            index.references_at(
+                "OpenKind",
+                &site.path,
+                Some(site.line),
+                Some(u32::try_from(site.start).unwrap()),
+                NameRole::Value
+            ),
+            result
+        );
+    }
+
+    #[test]
+    fn local_enum_qualifier_shadows_outer_enum_but_not_explicit_crate_path() {
+        let temp = TempDir::new("enum-shadow");
+        temp.write(
+            "src/lib.rs",
+            "\
+enum E { A }
+fn local() {
+    enum E { A }
+    let _ = E::A;
+    let _ = crate::E::A;
+}
+",
+        );
+        let index = index_repo(&temp);
+        for (line, declaration) in [(4, 3), (5, 1)] {
+            let text = index.line_text("src/lib.rs", line).unwrap();
+            let column = u32::try_from(text.find('E').unwrap()).unwrap();
+            let ReferenceLookup::Ready(list) =
+                index.references_at("E", "src/lib.rs", Some(line), Some(column), NameRole::Value)
+            else {
+                panic!("unresolved E on line {line}");
+            };
+            assert_eq!(list.line, declaration);
+            assert_eq!(list.sites.len(), 1);
+            assert_eq!(list.sites[0].line, line);
+            assert_eq!(list.sites[0].access, ReferenceAccess::Type);
+        }
+    }
+
+    #[test]
+    fn enum_qualifiers_follow_named_imports_and_block_shadowing() {
+        let temp = TempDir::new("enum-binding");
+        temp.write("src/lib.rs", "mod ui; mod jobs;\n");
+        temp.write("src/ui.rs", "pub enum E { A }\n");
+        temp.write(
+            "src/jobs.rs",
+            "\
+use crate::ui::E;
+fn imported() { let _ = E::A; }
+fn local() {
+    enum E { A }
+    let _ = E::A;
+    { use crate::ui::E; let _ = E::A; }
+    let _ = E::A;
+}
+fn alias() { use crate::ui::E as Other; let _ = Other::A; }
+",
+        );
+        let index = index_repo(&temp);
+        let lookup = |line: u32, name: &str| {
+            let text = index.line_text("src/jobs.rs", line).unwrap();
+            let column = u32::try_from(text.rfind(name).unwrap()).unwrap();
+            let ReferenceLookup::Ready(list) = index.references_at(
+                name,
+                "src/jobs.rs",
+                Some(line),
+                Some(column),
+                NameRole::Value,
+            ) else {
+                panic!("unresolved {name} on line {line}");
+            };
+            list
+        };
+        let imported = lookup(2, "E");
+        assert_eq!(imported.path, "src/ui.rs");
+        assert_eq!(lookup(6, "E"), imported);
+        assert_eq!(lookup(9, "Other"), imported);
+        let local = lookup(5, "E");
+        assert_eq!(local.path, "src/jobs.rs");
+        assert_eq!(local.line, 4);
+        assert_eq!(lookup(7, "E"), local);
+        let type_lines = |list: &super::ReferenceList| {
+            list.sites
+                .iter()
+                .filter(|site| site.access == ReferenceAccess::Type)
+                .map(|site| site.line)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(type_lines(&imported), [2, 6, 9]);
+        assert_eq!(type_lines(&local), [5, 7]);
     }
 
     #[test]

@@ -24,6 +24,8 @@ use reviewable_model::model::REF_VALUE;
 use tree_sitter::Node;
 use tree_sitter::Parser;
 
+use crate::analysis::AnalyzerKind;
+
 use super::Symbol;
 use super::packed::byte_on_line;
 use super::packed::line_of_byte;
@@ -71,14 +73,13 @@ pub(super) struct ModuleIndex {
     module_spans: Vec<SpanHit>,
     syntax_spans: Vec<SpanHit>,
     syntax_calls: Vec<ResolvedCall>,
-    semantic_symbols: Vec<Symbol>,
     semantic_spans: Vec<SpanHit>,
     semantic_calls: Vec<ResolvedCall>,
     queries: Vec<AnalysisQuery>,
     swift_queries: Vec<AnalysisQuery>,
     has_swift_sources: bool,
     has_swift_links: bool,
-    semantic_links: BTreeMap<(String, u32), SemanticLink>,
+    semantic_links: BTreeMap<(AnalyzerKind, String, u32), SemanticLink>,
     /// Function name bytes that carry `#[test]`, `#[tokio::test]`, or `#[async_std::test]`.
     test_names: HashMap<String, HashSet<u32>>,
 }
@@ -113,7 +114,7 @@ impl super::SymbolIndex {
             .filter(|file| file.grammar == "rust")
             .map(|file| (file.path.clone(), file.source.clone()))
             .collect();
-        let (syntax_calls, syntax_spans) =
+        let (syntax_calls, mut syntax_spans) =
             super::rust_types::resolve_rust_method_calls(self, &rust_files, cancel);
         if cancel.load(Ordering::Relaxed) {
             return;
@@ -158,10 +159,31 @@ impl super::SymbolIndex {
             &rust_files,
             &indexed_fn_names,
             &unresolved_calls,
+            self,
             cancel,
         );
         if cancel.load(Ordering::Relaxed) {
             return;
+        }
+        // Apply project-dependent bindings only to this snapshot. Blob and
+        // tree archives must remain reusable with different crate roots.
+        let tree = std::sync::Arc::make_mut(&mut self.tree);
+        for (slot, target) in built.module_calls {
+            let call = &mut tree.calls[slot];
+            call.target.clear();
+            call.candidates.clear();
+            if let Some(target) = target {
+                let symbol = &self.symbols[target];
+                if let Some((_, fragment)) = symbol.address.rsplit_once('#') {
+                    call.target = format!("{}#{fragment}", symbol.path);
+                }
+                syntax_spans.push(SpanHit {
+                    file: tree.paths[crate::idx(call.path_index)].clone(),
+                    start: call.start,
+                    end: call.end,
+                    target: SpanTarget::Indexed(target),
+                });
+            }
         }
         self.modules.module_symbols = built.symbols;
         for module in &mut self.modules.module_symbols {
@@ -176,7 +198,6 @@ impl super::SymbolIndex {
         self.modules.test_names = built.tests;
         self.modules.has_swift_links = false;
         self.modules.semantic_links.clear();
-        self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
     }
@@ -213,6 +234,10 @@ impl super::SymbolIndex {
         &self.modules.swift_queries
     }
 
+    pub(crate) fn has_rust_sources(&self) -> bool {
+        self.files.iter().any(|file| file.grammar == "rust")
+    }
+
     pub(crate) fn has_swift_sources(&self) -> bool {
         self.modules.has_swift_sources
     }
@@ -237,75 +262,103 @@ impl super::SymbolIndex {
             .collect()
     }
 
-    /// Merge `links` into the semantic index. A later analyzer must not wipe
-    /// links the first analyzer already stored for a different site.
-    pub(crate) fn set_semantic(&mut self, links: Vec<SemanticLink>) {
+    pub(crate) fn has_semantic(&self, provider: AnalyzerKind) -> bool {
+        self.modules
+            .semantic_links
+            .keys()
+            .any(|(kind, _, _)| *kind == provider)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replace_semantic(&mut self, provider: AnalyzerKind, links: Vec<SemanticLink>) {
+        self.replace_semantic_cancellable(provider, links, &AtomicBool::new(false));
+    }
+
+    /// A provider publishes a complete set for this index. An empty response
+    /// removes stale links while preserving other providers' contributions.
+    /// Cancelled copies belong to the worker and must never be published.
+    pub(crate) fn replace_semantic_cancellable(
+        &mut self,
+        provider: AnalyzerKind,
+        links: Vec<SemanticLink>,
+        cancel: &AtomicBool,
+    ) {
+        let previous = self.modules.semantic_links.len();
+        self.modules
+            .semantic_links
+            .retain(|(owner, _, _), _| *owner != provider);
+        if links.is_empty() && self.modules.semantic_links.len() == previous {
+            return;
+        }
         for link in links {
             self.modules
                 .semantic_links
-                .insert((link.file.clone(), link.start), link);
+                .insert((provider, link.file.clone(), link.start), link);
         }
-        self.rebuild_semantic();
+        self.rebuild_semantic(cancel);
     }
 
+    #[cfg(test)]
     pub(crate) fn clear_semantic(&mut self) {
         self.modules.has_swift_links = false;
         self.modules.semantic_links.clear();
-        self.modules.semantic_symbols.clear();
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
         self.rebuild_call_graph();
         self.revision = self.revision.saturating_add(1);
     }
 
-    fn rebuild_semantic(&mut self) {
-        self.modules.semantic_symbols.clear();
+    fn rebuild_semantic(&mut self, cancel: &AtomicBool) {
+        self.modules.has_swift_links = false;
         self.modules.semantic_spans.clear();
         self.modules.semantic_calls.clear();
         for link in self.modules.semantic_links.values() {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(target_index) =
+                self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name)
+            else {
+                continue;
+            };
             self.modules.has_swift_links |= self
                 .file_at
                 .get(&link.file)
                 .and_then(|&index| self.files.get(index))
                 .is_some_and(|file| file.grammar == "swift");
-            let indexed =
-                self.match_indexed_symbol(&link.target_file, link.target_line, &link.target_name);
-            let target = if let Some(target_index) = indexed {
-                if self
-                    .symbols
-                    .get(target_index)
-                    .is_some_and(Symbol::is_function)
-                    && let Some((caller_index, start, end, value)) =
-                        self.call_site_at(&link.file, link.start)
-                {
-                    self.modules.semantic_calls.push(ResolvedCall {
-                        caller_index,
-                        target_index,
-                        path: link.file.clone(),
-                        start,
-                        end,
-                        value,
-                    });
-                }
-                SpanTarget::Indexed(target_index)
-            } else {
-                let symbol = self.modules.semantic_symbols.len();
-                self.modules.semantic_symbols.push(module_symbol(
-                    &link.target_name,
-                    &link.target_file,
-                    link.target_line,
-                ));
-                SpanTarget::Module(symbol)
-            };
+            if self.symbols[target_index].is_function()
+                && let Some((caller_index, start, end, value)) =
+                    self.call_site_at(&link.file, link.start)
+            {
+                self.modules.semantic_calls.push(ResolvedCall {
+                    caller_index,
+                    target_index,
+                    path: link.file.clone(),
+                    start,
+                    end,
+                    value,
+                });
+            }
             self.modules.semantic_spans.push(SpanHit {
                 file: link.file.clone(),
                 start: link.start,
                 end: link.end,
-                target,
+                target: SpanTarget::Indexed(target_index),
             });
         }
-        self.rebuild_call_graph();
+        self.rebuild_call_graph_cancellable(cancel);
         self.revision = self.revision.saturating_add(1);
+    }
+
+    pub(super) fn enum_qualifiers(&self) -> HashMap<(&str, u32), usize> {
+        self.modules
+            .module_spans
+            .iter()
+            .filter_map(|span| match span.target {
+                SpanTarget::Indexed(index) => Some(((span.file.as_str(), span.start), index)),
+                SpanTarget::Module(_) => None,
+            })
+            .collect()
     }
 
     pub(super) fn semantic_spans(&self) -> &[SpanHit] {
@@ -342,32 +395,15 @@ impl super::SymbolIndex {
         out
     }
 
+    // The LSP adapter currently retains only a target line. A provider may
+    // augment an exact, unique declaration in this index, never manufacture
+    // a target from a same-named comment, a signature range, or a substring.
     fn match_indexed_symbol(&self, path: &str, line: u32, name: &str) -> Option<usize> {
-        let mut best: Option<(u8, u32, usize)> = None;
-        for (index, symbol) in self.symbols.iter().enumerate() {
-            if symbol.path != path || symbol.name != name {
-                continue;
-            }
-            let name_line = self.symbol_name_line(index);
-            let rank = if name_line == Some(line) {
-                0
-            } else if symbol.start_line == line {
-                1
-            } else if symbol.start_line <= line && line <= symbol.signature_end_line {
-                2
-            } else {
-                continue;
-            };
-            let kind_bias = u8::from(!symbol.is_function());
-            let key = (
-                rank * 2 + kind_bias,
-                symbol.end_line.saturating_sub(symbol.start_line),
-            );
-            if best.is_none_or(|(best_rank, best_span, _)| key < (best_rank, best_span)) {
-                best = Some((key.0, key.1, index));
-            }
-        }
-        best.map(|(_, _, index)| index)
+        let mut matches = self.by_name.get(name)?.iter().copied().filter(|&index| {
+            self.symbols[index].path == path && self.symbol_name_line(index) == Some(line)
+        });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 
     fn symbol_name_line(&self, symbol_index: usize) -> Option<u32> {
@@ -417,31 +453,25 @@ impl super::SymbolIndex {
         let line = line?;
         let packed = self.packed(file)?;
         let byte = byte_on_line(packed, line, column);
-        symbol_covering(
-            &self.modules.semantic_spans,
-            &self.symbols,
-            &self.modules.semantic_symbols,
-            file,
-            byte,
-        )
-        .or_else(|| {
-            symbol_covering(
-                &self.modules.syntax_spans,
-                &self.symbols,
-                &self.modules.module_symbols,
-                file,
-                byte,
-            )
-        })
-        .or_else(|| {
-            symbol_covering(
-                &self.modules.module_spans,
-                &self.symbols,
-                &self.modules.module_symbols,
-                file,
-                byte,
-            )
-        })
+        symbol_covering(&self.modules.semantic_spans, &self.symbols, &[], file, byte)
+            .or_else(|| {
+                symbol_covering(
+                    &self.modules.syntax_spans,
+                    &self.symbols,
+                    &self.modules.module_symbols,
+                    file,
+                    byte,
+                )
+            })
+            .or_else(|| {
+                symbol_covering(
+                    &self.modules.module_spans,
+                    &self.symbols,
+                    &self.modules.module_symbols,
+                    file,
+                    byte,
+                )
+            })
     }
 }
 
@@ -473,6 +503,7 @@ pub(super) fn is_path_keyword(name: &str) -> bool {
 }
 
 struct Built {
+    module_calls: Vec<(usize, Option<usize>)>,
     symbols: Vec<Symbol>,
     spans: Vec<SpanHit>,
     queries: Vec<AnalysisQuery>,
@@ -523,7 +554,22 @@ enum SegKind {
     Name,
 }
 
+/// A bare enum qualifier binds in the innermost block or module that
+/// declares or explicitly imports it. Items are visible before declaration.
+struct TypeBinding {
+    at: u32,
+    scope: std::ops::Range<u32>,
+    target: TypeTarget,
+}
+
+enum TypeTarget {
+    Declaration(u32),
+    Import(Vec<Seg>),
+}
+
+#[derive(Default)]
 struct FileInfo {
+    bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
     mods: Vec<Decl>,
     paths: Vec<RawPath>,
@@ -553,30 +599,13 @@ fn parse_rust_files(
         let Some(tree) = parser.parse(source, None) else {
             continue;
         };
-        let mut paths = Vec::new();
-        let mut uses = Vec::new();
-        let mut methods = Vec::new();
-        let mut tests = Vec::new();
-        harvest(
-            tree.root_node(),
-            source,
-            path,
-            &mut paths,
-            &mut uses,
-            &mut methods,
-            &mut tests,
-        );
-        infos.insert(
-            path.clone(),
-            FileInfo {
-                source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
-                mods: extract_mods(tree.root_node(), source),
-                paths,
-                uses,
-                methods,
-                tests,
-            },
-        );
+        let mut info = FileInfo {
+            source_len: u32::try_from(source.len()).unwrap_or(u32::MAX),
+            mods: extract_mods(tree.root_node(), source),
+            ..FileInfo::default()
+        };
+        harvest(tree.root_node(), source, path, &mut info);
+        infos.insert(path.clone(), info);
     }
     Some((present, infos))
 }
@@ -586,6 +615,7 @@ fn build_modules(
     files: &BTreeMap<String, String>,
     indexed_fn_names: &HashSet<&str>,
     unresolved_calls: &[AnalysisQuery],
+    index: &super::SymbolIndex,
     cancel: &AtomicBool,
 ) -> Built {
     let Some((present, infos)) = parse_rust_files(files, cancel) else {
@@ -629,11 +659,21 @@ fn build_modules(
         push_query_capped(&mut queries, &mut seen, query.clone(), CALL_QUERY_CAP);
     }
     let total_cap = queries.len().saturating_add(QUERY_CAP);
+    let enums = EnumPaths::new(index, &mods);
     for info in infos.values() {
         if cancel.load(Ordering::Relaxed) {
             return empty_built();
         }
         for raw in &info.paths {
+            if let Some(span) = enums.resolve(raw, &mods, info) {
+                spans.push(span);
+            }
+            if matches!(
+                raw.segments.first().map(|seg| &seg.kind),
+                Some(SegKind::Name)
+            ) {
+                continue;
+            }
             resolve_path(
                 raw,
                 &mods,
@@ -667,11 +707,82 @@ fn build_modules(
         tests.insert(path.clone(), info.tests.iter().copied().collect());
     }
     Built {
+        module_calls: module_calls(index, &mods, &infos, cancel),
         symbols,
         spans,
         queries,
         tests,
     }
+}
+
+/// A scoped call can appear to be a local call in a single blob. Once
+/// the qualifier names a module, only a unique free function there can win.
+fn module_calls(
+    index: &super::SymbolIndex,
+    mods: &[Mod],
+    infos: &BTreeMap<String, FileInfo>,
+    cancel: &AtomicBool,
+) -> Vec<(usize, Option<usize>)> {
+    use reviewable_model::model::{CALL_SCOPED, KIND_FN, KIND_MOD};
+
+    let mut functions = HashMap::new();
+    for (slot, &(file_id, packed_id)) in index.origin.iter().enumerate() {
+        let file = &index.files[crate::idx(file_id)];
+        let symbol = &file.model.symbols[crate::idx(packed_id)];
+        if file.grammar != "rust"
+            || symbol.kind != KIND_FN
+            || (symbol.parent != NONE
+                && file.model.symbols[crate::idx(symbol.parent)].kind != KIND_MOD)
+        {
+            continue;
+        }
+        if let Some(module) = module_at(mods, &file.path, symbol.name_byte) {
+            functions
+                .entry((module, index.symbols[slot].name.as_str()))
+                .and_modify(|target| *target = None)
+                .or_insert(Some(slot));
+        }
+    }
+    let mut sites = HashMap::new();
+    for (slot, call) in index.tree.calls.iter().enumerate() {
+        if call.form == CALL_SCOPED
+            && let Some(path) = index.tree.paths.get(crate::idx(call.path_index))
+            && infos.contains_key(path)
+        {
+            sites.insert((path.as_str(), call.start), slot);
+        }
+    }
+    let mut bindings = Vec::new();
+    for info in infos.values() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        for raw in &info.paths {
+            let Some((name, prefix)) = raw.segments.split_last() else {
+                continue;
+            };
+            if prefix.is_empty() {
+                continue;
+            }
+            let Some(&slot) = sites.get(&(raw.file.as_str(), name.start)) else {
+                continue;
+            };
+            let Some(start) = module_at(mods, &raw.file, raw.at) else {
+                continue;
+            };
+            if let Some(module) = prefix
+                .iter()
+                .try_fold(start, |cursor, seg| step_module(mods, cursor, seg))
+            {
+                let target = functions
+                    .get(&(module, name.name.as_str()))
+                    .copied()
+                    .flatten();
+                bindings.push((slot, target));
+            }
+        }
+    }
+    bindings
 }
 
 fn harvest_swift_queries(index: &super::SymbolIndex) -> Vec<AnalysisQuery> {
@@ -759,6 +870,7 @@ fn take_queries_round_robin(queries: Vec<AnalysisQuery>, cap: usize) -> Vec<Anal
 
 fn empty_built() -> Built {
     Built {
+        module_calls: Vec::new(),
         symbols: Vec::new(),
         spans: Vec::new(),
         queries: Vec::new(),
@@ -905,25 +1017,57 @@ fn decl_from(item: Node<'_>, src: &str) -> Decl {
     }
 }
 
-fn harvest(
-    node: Node<'_>,
-    src: &str,
-    file: &str,
-    raw_paths: &mut Vec<RawPath>,
-    use_idents: &mut Vec<AnalysisQuery>,
-    methods: &mut Vec<AnalysisQuery>,
-    tests: &mut Vec<u32>,
-) {
+fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
+    let (name, target) = match node.kind() {
+        "enum_item" | "struct_item" | "union_item" | "type_item" | "mod_item" | "trait_item" => {
+            let name = node.child_by_field_name("name")?;
+            (
+                node_text(src, name).to_owned(),
+                TypeTarget::Declaration(node_start(name)),
+            )
+        }
+        "use_declaration" => {
+            let arg = node.child_by_field_name("argument")?;
+            let alias = arg.child_by_field_name("alias");
+            let path = if alias.is_some() {
+                arg.child_by_field_name("path")?
+            } else {
+                arg
+            };
+            let segments = segments_of(path, src)?;
+            let name = match alias {
+                Some(alias) => node_text(src, alias).to_owned(),
+                None => segments.last()?.name.clone(),
+            };
+            (name, TypeTarget::Import(segments))
+        }
+        _ => return None,
+    };
+    let parent = node.parent()?;
+    Some((
+        name,
+        TypeBinding {
+            at: node_start(node),
+            scope: node_start(parent)..node_end(parent),
+            target,
+        },
+    ))
+}
+
+fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
+    if let Some((name, binding)) = type_binding(node, src) {
+        info.bindings.entry(name).or_default().push(binding);
+    }
     if matches!(node.kind(), "function_item" | "function_signature_item")
         && has_test_attribute(node, src)
         && let Some(name) = node.child_by_field_name("name")
     {
-        tests.push(node_start(name));
+        info.tests.push(node_start(name));
     }
     if node.kind() == "visibility_modifier"
         && let Some(raw) = visibility_path(node, src, file)
     {
-        raw_paths.push(raw);
+        info.paths.push(raw);
     }
     if matches!(node.kind(), "scoped_identifier" | "scoped_type_identifier")
         && !inside_visibility(node)
@@ -933,10 +1077,10 @@ fn harvest(
         )
         && let Some(raw) = scoped_path(node, src, file)
     {
-        raw_paths.push(raw);
+        info.paths.push(raw);
     }
     if node.kind() == "use_declaration" {
-        collect_use_idents(node, src, file, use_idents);
+        collect_use_idents(node, src, file, &mut info.uses);
     }
     if node.kind() == "field_identifier"
         && let Some(parent) = node.parent()
@@ -948,7 +1092,7 @@ fn harvest(
     {
         let name = node_text(src, node);
         if !name.is_empty() {
-            methods.push(AnalysisQuery {
+            info.methods.push(AnalysisQuery {
                 file: file.to_owned(),
                 start: node_start(node),
                 end: node_end(node),
@@ -958,7 +1102,7 @@ fn harvest(
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        harvest(child, src, file, raw_paths, use_idents, methods, tests);
+        harvest(child, src, file, info);
     }
 }
 
@@ -1003,12 +1147,6 @@ fn visibility_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
 
 fn scoped_path(node: Node<'_>, src: &str, file: &str) -> Option<RawPath> {
     let segments = segments_of(node, src)?;
-    if segments
-        .first()
-        .is_some_and(|seg| matches!(seg.kind, SegKind::Name))
-    {
-        return None;
-    }
     Some(RawPath {
         file: file.to_owned(),
         at: node_start(node),
@@ -1080,6 +1218,135 @@ fn collect_use_idents(node: Node<'_>, src: &str, file: &str, out: &mut Vec<Analy
     }
 }
 
+/// Tree-sitter parses the qualifier in `OpenKind::Reconcile` as a value
+/// identifier. Its type role depends on this snapshot's module tree and
+/// enum definitions, so keep the correction out of the blob cache.
+#[derive(Default)]
+struct EnumPaths<'a> {
+    definitions: HashMap<(&'a str, Option<usize>, &'a str), Option<usize>>,
+    variants: HashSet<(usize, &'a str)>,
+    declarations: HashMap<(&'a str, u32), usize>,
+    names: HashSet<&'a str>,
+}
+
+impl<'a> EnumPaths<'a> {
+    fn new(index: &'a super::SymbolIndex, mods: &[Mod]) -> Self {
+        use reviewable_model::model::KIND_ENUM;
+        use reviewable_model::model::KIND_MOD;
+        use reviewable_model::model::ROLE_VARIANT;
+
+        let mut paths = Self::default();
+        for (slot, &(file_id, packed_id)) in index.origin.iter().enumerate() {
+            let file = &index.files[crate::idx(file_id)];
+            if file.grammar != "rust" {
+                continue;
+            }
+            let symbol = &file.model.symbols[crate::idx(packed_id)];
+            let name = index.symbols[slot].name.as_str();
+            if symbol.kind == KIND_ENUM {
+                paths
+                    .declarations
+                    .insert((&file.path, symbol.name_byte), slot);
+                if symbol.parent != NONE
+                    && file.model.symbols[crate::idx(symbol.parent)].kind != KIND_MOD
+                {
+                    continue;
+                }
+                let module = module_at(mods, &file.path, symbol.name_byte);
+                paths.names.insert(name);
+                paths
+                    .definitions
+                    .entry((&file.path, module, name))
+                    .and_modify(|target| *target = None)
+                    .or_insert(Some(slot));
+            } else if symbol.role == ROLE_VARIANT
+                && let Some(parent) = index.symbol_position(file_id, symbol.parent)
+            {
+                paths.variants.insert((parent, name));
+            }
+        }
+        paths
+    }
+
+    fn resolve(&self, raw: &RawPath, mods: &[Mod], info: &FileInfo) -> Option<SpanHit> {
+        let [prefix @ .., qualifier, variant] = raw.segments.as_slice() else {
+            return None;
+        };
+        let target = if prefix.is_empty() {
+            let bindings = info.bindings.get(&qualifier.name)?;
+            let visible = bindings
+                .iter()
+                .filter(|binding| binding.scope.contains(&raw.at));
+            let nearest = visible
+                .clone()
+                .min_by_key(|binding| binding.scope.end - binding.scope.start)?;
+            if visible
+                .filter(|binding| binding.scope == nearest.scope)
+                .count()
+                != 1
+            {
+                return None;
+            }
+            // A child module does not inherit its parent's unqualified names.
+            if module_at(mods, &raw.file, nearest.at) != module_at(mods, &raw.file, raw.at) {
+                return None;
+            }
+            match &nearest.target {
+                TypeTarget::Declaration(byte) => {
+                    *self.declarations.get(&(raw.file.as_str(), *byte))?
+                }
+                TypeTarget::Import(path) => {
+                    let (item, modules) = path.split_last()?;
+                    let mut module = module_at(mods, &raw.file, raw.at)?;
+                    if matches!(modules.first().map(|seg| &seg.kind), Some(SegKind::Name)) {
+                        module = crate_of(mods, module);
+                    }
+                    self.definition(module, modules, &item.name, mods)?
+                }
+            }
+        } else {
+            if !self.names.contains(qualifier.name.as_str()) {
+                return None;
+            }
+            let module = module_at(mods, &raw.file, raw.at)?;
+            self.definition(module, prefix, &qualifier.name, mods)?
+        };
+        self.variants
+            .contains(&(target, variant.name.as_str()))
+            .then(|| SpanHit {
+                file: raw.file.clone(),
+                start: qualifier.start,
+                end: qualifier.end,
+                target: SpanTarget::Indexed(target),
+            })
+    }
+
+    fn definition(
+        &self,
+        mut module: usize,
+        prefix: &[Seg],
+        name: &str,
+        mods: &[Mod],
+    ) -> Option<usize> {
+        for seg in prefix {
+            module = step_module(mods, module, seg)?;
+        }
+        self.definitions
+            .get(&(mods[module].body_file.as_str(), Some(module), name))
+            .copied()
+            .flatten()
+    }
+}
+
+fn step_module(mods: &[Mod], cursor: usize, seg: &Seg) -> Option<usize> {
+    match seg.kind {
+        SegKind::Crate => Some(crate_of(mods, cursor)),
+        SegKind::SelfKw => Some(cursor),
+        SegKind::Super => mods[cursor].parent,
+        SegKind::Name => mods[cursor].children.get(&seg.name).copied(),
+    }
+}
+
 fn resolve_path(
     raw: &RawPath,
     mods: &[Mod],
@@ -1094,12 +1361,7 @@ fn resolve_path(
         return;
     };
     for (index, seg) in raw.segments.iter().enumerate() {
-        let next = match seg.kind {
-            SegKind::Crate => Some(crate_of(mods, cursor)),
-            SegKind::SelfKw => Some(cursor),
-            SegKind::Super => mods[cursor].parent,
-            SegKind::Name => mods[cursor].children.get(&seg.name).copied(),
-        };
+        let next = step_module(mods, cursor, seg);
         let Some(next) = next else {
             queue_unresolved(raw, index, queries, seen, cap);
             break;
