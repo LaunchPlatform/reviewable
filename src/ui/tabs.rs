@@ -446,8 +446,7 @@ impl super::ReviewApp {
             session.scroll_name.clear();
             session.highlights = None;
         }
-        self.highlight_wait = None;
-        self.stop_scope_scan();
+        self.cancel_document_jobs();
         if let Some(session) = &self.session {
             self.code.view_key = super::text_view::view_key(session, self.diff_mode);
         }
@@ -666,6 +665,50 @@ fn consume_close_tab_key(input: &mut egui::InputState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::JumpSource;
+
+    #[test]
+    fn blank_restore_cancels_all_document_workers() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+
+        let mut app = crate::ui::ReviewApp::new(None);
+        let highlight = Arc::new(AtomicBool::new(false));
+        let scope = Arc::new(AtomicBool::new(false));
+        let minimap = Arc::new(AtomicBool::new(false));
+        app.highlight_wait = Some(crate::ui::HighlightWait {
+            cancel: Arc::clone(&highlight),
+            rx: mpsc::channel().1,
+        });
+        app.scope_wait = Some(crate::ui::ScopeWait {
+            cancel: Arc::clone(&scope),
+            rx: mpsc::channel().1,
+        });
+        app.minimap_wait = Some(crate::ui::MinimapWait {
+            generation: app.minimap_generation,
+            progress_visible: false,
+            cancel: Arc::clone(&minimap),
+            rx: mpsc::channel().1,
+        });
+
+        app.apply_blank_restore(&crate::ui::RestoreLayout {
+            diff_mode: super::DiffMode::Unified,
+            line: 0,
+            highlight_side: None,
+            split_ratio: 0.5,
+            split_path: String::new(),
+            hunk_at: 0,
+            hunk_index: None,
+            selection: None,
+        });
+
+        assert!(highlight.load(Ordering::Relaxed));
+        assert!(scope.load(Ordering::Relaxed));
+        assert!(minimap.load(Ordering::Relaxed));
+        assert!(app.highlight_wait.is_none());
+        assert!(app.scope_wait.is_none());
+        assert!(app.minimap_wait.is_none());
+    }
 
     #[test]
     fn diff_origin_jump_asks_for_a_diff() {

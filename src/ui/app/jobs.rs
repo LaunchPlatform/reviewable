@@ -1959,7 +1959,13 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn cancel_highlight(&mut self) {
+    pub(in crate::ui) fn cancel_document_jobs(&mut self) {
+        self.cancel_highlight();
+        self.stop_scope_scan();
+        self.cancel_minimap();
+    }
+
+    fn cancel_highlight(&mut self) {
         if let Some(wait) = self.highlight_wait.take() {
             wait.cancel.store(true, Ordering::Relaxed);
         }
@@ -2244,7 +2250,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(in crate::ui) fn stop_scope_scan(&mut self) {
+    fn stop_scope_scan(&mut self) {
         if let Some(wait) = self.scope_wait.take() {
             wait.cancel.store(true, Ordering::Relaxed);
         }
