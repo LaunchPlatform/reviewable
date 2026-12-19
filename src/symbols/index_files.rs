@@ -85,6 +85,7 @@ where
         total: Some(total),
     });
     let mut files = Vec::new();
+    let mut stats = CacheStats::default();
     let mut parser: Option<(String, Parser)> = None;
     let mut processed = 0usize;
     let mut last_report = Instant::now();
@@ -97,7 +98,8 @@ where
             if let Some(source) = read_source(&path) {
                 let id = blob_id(source.as_bytes(), hash);
                 let grammar = lang.id();
-                if let Some(model) = load_model(cache, &mut parser, lang, grammar, &id, &source) {
+                if let Some(model) = load_model(cache, &mut parser, lang, &id, &source, &mut stats)
+                {
                     files.push(IndexedSource {
                         path: rel_slash(root, &path).unwrap_or_else(|| path.display().to_string()),
                         blob_id: id,
@@ -132,7 +134,19 @@ where
         indexed: total,
         total: Some(total),
     });
-    let tree = load_tree(cache, &files);
+    let tree = load_tree(cache, &files, &mut stats);
+    if std::env::var("REVIEWABLE_CACHE_DIAGNOSTICS").as_deref() == Ok("1") {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "cache hits={} misses={} read_errors={} write_errors={} bytes_written={}",
+            stats.hits,
+            stats.misses,
+            stats.read_errors,
+            stats.write_errors,
+            stats.bytes_written
+        );
+    }
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -144,23 +158,62 @@ where
     })
 }
 
+#[derive(Default)]
+struct CacheStats {
+    hits: usize,
+    misses: usize,
+    read_errors: usize,
+    write_errors: usize,
+    bytes_written: usize,
+}
+
+impl CacheStats {
+    fn read<T, E>(&mut self, result: Result<Option<T>, E>) -> Option<T> {
+        match result {
+            Ok(Some(value)) => {
+                self.hits += 1;
+                Some(value)
+            }
+            Ok(None) => {
+                self.misses += 1;
+                None
+            }
+            Err(_) => {
+                self.read_errors += 1;
+                None
+            }
+        }
+    }
+    fn write<E>(&mut self, result: &Result<usize, E>) {
+        match result {
+            Ok(len) => self.bytes_written += len,
+            Err(_) => self.write_errors += 1,
+        }
+    }
+}
+
 fn load_model(
     cache: Option<&Cache>,
     parser: &mut Option<(String, Parser)>,
     lang: &dyn Language,
-    grammar: &str,
     blob_id: &str,
     source: &str,
+    stats: &mut CacheStats,
 ) -> Option<PackedFile> {
+    let grammar = lang.id();
     if let Some(cache) = cache
-        && let Ok(Some(bytes)) = cache.load_blob(grammar, blob_id)
+        && let Some(bytes) = stats.read(cache.load_blob(grammar, blob_id))
         && let Some(model) = from_archived_bytes(&bytes)
     {
         return Some(model);
     }
     let model = process(parser, lang, source)?;
     if let Some(cache) = cache {
-        let _ = cache.store_blob(grammar, blob_id, &model);
+        stats.write(
+            &cache
+                .store_blob(grammar, blob_id, &model)
+                .map(|bytes| bytes.len()),
+        );
     }
     Some(model)
 }
@@ -183,14 +236,14 @@ fn process(
     Some(publish(extracted.file))
 }
 
-fn load_tree(cache: Option<&Cache>, files: &[IndexedSource]) -> TreeModel {
+fn load_tree(cache: Option<&Cache>, files: &[IndexedSource], stats: &mut CacheStats) -> TreeModel {
     let pairs: Vec<(String, String)> = files
         .iter()
         .map(|file| (file.path.clone(), file.blob_id.clone()))
         .collect();
     let key = content_key(&pairs);
     if let Some(cache) = cache
-        && let Ok(Some(bytes)) = cache.load_tree(&key)
+        && let Some(bytes) = stats.read(cache.load_tree(&key))
         && let Some(model) = tree_from_archived_bytes(&bytes)
     {
         return model;
@@ -206,7 +259,7 @@ fn load_tree(cache: Option<&Cache>, files: &[IndexedSource]) -> TreeModel {
         .collect();
     let model = build_tree(&inputs);
     if let Some(cache) = cache {
-        let _ = cache.store_tree(&key, &model);
+        stats.write(&cache.store_tree(&key, &model).map(|bytes| bytes.len()));
     }
     model
 }
