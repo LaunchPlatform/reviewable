@@ -6,6 +6,7 @@
 /// What the strip shows. Labels are already formatted by the host.
 pub(in crate::ui) struct TabBarProps<'a> {
     pub tabs: &'a [String],
+    pub icons: &'a [Option<&'static str>],
     pub active: usize,
     pub can_back: bool,
     pub can_forward: bool,
@@ -18,6 +19,7 @@ pub(in crate::ui) struct TabBarProps<'a> {
 /// Tab and history labels for a strip, owned so the props can borrow them.
 pub(in crate::ui) struct TabBarLabels {
     tabs: Vec<String>,
+    icons: Vec<Option<&'static str>>,
     earlier: Vec<String>,
     later: Vec<String>,
 }
@@ -25,6 +27,16 @@ pub(in crate::ui) struct TabBarLabels {
 impl TabBarLabels {
     pub(in crate::ui) fn of(strip: &crate::shell::TabStrip) -> Self {
         Self {
+            icons: strip
+                .tabs()
+                .iter()
+                .map(|tab| match tab.view.kind {
+                    crate::shell::ViewKind::Internal(crate::shell::InternalPage::GitHub) => {
+                        Some("github-logo")
+                    }
+                    _ => None,
+                })
+                .collect(),
             tabs: strip
                 .tabs()
                 .iter()
@@ -46,6 +58,7 @@ impl TabBarLabels {
     pub(in crate::ui) fn props<'a>(&'a self, strip: &crate::shell::TabStrip) -> TabBarProps<'a> {
         TabBarProps {
             tabs: &self.tabs,
+            icons: &self.icons,
             active: strip.active_index(),
             can_back: strip.can_back(),
             can_forward: strip.can_forward(),
@@ -65,6 +78,7 @@ pub(in crate::ui) enum TabBarEvent {
     Close(usize),
 }
 
+const ICON_SPACE: f32 = 21.;
 const TAB_H: f32 = 28.0;
 const TAB_GAP: f32 = 4.0;
 const TAB_PAD_X: f32 = 10.0;
@@ -100,11 +114,17 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
     let text_widths: Vec<f32> = props
         .tabs
         .iter()
-        .map(|label| {
+        .enumerate()
+        .map(|(index, label)| {
             ui.painter()
                 .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
                 .rect
                 .width()
+                + if props.icons.get(index).is_some_and(Option::is_some) {
+                    ICON_SPACE
+                } else {
+                    0.
+                }
         })
         .collect();
     let close_button = if props.tabs.len() > 1 {
@@ -145,7 +165,14 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
         } else {
             ui.visuals().weak_text_color()
         };
-        paint_tab_label(ui, slot, label, &font, color);
+        paint_tab_label(
+            ui,
+            slot,
+            label,
+            props.icons.get(index).copied().flatten(),
+            &font,
+            color,
+        );
         if let Some(close) = slot.close {
             let color = if hits[index].close.hovered || index == props.active {
                 ui.visuals().text_color()
@@ -400,12 +427,24 @@ fn paint_tab_label(
     ui: &egui::Ui,
     slot: &TabSlot,
     text: &str,
+    icon: Option<&str>,
     font: &egui::FontId,
     color: egui::Color32,
 ) {
+    let mut x = slot.rect.left() + TAB_PAD_X;
+    let mut width = slot.label_width;
+    if let Some(icon) = icon.filter(|_| width >= ICON_SPACE + 12.) {
+        let rect = egui::Rect::from_center_size(
+            egui::pos2(x + 8., slot.rect.center().y),
+            egui::vec2(16., 16.),
+        );
+        paint_mark(ui, rect, icon, "", 16., color);
+        x += ICON_SPACE;
+        width -= ICON_SPACE;
+    }
     let mut job = egui::text::LayoutJob {
         wrap: egui::text::TextWrapping {
-            max_width: slot.label_width.max(0.0),
+            max_width: width.max(0.0),
             max_rows: 1,
             break_anywhere: true,
             overflow_character: Some('…'),
@@ -415,8 +454,7 @@ fn paint_tab_label(
     job.append(text, 0.0, egui::TextFormat::simple(font.clone(), color));
     let galley = ui.painter().layout_job(job);
     let y = slot.rect.center().y - galley.size().y * 0.5;
-    ui.painter()
-        .galley(egui::pos2(slot.rect.left() + TAB_PAD_X, y), galley, color);
+    ui.painter().galley(egui::pos2(x, y), galley, color);
 }
 
 /// Back and Forward, each painted as one split button. The gap is only between the two groups.
@@ -820,6 +858,7 @@ mod tests {
         let tabs = vec!["explain.rs diff".to_owned(), "notes.rs diff".to_owned()];
         let props = super::TabBarProps {
             tabs: &tabs,
+            icons: &[],
             active: 1,
             can_back: false,
             can_forward: false,

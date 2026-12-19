@@ -102,7 +102,17 @@ fn header(ui: &mut egui::Ui) {
         ui.strong(egui::RichText::new("Reviewable").size(23.));
     });
     ui.add_space(6.);
-    ui.heading(crate::shell::InternalPage::GitHub.title());
+    ui.horizontal_wrapped(|ui| {
+        icon(ui, "github-logo", 34.);
+        ui.heading(crate::shell::InternalPage::GitHub.title());
+    });
+}
+
+fn icon(ui: &mut egui::Ui, name: &str, size: f32) {
+    if let Some((glyph, mut font)) = super::kit::phosphor_icon(name) {
+        font.size = size;
+        ui.label(egui::RichText::new(glyph.to_string()).font(font));
+    }
 }
 
 fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
@@ -112,7 +122,17 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
         (None, false, Some(_)) => "Checking connection".to_owned(),
         _ => "Not connected".to_owned(),
     };
-    ui.strong(egui::RichText::new(status).size(22.));
+    ui.horizontal_wrapped(|ui| {
+        let symbol = if state.login.is_some() {
+            "check-circle"
+        } else if state.busy.is_some() {
+            "clock"
+        } else {
+            "plugs"
+        };
+        icon(ui, symbol, 24.);
+        ui.strong(egui::RichText::new(status).size(22.));
+    });
     if let Some(error) = state.error {
         ui.colored_label(ui.visuals().warn_fg_color, error.to_string());
     }
@@ -161,7 +181,10 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
 
 fn repositories(ui: &mut egui::Ui, access: &[Access]) {
     ui.separator();
-    ui.strong(egui::RichText::new("Repository access").size(20.));
+    ui.horizontal_wrapped(|ui| {
+        icon(ui, "git-branch", 22.);
+        ui.strong(egui::RichText::new("Repository access").size(20.));
+    });
     if access.iter().all(|a| a.repos.is_empty()) {
         ui.label("No repositories available. Select repositories on GitHub or ask your organization owner to approve access, then refresh.");
     }
@@ -246,6 +269,7 @@ mod tests {
                 },
             ] {
                 let ctx = egui::Context::default();
+                crate::ui::kit::install_fonts(&ctx);
                 let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -259,11 +283,17 @@ mod tests {
                     },
                 );
                 output.textures_delta.clear();
+                let logo = crate::ui::kit::phosphor_icon("github-logo")
+                    .unwrap()
+                    .0
+                    .to_string();
+                let mut has_logo = false;
                 let mut title = false;
                 let mut button = false;
                 for clipped in &output.shapes {
                     if let egui::Shape::Text(text) = &clipped.shape {
                         let label = text.galley.text();
+                        has_logo |= label == logo;
                         let bounds = text.galley.rect.translate(text.pos.to_vec2());
                         assert!(
                             bounds.right() <= width && bounds.left() >= 0.,
@@ -279,7 +309,7 @@ mod tests {
                     }
                 }
                 assert!(
-                    title && button,
+                    title && button && has_logo,
                     "expected a large title and readable action at {width}"
                 );
             }
