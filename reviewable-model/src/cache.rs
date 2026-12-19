@@ -218,7 +218,12 @@ fn collect(dir: &Path, out: &mut Vec<Listed>) -> Result<(), CacheError> {
     for entry in entries {
         let entry = entry.map_err(|err| CacheError::io(dir, err))?;
         let path = entry.path();
-        let meta = entry.metadata().map_err(|err| CacheError::io(&path, err))?;
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            // A concurrent writer can publish its staging file after read_dir.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(CacheError::io(&path, err)),
+        };
         if meta.is_dir() {
             collect(&path, out)?;
             continue;
@@ -350,8 +355,9 @@ impl std::error::Error for CacheError {
 
 #[cfg(test)]
 mod tests {
-    use rkyv::util::AlignedVec;
     use std::fs;
+
+    use rkyv::util::AlignedVec;
 
     use super::Cache;
     use crate::extract::extract_with;
@@ -469,7 +475,7 @@ mod tests {
         let source = "fn parse() {}\n";
         let id = blob_id(source.as_bytes(), ObjectHash::Sha1);
         let stale = temp
-            .0
+            .path()
             .join("code")
             .join("v8")
             .join("blobs")
