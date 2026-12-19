@@ -210,6 +210,50 @@ pub(in crate::ui) fn about_window(ui: &egui::Ui, cmds: &mut Vec<Cmd>) {
     }
 }
 
+/// Draws the optional GitHub sign-in and pull-request comments window.
+pub(in crate::ui) fn github_window(
+    ui: &egui::Ui,
+    dialog: Option<&mut crate::ui::GitHubDialog>,
+    busy: crate::ui::github::Busy,
+    wait_detail: Option<&str>,
+    path: &str,
+    line: u32,
+    cmds: &mut Vec<Cmd>,
+) {
+    let Some(dialog) = dialog else {
+        return;
+    };
+    let configured = crate::github::AppConfig::from_env().is_some();
+    let current_path = (!path.is_empty()).then_some(path);
+    let current_line = (line > 0).then_some(line);
+    let status = wait_detail.unwrap_or(dialog.status.as_str());
+    let mut props = crate::ui::github::GitHubProps {
+        configured,
+        login: dialog.login.as_deref(),
+        status,
+        pull_title: dialog.pull.as_ref().map(|pull| pull.title.as_str()),
+        comments: &dialog.comments,
+        draft: &mut dialog.draft,
+        current_path,
+        current_line,
+        busy,
+    };
+    let Some(event) = crate::ui::github::show(ui, &mut props) else {
+        return;
+    };
+    cmds.push(Cmd::GitHub(match event {
+        crate::ui::github::GitHubEvent::SignIn => crate::ui::GitHubAction::SignIn,
+        crate::ui::github::GitHubEvent::SignOut => crate::ui::GitHubAction::SignOut,
+        crate::ui::github::GitHubEvent::Refresh => crate::ui::GitHubAction::Refresh,
+        crate::ui::github::GitHubEvent::PostConversation => {
+            crate::ui::GitHubAction::PostConversation
+        }
+        crate::ui::github::GitHubEvent::PostInline => crate::ui::GitHubAction::PostInline,
+        crate::ui::github::GitHubEvent::Cancel => crate::ui::GitHubAction::Cancel,
+        crate::ui::github::GitHubEvent::Close => crate::ui::GitHubAction::Close,
+    }));
+}
+
 /// Draws the optional `revw` CLI command installer window.
 pub(in crate::ui) fn cli_install(
     ui: &egui::Ui,

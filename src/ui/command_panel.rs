@@ -58,6 +58,7 @@ pub(in crate::ui) enum CommandId {
     CloseTabsToTheRight,
     About,
     InstallCli,
+    GitHub,
     Exit,
 }
 
@@ -380,6 +381,12 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         CommandId::InstallCli,
         "CLI command",
         "Install or remove the revw command",
+        "",
+    ));
+    commands.push(spec(
+        CommandId::GitHub,
+        "GitHub",
+        "Sign in and read or write pull request comments",
         "",
     ));
     commands.push(spec(

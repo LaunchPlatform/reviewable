@@ -13,6 +13,7 @@ mod drop_overlay;
 mod explain;
 mod find;
 mod folder_picker;
+mod github;
 mod global_search;
 mod hover_toolbar;
 mod hunk_bar;
@@ -71,6 +72,7 @@ pub fn all() -> Vec<Story> {
         references::stories(),
         notes::stories(),
         folder_picker::stories(),
+        github::stories(),
         drop_overlay::stories(),
         progress::stories(),
         cli_install::stories(),

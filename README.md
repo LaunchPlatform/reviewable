@@ -21,7 +21,9 @@ Makes code review so enjoyable, you'll beg for more.
 
 - **Explain code.** Deeper help for a selection. Coming soon.
 - **A language model for Ask question, Wait what, and custom skills.** The composer tabs are in the app. They store a note on this machine. Calling a model is coming soon.
-- **GitHub, GitLab, and Amendable.** A review already runs on a local checkout. Connecting a forge is coming soon.
+- **GitLab and Amendable.** A review already runs on a local checkout. Connecting those forges is coming soon.
+
+GitHub is optional. Sign in with a GitHub App using the system browser. Reviewable can then read and write pull-request comments as you. Local notes stay on this machine until you post a comment. Set `REVIEWABLE_GITHUB_CLIENT_ID` and `REVIEWABLE_GITHUB_CLIENT_SECRET` to the GitHub App credentials, and register the App callback URL as `http://127.0.0.1/oauth/callback`.
 
 This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.
 

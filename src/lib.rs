@@ -4,6 +4,7 @@ mod analysis;
 pub mod cli;
 mod diff;
 mod git;
+mod github;
 mod graph;
 mod highlight;
 mod paths;

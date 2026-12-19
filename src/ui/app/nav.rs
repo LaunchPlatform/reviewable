@@ -925,6 +925,7 @@ impl crate::ui::ReviewApp {
         if self.session.is_none()
             || self.picker.is_some()
             || self.cli_dialog.is_some()
+            || self.github_dialog.is_some()
             || self.note_flags.open
             || self.command_panel.is_open()
             || ctx.any_popup_open()
