@@ -136,36 +136,6 @@ pub(in crate::ui) fn narrow_f32(value: f64) -> f32 {
     value as f32
 }
 
-#[cfg(test)]
-mod tests {
-    use super::clamped_u8;
-    use super::floor_u32;
-    use super::narrow_f32;
-
-    #[test]
-    fn clamped_u8_bounds_and_rounds_channels() {
-        assert_eq!(clamped_u8(-10.0), 0);
-        assert_eq!(clamped_u8(f32::NAN), 0);
-        assert_eq!(clamped_u8(f32::INFINITY), 0);
-        assert_eq!(clamped_u8(12.6), 13);
-        assert_eq!(clamped_u8(300.0), 255);
-    }
-
-    #[test]
-    fn floor_u32_floors_and_clamps_counts() {
-        assert_eq!(floor_u32(-5.0), 0);
-        assert_eq!(floor_u32(f32::NAN), 0);
-        assert_eq!(floor_u32(f32::INFINITY), 0);
-        assert_eq!(floor_u32(23.9), 23);
-        assert_eq!(floor_u32(100_000.0), u32::from(u16::MAX));
-    }
-
-    #[test]
-    fn narrow_f32_preserves_small_ui_coordinates() {
-        assert!((narrow_f32(12.5) - 12.5).abs() < f32::EPSILON);
-    }
-}
-
 pub(super) fn page_icon(page: crate::shell::InternalPage) -> &'static str {
     use crate::shell::InternalPage;
     match page {
@@ -233,5 +203,35 @@ pub(super) fn icon(ui: &mut egui::Ui, name: &str, size: f32) {
     if let Some((glyph, mut font)) = phosphor_icon(name) {
         font.size = size;
         ui.label(egui::RichText::new(glyph.to_string()).font(font));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamped_u8;
+    use super::floor_u32;
+    use super::narrow_f32;
+
+    #[test]
+    fn clamped_u8_bounds_and_rounds_channels() {
+        assert_eq!(clamped_u8(-10.0), 0);
+        assert_eq!(clamped_u8(f32::NAN), 0);
+        assert_eq!(clamped_u8(f32::INFINITY), 0);
+        assert_eq!(clamped_u8(12.6), 13);
+        assert_eq!(clamped_u8(300.0), 255);
+    }
+
+    #[test]
+    fn floor_u32_floors_and_clamps_counts() {
+        assert_eq!(floor_u32(-5.0), 0);
+        assert_eq!(floor_u32(f32::NAN), 0);
+        assert_eq!(floor_u32(f32::INFINITY), 0);
+        assert_eq!(floor_u32(23.9), 23);
+        assert_eq!(floor_u32(100_000.0), u32::from(u16::MAX));
+    }
+
+    #[test]
+    fn narrow_f32_preserves_small_ui_coordinates() {
+        assert!((narrow_f32(12.5) - 12.5).abs() < f32::EPSILON);
     }
 }
