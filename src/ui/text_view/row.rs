@@ -1400,7 +1400,10 @@ fn paint_gutter_label(
     }
     let color = egui::Color32::from_gray(145);
     let galley = painter.layout_no_wrap(label, egui::FontId::monospace(CODE_SIZE), color);
-    let origin = egui::pos2(span_rect.left() + gutter_extra + 4.0, span_rect.top() + 1.0);
+    let origin = egui::pos2(
+        span_rect.left() + gutter_extra + super::GUTTER_MARK_X,
+        span_rect.top() + 1.0,
+    );
     if origin.x + galley.size().x <= span_rect.right() - 2.0 {
         painter.galley(origin, galley, color);
     }
