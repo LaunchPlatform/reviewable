@@ -1,7 +1,5 @@
 //! Call paths: the callers of one function address, one more hop, and its callees.
 
-use reviewable_model::PackedFile;
-
 use super::CallEdgeKind;
 use super::CallPath;
 use super::CallSite;
@@ -59,8 +57,11 @@ impl SymbolIndex {
         let definitions = self.function_count_named(&name);
         let mut chains = Vec::new();
         let mut truncated = false;
-        'callers: for (direct_count, caller_index) in
-            self.caller_indexes(target_index).into_iter().enumerate()
+        'callers: for (direct_count, caller_index) in self
+            .caller_indexes(target_index)
+            .iter()
+            .copied()
+            .enumerate()
         {
             if direct_count >= MAX_DIRECT {
                 truncated = true;
@@ -147,44 +148,11 @@ impl SymbolIndex {
 
     /// Functions that call the symbol at `target_index`.
     ///
-    /// Same-file edges come from that file's caller slice. Cross-file edges
-    /// come from the tree model, typed Rust receiver resolution, and (when
-    /// trusted) rust-analyzer semantic links.
-    fn caller_indexes(&self, target_index: usize) -> Vec<usize> {
-        let mut found = self.same_file_caller_indexes(target_index);
-        for &caller in self.indexed_caller_indexes(target_index) {
-            if !found.contains(&caller) {
-                found.push(caller);
-            }
-        }
-        found
-    }
-
-    fn same_file_caller_indexes(&self, target_index: usize) -> Vec<usize> {
-        let Some((file_index, packed_id)) = self.origin.get(target_index).copied() else {
-            return Vec::new();
-        };
-        let Some(file) = self.files.get(crate::idx(file_index)) else {
-            return Vec::new();
-        };
-        let Some(range) = caller_range(&file.model, packed_id) else {
-            return Vec::new();
-        };
-        let mut found = Vec::new();
-        for packed in file.model.caller_ids[range].iter().copied() {
-            let Some(index) = self.symbol_position(file_index, packed) else {
-                continue;
-            };
-            if self.symbols.get(index).is_some_and(Symbol::is_function) {
-                found.push(index);
-            }
-        }
-        found
-    }
-
-    fn indexed_caller_indexes(&self, target_index: usize) -> &[usize] {
+    /// The project graph includes same-file calls. Reading packed edges
+    /// again here would resurrect targets superseded by module resolution.
+    fn caller_indexes(&self, target_index: usize) -> &[usize] {
         self.call_graph
-            .extra_callers
+            .callers
             .get(&target_index)
             .map_or(&[], Vec::as_slice)
     }
@@ -210,46 +178,13 @@ impl SymbolIndex {
     }
 
     fn callee_sites(&self, origin_index: usize) -> Vec<CallSite> {
-        let mut found = self.same_file_callee_indexes(origin_index);
-        for &callee in self.indexed_callee_indexes(origin_index) {
-            if !found.contains(&callee) {
-                found.push(callee);
-            }
-        }
-        found
-            .into_iter()
-            .filter(|index| self.symbols.get(*index).is_some())
-            .map(|index| self.site_of(index))
-            .collect()
-    }
-
-    fn same_file_callee_indexes(&self, origin_index: usize) -> Vec<usize> {
-        let Some((file_index, packed_id)) = self.origin.get(origin_index).copied() else {
-            return Vec::new();
-        };
-        let Some(file) = self.files.get(crate::idx(file_index)) else {
-            return Vec::new();
-        };
-        let Some(range) = callee_range(&file.model, packed_id) else {
-            return Vec::new();
-        };
-        let mut found = Vec::new();
-        for packed in file.model.callee_ids[range].iter().copied() {
-            let Some(index) = self.symbol_position(file_index, packed) else {
-                continue;
-            };
-            if self.symbols.get(index).is_some_and(Symbol::is_function) {
-                found.push(index);
-            }
-        }
-        found
-    }
-
-    fn indexed_callee_indexes(&self, origin_index: usize) -> &[usize] {
         self.call_graph
-            .extra_callees
+            .callees
             .get(&origin_index)
-            .map_or(&[], Vec::as_slice)
+            .into_iter()
+            .flatten()
+            .map(|&index| self.site_of(index))
+            .collect()
     }
 }
 
@@ -275,24 +210,5 @@ impl SymbolIndex {
             address: symbol.address.clone(),
             test: self.name_byte_is_test(symbol_index),
         }
-    }
-}
-
-fn caller_range(file: &PackedFile, packed_id: u32) -> Option<std::ops::Range<usize>> {
-    packed_range(&file.caller_range, &file.caller_ids, packed_id)
-}
-
-fn callee_range(file: &PackedFile, packed_id: u32) -> Option<std::ops::Range<usize>> {
-    packed_range(&file.callee_range, &file.callee_ids, packed_id)
-}
-
-fn packed_range(ranges: &[u32], ids: &[u32], packed_id: u32) -> Option<std::ops::Range<usize>> {
-    let slot = usize::try_from(packed_id).ok()?.checked_mul(2)?;
-    let start = usize::try_from(*ranges.get(slot)?).ok()?;
-    let end = usize::try_from(*ranges.get(slot + 1)?).ok()?;
-    if start <= end && end <= ids.len() {
-        Some(start..end)
-    } else {
-        None
     }
 }

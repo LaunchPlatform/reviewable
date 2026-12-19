@@ -1,4 +1,4 @@
-//! Background symbol index, rust-analyzer, CLI installer, and repository jobs.
+//! Background symbol index, language providers, CLI installer, and repository jobs.
 
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -392,92 +392,86 @@ fn run_trust_persist_worker(
     }
 }
 
-struct AnalysisJob<'a> {
-    root: &'a std::path::Path,
-    start_rust: bool,
-    start_swift: bool,
-    rust_files: &'a [(String, String)],
-    rust_queries: &'a [crate::symbols::AnalysisQuery],
-    swift_files: &'a [(String, String)],
-    swift_queries: &'a [crate::symbols::AnalysisQuery],
-    cancel: &'a AtomicBool,
-    tx: &'a mpsc::Sender<crate::ui::AnalysisUpdate>,
-    notify: &'a Arc<OnceLock<egui::Context>>,
-}
+/// Each provider publishes its own complete set as soon as it finishes.
+/// Results share the session cancellation token but never share link storage.
+fn run_trusted_analysis(
+    index: Arc<crate::symbols::SymbolIndex>,
+    swift_build: crate::analysis::providers::SwiftBuildDescription,
+    root: &std::path::Path,
+    oid: Option<&str>,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<crate::ui::AnalysisUpdate>,
+    notify: &OnceLock<egui::Context>,
+) -> String {
+    use crate::analysis::AnalysisOutcome;
+    use crate::ui::AnalysisUpdate;
 
-fn run_trusted_analysis(job: &AnalysisJob<'_>) -> crate::analysis::AnalysisOutcome {
-    let mut links = Vec::new();
-    let mut notes = Vec::new();
-    if job.start_rust {
-        match crate::analysis::index_with_rust_analyzer_with_progress(
-            job.root,
-            job.rust_files,
-            job.rust_queries,
-            job.cancel,
-            |progress| {
-                let _ = job.tx.send(crate::ui::AnalysisUpdate::Progress(progress));
-                wake_ui(job.notify);
-            },
-        ) {
-            crate::analysis::AnalysisOutcome::Ready(found) => links.extend(found),
-            crate::analysis::AnalysisOutcome::ReadyNote { links: found, note } => {
-                links.extend(found);
-                notes.push(note);
-            }
-            crate::analysis::AnalysisOutcome::Cancelled => {
-                return crate::analysis::AnalysisOutcome::Cancelled;
-            }
-            crate::analysis::AnalysisOutcome::Failed(message) => notes.push(message),
+    if cancel.load(Ordering::Relaxed) {
+        return String::new();
+    }
+    let providers = crate::analysis::providers::Provider::available(&index, swift_build);
+    let cumulative = std::sync::Mutex::new(index);
+    let run = |provider: &crate::analysis::providers::Provider| {
+        let outcome = provider.run(root, oid, cancel, |progress| {
+            let _ = tx.send(AnalysisUpdate::Progress(progress));
+            wake_ui(notify);
+        });
+        if cancel.load(Ordering::Relaxed) {
+            return None;
         }
-    }
-    if job.cancel.load(Ordering::Relaxed) {
-        return crate::analysis::AnalysisOutcome::Cancelled;
-    }
-    if job.start_swift {
-        match crate::sourcekit::index_with_sourcekit_with_progress(
-            job.root,
-            job.swift_files,
-            job.swift_queries,
-            job.cancel,
-            |progress| {
-                let _ = job.tx.send(crate::ui::AnalysisUpdate::Progress(progress));
-                wake_ui(job.notify);
-            },
-        ) {
-            crate::analysis::AnalysisOutcome::Ready(found) => links.extend(found),
-            crate::analysis::AnalysisOutcome::ReadyNote { links: found, note } => {
-                links.extend(found);
-                notes.push(note);
-            }
-            crate::analysis::AnalysisOutcome::Cancelled => {
-                return crate::analysis::AnalysisOutcome::Cancelled;
-            }
-            crate::analysis::AnalysisOutcome::Failed(message) => notes.push(message),
+        let (links, note) = match outcome {
+            AnalysisOutcome::Ready(found) => (found, None),
+            AnalysisOutcome::Cancelled => return None,
+            AnalysisOutcome::Failed(message) => (Vec::new(), Some(message)),
+        };
+        // Keep the rebuild and send in one critical section. The two
+        // servers can finish in either order, but the later publication
+        // must always contain the other provider's completed changes.
+        let Ok(mut guard) = cumulative.lock() else {
+            return Some("Name resolution stopped.".to_owned());
+        };
+        let index: &mut Arc<crate::symbols::SymbolIndex> = &mut guard;
+        if cancel.load(Ordering::Relaxed)
+            || (links.is_empty() && !index.has_semantic(provider.kind))
+        {
+            return note;
         }
-    }
-    if job.cancel.load(Ordering::Relaxed) {
-        return crate::analysis::AnalysisOutcome::Cancelled;
-    }
-    if notes.is_empty() {
-        crate::analysis::AnalysisOutcome::Ready(links)
-    } else if links.is_empty() {
-        crate::analysis::AnalysisOutcome::Failed(notes.join(" "))
-    } else {
-        crate::analysis::AnalysisOutcome::ReadyNote {
-            links,
-            note: notes.join(" "),
+        Arc::make_mut(index).replace_semantic_cancellable(provider.kind, links, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return None;
         }
+        let _ = tx.send(AnalysisUpdate::Provider {
+            root: root.to_path_buf(),
+            oid: oid.map(str::to_owned),
+            index: Arc::clone(index),
+        });
+        drop(guard);
+        wake_ui(notify);
+        note
+    };
+    if let [provider] = providers.as_slice() {
+        return run(provider).unwrap_or_default();
     }
-}
-
-fn apply_semantic_links(app: &mut crate::ui::ReviewApp, links: Vec<crate::symbols::SemanticLink>) {
-    if let Some(session) = &mut app.session
-        && session.index_oid().is_none()
-        && session.trust == crate::analysis::TrustChoice::Trusted
-    {
-        session.index.set_semantic(links);
-        crate::ui::explain::refresh_current(&mut session.explain, &session.index);
-    }
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = providers
+            .iter()
+            .map(|provider| {
+                std::thread::Builder::new()
+                    .name(provider.kind.server().to_owned())
+                    .spawn_scoped(scope, move || run(provider))
+            })
+            .collect();
+        workers
+            .into_iter()
+            .filter_map(|worker| match worker {
+                Ok(handle) => handle
+                    .join()
+                    .unwrap_or_else(|_| Some("Name resolution stopped.".to_owned())),
+                Err(error) => Some(format!("Could not resolve names: {error}")),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
 
 impl crate::ui::ReviewApp {
@@ -1085,16 +1079,17 @@ impl crate::ui::ReviewApp {
         if let Some(session) = &mut self.session {
             session.trust = choice;
         }
+        if choice == crate::analysis::TrustChoice::Trusted {
+            self.trust_restrictions.remove(&root);
+        } else {
+            self.trust_restrictions.insert(root.clone(), choice);
+        }
         self.enqueue_trust_persist(root, choice, dir);
         match choice {
             crate::analysis::TrustChoice::Trusted => self.maybe_start_analysis(),
             crate::analysis::TrustChoice::Syntax | crate::analysis::TrustChoice::Ask => {
                 self.cancel_analysis();
-                if let Some(session) = &mut self.session {
-                    session.index.clear_semantic();
-                    super::super::explain::refresh_current(&mut session.explain, &session.index);
-                }
-                self.analysis_note.clear();
+                self.restore_syntax_index();
             }
         }
     }
@@ -1225,61 +1220,68 @@ impl crate::ui::ReviewApp {
         self.analysis_note.clear();
     }
 
+    fn refresh_current_analysis(&mut self) {
+        if let Some(session) = &mut self.session {
+            crate::ui::explain::refresh_current(&mut session.explain, &session.index);
+        }
+        self.edge_cursor = None;
+        if self.hover.as_ref().and_then(|hover| hover.explain)
+            != Some(crate::ui::explain::ExplainPane::Before)
+        {
+            self.hover = None;
+        }
+    }
+
+    fn restore_syntax_index(&mut self) {
+        if let Some(session) = &mut self.session
+            && let Some(syntax) = session.syntax_index.take()
+        {
+            session.index = syntax;
+            self.refresh_current_analysis();
+        }
+    }
+
     pub(super) fn maybe_start_analysis(&mut self) {
         let ready = self.session.as_ref().is_some_and(|session| {
-            session.trust == crate::analysis::TrustChoice::Trusted
-                && session.index_ready
-                && session.index_oid().is_none()
+            session.trust == crate::analysis::TrustChoice::Trusted && session.index_ready
         });
         if !ready || self.analysis_wait.is_some() {
             return;
         }
+        // A provider that becomes unavailable must not retain its old links.
+        self.restore_syntax_index();
+        self.analysis_note.clear();
         let Some(session) = &self.session else {
             return;
         };
-        let rust_queries = session.index.semantic_queries().to_vec();
-        let rust_files = session.index.rust_sources();
-        let swift_queries = session.index.swift_queries().to_vec();
-        let start_rust = !rust_files.is_empty();
-        let start_swift = session.swift_build_description
-            == crate::ui::trust::SwiftBuildDescription::Present
-            && session.index.has_swift_sources();
-        if !start_rust && !start_swift {
+        let swift_build = session.swift_build_description;
+        let Some(first) = crate::analysis::providers::Provider::first(&session.index, swift_build)
+        else {
             return;
-        }
-        let swift_files = if start_swift {
-            session.index.swift_sources()
-        } else {
-            Vec::new()
         };
+        let index = Arc::clone(&session.index);
+        let initial = format!("Finding {}…", first.server());
+        let oid = session.index_oid().map(str::to_owned);
         let root = session.root.clone();
         self.analysis_generation = self.analysis_generation.saturating_add(1);
         let generation = self.analysis_generation;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
-        let initial = if start_rust {
-            "Finding rust-analyzer…"
-        } else {
-            "Finding sourcekit-lsp…"
-        };
-        initial.clone_into(&mut self.analysis_note);
+        self.analysis_note.clone_from(&initial);
         let (tx, rx) = mpsc::channel();
         let notify = Arc::clone(&self.repaint_ctx);
         match std::thread::Builder::new()
             .name("reviewable-analysis".to_owned())
             .spawn(move || {
-                let outcome = run_trusted_analysis(&AnalysisJob {
-                    root: &root,
-                    start_rust,
-                    start_swift,
-                    rust_files: &rust_files,
-                    rust_queries: &rust_queries,
-                    swift_files: &swift_files,
-                    swift_queries: &swift_queries,
-                    cancel: &worker_cancel,
-                    tx: &tx,
-                    notify: &notify,
-                });
+                let outcome = run_trusted_analysis(
+                    index,
+                    swift_build,
+                    &root,
+                    oid.as_deref(),
+                    &worker_cancel,
+                    &tx,
+                    &notify,
+                );
                 let _ = tx.send(crate::ui::AnalysisUpdate::Done(outcome));
                 wake_ui(&notify);
             }) {
@@ -1287,7 +1289,7 @@ impl crate::ui::ReviewApp {
                 self.analysis_wait = Some(crate::ui::AnalysisWait {
                     generation,
                     started_at: std::time::Instant::now(),
-                    detail: initial.to_owned(),
+                    detail: initial,
                     fraction: None,
                     cancel,
                     rx,
@@ -1320,6 +1322,17 @@ impl crate::ui::ReviewApp {
             wait.generation
         };
 
+        if generation != self.analysis_generation
+            || !self.session.as_ref().is_some_and(|session| {
+                session.trust == crate::analysis::TrustChoice::Trusted && session.index_ready
+            })
+        {
+            if let Some(wait) = self.analysis_wait.take() {
+                wait.cancel.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+
         for update in updates {
             match update {
                 crate::ui::AnalysisUpdate::Progress(progress) => {
@@ -1332,27 +1345,21 @@ impl crate::ui::ReviewApp {
                         wait.fraction = fraction;
                     }
                 }
-                crate::ui::AnalysisUpdate::Done(outcome) => {
+                crate::ui::AnalysisUpdate::Provider { root, oid, index } => {
+                    if let Some(session) = &mut self.session
+                        && session.root == root
+                        && session.index_oid() == oid.as_deref()
+                    {
+                        if session.syntax_index.is_none() {
+                            session.syntax_index = Some(Arc::clone(&session.index));
+                        }
+                        session.index = index;
+                        self.refresh_current_analysis();
+                    }
+                }
+                crate::ui::AnalysisUpdate::Done(note) => {
                     self.analysis_wait = None;
-                    if generation != self.analysis_generation {
-                        return;
-                    }
-                    match outcome {
-                        crate::analysis::AnalysisOutcome::Ready(links) => {
-                            apply_semantic_links(self, links);
-                            self.analysis_note.clear();
-                        }
-                        crate::analysis::AnalysisOutcome::ReadyNote { links, note } => {
-                            apply_semantic_links(self, links);
-                            self.analysis_note = note;
-                        }
-                        crate::analysis::AnalysisOutcome::Cancelled => {
-                            self.analysis_note.clear();
-                        }
-                        crate::analysis::AnalysisOutcome::Failed(message) => {
-                            self.analysis_note = message;
-                        }
-                    }
+                    self.analysis_note = note;
                     ctx.request_repaint();
                     return;
                 }
@@ -1410,7 +1417,7 @@ impl crate::ui::ReviewApp {
                 }
                 crate::ui::IndexUpdate::Current(index) => {
                     if let Some(session) = &mut self.session {
-                        session.index = *index;
+                        session.index = Arc::from(index);
                         session.index_ready = true;
                         self.maybe_start_analysis();
                     }
@@ -1440,7 +1447,7 @@ impl crate::ui::ReviewApp {
                                     .to_owned(),
                             );
                         } else {
-                            session.index = *index;
+                            session.index = Arc::from(index);
                             session.index_ready = true;
                             self.maybe_start_analysis();
                         }
@@ -2043,7 +2050,6 @@ mod tests {
         use std::sync::atomic::Ordering;
         use std::sync::mpsc;
 
-        use crate::analysis::AnalysisOutcome;
         use crate::analysis::TrustChoice;
         use crate::symbols::SymbolIndex;
         use crate::ui::AnalysisUpdate;
@@ -2073,10 +2079,8 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             rx,
         });
-        tx.send(AnalysisUpdate::Done(AnalysisOutcome::Failed(
-            "stale failure".to_owned(),
-        )))
-        .unwrap();
+        tx.send(AnalysisUpdate::Done("stale failure".to_owned()))
+            .unwrap();
         app.poll_analysis(&ctx);
         assert!(app.analysis_wait.is_none());
         assert!(
@@ -2107,6 +2111,163 @@ mod tests {
             TrustChoice::Trusted,
             "cancelling in-flight analysis must not forcibly demote TrustChoice to Syntax"
         );
+    }
+
+    #[test]
+    fn concurrent_provider_restarts_publish_cumulative_immutable_indexes() {
+        use std::sync::OnceLock;
+        use std::sync::mpsc;
+
+        use crate::analysis::AnalyzerKind;
+        use crate::analysis::providers::SwiftBuildDescription;
+        use crate::ui::AnalysisUpdate;
+
+        let dir = TempDir::with_files(
+            "provider-cumulative",
+            &[
+                ("lib.rs", "fn ping() {}\nfn call() { ping(); }\n"),
+                ("main.swift", "func ping() {}\nping()\n"),
+            ],
+        );
+        let mut index = crate::symbols::index_repo(&dir);
+        for (kind, file, start) in [
+            (AnalyzerKind::Rust, "lib.rs", 25),
+            (AnalyzerKind::Swift, "main.swift", 15),
+        ] {
+            index.replace_semantic(
+                kind,
+                vec![crate::symbols::SemanticLink {
+                    file: file.to_owned(),
+                    start,
+                    end: start + 4,
+                    target_file: file.to_owned(),
+                    target_line: 1,
+                    target_name: "ping".to_owned(),
+                }],
+            );
+            // Both checks fail before any real server can run.
+            dir.write(file, "// changed\n");
+        }
+        let original = Arc::new(index);
+        let (tx, rx) = mpsc::channel();
+        super::run_trusted_analysis(
+            Arc::clone(&original),
+            SwiftBuildDescription::Present,
+            &dir,
+            None,
+            &AtomicBool::new(false),
+            &tx,
+            &OnceLock::new(),
+        );
+        let count = |index: &crate::symbols::SymbolIndex| {
+            [AnalyzerKind::Rust, AnalyzerKind::Swift]
+                .into_iter()
+                .filter(|kind| index.has_semantic(*kind))
+                .count()
+        };
+        assert_eq!(count(&original), 2);
+        let publications = rx
+            .try_iter()
+            .filter_map(|update| match update {
+                AnalysisUpdate::Provider { index, .. } => Some(count(&index)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(publications, [1, 0]);
+    }
+
+    #[test]
+    fn provider_updates_match_the_snapshot_and_stop_on_trust_revocation() {
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc;
+
+        use crate::analysis::AnalyzerKind;
+        use crate::analysis::TrustChoice;
+        use crate::ui::AnalysisUpdate;
+        use crate::ui::AnalysisWait;
+        use crate::ui::ReviewApp;
+
+        let text = "func ping() {}\nping()\n";
+        let dir = TempDir::with_files("provider-generation", &[("main.swift", text)]);
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            crate::symbols::index_repo(&dir),
+            "main.swift",
+            text,
+        );
+        session.trust = TrustChoice::Trusted;
+        app.session = Some(session);
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        app.analysis_wait = Some(AnalysisWait {
+            generation: app.analysis_generation,
+            started_at: std::time::Instant::now(),
+            detail: String::new(),
+            fraction: None,
+            cancel: Arc::clone(&cancel),
+            rx,
+        });
+        let syntax = Arc::clone(&app.session.as_ref().expect("session").index);
+        let mut enriched = Arc::clone(&syntax);
+        Arc::make_mut(&mut enriched).replace_semantic(
+            AnalyzerKind::Swift,
+            vec![crate::symbols::SemanticLink {
+                file: "main.swift".to_owned(),
+                start: 15,
+                end: 19,
+                target_file: "main.swift".to_owned(),
+                target_line: 1,
+                target_name: "ping".to_owned(),
+            }],
+        );
+        let update = |oid| AnalysisUpdate::Provider {
+            root: dir.to_path_buf(),
+            oid,
+            index: Arc::clone(&enriched),
+        };
+        let linked = |app: &ReviewApp| {
+            app.session
+                .as_ref()
+                .expect("session")
+                .index
+                .has_swift_links()
+        };
+        tx.send(update(Some("abc".to_owned()))).unwrap();
+        app.poll_analysis(&ctx);
+        assert!(!linked(&app), "a commit cannot enrich the worktree");
+        tx.send(update(None)).unwrap();
+        app.poll_analysis(&ctx);
+        assert!(linked(&app));
+        let cursor = app.cursor_pinned("ping", "main.swift", 1, None);
+        assert!(cursor.best.is_some());
+        let panes = &mut app.session.as_mut().unwrap().explain;
+        panes.current = Some(cursor);
+        panes.before = Some(crate::ui::fixtures::cursor_named("old"));
+        app.edge_cursor = Some(crate::ui::EdgeCursor {
+            from: "caller".to_owned(),
+            to: "ping".to_owned(),
+            next: 1,
+        });
+        app.before_edge.clone_from(&app.edge_cursor);
+        tx.send(update(None)).unwrap();
+        app.choose_trust_in(TrustChoice::Syntax, Some(dir.join("trust")));
+        app.poll_analysis(&ctx);
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(Arc::ptr_eq(
+            &syntax,
+            &app.session.as_ref().expect("session").index
+        ));
+        assert!(
+            !linked(&app),
+            "revocation discards queued and applied links"
+        );
+        let panes = &app.session.as_ref().unwrap().explain;
+        assert!(panes.current.is_none());
+        assert!(panes.before.is_some());
+        assert!(app.edge_cursor.is_none());
+        assert!(app.before_edge.is_some());
     }
 
     #[test]
@@ -2432,8 +2593,16 @@ mod tests {
         session.trust = TrustChoice::Trusted;
         session.index_ready = true;
         session.swift_build_description = crate::ui::trust::SwiftBuildDescription::Absent;
+        // The previous run had a provider. A restart without one must
+        // return to the original syntax snapshot even if no worker starts.
+        let syntax = Arc::clone(&session.index);
+        session.syntax_index = Some(Arc::clone(&syntax));
+        session.index = Arc::new((*syntax).clone());
         app.session = Some(session);
         app.maybe_start_analysis();
+        let session = app.session.as_ref().unwrap();
+        assert!(Arc::ptr_eq(&syntax, &session.index));
+        assert!(session.syntax_index.is_none());
         assert!(app.analysis_wait.is_none());
         assert!(
             !app.analysis_note.contains("sourcekit-lsp"),

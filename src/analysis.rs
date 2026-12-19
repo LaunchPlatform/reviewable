@@ -8,6 +8,8 @@
 //! that process is never the review window. A trusted Swift package starts
 //! SourceKit-LSP on the same choice; that server is looked up on the host.
 
+pub(crate) mod providers;
+
 use std::fmt::Write as _;
 use std::fs;
 use std::io::BufRead;
@@ -56,7 +58,7 @@ pub(crate) enum AnalysisStage {
 }
 
 /// Which language server a progress snapshot belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum AnalyzerKind {
     Rust,
     Swift,
@@ -74,10 +76,6 @@ pub(crate) struct AnalysisProgress {
 #[derive(Debug)]
 pub(crate) enum AnalysisOutcome {
     Ready(Vec<SemanticLink>),
-    ReadyNote {
-        links: Vec<SemanticLink>,
-        note: String,
-    },
     Cancelled,
     Failed(String),
 }
@@ -929,43 +927,32 @@ pub(crate) fn lsp_position(source: &str, byte: u32) -> (u32, u32) {
     (line, u32::try_from(col).unwrap_or(u32::MAX))
 }
 
+/// Both analyzers require one unambiguous definition. Check cardinality
+/// before projecting to a line, since two declarations can share a line.
 pub(crate) fn first_location(result: Option<&Value>, root: &Path) -> Option<(String, u32)> {
-    let result = result?;
-    if result.is_null() {
+    let item = match result? {
+        Value::Array(items) => {
+            let [only] = items.as_slice() else {
+                return None;
+            };
+            only
+        }
+        single => single,
+    };
+    let uri = item
+        .get("uri")
+        .or_else(|| item.get("targetUri"))?
+        .as_str()?;
+    let range = item
+        .get("range")
+        .or_else(|| item.get("targetSelectionRange"))
+        .or_else(|| item.get("targetRange"))?;
+    let line = u32::try_from(range.pointer("/start/line")?.as_u64()?).ok()?;
+    let path = rel_under(root, uri)?;
+    if !crate::worktree::safe_rel(&path) {
         return None;
     }
-    let items: Vec<&Value> = if let Some(list) = result.as_array() {
-        list.iter().collect()
-    } else {
-        vec![result]
-    };
-    for item in items {
-        let Some(uri) = item
-            .get("uri")
-            .or_else(|| item.get("targetUri"))
-            .and_then(Value::as_str)
-        else {
-            continue;
-        };
-        let Some(range) = item
-            .get("range")
-            .or_else(|| item.get("targetSelectionRange"))
-            .or_else(|| item.get("targetRange"))
-        else {
-            continue;
-        };
-        let Some(line) = range.pointer("/start/line").and_then(Value::as_u64) else {
-            continue;
-        };
-        let Some(rel) = rel_under(root, uri) else {
-            continue;
-        };
-        let Some(target_line) = u32::try_from(line).ok() else {
-            continue;
-        };
-        return Some((rel, target_line.saturating_add(1)));
-    }
-    None
+    Some((path, line.checked_add(1)?))
 }
 
 fn rel_under(root: &Path, uri: &str) -> Option<String> {
@@ -1238,6 +1225,37 @@ stack backtrace:
             "range": { "start": { "line": 3, "character": 0 }, "end": { "line": 3, "character": 1 } }
         });
         assert!(first_location(Some(&outside), &root).is_none());
+    }
+
+    #[test]
+    fn rust_and_swift_definition_arrays_must_be_unambiguous() {
+        let root = crate::test_support::TempDir::new("loc-overloads");
+        for extension in ["rs", "swift"] {
+            let file = format!("src/main.{extension}");
+            let uri = super::file_uri(&root.join(&file)).unwrap();
+            let other = super::file_uri(&root.join(format!("src/other.{extension}"))).unwrap();
+            let location = |uri: &str, column| {
+                json!({
+                    "uri": uri,
+                    "range": {"start": {"line": 1, "character": column}}
+                })
+            };
+            let first = location(&uri, 3);
+            assert_eq!(
+                first_location(Some(&json!([first])), &root),
+                Some((file, 2))
+            );
+            for second in [location(&uri, 12), location(&other, 3)] {
+                assert!(first_location(Some(&json!([first, second])), &root).is_none());
+            }
+            let link = |uri: &str| {
+                json!({
+                    "targetUri": uri,
+                    "targetSelectionRange": {"start": {"line": 0, "character": 0}}
+                })
+            };
+            assert!(first_location(Some(&json!([link(&uri), link(&other)])), &root).is_none());
+        }
     }
 
     #[test]

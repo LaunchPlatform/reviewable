@@ -460,6 +460,9 @@ fn site_target(
     if let Some(target) = maps.qualifiers.get(&(path, site.start)) {
         return Some(*target);
     }
+    if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
+        return maps.calls.get(&(path, site.start)).copied();
+    }
     if site.target != NONE {
         let position = index.symbol_position(file_id, site.target);
         let kept = site.ref_kind != REF_TYPE
@@ -474,9 +477,6 @@ fn site_target(
         .model
         .strings
         .get(crate::idx(site.name))?;
-    if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
-        return maps.calls.get(&(path, site.start)).copied();
-    }
     let file = index.files.get(crate::idx(file_id))?;
     if matches!(site.ref_kind, REF_READ | REF_WRITE) {
         if span_hit(&file.model.field_spans, site.start) {

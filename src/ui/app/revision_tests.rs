@@ -270,7 +270,7 @@ fn reopening_a_worktree_file_reindexes_even_if_the_use_line_is_identical() {
     dir.write("lib.rs", original);
     let incompatible = crate::symbols::index_repo(&dir);
     assert!(session.worktree_changed(&incompatible));
-    session.index = incompatible;
+    session.index = std::sync::Arc::new(incompatible);
     assert!(session.index_for(ExplainPane::Current).is_none());
 }
 

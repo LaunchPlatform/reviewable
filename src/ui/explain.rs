@@ -297,6 +297,9 @@ pub(super) fn place_references(panes: &mut ExplainPanes, pane: ExplainPane, list
 /// Checkout-backed providers only enrich the current index. Preserve the
 /// independent inspection of the original side.
 pub(super) fn refresh_current(panes: &mut ExplainPanes, index: &crate::symbols::SymbolIndex) {
+    // CursorInfo stores resolved declarations, but not the original query
+    // coordinates needed to recompute them under different provider links.
+    panes.current = None;
     if let Some(list) = &panes.current_refs
         && !list.address.is_empty()
     {

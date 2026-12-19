@@ -86,7 +86,12 @@ impl RevisionSources<'_> {
         self.entries.insert(path.to_owned(), entry);
     }
 
-    fn list_cli(&mut self, eligible: impl Fn(&str) -> bool, limit: usize) -> Result<(), GitError> {
+    fn list_cli(
+        &mut self,
+        skip_dir: fn(&str) -> bool,
+        eligible: impl Fn(&str) -> bool,
+        limit: usize,
+    ) -> Result<(), GitError> {
         self.entries.clear();
         self.truncated = false;
         let (root, oid, cancel) = (self.root, self.oid, self.cancel);
@@ -105,6 +110,27 @@ pub(crate) fn revision_sources<'a>(
     include: impl Fn(&str) -> bool,
     limit: usize,
     cancel: &'a AtomicBool,
+) -> Result<RevisionSources<'a>, GitError> {
+    list_sources(root, oid, include, limit, cancel, skip_dir)
+}
+
+pub(crate) fn provider_sources<'a>(
+    root: &'a Path,
+    oid: &'a str,
+    include: impl Fn(&str) -> bool,
+    limit: usize,
+    cancel: &'a AtomicBool,
+) -> Result<RevisionSources<'a>, GitError> {
+    list_sources(root, oid, include, limit, cancel, |_| false)
+}
+
+fn list_sources<'a>(
+    root: &'a Path,
+    oid: &'a str,
+    include: impl Fn(&str) -> bool,
+    limit: usize,
+    cancel: &'a AtomicBool,
+    skip_dir: fn(&str) -> bool,
 ) -> Result<RevisionSources<'a>, GitError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(GitError::Cancelled);
@@ -136,7 +162,7 @@ pub(crate) fn revision_sources<'a>(
     }) {
         Ok(repo) => files.repo = Some(repo),
         Err(GitError::Cancelled) => return Err(GitError::Cancelled),
-        Err(_) => files.list_cli(eligible, limit)?,
+        Err(_) => files.list_cli(skip_dir, eligible, limit)?,
     }
     Ok(files)
 }
@@ -174,7 +200,9 @@ mod tests {
         );
         for pass in 0..2 {
             if pass == 1 {
-                files.list_cli(|_| true, 2).unwrap();
+                files
+                    .list_cli(crate::worktree::skip_dir, |_| true, 2)
+                    .unwrap();
                 assert_eq!(
                     files.paths().collect::<Vec<_>>(),
                     ["big.rs", "src/with space.rs"]
@@ -213,13 +241,15 @@ mod tests {
         let mut files = revision_sources(&dir, &oid, |_| true, 2, &cancel).unwrap();
         assert!(files.truncated);
         assert_eq!(files.paths().collect::<Vec<_>>(), ["a/sub.rs", "b.rs"]);
-        files.list_cli(|_| true, 2).unwrap();
+        files
+            .list_cli(crate::worktree::skip_dir, |_| true, 2)
+            .unwrap();
         assert!(files.truncated);
         assert_eq!(files.paths().collect::<Vec<_>>(), ["a/sub.rs", "b.rs"]);
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(files.read("b.rs").is_none());
         assert!(matches!(
-            files.list_cli(|_| true, 2),
+            files.list_cli(crate::worktree::skip_dir, |_| true, 2),
             Err(super::GitError::Cancelled)
         ));
     }

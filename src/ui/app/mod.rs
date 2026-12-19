@@ -185,6 +185,7 @@ impl super::ReviewApp {
             trust_worker: None,
             trust_generation: 0,
             trust_pending: None,
+            trust_restrictions: std::collections::HashMap::new(),
             #[cfg(test)]
             trust_dir_override: None,
             progress_show_delay: PROGRESS_SHOW_DELAY,

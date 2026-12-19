@@ -106,14 +106,18 @@ Swift and Rust can request semantic enrichment of the current index.
 Trust permits execution. It does not establish compatibility or readiness.
 The provider worker checks indexed sources for its language and known build
 inputs such as Cargo.lock and Package.resolved against the checkout before
-and after a successful run. External dependencies and transitive build state
-remain outside this check. Only a unique indexed declaration matching the
+and after a successful run. Tracked language inputs under skipped directories
+in the review or checkout commit disable the affected provider. Untracked
+files in skipped directories, external dependencies and transitive build
+state remain outside this check. Only a unique indexed declaration matching the
 target path, name and line can receive a link. Same-line overloads may
 remain unresolved. A missing, incompatible, cancelled or untrusted
 provider leaves syntax available. Rust and Swift can finish independently.
 Each publication replaces the provider's own links, including empty results.
 The session generation, root, active revision and trust guard installation.
-Switching to syntax only cancels the analysis and clears semantic links.
+Switching to syntax only cancels analysis and clears semantic links, the
+current cursor target and transient hover actions. A pending refresh cannot
+restore a trust grant revoked while the repository was opening.
 The original pane uses syntax. Reviewable does not prepare or execute a
 historical Swift package to answer a query.
 
