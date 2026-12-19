@@ -1362,7 +1362,7 @@ fn shell_single_quote(value: &str) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn install_to_path(
     target: &LaunchTarget,
     install_path: &Path,
@@ -1497,7 +1497,7 @@ fn write_launcher_direct(parent: &Path, install_path: &Path, script: &str) -> io
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn uninstall_at_path(install_path: &Path) -> Result<(), CliError> {
     let cancel = AtomicBool::new(false);
     match uninstall_at_path_cancellable(install_path, &cancel) {
@@ -1844,27 +1844,36 @@ fn cleanup_windows_user_path(_install_path: &Path, _cancel: &AtomicBool) {}
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::ffi::OsStr;
+    #[cfg(unix)]
     use std::fs;
     use std::path::Path;
     use std::path::PathBuf;
 
+    #[cfg(unix)]
     use super::COMMAND_NAME;
     use super::CliError;
+    #[cfg(unix)]
     use super::CliStatus;
     use super::LaunchTarget;
+    #[cfg(unix)]
     use super::PathMembership;
     use super::StartupAction;
     use super::applescript_string_escape;
     use super::detect_macos_app_bundle;
+    #[cfg(unix)]
     use super::inspect_with;
+    #[cfg(unix)]
     use super::install_to_path;
     use super::parse_managed_target;
     use super::parse_startup_args;
     use super::render_unix_script;
+    #[cfg(unix)]
     use super::render_windows_posix_script;
     use super::render_windows_script;
     use super::shell_single_quote;
+    #[cfg(unix)]
     use super::uninstall_at_path;
 
     #[test]
