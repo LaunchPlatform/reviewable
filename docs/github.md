@@ -1,0 +1,47 @@
+# Connect GitHub to Reviewable
+
+Reviewable connects one GitHub.com account on this computer. Local review works offline and requires no account. The connection reads your profile and lists the repositories available to both you and the installed app. It does not upload local files or notes, change Git credentials, or perform pull request operations.
+
+## Sign in and select repositories
+
+1. Click **GitHub** in the bottom bar, or use Ctrl+Shift+P (Cmd+Shift+P on macOS) and choose **Connect GitHub**.
+   This opens **GitHub connection** in your current tab. Use Back and Forward to revisit pages. Ctrl/Cmd-click or middle-click the status button, or press Ctrl/Cmd+Enter in the command panel, to open a new tab.
+2. Choose **Continue with GitHub**. Click **Copy code and open GitHub**.
+3. On [github.com/login/device](https://github.com/login/device), paste only the code you just requested in Reviewable. Check the account and app name before authorizing. Never enter a code sent by another person.
+4. Return to Reviewable. Check the displayed username. Previously accessible repositories appear automatically.
+5. To add access, choose **Select repositories**. On GitHub select the personal account or organization, **Only select repositories**, then the repositories to share. Click **Install** or **Request**. An organization owner may need to approve the request. For organizations using SAML, establish an active SSO session before authorizing.
+6. Return to Reviewable and check the list. Choose **Refresh access** after any later approval. You can leave the page and continue reviewing locally even if no repositories are available.
+
+Switching tabs keeps sign-in active. **Cancel sign-in** stops it, as does leaving or closing the last GitHub page. Going Forward afterward shows the current account state and never replays a code.
+
+Click your username to manage access or disconnect. **Disconnect GitHub** removes credentials on this computer. To revoke authorization across devices, visit [Authorized GitHub Apps](https://github.com/settings/apps/authorizations). To change repository selection use [Installed GitHub Apps](https://github.com/settings/installations) or the organization's installation settings. Uninstalling an organization app can affect other users.
+
+Credentials are stored in macOS Keychain, Windows Credential Manager or a Linux Secret Service keyring. If the keyring is unavailable, unlock it and retry or sign in for this session only. Existing inaccessible keyring entries may remain until you unlock the keyring. Tokens normally last eight hours. Reviewable renews them five minutes before expiration and replaces the stored pair together. Expired refresh tokens or revoked authorization require signing in again.
+
+## Configure the GitHub App
+
+The desktop build defaults to [Reviewable Desktop](https://github.com/apps/reviewable-desktop), client ID `Iv23lij7TgUth01kCtr0`. An app manager should verify the settings below. A separate registration is useful for development.
+
+1. Open [LaunchPlatform's GitHub Apps settings](https://github.com/organizations/LaunchPlatform/settings/apps). Edit **Reviewable Desktop**. For a separate development app, click **New GitHub App** and choose a unique name such as **Reviewable Desktop Dev**.
+2. Set the homepage to `https://github.com/LaunchPlatform/reviewable`. Describe the app as a desktop code review tool.
+3. Under user authorization, enable **Device Flow** and keep user token expiration enabled. Leave **Request user authorization (OAuth) during installation** unchecked. Leave callback and setup URLs empty and redirect on update disabled.
+4. Disable **Active** under Webhook. No webhook endpoint, event subscriptions, private key, or client secret are needed.
+5. Under repository permissions keep the mandatory **Metadata** permission at **Read-only**. Leave all other repository, organization and account permissions at **No access**.
+6. For the public app select **Any account** under installation availability. Save changes or click **Create GitHub App**. Marketplace publication is optional.
+7. For a development build, copy the public **Client ID** (different from App ID) and slug from the app page URL. Set both at build time. Each client ID has its own keyring entry.
+
+```sh
+REVIEWABLE_GITHUB_CLIENT_ID='<development-client-id>' \
+REVIEWABLE_GITHUB_APP_SLUG='<development-slug>' \
+cargo run --locked --bin reviewable
+```
+
+GitHub's [device flow](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token) supports desktop authorization and [refresh](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens) without embedding a client secret. The app uses GitHub's user access token, checks the numeric user ID, and reads `/user/installations` and `/user/installations/{id}/repositories` with pagination. A successful login alone does not grant access to private repositories.
+
+## Live verification
+
+Repeat on Windows, macOS, and Linux with a test account. Start signed out, cancel one code, deny another, then authorize. Select one private test repository and leave a second unselected. Verify only the first appears. Restart and verify the account is restored. Change selection, return to Reviewable and confirm the list updates. Repeat with an organization requiring approval. Disconnect, restart and verify the account stays signed out and the shared installation remains. Test offline local review and a locked keyring separately.
+
+## Later permissions
+
+Before shipping PR support, request **Pull requests** read for PRs and review comments, then write for posting inline comments, reviews and PR conversation comments. Direct merges require **Contents** write and remain subject to user permissions and repository rules. Plan for existing installations to approve permission increases. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).

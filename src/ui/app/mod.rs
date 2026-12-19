@@ -110,13 +110,10 @@ impl super::ReviewApp {
             picker_wait: None,
             picker_generation: 0,
             about: super::AboutState::Closed,
+            github: github::Connection::default(),
             cli_dialog: None,
             cli_wait: None,
             cli_generation: 0,
-            github_dialog: None,
-            github_wait: None,
-            github_generation: 0,
-            github_store: github::default_store(),
             git_wait: None,
             git_generation: 0,
             git_status: None,
@@ -240,9 +237,6 @@ impl super::ReviewApp {
                 .clicked()
             {
                 self.toggle_command_panel(ui.ctx(), super::command_panel::PanelMode::Files);
-            }
-            if ui.button("GitHub").clicked() {
-                cmds.push(Cmd::GitHub(super::GitHubAction::Open));
             }
             if ui
                 .button("CLI")
@@ -477,6 +471,9 @@ impl super::ReviewApp {
             },
             |ui| {
                 if let Some(cmd) = events::version_badge(ui) {
+                    right_cmds.push(cmd);
+                }
+                if let Some(cmd) = events::github_badge(ui, &self.github.view) {
                     right_cmds.push(cmd);
                 }
                 if let Some(progress) = &active_progress {
@@ -1109,7 +1106,12 @@ impl super::ReviewApp {
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
     ) -> Option<super::IdentHit> {
-        let explain = self.explain_column();
+        let page = self.internal_page();
+        let explain = if page.is_some() {
+            layout::ExplainColumn::Collapsed
+        } else {
+            self.explain_column()
+        };
         let zen_fullscreen = self.is_zen_fullscreen();
         let widths = if zen_fullscreen {
             layout::zen_fullscreen_widths(area.width(), self.explain_width, explain)
@@ -1148,6 +1150,31 @@ impl super::ReviewApp {
                 }
                 self.global_search.input_focused = focus.search_input_focused;
             });
+        }
+        if let Some(page) = page {
+            self.explain_handle_x = None;
+            let mut content = rects.center;
+            content.set_right(area.right());
+            if !zen_fullscreen {
+                ui.painter().vline(
+                    rects.left.right(),
+                    area.y_range(),
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+                if let Some(x) =
+                    column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
+                {
+                    self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+                }
+            }
+            column_ui(ui, content, "col-center", |ui| {
+                events::tab_bar(ui, &self.tabs, cmds);
+                ui.push_id(self.tabs.active().id, |ui| {
+                    events::internal_page(ui, page, &self.github.view, cmds);
+                });
+            });
+            ui.advance_cursor_after_rect(area);
+            return None;
         }
         let (hit, editor_symbol) =
             self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds);
@@ -1364,6 +1391,32 @@ impl super::ReviewApp {
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
     ) {
+        if self.internal_page().is_none() {
+            self.finish_code_interactions(ui, hit, open_path, cmds);
+        }
+        events::folder_picker(ui, self.picker.as_ref(), self.picker_wait.as_ref(), cmds);
+        events::cli_install(ui, self.cli_dialog.as_ref(), self.cli_wait.as_ref(), cmds);
+        if self.about == super::AboutState::Open {
+            events::about_window(ui, cmds);
+        }
+        if self.note_flags.open {
+            events::notes_window(ui, &self.notes, cmds);
+        }
+        self.handle_drag_and_drop(ui, cmds);
+        self.apply_menu(cmds);
+        self.handle_history_shortcuts(ui.ctx(), cmds);
+        if self.jump.is_some() || !cmds.is_empty() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn finish_code_interactions(
+        &mut self,
+        ui: &mut egui::Ui,
+        hit: Option<&super::IdentHit>,
+        open_path: Option<&str>,
+        cmds: &mut Vec<Cmd>,
+    ) {
         if let Some(icon) = self.find.hover_cursor() {
             ui.ctx().set_cursor_icon(icon);
         }
@@ -1415,36 +1468,8 @@ impl super::ReviewApp {
             super::text_view::DragState::Idle
         };
         self.update_hover_toolbar(ui, pointer, hit, drag, cmds);
-        events::folder_picker(ui, self.picker.as_ref(), self.picker_wait.as_ref(), cmds);
-        events::cli_install(ui, self.cli_dialog.as_ref(), self.cli_wait.as_ref(), cmds);
-        let github_path = self.tabs.active().view.path.clone();
-        let github_line = self.tabs.active().view.line;
-        let github_busy = if self.github_wait.is_some() {
-            super::github::Busy::Working
-        } else {
-            super::github::Busy::Idle
-        };
-        let github_detail = self.github_wait.as_ref().map(|wait| wait.detail.clone());
-        events::github_window(
-            ui,
-            self.github_dialog.as_mut(),
-            github_busy,
-            github_detail.as_deref(),
-            github_path.as_str(),
-            github_line,
-            cmds,
-        );
-        if self.about == super::AboutState::Open {
-            events::about_window(ui, cmds);
-        }
-        if self.note_flags.open {
-            events::notes_window(ui, &self.notes, cmds);
-        }
-        self.handle_drag_and_drop(ui, cmds);
-        self.apply_menu(cmds);
-        self.handle_history_shortcuts(ui.ctx(), cmds);
         self.copy_selection(ui.ctx());
-        if dragging || self.jump.is_some() || !cmds.is_empty() {
+        if dragging {
             ui.ctx().request_repaint();
         }
     }
@@ -1591,7 +1616,6 @@ impl super::ReviewApp {
         self.poll_minimap(ctx);
         self.poll_git(ctx);
         self.poll_cli(ctx);
-        self.poll_github(ctx);
         self.poll_commits(ctx);
         self.poll_branch_stats(ctx);
     }
@@ -1602,6 +1626,9 @@ impl super::ReviewApp {
         // before in-file Find and before any widget paints so egui's Tab focus traversal
         // never moves focus into inputs while Zen mode is active.
         self.take_nav_shortcuts(ctx, &mut cmds);
+        if self.internal_page().is_some() {
+            return cmds;
+        }
         // Apply the key before the composer and the map paint, so Tab changes both this frame.
         let mut later = Vec::new();
         for cmd in cmds {
@@ -1699,8 +1726,18 @@ impl super::ReviewApp {
         {
             self.nav.clear_visual_lines();
         }
-        self.paint_nav_map(ui, area, &mut cmds);
+        if self.internal_page().is_none() {
+            self.paint_nav_map(ui, area, &mut cmds);
+        }
         self.paint_command_panel(ui, &mut cmds);
+        self.apply_frame_commands(ui, cmds);
+        self.schedule_pending_progress_repaints(ui.ctx());
+        self.sync_zen_fullscreen_viewport(ui.ctx());
+        self.sync_tab();
+        self.github.sync_pages(&self.tabs);
+    }
+
+    fn apply_frame_commands(&mut self, ui: &egui::Ui, cmds: Vec<Cmd>) {
         for cmd in cmds {
             match cmd {
                 Cmd::ToggleZen => self.toggle_zen_mode(ui.ctx()),
@@ -1717,15 +1754,14 @@ impl super::ReviewApp {
                 other => self.apply(other),
             }
         }
-        self.schedule_pending_progress_repaints(ui.ctx());
-        self.sync_zen_fullscreen_viewport(ui.ctx());
-        self.sync_tab();
     }
 }
 
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background(ctx);
+        self.github.sync_pages(&self.tabs);
+        self.github.poll(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2521,6 +2557,56 @@ mod status_bar_about_tests {
             !failed_texts.contains(&crate::ui::trust::NO_SWIFT_LINKS),
             "{failed_texts:?}"
         );
+    }
+
+    #[test]
+    fn clicking_github_paints_the_connection_in_the_tab_strip_and_content_area() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let texts = run_frame(&ctx, &mut app, 0.0, vec![]);
+        let badge = texts
+            .iter()
+            .find(|(text, _)| text == "GitHub")
+            .expect("GitHub badge");
+        click_at(&ctx, &mut app, badge.1.center(), 0.1);
+        assert_eq!(app.tabs.tabs().len(), 1);
+        assert!(app.tabs.can_back());
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(WIDTH, HEIGHT),
+                )),
+                time: Some(0.2),
+                ..Default::default()
+            },
+            |ui| app.paint_ui(ui),
+        );
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            collect_texts(&shape.shape, &mut texts);
+        }
+        output.drop_without_applying_deltas();
+        assert_eq!(
+            app.tabs.active().view.address,
+            "reviewable://settings/github"
+        );
+        assert!(
+            texts
+                .iter()
+                .all(|(label, _)| !label.contains("reviewable://")),
+            "internal route leaked into the page"
+        );
+        for expected in ["GitHub connection", "Not connected", "Continue with GitHub"] {
+            let (_, rect) = texts
+                .iter()
+                .find(|(label, _)| label == expected)
+                .unwrap_or_else(|| panic!("missing {expected} in {texts:?}"));
+            assert!(
+                rect.right() <= WIDTH && rect.bottom() <= HEIGHT,
+                "{expected} outside the viewport"
+            );
+        }
     }
 
     #[test]

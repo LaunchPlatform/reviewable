@@ -1,196 +1,288 @@
-//! Optional GitHub sign-in and pull-request comments.
-//!
-//! The window paints borrowed state and returns the button the user clicked.
-//! Network work stays on a worker.
+//! Account page. Only display data reaches widgets.
+use crate::github::{Access, Error, Persistence};
 
-use crate::github::CommentKind;
-use crate::github::PullComment;
-
-/// Borrowed view of the GitHub window.
-pub(in crate::ui) struct GitHubProps<'a> {
-    pub configured: bool,
-    pub login: Option<&'a str>,
-    pub status: &'a str,
-    pub pull_title: Option<&'a str>,
-    pub comments: &'a [PullComment],
-    pub draft: &'a mut String,
-    pub current_path: Option<&'a str>,
-    pub current_line: Option<u32>,
-    pub busy: Busy,
+#[derive(Default)]
+pub(super) struct View {
+    pub login: Option<String>,
+    pub code: Option<String>,
+    pub access: Option<Vec<Access>>,
+    pub persistence: Persistence,
+    pub error: Option<Error>,
+    pub busy: Option<std::time::Instant>,
+    pub signing_in: bool,
+    pub link_error: Option<String>,
 }
 
-/// Whether a GitHub worker is running.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum Busy {
-    Idle,
-    Working,
-}
-
-impl Busy {
-    fn is_working(self) -> bool {
-        self == Self::Working
-    }
-}
-
-/// What the user did in the GitHub window.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum GitHubEvent {
-    SignIn,
-    SignOut,
-    Refresh,
-    PostConversation,
-    PostInline,
+#[derive(Clone, Copy)]
+pub(super) enum Event {
     Cancel,
-    Close,
+    SignIn,
+    Restore,
+    Refresh,
+    Disconnect,
+    Verify,
+    Install,
+    Manage,
+    Revoke,
 }
 
-/// Draws the GitHub window. `draft` is edited in place.
-pub(in crate::ui) fn show(ui: &egui::Ui, props: &mut GitHubProps<'_>) -> Option<GitHubEvent> {
+pub(super) fn show(ui: &mut egui::Ui, state: &View) -> Option<Event> {
     let mut event = None;
-    let mut open = true;
-    egui::Window::new("GitHub")
-        .id(ui.make_persistent_id("github-window"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(480.0)
-        .min_width(360.0)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ui.ctx(), |ui| {
-            event = paint_body(ui, props);
+    egui::ScrollArea::vertical()
+        .id_salt("account-page")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.add_space(36.);
+            ui.vertical_centered(|ui| {
+                let width = (ui.available_width() - 24.).clamp(1., 680.);
+                let layout = egui::Layout::top_down(egui::Align::Min);
+                ui.allocate_ui_with_layout(egui::vec2(width, 0.), layout, |ui| {
+                    ui.set_width(width);
+                    page_style(ui);
+                    header(ui);
+                    egui::Frame::group(ui.style())
+                        .inner_margin(if width < 420. { 14. } else { 26. })
+                        .corner_radius(10.)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            account(ui, state, &mut event);
+                        });
+                    ui.weak(
+                        "Local review works offline. Your files and notes stay on this computer.",
+                    );
+                    ui.add_space(20.);
+                });
+            });
         });
-    if !open {
-        event = Some(GitHubEvent::Close);
-    }
     event
 }
 
-fn paint_body(ui: &mut egui::Ui, props: &mut GitHubProps<'_>) -> Option<GitHubEvent> {
-    if !props.configured {
-        ui.label(
-            "Set REVIEWABLE_GITHUB_CLIENT_ID and REVIEWABLE_GITHUB_CLIENT_SECRET, register the GitHub App callback as http://127.0.0.1/oauth/callback, then restart Reviewable.",
+fn page_style(ui: &mut egui::Ui) {
+    use egui::{FontId, TextStyle};
+    let style = ui.style_mut();
+    style.text_styles.extend([
+        (TextStyle::Body, FontId::proportional(17.)),
+        (TextStyle::Button, FontId::proportional(18.)),
+        (TextStyle::Heading, FontId::proportional(32.)),
+        (TextStyle::Monospace, FontId::monospace(17.)),
+    ]);
+    style.spacing.item_spacing = egui::vec2(12., 16.);
+    style.spacing.button_padding = egui::vec2(16., 10.);
+    style.spacing.interact_size.y = 44.;
+}
+
+fn primary(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let width = ui.available_width().min(248.);
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(label)
+                .strong()
+                .color(egui::Color32::WHITE),
+        )
+        .wrap()
+        .min_size(egui::vec2(width, 52.))
+        .corner_radius(9.)
+        .fill(egui::Color32::from_rgb(91, 73, 190)),
+    )
+}
+
+fn header(ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        // Temporary Reviewable monogram until the product mark is ready.
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(52., 52.), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(rect, 10., egui::Color32::from_rgb(97, 79, 196));
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "R",
+            egui::FontId::proportional(32.),
+            egui::Color32::WHITE,
         );
-        return None;
-    }
-    match props.login {
-        Some(login) => {
-            ui.label(format!("Signed in as {login}"));
-        }
-        None => {
-            ui.label("GitHub is optional. Local review works without an account.");
-        }
-    }
-    if !props.status.is_empty() {
-        ui.label(props.status);
-    }
-    let mut event = paint_actions(ui, props);
-    if let Some(title) = props.pull_title {
-        ui.separator();
-        ui.label(title);
-    }
-    paint_comments(ui, props.comments);
-    if props.login.is_some()
-        && let Some(posted) = paint_composer(ui, props)
-    {
-        event = Some(posted);
-    }
-    event
-}
-
-fn paint_actions(ui: &mut egui::Ui, props: &GitHubProps<'_>) -> Option<GitHubEvent> {
-    let mut event = None;
-    ui.horizontal(|ui| {
-        if props.login.is_none() {
-            if ui
-                .add_enabled(
-                    !props.busy.is_working(),
-                    egui::Button::new("Sign in to GitHub"),
-                )
-                .clicked()
-            {
-                event = Some(GitHubEvent::SignIn);
-            }
-        } else if ui
-            .add_enabled(!props.busy.is_working(), egui::Button::new("Sign out"))
-            .clicked()
-        {
-            event = Some(GitHubEvent::SignOut);
-        }
-        if props.login.is_some()
-            && ui
-                .add_enabled(
-                    !props.busy.is_working(),
-                    egui::Button::new("Refresh comments"),
-                )
-                .clicked()
-        {
-            event = Some(GitHubEvent::Refresh);
-        }
-        if props.busy.is_working() && ui.button("Cancel").clicked() {
-            event = Some(GitHubEvent::Cancel);
-        }
+        ui.strong(egui::RichText::new("Reviewable").size(23.));
     });
-    event
+    ui.add_space(6.);
+    ui.heading(crate::shell::InternalPage::GitHub.title());
 }
 
-fn paint_comments(ui: &mut egui::Ui, comments: &[PullComment]) {
-    if comments.is_empty() {
-        return;
+fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
+    let status = match (&state.login, state.signing_in, state.busy) {
+        (Some(login), _, _) => format!("Connected as @{login}"),
+        (None, true, _) => "Signing in".to_owned(),
+        (None, false, Some(_)) => "Checking connection".to_owned(),
+        _ => "Not connected".to_owned(),
+    };
+    ui.strong(egui::RichText::new(status).size(22.));
+    if let Some(error) = state.error {
+        ui.colored_label(ui.visuals().warn_fg_color, error.to_string());
+    }
+    if let Some(url) = &state.link_error {
+        ui.label("Could not launch your browser. Open this address manually.");
+        ui.monospace(url);
+    }
+    if let Some(code) = &state.code {
+        ui.label("Enter this code only at github.com/login/device. Never share it.");
+        ui.label(egui::RichText::new(code).monospace().size(30.));
+        if primary(ui, "Copy code and open GitHub").clicked() {
+            ui.ctx().copy_text(code.clone());
+            *event = Some(Event::Verify);
+        }
+        ui.label("Waiting for GitHub authorization…");
+    } else if state.login.is_some() {
+        if state.persistence != Persistence::Saved {
+            ui.label("Session only. Your keyring is unavailable.");
+        }
+        if let Some(access) = &state.access {
+            repositories(ui, access);
+        }
+    } else if state.busy.is_none() {
+        ui.label("Connect GitHub on this computer. You can choose repositories after signing in.");
+        if state.persistence == Persistence::Unavailable {
+            ui.label("Sign in for this session only, or unlock your keyring.");
+            if ui.button("Retry keyring").clicked() {
+                *event = Some(Event::Restore);
+            }
+        }
+    }
+    if let Some(start) = state.busy {
+        let delay = super::app::PROGRESS_SHOW_DELAY.saturating_sub(start.elapsed());
+        if delay.is_zero() {
+            ui.spinner();
+        } else {
+            ui.ctx().request_repaint_after(delay);
+        }
+    } else {
+        actions(ui, state, event);
+    }
+    if state.signing_in && ui.button("Cancel sign-in").clicked() {
+        *event = Some(Event::Cancel);
+    }
+}
+
+fn repositories(ui: &mut egui::Ui, access: &[Access]) {
+    ui.separator();
+    ui.strong(egui::RichText::new("Repository access").size(20.));
+    if access.iter().all(|a| a.repos.is_empty()) {
+        ui.label("No repositories available. Select repositories on GitHub or ask your organization owner to approve access, then refresh.");
     }
     egui::ScrollArea::vertical()
-        .max_height(220.0)
+        .max_height(190.)
         .show(ui, |ui| {
-            for comment in comments {
-                ui.separator();
-                ui.label(format!("{} · {}", comment.author, comment_place(comment)));
-                ui.label(&comment.body);
+            for installation in access {
+                ui.strong(&installation.owner);
+                for repo in &installation.repos {
+                    ui.label(repo);
+                }
             }
         });
 }
 
-fn comment_place(comment: &PullComment) -> String {
-    match comment.kind {
-        CommentKind::Conversation => "Conversation".to_owned(),
-        CommentKind::Review => match (&comment.path, comment.line) {
-            (Some(path), Some(line)) => format!("{path}:{line}"),
-            (Some(path), None) => path.clone(),
-            _ => "Review".to_owned(),
-        },
+fn actions(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
+    if state.error == Some(Error::Removal) && ui.button("Retry credential removal").clicked() {
+        *event = Some(Event::Disconnect);
+    }
+    if state.login.is_none() {
+        if primary(ui, "Continue with GitHub").clicked() {
+            *event = Some(Event::SignIn);
+        }
+        if state.error == Some(Error::Network) && ui.button("Retry saved connection").clicked() {
+            *event = Some(Event::Restore);
+        }
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Select repositories").clicked() {
+                *event = Some(Event::Install);
+            }
+            if ui.button("Manage access").clicked() {
+                *event = Some(Event::Manage);
+            }
+            if ui.button("Refresh access").clicked() {
+                *event = Some(Event::Refresh);
+            }
+        });
+    }
+    if state.login.is_some()
+        || matches!(
+            state.error,
+            Some(Error::Expired | Error::Network | Error::Restricted)
+        )
+    {
+        ui.separator();
+        ui.label("Disconnect removes credentials from this computer. Revoke access separately on GitHub.");
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Disconnect GitHub").clicked() {
+                *event = Some(Event::Disconnect);
+            }
+            if ui.button("Review authorizations").clicked() {
+                *event = Some(Event::Revoke);
+            }
+        });
     }
 }
 
-fn paint_composer(ui: &mut egui::Ui, props: &mut GitHubProps<'_>) -> Option<GitHubEvent> {
-    let mut event = None;
-    ui.separator();
-    ui.add(
-        egui::TextEdit::multiline(props.draft)
-            .desired_rows(3)
-            .hint_text("Comment"),
-    );
-    ui.horizontal(|ui| {
-        if ui
-            .add_enabled(
-                !props.busy.is_working(),
-                egui::Button::new("Post conversation comment"),
-            )
-            .clicked()
-        {
-            event = Some(GitHubEvent::PostConversation);
+#[cfg(test)]
+mod tests {
+    use super::{View, show};
+    use crate::github::Access;
+
+    #[test]
+    fn github_page_has_readable_controls_at_narrow_and_wide_widths() {
+        for width in [300., 720.] {
+            for state in [
+                View::default(),
+                View {
+                    login: Some("octocat".into()),
+                    access: Some(vec![Access {
+                        owner: "example".into(),
+                        repos: vec!["example/reviewable".into()],
+                    }]),
+                    ..View::default()
+                },
+                View {
+                    code: Some("ABCD-EFGH".into()),
+                    signing_in: true,
+                    busy: Some(std::time::Instant::now()),
+                    ..View::default()
+                },
+            ] {
+                let ctx = egui::Context::default();
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 950.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _ = show(ui, &state);
+                    },
+                );
+                output.textures_delta.clear();
+                let mut title = false;
+                let mut button = false;
+                for clipped in &output.shapes {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        let label = text.galley.text();
+                        let bounds = text.galley.rect.translate(text.pos.to_vec2());
+                        assert!(
+                            bounds.right() <= width && bounds.left() >= 0.,
+                            "{label} overflows {width}: {bounds:?}"
+                        );
+                        match label {
+                            "GitHub connection" => title = bounds.height() >= 28.,
+                            "Continue with GitHub" | "Select repositories" | "Cancel sign-in" => {
+                                button = bounds.height() >= 18.0;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                assert!(
+                    title && button,
+                    "expected a large title and readable action at {width}"
+                );
+            }
         }
-        let inline = props.current_path.is_some() && props.current_line.is_some();
-        if ui
-            .add_enabled(
-                !props.busy.is_working() && inline,
-                egui::Button::new("Post on current line"),
-            )
-            .on_hover_text(match (props.current_path, props.current_line) {
-                (Some(path), Some(line)) => format!("{path}:{line}"),
-                _ => "Open a file line to comment on it".to_owned(),
-            })
-            .clicked()
-        {
-            event = Some(GitHubEvent::PostInline);
-        }
-    });
-    event
+    }
 }

@@ -1,30 +1,198 @@
-//! Optional GitHub App sign-in and pull-request comments.
-//!
-//! GitHub stays off until the user signs in. Tokens live in the OS keychain.
-//! Network work belongs on a worker thread.
+//! GitHub.com account for this desktop profile. No repository content is transferred.
+mod auth;
+mod client;
+mod credentials;
+mod installations;
 
-mod comments;
-mod oauth;
-mod pkce;
-mod remote;
-mod store;
+use auth::Tokens;
+use client::Transport;
+use credentials::Store;
+pub(crate) use installations::Access;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-pub(crate) use comments::CommentKind;
-pub(crate) use comments::CommentSide;
-pub(crate) use comments::NewComment;
-pub(crate) use comments::PullComment;
-pub(crate) use comments::PullTarget;
-pub(crate) use comments::create_comment;
-pub(crate) use comments::find_open_pull;
-pub(crate) use comments::list_comments;
-pub(crate) use oauth::AppConfig;
-pub(crate) use oauth::GitHubError;
-pub(crate) use oauth::refresh_session;
-pub(crate) use oauth::sign_in;
-pub(crate) use oauth::sign_out;
-pub(crate) use remote::GitHubRepo;
-pub(crate) use remote::github_repo_for_root;
+const CLIENT_ID: &str = match option_env!("REVIEWABLE_GITHUB_CLIENT_ID") {
+    Some(id) => id,
+    None => "Iv23lij7TgUth01kCtr0",
+};
+pub(crate) const SLUG: &str = match option_env!("REVIEWABLE_GITHUB_APP_SLUG") {
+    Some(slug) => slug,
+    None => "reviewable-desktop",
+};
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Error {
+    #[error("Could not reach GitHub. Check your connection and retry.")]
+    Network,
+    #[error("Unexpected GitHub response. Check that expiring tokens are enabled.")]
+    Invalid,
+    #[error("GitHub limited this request. Check organization access and SSO, or retry later.")]
+    Restricted,
+    #[error("GitHub authorization expired or was revoked. Sign in again.")]
+    Expired,
+    #[error("This code expired. Start again for a new code.")]
+    CodeExpired,
+    #[error("GitHub authorization was declined.")]
+    Denied,
+    #[error("Check the GitHub App client ID and enable Device Flow.")]
+    Configuration,
+    #[error("Cannot access saved credentials. Unlock your keyring and retry.")]
+    Storage,
+    #[error(
+        "Signed out for this session. Saved credentials may remain. Unlock your keyring and retry removal."
+    )]
+    Removal,
+    #[error("Cancelled")]
+    Cancelled,
+}
+
+fn check(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct User {
+    pub id: u64,
+    pub login: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Session {
+    user: User,
+    tokens: Tokens,
+}
+
+pub(crate) enum Job {
+    Restore,
+    SignIn,
+    Commit(Session),
+    Refresh,
+    Disconnect,
+}
+
+pub(crate) enum Update {
+    Code(String),
+    Authorized(Session),
+    Profile(String, Persistence, Duration),
+    Access(Vec<Access>),
+    SignedOut,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Persistence {
+    #[default]
+    Saved,
+    Temporary,
+    Unavailable,
+}
+
+#[derive(Default)]
+pub(crate) struct Account {
+    session: Option<Session>,
+    persistence: Persistence,
+}
+
+impl Account {
+    pub(crate) fn run(
+        &mut self,
+        job: Job,
+        cancel: &AtomicBool,
+        send: impl Fn(Update),
+    ) -> Result<()> {
+        self.execute(
+            job,
+            cancel,
+            send,
+            &client::Client::new(),
+            &credentials::Keychain,
+        )
+    }
+
+    fn save(&mut self, store: &impl Store, session: Session) {
+        if self.persistence != Persistence::Unavailable {
+            self.persistence = if store.save(&session).is_ok() {
+                Persistence::Saved
+            } else {
+                Persistence::Temporary
+            };
+        }
+        self.session = Some(session);
+    }
+
+    fn execute(
+        &mut self,
+        job: Job,
+        cancel: &AtomicBool,
+        send: impl Fn(Update),
+        api: &impl Transport,
+        store: &impl Store,
+    ) -> Result<()> {
+        check(cancel)?;
+        let committed = matches!(job, Job::Commit(_));
+        match job {
+            Job::Disconnect => {
+                self.session = None;
+                send(Update::SignedOut);
+                if self.persistence != Persistence::Unavailable {
+                    store.clear().map_err(|_| Error::Removal)?;
+                }
+                return Ok(());
+            }
+            Job::Restore => {
+                self.session = store
+                    .load()
+                    .inspect_err(|_| self.persistence = Persistence::Unavailable)?;
+                self.persistence = Persistence::Saved;
+                if self.session.is_none() {
+                    send(Update::SignedOut);
+                    return Ok(());
+                }
+            }
+            Job::SignIn => {
+                let tokens = auth::authorize(api, cancel, |code| send(Update::Code(code)))?;
+                check(cancel)?;
+                let user = api.get("/user", &tokens.access)?;
+                check(cancel)?;
+                // Only commit if the UI still accepts this generation.
+                send(Update::Authorized(Session { user, tokens }));
+                return Ok(());
+            }
+            Job::Commit(session) => self.save(store, session),
+            Job::Refresh => {}
+        }
+        let Some(session) = self.session.as_mut() else {
+            return Err(Error::Expired);
+        };
+        if session.tokens.refresh_in().is_zero() {
+            session.tokens = session.tokens.refresh(api)?;
+            if self.persistence != Persistence::Unavailable && store.save(session).is_err() {
+                self.persistence = Persistence::Temporary;
+            }
+        }
+        let token = &session.tokens.access;
+        if !committed {
+            let user: User = api.get("/user", token)?;
+            if user.id != session.user.id {
+                return Err(Error::Expired);
+            }
+            session.user = user;
+        }
+        send(Update::Profile(
+            session.user.login.clone(),
+            self.persistence,
+            session.tokens.refresh_in(),
+        ));
+        send(Update::Access(installations::list(api, token, cancel)?));
+        Ok(())
+    }
+}
+
 #[cfg(test)]
-pub(crate) use store::MemoryStore;
-pub(crate) use store::TokenStore;
-pub(crate) use store::keychain_store;
+mod tests;

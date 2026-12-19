@@ -23,7 +23,7 @@ use super::Cmd;
 
 impl crate::ui::ReviewApp {
     pub(super) fn take_command_panel_shortcut(&mut self, ctx: &egui::Context) {
-        if self.picker.is_some() || self.cli_dialog.is_some() || self.github_dialog.is_some() {
+        if self.picker.is_some() || self.cli_dialog.is_some() {
             return;
         }
         let Some(mode) = ctx.input_mut(consume_palette_shortcut) else {
@@ -536,6 +536,33 @@ mod tests {
             !app.command_panel.is_open(),
             "the same shortcut closes the command list"
         );
+    }
+
+    #[test]
+    fn github_command_opens_in_a_new_tab_with_modified_enter() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let command = egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT);
+        run_frame(&ctx, &mut app, vec![key(egui::Key::P, command)], 0.1);
+        run_frame(&ctx, &mut app, vec![release(egui::Key::P)], 0.2);
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::Text("github".into())],
+            0.3,
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::Enter, egui::Modifiers::COMMAND)],
+            0.4,
+        );
+        assert_eq!(
+            app.internal_page(),
+            Some(crate::shell::InternalPage::GitHub)
+        );
+        assert_eq!(app.tabs.tabs().len(), 2);
+        assert!(!app.tabs.can_back());
     }
 
     #[test]

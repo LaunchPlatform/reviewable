@@ -107,14 +107,11 @@ gix = { version = "0.89.0", default-features = false, features = ["basic", "sha1
 iconflow = { version = "2.1.0", default-features = false, features = ["pack-phosphor"] }
 directories = "6"
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+webbrowser = "1"
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "crypto-rust", "async-io"] }
 thiserror = "2"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 reviewable-model = { path = "reviewable-model" }
-ureq = { version = "3.6.0", default-features = false, features = ["rustls", "json"] }
-sha2 = "0.11"
-base64 = "0.23"
-getrandom = "0.3"
-keyring = "4"
-webbrowser = "1"
-serde = { version = "1.0.230", features = ["derive"] }

@@ -1205,7 +1205,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(super) fn cancel_index(&mut self) {
+    pub(in crate::ui) fn cancel_index(&mut self) {
         if let Some(wait) = self.index_wait.take() {
             wait.cancel.store(true, Ordering::Relaxed);
         }

@@ -120,7 +120,9 @@ fn restore_target_for(
     let scroll_to = (force_scroll && view.line > 0).then_some(view.line);
     let highlight_only = (scroll_to.is_none() && view.line > 0).then_some(view.line);
     match view.kind {
-        crate::shell::ViewKind::None => super::app::RestoreTarget::None,
+        crate::shell::ViewKind::None | crate::shell::ViewKind::Internal(_) => {
+            super::app::RestoreTarget::None
+        }
         crate::shell::ViewKind::Diff => {
             if let Some(line) = scroll_to {
                 match jump_load(JumpSource::Diff, &view.path, line, &view.name) {
@@ -225,9 +227,28 @@ impl super::ReviewApp {
         }
     }
 
+    pub(super) fn internal_page(&self) -> Option<crate::shell::InternalPage> {
+        match self.tabs.active().view.kind {
+            crate::shell::ViewKind::Internal(page) => Some(page),
+            _ => None,
+        }
+    }
+
     pub(super) fn sync_tab(&mut self) {
         if self.restoring || self.pending_tabs_rollback.is_some() {
             return;
+        }
+        if self.internal_page().is_some() {
+            // A direct sidebar load can install a document without a tab jump.
+            if self
+                .session
+                .as_ref()
+                .is_some_and(|s| !matches!(s.center, Center::None))
+            {
+                self.tabs.record_jump(self.capture());
+            } else {
+                return;
+            }
         }
         let index = self.tabs.active_index();
         if let Some(slot) = self.selections.get_mut(index) {
@@ -427,6 +448,11 @@ impl super::ReviewApp {
         target: TabTarget,
         jump_span: Option<(usize, usize)>,
     ) {
+        if matches!(dest.kind, crate::shell::ViewKind::Internal(_))
+            && self.pending_tabs_rollback.is_some()
+        {
+            self.cancel_view_load();
+        }
         self.sync_tab();
         self.ensure_tabs_rollback();
         match target {
@@ -479,6 +505,16 @@ impl super::ReviewApp {
             hunk_index: view.hunk_index,
             selection,
         };
+        if matches!(view.kind, crate::shell::ViewKind::Internal(_)) {
+            // Internal routes never compare branches or load a path from Git.
+            self.hover = None;
+            self.occurrence = None;
+            self.apply_blank_restore(&super::RestoreLayout {
+                diff_mode: self.diff_mode,
+                ..layout
+            });
+            return;
+        }
         let Some(session) = self.session.as_ref() else {
             self.pending_tabs_rollback = None;
             self.apply_layout_only(&layout);
@@ -564,7 +600,13 @@ impl super::ReviewApp {
         }
         self.cancel_document_jobs();
         if was_diff {
-            self.restart_index();
+            if self.internal_page().is_some() {
+                // The next document restore will index the requested sources.
+                self.cancel_index();
+                self.clear_revision_index();
+            } else {
+                self.restart_index();
+            }
         }
         if let Some(session) = &self.session {
             self.code.view_key = super::text_view::view_key(session, self.diff_mode);
@@ -1027,6 +1069,72 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn github_page_keeps_the_zen_fullscreen_shortcut() {
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.session = Some(crate::ui::fixtures::file_session(
+            "repo".into(),
+            crate::symbols::SymbolIndex::default(),
+            "lib.rs",
+            "fn a() {}",
+        ));
+        app.nav_mode = crate::ui::NavMode::Zen;
+        app.apply(crate::ui::Cmd::OpenPage(
+            crate::shell::InternalPage::GitHub,
+            super::TabTarget::Current,
+        ));
+        run_frame(
+            &egui::Context::default(),
+            &mut app,
+            vec![key(egui::Key::F, egui::Modifiers::NONE)],
+            0.1,
+        );
+        assert!(
+            app.zen_fullscreen == crate::ui::ZenFullscreen::Active,
+            "F should toggle fullscreen on GitHub"
+        );
+    }
+
+    #[test]
+    fn github_page_uses_real_history_and_tabs_without_a_checkout() {
+        use super::TabTarget;
+        use crate::shell::InternalPage;
+        use crate::ui::Cmd;
+        let mut app = crate::ui::ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        app.apply(Cmd::Palette(crate::ui::command_panel::CommandId::Page(
+            InternalPage::GitHub,
+        )));
+        run_frame(&ctx, &mut app, vec![], 0.0);
+        app.apply(Cmd::OpenPage(InternalPage::GitHub, TabTarget::Current));
+        assert_eq!(app.tabs.earlier().len(), 1);
+        assert_eq!(
+            crate::shell::tab_label(&app.tabs.active().view),
+            "GitHub connection"
+        );
+        app.apply(Cmd::Back);
+        assert!(app.internal_page().is_none());
+        assert_eq!(
+            crate::shell::history_label(&app.tabs.later()[0]),
+            "GitHub connection"
+        );
+        app.apply(Cmd::Forward);
+        app.apply(Cmd::OpenPage(InternalPage::GitHub, TabTarget::NewTab));
+        assert_eq!(app.tabs.tabs().len(), 2);
+        assert!(!app.tabs.can_back());
+        app.github.view.signing_in = true;
+        app.github.view.code = Some("DISPLAY".into());
+        app.close_tab(1);
+        run_frame(&ctx, &mut app, vec![], 0.1);
+        assert_eq!(app.github.view.code.as_deref(), Some("DISPLAY"));
+        app.apply(Cmd::Back);
+        run_frame(&ctx, &mut app, vec![], 0.2);
+        assert!(app.github.view.code.is_none());
+        app.apply(Cmd::Forward);
+        assert_eq!(app.tabs.active().view, InternalPage::GitHub.snapshot());
+        assert!(!app.github.view.signing_in);
     }
 
     #[test]

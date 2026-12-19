@@ -210,50 +210,6 @@ pub(in crate::ui) fn about_window(ui: &egui::Ui, cmds: &mut Vec<Cmd>) {
     }
 }
 
-/// Draws the optional GitHub sign-in and pull-request comments window.
-pub(in crate::ui) fn github_window(
-    ui: &egui::Ui,
-    dialog: Option<&mut crate::ui::GitHubDialog>,
-    busy: crate::ui::github::Busy,
-    wait_detail: Option<&str>,
-    path: &str,
-    line: u32,
-    cmds: &mut Vec<Cmd>,
-) {
-    let Some(dialog) = dialog else {
-        return;
-    };
-    let configured = crate::github::AppConfig::from_env().is_some();
-    let current_path = (!path.is_empty()).then_some(path);
-    let current_line = (line > 0).then_some(line);
-    let status = wait_detail.unwrap_or(dialog.status.as_str());
-    let mut props = crate::ui::github::GitHubProps {
-        configured,
-        login: dialog.login.as_deref(),
-        status,
-        pull_title: dialog.pull.as_ref().map(|pull| pull.title.as_str()),
-        comments: &dialog.comments,
-        draft: &mut dialog.draft,
-        current_path,
-        current_line,
-        busy,
-    };
-    let Some(event) = crate::ui::github::show(ui, &mut props) else {
-        return;
-    };
-    cmds.push(Cmd::GitHub(match event {
-        crate::ui::github::GitHubEvent::SignIn => crate::ui::GitHubAction::SignIn,
-        crate::ui::github::GitHubEvent::SignOut => crate::ui::GitHubAction::SignOut,
-        crate::ui::github::GitHubEvent::Refresh => crate::ui::GitHubAction::Refresh,
-        crate::ui::github::GitHubEvent::PostConversation => {
-            crate::ui::GitHubAction::PostConversation
-        }
-        crate::ui::github::GitHubEvent::PostInline => crate::ui::GitHubAction::PostInline,
-        crate::ui::github::GitHubEvent::Cancel => crate::ui::GitHubAction::Cancel,
-        crate::ui::github::GitHubEvent::Close => crate::ui::GitHubAction::Close,
-    }));
-}
-
 /// Draws the optional `revw` CLI command installer window.
 pub(in crate::ui) fn cli_install(
     ui: &egui::Ui,
@@ -748,7 +704,11 @@ pub(in crate::ui) fn command_panel(
                     new_tab: opens_new_tab(*placement),
                 });
             }
-            crate::ui::command_panel::PanelChoice::Command(id) => cmds.push(Cmd::Palette(*id)),
+            crate::ui::command_panel::PanelChoice::Command(
+                crate::ui::command_panel::CommandId::Page(page),
+                placement,
+            ) => cmds.push(page_command(*page, *placement)),
+            crate::ui::command_panel::PanelChoice::Command(id, _) => cmds.push(Cmd::Palette(*id)),
         }
     }
     let was_open = state.is_open();
@@ -789,5 +749,53 @@ pub(in crate::ui) fn hunk_reveal(
         nav,
         side: file_view.pulse_side(),
         index,
+    }
+}
+
+pub(super) fn github_badge(ui: &mut egui::Ui, state: &crate::ui::github::View) -> Option<Cmd> {
+    let title = state
+        .login
+        .as_ref()
+        .map_or_else(|| "GitHub".to_owned(), |login| format!("@{login}"));
+    let response = ui
+        .small_button(title)
+        .on_hover_text("GitHub connection · Ctrl/Cmd-click or middle-click for a new tab");
+    let placement = if response.middle_clicked() {
+        crate::ui::command_panel::TabPlacement::NewTab
+    } else if response.clicked() {
+        crate::ui::command_panel::pointer_placement(ui)
+    } else {
+        return None;
+    };
+    Some(page_command(crate::shell::InternalPage::GitHub, placement))
+}
+
+fn page_command(
+    page: crate::shell::InternalPage,
+    placement: crate::ui::command_panel::TabPlacement,
+) -> Cmd {
+    use crate::ui::tabs::TabTarget;
+    Cmd::OpenPage(
+        page,
+        if opens_new_tab(placement) {
+            TabTarget::NewTab
+        } else {
+            TabTarget::Current
+        },
+    )
+}
+
+pub(super) fn internal_page(
+    ui: &mut egui::Ui,
+    page: crate::shell::InternalPage,
+    state: &crate::ui::github::View,
+    cmds: &mut Vec<Cmd>,
+) {
+    match page {
+        crate::shell::InternalPage::GitHub => {
+            if let Some(event) = crate::ui::github::show(ui, state) {
+                cmds.push(Cmd::Github(event));
+            }
+        }
     }
 }

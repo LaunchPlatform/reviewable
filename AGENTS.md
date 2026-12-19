@@ -1,6 +1,6 @@
 # Agent notes
 
-Reviewable is a desktop prototype. Product intent lives in [docs/design.md](docs/design.md). This tree is only the local review shell.
+Reviewable is a desktop prototype. Product intent lives in [docs/design.md](docs/design.md). This tree contains the local review shell and optional GitHub connection.
 
 - Edition 2024. The compiler pin is `rust-toolchain.toml` (1.99.1), with clippy and rustfmt.
 - `rustfmt.toml` sets `style_edition`, `edition`, and `newline_style`. Stable rustfmt 1.99.1 rejects `group_imports` and `imports_granularity` (nightly-only), so those keys are omitted.
@@ -16,6 +16,14 @@ Reviewable is a desktop prototype. Product intent lives in [docs/design.md](docs
 - Dependencies come from crates.io. Do not add libgit2, GTK, OpenSSL, or a system pkg-config requirement. `git2` is not a dependency.
 - Git data comes from gitoxide (`gix`) first. The `git` binary on `PATH` (Git for Windows on Windows) runs only for a call gitoxide could not finish.
 - Addresses, the file model, and the rkyv cache live in `reviewable-model` and are described in `docs/design.md`. A symbol address is `reviewable://commit/<oid>/<path>#sym/<kind>:<name>@b<byte>` (or `reviewable://worktree/<path>` for the Files tab). The cache key is `code/<FORMAT_VERSION>/blobs/<grammar>/<aa>/<blob-id>.rkyv`, not the path. Diagram node ids and call edges are those addresses, so two functions with the same display name stay distinct. Resolution is still textual: the tightest scope wins, and several remaining definitions stay a candidate list instead of jumping to the nearer file. Rust module paths (`crate`, `self`, `super`, and `pub(in ...)`) also resolve through a module walk that does not run the code. The first time a repository opens, a banner asks whether to trust it. Syntax only keeps that walk and the textual index. Trusting the project runs `rust-analyzer` as a separate process for imports, types, and macros, with build scripts and procedural macros left off. The choice is stored per repository root. A function passed by value (`any(name)`, `module::name`) is a caller of the function address it resolves to, and that edge is a value pass rather than a direct call. A same-named function does not take that edge. Measurements are in `docs/code-model-findings.md`. `experiments/code-model` is a separate Cargo workspace and is not part of the app.
+
+## Internal pages and navigation
+
+- Build durable features such as settings, accounts and integrations as pages in the normal tab strip. Avoid floating windows for these destinations. Reserve overlays for transient actions such as menus, confirmations, pickers and brief progress.
+- Give each page a typed `InternalPage` route, stable `reviewable://` address and readable tab/history title in `src/shell/history.rs`. Use addresses only for internal routing and history. Show human-readable titles in page headers, tabs, history menus and user guides. Keep secrets, account details, repository paths and temporary UI state out of internal addresses and history.
+- Open pages through the shared navigation commands and `ViewSnapshot`. Ordinary activation navigates in the current tab. Respect explicit new-tab intent such as Ctrl/Cmd-click, middle-click and Ctrl/Cmd+Enter. Reuse the existing Back, Forward, history menus, tab switching and close behavior. Never add a second history stack or a window-open flag for a page.
+- Render below the tab strip, including in Zen mode. Restore pages without a repository or Git lookup. Preserve the review destination when switching back. Keep the page's scroll state per tab and shared account state outside the snapshot. Cancel pending sign-in when its last open page disappears.
+- Include component stories and tests for opening with and without a checkout, history round trips, new tabs, closing, and pending navigation. Keep all existing worker and UI-thread rules.
 
 ## Regression tests for bug fixes
 

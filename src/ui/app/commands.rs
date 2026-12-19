@@ -56,9 +56,12 @@ impl crate::ui::ReviewApp {
             | Cmd::CycleEdge { .. } => self.apply_symbol_cmd(cmd),
             Cmd::Picker(action) => self.apply_picker(action),
             Cmd::ToggleAbout => self.toggle_about(),
+            Cmd::OpenPage(page, target) => self.navigate(&page.snapshot(), target),
+            Cmd::Github(event) => self
+                .github
+                .apply(event, &self.repaint_ctx.get().cloned().unwrap_or_default()),
             Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
             Cmd::Cli(action) => self.apply_cli(action),
-            Cmd::GitHub(action) => self.apply_github(action),
             Cmd::SideTab(tab) => self.select_side_tab(tab),
             Cmd::ClickCommit { oid, click } => self.apply_click_commit(&oid, click),
             Cmd::SwapCommitSelection => self.swap_commit_selection(),
@@ -122,8 +125,8 @@ impl crate::ui::ReviewApp {
             CommandId::CloseOtherTabs => self.close_other_tabs(),
             CommandId::CloseTabsToTheRight => self.close_tabs_to_the_right(),
             CommandId::About => self.toggle_about(),
+            CommandId::Page(page) => self.navigate(&page.snapshot(), TabTarget::Current),
             CommandId::InstallCli => self.apply_cli(crate::ui::CliAction::Open),
-            CommandId::GitHub => self.apply_github(crate::ui::GitHubAction::Open),
             // The frame loop closes the window. This arm has no egui context.
             CommandId::Exit => {}
         }
