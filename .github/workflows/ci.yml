@@ -93,10 +93,24 @@ jobs:
           shared-key: ci-test
 
       - name: Test (default features)
-        run: cargo test --workspace --locked
+        shell: bash
+        run: |
+          if ! cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/test.log"; then
+            grep -E 'FAILED$|panicked at|^error:|^assertion |^ *left:|^ *right:' "$RUNNER_TEMP/test.log" | head -40 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit 1
+          fi
 
       - name: Test (all features)
-        run: cargo test --workspace --all-features --locked
+        shell: bash
+        run: |
+          if ! cargo test --workspace --all-features --locked 2>&1 | tee "$RUNNER_TEMP/test.log"; then
+            grep -E 'FAILED$|panicked at|^error:|^assertion |^ *left:|^ *right:' "$RUNNER_TEMP/test.log" | head -40 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit 1
+          fi
 
   doc:
     name: Rustdoc
