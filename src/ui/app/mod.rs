@@ -24,6 +24,7 @@ mod command_panel;
 mod commands;
 pub(super) mod events;
 mod find_bar;
+pub(super) mod github;
 mod jobs;
 mod layout;
 mod nav;
@@ -107,6 +108,10 @@ impl super::ReviewApp {
             cli_dialog: None,
             cli_wait: None,
             cli_generation: 0,
+            github_dialog: None,
+            github_wait: None,
+            github_generation: 0,
+            github_store: github::default_store(),
             git_wait: None,
             git_generation: 0,
             git_status: None,
@@ -230,6 +235,9 @@ impl super::ReviewApp {
                 .clicked()
             {
                 self.toggle_command_panel(ui.ctx(), super::command_panel::PanelMode::Files);
+            }
+            if ui.button("GitHub").clicked() {
+                cmds.push(Cmd::GitHub(super::GitHubAction::Open));
             }
             if ui
                 .button("CLI")
@@ -1364,6 +1372,23 @@ impl super::ReviewApp {
         self.update_hover_toolbar(ui, pointer, hit, drag, cmds);
         events::folder_picker(ui, self.picker.as_ref(), self.picker_wait.as_ref(), cmds);
         events::cli_install(ui, self.cli_dialog.as_ref(), self.cli_wait.as_ref(), cmds);
+        let github_path = self.tabs.active().view.path.clone();
+        let github_line = self.tabs.active().view.line;
+        let github_busy = if self.github_wait.is_some() {
+            super::github::Busy::Working
+        } else {
+            super::github::Busy::Idle
+        };
+        let github_detail = self.github_wait.as_ref().map(|wait| wait.detail.clone());
+        events::github_window(
+            ui,
+            self.github_dialog.as_mut(),
+            github_busy,
+            github_detail.as_deref(),
+            github_path.as_str(),
+            github_line,
+            cmds,
+        );
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
         }
@@ -1517,6 +1542,7 @@ impl super::ReviewApp {
         self.poll_minimap(ctx);
         self.poll_git(ctx);
         self.poll_cli(ctx);
+        self.poll_github(ctx);
         self.poll_commits(ctx);
         self.poll_branch_stats(ctx);
     }
