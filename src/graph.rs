@@ -18,8 +18,6 @@ pub(crate) struct CallNode {
     pub(crate) target: bool,
     /// This function is a `#[test]` (or `tokio::test` / `async_std::test`).
     pub(crate) test: bool,
-    /// 0 is an earlier visit. 1 is the chain's sink. A recursive target keeps both.
-    occurrence: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -90,22 +88,26 @@ fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
         for (step, site) in chain.iter().enumerate() {
             // The last step is its own box. Merging it into an earlier visit of the
             // same function drops the sink, and a pathless stand-in cannot be opened.
-            let target_role = if site.name == path.target {
-                TargetMatch::Target
-            } else {
-                TargetMatch::Caller
-            };
-            let chain_pos = if step == last {
-                ChainPosition::Sink
-            } else {
-                ChainPosition::Earlier
-            };
-            row.push(upsert(&mut nodes, site, index, target_role, chain_pos));
+            let sink = step == last
+                && if path.address.is_empty() {
+                    site.name == path.target
+                } else {
+                    site.address == path.address
+                };
+            row.push(upsert_node(
+                &mut nodes,
+                CallNode {
+                    id: site_id(site),
+                    name: site.name.clone(),
+                    kind: kind_of(index, site),
+                    path: site.path.clone(),
+                    line: site.line,
+                    target: sink,
+                    test: site.test,
+                },
+            ));
         }
-        if row
-            .last()
-            .is_none_or(|slot| nodes[*slot].name != path.target)
-        {
+        if row.last().is_none_or(|slot| !nodes[*slot].target) {
             let sink = sink_for_chain(&nodes, &row, target_node.clone());
             row.push(upsert_node(&mut nodes, sink));
         }
@@ -132,46 +134,11 @@ fn graph(path: &CallPath, index: &SymbolIndex) -> Built {
     }
 }
 
-#[derive(Clone, Copy)]
-enum TargetMatch {
-    Caller,
-    Target,
-}
-
-#[derive(Clone, Copy)]
-enum ChainPosition {
-    Earlier,
-    Sink,
-}
-
-fn upsert(
-    nodes: &mut Vec<CallNode>,
-    site: &CallSite,
-    index: &SymbolIndex,
-    target_role: TargetMatch,
-    chain_pos: ChainPosition,
-) -> usize {
-    let node = CallNode {
-        id: site_id(site),
-        name: site.name.clone(),
-        kind: kind_of(index, site),
-        path: site.path.clone(),
-        line: site.line,
-        target: matches!(target_role, TargetMatch::Target),
-        test: site.test,
-        occurrence: u8::from(matches!(chain_pos, ChainPosition::Sink)),
-    };
-    upsert_node(nodes, node)
-}
-
 fn upsert_node(nodes: &mut Vec<CallNode>, node: CallNode) -> usize {
     if let Some(slot) = nodes
         .iter()
-        .position(|item| item.id == node.id && item.occurrence == node.occurrence)
+        .position(|item| item.id == node.id && item.target == node.target)
     {
-        if node.target {
-            nodes[slot].target = true;
-        }
         if node.test {
             nodes[slot].test = true;
         }
@@ -185,9 +152,7 @@ fn upsert_node(nodes: &mut Vec<CallNode>, node: CallNode) -> usize {
 ///
 /// A repeated label is not an address. Copy a visit only when it is the same
 /// symbol, never a different function that shares the display name.
-fn sink_for_chain(nodes: &[CallNode], row: &[usize], mut fallback: CallNode) -> CallNode {
-    fallback.occurrence = 1;
-    fallback.target = true;
+fn sink_for_chain(nodes: &[CallNode], row: &[usize], fallback: CallNode) -> CallNode {
     if !fallback.path.is_empty() {
         return fallback;
     }
@@ -200,7 +165,6 @@ fn sink_for_chain(nodes: &[CallNode], row: &[usize], mut fallback: CallNode) -> 
         return fallback;
     };
     CallNode {
-        occurrence: 1,
         target: true,
         ..found
     }
@@ -216,7 +180,17 @@ fn node_for_target(path: &CallPath, index: &SymbolIndex) -> CallNode {
             line: symbol.start_line,
             target: true,
             test: index.symbol_is_test(symbol),
-            occurrence: 1,
+        };
+    }
+    if !path.address.is_empty() {
+        return CallNode {
+            id: path.address.clone(),
+            name: path.target.clone(),
+            kind: crate::symbols::FUNCTION.to_owned(),
+            path: String::new(),
+            line: 0,
+            target: true,
+            test: false,
         };
     }
     node_for_name(index, &path.target)
@@ -236,7 +210,6 @@ fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
             line: symbol.start_line,
             target: true,
             test: index.symbol_is_test(symbol),
-            occurrence: 1,
         }
     } else {
         CallNode {
@@ -247,7 +220,6 @@ fn node_for_name(index: &SymbolIndex, name: &str) -> CallNode {
             line: 0,
             target: true,
             test: false,
-            occurrence: 1,
         }
     }
 }
@@ -480,27 +452,31 @@ fn bary(index: usize, incoming: &[Vec<usize>], index_of: &[usize]) -> f32 {
 fn node_size(node: &CallNode) -> (f32, f32) {
     let chars = crate::count_f32(node.name.chars().count().max(node.kind.chars().count()));
     // Wide enough for a full Rust name when the panel has room. Fit-to-width
-    // scales the whole board down only when the row is still wider than the panel.
+    // compresses horizontal space while preserving both lines of text.
     let width = (chars * 7.6 + 40.0).clamp(148.0, 560.0);
     (width, 56.0)
 }
 
-/// Shrink a diagram so it fits the panel. A board that already fits is unchanged.
+/// Keep both label rows at their natural height. The diagram scrolls
+/// horizontally once its narrowest node reaches the readable minimum.
 pub(crate) fn fit_to_width(diagram: &Diagram, available: f32) -> Diagram {
     let available = available.max(1.0);
     if diagram.width <= available || diagram.width <= 1.0 {
         return diagram.clone();
     }
-    let scale = available / diagram.width;
+    let scale = diagram
+        .nodes
+        .iter()
+        .map(|node| 110.0 / node.w)
+        .fold(available / diagram.width, f32::max)
+        .min(1.0);
     Diagram {
         nodes: diagram
             .nodes
             .iter()
             .map(|node| PlacedNode {
                 x: node.x * scale,
-                y: node.y * scale,
                 w: (node.w * scale).max(8.0),
-                h: (node.h * scale).max(8.0),
                 ..node.clone()
             })
             .collect(),
@@ -511,16 +487,12 @@ pub(crate) fn fit_to_width(diagram: &Diagram, available: f32) -> Diagram {
                 from: edge.from.clone(),
                 to: edge.to.clone(),
                 kind: edge.kind,
-                points: edge
-                    .points
-                    .iter()
-                    .map(|(x, y)| (x * scale, y * scale))
-                    .collect(),
+                points: edge.points.iter().map(|(x, y)| (x * scale, *y)).collect(),
             })
             .collect(),
         paths: diagram.paths.clone(),
         width: diagram.width * scale,
-        height: diagram.height * scale,
+        height: diagram.height,
     }
 }
 
@@ -625,6 +597,33 @@ mod tests {
             body_start: 0,
             address: String::new(),
         }
+    }
+
+    #[test]
+    fn only_the_selected_commit_id_is_a_target() {
+        let mut wrapper = site("commit_id", 685);
+        wrapper.path = "src/git/mod.rs".into();
+        wrapper.address = "wrapper".into();
+        let mut backend = site("commit_id", 261);
+        backend.path = "src/git/cli.rs".into();
+        backend.address = "backend".into();
+        let path = CallPath {
+            target: backend.name.clone(),
+            address: backend.address.clone(),
+            chains: vec![vec![wrapper, backend]],
+            callees: Vec::new(),
+            truncated: false,
+            definitions: 3,
+        };
+        let drawn = diagram(&path, &SymbolIndex::default());
+        let targets: Vec<_> = drawn
+            .nodes
+            .iter()
+            .filter(|n| n.target)
+            .map(|n| n.id.as_str())
+            .collect();
+        assert_eq!(targets, ["backend"]);
+        assert_eq!(drawn.nodes.len(), 2);
     }
 
     #[test]
