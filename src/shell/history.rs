@@ -7,8 +7,34 @@ pub(crate) enum ViewKind {
     File,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReferenceSource {
+    Commit(String),
+    Worktree(String),
+}
+
+/// The indexed source and exact occurrence kept by a reference visit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReferenceTarget {
+    pub(crate) source: ReferenceSource,
+    /// Path in the indexed tree, which can differ from the tab's display path.
+    pub(crate) source_path: String,
+    pub(crate) span: (usize, usize),
+    pub(crate) token: String,
+}
+
+/// The two trees whose rows a saved diff selection refers to. The original
+/// side is the merge base for three-dot comparisons.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DiffEndpoints {
+    pub(crate) before: String,
+    pub(crate) review: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ViewSnapshot {
+    pub(crate) endpoints: Option<DiffEndpoints>,
+    pub(crate) reference: Option<ReferenceTarget>,
     pub(crate) path: String,
     pub(crate) kind: ViewKind,
     pub(crate) line: u32,
@@ -28,6 +54,8 @@ pub(crate) struct ViewSnapshot {
 impl ViewSnapshot {
     pub(crate) fn blank() -> Self {
         Self {
+            endpoints: None,
+            reference: None,
             path: String::new(),
             kind: ViewKind::None,
             line: 0,
@@ -48,6 +76,9 @@ impl ViewSnapshot {
     pub(crate) fn same_place(&self, other: &Self) -> bool {
         self.path == other.path
             && self.kind == other.kind
+            && self.highlight_side == other.highlight_side
+            && self.endpoints == other.endpoints
+            && self.reference == other.reference
             && self.line == other.line
             && self.name == other.name
             && self.address == other.address

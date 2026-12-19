@@ -49,6 +49,20 @@ impl SymbolIndex {
         Some(file.source[start..end].trim_end_matches(['\r', '\n']))
     }
 
+    /// Use the identifying token, which can occur after the first line of a declaration.
+    pub(crate) fn definition_mark(&self, address: &str) -> Option<SymbolMark> {
+        let index = self.symbol_index_by_address(address)?;
+        let symbol = self.symbols.get(index)?;
+        let &(file_id, id) = self.origin.get(index)?;
+        let file = self.files.get(crate::idx(file_id))?;
+        let (start, end) = name_range(&file.model, id)?;
+        mark_on_line(&file.source, &file.model, start, end, &symbol.name)
+    }
+
+    pub(crate) fn source_blob_id(&self, path: &str) -> Option<&str> {
+        Some(&self.files.get(*self.file_at.get(path)?)?.blob_id)
+    }
+
     /// Names in `path` that are the same symbol as the name at `byte_col`.
     ///
     /// `byte_col` is the byte offset of the name on that line. Empty when the

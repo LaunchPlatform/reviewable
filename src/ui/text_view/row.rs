@@ -51,6 +51,7 @@ use crate::ui::PinColor;
 use crate::ui::RowGeom;
 use crate::ui::SymbolPin;
 use crate::ui::TextLoc;
+use crate::ui::explain::ExplainPane;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -237,8 +238,6 @@ fn span_line_highlight(
     } else {
         crate::diff::DiffLayout::Unified
     };
-    // `nav_line` is the review-file line used for symbol lookup. A context row
-    // in the left pane keeps a different gutter number after an insertion.
     // The outline follows the number drawn in this pane.
     if line_highlight_matches(layout, ctx.side, env.line, env.line_side, span.no) {
         LineHighlight::Active { pulse: env.pulse }
@@ -252,6 +251,32 @@ fn span_column(span_count: usize, index: usize) -> super::wrap::WrapSpan {
         super::wrap::WrapSpan::Side(index)
     } else {
         super::wrap::WrapSpan::Full
+    }
+}
+
+fn span_pane(ctx: &SpanContext<'_>, span: &Span<'_>) -> Option<ExplainPane> {
+    let layout = if ctx.split {
+        crate::diff::DiffLayout::Split
+    } else {
+        crate::diff::DiffLayout::Unified
+    };
+    crate::ui::explain::explain_pane_for_span(layout, ctx.side, span.kind)
+}
+
+impl<'a> PaintEnv<'a> {
+    fn source<'b>(
+        &self,
+        pane: Option<ExplainPane>,
+        path: &'b str,
+    ) -> (Option<&'a SymbolIndex>, &'b str)
+    where
+        'a: 'b,
+    {
+        if pane == Some(ExplainPane::Before) {
+            (self.before_index, self.before_path.unwrap_or(path))
+        } else {
+            (self.index, path)
+        }
     }
 }
 
@@ -292,47 +317,7 @@ fn paint_span_visuals(
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
-    let link = ui.visuals().hyperlink_color;
-    let quiet = quiet_occurrence_color(link);
-    let frame = occurrence_frame(link);
-    let mut covered = Vec::new();
-    for wash in env.pin_washes {
-        for (start, end) in pin_ranges(env.index, ctx.file, &wash.marks, span, spans) {
-            if in_string_or_comment(span.text, span.tokens, start, end) {
-                continue;
-            }
-            covered.push((start, end));
-            paint_token_wash(
-                painter,
-                ctx.galley,
-                ctx.text_pos,
-                start,
-                end,
-                wash.color.fill(),
-                Some(wash.color.frame()),
-            );
-        }
-    }
-    for (start, end) in mark_ranges(env.index, ctx.file, env.symbol_marks, span, spans) {
-        if in_string_or_comment(span.text, span.tokens, start, end) {
-            continue;
-        }
-        if covered
-            .iter()
-            .any(|range| ranges_overlap(*range, (start, end)))
-        {
-            continue;
-        }
-        paint_token_wash(
-            painter,
-            ctx.galley,
-            ctx.text_pos,
-            start,
-            end,
-            quiet,
-            Some(frame),
-        );
-    }
+    paint_symbol_washes(ui, painter, ctx, span, spans, env);
     if !env.find_hits.is_empty() {
         paint_find_hits(
             painter,
@@ -358,6 +343,67 @@ fn paint_span_visuals(
             focused: env.code.focused,
         },
     );
+}
+
+fn paint_symbol_washes(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    ctx: &SpanContext<'_>,
+    span: &Span<'_>,
+    spans: &[Span<'_>],
+    env: &PaintEnv<'_>,
+) {
+    let link = ui.visuals().hyperlink_color;
+    let quiet = quiet_occurrence_color(link);
+    let frame = occurrence_frame(link);
+    let mut covered = Vec::new();
+    let pane = span_pane(ctx, span);
+    let (index, file) = env.source(pane, ctx.file);
+    for wash in env.pin_washes {
+        if wash.pane != pane.unwrap_or(ExplainPane::Current) {
+            continue;
+        }
+        for (start, end) in pin_ranges(index, file, &wash.marks, span, &[]) {
+            if in_string_or_comment(span.text, span.tokens, start, end) {
+                continue;
+            }
+            covered.push((start, end));
+            paint_token_wash(
+                painter,
+                ctx.galley,
+                ctx.text_pos,
+                start,
+                end,
+                wash.color.fill(),
+                Some(wash.color.frame()),
+            );
+        }
+    }
+    let ranges = match env.mark_pane {
+        Some(origin) if Some(origin) != pane => Vec::new(),
+        Some(_) => pin_ranges(index, file, env.symbol_marks, span, &[]),
+        None => mark_ranges(env.index, ctx.file, env.symbol_marks, span, spans),
+    };
+    for (start, end) in ranges {
+        if in_string_or_comment(span.text, span.tokens, start, end) {
+            continue;
+        }
+        if covered
+            .iter()
+            .any(|range| ranges_overlap(*range, (start, end)))
+        {
+            continue;
+        }
+        paint_token_wash(
+            painter,
+            ctx.galley,
+            ctx.text_pos,
+            start,
+            end,
+            quiet,
+            Some(frame),
+        );
+    }
 }
 
 fn span_activation(
@@ -391,22 +437,31 @@ fn inspect_span_ident(
     if !ctx.span_rect.contains(pos) || pos.x < ctx.text_pos.x {
         return None;
     }
+    let explain = span_pane(ctx, span);
+    let (index, file) = env.source(explain, ctx.file);
+    if let (Some(index), Some(line)) = (index, span.nav_line)
+        && index
+            .line_text(file, line)
+            .is_some_and(|text| text != span.text)
+    {
+        return None;
+    }
     let (name, start, end) = jump_token(
         span.text,
         ctx.galley,
         pos - ctx.text_pos,
-        env.index,
-        ctx.file,
+        index,
+        file,
         span.nav_line,
     )?;
     if env.pointer.modifiers.jump
         && let Some(line_no) = span.nav_line
-        && let Some(index) = env.index
+        && let Some(index) = index
         && hovered_underline_names(
             span.text,
             span.tokens,
             index,
-            ctx.file,
+            file,
             line_no,
             Some(&name),
             Some(column_byte(span.text, start)),
@@ -423,15 +478,13 @@ fn inspect_span_ident(
         .unwrap_or_else(|| token_rect(ctx.galley, ctx.text_pos, start, end));
     let byte = column_byte(span.text, start);
     let role = span.nav_line.map_or(NameRole::Value, |line_no| {
-        env.index.map_or(NameRole::Value, |index| {
-            index.role_at(ctx.file, line_no, byte)
-        })
+        index.map_or(NameRole::Value, |index| index.role_at(file, line_no, byte))
     });
     let linkable = span.nav_line.is_some_and(|line_no| {
-        env.index.is_some_and(|index| {
+        index.is_some_and(|index| {
             !in_string_or_comment(span.text, span.tokens, start, end)
                 && index
-                    .resolve_at_byte(&name, ctx.file, line_no, byte)
+                    .resolve_at_byte(&name, file, line_no, byte)
                     .is_some_and(|resolved| resolved.unique)
         })
     });
@@ -442,14 +495,9 @@ fn inspect_span_ident(
     };
     let activation = span_activation(env.pointer, definition);
     let column = span.nav_line.map(|_| byte);
-    let layout = if ctx.split {
-        crate::diff::DiffLayout::Split
-    } else {
-        crate::diff::DiffLayout::Unified
-    };
-    let explain = crate::ui::explain::explain_pane_for_span(layout, ctx.side, span.kind);
     if response.secondary_clicked() {
         env.code.menu_ident = Some(MenuIdent {
+            view_key: env.code.view_key.clone(),
             name: name.clone(),
             file: ctx.file.to_owned(),
             line: span.nav_line,
@@ -502,8 +550,14 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
             ui.close();
         }
         let mut showed_colors = false;
-        if let Some(ident) = env.code.menu_ident.clone() {
-            if menu_offers_call_path(env.index, &ident) && ui.button("Call path to here").clicked()
+        if let Some(ident) = env.code.menu_ident.clone()
+            && ident.view_key == env.code.view_key
+        {
+            // Queries use the pane path. Queued commands retain the displayed
+            // diff path and translate it once when applied.
+            let (index, file) = env.source(ident.explain, &ident.file);
+            if menu_offers_call_path(index, file, &ident)
+                && ui.button("Call path to here").clicked()
             {
                 env.code.menu_pick = Some(MenuPick::CallPath {
                     name: ident.name.clone(),
@@ -513,7 +567,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if menu_offers_references(env.index, &ident) && ui.button("References").clicked() {
+            if menu_offers_references(index, file, &ident) && ui.button("References").clicked() {
                 env.code.menu_pick = Some(MenuPick::References {
                     name: ident.name.clone(),
                     file: ident.file.clone(),
@@ -548,7 +602,7 @@ fn show_code_context_menu(response: &egui::Response, env: &mut PaintEnv<'_>) {
                 });
                 ui.close();
             }
-            if let Some(address) = menu_pin_address(env.index, &ident) {
+            if let Some(address) = menu_pin_address(index, file, &ident) {
                 showed_colors = true;
                 ui.separator();
                 let current = pinned_color(env.pins, &ident.file, &address);
@@ -741,11 +795,11 @@ pub(super) fn paint_row(
 }
 
 /// The symbol under the pointer, when that name resolves to one address.
-fn menu_pin_address(index: Option<&SymbolIndex>, ident: &MenuIdent) -> Option<String> {
+fn menu_pin_address(index: Option<&SymbolIndex>, file: &str, ident: &MenuIdent) -> Option<String> {
     let index = index?;
     let line = ident.line?;
     let column = ident.column?;
-    index.symbol_address(&ident.file, line, column, &ident.name)
+    index.symbol_address(file, line, column, &ident.name)
 }
 
 fn pinned_color(pins: &[SymbolPin], file: &str, address: &str) -> Option<PinColor> {
@@ -858,45 +912,35 @@ fn clear_icon(ui: &mut egui::Ui, state: IconState) -> egui::Response {
 }
 
 /// Call path is who calls a function. The menu offers it on the same names the hover does.
-fn menu_offers_call_path(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool {
+fn menu_offers_call_path(index: Option<&SymbolIndex>, file: &str, ident: &MenuIdent) -> bool {
     let Some(index) = index else {
         return false;
     };
-    if let Some(text) = &ident.removed_line {
+    if let Some(text) = &ident.removed_line
+        && ident.line.is_none()
+    {
         // The menu has this line, not the rest of the diff. A definition on
         // the line, or a function the index still knows, is enough.
         return super::super::explain::removed_line_offers_toolbar(
             index,
-            &ident.file,
+            file,
             &ident.name,
             text,
             &[],
         );
     }
-    index.shows_toolbar(
-        &ident.name,
-        &ident.file,
-        ident.line,
-        ident.column,
-        ident.role,
-    )
+    index.shows_toolbar(&ident.name, file, ident.line, ident.column, ident.role)
 }
 
-/// References need a byte in the indexed revision. A removed diff line does not have one.
-fn menu_offers_references(index: Option<&SymbolIndex>, ident: &MenuIdent) -> bool {
-    if ident.removed_line.is_some() {
+/// A removed line can offer references from its own revision.
+fn menu_offers_references(index: Option<&SymbolIndex>, file: &str, ident: &MenuIdent) -> bool {
+    if ident.line.is_none() {
         return false;
     }
     let Some(index) = index else {
         return false;
     };
-    index.offers_references(
-        &ident.name,
-        &ident.file,
-        ident.line,
-        ident.column,
-        ident.role,
-    )
+    index.offers_references(&ident.name, file, ident.line, ident.column, ident.role)
 }
 
 pub(in crate::ui) fn code_job(
@@ -1121,15 +1165,8 @@ fn indexed_line(index: &SymbolIndex, file: &str, line: u32, text: &str) -> bool 
 
 /// Hover ranges on this span.
 ///
-/// A mark is a working-tree line and a character range. Either pane of a
-/// split diff can be that checkout: the review commit is the right pane until
-/// the comparison is swapped, and a branch review can put the checkout on the
-/// left. A pane is marked only when its own number still has this text in the
-/// index. The other pane borrows that mark when it shows the same text.
-///
-/// Marks are built only after the index is ready, and the paint path passes
-/// that index. The number-only match remains for a row painted with marks and
-/// no index.
+/// Unscoped marks belong to one source (a file or a standalone row).
+/// In a comparison, marks are scoped to a pane and never borrowed by its peer.
 fn mark_ranges(
     index: Option<&SymbolIndex>,
     file: &str,

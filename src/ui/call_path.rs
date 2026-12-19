@@ -1011,8 +1011,8 @@ impl super::ReviewApp {
         let sites = self
             .session
             .as_ref()
-            .filter(|session| session.index_ready)
-            .map(|session| crate::symbols::sites_for_edge(&session.index, from, to))
+            .and_then(|session| session.index_for(pane))
+            .map(|index| crate::symbols::sites_for_edge(index, from, to))
             .unwrap_or_default();
         let cursor = match pane {
             super::explain::ExplainPane::Current => &mut self.edge_cursor,
@@ -1032,8 +1032,15 @@ impl super::ReviewApp {
             super::tabs::JumpSource::File
         };
         let span = (site.start_col, site.end_col);
-        let dest = self.jumped_view(&site.path, site.line, &site.callee, source);
-        self.navigate_with_span(&dest, super::tabs::TabTarget::Current, Some(span));
+        let Some(target) = self.session.as_ref().and_then(|session| {
+            super::references::reference_target(session, pane, &site.path, site.line, span)
+        }) else {
+            self.error = Some("The indexed call site is unavailable.".to_owned());
+            return;
+        };
+        let mut dest = self.jumped_view_on(&site.path, site.line, &site.callee, source, pane);
+        dest.reference = Some(target);
+        self.navigate(&dest, super::tabs::TabTarget::Current);
     }
 
     pub(super) fn store_call_path(
@@ -1043,28 +1050,30 @@ impl super::ReviewApp {
         line: Option<u32>,
         explain: Option<super::explain::ExplainPane>,
     ) {
+        let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
         let outcome = self.session.as_ref().map(|session| {
-            if !session.index_ready {
+            let Some(index) = session.index_for(pane) else {
                 return Err("The index is still running.".to_owned());
-            }
+            };
             let from_file = if file.is_empty() {
                 open_path(session)
             } else {
                 file.to_owned()
             };
+            let from_file = session.source_path(pane, &from_file);
             let at = line.or(session.highlight_line);
             if let Some(line) = at
-                && let Some(pinned) = session.index.pin(name, &from_file, line)
+                && let Some(pinned) = index.pin(name, from_file, line)
                 && pinned.best.is_function()
             {
                 let symbol = pinned.best.clone();
-                return Ok((session.index.call_path_for(&symbol.address), Some(symbol)));
+                return Ok((index.call_path_for(&symbol.address), Some(symbol)));
             }
-            let resolved = session.index.resolve_at(name, &from_file, at);
+            let resolved = index.resolve_at(name, from_file, at);
             match resolved {
                 Some(resolved) if resolved.unique && resolved.best.is_function() => {
                     let symbol = resolved.best.clone();
-                    Ok((session.index.call_path_for(&symbol.address), Some(symbol)))
+                    Ok((index.call_path_for(&symbol.address), Some(symbol)))
                 }
                 Some(resolved) if !resolved.unique => {
                     Err("Several symbols share that name.".to_owned())
@@ -1075,26 +1084,20 @@ impl super::ReviewApp {
         match outcome {
             Some(Ok((path, visit))) => {
                 if let Some(symbol) = visit {
-                    let source = if self
-                        .session
-                        .as_ref()
-                        .is_some_and(|session| matches!(session.center, Center::Diff { .. }))
-                    {
-                        super::tabs::JumpSource::Diff
-                    } else {
-                        super::tabs::JumpSource::File
+                    let Some(dest) = self.definition_view(&symbol.address, &symbol.name, pane)
+                    else {
+                        self.error = Some(
+                            "The function is no longer available in this revision.".to_owned(),
+                        );
+                        return;
                     };
-                    let mut dest =
-                        self.jumped_view(&symbol.path, symbol.start_line, &symbol.name, source);
-                    if symbol.address.starts_with("reviewable://") {
-                        dest.address = symbol.address;
-                    }
                     // Record the function before a later explain click replaces the view.
                     self.remember_visit(&dest);
                 }
-                let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
-                if let Some(session) = &mut self.session {
-                    let view = CallPathView::new(path, &session.index);
+                if let Some(session) = &mut self.session
+                    && let Some(index) = session.index_for(pane)
+                {
+                    let view = CallPathView::new(path, index);
                     super::explain::place_call_path(&mut session.explain, pane, view);
                 }
                 self.explain_ui.open = true;

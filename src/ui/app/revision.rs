@@ -1,13 +1,76 @@
-//! Pinned revisions and side-specific paths used to render a comparison.
+//! Source selection for code intelligence. Only one active comparison is retained.
+use crate::symbols::SymbolIndex;
+use crate::ui::Center;
 use crate::ui::Session;
 use crate::ui::explain::ExplainPane;
 
+#[derive(PartialEq, Eq)]
+pub(super) struct Sources {
+    pub(super) current: Option<String>,
+    pub(super) before: Option<String>,
+}
+
 impl Session {
+    pub(in crate::ui) fn index_oid(&self) -> Option<&str> {
+        match self.center {
+            Center::Diff { .. } => Some(&self.review_oid),
+            Center::File { .. } | Center::None => None,
+        }
+    }
+
     pub(in crate::ui) fn before_oid(&self) -> Option<&str> {
         if self.three_dot {
             self.branch_merge_base_oid.as_deref()
         } else {
             Some(&self.base_oid)
+        }
+    }
+
+    pub(super) fn sources(&self) -> Sources {
+        Sources {
+            current: self.index_oid().map(String::from),
+            before: self
+                .index_oid()
+                .and_then(|_| self.before_oid())
+                .map(String::from),
+        }
+    }
+
+    /// A matching line does not prove that the enclosing scope, imports or
+    /// declarations still agree with the file that the worker indexed.
+    pub(super) fn worktree_changed(&self, index: &SymbolIndex) -> bool {
+        let Center::File {
+            path,
+            blob: Some(blob),
+            ..
+        } = &self.center
+        else {
+            return false;
+        };
+        match index.source_blob_id(path) {
+            Some(id) => !blob.matches(id),
+            None => !index.truncated && matches!(blob, crate::worktree::LoadedBlob::Source { .. }),
+        }
+    }
+
+    pub(in crate::ui) fn index_for(&self, pane: ExplainPane) -> Option<&SymbolIndex> {
+        match pane {
+            ExplainPane::Current => {
+                if let Center::File {
+                    path,
+                    blob: Some(blob),
+                    ..
+                } = &self.center
+                    && self
+                        .index
+                        .source_blob_id(path)
+                        .is_none_or(|id| !blob.matches(id))
+                {
+                    return None;
+                }
+                self.index_ready.then_some(&self.index)
+            }
+            ExplainPane::Before => self.before_index.as_deref(),
         }
     }
 
@@ -20,6 +83,42 @@ impl Session {
                 .unwrap_or(path)
         } else {
             path
+        }
+    }
+}
+
+impl crate::ui::ReviewApp {
+    /// Keep the current path as the UI key for a rename. The address uses
+    /// the path as it was spelled in the tree that supplied the lines.
+    pub(in crate::ui) fn pin_note_address(&self, draft: &mut crate::shell::NoteDraft) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        if !matches!(session.center, Center::Diff { .. }) {
+            return;
+        }
+        let deleted = session
+            .changes
+            .iter()
+            .any(|change| change.path == draft.path && change.status == "D");
+        let (oid, path) = if draft.lines.is_base() || deleted {
+            let Some(before) = session.before_oid() else {
+                return;
+            };
+            (
+                before,
+                session.source_path(ExplainPane::Before, &draft.path),
+            )
+        } else {
+            (session.review_oid.as_str(), draft.path.as_str())
+        };
+        if !oid.is_empty() && !crate::git::is_empty_tree(oid) {
+            draft.address = crate::symbols::line_note_address(
+                Some(oid),
+                path,
+                draft.start_line,
+                draft.end_line,
+            );
         }
     }
 }

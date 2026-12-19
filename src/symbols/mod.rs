@@ -546,7 +546,7 @@ impl SymbolIndex {
         if cancel.load(Ordering::Relaxed) {
             return false;
         }
-        self.attach_modules(&scanned.manifests, cancel);
+        self.attach_modules(&scanned.manifests, oid, cancel);
         if cancel.load(Ordering::Relaxed) {
             return false;
         }
@@ -638,21 +638,6 @@ pub(crate) fn index_repo_cached(
     match index_repo_cached_with_progress(root, cache, &cancel, |_| {}) {
         IndexOutcome::Ready(index) => *index,
         IndexOutcome::Cancelled => SymbolIndex::default(),
-    }
-}
-
-pub(crate) fn index_repo_with_progress(
-    root: &Path,
-    cancel: &AtomicBool,
-    report: impl FnMut(IndexProgress),
-) -> IndexOutcome {
-    let mut batch = IndexBatch::new(root, cancel);
-    let outcome = batch.build(None, report).unwrap_or(IndexOutcome::Cancelled);
-    batch.finish();
-    if cancel.load(Ordering::Relaxed) {
-        IndexOutcome::Cancelled
-    } else {
-        outcome
     }
 }
 

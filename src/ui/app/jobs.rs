@@ -471,10 +471,12 @@ fn run_trusted_analysis(job: &AnalysisJob<'_>) -> crate::analysis::AnalysisOutco
 }
 
 fn apply_semantic_links(app: &mut crate::ui::ReviewApp, links: Vec<crate::symbols::SemanticLink>) {
-    if let Some(session) = &mut app.session {
+    if let Some(session) = &mut app.session
+        && session.index_oid().is_none()
+        && session.trust == crate::analysis::TrustChoice::Trusted
+    {
         session.index.set_semantic(links);
-        crate::ui::explain::refresh_call_paths(&mut session.explain, &session.index);
-        crate::ui::explain::refresh_references(&mut session.explain, &session.index);
+        crate::ui::explain::refresh_current(&mut session.explain, &session.index);
     }
 }
 
@@ -1090,8 +1092,7 @@ impl crate::ui::ReviewApp {
                 self.cancel_analysis();
                 if let Some(session) = &mut self.session {
                     session.index.clear_semantic();
-                    super::super::explain::refresh_call_paths(&mut session.explain, &session.index);
-                    super::super::explain::refresh_references(&mut session.explain, &session.index);
+                    super::super::explain::refresh_current(&mut session.explain, &session.index);
                 }
                 self.analysis_note.clear();
             }
@@ -1226,7 +1227,9 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn maybe_start_analysis(&mut self) {
         let ready = self.session.as_ref().is_some_and(|session| {
-            session.trust == crate::analysis::TrustChoice::Trusted && session.index_ready
+            session.trust == crate::analysis::TrustChoice::Trusted
+                && session.index_ready
+                && session.index_oid().is_none()
         });
         if !ready || self.analysis_wait.is_some() {
             return;
@@ -1390,6 +1393,10 @@ impl crate::ui::ReviewApp {
             wait.generation
         };
 
+        if generation != self.index_generation {
+            self.index_wait = None;
+            return;
+        }
         for update in updates {
             match update {
                 crate::ui::IndexUpdate::Progress(progress) => {
@@ -1401,14 +1408,42 @@ impl crate::ui::ReviewApp {
                         wait.fraction = fraction;
                     }
                 }
+                crate::ui::IndexUpdate::Current(index) => {
+                    if let Some(session) = &mut self.session {
+                        session.index = *index;
+                        session.index_ready = true;
+                        self.maybe_start_analysis();
+                    }
+                    ctx.request_repaint();
+                }
+                crate::ui::IndexUpdate::Before(index) => {
+                    self.index_wait = None;
+                    if let Some(session) = &mut self.session {
+                        session.before_index = Some(index);
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+                crate::ui::IndexUpdate::Failed(error) => {
+                    self.index_wait = None;
+                    self.error = Some(format!("Revision index unavailable: {error}"));
+                    ctx.request_repaint();
+                    return;
+                }
                 crate::ui::IndexUpdate::Done(index) => {
                     self.index_wait = None;
-                    if generation == self.index_generation && self.session.is_some() {
-                        if let Some(session) = &mut self.session {
+                    if let Some(session) = &mut self.session {
+                        if session.worktree_changed(&index) {
+                            session.index_ready = false;
+                            self.error = Some(
+                                "The open file changed during indexing. Reopen the file."
+                                    .to_owned(),
+                            );
+                        } else {
                             session.index = *index;
                             session.index_ready = true;
+                            self.maybe_start_analysis();
                         }
-                        self.maybe_start_analysis();
                     }
                     ctx.request_repaint();
                     return;

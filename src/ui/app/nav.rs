@@ -1740,14 +1740,7 @@ impl crate::ui::ReviewApp {
         let origin = self.nav_line_origin();
         let mut draft =
             crate::shell::NoteDraft::from_lines(&path, start_line, end_line, side, origin);
-        if let Some(oid) = self.diff_commit_oid(side) {
-            draft.address = crate::symbols::line_note_address(
-                Some(&oid),
-                &path,
-                draft.start_line,
-                draft.end_line,
-            );
-        }
+        self.pin_note_address(&mut draft);
         self.draft = Some(draft);
         self.note_flags.draft_scroll = true;
         self.note_flags.draft_focus = true;
@@ -4267,6 +4260,53 @@ mod tests {
         app.apply_nav_key(NavKey::Tab, 0.5);
         assert_eq!(app.diff_mode, DiffMode::Split);
         app
+    }
+
+    #[test]
+    fn note_addresses_follow_the_pinned_side_of_renames_and_deletions() {
+        let mut app = split_test_app();
+        let before = "a".repeat(40);
+        let current = "b".repeat(40);
+        let session = app.session.as_mut().unwrap();
+        session.three_dot = true;
+        session.branch_merge_base_oid = Some(before.clone());
+        session.base_oid = "c".repeat(40);
+        session.review_oid.clone_from(&current);
+        session.changes = std::sync::Arc::from([crate::git::ChangedFile {
+            path: "src/lib.rs".to_owned(),
+            old_path: Some("src/old.rs".to_owned()),
+            status: "R".to_owned(),
+            stat: crate::git::FileStat::Renamed,
+        }]);
+
+        for (side, oid, path) in [(1, &current, "src/lib.rs"), (0, &before, "src/old.rs")] {
+            app.nav
+                .sync_diff_layout_for_side(DiffMode::Split, Some(side));
+            app.open_nav_comment_draft(2, 3);
+            let draft = app.draft.take().unwrap();
+            assert_eq!(draft.path, "src/lib.rs");
+            assert_eq!(
+                draft.address,
+                crate::symbols::line_note_address(Some(oid), path, 2, 3)
+            );
+        }
+
+        app.apply(Cmd::FileNote);
+        assert_eq!(
+            app.draft.take().unwrap().address,
+            crate::symbols::line_note_address(Some(&current), "src/lib.rs", 0, 0)
+        );
+        app.session.as_mut().unwrap().changes = std::sync::Arc::from([crate::git::ChangedFile {
+            path: "src/lib.rs".to_owned(),
+            old_path: None,
+            status: "D".to_owned(),
+            stat: crate::git::FileStat::Unknown,
+        }]);
+        app.apply(Cmd::FileNote);
+        assert_eq!(
+            app.draft.take().unwrap().address,
+            crate::symbols::line_note_address(Some(&before), "src/lib.rs", 0, 0)
+        );
     }
 
     fn paint_split_frame(

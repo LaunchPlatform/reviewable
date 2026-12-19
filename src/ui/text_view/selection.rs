@@ -307,6 +307,7 @@ pub(super) fn jump_caret(
     row: usize,
     name: &str,
     span: Option<(usize, usize)>,
+    side: Option<u8>,
 ) -> CodeSelection {
     let place = |text: &str, side: u8| match span {
         Some((start, end)) => span_selection(text, start, end, row, side),
@@ -316,7 +317,7 @@ pub(super) fn jump_caret(
         let data = parsed.rows.get(row);
         let right = data.and_then(|row| row.right_text.as_deref()).unwrap_or("");
         let left = data.and_then(|row| row.left_text.as_deref()).unwrap_or("");
-        if name_span(right, name).is_some() {
+        if side == Some(1) || (side.is_none() && name_span(right, name).is_some()) {
             place(right, 1)
         } else {
             place(left, 0)

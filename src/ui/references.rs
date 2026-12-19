@@ -9,6 +9,7 @@ use crate::symbols::ReferenceAccess;
 use crate::symbols::ReferenceList;
 use crate::symbols::ReferenceLookup;
 use crate::symbols::ReferenceSite;
+use crate::ui::explain::ExplainPane;
 use crate::ui::tabs::JumpSource;
 use crate::ui::tabs::TabTarget;
 
@@ -364,19 +365,25 @@ impl super::ReviewApp {
         role: crate::symbols::NameRole,
         explain: Option<super::explain::ExplainPane>,
     ) {
+        let pane = explain.unwrap_or(ExplainPane::Current);
         let outcome = self.session.as_ref().map(|session| {
-            if !session.index_ready {
-                return Err("The index is still running.".to_owned());
-            }
+            let Some(index) = session.index_for(pane) else {
+                return Err(
+                    "The index for this revision is unavailable or still running.".to_owned(),
+                );
+            };
             let from_file = if file.is_empty() {
                 super::call_path::open_path(session)
             } else {
                 file.to_owned()
             };
-            match session
-                .index
-                .references_at(name, &from_file, line, column, role)
-            {
+            match index.references_at(
+                name,
+                session.source_path(pane, &from_file),
+                line,
+                column,
+                role,
+            ) {
                 ReferenceLookup::Ready(list) => Ok(list),
                 ReferenceLookup::Ambiguous => Err("Several symbols share that name.".to_owned()),
                 ReferenceLookup::Missing => Err("No symbol resolved for that name.".to_owned()),
@@ -384,7 +391,6 @@ impl super::ReviewApp {
         });
         match outcome {
             Some(Ok(list)) => {
-                let pane = explain.unwrap_or(super::explain::ExplainPane::Current);
                 if let Some(session) = &mut self.session {
                     super::explain::place_references(&mut session.explain, pane, list);
                 }
@@ -404,18 +410,89 @@ impl super::ReviewApp {
         name: &str,
         start: usize,
         end: usize,
+        pane: ExplainPane,
     ) {
-        let source = if self
-            .session
-            .as_ref()
-            .is_some_and(|session| matches!(session.center, super::Center::Diff { .. }))
-        {
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let site = super::explain::refs_in(&session.explain, pane)
+            .filter(|list| list.name == name)
+            .and_then(|list| {
+                list.sites.iter().find(|site| {
+                    site.path == path && site.line == line && site.start == start && site.end == end
+                })
+            });
+        let Some(target) = site.and_then(|site| {
+            reference_target(session, pane, &site.path, site.line, (site.start, site.end))
+        }) else {
+            self.error = Some("This reference is stale. Refresh the reference list.".to_owned());
+            return;
+        };
+        let source = if matches!(session.center, super::Center::Diff { .. }) {
             JumpSource::Diff
         } else {
             JumpSource::File
         };
-        let dest = self.jumped_view(path, line, name, source);
-        self.navigate_with_span(&dest, TabTarget::Current, Some((start, end)));
+        let mut dest = self.jumped_view_on(path, line, name, source, pane);
+        dest.reference = Some(target);
+        self.navigate(&dest, TabTarget::Current);
+    }
+}
+
+pub(super) fn reference_target(
+    session: &super::Session,
+    pane: ExplainPane,
+    path: &str,
+    line: u32,
+    span: (usize, usize),
+) -> Option<crate::shell::ReferenceTarget> {
+    let index = session.index_for(pane)?;
+    let line = index.line_text(path, line)?;
+    let len = span.1.checked_sub(span.0)?;
+    let token: String = line.chars().skip(span.0).take(len).collect();
+    if token.is_empty() || token.chars().count() != len {
+        return None;
+    }
+    let mut target = line_target(session, pane, path)?;
+    target.span = span;
+    target.token = token;
+    Some(target)
+}
+
+/// A caret at column zero, guarded by the same source check as a token.
+pub(super) fn line_target(
+    session: &super::Session,
+    pane: ExplainPane,
+    path: &str,
+) -> Option<crate::shell::ReferenceTarget> {
+    let source = match session.center {
+        super::Center::Diff { .. } => {
+            let oid = match pane {
+                ExplainPane::Before => session.before_oid()?,
+                ExplainPane::Current => &session.review_oid,
+            };
+            crate::shell::ReferenceSource::Commit(oid.to_owned())
+        }
+        super::Center::File { .. } => crate::shell::ReferenceSource::Worktree(
+            session.index_for(pane)?.source_blob_id(path)?.to_owned(),
+        ),
+        super::Center::None => return None,
+    };
+    Some(crate::shell::ReferenceTarget {
+        source_path: path.to_owned(),
+        source,
+        span: (0, 0),
+        token: String::new(),
+    })
+}
+
+impl crate::shell::ReferenceTarget {
+    pub(super) fn matches_text(&self, text: &str) -> bool {
+        let (start, end) = self.span;
+        text.chars()
+            .skip(start)
+            .take(end - start)
+            .eq(self.token.chars())
     }
 }
 
@@ -511,6 +588,7 @@ fn target() {}
         assert!(app.error.is_none());
 
         app.apply(super::super::Cmd::OpenReference {
+            pane: super::ExplainPane::Current,
             path: path.clone(),
             line,
             name: name.clone(),
