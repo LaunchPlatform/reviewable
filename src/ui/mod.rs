@@ -131,6 +131,7 @@ pub struct ReviewApp {
     note_edit_id: Option<egui::Id>,
     find: find::FindState,
     find_cache: Option<FindCache>,
+    find_job: app::find_bar::PendingFind,
     #[cfg(test)]
     find_recomputes: u64,
     /// Code viewport from the last paint, so the find bar can float on it.
@@ -1047,6 +1048,7 @@ enum FileExtent {
     Full,
     Truncated,
 }
+#[derive(Clone)]
 enum Center {
     None,
     Diff {
@@ -1055,14 +1057,14 @@ enum Center {
         parsed: std::sync::Arc<ParsedDiff>,
         /// The system git binary produced this diff after gitoxide failed.
         fallback: bool,
-        cache: Box<DiffCache>,
+        cache: std::sync::Arc<DiffCache>,
     },
     File {
         id: u64,
         path: String,
         lines: std::sync::Arc<[String]>,
         truncated: bool,
-        cache: FileCache,
+        cache: std::sync::Arc<FileCache>,
     },
 }
 
@@ -1074,7 +1076,7 @@ impl Center {
 
     fn diff(path: String, parsed: ParsedDiff, origin: DiffOrigin) -> Self {
         let parsed = std::sync::Arc::new(parsed);
-        let cache = Box::new(DiffCache::new(&parsed));
+        let cache = std::sync::Arc::new(DiffCache::new(&parsed));
         Self::Diff {
             id: Self::next_id(),
             path,
@@ -1086,7 +1088,7 @@ impl Center {
 
     fn file(path: String, lines: impl Into<std::sync::Arc<[String]>>, extent: FileExtent) -> Self {
         let lines = lines.into();
-        let cache = FileCache::new(lines.len());
+        let cache = std::sync::Arc::new(FileCache::new(lines.len()));
         Self::File {
             id: Self::next_id(),
             path,
@@ -1441,7 +1443,7 @@ struct TabSyncCache {
     review_oid: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FindCacheKey {
     center_id: u64,
     mode: DiffMode,
