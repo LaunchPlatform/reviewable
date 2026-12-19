@@ -879,7 +879,9 @@ enum RowKind<'a> {
     Command(CommandSpec),
 }
 
+#[derive(Default)]
 struct Rows<'a> {
+    stale: bool,
     kind: Vec<RowKind<'a>>,
     total: usize,
 }
@@ -888,9 +890,9 @@ fn build_rows<'a>(props: &CommandPanelProps<'a>, query: &str, mode: PanelMode) -
     if let Some(total) = props.ranked_total
         && mode != PanelMode::Commands
     {
-        let kind = if query != props.query || mode != forced_mode(props.query).unwrap_or(props.mode)
-        {
+        let kind = if mode != forced_mode(props.query).unwrap_or(props.mode) {
             return Rows {
+                stale: true,
                 kind: Vec::new(),
                 total: 0,
             };
@@ -899,12 +901,17 @@ fn build_rows<'a>(props: &CommandPanelProps<'a>, query: &str, mode: PanelMode) -
         } else {
             props.diffs.iter().copied().map(RowKind::Diff).collect()
         };
-        return Rows { kind, total };
+        return Rows {
+            kind,
+            total,
+            stale: query != props.query || props.pending.is_some(),
+        };
     }
     match mode {
         PanelMode::Files => {
             let listed = list_files(props.files, props.recent, query);
             Rows {
+                stale: false,
                 kind: listed.rows.into_iter().map(RowKind::File).collect(),
                 total: listed.total,
             }
@@ -912,6 +919,7 @@ fn build_rows<'a>(props: &CommandPanelProps<'a>, query: &str, mode: PanelMode) -
         PanelMode::Diffs => {
             let listed = list_diffs(props.diffs, query);
             Rows {
+                stale: false,
                 kind: listed.rows.into_iter().map(RowKind::Diff).collect(),
                 total: listed.total,
             }
@@ -919,6 +927,7 @@ fn build_rows<'a>(props: &CommandPanelProps<'a>, query: &str, mode: PanelMode) -
         PanelMode::Commands => {
             let listed = list_commands(props.commands, query);
             Rows {
+                stale: false,
                 kind: listed.rows.into_iter().map(RowKind::Command).collect(),
                 total: listed.total,
             }
@@ -1000,10 +1009,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommandPanelProps<'_>) -> C
     let origin = egui::pos2(screen.center().x, screen.top() + 52.0);
     let panel_id = ui.make_persistent_id("command-panel");
     let mut clicked: Option<PanelChoice> = None;
-    let mut rows = Rows {
-        kind: Vec::new(),
-        total: 0,
-    };
+    let mut rows = Rows::default();
     let mut reveal = if keys.movement.is_some() || focus == FocusRequest::Grab {
         RowReveal::Scroll
     } else {
@@ -1023,7 +1029,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommandPanelProps<'_>) -> C
                 .show(ui, |ui| {
                     ui.set_min_width(width);
                     ui.set_max_width(width);
-                    if let Some(picked) = paint_modes(ui, mode) {
+                    if let Some(picked) = paint_modes(ui, mode, props.pending) {
                         query = strip_mode_prefix(&query);
                         mode = picked;
                         selected = 0;
@@ -1039,19 +1045,20 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommandPanelProps<'_>) -> C
                     }
                     ui.add_space(4.0);
                     rows = build_rows(props, &query, mode);
-                    if let Some(direction) = keys.movement {
+                    if !rows.stale
+                        && let Some(direction) = keys.movement
+                    {
                         selected = step_index(selected, rows.kind.len(), direction);
                     }
                     selected = clamp_index(selected, rows.kind.len());
-                    let marked = if rows.kind.get(selected).is_some() {
-                        RowMark::Current(selected)
-                    } else {
-                        RowMark::None
-                    };
+                    let marked = RowMark::Current(selected);
                     let mut hover = None;
                     clicked = paint_list(ui, &rows, marked, &mut hover, reveal, mode, width);
                     // A key press this frame wins over a pointer that is sitting on a row.
-                    if keys.movement.is_none()
+                    if !rows.stale
+                        && keys.movement.is_none()
+                        && keys.accept.is_none()
+                        && props.queued.is_none()
                         && let Some(index) = hover
                     {
                         selected = index;
@@ -1096,12 +1103,6 @@ fn seal_report_with(
         ui.ctx().request_repaint();
     }
     let accept = seal.accept.or(if changed { None } else { props.queued });
-    if seal.mode != PanelMode::Commands
-        && props.ranked_total.is_some()
-        && (changed || props.pending.is_some())
-    {
-        report.queued = accept;
-    }
     if seal.query != props.query {
         report
             .events
@@ -1112,6 +1113,11 @@ fn seal_report_with(
     }
     if seal.selected != props.selected {
         report.events.push(CommandPanelEvent::Select(seal.selected));
+    }
+    if seal.rows.stale {
+        report.queued = accept;
+        report.took_focus = seal.focus == FocusRequest::Grab;
+        return;
     }
     if let Some(choice) = seal.clicked.clone() {
         surrender(ui, edit_id);
@@ -1159,7 +1165,11 @@ fn surrender(ui: &egui::Ui, id: egui::Id) {
     ui.memory_mut(|mem| mem.surrender_focus(id));
 }
 
-fn paint_modes(ui: &mut egui::Ui, mode: PanelMode) -> Option<PanelMode> {
+fn paint_modes(
+    ui: &mut egui::Ui,
+    mode: PanelMode,
+    pending: Option<std::time::Instant>,
+) -> Option<PanelMode> {
     let mut picked = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -1173,6 +1183,17 @@ fn paint_modes(ui: &mut egui::Ui, mode: PanelMode) -> Option<PanelMode> {
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 picked = Some(candidate);
+            }
+        }
+        if mode != PanelMode::Commands
+            && let Some(started) = pending
+        {
+            let delay = super::app::PROGRESS_SHOW_DELAY.saturating_sub(started.elapsed());
+            if delay.is_zero() {
+                super::progress::paint_spinner(ui, 11.0);
+                ui.label(egui::RichText::new("Updating…").small().weak());
+            } else {
+                ui.ctx().request_repaint_after(delay);
             }
         }
     });
@@ -1245,6 +1266,12 @@ fn paint_list(
             .show(ui, |ui| {
                 if rows.kind.is_empty() {
                     return;
+                }
+                if rows.stale {
+                    // Disable both row actions without dimming the list on each keystroke.
+                    let opacity = ui.opacity();
+                    ui.disable();
+                    ui.set_opacity(opacity);
                 }
                 for (index, row) in rows.kind.iter().enumerate() {
                     let mark = match marked {
@@ -1455,7 +1482,7 @@ fn paint_footer(
 ) {
     ui.add_space(4.0);
     let message = footer_message(props, rows, mode, CommandKey::current(ui.ctx()));
-    ui.label(egui::RichText::new(message).small().weak());
+    ui.add(egui::Label::new(egui::RichText::new(message).small().weak()).truncate());
 }
 
 fn footer_message(
@@ -1474,14 +1501,8 @@ fn footer_message(
             key.new_tab()
         ),
     };
-    let status = if let Some(started) = props.pending
-        && mode != PanelMode::Commands
-    {
-        if started.elapsed() >= super::app::PROGRESS_SHOW_DELAY {
-            "Searching…".to_owned()
-        } else {
-            String::new()
-        }
+    let status = if rows.stale {
+        String::new()
     } else if rows.kind.is_empty() {
         empty_message(props, mode).to_owned()
     } else if rows.total > rows.kind.len() {
@@ -1544,6 +1565,82 @@ mod tests {
 
     fn file(path: &str, mark: FileMark) -> PanelFile<'_> {
         PanelFile { path, mark }
+    }
+
+    #[test]
+    fn previous_rows_stay_visible_but_enter_waits_for_fresh_results() {
+        let ctx = egui::Context::default();
+        let mut props = super::CommandPanelProps {
+            mode: PanelMode::Files,
+            query: "",
+            selected: 0,
+            focus: FocusRequest::Grab,
+            pending: None,
+            queued: None,
+            ranked_total: Some(1),
+            files: &[file("old.rs", FileMark::Plain)],
+            diffs: &[],
+            commands: &[],
+            recent: &[],
+            session: SessionGate::Open,
+            tree: super::TreeCap::Full,
+        };
+        let frame = |props: &super::CommandPanelProps<'_>, events| {
+            let mut report = super::CommandPanelReport::default();
+            let input = egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| report = super::show(ui, props));
+            output.textures_delta.clear();
+            let text: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|item| match &item.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+                    _ => None,
+                })
+                .collect();
+            (report, text)
+        };
+        frame(&props, vec![]);
+        props.focus = FocusRequest::Keep;
+        let (_, before) = frame(&props, vec![]);
+        let row = before
+            .iter()
+            .find(|(text, _)| text.contains("old.rs"))
+            .unwrap();
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        };
+        let (edit, painted) = frame(&props, vec![egui::Event::Text("n".into()), enter]);
+        assert!(painted.contains(row));
+        assert_eq!(edit.events, [CommandPanelEvent::Query("n".into())]);
+        assert_eq!(edit.queued, Some(super::TabPlacement::NewTab));
+        props.query = "n";
+        props.queued = edit.queued;
+        props.pending = std::time::Instant::now().checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY);
+        let (waiting, painted) = frame(&props, vec![]);
+        assert!(painted.contains(row));
+        assert!(painted.iter().any(|(text, _)| text == "Updating…"));
+        assert_eq!(waiting.events, []);
+        assert_eq!(waiting.queued, edit.queued);
+        props.pending = None;
+        let files = [file("new.rs", FileMark::Plain)];
+        props.files = &files;
+        let (ready, _) = frame(&props, vec![]);
+        assert_eq!(
+            ready.events,
+            [CommandPanelEvent::Accept(super::PanelChoice::File {
+                path: "new.rs".into(),
+                placement: super::TabPlacement::NewTab
+            })]
+        );
+        assert_eq!(ready.queued, None);
     }
 
     #[test]
