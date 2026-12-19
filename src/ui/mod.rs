@@ -37,6 +37,7 @@ mod tabs;
 mod text_view;
 mod trust;
 mod viewer;
+mod worker;
 
 use crate::diff::ParsedDiff;
 use crate::git::ChangedFile;
@@ -135,6 +136,7 @@ pub struct ReviewApp {
     /// Code viewport from the last paint, so the find bar can float on it.
     find_frame: Option<text_view::PaneFrame>,
     command_panel: command_panel::CommandPanelState,
+    ranking: app::command_panel::Ranking,
     global_search: GlobalSearchState,
     search_debounce: Option<std::time::Instant>,
     search_wait: Option<SearchWait>,
@@ -252,8 +254,9 @@ struct InitialDiff {
 }
 
 struct PreparedRepo {
+    catalog: std::sync::Arc<[String]>,
     repo: crate::git::Repo,
-    changes: Vec<ChangedFile>,
+    changes: std::sync::Arc<[ChangedFile]>,
     three_dot: bool,
     compare_note: String,
     compare_error: Option<String>,
@@ -326,7 +329,7 @@ struct PreparedCompareData {
     review_branch: String,
     base_branch: String,
     selection: commits::CommitSelection,
-    changes: Vec<ChangedFile>,
+    changes: std::sync::Arc<[ChangedFile]>,
     three_dot: bool,
     compare_note: String,
     review_oid: String,
@@ -878,6 +881,7 @@ impl CommitHistory {
 }
 
 struct Session {
+    catalog: std::sync::Arc<[String]>,
     root: PathBuf,
     branches: Vec<String>,
     remote_tips: Vec<crate::git::RemoteTip>,
@@ -895,7 +899,7 @@ struct Session {
     branch_merge_base_oid: Option<String>,
     three_dot: bool,
     compare_note: String,
-    changes: Vec<ChangedFile>,
+    changes: std::sync::Arc<[ChangedFile]>,
     history: CommitHistory,
     tree: TreeNode,
     tree_truncated: bool,

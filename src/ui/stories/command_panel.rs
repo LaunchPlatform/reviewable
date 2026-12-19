@@ -179,6 +179,9 @@ impl StoryState for Fixture {
         };
         let commands = commands_for(gates, CommandKey::current(ui.ctx()));
         let props = CommandPanelProps {
+            ranked_total: None,
+            pending: None,
+            queued: None,
             mode: self.state.mode(),
             query: &query,
             selected: self.state.selected(),
