@@ -67,7 +67,7 @@ fn warm_file_cache_rebinds_calls_and_recomputes_manifest_only_changes() {
             reviewable_model::ObjectHash::Sha1
         };
         assert_eq!(
-            index.files[index.file_at["child.rs"]].blob_id,
+            index.source_blob_id("child.rs").unwrap(),
             reviewable_model::blob_id(raw.as_bytes(), hash)
         );
         let sites = super::sites_for_edge(&index, caller, target);
@@ -206,7 +206,7 @@ fn cache_maintenance_preserves_both_sides_after_publication() {
     });
     let [left, right] = &indexes;
     assert!(std::sync::Arc::ptr_eq(&left.files[1], &right.files[1]));
-    let ids = indexes.map(|index| index.files[index.file_at["a.rs"]].blob_id.clone());
+    let ids = indexes.map(|index| index.source_blob_id("a.rs").unwrap().to_owned());
     assert_ne!(ids[0], ids[1]);
     batch.finish();
     let cache = Cache::open(archives.to_path_buf());
@@ -231,8 +231,8 @@ fn open_kind_on_original_review_commit() {
         .expect("enum");
     let refs = index.references_for_address(&symbol.address).unwrap();
     for (path, lines) in [
-        ("src/ui/app/jobs.rs", &[595][..]),
-        ("src/ui/app/session.rs", &[584, 686][..]),
+        ("src/ui/app/jobs.rs", &[595, 642, 1792][..]),
+        ("src/ui/app/session.rs", &[584, 596, 686, 791, 803][..]),
     ] {
         for &line in lines {
             let site = refs
