@@ -46,6 +46,7 @@ pub(crate) struct PullReport {
 /// not create a merge commit. `Ok(None)` means `cancel` was set.
 pub(crate) fn pull_upstream(
     root: &Path,
+    begin_update: impl FnOnce() -> bool,
     cancel: &AtomicBool,
 ) -> Result<Option<PullReport>, GitError> {
     if cancel.load(Ordering::Relaxed) {
@@ -91,7 +92,11 @@ pub(crate) fn pull_upstream(
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    match cli::fast_forward(root, &full, cancel) {
+    if !begin_update() {
+        return Ok(None);
+    }
+    // Once committed, never interrupt Git or the subsequent HEAD check.
+    match cli::fast_forward(root, &full, &AtomicBool::new(false)) {
         Ok(true) => Ok(Some(PullReport {
             summary: format!("Pulled {display}."),
             reload: true,

@@ -42,6 +42,7 @@ fn report_git(
 }
 
 fn run_git_read(
+    update_claimed: &AtomicBool,
     root: &std::path::Path,
     kind: crate::ui::GitReadKind,
     cancel: &AtomicBool,
@@ -53,7 +54,7 @@ fn run_git_read(
     }
     match kind {
         crate::ui::GitReadKind::Fetch => fetch_then_read(root, cancel, tx, notify),
-        crate::ui::GitReadKind::Pull => pull_then_reload(root, cancel, tx, notify),
+        crate::ui::GitReadKind::Pull => pull_then_reload(update_claimed, root, cancel, tx, notify),
     }
 }
 
@@ -84,19 +85,36 @@ fn fetch_then_read(
 }
 
 fn pull_then_reload(
+    update_claimed: &AtomicBool,
     root: &std::path::Path,
     cancel: &AtomicBool,
     tx: &mpsc::Sender<crate::ui::GitUpdate>,
     notify: &OnceLock<egui::Context>,
 ) -> crate::ui::GitFinish {
     report_git(tx, notify, "Downloading the upstream branch…");
-    match crate::git::pull_upstream(root, cancel) {
+    match crate::git::pull_upstream(
+        root,
+        || {
+            if update_claimed.swap(true, Ordering::Relaxed) {
+                return false;
+            }
+            report_git(tx, notify, "Updating the working tree…");
+            true
+        },
+        cancel,
+    ) {
         Ok(Some(report)) => crate::ui::GitFinish::Ready {
             root: root.to_path_buf(),
             message: report.summary,
             reload: report.reload,
         },
         Ok(None) => crate::ui::GitFinish::Cancelled,
+        // A failed command or HEAD read can follow a partial worktree change.
+        Err(err) if update_claimed.load(Ordering::Relaxed) => crate::ui::GitFinish::Ready {
+            root: root.to_path_buf(),
+            message: format!("Pull failed: {err}"),
+            reload: true,
+        },
         Err(err) => crate::ui::GitFinish::Failed {
             message: err.to_string(),
         },
@@ -565,6 +583,9 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn cancel_open_repo(&mut self) {
+        if self.open_wait.as_ref().is_some_and(|w| w.reconciling) {
+            return;
+        }
         if let Some(wait) = self.open_wait.take() {
             wait.cancel.store(true, Ordering::Relaxed);
         }
@@ -572,7 +593,10 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn start_open_repo(&mut self, path: std::path::PathBuf, kind: crate::ui::OpenKind) {
-        self.cancel_git_read();
+        if self.open_wait.as_ref().is_some_and(|w| w.reconciling) || !self.try_cancel_git() {
+            self.error = Some("Wait for the working tree update to finish.".to_owned());
+            return;
+        }
         if let Some(previous) = self.open_wait.take() {
             previous.cancel.store(true, Ordering::Relaxed);
         }
@@ -615,6 +639,7 @@ impl crate::ui::ReviewApp {
             }) {
             Ok(_) => {
                 self.open_wait = Some(crate::ui::OpenWait {
+                    reconciling: kind == crate::ui::OpenKind::Reconcile,
                     generation,
                     started_at: std::time::Instant::now(),
                     title,
@@ -1622,10 +1647,24 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn cancel_git_read(&mut self) {
+        self.try_cancel_git();
+    }
+
+    fn try_cancel_git(&mut self) -> bool {
+        // Cancellation and the worker contend for a single decision. If the
+        // worker wins, retain its receiver until reconciliation is queued.
+        if self
+            .git_wait
+            .as_ref()
+            .is_some_and(|wait| wait.update_claimed.swap(true, Ordering::Relaxed))
+        {
+            return false;
+        }
         if let Some(wait) = self.git_wait.take() {
             wait.cancel.store(true, Ordering::Relaxed);
         }
         self.git_generation = self.git_generation.saturating_add(1);
+        true
     }
 
     pub(super) fn start_git_read(&mut self, kind: crate::ui::GitReadKind) {
@@ -1637,11 +1676,12 @@ impl crate::ui::ReviewApp {
             return;
         }
         let root = session.root.clone();
-        self.git_status = None;
-        if let Some(previous) = self.git_wait.take() {
-            previous.cancel.store(true, Ordering::Relaxed);
+        if !self.try_cancel_git() {
+            return;
         }
-        self.git_generation = self.git_generation.saturating_add(1);
+        self.git_status = None;
+        let update_claimed = Arc::new(AtomicBool::new(false));
+        let worker_claim = Arc::clone(&update_claimed);
         let generation = self.git_generation;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -1650,12 +1690,13 @@ impl crate::ui::ReviewApp {
         match std::thread::Builder::new()
             .name("reviewable-git".to_owned())
             .spawn(move || {
-                let finish = run_git_read(&root, kind, &worker_cancel, &tx, &notify);
+                let finish = run_git_read(&worker_claim, &root, kind, &worker_cancel, &tx, &notify);
                 let _ = tx.send(crate::ui::GitUpdate::Finished(finish));
                 wake_ui(&notify);
             }) {
             Ok(_) => {
                 self.git_wait = Some(crate::ui::GitWait {
+                    update_claimed,
                     generation,
                     started_at: std::time::Instant::now(),
                     title: kind.title(),
@@ -1748,7 +1789,7 @@ impl crate::ui::ReviewApp {
                 self.error = None;
                 self.git_status = Some(message);
                 if reload {
-                    self.open_input();
+                    self.start_open_repo(root, crate::ui::OpenKind::Reconcile);
                 }
             }
         }
@@ -2139,6 +2180,7 @@ mod tests {
 
         let (_open_tx, open_rx) = mpsc::channel();
         app.open_wait = Some(OpenWait {
+            reconciling: false,
             generation: 1,
             started_at: Instant::now(),
             title: "Opening".to_owned(),
@@ -2159,6 +2201,7 @@ mod tests {
         app.git_generation = 5;
         let (tx, rx) = mpsc::channel();
         app.git_wait = Some(GitWait {
+            update_claimed: Arc::new(AtomicBool::new(false)),
             generation: 4,
             started_at: Instant::now(),
             title: "Fetching",
@@ -2180,6 +2223,7 @@ mod tests {
         let (_tx, rx) = mpsc::channel::<GitUpdate>();
         app.git_generation = 7;
         app.git_wait = Some(GitWait {
+            update_claimed: Arc::new(AtomicBool::new(false)),
             generation: 7,
             started_at: Instant::now(),
             title: "Fetching",
@@ -2187,6 +2231,14 @@ mod tests {
             cancel: Arc::clone(&cancel_flag),
             rx,
         });
+        let gate = Arc::clone(&app.git_wait.as_ref().expect("git").update_claimed);
+        gate.store(true, Ordering::Relaxed);
+        app.cancel_git_read();
+        app.start_git_read(GitReadKind::Fetch);
+        assert!(app.git_wait.is_some());
+        assert_eq!(app.git_generation, 7);
+        assert!(!cancel_flag.load(Ordering::Relaxed));
+        gate.store(false, Ordering::Relaxed);
         app.cancel_git_read();
         assert!(cancel_flag.load(Ordering::Relaxed));
         assert!(app.git_wait.is_none());
