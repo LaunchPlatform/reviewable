@@ -34,8 +34,14 @@ jobs:
         run: cargo fmt --all -- --check
 
   clippy:
-    name: Clippy
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, label: Clippy }
+          - { os: windows-latest, label: Clippy Windows }
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -59,8 +65,18 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
   test:
-    name: Test
-    runs-on: ubuntu-24.04
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "false"
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, label: Test }
+          - { os: windows-latest, label: Test Windows }
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -77,10 +93,24 @@ jobs:
           shared-key: ci-test
 
       - name: Test (default features)
-        run: cargo test --workspace --locked
+        shell: bash
+        run: |
+          if ! cargo test --workspace --locked 2>&1 | tee "$RUNNER_TEMP/test.log"; then
+            grep -E 'FAILED$|panicked at|^error:|^assertion |^ *left:|^ *right:' "$RUNNER_TEMP/test.log" | head -40 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit 1
+          fi
 
       - name: Test (all features)
-        run: cargo test --workspace --all-features --locked
+        shell: bash
+        run: |
+          if ! cargo test --workspace --all-features --locked 2>&1 | tee "$RUNNER_TEMP/test.log"; then
+            grep -E 'FAILED$|panicked at|^error:|^assertion |^ *left:|^ *right:' "$RUNNER_TEMP/test.log" | head -40 | while IFS= read -r line; do
+              echo "::error::${line//%/%25}"
+            done
+            exit 1
+          fi
 
   doc:
     name: Rustdoc
