@@ -202,11 +202,11 @@ fn same_chain(left: &[CallSite], right: &[CallSite]) -> bool {
 #[derive(Clone, Debug, Default)]
 struct CallGraphIndex {
     /// Target function symbol index -> deduplicated caller function indices
-    /// from `tree.calls` (cross-file) and typed/semantic extra calls.
-    extra_callers: HashMap<usize, Vec<usize>>,
+    /// from `tree.calls` and typed/semantic extra calls.
+    callers: HashMap<usize, Vec<usize>>,
     /// Origin function symbol index -> deduplicated callee function indices
     /// from `tree.calls` and typed/semantic extra calls.
-    extra_callees: HashMap<usize, Vec<usize>>,
+    callees: HashMap<usize, Vec<usize>>,
     /// `(caller_symbol_index, target_symbol_index)` -> byte spans `(start, end)`
     /// from `tree.calls` and typed/semantic extra calls.
     edge_spans: HashMap<(usize, usize), Vec<(u32, u32)>>,
@@ -263,9 +263,6 @@ impl CallGraphIndex {
                     else {
                         continue;
                     };
-                    if origin_path != target_path {
-                        out.push_caller(target_index, origin_index);
-                    }
                     let kind = if call.value {
                         CallEdgeKind::Value
                     } else {
@@ -283,7 +280,6 @@ impl CallGraphIndex {
             {
                 continue;
             }
-            out.push_caller(call.target_index, call.caller_index);
             let kind = if call.value {
                 CallEdgeKind::Value
             } else {
@@ -299,13 +295,6 @@ impl CallGraphIndex {
         out
     }
 
-    fn push_caller(&mut self, target_index: usize, caller_index: usize) {
-        let entries = self.extra_callers.entry(target_index).or_default();
-        if !entries.contains(&caller_index) {
-            entries.push(caller_index);
-        }
-    }
-
     fn record_edge(
         &mut self,
         caller_index: usize,
@@ -313,14 +302,19 @@ impl CallGraphIndex {
         span: (u32, u32),
         kind: CallEdgeKind,
     ) {
-        if target_index != caller_index {
-            let entries = self.extra_callees.entry(caller_index).or_default();
-            if !entries.contains(&target_index) {
-                entries.push(target_index);
-            }
-        }
         let edge = (caller_index, target_index);
-        self.edge_spans.entry(edge).or_default().push(span);
+        let spans = self.edge_spans.entry(edge).or_default();
+        if spans.is_empty() {
+            self.callers
+                .entry(target_index)
+                .or_default()
+                .push(caller_index);
+            self.callees
+                .entry(caller_index)
+                .or_default()
+                .push(target_index);
+        }
+        spans.push(span);
         match kind {
             CallEdgeKind::Value => {
                 self.edge_kinds.entry(edge).or_insert(CallEdgeKind::Value);
