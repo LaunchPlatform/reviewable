@@ -327,14 +327,7 @@ fn center_metrics(
     match center {
         Center::Diff { parsed, cache, .. } => {
             let marks = &cache.hunk_marks;
-            let active_hunk = if marks.is_empty() {
-                None
-            } else {
-                hunk_index
-                    .filter(|idx| *idx < marks.len())
-                    .or_else(|| marks.iter().position(|mark| mark.line == hunk_at))
-                    .or(Some(0))
-            };
+            let active_hunk = cache.active_hunk_index(hunk_index, hunk_at);
             let unified = (file_view == FileView::Unified).then_some(&cache.unified);
             let hunks = marks
                 .iter()
@@ -4792,6 +4785,47 @@ mod tests {
         app.hunk_at = 0;
         app.hunk_index = None;
         app
+    }
+
+    #[test]
+    fn zen_frame_tracks_the_navigation_unit() {
+        let diff = "@@ -1,6 +1,5 @@\n same\n-old\n-older\n-oldest\n+new\n+newer\n tail\n end\n";
+        for (mode, rows) in [(DiffMode::Unified, 2.0), (DiffMode::Split, 3.0)] {
+            let mut app = diff_test_app(diff);
+            if mode == DiffMode::Split {
+                app.apply_nav_key(NavKey::Tab, 0.1);
+                app.split_reveal.advance(0.1, 1.0);
+            }
+            let ctx = egui::Context::default();
+            for (level, height) in [(NavLevel::Hunk, rows), (NavLevel::Line, 1.0)] {
+                app.apply_nav_key(NavKey::L, 1.0);
+                assert_eq!(app.nav.level(), level);
+                let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    app.paint_center_column(ui, ui.max_rect(), None, 1.0, None, &mut Vec::new());
+                });
+                let mut frames = Vec::new();
+                let mut washes = 0;
+                for shape in &out.shapes {
+                    if let egui::Shape::Rect(rect) = &shape.shape {
+                        if rect.stroke.color == egui::Color32::from_rgb(130, 210, 255) {
+                            frames.push(rect.rect.height());
+                        }
+                        if rect.fill == egui::Color32::from_rgba_unmultiplied(150, 205, 255, 130) {
+                            washes += 1;
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+                assert_eq!(
+                    frames,
+                    [height * crate::ui::text_view::ROW_H],
+                    "{mode:?} {level:?}"
+                );
+                if level == NavLevel::Hunk {
+                    assert_eq!(washes, 0, "hunk arrival pulses only the outline");
+                }
+            }
+        }
     }
 
     struct HudSummary {

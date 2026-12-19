@@ -1025,6 +1025,14 @@ struct DiffCache {
 }
 
 impl DiffCache {
+    fn active_hunk_index(&self, index: Option<usize>, line: u32) -> Option<usize> {
+        let marks = &self.hunk_marks;
+        index
+            .filter(|idx| *idx < marks.len())
+            .or_else(|| marks.iter().position(|mark| mark.line == line))
+            .or_else(|| (!marks.is_empty()).then_some(0))
+    }
+
     fn new(parsed: &ParsedDiff) -> Self {
         let hunk_marks = crate::diff::hunk_marks(&parsed.lines);
         let unified = crate::diff::unified_model(&parsed.lines);

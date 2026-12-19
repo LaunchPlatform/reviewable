@@ -32,7 +32,9 @@ At the **File**, **Hunk**, and **Line** levels, views switch the diff layout and
 
 Once `L` reaches a line, the same cards lead with `Lines`, then the layout: `Lines · Unified`, `Lines · Split left - Original`, or `Lines · Split right - Review`, plus that short id. Tab still switches the layout and stays on the line. After `V` selects lines, Tab cycles the composer modes instead, and the field opens on Ask question.
 
-Every layout supports drilling down from **File** (`L`) -> **Hunk** (`L`) -> **Line** (`V` -> `L`) -> **Selection**. Switching between **Unified**, **Split right**, and **Split left** preserves the exact visual row/position (mapping right-side and left-side line numbers across the same split row) and flashes a side-specific arrival highlight that smoothly fades away.
+Every layout supports drilling down from **File** (`L`) -> **Hunk** (`L`) -> **Line** (`V` -> `L`) -> **Selection**. Switching between **Unified**, **Split right**, and **Split left** preserves the exact visual row/position (mapping right-side and left-side line numbers across the same split row) and briefly highlights the destination.
+
+At **Hunk** level, one outline frames the whole change across both panes in split view or around the visible change in unified view. Only the border pulses on arrival. At **Line** level, the outline follows the current line in the focused pane.
 
 ## Initial level hierarchy
 

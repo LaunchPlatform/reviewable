@@ -152,6 +152,7 @@ pub(super) struct PaintEnv<'a> {
     /// Optional active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) whose border
     /// is highlighted during Zen split navigation.
     nav_split_focus: Option<u8>,
+    nav_hunk: Option<&'a crate::diff::HunkMark>,
     scroll: Option<crate::ui::ScrollRequest>,
     split_ratio: f32,
     /// `0.0` hides the left pane. `1.0` is the resting split. The open stops there.
@@ -205,6 +206,7 @@ pub(super) struct CenterPaint<'a> {
     pub(super) pulse: f32,
     pub(super) nav_line_pulse: Option<(Option<u8>, u32, f32)>,
     pub(super) nav_split_focus: Option<u8>,
+    pub(super) zen_level: Option<super::nav::NavLevel>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
     pub(super) divider_drag: SplitDividerState,
@@ -414,6 +416,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         pulse,
         nav_line_pulse,
         nav_split_focus,
+        zen_level,
         code,
         split_ratio,
         divider_drag,
@@ -461,7 +464,14 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         paint_center_header(ui, &session.center, mode, note_count, cmds);
     }
     reset_code_for_view(code, view_key(session, paint_mode), open_deletion);
+    let nav_hunk = match (&session.center, zen_level) {
+        (Center::Diff { cache, .. }, Some(super::nav::NavLevel::Hunk)) => cache
+            .active_hunk_index(hunk_index, hunk_at)
+            .map(|index| &cache.hunk_marks[index]),
+        _ => None,
+    };
     let mut env = PaintEnv {
+        nav_hunk,
         code,
         pointer: pointer_frame(ui.ctx()),
         line: session.highlight_line,
@@ -965,6 +975,7 @@ pub(super) fn show_diff(
             .id_salt(("code-pane", &salt))
             .max_rect(code_rect),
     );
+    let mut origin = None;
     let (hit, viewport, offset) = scroll_document(
         &mut code_ui,
         &salt,
@@ -982,6 +993,8 @@ pub(super) fn show_diff(
             prior_viewport: env.prior_viewport,
         },
         |ui, placed| {
+            // Capture the painted origin before egui updates the scroll offset for the next frame.
+            origin.get_or_insert_with(|| ui.cursor().top() - placed.y);
             paint_diff_strip(
                 ui,
                 path,
@@ -995,6 +1008,27 @@ pub(super) fn show_diff(
         },
     );
     remember_scroll(env.code, viewport, offset);
+    if let (Some(mark), Some(viewport), Some(origin)) = (env.nav_hunk, viewport, origin) {
+        let (start, end) = if split {
+            (mark.split_row, mark.split_end_row)
+        } else {
+            (mark.unified_row, mark.unified_end_row)
+        };
+        if let (Some(first), Some(last)) = (
+            document::find_code_strip(&layout, start),
+            document::find_code_strip(&layout, end),
+        ) {
+            let rect = egui::Rect::from_x_y_ranges(
+                viewport.x_range(),
+                origin + first.y..=origin + last.y + last.height,
+            );
+            row::paint_focus_border(
+                &ui.painter_at(viewport),
+                rect,
+                env.pulse.max(env.hunk_flash),
+            );
+        }
+    }
     env.code.sticky_rects = pinned_diff_rect(
         ui,
         &layout,
