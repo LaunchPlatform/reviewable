@@ -47,9 +47,7 @@ pub(super) fn show(ui: &mut egui::Ui, state: &View) -> Option<Event> {
                             ui.set_min_width(ui.available_width());
                             account(ui, state, &mut event);
                         });
-                    ui.weak(
-                        "Local review works offline. Your files and notes stay on this computer.",
-                    );
+                    offline_note(ui);
                     ui.add_space(20.);
                 });
             });
@@ -86,22 +84,32 @@ fn primary(ui: &mut egui::Ui, label: &str) -> egui::Response {
     )
 }
 
-fn header(ui: &mut egui::Ui) {
-    ui.horizontal_wrapped(|ui| {
+fn offline_note(ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
         // Temporary Reviewable monogram until the product mark is ready.
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(52., 52.), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(26., 26.), egui::Sense::hover());
         ui.painter()
-            .rect_filled(rect, 10., egui::Color32::from_rgb(97, 79, 196));
+            .rect_filled(rect, 5., egui::Color32::from_rgb(97, 79, 196));
         ui.painter().text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
             "R",
-            egui::FontId::proportional(32.),
+            egui::FontId::proportional(16.),
             egui::Color32::WHITE,
         );
-        ui.strong(egui::RichText::new("Reviewable").size(23.));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Local review works offline. Your files and notes stay on this computer.",
+                )
+                .weak(),
+            )
+            .wrap(),
+        );
     });
-    ui.add_space(6.);
+}
+
+fn header(ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         icon(ui, "github-logo", 34.);
         ui.heading(crate::shell::InternalPage::GitHub.title());
@@ -293,6 +301,7 @@ mod tests {
                 for clipped in &output.shapes {
                     if let egui::Shape::Text(text) = &clipped.shape {
                         let label = text.galley.text();
+                        assert_ne!(label, "Reviewable", "the heading should identify the page");
                         has_logo |= label == logo;
                         let bounds = text.galley.rect.translate(text.pos.to_vec2());
                         assert!(
