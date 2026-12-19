@@ -412,6 +412,14 @@ impl super::ReviewApp {
                             }
                         }
                         crate::analysis::TrustChoice::Trusted => {
+                            if ui
+                                .small_button(super::trust::USE_SYNTAX_ONLY)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Switch to syntax only. The language server stops.")
+                                .clicked()
+                            {
+                                cmd = Some(Cmd::SyntaxOnly);
+                            }
                             super::trust::show_status(ui, trust);
                             if !analysis_running && !self.analysis_note.is_empty() {
                                 ui.label(&self.analysis_note);
@@ -426,14 +434,6 @@ impl super::ReviewApp {
                                 } else if swift_files && !session.index.has_semantic_links() {
                                     ui.label(super::trust::NO_SWIFT_LINKS);
                                 }
-                            }
-                            if ui
-                                .small_button(super::trust::USE_SYNTAX_ONLY)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Switch to syntax only. The language server stops.")
-                                .clicked()
-                            {
-                                cmd = Some(Cmd::SyntaxOnly);
                             }
                         }
                     }
@@ -2281,6 +2281,20 @@ mod status_bar_about_tests {
         assert!(
             trusted_texts.contains(&crate::ui::trust::USE_SYNTAX_ONLY),
             "{trusted_texts:?}"
+        );
+        let switch = trusted
+            .iter()
+            .find(|(text, _)| text == crate::ui::trust::USE_SYNTAX_ONLY)
+            .map(|(_, rect)| *rect)
+            .expect("Use syntax only is painted");
+        let status = trusted
+            .iter()
+            .find(|(text, _)| text == crate::ui::trust::TRUSTED_STATUS)
+            .map(|(_, rect)| *rect)
+            .expect("trusted status is painted");
+        assert!(
+            switch.right() <= status.left(),
+            "Use syntax only sits before the trusted status, switch {switch:?} status {status:?}"
         );
         assert!(
             !trusted_texts.contains(&crate::ui::trust::SYNTAX_STATUS),
