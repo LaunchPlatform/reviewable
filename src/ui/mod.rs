@@ -671,10 +671,7 @@ impl AnalysisWait {
     }
 }
 
-struct HighlightWait {
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    rx: mpsc::Receiver<HighlightDone>,
-}
+type HighlightWait = worker::Worker<Option<HighlightDone>>;
 
 struct HighlightDone {
     generation: u64,
@@ -692,10 +689,7 @@ struct FileHighlights {
     old_side: Option<std::sync::Arc<Highlighted>>,
 }
 
-struct ScopeWait {
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    rx: mpsc::Receiver<ScopeDone>,
-}
+type ScopeWait = worker::Worker<Option<ScopeDone>>;
 
 struct ScopeDone {
     generation: u64,
