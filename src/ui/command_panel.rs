@@ -57,8 +57,8 @@ pub(in crate::ui) enum CommandId {
     CloseOtherTabs,
     CloseTabsToTheRight,
     About,
+    Page(crate::shell::InternalPage),
     InstallCli,
-    GitHub,
     Exit,
 }
 
@@ -211,7 +211,7 @@ pub(in crate::ui) enum PanelChoice {
         path: String,
         placement: TabPlacement,
     },
-    Command(CommandId),
+    Command(CommandId, TabPlacement),
 }
 
 /// Events from one frame, plus whether the field took the focus it was offered.
@@ -378,15 +378,15 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands.push(spec(
-        CommandId::InstallCli,
-        "CLI command",
-        "Install or remove the revw command",
+        CommandId::Page(crate::shell::InternalPage::GitHub),
+        "Connect GitHub",
+        "Manage your account and repository access",
         "",
     ));
     commands.push(spec(
-        CommandId::GitHub,
-        "GitHub",
-        "Sign in and read or write pull request comments",
+        CommandId::InstallCli,
+        "CLI command",
+        "Install or remove the revw command",
         "",
     ));
     commands.push(spec(
@@ -837,7 +837,7 @@ fn placement_from_modifiers(modifiers: egui::Modifiers) -> TabPlacement {
     }
 }
 
-fn pointer_placement(ui: &egui::Ui) -> TabPlacement {
+pub(in crate::ui) fn pointer_placement(ui: &egui::Ui) -> TabPlacement {
     placement_from_modifiers(ui.input(|input| input.modifiers))
 }
 
@@ -952,7 +952,7 @@ fn choice_for(row: &RowKind<'_>, placement: TabPlacement) -> PanelChoice {
             path: diff.path.to_owned(),
             placement,
         },
-        RowKind::Command(command) => PanelChoice::Command(command.id),
+        RowKind::Command(command) => PanelChoice::Command(command.id, placement),
     }
 }
 

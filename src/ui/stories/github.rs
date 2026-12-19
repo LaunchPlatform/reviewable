@@ -1,114 +1,69 @@
-//! GitHub window stories. Fixtures only; no network and no keychain.
+use super::{Story, StoryState};
+use crate::github::{Access, Error};
+use crate::ui::github::{View, show};
 
-use super::Story;
-use super::StoryState;
-use crate::github::CommentKind;
-use crate::github::PullComment;
-use crate::ui::github::GitHubEvent;
-use crate::ui::github::GitHubProps;
+struct Fixture(View);
 
-const GROUP: &str = "GitHub";
+impl StoryState for Fixture {
+    fn ui(&mut self, ui: &mut egui::Ui) {
+        let _ = show(ui, &self.0);
+    }
+}
 
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
-            group: GROUP,
-            name: "Signed out",
-            make: || Box::new(Fixture::signed_out()),
+            group: "GitHub",
+            name: "Connect",
+            make: || Box::new(Fixture(View::default())),
         },
         Story {
-            group: GROUP,
-            name: "Signed in with comments",
-            make: || Box::new(Fixture::signed_in()),
+            group: "GitHub",
+            name: "Device code",
+            make: || {
+                Box::new(Fixture(View {
+                    code: Some("ABCD-EFGH".into()),
+                    busy: Some(std::time::Instant::now()),
+                    signing_in: true,
+                    ..View::default()
+                }))
+            },
         },
         Story {
-            group: GROUP,
-            name: "App credentials missing",
-            make: || Box::new(Fixture::unconfigured()),
+            group: "GitHub",
+            name: "Awaiting installation",
+            make: || {
+                Box::new(Fixture(View {
+                    login: Some("octocat".into()),
+                    access: Some(vec![]),
+                    ..View::default()
+                }))
+            },
+        },
+        Story {
+            group: "GitHub",
+            name: "Repository access",
+            make: || {
+                Box::new(Fixture(View {
+                    login: Some("octocat".into()),
+                    access: Some(vec![Access {
+                        avatar_url: None,
+                        owner: "LaunchPlatform".into(),
+                        repos: vec!["LaunchPlatform/reviewable".into()],
+                    }]),
+                    ..View::default()
+                }))
+            },
+        },
+        Story {
+            group: "GitHub",
+            name: "Reauthorize",
+            make: || {
+                Box::new(Fixture(View {
+                    error: Some(Error::Expired),
+                    ..View::default()
+                }))
+            },
         },
     ]
-}
-
-struct Fixture {
-    configured: bool,
-    login: Option<String>,
-    status: String,
-    pull_title: Option<String>,
-    comments: Vec<PullComment>,
-    draft: String,
-}
-
-impl Fixture {
-    fn signed_out() -> Self {
-        Self {
-            configured: true,
-            login: None,
-            status: String::new(),
-            pull_title: None,
-            comments: Vec::new(),
-            draft: String::new(),
-        }
-    }
-
-    fn signed_in() -> Self {
-        Self {
-            configured: true,
-            login: Some("octocat".to_owned()),
-            status: "Loaded 1 comment.".to_owned(),
-            pull_title: Some("#12 Add GitHub comments".to_owned()),
-            comments: vec![PullComment {
-                id: 1,
-                kind: CommentKind::Review,
-                author: "octocat".to_owned(),
-                body: "This branch should stay local until submit.".to_owned(),
-                path: Some("src/lib.rs".to_owned()),
-                line: Some(4),
-            }],
-            draft: String::new(),
-        }
-    }
-
-    fn unconfigured() -> Self {
-        Self {
-            configured: false,
-            login: None,
-            status: String::new(),
-            pull_title: None,
-            comments: Vec::new(),
-            draft: String::new(),
-        }
-    }
-}
-
-impl StoryState for Fixture {
-    fn ui(&mut self, ui: &mut egui::Ui) {
-        let mut props = GitHubProps {
-            configured: self.configured,
-            login: self.login.as_deref(),
-            status: &self.status,
-            pull_title: self.pull_title.as_deref(),
-            comments: &self.comments,
-            draft: &mut self.draft,
-            current_path: Some("src/lib.rs"),
-            current_line: Some(4),
-            busy: crate::ui::github::Busy::Idle,
-        };
-        if let Some(event) = crate::ui::github::show(ui, &mut props) {
-            match event {
-                GitHubEvent::SignIn => "Opening GitHub…".clone_into(&mut self.status),
-                GitHubEvent::SignOut => {
-                    self.login = None;
-                    self.comments.clear();
-                    self.pull_title = None;
-                    "Signed out of GitHub.".clone_into(&mut self.status);
-                }
-                GitHubEvent::Refresh => "Loaded comments.".clone_into(&mut self.status),
-                GitHubEvent::PostConversation | GitHubEvent::PostInline => {
-                    self.draft.clear();
-                    "Comment posted.".clone_into(&mut self.status);
-                }
-                GitHubEvent::Cancel | GitHubEvent::Close => {}
-            }
-        }
-    }
 }

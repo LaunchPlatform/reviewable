@@ -18,7 +18,7 @@ An LLM is powerful, and we still do not hand it code-structure analysis by defau
 
 A plain Git repository on the local machine is enough. Reviewable has to be useful with Git and a working tree, and with nothing else installed.
 
-Amendable, GitHub, GitLab, and other forges are integrations we expect to add when a workflow needs them. They are optional. A review session can run without an account on any of them.
+[GitHub account connection](github.md) is optional. Amendable and GitLab are planned. A review session can run without an account on any of them.
 
 ## Stack
 

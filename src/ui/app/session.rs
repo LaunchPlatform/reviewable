@@ -1552,8 +1552,17 @@ impl crate::ui::ReviewApp {
     }
 
     pub(in crate::ui) fn restart_index(&mut self) {
-        if let Some(session) = &mut self.session {
+        self.clear_revision_index();
+        if let Some(session) = &self.session {
             let root = session.root.clone();
+            if let Some(error) = self.start_indexer(&root) {
+                self.error = Some(error);
+            }
+        }
+    }
+
+    pub(in crate::ui) fn clear_revision_index(&mut self) {
+        if let Some(session) = &mut self.session {
             session.index = std::sync::Arc::default();
             session.syntax_index = None;
             session.index_ready = false;
@@ -1565,9 +1574,6 @@ impl crate::ui::ReviewApp {
             self.before_edge = None;
             self.tab_sync = None;
             self.cancel_analysis();
-            if let Some(error) = self.start_indexer(&root) {
-                self.error = Some(error);
-            }
         }
     }
 
@@ -1944,6 +1950,49 @@ mod tests {
     fn wait_for_view_and_commits(app: &mut ReviewApp, ctx: &egui::Context) {
         wait_for_view(app, ctx);
         wait_for_commits(app, ctx);
+    }
+
+    #[test]
+    fn github_history_round_trip_restores_the_diff_without_scanning_settings() {
+        use crate::shell::InternalPage;
+        use crate::ui::tabs::TabTarget;
+        let dir = repo_with_branches_and_commits();
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
+        app.apply(Cmd::Change {
+            path: "feat.rs".into(),
+            new_tab: false,
+        });
+        wait_for_view(&mut app, &ctx);
+        app.sync_tab();
+        let diff = app.tabs.active().view.clone();
+        assert_eq!(diff.kind, crate::shell::ViewKind::Diff);
+        app.apply(Cmd::OpenPage(InternalPage::GitHub, TabTarget::Current));
+        app.sync_tab();
+        assert!(
+            app.index_wait.is_none(),
+            "settings triggered a worktree index"
+        );
+        assert!(app.view_wait.is_none());
+        assert_eq!(
+            app.tabs.active().view.address,
+            "reviewable://settings/github"
+        );
+        app.apply(Cmd::Back);
+        wait_for_view(&mut app, &ctx);
+        app.sync_tab();
+        assert_eq!(app.tabs.active().view, diff);
+        app.apply(Cmd::Forward);
+        assert_eq!(app.internal_page(), Some(InternalPage::GitHub));
+        app.apply(Cmd::File {
+            path: "app.rs".into(),
+            new_tab: false,
+        });
+        wait_for_view(&mut app, &ctx);
+        app.sync_tab();
+        assert_eq!(app.tabs.active().view.path, "app.rs");
+        app.apply(Cmd::Back);
+        assert_eq!(app.internal_page(), Some(InternalPage::GitHub));
     }
 
     #[test]

@@ -925,7 +925,6 @@ impl crate::ui::ReviewApp {
         if self.session.is_none()
             || self.picker.is_some()
             || self.cli_dialog.is_some()
-            || self.github_dialog.is_some()
             || self.note_flags.open
             || self.command_panel.is_open()
             || ctx.any_popup_open()
@@ -941,6 +940,15 @@ impl crate::ui::ReviewApp {
         }
 
         if self.nav_mode != NavMode::Zen {
+            return;
+        }
+
+        if self.internal_page().is_some() {
+            if ctx.input_mut(|input| {
+                input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::F)
+            }) {
+                cmds.push(Cmd::ToggleZenFullscreen);
+            }
             return;
         }
 

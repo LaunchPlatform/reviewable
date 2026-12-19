@@ -7,6 +7,7 @@ mod history;
 mod notes;
 
 pub(crate) use history::DiffEndpoints;
+pub(crate) use history::InternalPage;
 pub(crate) use history::ReferenceSource;
 pub(crate) use history::ReferenceTarget;
 pub(crate) use history::TabStrip;

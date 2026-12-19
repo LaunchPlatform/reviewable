@@ -72,11 +72,11 @@ pub fn all() -> Vec<Story> {
         references::stories(),
         notes::stories(),
         folder_picker::stories(),
-        github::stories(),
         drop_overlay::stories(),
         progress::stories(),
         cli_install::stories(),
         about::stories(),
+        github::stories(),
         trust::stories(),
     ]
     .concat()

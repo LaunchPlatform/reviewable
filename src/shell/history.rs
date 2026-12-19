@@ -1,7 +1,35 @@
 //! Per-tab views and the Back and Forward stacks.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InternalPage {
+    GitHub,
+}
+
+impl InternalPage {
+    pub(crate) fn address(self) -> &'static str {
+        match self {
+            Self::GitHub => "reviewable://settings/github",
+        }
+    }
+
+    pub(crate) fn title(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub connection",
+        }
+    }
+
+    pub(crate) fn snapshot(self) -> ViewSnapshot {
+        ViewSnapshot {
+            kind: ViewKind::Internal(self),
+            address: self.address().to_owned(),
+            ..ViewSnapshot::blank()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ViewKind {
+    Internal(InternalPage),
     None,
     Diff,
     File,
@@ -123,6 +151,9 @@ impl TabHistory {
 
 /// Label for one history row: the symbol when the snapshot has one, then the file and line.
 pub(crate) fn history_label(view: &ViewSnapshot) -> String {
+    if let ViewKind::Internal(page) = view.kind {
+        return page.title().to_owned();
+    }
     if view.kind == ViewKind::None || view.path.is_empty() {
         return "New tab".to_owned();
     }
@@ -322,6 +353,7 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("New tab");
     match view.kind {
+        ViewKind::Internal(page) => page.title().to_owned(),
         ViewKind::Diff => format!("{name} diff"),
         ViewKind::File => name.to_owned(),
         ViewKind::None => "New tab".to_owned(),
