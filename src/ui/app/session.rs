@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::mpsc;
 
-use crate::diff::LineKind;
 use crate::symbols::NameRole;
 use crate::symbols::SymbolIndex;
 use crate::ui::Center;
@@ -19,17 +18,25 @@ const INITIAL_COMMITS_LIMIT: usize = 200;
 /// Additional commits fetched per incremental scroll or Load more page.
 const MORE_COMMITS_PAGE: usize = 250;
 
-pub(in crate::ui) fn branch_diff_endpoints(
+fn branch_diff_endpoints(
     root: &Path,
+    base_oid: &str,
+    review_oid: &str,
     base: &str,
     review: &str,
 ) -> (Option<String>, Option<String>) {
-    if base == review {
+    if base == review || review_oid.is_empty() {
         return (None, None);
     }
-    let review_oid = crate::git::commit_id(root, review);
-    let merge_base = crate::git::merge_base_commit(root, base, review);
-    (review_oid, merge_base)
+    let merge_base = crate::git::merge_base_commit(root, base_oid, review_oid);
+    (Some(review_oid.to_owned()), merge_base)
+}
+
+fn resolve_revision(root: &Path, rev: &str) -> Result<String, String> {
+    if crate::git::is_empty_tree(rev) {
+        return Ok(rev.to_owned());
+    }
+    crate::git::commit_id(root, rev).ok_or_else(|| format!("Could not resolve revision {rev}."))
 }
 
 pub(in crate::ui) enum ReloadCommits {
@@ -68,7 +75,7 @@ pub(in crate::ui) struct DiffJobRequest {
     pub(super) root: std::path::PathBuf,
     pub(super) base: String,
     pub(super) review: String,
-    pub(super) range: crate::git::DiffRange,
+    pub(super) changes: std::sync::Arc<[crate::git::ChangedFile]>,
     pub(super) path: String,
     pub(super) context: u32,
     pub(super) scroll_to: Option<u32>,
@@ -120,7 +127,7 @@ pub(in crate::ui) struct RestoreJobRequest {
     pub(in crate::ui) compare: Option<RestoreCompareRequest>,
     pub(in crate::ui) current_base: String,
     pub(in crate::ui) current_review: String,
-    pub(in crate::ui) current_range: crate::git::DiffRange,
+    pub(in crate::ui) current_changes: std::sync::Arc<[crate::git::ChangedFile]>,
     pub(in crate::ui) target: RestoreTarget,
     pub(in crate::ui) layout: crate::ui::RestoreLayout,
 }
@@ -175,13 +182,20 @@ where
     if is_cancelled(cancel) {
         return Ok(None);
     }
+    report("Resolving commit ids…", 0.15);
+    let review_oid = resolve_revision(root, &request.diff_review)?;
+    let base_oid = if request.diff_base == request.diff_review {
+        review_oid.clone()
+    } else {
+        resolve_revision(root, &request.diff_base)?
+    };
     let commit_stream = match request.reload_commits {
         ReloadCommits::Yes => {
             let notify = repaint_ctx;
             Some(
                 crate::git::CommitStream::open(
                     root,
-                    &request.review_branch,
+                    &review_oid,
                     INITIAL_COMMITS_LIMIT,
                     move || {
                         super::jobs::wake_ui(&notify);
@@ -201,30 +215,34 @@ where
     };
     report(stage, 0.25);
     let compared = match request.compare_kind {
-        crate::git::CompareKind::Branches => {
-            crate::git::compare(root, &request.diff_base, &request.diff_review)
-        }
+        crate::git::CompareKind::Branches => crate::git::compare_branches(
+            root,
+            &base_oid,
+            &review_oid,
+            &request.diff_base,
+            &request.diff_review,
+        ),
         crate::git::CompareKind::Commits => {
-            crate::git::compare_commits(root, &request.diff_base, &request.diff_review)
+            crate::git::compare_commits(root, &base_oid, &review_oid)
         }
     }
     .map_err(|err| err.to_string())?;
     if is_cancelled(cancel) {
         return Ok(None);
     }
-    report("Resolving commit ids…", 0.55);
-    let review_oid = crate::git::commit_id(root, &request.diff_review).unwrap_or_default();
-    let base_oid = crate::git::commit_id(root, &request.diff_base).unwrap_or_default();
+    let branch_endpoints = (request.compare_kind == crate::git::CompareKind::Branches).then(|| {
+        branch_diff_endpoints(
+            root,
+            &base_oid,
+            &review_oid,
+            &request.base_branch,
+            &request.review_branch,
+        )
+    });
     if is_cancelled(cancel) {
         return Ok(None);
     }
-    let branch_endpoints = (request.compare_kind == crate::git::CompareKind::Branches)
-        .then(|| branch_diff_endpoints(root, &request.base_branch, &request.review_branch));
-    if is_cancelled(cancel) {
-        return Ok(None);
-    }
-    let (swift_package, swift_build_description) =
-        swift_open_flags(root, &request.diff_review, cancel);
+    let (swift_package, swift_build_description) = swift_open_flags(root, &review_oid, cancel);
     if is_cancelled(cancel) {
         return Ok(None);
     }
@@ -247,6 +265,36 @@ where
     }))
 }
 
+impl crate::ui::PreparedCompareData {
+    /// Diff readers always receive the two pinned trees. Never resolve a moving
+    /// branch name or reselect a merge base when restoring a jump.
+    fn before_oid(&self) -> &str {
+        if self.three_dot {
+            self.branch_endpoints
+                .as_ref()
+                .and_then(|(_, before)| before.as_deref())
+                .unwrap_or_default()
+        } else {
+            &self.base_oid
+        }
+    }
+}
+
+impl DiffJobRequest {
+    fn paths(&self) -> crate::git::DiffPaths<'_> {
+        self.changes
+            .iter()
+            .find(|change| change.path == self.path)
+            .map_or(
+                crate::git::DiffPaths {
+                    before: &self.path,
+                    current: &self.path,
+                },
+                crate::git::ChangedFile::diff_paths,
+            )
+    }
+}
+
 fn load_diff_view<F>(
     req: DiffJobRequest,
     cancel: &std::sync::atomic::AtomicBool,
@@ -259,33 +307,20 @@ where
         return Ok(None);
     }
     report("Loading diff…", 0.35);
-    let loaded = if req.context == crate::git::FULL_FILE_CONTEXT {
-        crate::git::file_diff(&req.root, &req.base, &req.review, &req.path, req.range)
-    } else {
-        crate::git::file_diff_with_context(
-            &req.root,
-            &req.base,
-            &req.review,
-            &req.path,
-            req.range,
-            req.context,
-        )
-    }
+    let loaded = crate::git::file_diff_with_context(
+        &req.root,
+        &req.base,
+        &req.review,
+        req.paths(),
+        crate::git::DiffRange::TwoDot,
+        req.context,
+    )
     .map_err(|err| err.to_string())?;
     if is_cancelled(cancel) {
         return Ok(None);
     }
-    let raw = if req.scroll_to.is_some() {
-        report("Preparing jump target…", 0.65);
-        ensure_jump_diff(&req.root, &req.review, &req.path, &loaded.text)
-    } else {
-        loaded.text
-    };
-    if is_cancelled(cancel) {
-        return Ok(None);
-    }
     report("Parsing diff…", 0.85);
-    let parsed = crate::diff::parse_unified(&raw);
+    let parsed = crate::diff::parse_unified(&loaded.text);
     if is_cancelled(cancel) {
         return Ok(None);
     }
@@ -408,16 +443,11 @@ where
             .cloned();
         let first = compare.changes.first().map(|file| file.path.clone());
         if let Some(path) = keep.or(first) {
-            let range = if compare.three_dot {
-                crate::git::DiffRange::ThreeDot
-            } else {
-                crate::git::DiffRange::TwoDot
-            };
             let diff_req = DiffJobRequest {
                 root: req.root.clone(),
-                base: compare.diff_base.clone(),
-                review: compare.diff_review.clone(),
-                range,
+                base: compare.before_oid().to_owned(),
+                review: compare.review_oid.clone(),
+                changes: std::sync::Arc::clone(&compare.changes),
                 path,
                 context: crate::git::FULL_FILE_CONTEXT,
                 scroll_to: None,
@@ -466,17 +496,9 @@ where
     } else {
         None
     };
-    let (diff_base, diff_review, diff_range) = match &compare {
-        Some(data) => (
-            data.diff_base.clone(),
-            data.diff_review.clone(),
-            if data.three_dot {
-                crate::git::DiffRange::ThreeDot
-            } else {
-                crate::git::DiffRange::TwoDot
-            },
-        ),
-        None => (req.current_base, req.current_review, req.current_range),
+    let (diff_base, diff_review) = match &compare {
+        Some(data) => (data.before_oid().to_owned(), data.review_oid.clone()),
+        None => (req.current_base, req.current_review),
     };
     let center = match req.target {
         RestoreTarget::None => crate::ui::RestoredCenter::None,
@@ -492,7 +514,9 @@ where
                 root: req.root.clone(),
                 base: diff_base,
                 review: diff_review,
-                range: diff_range,
+                changes: compare.as_ref().map_or(req.current_changes, |data| {
+                    std::sync::Arc::clone(&data.changes)
+                }),
                 path,
                 context,
                 scroll_to,
@@ -566,18 +590,6 @@ pub(super) fn empty_cursor(name: &str, file: &str, status: IndexStatus) -> Curso
     }
 }
 
-pub(super) fn ensure_jump_diff(root: &Path, review: &str, path: &str, raw: &str) -> String {
-    let parsed = crate::diff::parse_unified(raw);
-    let has_text = parsed.lines.iter().any(|line| line.kind != LineKind::Hunk);
-    if parsed.binary || has_text {
-        return raw.to_owned();
-    }
-    if let Some(text) = crate::git::show_blob(root, review, path) {
-        return crate::git::identical_unified(&text);
-    }
-    raw.to_owned()
-}
-
 pub(super) enum LoadRepoOutcome {
     Ready(Box<crate::ui::PreparedRepo>),
     Error(String),
@@ -612,6 +624,28 @@ pub(super) fn swift_open_flags(
         SwiftBuildDescription::Absent
     };
     (package, build)
+}
+
+fn load_initial_diff(
+    root: &Path,
+    before: &str,
+    review: &str,
+    first: &crate::git::ChangedFile,
+) -> Result<crate::ui::InitialDiff, String> {
+    crate::git::file_diff_with_context(
+        root,
+        before,
+        review,
+        first.diff_paths(),
+        crate::git::DiffRange::TwoDot,
+        crate::git::FULL_FILE_CONTEXT,
+    )
+    .map(|loaded| crate::ui::InitialDiff {
+        path: first.path.clone(),
+        parsed: crate::diff::parse_unified(&loaded.text),
+        fallback: loaded.used_binary,
+    })
+    .map_err(|err| err.to_string())
 }
 
 /// Loads repository metadata, initial comparison, first page of commits, trust state,
@@ -650,9 +684,15 @@ where
     let root = repo.root.clone();
     let base = repo.default_branch.clone();
     let review = repo.review_branch.clone();
+    let review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
+    let base_oid = if base == review {
+        review_oid.clone()
+    } else {
+        crate::git::commit_id(&root, &base).unwrap_or_default()
+    };
     report("Comparing branches…", 0.45);
     let (changes, three_dot, compare_note, compare_error) =
-        match crate::git::compare(&root, &base, &review) {
+        match crate::git::compare_branches(&root, &base_oid, &review_oid, &base, &review) {
             Ok(compared) => (compared.files, compared.three_dot, compared.note, None),
             Err(err) => (Vec::new(), false, String::new(), Some(err.to_string())),
         };
@@ -662,7 +702,7 @@ where
     report("Loading commit history…", 0.70);
     let history = match crate::git::CommitStream::open_blocking(
         &root,
-        &review,
+        &review_oid,
         INITIAL_COMMITS_LIMIT,
         cancel,
         move || {
@@ -676,28 +716,23 @@ where
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
-    let review_oid = crate::git::commit_id(&root, &review).unwrap_or_default();
-    let base_oid = crate::git::commit_id(&root, &base).unwrap_or_default();
-    let (branch_review_oid, branch_merge_base_oid) = branch_diff_endpoints(&root, &base, &review);
+    let (branch_review_oid, branch_merge_base_oid) =
+        branch_diff_endpoints(&root, &base_oid, &review_oid, &base, &review);
     let trust = crate::analysis::load_trust(&root);
-    let (swift_package, swift_build_description) = swift_open_flags(&root, &review, cancel);
+    let (swift_package, swift_build_description) = swift_open_flags(&root, &review_oid, cancel);
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
     }
     let initial_diff = changes.first().map(|first| {
         report("Loading initial diff…", 0.90);
-        let range = if three_dot {
-            crate::git::DiffRange::ThreeDot
+        let before = if three_dot {
+            branch_merge_base_oid
+                .as_deref()
+                .ok_or_else(|| "Missing merge base for the initial diff.".to_owned())?
         } else {
-            crate::git::DiffRange::TwoDot
+            &base_oid
         };
-        crate::git::file_diff(&root, &base, &review, &first.path, range)
-            .map(|loaded| crate::ui::InitialDiff {
-                path: first.path.clone(),
-                parsed: crate::diff::parse_unified(&loaded.text),
-                fallback: loaded.used_binary,
-            })
-            .map_err(|err| err.to_string())
+        load_initial_diff(&root, before, &review_oid, first)
     });
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;
@@ -1234,27 +1269,15 @@ impl crate::ui::ReviewApp {
         name: &str,
         context: u32,
     ) {
-        let Some((root, base, review, range)) = self.session.as_ref().map(|session| {
-            let range = if session.three_dot {
-                crate::git::DiffRange::ThreeDot
-            } else {
-                crate::git::DiffRange::TwoDot
-            };
-            (
-                session.root.clone(),
-                session.diff_base.clone(),
-                session.diff_review.clone(),
-                range,
-            )
-        }) else {
+        let Some(session) = &self.session else {
             return;
         };
         let title = format!("Loading {}", path_title(path));
         let job = ViewJob::Diff(DiffJobRequest {
-            root,
-            base,
-            review,
-            range,
+            root: session.root.clone(),
+            base: session.before_oid().unwrap_or_default().to_owned(),
+            review: session.review_oid.clone(),
+            changes: std::sync::Arc::clone(&session.changes),
             path: path.to_owned(),
             context,
             scroll_to,
@@ -1347,6 +1370,7 @@ impl crate::ui::ReviewApp {
                         self.apply_loaded_diff(diff);
                     }
                     crate::ui::CompareCenterResult::Diff(Err(err)) => {
+                        self.clear_open_diff();
                         diff_error = Some(err);
                     }
                 }
@@ -1577,15 +1601,11 @@ impl crate::ui::ReviewApp {
             return None;
         }
         let oid = if self.diff_mode == crate::ui::DiffMode::Split && side == 0 {
-            &session.base_oid
+            session.before_oid()?
         } else {
             &session.review_oid
         };
-        if oid.is_empty() {
-            None
-        } else {
-            Some(oid.clone())
-        }
+        (!oid.is_empty() && !crate::git::is_empty_tree(oid)).then(|| oid.to_owned())
     }
 
     pub(super) fn cursor_from(
@@ -2008,6 +2028,23 @@ mod tests {
     }
 
     #[test]
+    fn opening_another_diff_after_a_branch_move_keeps_the_pinned_comparison() {
+        let dir = repo_with_branches_and_commits();
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
+        dir.write("app.rs", "fn different_revision() {}\n");
+        git(&dir, &["commit", "-qam", "advance review"]);
+        app.show_diff_at("app.rs", 2, "v2", crate::git::FULL_FILE_CONTEXT);
+        wait_for_view(&mut app, &ctx);
+        let Center::Diff { parsed, .. } = &app.session.as_ref().unwrap().center else {
+            panic!("expected a diff");
+        };
+        assert!(parsed.lines.iter().any(|line| line.new_no == Some(2)
+            && line.old_no == Some(2)
+            && line.text == "fn v2() {}"));
+    }
+
+    #[test]
     fn async_diff_and_file_loads_complete_via_poll_and_preserve_view_on_cancel() {
         let dir = repo_with_branches_and_commits();
         let ctx = egui::Context::default();
@@ -2029,7 +2066,7 @@ mod tests {
             Center::File { path, lines, .. } if path == "app.rs" && lines.len() == 2
         ));
 
-        // Async diff load via show_diff_at (including ensure_jump_diff + scroll target).
+        // Async diff load via show_diff_at (including unchanged files and scroll target).
         app.show_diff_at("feat.rs", 1, "feature_fn", crate::git::FULL_FILE_CONTEXT);
         assert!(app.view_wait.is_some());
         wait_for_view(&mut app, &ctx);

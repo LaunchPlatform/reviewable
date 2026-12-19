@@ -369,7 +369,7 @@ pub(super) fn file_diff(
     root: &Path,
     base: &str,
     review: &str,
-    path: &str,
+    paths: super::DiffPaths<'_>,
     range: DiffRange,
     context: u32,
 ) -> Result<String, GitError> {
@@ -390,12 +390,14 @@ pub(super) fn file_diff(
             },
             DiffRange::TwoDot => base.to_owned(),
         };
-        blob_bytes(&repo, &old_rev, path)?
+        blob_bytes(&repo, &old_rev, paths.before)?
     };
-    let new_bytes = blob_bytes(&repo, review, path)?;
+    let new_bytes = blob_bytes(&repo, review, paths.current)?;
     // A missing path is `Ok(None)`. Both sides missing is a failed read, not
     // an empty file. `prefer_gix` then runs the git binary.
-    if old_bytes.is_none() && new_bytes.is_none() {
+    if (old_bytes.is_none() && new_bytes.is_none())
+        || (paths.before != paths.current && (old_bytes.is_none() || new_bytes.is_none()))
+    {
         return Err(GitError::Message("Could not read this file.".to_owned()));
     }
     diff_sides(old_bytes.as_deref(), new_bytes.as_deref(), context)

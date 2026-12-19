@@ -1006,6 +1006,27 @@ fn diverged_repo() -> TempDir {
 }
 
 #[test]
+fn cli_mode_only_diff_keeps_the_pinned_text_on_both_sides() {
+    let temp = temp_git();
+    init_repo(&temp);
+    temp.write("mode.rs", "fn shared() {}\n");
+    git(&temp, &["add", "--chmod=-x", "mode.rs"]);
+    git(&temp, &["commit", "-m", "base"]);
+    git(&temp, &["switch", "-c", "feature"]);
+    git(&temp, &["update-index", "--chmod=+x", "mode.rs"]);
+    git(&temp, &["commit", "-m", "executable"]);
+    temp.write("mode.rs", "fn dirty() {}\n");
+    let base = super::commit_id(&temp, "main").unwrap();
+    let review = super::commit_id(&temp, "feature").unwrap();
+    let paths = super::DiffPaths {
+        before: "mode.rs",
+        current: "mode.rs",
+    };
+    let diff = super::cli::file_diff(&temp, &base, &review, paths, DiffRange::TwoDot, 3).unwrap();
+    assert_eq!(diff, super::unified::identical_unified("fn shared() {}\n"));
+}
+
+#[test]
 fn gitoxide_and_the_binary_agree_on_a_diverged_history() {
     let temp = diverged_repo();
     let root = super::cli::toplevel(&temp).unwrap();
@@ -1045,12 +1066,24 @@ fn gitoxide_and_the_binary_agree_on_a_diverged_history() {
         "three-dot compares against the merge base"
     );
 
-    for path in ["src/lib.rs", "new.txt", "gone.txt"] {
+    for change in &cli_files {
+        let paths = change.diff_paths();
         let cli =
-            super::cli::file_diff(&root, "main", "feature", path, DiffRange::ThreeDot, 3).unwrap();
-        let gix = super::oxide::file_diff(&root, "main", "feature", path, DiffRange::ThreeDot, 3)
+            super::cli::file_diff(&root, "main", "feature", paths, DiffRange::ThreeDot, 3).unwrap();
+        let gix = super::oxide::file_diff(&root, "main", "feature", paths, DiffRange::ThreeDot, 3)
             .unwrap();
-        assert_eq!(diff_body(&gix), diff_body(&cli), "{path}");
+        assert_eq!(diff_body(&gix), diff_body(&cli), "{}", change.path);
+        if change.path == "new_name.rs" {
+            let body: Vec<_> = diff_body(&gix)
+                .into_iter()
+                .filter(|(kind, ..)| *kind != crate::diff::LineKind::Hunk)
+                .collect();
+            assert_eq!(body.len(), 4);
+            assert!(
+                body.iter()
+                    .all(|(_, old, new, _)| old.is_some() && old == new)
+            );
+        }
     }
 
     for (rev, path) in [

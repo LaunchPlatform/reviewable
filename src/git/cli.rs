@@ -258,11 +258,17 @@ pub(super) fn name_status(
     ))
 }
 
+pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^{{commit}}");
+    let bytes = run(root, &["rev-parse", "--verify", "--end-of-options", &spec]).ok()?;
+    Some(std::str::from_utf8(&bytes).ok()?.trim().to_owned())
+}
+
 pub(super) fn file_diff(
     root: &Path,
     base: &str,
     review: &str,
-    path: &str,
+    paths: super::DiffPaths<'_>,
     range: DiffRange,
     context: u32,
 ) -> Result<String, GitError> {
@@ -271,6 +277,23 @@ pub(super) fn file_diff(
     } else {
         base
     };
+    let path = paths.current;
+    if paths.before != path {
+        // Pathspec filtering can hide one half of a rename. Read both blobs
+        // explicitly, even for a pure rename with no text changes.
+        let old_rev = match range {
+            DiffRange::ThreeDot => merge_base(root, resolved_base, review)?.ok_or_else(|| {
+                GitError::Message("Missing merge base for renamed file.".to_owned())
+            })?,
+            DiffRange::TwoDot => resolved_base.to_owned(),
+        };
+        let old = run(
+            root,
+            &["cat-file", "blob", &format!("{old_rev}:{}", paths.before)],
+        )?;
+        let new = run(root, &["cat-file", "blob", &format!("{review}:{path}")])?;
+        return super::unified::diff_sides(Some(&old), Some(&new), context);
+    }
     let spec = match range {
         DiffRange::ThreeDot => format!("{resolved_base}...{review}"),
         DiffRange::TwoDot => format!("{resolved_base}..{review}"),
@@ -279,8 +302,11 @@ pub(super) fn file_diff(
     let bytes = run(
         root,
         &[
+            "--literal-pathspecs",
             "diff",
             "--no-color",
+            "--no-textconv",
+            "--no-ext-diff",
             unified.as_str(),
             spec.as_str(),
             "--",
@@ -288,7 +314,11 @@ pub(super) fn file_diff(
         ],
     )?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
-    if !text.trim().is_empty() {
+    // A mode-only change has a nonempty header but no hunk. Display
+    // context only after verifying that the pinned blobs are identical.
+    if text.lines().any(|line| {
+        line.starts_with("@@ ") || line.starts_with("Binary files ") || line == "GIT binary patch"
+    }) {
         return Ok(cap_diff(text));
     }
     let old_rev = match range {
@@ -297,14 +327,13 @@ pub(super) fn file_diff(
         }
         DiffRange::TwoDot => resolved_base.to_owned(),
     };
-    let new_text = show_raw(root, review, path).unwrap_or_default();
-    let old_text = if is_empty_tree(&old_rev) {
-        String::new()
-    } else {
-        show_raw(root, &old_rev, path).unwrap_or_default()
-    };
-    if new_text == old_text && !new_text.is_empty() && !new_text.contains('\0') {
-        return Ok(identical_unified(&new_text));
+    if !is_empty_tree(&old_rev)
+        && let Ok(old) = run(root, &["cat-file", "blob", &format!("{old_rev}:{path}")])
+        && !old.contains(&0)
+        && let Ok(new) = run(root, &["cat-file", "blob", &format!("{review}:{path}")])
+        && old == new
+    {
+        return Ok(identical_unified(&String::from_utf8_lossy(&new)));
     }
     Ok(cap_diff(text))
 }
