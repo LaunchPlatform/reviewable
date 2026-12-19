@@ -618,7 +618,37 @@ where
     F: FnMut(IndexProgress),
 {
     let cache = reviewable_model::Cache::project();
-    index_repo_cached_with_progress(root, cache.as_ref(), cancel, report)
+    // Writes use the unbudgeted handle. Walk the cache once per completed index.
+    let outcome = index_repo_cached_with_progress(root, cache.as_ref(), cancel, report);
+    if let (Some(cache), IndexOutcome::Ready(index)) = (cache, &outcome)
+        && !cancel.load(Ordering::Relaxed)
+        && let Ok(value) = std::env::var("REVIEWABLE_CACHE_BYTES")
+        && let Ok(bytes) = value.parse::<u64>()
+    {
+        let protected = index
+            .files
+            .iter()
+            .map(|file| file.blob_id.clone())
+            .collect::<Vec<_>>();
+        let start = std::time::Instant::now();
+        let result = cache
+            .with_budget(bytes)
+            .evict_cancellable(&protected, cancel);
+        if std::env::var("REVIEWABLE_CACHE_DIAGNOSTICS").as_deref() == Ok("1") {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "cache maintenance budget={bytes} elapsed_ms={} failed={}",
+                start.elapsed().as_millis(),
+                result.is_err()
+            );
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        IndexOutcome::Cancelled
+    } else {
+        outcome
+    }
 }
 
 pub(crate) fn index_repo_cached_with_progress<F>(
