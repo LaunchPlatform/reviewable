@@ -357,6 +357,19 @@ mod tests {
     use crate::extract::extract_with;
 
     #[test]
+    fn highlight_cache_ids_are_unique_across_registries() {
+        use super::Language;
+        let mut ids = HashSet::new();
+        for id in super::super::languages()
+            .iter()
+            .map(|lang| lang.id())
+            .chain(super::ALL.iter().map(|lang| lang.id()))
+        {
+            assert!(ids.insert(id), "duplicate highlight language {id}");
+        }
+    }
+
+    #[test]
     fn each_config_path_selects_its_grammar() {
         let cases = [
             ("README.md", "markdown"),

@@ -1,7 +1,12 @@
 //! Tree-sitter highlight queries. The UI paints plain text first and applies
 //! these spans when a background job finishes.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::OnceLock;
 
 use tree_sitter::Node;
 use tree_sitter::Parser;
@@ -50,6 +55,29 @@ pub(crate) fn can_highlight(path: &str) -> bool {
     reviewable_model::for_highlight(Path::new(path)).is_some()
 }
 
+// A grammar's queries are immutable and independent of the repository.
+// Only built-in languages reach this cache, so the registry bounds its size.
+fn highlight_queries(lang: &dyn reviewable_model::Language) -> Arc<[Query]> {
+    type Queries = HashMap<&'static str, Arc<OnceLock<Arc<[Query]>>>>;
+    static CACHE: LazyLock<Mutex<Queries>> = LazyLock::new(Mutex::default);
+    let slot = Arc::clone(
+        CACHE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(lang.id())
+            .or_default(),
+    );
+    // One compilation per grammar, without blocking unrelated grammars.
+    Arc::clone(slot.get_or_init(|| {
+        let grammar = lang.grammar();
+        lang.highlight_query()
+            .into_iter()
+            .chain(lang.extra_highlight_queries().iter().copied())
+            .filter_map(|source| Query::new(&grammar, source).ok())
+            .collect()
+    }))
+}
+
 /// `None` means the view should stay plain text: unknown language, a file past
 /// the index size cap, or no highlight query that compiled.
 pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> {
@@ -59,29 +87,17 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
         return None;
     }
     let lang = reviewable_model::for_highlight(Path::new(path))?;
-    let mut queries = Vec::new();
-    if let Some(query) = lang.highlight_query() {
-        queries.push(query);
-    }
-    queries.extend(lang.extra_highlight_queries().iter().copied());
+    let queries = highlight_queries(lang);
     let grammar = lang.grammar();
     let mut parser = Parser::new();
     parser.set_language(&grammar).ok()?;
     let tree = parser.parse(source, None)?;
     let mut raw = Vec::new();
     let mut order = 0u32;
-    let mut compiled = false;
-    for query_src in queries {
-        let Ok(query) = Query::new(&grammar, query_src) else {
-            continue;
-        };
-        compiled = true;
-        collect_captures(&query, tree.root_node(), source, None, &mut raw, &mut order);
+    for query in queries.iter() {
+        collect_captures(query, tree.root_node(), source, None, &mut raw, &mut order);
     }
-    if apply_inline(lang, tree.root_node(), source, &mut raw, &mut order) {
-        compiled = true;
-    }
-    if !compiled {
+    if !apply_inline(lang, tree.root_node(), source, &mut raw, &mut order) && queries.is_empty() {
         return None;
     }
     Some(paint_lines(source, &mut raw))
