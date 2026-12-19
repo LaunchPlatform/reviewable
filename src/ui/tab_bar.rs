@@ -3,7 +3,10 @@
 //! The active tab uses the page color and has no bottom edge, so it reads as
 //! the page itself. Inactive tabs stay in the strip above that edge.
 
-/// What the strip shows. Labels are already formatted by the host.
+use super::file_icons::{EntryKind, file_icon, icon_label};
+use crate::shell::{ViewKind, ViewSnapshot};
+
+/// What the strip shows. History rows are formatted when their menu opens.
 pub(in crate::ui) struct TabBarProps<'a> {
     pub tabs: &'a [String],
     pub icons: &'a [Option<&'static str>],
@@ -11,17 +14,17 @@ pub(in crate::ui) struct TabBarProps<'a> {
     pub can_back: bool,
     pub can_forward: bool,
     /// Earlier views in this tab, newest first, for the Back menu.
-    pub earlier: &'a [String],
+    pub earlier: &'a [ViewSnapshot],
     /// Later views in this tab, for the Forward menu.
-    pub later: &'a [String],
+    pub later: &'a [ViewSnapshot],
 }
 
-/// Tab and history labels for a strip, owned so the props can borrow them.
+/// Tab labels and history snapshots for a strip, owned so the props can borrow them.
 pub(in crate::ui) struct TabBarLabels {
     tabs: Vec<String>,
     icons: Vec<Option<&'static str>>,
-    earlier: Vec<String>,
-    later: Vec<String>,
+    earlier: Vec<ViewSnapshot>,
+    later: Vec<ViewSnapshot>,
 }
 
 impl TabBarLabels {
@@ -31,7 +34,7 @@ impl TabBarLabels {
                 .tabs()
                 .iter()
                 .map(|tab| match tab.view.kind {
-                    crate::shell::ViewKind::Internal(page) => Some(super::kit::page_icon(page)),
+                    ViewKind::Internal(page) => Some(super::kit::page_icon(page)),
                     _ => None,
                 })
                 .collect(),
@@ -40,16 +43,8 @@ impl TabBarLabels {
                 .iter()
                 .map(|tab| crate::shell::tab_label(&tab.view))
                 .collect(),
-            earlier: strip
-                .earlier()
-                .iter()
-                .map(crate::shell::history_label)
-                .collect(),
-            later: strip
-                .later()
-                .iter()
-                .map(crate::shell::history_label)
-                .collect(),
+            earlier: strip.earlier(),
+            later: strip.later(),
         }
     }
 
@@ -489,7 +484,7 @@ fn show_split(
     side: HistorySide,
     split: HistorySplit,
 ) {
-    let (icon, fallback, step_tip, menu_tip, step_enabled, labels) = match side {
+    let (icon, fallback, step_tip, menu_tip, step_enabled, views) = match side {
         HistorySide::Back => (
             "arrow-left",
             "Back",
@@ -507,7 +502,7 @@ fn show_split(
             props.later,
         ),
     };
-    let menu_enabled = !labels.is_empty();
+    let menu_enabled = !views.is_empty();
     let step_sense = if step_enabled {
         egui::Sense::click()
     } else {
@@ -553,9 +548,9 @@ fn show_split(
         egui::ScrollArea::vertical()
             .max_height(320.0)
             .show(ui, |ui| {
-                for (index, label) in labels.iter().enumerate() {
+                for (index, view) in views.iter().enumerate() {
                     if ui
-                        .button(label)
+                        .button(history_row(ui, view))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -567,6 +562,15 @@ fn show_split(
                 }
             });
     });
+}
+
+fn history_row(ui: &egui::Ui, view: &ViewSnapshot) -> egui::WidgetText {
+    let label = crate::shell::history_label(view);
+    if matches!(view.kind, ViewKind::File | ViewKind::Diff) && !view.path.is_empty() {
+        icon_label(ui, file_icon(&view.path, EntryKind::File), &label).into()
+    } else {
+        label.into()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -844,6 +848,48 @@ mod tests {
                 .iter()
                 .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==glyph))
         );
+    }
+
+    #[test]
+    fn history_rows_use_the_file_path_and_keep_the_full_label() {
+        use crate::shell::{InternalPage, ViewKind, ViewSnapshot};
+        use crate::ui::file_icons::{FileIcon, icon_glyph_and_color};
+        use crate::ui::fixtures::view;
+
+        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            for (snapshot, icon, label) in [
+                (
+                    view("src/lib.rs", ViewKind::Diff, 42, "run"),
+                    FileIcon::Rust,
+                    "run · src/lib.rs:42 diff",
+                ),
+                (
+                    view("app.py", ViewKind::File, 7, ""),
+                    FileIcon::Python,
+                    "app.py:7",
+                ),
+                (
+                    view("LICENSE", ViewKind::File, 0, ""),
+                    FileIcon::File,
+                    "LICENSE",
+                ),
+            ] {
+                let (glyph, _) = icon_glyph_and_color(ui, icon);
+                assert_eq!(
+                    super::history_row(ui, &snapshot).text(),
+                    format!("{glyph}{label}")
+                );
+            }
+            assert_eq!(
+                super::history_row(ui, &ViewSnapshot::blank()).text(),
+                "New tab"
+            );
+            let page = InternalPage::GitHub;
+            assert_eq!(
+                super::history_row(ui, &page.snapshot()).text(),
+                page.title()
+            );
+        });
     }
 
     #[test]
