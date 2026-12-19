@@ -1,5 +1,88 @@
 //! Review notes on a line range or a whole file. They stay in this process.
 
+/// What the composer under a line range will store.
+///
+/// Ask question is the default. Tab moves to the next mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ComposerMode {
+    #[default]
+    AskQuestion,
+    Comment,
+    WaitWhat,
+    CustomSkill,
+}
+
+impl ComposerMode {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::AskQuestion,
+        Self::Comment,
+        Self::WaitWhat,
+        Self::CustomSkill,
+    ];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::AskQuestion => "Ask question",
+            Self::Comment => "Comment",
+            Self::WaitWhat => "Wait what",
+            Self::CustomSkill => "Custom skill",
+        }
+    }
+
+    pub(crate) const fn hint(self) -> &'static str {
+        match self {
+            Self::AskQuestion => "Ask about these lines",
+            Self::Comment => "Comment on these lines",
+            Self::WaitWhat => "What should be explained again",
+            Self::CustomSkill => "Note for a skill",
+        }
+    }
+
+    pub(crate) const fn file_hint(self) -> &'static str {
+        match self {
+            Self::AskQuestion => "Ask about this file",
+            Self::Comment => "Comment on this file",
+            Self::WaitWhat => "What should be explained again",
+            Self::CustomSkill => "Note for a skill",
+        }
+    }
+
+    /// A saved note shows this mode above the body. A plain comment does not.
+    pub(crate) const fn shows_caption(self) -> bool {
+        !matches!(self, Self::Comment)
+    }
+
+    pub(crate) const fn is_question(self) -> bool {
+        matches!(self, Self::AskQuestion)
+    }
+
+    pub(crate) const fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    pub(crate) const fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    const fn index(self) -> usize {
+        match self {
+            Self::AskQuestion => 0,
+            Self::Comment => 1,
+            Self::WaitWhat => 2,
+            Self::CustomSkill => 3,
+        }
+    }
+}
+
+/// Who opened the composer. Zen refreshes its own draft as the selection moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DraftSource {
+    #[default]
+    Pointer,
+    Zen,
+    File,
+}
+
 /// Which side's line numbering a note range refers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LineOrigin {
@@ -21,6 +104,7 @@ pub(crate) struct Note {
     pub(crate) start_line: u32,
     pub(crate) end_line: u32,
     pub(crate) body: String,
+    pub(crate) mode: ComposerMode,
     pub(crate) question: bool,
     pub(crate) file_level: bool,
     pub(crate) submitted: bool,
@@ -37,8 +121,10 @@ pub(crate) struct NoteDraft {
     pub(crate) start_line: u32,
     pub(crate) end_line: u32,
     pub(crate) body: String,
+    pub(crate) mode: ComposerMode,
     pub(crate) question: bool,
     pub(crate) file_level: bool,
+    pub(crate) source: DraftSource,
     pub(crate) address: String,
     pub(crate) side: u8,
     pub(crate) lines: LineOrigin,
@@ -58,8 +144,10 @@ impl NoteDraft {
             start_line,
             end_line,
             body: String::new(),
-            question: false,
+            mode: ComposerMode::AskQuestion,
+            question: true,
             file_level: false,
+            source: DraftSource::Pointer,
             address: crate::symbols::line_note_address(None, path, start_line, end_line),
             side,
             lines,
@@ -72,12 +160,19 @@ impl NoteDraft {
             start_line: 0,
             end_line: 0,
             body: String::new(),
-            question: false,
+            mode: ComposerMode::AskQuestion,
+            question: true,
             file_level: true,
+            source: DraftSource::File,
             address: crate::symbols::line_note_address(None, path, 0, 0),
             side: 0,
             lines: LineOrigin::Review,
         }
+    }
+
+    pub(crate) fn set_mode(&mut self, mode: ComposerMode) {
+        self.mode = mode;
+        self.question = mode.is_question();
     }
 }
 
@@ -106,7 +201,8 @@ pub(crate) fn store_range_note(notes: &mut Vec<Note>, draft: &NoteDraft) {
         start_line,
         end_line,
         body: draft.body.clone(),
-        question: draft.question,
+        mode: draft.mode,
+        question: draft.mode.is_question(),
         file_level: draft.file_level,
         submitted: false,
         address,
@@ -121,18 +217,36 @@ pub(crate) fn mark_submitted_on_this_machine(note: &mut Note) {
 
 #[cfg(test)]
 mod tests {
+    use super::ComposerMode;
     use super::LineOrigin;
     use super::NoteDraft;
     use super::store_range_note;
+
+    #[test]
+    fn composer_modes_wrap_in_tab_order() {
+        let mut mode = ComposerMode::AskQuestion;
+        let mut seen = Vec::new();
+        for _ in ComposerMode::ALL {
+            seen.push(mode);
+            mode = mode.next();
+        }
+        assert_eq!(seen, ComposerMode::ALL.to_vec());
+        assert_eq!(mode, ComposerMode::AskQuestion);
+        assert_eq!(ComposerMode::AskQuestion.prev(), ComposerMode::CustomSkill);
+        assert_eq!(ComposerMode::Comment.prev(), ComposerMode::AskQuestion);
+    }
 
     #[test]
     fn a_stored_note_orders_its_lines_and_fills_a_missing_address() {
         let mut notes = Vec::new();
         let mut upward = NoteDraft::from_lines("src/lib.rs", 9, 4, 1, LineOrigin::Base);
         assert_eq!((upward.start_line, upward.end_line), (4, 9));
+        assert_eq!(upward.mode, ComposerMode::AskQuestion);
         upward.start_line = 9;
         upward.end_line = 4;
         upward.address.clear();
+        upward.set_mode(ComposerMode::Comment);
+        upward.question = true;
         store_range_note(&mut notes, &upward);
         let stored = &notes[0];
         assert_eq!((stored.start_line, stored.end_line), (4, 9));
@@ -144,6 +258,8 @@ mod tests {
             (stored.side, stored.lines, stored.submitted),
             (1, LineOrigin::Base, false)
         );
+        assert_eq!(stored.mode, ComposerMode::Comment);
+        assert!(!stored.question);
 
         let mut whole = NoteDraft::on_file("src/lib.rs");
         whole.start_line = 3;

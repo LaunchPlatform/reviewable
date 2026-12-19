@@ -399,6 +399,7 @@ pub(in crate::ui) fn note(path: &str, start: u32, end: u32, body: &str) -> crate
         start_line: start,
         end_line: end,
         body: body.to_owned(),
+        mode: crate::shell::ComposerMode::Comment,
         question: false,
         file_level: false,
         submitted: false,

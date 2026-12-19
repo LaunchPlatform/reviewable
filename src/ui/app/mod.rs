@@ -1569,6 +1569,28 @@ impl super::ReviewApp {
         self.poll_branch_stats(ctx);
     }
 
+    fn apply_navigation_shortcuts(&mut self, ctx: &egui::Context) -> Vec<Cmd> {
+        let mut cmds = Vec::new();
+        // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
+        // before in-file Find and before any widget paints so egui's Tab focus traversal
+        // never moves focus into inputs while Zen mode is active.
+        self.take_nav_shortcuts(ctx, &mut cmds);
+        // Apply the key before the composer and the map paint, so Tab changes both this frame.
+        let mut later = Vec::new();
+        for cmd in cmds {
+            if matches!(cmd, Cmd::NavKey(_)) {
+                self.apply(cmd);
+            } else {
+                later.push(cmd);
+            }
+        }
+        self.sync_zen_composer();
+        if !self.command_panel.is_open() {
+            self.take_find_shortcut(ctx);
+        }
+        later
+    }
+
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let _ = self.repaint_ctx.set(ui.ctx().clone());
         if !self.styled {
@@ -1595,14 +1617,7 @@ impl super::ReviewApp {
         } else {
             self.take_global_search_shortcut(ui.ctx());
         }
-        let mut cmds = Vec::new();
-        // Capture Zen navigation keys (including Tab/Shift+Tab and Ctrl+F forward-page)
-        // before in-file Find and before any widget paints so egui's Tab focus traversal
-        // never moves focus into inputs while Zen mode is active.
-        self.take_nav_shortcuts(ui.ctx(), &mut cmds);
-        if !self.command_panel.is_open() {
-            self.take_find_shortcut(ui.ctx());
-        }
+        let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
         let zen_fullscreen = self.is_zen_fullscreen();
         if !zen_fullscreen {
@@ -1634,6 +1649,10 @@ impl super::ReviewApp {
             .as_ref()
             .and_then(session::selected_path)
             .map(str::to_owned);
+        let composer_was_zen = self
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.source == crate::shell::DraftSource::Zen);
         let hit = self.paint_columns(ui, area, scroll, pulse, open_path.as_deref(), &mut cmds);
         self.finish_frame_interactions(ui, hit.as_ref(), open_path.as_deref(), &mut cmds);
         if zen_fullscreen {
@@ -1643,6 +1662,15 @@ impl super::ReviewApp {
                 let above = Self::anchor_above_chip(anchor, chip);
                 events::overlay_progress(ui, above, &progress, &mut cmds);
             }
+        }
+        self.mirror_composer_mode_to_nav();
+        if composer_was_zen
+            && self
+                .draft
+                .as_ref()
+                .is_none_or(|draft| draft.source != crate::shell::DraftSource::Zen)
+        {
+            self.nav.clear_visual_lines();
         }
         self.paint_nav_map(ui, area, &mut cmds);
         self.paint_command_panel(ui, &mut cmds);
