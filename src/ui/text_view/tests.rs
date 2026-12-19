@@ -2294,6 +2294,7 @@ fn paint_marked_row(
         scroll: None,
         split_ratio: 0.5,
         split_reveal: 1.0,
+        diff_mode: crate::ui::DiffMode::Split,
         divider_drag: super::SplitDividerState::Idle,
         divider: &mut divider,
         track: &mut track,
@@ -2786,6 +2787,7 @@ fn paint_with_pulse(
         scroll: None,
         split_ratio: 0.5,
         split_reveal: 1.0,
+        diff_mode: crate::ui::DiffMode::Split,
         divider_drag: super::SplitDividerState::Idle,
         divider: &mut divider,
         track: &mut track,
@@ -3642,7 +3644,6 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
     paint_wrap_diff(&mut app, &ctx, 1.0 + secs + 0.05);
     let split = wrap_key(&app);
     assert_eq!(split, opening, "the resting split keeps the same wrap");
-    let split_height = long_line_height(&app);
     let split_width = painted_split_width(&app);
     assert!(
         opening_width > split_width + 8.0,
@@ -3651,25 +3652,29 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
 
     app.diff_mode = crate::ui::DiffMode::Unified;
     paint_wrap_diff(&mut app, &ctx, 2.0);
+    let close_start = wrap_key(&app);
     assert_eq!(
-        wrap_key(&app),
-        split,
-        "wrap stays on the split columns while the left pane closes"
+        close_start.1, split.1,
+        "the shrinking left pane keeps the resting split wrap"
     );
     assert!(
-        (long_line_height(&app) - split_height).abs() < 0.5,
-        "row height stays put while the left pane closes"
+        close_start.2 >= split.2,
+        "the widening right pane wraps to the width on screen, got {close_start:?} from {split:?}"
     );
 
     paint_wrap_diff(&mut app, &ctx, 2.0 + secs * 0.5);
+    let mid_close = wrap_key(&app);
     assert_eq!(
-        wrap_key(&app),
-        split,
-        "mid-close wrap still matches the resting split"
+        mid_close.1, split.1,
+        "mid-close left wrap still matches the resting split"
     );
     assert!(
-        review_text_shift(&app).abs() < 0.5,
-        "closing wrap keeps the review glyphs on the resting inset"
+        mid_close.2 > split.2,
+        "mid-close right wrap follows the widening pane, got {mid_close:?} from {split:?}"
+    );
+    assert!(
+        mid_close.2 <= unified.0,
+        "mid-close right wrap stays within the unified column, got {mid_close:?} unified {unified:?}"
     );
     assert!(
         painted_split_width(&app) > split_width + 8.0,
