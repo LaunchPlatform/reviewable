@@ -4192,6 +4192,8 @@ mod worker_progress_and_repaint_tests {
     #[test]
     fn index_progress_renders_quietly_in_status_bar_and_cooperative_cancel_keeps_session() {
         let (_dir, mut app) = app_with_file_session("ui-index-progress");
+        // A minimap completion requests an immediate repaint unrelated to progress animation.
+        app.cancel_minimap_by_user();
         app.progress_show_delay = Duration::ZERO;
         let ctx = egui::Context::default();
         let (_tx, rx) = mpsc::channel();
@@ -4242,6 +4244,8 @@ mod worker_progress_and_repaint_tests {
     #[test]
     fn analysis_progress_status_bar_cancel_is_non_destructive_and_preserves_trust() {
         let (_dir, mut app) = app_with_file_session("ui-ra-progress");
+        // A minimap completion requests an immediate repaint unrelated to progress animation.
+        app.cancel_minimap_by_user();
         app.progress_show_delay = Duration::ZERO;
         app.session.as_mut().expect("session").trust = TrustChoice::Trusted;
         let ctx = egui::Context::default();
