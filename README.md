@@ -16,6 +16,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Back and forward.** Each tab keeps its own history.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
+- **User Settings.** Choose a theme, adjust interface and code fonts, and show or hide the Zen navigation map. Open Settings from the toolbar or press Ctrl+, (Cmd+, on macOS). Ctrl/Cmd-click or middle-click Settings to open it in a new tab.
 - **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
 
 ## Coming soon

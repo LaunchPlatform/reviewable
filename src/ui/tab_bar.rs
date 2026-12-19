@@ -31,12 +31,7 @@ impl TabBarLabels {
                 .tabs()
                 .iter()
                 .map(|tab| match tab.view.kind {
-                    crate::shell::ViewKind::Internal(crate::shell::InternalPage::GitHub) => {
-                        Some("github-logo")
-                    }
-                    crate::shell::ViewKind::Internal(crate::shell::InternalPage::Settings) => {
-                        Some("gear")
-                    }
+                    crate::shell::ViewKind::Internal(page) => Some(super::kit::page_icon(page)),
                     _ => None,
                 })
                 .collect(),

@@ -34,57 +34,26 @@ pub(in crate::ui) struct SettingsProps<'a> {
 }
 
 const CODE_SAMPLE: &str = "fn review(path: &str) -> Diff {";
-const INTERFACE_SAMPLE: &str = "Reviewable";
-const PAGE_PAD: f32 = 28.0;
-const PAGE_MAX: f32 = 760.0;
-
+const INTERFACE_SAMPLE: &str = "Interface font preview";
 /// Draws the settings page into the editor tab. `events` are applied by the host.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SettingsProps<'_>) -> Vec<SettingsEvent> {
     let mut events = Vec::new();
-    let page = ui.available_rect_before_wrap();
-    if page.width() < 1.0 || page.height() < 1.0 {
-        return events;
-    }
-    ui.painter().rect_filled(page, 0.0, ui.visuals().panel_fill);
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("settings-page")
-            .max_rect(page)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    child.set_clip_rect(page.intersect(child.clip_rect()));
-    egui::ScrollArea::vertical()
-        .id_salt(child.make_persistent_id("settings-scroll"))
-        .auto_shrink([false, false])
-        .show(&mut child, |ui| {
-            let width = (page.width() - PAGE_PAD * 2.0).clamp(240.0, PAGE_MAX);
-            ui.add_space(PAGE_PAD);
-            ui.horizontal(|ui| {
-                ui.add_space(PAGE_PAD);
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    paint_body(ui, props, &mut events);
-                });
-            });
-            ui.add_space(PAGE_PAD);
-        });
-    ui.advance_cursor_after_rect(page);
+    super::kit::internal_page(ui, crate::shell::InternalPage::Settings, |ui| {
+        paint_body(ui, props, &mut events);
+    });
     events
 }
 
 fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<SettingsEvent>) {
-    ui.label(egui::RichText::new("Settings").heading());
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new("Saved on this machine.").weak());
     if let Some(notice) = props.notice {
         ui.add_space(8.0);
         ui.label(egui::RichText::new(notice).color(egui::Color32::from_rgb(255, 170, 140)));
     }
-    ui.add_space(16.0);
-    section(ui, "Theme", "The window color.");
+
+    section(ui, "palette", "Theme", "The window color.");
     theme_row(ui, props.settings.theme, events);
-    ui.add_space(18.0);
-    section(ui, "Interface", "Labels, buttons, and lists.");
+    ui.separator();
+    section(ui, "text-aa", "Interface", "Labels, buttons, and lists.");
     let interface_size = size_row(
         ui,
         "interface-size",
@@ -107,8 +76,8 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     sample.size = interface_size;
     ui.add_space(4.0);
     ui.label(egui::RichText::new(INTERFACE_SAMPLE).font(sample));
-    ui.add_space(18.0);
-    section(ui, "Code", "Diff and file text.");
+    ui.separator();
+    section(ui, "code", "Code", "Diff and file text.");
     let code_size = size_row(
         ui,
         "code-size",
@@ -131,16 +100,25 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     code_sample.size = code_size;
     ui.add_space(4.0);
     ui.label(egui::RichText::new(CODE_SAMPLE).font(code_sample));
-    ui.add_space(18.0);
-    section(ui, "Zen navigation", "The map over the code.");
+    ui.separator();
+    section(
+        ui,
+        "map-trifold",
+        "Zen navigation",
+        "The map over the code.",
+    );
     zen_row(ui, props.settings.zen_hud, events);
     ui.label(
         egui::RichText::new("J, K, and the other Zen keys keep working when the map is hidden.")
             .weak(),
     );
-    ui.add_space(18.0);
+    ui.separator();
+    let mut restore = egui::Button::new("Restore defaults");
+    if let Some((glyph, font)) = super::kit::phosphor_icon("arrow-counter-clockwise") {
+        restore = restore.left_text(egui::RichText::new(glyph.to_string()).font(font));
+    }
     if ui
-        .button("Restore defaults")
+        .add(restore)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
     {
@@ -148,14 +126,16 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str, detail: &str) {
-    ui.label(egui::RichText::new(title).strong());
+fn section(ui: &mut egui::Ui, symbol: &str, title: &str, detail: &str) {
+    ui.horizontal_wrapped(|ui| {
+        super::kit::icon(ui, symbol, 24.);
+        ui.strong(egui::RichText::new(title).size(22.));
+    });
     ui.label(egui::RichText::new(detail).weak());
-    ui.add_space(6.0);
 }
 
 fn theme_row(ui: &mut egui::Ui, current: ThemeChoice, events: &mut Vec<SettingsEvent>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         theme_button(ui, current, ThemeChoice::Dark, "Dark", events);
         theme_button(ui, current, ThemeChoice::Light, "Light", events);
         theme_button(ui, current, ThemeChoice::System, "Match system", events);
@@ -180,9 +160,9 @@ fn theme_button(
 fn size_row(ui: &mut egui::Ui, salt: &str, value: f32, min: f32, max: f32) -> f32 {
     let mut size = value;
     ui.push_id(salt, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Size");
-            ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(160.0);
+            ui.spacing_mut().slider_width = (ui.available_width() - 96.).clamp(64., 380.);
             ui.add(
                 egui::Slider::new(&mut size, min..=max)
                     .clamping(egui::SliderClamping::Edits)
@@ -204,11 +184,12 @@ fn font_combo(
     choose: fn(String) -> SettingsEvent,
 ) {
     let label = choice_label(selected, choices);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Font");
         egui::ComboBox::from_id_salt(ui.make_persistent_id(salt))
             .selected_text(label)
-            .width(280.0)
+            .width(ui.available_width().min(360.))
+            .truncate()
             .show_ui(ui, |ui| {
                 for face in choices {
                     let response = ui
@@ -230,7 +211,7 @@ fn choice_label(id: &str, choices: &[Face]) -> String {
 }
 
 fn zen_row(ui: &mut egui::Ui, current: ZenHud, events: &mut Vec<SettingsEvent>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Navigation map");
         hud_button(ui, current, ZenHud::Shown, "Show", events);
         hud_button(ui, current, ZenHud::Hidden, "Hide", events);

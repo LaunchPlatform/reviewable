@@ -931,7 +931,6 @@ impl crate::ui::ReviewApp {
             || self.cli_dialog.is_some()
             || self.note_flags.open
             || self.command_panel.is_open()
-            || self.internal_page().is_some()
             || ctx.any_popup_open()
             || ctx.egui_wants_keyboard_input()
             || self.find_has_focus(ctx)
@@ -3807,7 +3806,10 @@ mod tests {
         assert!(row > crate::ui::text_view::ROW_H);
         app.apply_nav_key(NavKey::Top, 2.3);
         run_sized_frame(&ctx, &mut app, 700.0, Vec::new(), 2.35);
-        let page = crate::ui::kit::floor_u32(app.code.viewport.unwrap().height() / expected);
+        // Page navigation includes partially visible rows and accounts for wrapping.
+        let page =
+            crate::ui::text_view::visible_line_count(app.code.viewport, super::placed_rows(&app))
+                .expect("measured page");
         let default_page =
             crate::ui::text_view::visible_line_count(app.code.viewport, None).expect("viewport");
         assert!(page < default_page);

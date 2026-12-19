@@ -652,12 +652,11 @@ fn layout_row_spans(
     ui: &egui::Ui,
     spans: &[Span<'_>],
     available: f32,
-    gutter_extra: f32,
-    split_ratio: f32,
-    reveal: f32,
-    wrap: super::wrap::WrapPlan,
-    metrics: &crate::ui::appearance::CodeMetrics,
+    env: &PaintEnv<'_>,
 ) -> (Vec<Arc<egui::Galley>>, Vec<f32>, f32, f32) {
+    let metrics = &env.metrics;
+    let gutter_extra = env.gutter_extra;
+    let wrap = env.wrap;
     let split = spans.len() > 1;
     let shade = crate::ui::appearance::Shade::current(ui);
     let galleys: Vec<_> = spans
@@ -681,7 +680,7 @@ fn layout_row_spans(
         })
         .collect();
     let (widths, gap) = if split {
-        let columns = split_columns(available, split_ratio, reveal);
+        let columns = split_columns(available, env.split_ratio, env.split_reveal);
         (vec![columns.left, columns.right], columns.gap)
     } else if wrap.is_wrap() {
         (vec![available], 0.0)
@@ -714,16 +713,7 @@ pub(super) fn paint_row(
     let split = spans.len() > 1;
     let gutter_extra = env.gutter_extra;
 
-    let (galleys, widths, total, gap) = layout_row_spans(
-        ui,
-        spans,
-        available,
-        gutter_extra,
-        env.split_ratio,
-        env.split_reveal,
-        env.wrap,
-        &env.metrics,
-    );
+    let (galleys, widths, total, gap) = layout_row_spans(ui, spans, available, env);
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
     let row_owns = response_owns_pointer(&response);

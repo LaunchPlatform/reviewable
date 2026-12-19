@@ -1,4 +1,5 @@
 //! Account page. Only display data reaches widgets.
+use super::kit::icon;
 use crate::github::{Access, Error, Persistence};
 
 #[derive(Default)]
@@ -30,45 +31,10 @@ pub(super) enum Event {
 
 pub(super) fn show(ui: &mut egui::Ui, state: &View) -> Option<Event> {
     let mut event = None;
-    egui::ScrollArea::vertical()
-        .id_salt("account-page")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.add_space(36.);
-            ui.vertical_centered(|ui| {
-                let width = (ui.available_width() - 24.).clamp(1., 680.);
-                let layout = egui::Layout::top_down(egui::Align::Min);
-                ui.allocate_ui_with_layout(egui::vec2(width, 0.), layout, |ui| {
-                    ui.set_width(width);
-                    page_style(ui);
-                    header(ui);
-                    egui::Frame::group(ui.style())
-                        .inner_margin(if width < 420. { 14. } else { 26. })
-                        .corner_radius(10.)
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            account(ui, state, &mut event);
-                        });
-
-                    ui.add_space(20.);
-                });
-            });
-        });
+    super::kit::internal_page(ui, crate::shell::InternalPage::GitHub, |ui| {
+        account(ui, state, &mut event);
+    });
     event
-}
-
-fn page_style(ui: &mut egui::Ui) {
-    use egui::{FontId, TextStyle};
-    let style = ui.style_mut();
-    style.text_styles.extend([
-        (TextStyle::Body, FontId::proportional(17.)),
-        (TextStyle::Button, FontId::proportional(18.)),
-        (TextStyle::Heading, FontId::proportional(32.)),
-        (TextStyle::Monospace, FontId::monospace(17.)),
-    ]);
-    style.spacing.item_spacing = egui::vec2(12., 16.);
-    style.spacing.button_padding = egui::vec2(16., 10.);
-    style.spacing.interact_size.y = 44.;
 }
 
 #[derive(Clone, Copy)]
@@ -115,20 +81,6 @@ fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, 
             .size(if personal { 22. } else { 18. }),
         format!("https://github.com/{login}"),
     );
-}
-
-fn header(ui: &mut egui::Ui) {
-    ui.horizontal_wrapped(|ui| {
-        icon(ui, "github-logo", 34.);
-        ui.heading(crate::shell::InternalPage::GitHub.title());
-    });
-}
-
-fn icon(ui: &mut egui::Ui, name: &str, size: f32) {
-    if let Some((glyph, mut font)) = super::kit::phosphor_icon(name) {
-        font.size = size;
-        ui.label(egui::RichText::new(glyph.to_string()).font(font));
-    }
 }
 
 fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
