@@ -67,7 +67,7 @@ pub(in crate::ui) struct PatchState {
     code: CodeState,
     pub(in crate::ui) search: crate::ui::app::find_bar::DocumentFind,
     pub(in crate::ui) nav: crate::ui::nav::NavState,
-    pub(in crate::ui) access: ReviewAccess;
+    pub(in crate::ui) access: ReviewAccess,
     pub(in crate::ui) zen: crate::ui::NavMode,
     pub(in crate::ui) compose_selection: Option<crate::shell::ComposerMode>,
     nav_line: Option<u32>,
@@ -249,7 +249,6 @@ impl PatchState {
         let input = self.patch_scroll_input(ui, scroll);
         let mut cmds = Vec::new();
         let drag = self.pointer(ui);
-        let chrome = self.chrome;
         let key = (self.pull, base.to_owned(), head.to_owned());
         self.active_book = Some(key.clone());
         let book = self.books.entry(key).or_default();
@@ -300,7 +299,7 @@ impl PatchState {
                 deletion_popup: &mut self.popup,
                 review: book.ui(&cache.mapped_unified, avatar),
                 hover_bar: self.interactions.hover.as_ref().and_then(|h| h.bar),
-                chrome,
+                chrome: self.chrome,
                 line_wrap: self.wrap,
             },
         );

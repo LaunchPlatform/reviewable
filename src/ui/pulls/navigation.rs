@@ -45,9 +45,7 @@ impl State {
                 _ => self.open_neighbor(key),
             };
         }
-        if (self.browser.target.is_some() || self.file.is_some())
-            && self.viewer.borrow_mut().annotation_key(key)
-        {
+        if self.browser.target.is_some() && self.viewer.borrow_mut().annotation_key(key) {
             return None;
         }
         if self.browser.target.is_some() {

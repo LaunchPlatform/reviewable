@@ -286,7 +286,7 @@ impl Pictures {
 
 impl State {
     pub(super) fn set_view(&mut self, wrap: super::text_view::LineWrap, nav: super::NavMode) {
-        self.viewer.get_mut().nav = nav;
+        self.set_zen(nav);
         self.viewer.get_mut().wrap = wrap;
     }
     pub(super) fn progress_visible(&self) -> bool {

@@ -157,6 +157,7 @@ impl Book {
             self.select(Some(GutterDrag { anchor, head, side }), source, mode, zen);
             if let Some(draft) = &mut self.draft {
                 draft.mode = action;
+                self.flags.draft_focus = action != crate::shell::ComposerMode::Idle;
             }
             nav.clear_visual_lines();
         }
