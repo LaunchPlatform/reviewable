@@ -5,6 +5,7 @@
 //! [`StoryState`] next to the component's other stories and listing it in [`all`].
 
 mod about;
+mod annotations;
 mod call_path;
 mod cli_install;
 mod command_panel;
@@ -71,6 +72,7 @@ pub fn all() -> Vec<Story> {
         explain::stories(),
         call_path::stories(),
         references::stories(),
+        annotations::stories(),
         notes::stories(),
         folder_picker::stories(),
         drop_overlay::stories(),

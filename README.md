@@ -104,6 +104,8 @@ The **Pull requests** component is an offline Storybook preview. It uses sample 
 
 Use the sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 
+Open **Code annotations** to compare a diagram, a single-line explanation, an article, and a follow-up conversation. Change the reply model, try **Explain another way**, or dismiss and restore an annotation. Replies are scripted and stay in Storybook.
+
 The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-components.md) explains how to add one.
 
 ## Releases and installers
