@@ -119,6 +119,16 @@ impl Repositories {
         operation: Operation<'_>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Page> {
+        self.request_with(repo, operation, cancel, operation.diagnostic())
+    }
+
+    pub(crate) fn request_with(
+        &self,
+        repo: &str,
+        operation: Operation<'_>,
+        cancel: &std::sync::atomic::AtomicBool,
+        mut diagnostic: Request,
+    ) -> Result<Page> {
         super::check(cancel)?;
         if !self.allows(repo) {
             crate::diagnostics::event(
@@ -128,7 +138,6 @@ impl Repositories {
             );
             return Err(Error::Restricted);
         }
-        let mut diagnostic = operation.diagnostic();
         let auth = format!("Bearer {}", self.token);
         let agent = &self.client.0;
         let base = format!("{API_ORIGIN}/repos/{repo}");
@@ -247,7 +256,7 @@ fn decode_page(
             return Err(Error::Invalid);
         }
         Operation::Comment(..) | Operation::LineComment(..) | Operation::DeleteBranch { .. } => {
-            diagnostic.submitted()
+            diagnostic.submitted();
         }
         Operation::Merge(..) if data["merged"] == true => diagnostic.merged(),
         Operation::Merge(..) => diagnostic.failed("merge_declined"),
@@ -310,7 +319,17 @@ impl Operation<'_> {
                 n,
                 None,
             ),
-            Self::GraphInput(..) => Request::new("review", None, None),
+            Self::GraphInput(query, _) => Request::new(
+                if query.contains("deletePullRequestReviewComment") {
+                    "deletePullRequestReviewComment"
+                } else if query.contains("viewerCanDelete body state") {
+                    "checkReviewComment"
+                } else {
+                    "reviewComments"
+                },
+                None,
+                None,
+            ),
             Self::ReviewFiles(n, _) => Request::new("pulls.files", Some(n), None),
             Self::LineComment(n, _) => Request::new("pulls.comments.create", Some(n), None),
             Self::Branch(_, n, _) => Request::new("branch", n, None),

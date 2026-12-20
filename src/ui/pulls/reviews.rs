@@ -1,5 +1,6 @@
 //! GitHub owns pending reviews. Network and JSON work runs on the PR worker.
 use super::{Failure, State};
+use crate::diagnostics::github::{Comment, Request as Diagnostic};
 use crate::github::{Operation, Repositories};
 use crate::shell::{Delivery, ReviewDraft};
 use serde_json::{Value, json};
@@ -230,6 +231,18 @@ const THREAD: &str = "mutation($input:AddPullRequestReviewThreadInput!){result:a
 const REPLY: &str = "mutation($input:AddPullRequestReviewThreadReplyInput!){result:addPullRequestReviewThreadReply(input:$input){item:comment{id}}}";
 const SUBMIT: &str = "mutation($input:SubmitPullRequestReviewInput!){result:submitPullRequestReview(input:$input){item:pullRequestReview{id}}}";
 
+fn mutation_name(query: &str) -> &'static str {
+    match query {
+        CREATE => "addPullRequestReview",
+        THREAD => "addPullRequestReviewThread",
+        REPLY => "addPullRequestReviewThreadReply",
+        SUBMIT => "submitPullRequestReview",
+        RESOLVE => "resolveReviewThread",
+        REOPEN => "unresolveReviewThread",
+        _ => "review",
+    }
+}
+
 fn line_input(d: &ReviewDraft) -> Value {
     let side = if d.lines.is_base() { "LEFT" } else { "RIGHT" };
     let mut input = json!({"body":d.body,"path":d.path,"line":d.end_line,"side":side});
@@ -261,6 +274,36 @@ fn direct_input(
 }
 
 impl Write {
+    // line_action has already translated unchanged lines and routed selections
+    // outside the original patch to file threads. Replies have no new range.
+    fn diagnostic(&self, endpoint: &'static str, pending: Option<&str>) -> Diagnostic {
+        let comment = match &self.action {
+            Action::Line(d, _) | Action::File(d, _) => {
+                let inside = match &self.action {
+                    Action::Line(_, None) => Some(true),
+                    Action::File(..) => Some(false),
+                    _ => None,
+                };
+                let side = if d.lines.is_base() { "LEFT" } else { "RIGHT" };
+                Some(Comment {
+                    delivery: if d.delivery == Delivery::Publish {
+                        "direct"
+                    } else {
+                        "queue"
+                    },
+                    start_line: inside.map(|_| u64::from(d.start_line)),
+                    start_side: inside.map(|_| side),
+                    line: inside.map(|_| u64::from(d.end_line)),
+                    side: inside.map(|_| side),
+                    inside_hunk: inside,
+                    pending_review: Some(pending.is_some()),
+                })
+            }
+            _ => None,
+        };
+        Diagnostic::with_comment(endpoint, Some(self.number), Some(&self.head), comment)
+    }
+
     fn delete_comment(
         &self,
         api: &Repositories,
@@ -325,10 +368,11 @@ impl Write {
         cancel: &AtomicBool,
         body: &Value,
     ) -> Result<(), Failure> {
-        let response = api.request(
+        let response = api.request_with(
             &self.repo,
             Operation::LineComment(self.number, body),
             cancel,
+            self.diagnostic("pulls.comments.create", None),
         )?;
         response.data["id"].as_u64().map(|_| ()).ok_or_else(invalid)
     }
@@ -340,6 +384,8 @@ impl Write {
             && d.delivery == Delivery::Publish
             && existing.is_some()
         {
+            self.diagnostic("review.preflight", existing)
+                .failed("pending_review_conflict");
             return Err(crate::github::Error::PendingReview.into());
         }
         if let Action::Line(d, reply) = &self.action
@@ -348,10 +394,11 @@ impl Write {
             return self.publish(api, cancel, &direct_input(d, &self.head, reply.as_ref())?);
         }
         let mutation = |query, input: Value| -> Result<String, Failure> {
-            let page = api.request(
+            let page = api.request_with(
                 &self.repo,
                 Operation::GraphInput(query, &json!({"input":input})),
                 cancel,
+                self.diagnostic(mutation_name(query), existing),
             )?;
             page.data["data"]["result"]["item"]["id"]
                 .as_str()

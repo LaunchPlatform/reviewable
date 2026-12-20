@@ -45,7 +45,7 @@ These are abbreviated, synthetic projections of two error records. Both have the
 {"event":"api_error","github":{"endpoint":"pulls.comments.create","pr":122,"status":422,"comment":{"delivery":"direct","start_line":12,"start_side":"RIGHT","line":14,"side":"RIGHT","inside_hunk":true,"pending_review":true},"validation":{"message":"pending review already exists"}}}
 ```
 
-This checkout ships conversation comments through `issues.comments.create` and a GraphQL branch mutation through `updateRefs`. Inline review delivery exists in the component stories only. The offline fixtures supply the inline context to the serializer. Separate transport tests exercise both 422 messages through the existing comment client and simulate a refresh as a new job. For conversation comments, range and pending-review fields are null, meaning unknown or inapplicable. The revision is the displayed PR head when available. No additional API requests are made for logging.
+The review worker records the submitted side and line numbers after coordinate translation. A selection outside the original patch may be delivered as a linked file thread. Replies and conversation comments have no new range. The pending flag reflects the preflight check. A later 422 can indicate that a review started after that check. A `pending_review_conflict` event means preflight prevented the write. Offline tests exercise both 422 causes, successful submissions, null mutation results and refresh failures without posting to GitHub.
 
 ## Design and limits
 
@@ -57,4 +57,4 @@ The writer handles serialization, directory creation, locking, rotation and clea
 
 ## Follow-up
 
-When inline review publication ships, pass the original hunk bounds and server-confirmed pending state at submission time. Reuse the offline scenarios without posting live test comments. Consider a built-in operation export if manual extraction proves cumbersome.
+Consider a built-in operation export if manual extraction proves cumbersome.

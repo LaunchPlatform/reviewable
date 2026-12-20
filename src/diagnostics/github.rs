@@ -20,14 +20,14 @@ pub(crate) struct Fields {
 }
 
 #[derive(Clone, Serialize)]
-struct Comment {
-    delivery: &'static str,
-    start_line: Option<u64>,
-    start_side: Option<&'static str>,
-    line: Option<u64>,
-    side: Option<&'static str>,
-    inside_hunk: Option<bool>,
-    pending_review: Option<bool>,
+pub(crate) struct Comment {
+    pub(crate) delivery: &'static str,
+    pub(crate) start_line: Option<u64>,
+    pub(crate) start_side: Option<&'static str>,
+    pub(crate) line: Option<u64>,
+    pub(crate) side: Option<&'static str>,
+    pub(crate) inside_hunk: Option<bool>,
+    pub(crate) pending_review: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -56,6 +56,14 @@ fn label(v: &Value) -> Option<&'static str> {
         "body",
         "commit_id",
         "pull_request_review_id",
+        "pull_request_review_thread.line",
+        "pull_request_review_thread.start_line",
+        "result",
+        "item",
+        "addPullRequestReviewThreadReply",
+        "deletePullRequestReviewComment",
+        "resolveReviewThread",
+        "unresolveReviewThread",
         "user_id",
         "review_thread",
         "diff_hunk",
@@ -134,7 +142,20 @@ impl Validation {
             resource: label(&v["resource"]),
             field: label(&v["field"]),
             code: label(&v["code"]).or_else(|| label(&v["extensions"]["code"])),
-            message: message(if v.is_string() { v } else { &v["message"] }),
+            message: if v["message"] == "could not be resolved"
+                && matches!(
+                    v["field"].as_str(),
+                    Some(
+                        "line"
+                            | "start_line"
+                            | "pull_request_review_thread.line"
+                            | "pull_request_review_thread.start_line"
+                    )
+                ) {
+                Some("unresolvable line")
+            } else {
+                message(if v.is_string() { v } else { &v["message"] })
+            },
             error_type: label(&v["type"]).or_else(|| label(&v["extensions"]["type"])),
             path: v["path"]
                 .as_array()
@@ -172,7 +193,7 @@ impl Request {
             }),
         )
     }
-    fn with_comment(
+    pub(crate) fn with_comment(
         endpoint: &'static str,
         pr: Option<u64>,
         revision: Option<&str>,
@@ -192,7 +213,7 @@ impl Request {
             validation: None,
             comment,
         };
-        if super::level() >= Debug {
+        if super::level() >= Debug && endpoint != "review.preflight" {
             emit(Debug, "github", "send", Some(fields.clone()));
         }
         Self {

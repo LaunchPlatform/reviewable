@@ -200,7 +200,7 @@ fn emit(
 }
 
 #[cfg(test)]
-thread_local! {static CAPTURE:std::cell::RefCell<Option<Vec<String>>>=const{std::cell::RefCell::new(None)};}
+thread_local! {pub(crate) static CAPTURE:std::cell::RefCell<Option<Vec<String>>>=const{std::cell::RefCell::new(None)};}
 
 /// Nested calls share the enclosing job's ID. Restore the caller on unwind.
 pub(crate) struct Scope(Option<(u64, Instant)>);
