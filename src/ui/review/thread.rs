@@ -99,23 +99,21 @@ pub(in crate::ui) fn show(
                 ui.weak("Resolved");
             }
         };
-        if ui.available_width() >= 510. {
-            ui.horizontal(|ui| {
-                content(ui, Part::Header);
-                ui.with_layout(Layout::right_to_left(Align::Center), actions);
-            });
+        // Reserve actions first so a long handle or date wraps inside the card.
+        let action_width = if ui.available_width() >= 510. {
+            132.
         } else {
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                ui.allocate_ui_with_layout(
-                    egui::vec2(64., 24.),
-                    Layout::right_to_left(Align::Center),
-                    actions,
-                );
-                ui.vertical(|ui| {
-                    ui.horizontal_wrapped(|ui| content(ui, Part::Header));
-                });
-            });
-        }
+            64.
+        };
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - action_width - ui.spacing().item_spacing.x).max(0.);
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 24.),
+                Layout::left_to_right(Align::Center).with_main_wrap(true),
+                |ui| content(ui, Part::Header),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), actions);
+        });
         if !controls.collapsed {
             ui.label(body);
             ui.indent("thread", |ui| content(ui, Part::Replies));

@@ -1055,20 +1055,17 @@ fn change_job(
             PathPart::Shorthand => job.append(&metrics.icon_glyph, 0., icon_format.clone()),
         }
     }
-    if let Some(CommentBadge {
-        icon, font, number, ..
-    }) = badge
-    {
+    if let Some(badge) = badge {
         let color = ui.visuals().hyperlink_color;
         job.append(
-            &icon.to_string(),
+            &badge.icon.to_string(),
             gap + 6.,
             egui::TextFormat {
-                font_id: font,
+                font_id: badge.font,
                 ..text_format(color)
             },
         );
-        job.append(&number, 0., text_format(color));
+        job.append(&badge.number, 0., text_format(color));
         gap = 0.;
     }
     match file.stat.list_mark() {

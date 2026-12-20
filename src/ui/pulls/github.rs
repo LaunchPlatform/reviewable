@@ -861,13 +861,28 @@ const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
             totalCount pageInfo{hasNextPage endCursor}
             nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}
         reviewThreads(first:100){nodes{id path subjectType line startLine diffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
-            comments(first:100){nodes{id viewerCanDelete fullDatabaseId state createdAt url author{login avatarUrl} body}}}}
+            comments(first:100){totalCount nodes{id viewerCanDelete fullDatabaseId state createdAt url author{login avatarUrl} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
           ... on StatusContext{context state}
         }}}}}}
       }}}";
+
+// File-level threads need no line anchor. GitHub's total also includes replies
+// beyond the first page we render inline.
+fn comment_counts(pr: &Value) -> std::collections::HashMap<String, usize> {
+    let mut counts = std::collections::HashMap::new();
+    for thread in items(&pr["reviewThreads"]["nodes"]) {
+        if thread["isOutdated"] == true {
+            continue;
+        }
+        if let Some(path) = thread["path"].as_str() {
+            *counts.entry(path.to_owned()).or_default() += count(&thread["comments"]);
+        }
+    }
+    counts
+}
 
 // Thread coordinates are valid only for the current PR comparison.
 pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
@@ -1099,7 +1114,7 @@ fn details(
             .collect(),
         body: Markdown::parse(&string(&v["body"])),
         created: review_time(&v["createdAt"], &v["url"]),
-        comment_counts: std::collections::HashMap::new(),
+        comment_counts: comment_counts(v),
         labels: items(&v["labels"]["nodes"])
             .map(|label| string(&label["name"]))
             .collect(),
@@ -1754,7 +1769,7 @@ mod tests {
             ("POST", "/repos/org/main/issues/7/comments") => {
                 assert_eq!(body(), json!({"body":"Hello"}));
                 response = response.status(201);
-                json!({"id":1,"user":{"login":"maya"}})
+                json!({"id":42,"user":{"login":"maya"}, "created_at":"2026-03-02T10:15:20Z", "html_url":"https://github.com/org/main/pull/7#issuecomment-42"})
             }
             _ => unreachable!("unexpected GitHub request"),
         };
@@ -2312,7 +2327,7 @@ mod tests {
             }
         }
         assert!(
-            matches!(run(Request::Comment("org/main".into(),7,"abc".into(),"Hello".into())),Ok(Response::Commented(login,_,_)) if login=="maya")
+            matches!(run(Request::Comment("org/main".into(),7,"abc".into(),"Hello".into())),Ok(Response::Commented(login,Some(time),_)) if login=="maya" && time.url == "https://github.com/org/main/pull/7#issuecomment-42" && time.created.to_string()=="2026-03-02T10:15:20Z")
         );
         assert!(matches!(
             run(Request::Merge("org/main".into(), revision())),
@@ -2453,4 +2468,18 @@ fn details_request_comment_timestamps_and_permalinks() {
     assert!(DETAILS.contains("fullDatabaseId state createdAt url"));
     assert!(DETAILS.contains("createdAt url body"));
     assert!(DETAILS.contains("createdAt url mergeable"));
+}
+
+#[test]
+fn file_counts_include_native_file_threads_and_all_replies() {
+    let pr = serde_json::json!({"reviewThreads":{"nodes":[
+        {"path":"a","subjectType":"FILE","line":null,"comments":{"totalCount":2,"nodes":[{"id":"root","body":"File note"},{"id":"reply"}]}},
+        {"path":"a","line":7,"diffSide":"RIGHT","isResolved":true,"comments":{"totalCount":103,"nodes":[{"id":"line"}]}},
+        {"path":"b","line":1,"diffSide":"LEFT","comments":{"totalCount":1,"nodes":[{"id":"pending","state":"PENDING"}]}},
+        {"path":"b","isOutdated":true,"comments":{"totalCount":9}}
+    ]}});
+    assert_eq!(
+        comment_counts(&pr),
+        std::collections::HashMap::from([("a".into(), 105), ("b".into(), 1)])
+    );
 }

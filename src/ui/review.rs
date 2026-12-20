@@ -487,9 +487,13 @@ mod tests {
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
-                    Some(t.pos + t.galley.size() * 0.5)
-                }
+                egui::Shape::Text(t) if t.galley.text().ends_with(label) => Some(
+                    t.pos
+                        + t.galley.rows[0]
+                            .rect_without_leading_space()
+                            .center()
+                            .to_vec2(),
+                ),
                 _ => None,
             })
             .expect("visible button");
@@ -743,7 +747,9 @@ pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs(60));
     }
-    response.on_hover_text(time.created.strftime("%Y-%m-%d %H:%M:%S UTC").to_string());
+    response.on_hover_ui(|ui| {
+        ui.label(time.created.strftime("%Y-%m-%d %H:%M:%S UTC").to_string());
+    });
 }
 
 #[test]
@@ -811,4 +817,47 @@ fn timestamp_hover_and_click_use_the_exact_comment() {
             .iter()
             .any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(link) if link.url == time.url))
     );
+}
+
+#[test]
+fn dated_thread_keeps_the_collapse_control_inside_the_card() {
+    let ctx = egui::Context::default();
+    super::kit::install_fonts(&ctx);
+    let mut root = crate::ui::fixtures::note("f", 1000, 1200, "test");
+    root.author = "@a-very-long-github-reviewer-handle".into();
+    root.submitted = true;
+    root.can_toggle = true;
+    root.time = Some(crate::shell::ReviewTime {
+        created: "2020-01-02T03:04:05Z".parse().unwrap(),
+        url: "https://github.com/o/r/pull/1#discussion_r1".into(),
+    });
+    let mut state = ReviewUi {
+        threads: &mut Threads::default(),
+        mapped: None,
+        avatar: &|_| None,
+        comments: &[root],
+        draft: &mut None,
+        edit_id: &mut None,
+        draft_scroll: &mut false,
+        draft_focus: &mut false,
+    };
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(535., 220.));
+        paint_inline_block(ui, rect, 0, &mut state);
+    });
+    output.textures_delta.clear();
+    let collapse = super::kit::phosphor_icon("caret-down")
+        .unwrap()
+        .0
+        .to_string();
+    for label in ["Jan 2, 2020", &collapse] {
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t)
+            if t.galley.text() == label && t.pos.x + t.galley.size().x <= 535.)),
+            "clipped {label}"
+        );
+    }
 }
