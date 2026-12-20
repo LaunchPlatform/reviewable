@@ -117,9 +117,6 @@ impl State {
         if self.writing || (same_review && !self.visit.restoring) {
             return;
         }
-        let Some(i) = self.list.iter().position(|p| p.number == n) else {
-            return;
-        };
         if view
             .pull
             .as_ref()
@@ -127,6 +124,15 @@ impl State {
         {
             return;
         }
+        let Some(i) = self.list.iter().position(|p| p.number == n) else {
+            // Merged PRs are absent from the open list. Fetch only list metadata
+            // so restoring it still goes through the usual author approval.
+            if !self.repo.is_empty() && self.lookup != Some(n) {
+                self.handle(Event::Close, ctx, root);
+                self.start(ctx, super::Request::Lookup(self.repo.clone(), n));
+            }
+            return;
+        };
         let continuing = same_review && self.pending_review.is_none();
         if !continuing {
             self.end_visit();

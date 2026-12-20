@@ -3,6 +3,18 @@ use super::{CommitClick, Event, Failure, NavKey, State, Tab};
 use crate::ui::nav::{NavMapModel, NavNodeLabel, StackedViewTab, ViewStack};
 
 impl State {
+    fn open_neighbor(&self, key: NavKey) -> Option<Event> {
+        let mut rows = self.open_pulls().map(|(i, _)| i);
+        let index = match key {
+            NavKey::Top => rows.next(),
+            NavKey::Bottom => rows.next_back(),
+            NavKey::J => rows.find(|&i| self.selected.is_none_or(|selected| i > selected)),
+            NavKey::K => rows.rfind(|&i| self.selected.is_some_and(|selected| i < selected)),
+            _ => None,
+        };
+        index.map(Event::Open)
+    }
+
     pub(in crate::ui) fn zen(&self, key: NavKey) -> Option<Event> {
         use NavKey::{Bottom, Enter, Escape, H, J, K, L, ShiftTab, Top, V};
         if self.unavailable() {
@@ -17,7 +29,7 @@ impl State {
         if self.pending_review.is_some() {
             return match key {
                 H | Escape => Some(Event::Back),
-                _ => move_index(key, self.selected, self.list.len()).map(Event::Open),
+                _ => self.open_neighbor(key),
             };
         }
         if self.browser.target.is_some() {
@@ -34,7 +46,7 @@ impl State {
                 _ => None,
             };
         }
-        if matches!(key, NavKey::Tab | ShiftTab) && !self.list.is_empty() {
+        if matches!(key, NavKey::Tab | ShiftTab) && (self.visible() || self.has_pulls()) {
             return Some(Event::Tab(if self.tab == Tab::Overview {
                 Tab::Commits
             } else {
@@ -61,12 +73,24 @@ impl State {
         }
         match key {
             L | Enter if self.visible() => Some(Event::Step(J)),
-            L | Enter if !self.list.is_empty() => Some(Event::Open(0)),
-            J | K | Top | Bottom => {
-                move_index(key, self.selected, self.list.len()).map(Event::Open)
-            }
+            L | Enter => self.open_neighbor(Top),
+            J | K | Top | Bottom => self.open_neighbor(key),
             _ => None,
         }
+    }
+
+    // The current merged page can anchor the map, but never appears as a sibling.
+    fn map_rows(&self) -> impl Iterator<Item = (usize, &super::Pull)> {
+        self.list
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| Some(*i) == self.selected || p.status.is_open())
+    }
+
+    fn map_index(&self) -> usize {
+        self.map_rows()
+            .position(|(i, _)| Some(i) == self.selected)
+            .unwrap_or(0)
     }
 
     pub(in crate::ui) fn map(
@@ -77,7 +101,7 @@ impl State {
         if self.pending_review.is_some() || opacity <= 0. || self.list.is_empty() {
             return None;
         }
-        let p = self.list.get(self.selected.unwrap_or(0))?;
+        let (_, p) = self.map_rows().nth(self.map_index())?;
         let pr = || format!("#{} {}", p.number, p.title);
         if let Some(file) = &self.browser.target {
             return Some(NavMapModel {
@@ -115,12 +139,7 @@ impl State {
         } else if commits {
             ("Commits", "PRs", self.cursor, p.commits.len())
         } else {
-            (
-                "PRs",
-                "Commits",
-                self.selected.unwrap_or(0),
-                self.list.len(),
-            )
+            ("PRs", "Commits", self.map_index(), self.map_rows().count())
         };
         let row = |i: usize, key| {
             let text = if in_diff {
@@ -131,7 +150,7 @@ impl State {
                 let (id, subject) = p.commits.get(i)?;
                 format!("{}  {subject}", crate::git::short_oid(id))
             } else {
-                let item = self.list.get(i)?;
+                let (_, item) = self.map_rows().nth(i)?;
                 format!("#{} {}", item.number, item.title)
             };
             Some(node(text, key))
