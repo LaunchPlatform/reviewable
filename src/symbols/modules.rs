@@ -586,6 +586,31 @@ struct FileInfo {
     tests: Vec<u32>,
 }
 
+impl FileInfo {
+    fn visible_type(&self, name: &str, raw: &RawPath, mods: &[Mod]) -> Option<&TypeTarget> {
+        let visible = self
+            .bindings
+            .get(name)?
+            .iter()
+            .filter(|binding| binding.scope.contains(&raw.at));
+        let nearest = visible
+            .clone()
+            .min_by_key(|binding| binding.scope.end - binding.scope.start)?;
+        if visible
+            .filter(|binding| binding.scope == nearest.scope)
+            .count()
+            != 1
+        {
+            return None;
+        }
+        // A child module does not inherit its parent's unqualified names.
+        if module_at(mods, &raw.file, nearest.at) != module_at(mods, &raw.file, raw.at) {
+            return None;
+        }
+        Some(&nearest.target)
+    }
+}
+
 fn parse_rust_files(
     files: &BTreeMap<String, String>,
     cancel: &AtomicBool,
@@ -735,13 +760,11 @@ fn build_modules(
             push_query_capped(&mut queries, &mut seen, ident.clone(), total_cap);
         }
     }
-    let mut tests = HashMap::new();
-    for (path, info) in &infos {
-        if info.tests.is_empty() {
-            continue;
-        }
-        tests.insert(path.clone(), info.tests.iter().copied().collect());
-    }
+    let tests = infos
+        .iter()
+        .filter(|(_, info)| !info.tests.is_empty())
+        .map(|(path, info)| (path.clone(), info.tests.iter().copied().collect()))
+        .collect();
     Built {
         module_calls: module_calls(index, &mods, &infos, &libraries, cancel),
         symbols,
@@ -1599,6 +1622,7 @@ impl<'a> TypePaths<'a> {
             if let Some(field) = info.fields.get(&site.start)
                 && field_bytes.contains(&field.start)
                 && let Some(binding) = model.symbols.get(crate::idx(site.target))
+                && (binding.scope_start..binding.scope_end).contains(&site.start)
                 && let Some(ty) = info.parameters.get(&binding.name_byte)
                 && let Some(owner) = self.resolve_type(ty, &ty.segments, mods, info)
                 && let Some(&Some(index)) = self.fields.get(&(owner, field.name.as_str()))
@@ -1622,25 +1646,7 @@ impl<'a> TypePaths<'a> {
     ) -> Option<usize> {
         let (qualifier, prefix) = segments.split_last()?;
         let target = if prefix.is_empty() {
-            let bindings = info.bindings.get(&qualifier.name)?;
-            let visible = bindings
-                .iter()
-                .filter(|binding| binding.scope.contains(&raw.at));
-            let nearest = visible
-                .clone()
-                .min_by_key(|binding| binding.scope.end - binding.scope.start)?;
-            if visible
-                .filter(|binding| binding.scope == nearest.scope)
-                .count()
-                != 1
-            {
-                return None;
-            }
-            // A child module does not inherit its parent's unqualified names.
-            if module_at(mods, &raw.file, nearest.at) != module_at(mods, &raw.file, raw.at) {
-                return None;
-            }
-            match &nearest.target {
+            match info.visible_type(&qualifier.name, raw, mods)? {
                 TypeTarget::Declaration(byte) => {
                     *self.declarations.get(&(raw.file.as_str(), *byte))?
                 }
@@ -1653,7 +1659,19 @@ impl<'a> TypePaths<'a> {
                 return None;
             }
             let module = module_at(mods, &raw.file, raw.at)?;
-            self.definition(module, prefix, &qualifier.name, mods)?
+            // A block-local alias may hide a child module with the same name.
+            let first = &prefix[0];
+            if matches!(first.kind, SegKind::Name)
+                && let TypeTarget::Import {
+                    module: owner,
+                    original,
+                } = info.visible_type(&first.name, raw, mods)?
+            {
+                let imported = *mods[(*owner)?].children.get(original)?;
+                self.definition(imported, &prefix[1..], &qualifier.name, mods)?
+            } else {
+                self.definition(module, prefix, &qualifier.name, mods)?
+            }
         };
         Some(target)
     }

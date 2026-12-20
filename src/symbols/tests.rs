@@ -3642,3 +3642,52 @@ fn generic<B>(s: &B) { let _ = s.generation; }
         3
     );
 }
+
+#[test]
+fn parameter_type_module_alias_does_not_jump_to_hidden_module() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod m;
+mod other;
+fn outer() {
+    use crate::other as m;
+    fn f(s: &m::State) { let _ = s.generation; }
+}
+",
+    );
+    for file in ["src/m.rs", "src/other.rs"] {
+        temp.write(file, "pub struct State { pub generation: u64 }");
+    }
+    let index = index_repo(&temp);
+    let expected = index
+        .symbol_address("src/other.rs", 1, 24, "generation")
+        .unwrap();
+    assert_eq!(
+        index.symbol_address(path, 5, 35, "generation"),
+        Some(expected)
+    );
+}
+
+#[test]
+fn field_receiver_cannot_reuse_another_functions_parameter() {
+    let temp = temp_dir();
+    temp.write("src/a.rs", "pub struct A { pub generation: u64 }");
+    temp.write(
+        "src/b.rs",
+        "pub struct B { pub generation: u64 } pub static VALUE: B = B { generation: 1 };",
+    );
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod a; mod b;
+fn one(s: &a::A) {}
+fn two() { use b::VALUE as s; let _ = s.generation; }
+",
+    );
+    let index = index_repo(&temp);
+    assert_eq!(index.symbol_address(path, 3, 41, "generation"), None);
+}
