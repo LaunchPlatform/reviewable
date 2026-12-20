@@ -933,15 +933,19 @@ fn checks(rollup: &Value) -> Vec<(String, String)> {
 
 // Git owns the documents, file order and hunk navigation. Only GitHub knows
 // which context its review endpoints accept. Match the two lists by path.
-fn review_ranges(
+fn download_ranges(
     api: &Repositories,
     repo: &str,
     pull: &Pull,
-    changes: &mut Changes,
     cancel: &AtomicBool,
-) -> Result<(), Failure> {
+    failed: &AtomicBool,
+) -> Result<std::collections::HashMap<String, super::ranges::Ranges>, Failure> {
+    let _timer = crate::timing::Stage::worker("download-ranges");
     let mut ranges = std::collections::HashMap::new();
     for page in 1..=30 {
+        if failed.load(Ordering::Relaxed) {
+            break;
+        }
         let response = api.request(repo, Operation::ReviewFiles(pull.number, page), cancel)?;
         for file in response
             .data
@@ -960,25 +964,53 @@ fn review_ranges(
             break;
         }
     }
-    // REST pages are addressed by PR number, so a push can invalidate them.
-    let query = "query($owner:String!,$name:String!,$number:Int!){
+    Ok(ranges)
+}
+
+// Overlap the independent REST read with Git only after approval and the
+// metadata identity check. Neither result can be published before validation.
+fn review_ranges(
+    api: &Repositories,
+    repo: &str,
+    pull: &Pull,
+    cancel: &AtomicBool,
+    progress: &crate::timing::Progress,
+    compare: impl FnOnce() -> Result<Changes, Failure>,
+) -> Result<Changes, Failure> {
+    let failed = AtomicBool::default();
+    std::thread::scope(|scope| {
+        let download = std::thread::Builder::new()
+            .name("review-ranges".into())
+            .spawn_scoped(scope, || download_ranges(api, repo, pull, cancel, &failed));
+        let mut changes = compare().inspect_err(|_| failed.store(true, Ordering::Relaxed))?;
+        let _wait = progress.enter(crate::timing::Phase::Ranges);
+        let mut ranges = match download {
+            Ok(worker) => worker
+                .join()
+                .map_err(|_| message("Review range worker stopped."))?,
+            Err(_) => download_ranges(api, repo, pull, cancel, &failed),
+        }?;
+        let _validate = crate::timing::Stage::worker("validate-ranges");
+        // REST pages are addressed by PR number, so a push can invalidate them.
+        let query = "query($owner:String!,$name:String!,$number:Int!){
         repository(owner:$owner,name:$name){pullRequest(number:$number){state headRefOid baseRefOid}}}";
-    let check = api.request(repo, Operation::Graph(query, Some(pull.number)), cancel)?;
-    let current = &check.data["data"]["repository"]["pullRequest"];
-    if current["headRefOid"] != pull.head
-        || current["baseRefOid"] != pull.base_oid
-        || current["state"] != "OPEN"
-    {
-        return Err(message(
-            "The PR changed while loading review ranges. Reopen it to refresh.",
-        ));
-    }
-    changes.review_ranges = changes
-        .files
-        .iter()
-        .map(|file| ranges.remove(&file.path))
-        .collect();
-    Ok(())
+        let check = api.request(repo, Operation::Graph(query, Some(pull.number)), cancel)?;
+        let current = &check.data["data"]["repository"]["pullRequest"];
+        if current["headRefOid"] != pull.head
+            || current["baseRefOid"] != pull.base_oid
+            || current["state"] != "OPEN"
+        {
+            return Err(message(
+                "The PR changed while loading review ranges. Reopen it to refresh.",
+            ));
+        }
+        changes.review_ranges = changes
+            .files
+            .iter()
+            .map(|file| ranges.remove(&file.path))
+            .collect();
+        Ok(changes)
+    })
 }
 
 fn details(
@@ -990,6 +1022,7 @@ fn details(
     checkout: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
+    let metadata = checkout.progress.enter(crate::timing::Phase::Metadata);
     let page = api.request(repo, Operation::Graph(DETAILS, Some(n)), cancel)?;
     let v = &page.data["data"]["repository"]["pullRequest"];
     if !v.is_object() {
@@ -1046,11 +1079,13 @@ fn details(
                 diff.changes
             }
             _ => {
-                let mut changes = checkout.changes(repo, &(&current).into(), None, cancel)?;
-                if current.status.is_open() {
-                    review_ranges(api, repo, &current, &mut changes, cancel)?;
-                }
-                Arc::new(changes)
+                drop(metadata);
+                let compare = || checkout.changes(repo, &(&current).into(), None, cancel);
+                Arc::new(if current.status.is_open() {
+                    review_ranges(api, repo, &current, cancel, &checkout.progress, compare)?
+                } else {
+                    compare()?
+                })
             }
         },
     };
@@ -1757,6 +1792,7 @@ mod tests {
                 base,
                 &head,
                 &super::AtomicBool::default(),
+                &crate::timing::Progress::default(),
             )
             .unwrap()
         };
@@ -1883,14 +1919,63 @@ mod tests {
     }
 
     #[test]
+    fn range_download_overlaps_git_and_validation_waits_for_git() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        struct Probe(mpsc::Sender<Option<bool>>, Arc<AtomicBool>);
+        impl ureq::middleware::Middleware for Probe {
+            fn handle(
+                &self,
+                req: ureq::http::Request<ureq::SendBody<'_>>,
+                _: ureq::middleware::MiddlewareNext<'_>,
+            ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+                if req.uri().path() == "/graphql" {
+                    self.0.send(Some(self.1.load(Ordering::Acquire))).unwrap();
+                } else {
+                    self.0.send(None).unwrap();
+                }
+                Ok(github_reply(req))
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let compared = Arc::new(AtomicBool::default());
+        let api = super::Repositories::fixture(Probe(tx, Arc::clone(&compared)));
+        let pull =
+            super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
+                .unwrap();
+        let (tx, phases) = mpsc::channel();
+        super::review_ranges(
+            &api,
+            "org/main",
+            &pull,
+            &AtomicBool::default(),
+            &crate::timing::Progress(Some(tx)),
+            || {
+                assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(None));
+                compared.store(true, Ordering::Release);
+                Ok(super::Changes::default())
+            },
+        )
+        .unwrap();
+        assert_eq!(rx.try_recv(), Ok(Some(true)));
+        assert_eq!(phases.try_recv(), Ok(crate::timing::Phase::Ranges));
+    }
+
+    #[test]
     fn github_ranges_follow_git_paths_and_require_the_same_head() {
         let api = super::Repositories::fixture(OfflineGitHub);
-        let (_dir, mut changes) = local_comparison();
+        let (_dir, changes) = local_comparison();
         let mut pull =
             super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
                 .unwrap();
         let cancel = super::AtomicBool::default();
-        super::review_ranges(&api, "org/main", &pull, &mut changes, &cancel).unwrap();
+        let progress = crate::timing::Progress::default();
+        let changes =
+            super::review_ranges(&api, "org/main", &pull, &cancel, &progress, || Ok(changes))
+                .unwrap();
         let draft = crate::shell::ReviewDraft::from_lines(
             "changed.rs",
             2,
@@ -1906,7 +1991,10 @@ mod tests {
             Some((3, 3))
         );
         pull.head = "different".into();
-        assert!(super::review_ranges(&api, "org/main", &pull, &mut changes, &cancel).is_err());
+        assert!(
+            super::review_ranges(&api, "org/main", &pull, &cancel, &progress, || Ok(changes))
+                .is_err()
+        );
     }
 
     #[test]

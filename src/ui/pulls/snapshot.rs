@@ -4,6 +4,7 @@ use crate::git::{
     self,
     review::{Store, Target},
 };
+use crate::timing::{Phase, Progress};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
@@ -22,6 +23,7 @@ impl From<&Pull> for Target {
 
 #[derive(Default)]
 pub(super) struct Checkout {
+    pub progress: Progress,
     pub root: PathBuf,
     pub retention: crate::git::review::Retention,
     pub target: Option<Target>,
@@ -45,9 +47,11 @@ impl Checkout {
             Some(s) if s.retention() == self.retention => Arc::clone(s),
             _ => Arc::new(Store::open(&self.root, self.retention).map_err(error)?),
         };
-        store.ensure(&url, target, cancel).map_err(error)?;
+        store
+            .ensure(&url, target, cancel, &self.progress)
+            .map_err(error)?;
         let (base, head) = selection.unwrap_or((Some(&target.base), &target.head));
-        compare(store, &url, base, head, cancel)
+        compare(store, &url, base, head, cancel, &self.progress)
     }
 }
 
@@ -57,6 +61,7 @@ pub(super) fn compare(
     base: Option<&str>,
     head: &str,
     cancel: &AtomicBool,
+    progress: &Progress,
 ) -> Result<Changes, Failure> {
     for oid in base.into_iter().chain([head]) {
         if oid.len() != 40 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -64,14 +69,17 @@ pub(super) fn compare(
         }
     }
     let root = &store.root;
+    let resolving = progress.enter(Phase::MergeBase);
     let before = match base {
         Some(base) => git::merge_base_commit(root, base, head)
             .ok_or_else(|| error("No merge base available. Fetch more history and retry."))?,
         None => store.parent(head).map_err(error)?,
     };
+    drop(resolving);
     store
-        .prepare_objects(url, &[&before, head], cancel)
+        .prepare_objects(url, &[&before, head], cancel, progress)
         .map_err(error)?;
+    let _changes = progress.enter(Phase::Changes);
     let files = git::review::changed_files(root, &before, head, cancel)
         .map_err(|e| error(&e.to_string()))?;
     let hunks = files
@@ -118,7 +126,9 @@ fn local_target_prepares_and_paints_with_no_api_or_checkout_reads() {
         git::review::Retention::Persistent,
         git::review::Retention::Session,
     ] {
+        let (tx, rx) = std::sync::mpsc::channel();
         let checkout = Checkout {
+            progress: Progress(Some(tx)),
             root: dir.to_path_buf(),
             retention,
             ..Default::default()
@@ -127,6 +137,15 @@ fn local_target_prepares_and_paints_with_no_api_or_checkout_reads() {
         let changes = checkout
             .changes("org/main", &target, None, &cancel)
             .unwrap();
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                Phase::Checking,
+                Phase::MergeBase,
+                Phase::Objects,
+                Phase::Changes
+            ]
+        );
         assert_eq!(changes.files.len(), 1);
         let (center, base) =
             super::document::document(changes.revisions, &changes.files[0], &cancel).unwrap();

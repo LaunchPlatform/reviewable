@@ -40,3 +40,38 @@ impl Drop for Stage {
         record(self.0, self.1);
     }
 }
+
+/// A separate channel for each request keeps superseded workers out of the UI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Phase {
+    #[default]
+    Starting,
+    Metadata,
+    Checking,
+    Fetch,
+    MergeBase,
+    Objects,
+    Changes,
+    Ranges,
+}
+
+#[derive(Default)]
+pub(crate) struct Progress(pub Option<mpsc::Sender<Phase>>);
+
+impl Progress {
+    pub(crate) fn enter(&self, phase: Phase) -> Stage {
+        if let Some(tx) = &self.0 {
+            let _ = tx.send(phase);
+        }
+        Stage::worker(match phase {
+            Phase::Starting => "review-open",
+            Phase::Metadata => "review-metadata",
+            Phase::Checking => "check-revisions",
+            Phase::Fetch => "fetch",
+            Phase::MergeBase => "resolve-base",
+            Phase::Objects => "prepare-objects",
+            Phase::Changes => "changed-files",
+            Phase::Ranges => "review-ranges",
+        })
+    }
+}

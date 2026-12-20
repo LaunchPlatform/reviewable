@@ -103,6 +103,17 @@ Reviewable verifies the expected commit IDs before displaying a comparison. If a
 A file visit records its repository, PR, comparison and path. For example, `reviewable://github.com/org/repo/pull/42/files/src/lib.rs` identifies the file within PR #42. Commit and range addresses add `commit/<sha>` or `compare/<base>...<head>` before `files/`. The app keeps up to four full documents per cached review. Public GitHub avatar thumbnails are shared in memory across the account and PR views.
 
 
+### Diagnosing review loading
+
+When the Changed files pane has no cached list to show, it displays the active step and Cancel immediately. The bar animates while the amount of work is unknown. Cancel stops the current load. Retry loading files resumes the same comparison.
+
+Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable. Compare the first open with a repeat using the same revisions. The timings use fixed names and omit paths.
+
+- `review-open` measures the whole details or comparison request on its worker. `review-metadata` includes PR details and pending review data.
+- `check-revisions` checks the pinned commits. `fetch` appears when Git needs history or missing objects. `resolve-base`, `prepare-objects` and `changed-files` measure base selection, scanning for missing blobs and computing the file list.
+- On open PRs, `download-ranges` overlaps Git work. GitHub provides patch context for comment placement. After Git finishes, `review-ranges` includes any remaining download time and the final `validate-ranges` check that both revisions still match. These intervals overlap, so use `review-open` for the total.
+- A cached comparison can skip the Git and range steps. Opening an individual file has separate timings.
+
 ### Diagnosing file switches
 
 Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable to log elapsed times for Git reads, fetching, diff generation, parsing, highlighting, indexing and the first text and color frames. The frame measurements end when egui paints the document. Run `cargo test --release --locked --lib rust_highlight_latency -- --ignored --nocapture` for a separate single-side Rust syntax benchmark. Replace `rust_highlight_latency` with `rust_review_first_color` to include local Git reads, diff generation and a headless egui frame. Both probes use synthetic Rust files.
