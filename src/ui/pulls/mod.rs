@@ -25,6 +25,7 @@ struct Pull {
     number: u64,
     title: String,
     author: String,
+    avatar_url: Option<String>,
     identity: Option<crate::settings::PrAuthor>,
     trusted: bool,
     base: String,
@@ -745,6 +746,10 @@ impl State {
                         .clone()
                 })
                 .into(),
+            pictures: Pictures {
+                textures: std::mem::take(&mut self.pictures.textures),
+                ..Pictures::default()
+            },
             drafts: std::mem::take(&mut self.drafts),
             draft_repo: std::mem::take(&mut self.draft_repo),
             generation: self.generation,

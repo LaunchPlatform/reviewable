@@ -499,7 +499,17 @@ fn profile_link(ui: &mut Ui, login: &str) {
 
 fn avatar(ui: &mut Ui, s: &State, user: &str) {
     let size = egui::Vec2::splat(23.);
-    if let Some(url) = s.details.as_ref().and_then(|d| d.avatars.get(user))
+    let url = s
+        .details
+        .as_ref()
+        .and_then(|d| d.avatars.get(user))
+        .or_else(|| {
+            s.current()
+                .filter(|p| p.author == user)?
+                .avatar_url
+                .as_ref()
+        });
+    if let Some(url) = url
         && let Some(texture) = s.pictures.textures.get(url)
     {
         ui.add(egui::Image::new((texture.id(), size)).corner_radius(12.));
@@ -971,6 +981,46 @@ fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
     }
 }
 
+fn branch_badge(ui: &mut Ui, name: &str) {
+    let color = ui.visuals().hyperlink_color;
+    let mut label = egui::text::LayoutJob::simple_singleline(
+        name.to_owned(),
+        egui::FontId::proportional(12.),
+        color,
+    );
+    // Reserve the copy target even at rest so the pair wraps as one unit.
+    let button = 24.;
+    let padding = 7.;
+    let available = ui.max_rect().width() - button - 2. * padding;
+    label.wrap = egui::text::TextWrapping::truncate_at_width(available.max(1.));
+    let galley = ui.painter().layout_job(label);
+    let size = egui::vec2(galley.size().x + 2. * padding + button, button);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut badge = rect;
+    badge.max.x -= button;
+    ui.painter()
+        .rect_filled(badge, 6., color.gamma_multiply(0.13));
+    if galley.elided {
+        response.on_hover_text(name);
+    }
+    ui.painter()
+        .galley(badge.center() - galley.size() / 2., galley, color);
+    if ui.rect_contains_pointer(rect)
+        && let Some((glyph, font)) = kit::phosphor_icon("copy")
+    {
+        let target = egui::Rect::from_min_max(badge.right_top(), rect.max);
+        let copy = egui::Button::new(RichText::new(glyph.to_string()).font(font)).frame(false);
+        if ui
+            .place(target, copy)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Copy branch name")
+            .clicked()
+        {
+            ui.ctx().copy_text(name.to_owned());
+        }
+    }
+}
+
 fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     title_row(ui, s, p);
     ui.horizontal_wrapped(|ui| {
@@ -1004,9 +1054,9 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
             "wants to merge {} {commits} into",
             p.commit_total.max(p.commits.len())
         ));
-        badge(ui, &p.base, ui.visuals().hyperlink_color);
+        branch_badge(ui, &p.base);
         ui.label("from");
-        badge(ui, &p.branch, ui.visuals().hyperlink_color);
+        branch_badge(ui, &p.branch);
     });
     ui.add_space(7.);
     let row = ui.horizontal(|ui| {
@@ -1498,6 +1548,60 @@ mod tests {
                 .any(|s| s.contains("FAILURE") && s.contains("4 of 101"))
         );
         assert!(!texts.iter().any(|s| s.contains("All 4 checks passed")));
+    }
+
+    #[test]
+    fn branch_copy_appears_on_hover_and_copies_the_full_ref() {
+        use egui::{Event, OutputCommand, PointerButton, RawInput, Shape};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut state = State::sample();
+        state.list[0].branch = "feature/diff-shortcuts".into();
+        let frame = |events| {
+            let mut out = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    page(ui, &state);
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let position = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == label => {
+                    Some(t.pos + t.galley.rect.center().to_vec2())
+                }
+                _ => None,
+            })
+        };
+        let icon = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
+        for name in ["main", "feature/diff-shortcuts"] {
+            let idle = frame(vec![Event::PointerMoved(egui::Pos2::ZERO)]);
+            assert!(position(&idle, &icon).is_none());
+            let branch = position(&idle, name).unwrap();
+            let hovered = frame(vec![Event::PointerMoved(branch)]);
+            let pos = position(&hovered, &icon).expect("copy beside branch");
+            assert!(pos.x > branch.x);
+            let over_button = frame(vec![Event::PointerMoved(pos)]);
+            assert_eq!(position(&over_button, &icon), Some(pos));
+            assert_eq!(position(&over_button, name), Some(branch));
+            let click = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let clicked = frame(vec![click(true), click(false)]);
+            assert!(
+                clicked.platform_output.commands.iter().any(
+                    |command| matches!(command, OutputCommand::CopyText(text) if text == name)
+                )
+            );
+        }
     }
 
     #[test]

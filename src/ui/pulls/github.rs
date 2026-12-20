@@ -177,6 +177,7 @@ fn pull(p: &Value) -> Option<Pull> {
         number: p["number"].as_u64()?,
         title: string(&p["title"]),
         author: string(&p["author"]["login"]),
+        avatar_url: p["author"]["avatarUrl"].as_str().map(str::to_owned),
         identity: author_identity(p),
         trusted: false,
         unavailable: false,
@@ -320,7 +321,7 @@ fn changes(
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{number title author{login ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
+      nodes{number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
   }
@@ -926,6 +927,41 @@ mod tests {
             assert_eq!(coordinates(path), None);
         }
     }
+    #[test]
+    fn next_pr_paints_cached_author_before_details_arrive() {
+        use super::super::{State, page};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let url = "https://avatars.githubusercontent.com/u/42?v=4";
+        let author = serde_json::json!({"login":"fangpenlin","avatarUrl":url});
+        let mut state = State {
+            list: list(&serde_json::json!([
+                {"number":112,"headRefOid":"abc","author":author},
+                {"number":113,"headRefOid":"ee8a461","author":author},
+                {"number":114,"headRefOid":"def","author":{"login":"another"}}
+            ])),
+            ..State::default()
+        };
+        state.select_pull(0);
+        let texture = ctx.load_texture(
+            "cached",
+            egui::ColorImage::filled([2, 2], egui::Color32::RED),
+            egui::TextureOptions::LINEAR,
+        );
+        let id = texture.id();
+        state.pictures.textures.insert(url.into(), texture);
+        for (index, expected) in [(1, true), (2, false)] {
+            state.select_pull(index);
+            assert!(state.details.is_none());
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                page(ui, &state);
+            });
+            output.textures_delta.clear();
+            let painted = output.shapes.iter().any(|s| s.shape.texture_id() == id);
+            assert_eq!(painted, expected, "cached portrait on PR index {index}");
+        }
+    }
+
     #[test]
     fn maps_graphql_commit_and_draft_fields() {
         let input = serde_json::json!([{"number":14,"isDraft":true,"repository":{"id":"R1","nameWithOwner":"acme/main"},"author":{"id":"U1","login":"maya"},"headRefOid":"eafc412","commits":{"nodes":[{"commit":{"oid":"eafc412","messageHeadline":"Fix"}}]}}]);
