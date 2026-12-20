@@ -35,6 +35,7 @@ struct Snapshot {
 pub(super) struct Review {
     snapshot: Arc<Snapshot>,
     pub stale: bool,
+    deletable: std::collections::HashSet<String>,
     pub own_pr: bool,
     pub pull_id: String,
     pub id: Option<String>,
@@ -46,6 +47,11 @@ pub(super) struct Review {
 }
 
 impl Review {
+    pub(super) fn delete_id(&self, index: usize) -> Option<&str> {
+        let (id, _) = self.snapshot.comments.get(index)?;
+        self.deletable.get(id).map(String::as_str)
+    }
+
     pub(super) fn can_submit(&self) -> bool {
         if self.stale || (self.own_pr && self.verdict != Verdict::Comment) {
             return false;
@@ -72,7 +78,7 @@ pub(super) fn pending_count(pr: &Value) -> usize {
 
 const MORE: &str = "query($id:ID!,$after:String!){node(id:$id){... on PullRequestReview{
     comments(first:100,after:$after){pageInfo{hasNextPage endCursor}
-    nodes{id path line startLine originalLine body replyTo{id} outdated}}}}}";
+    nodes{id viewerCanDelete path line startLine originalLine body replyTo{id} outdated}}}}}";
 
 fn invalid() -> Failure {
     Failure::Message("Incomplete GitHub response. Refresh the pull request.".into())
@@ -121,9 +127,11 @@ pub(super) fn load(
                 label.push_str(" · Outdated");
             }
             let body = c["body"].as_str().ok_or_else(invalid)?;
-            snapshot
-                .comments
-                .push((c["id"].as_str().ok_or_else(invalid)?.into(), body.into()));
+            let id = c["id"].as_str().ok_or_else(invalid)?;
+            if c["viewerCanDelete"] == true {
+                review.deletable.insert(id.into());
+            }
+            snapshot.comments.push((id.into(), body.into()));
             review.comments.push((label, body.into()));
         }
         if page["pageInfo"]["hasNextPage"] != true {
@@ -152,6 +160,7 @@ pub(super) fn load(
 pub(super) enum Kind {
     Line(u64),
     Thread(usize),
+    DeletePending(usize),
     Verdict,
 }
 
@@ -178,13 +187,22 @@ enum Action {
     Submit(Verdict, String),
     Resolve(String),
     Reopen(String),
+    Delete {
+        id: String,
+        body: String,
+        state: &'static str,
+    },
 }
 
+const CHECK_COMMENT: &str = "query($id:ID!){node(id:$id){... on PullRequestReviewComment{
+    pullRequest{id} viewerCanDelete body state}}}";
+const DELETE: &str = "mutation($input:DeletePullRequestReviewCommentInput!){
+    result:deletePullRequestReviewComment(input:$input){clientMutationId}}";
 const VERIFY: &str = "query($owner:String!,$name:String!,$number:Int!){
     repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
     pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
         totalCount pageInfo{hasNextPage endCursor}
-        nodes{id path line startLine originalLine body replyTo{id} outdated}}}}}}}";
+        nodes{id viewerCanDelete path line startLine originalLine body replyTo{id} outdated}}}}}}}";
 const CHECK: &str = "query($owner:String!,$name:String!,$number:Int!){
     repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
     pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor comments(first:1){totalCount}}}}}}";
@@ -226,6 +244,37 @@ fn direct_input(
 }
 
 impl Write {
+    fn delete_comment(
+        &self,
+        api: &Repositories,
+        cancel: &AtomicBool,
+        id: &str,
+        body: &str,
+        state: &str,
+    ) -> Result<(), Failure> {
+        let page = api.request(
+            &self.repo,
+            Operation::GraphInput(CHECK_COMMENT, &json!({"id":id})),
+            cancel,
+        )?;
+        let current = &page.data["data"]["node"];
+        if current["pullRequest"]["id"] != self.pull_id
+            || current["viewerCanDelete"] != true
+            || current["state"] != state
+            || current["body"] != body
+        {
+            return Err(Failure::Message(
+                "Comment changed or cannot be deleted. Reload the PR.".into(),
+            ));
+        }
+        let input = json!({"input":{"id":id,"clientMutationId":id}});
+        let response = api.request(&self.repo, Operation::GraphInput(DELETE, &input), cancel)?;
+        if response.data["data"]["result"]["clientMutationId"] != id {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub(super) fn send(&self, api: &Repositories, cancel: &AtomicBool) -> Result<(), Failure> {
         // Do not approve an unseen head or submit a different pending batch.
         let snapshot = api.request(
@@ -275,6 +324,9 @@ impl Write {
         };
         let mut create = json!({"pullRequestId":self.pull_id,"commitOID":self.head});
         match &self.action {
+            Action::Delete { id, body, state } => {
+                return self.delete_comment(api, cancel, id, body, state);
+            }
             Action::Resolve(thread) => {
                 mutation(RESOLVE, json!({"threadId":thread}))?;
             }
@@ -352,6 +404,37 @@ impl State {
         Some(action)
     }
 
+    fn delete_action(&self, event: &super::Event) -> Option<(Kind, Action)> {
+        let details = self.details.as_ref()?;
+        let (kind, id, body, state) = match event {
+            super::Event::DeletePending(i) => (
+                Kind::DeletePending(*i),
+                details.review.delete_id(*i)?.to_owned(),
+                details.review.comments.get(*i)?.1.clone(),
+                "PENDING",
+            ),
+            super::Event::DeleteInline(i)
+                if self.commit.is_none() && self.browser.target.is_none() =>
+            {
+                let viewer = self.viewer.borrow();
+                let c = viewer.thread(*i)?;
+                if viewer.pull != self.current()?.number
+                    || details.changes.files.get(self.file?)?.path != c.path
+                {
+                    return None;
+                }
+                (
+                    Kind::Thread(c.reply_to.unwrap_or(*i)),
+                    c.delete_id.clone()?,
+                    c.body.clone(),
+                    if c.submitted { "SUBMITTED" } else { "PENDING" },
+                )
+            }
+            _ => return None,
+        };
+        Some((kind, Action::Delete { id, body, state }))
+    }
+
     pub(super) fn send_review(&mut self, ctx: &egui::Context, event: &super::Event) {
         let Some(pull) = self.current() else { return };
         let Some(details) = self.details.as_ref() else {
@@ -366,6 +449,12 @@ impl State {
         }
         let review = &details.review;
         let (kind, action) = match event {
+            super::Event::DeletePending(_) | super::Event::DeleteInline(_) => {
+                let Some(delete) = self.delete_action(event) else {
+                    return;
+                };
+                delete
+            }
             super::Event::SubmitReview if review.can_submit() => (
                 Kind::Verdict,
                 Action::Submit(review.verdict, review.summary.clone()),
@@ -454,6 +543,11 @@ impl State {
                 .viewer
                 .get_mut()
                 .delivery(editor, error.map(Delivery::Failed)),
+            Some(Kind::DeletePending(_)) => {
+                if let Some(d) = &mut self.details {
+                    d.review.error = error;
+                }
+            }
             Some(Kind::Verdict) => {
                 if let Some(d) = &mut self.details {
                     if error.is_none() {

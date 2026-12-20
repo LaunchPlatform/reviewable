@@ -1144,9 +1144,21 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                 .id_salt(("pending-review", s.number()))
                 .max_height(220.)
                 .show(ui, |ui| {
-                    for (location, body) in &review.comments {
+                    for (index, (location, body)) in review.comments.iter().enumerate() {
                         ui.separator();
-                        ui.monospace(location);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.monospace(location);
+                            if s.review_write == Some(Kind::DeletePending(index)) {
+                                ui.spinner();
+                                ui.label("Deleting…");
+                            } else if !review.stale
+                                && s.review_write.is_none()
+                                && let Some(id) = review.delete_id(index)
+                                && crate::ui::review::confirm_delete(ui, id)
+                            {
+                                *event = Some(Event::DeletePending(index));
+                            }
+                        });
                         ui.label(body);
                     }
                 });
@@ -1580,7 +1592,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
                 to: start + target,
             });
         }
-        if let Some(index) = viewer.take_toggle() {
+        if let Some(index) = viewer.take_delete() {
+            event = Some(Event::DeleteInline(index));
+        } else if let Some(index) = viewer.take_toggle() {
             event = Some(Event::ToggleThread(index));
         } else if viewer.outgoing().is_some() {
             event = Some(Event::SendLine);

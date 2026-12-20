@@ -363,3 +363,93 @@ fn own_pull_request_accepts_a_comment_without_a_summary() {
         json!({"event":"COMMENT","pullRequestReviewId":"pending"})
     );
 }
+
+#[test]
+fn delete_rechecks_permission_body_and_publication_before_mutating_only_one_comment() {
+    for state in ["PENDING", "SUBMITTED"] {
+        let current = json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanDelete":true,"body":"first","state":state}}});
+        let mut request = write(Delivery::Queue);
+        request.action = Action::Delete {
+            id: "c1".into(),
+            body: "first".into(),
+            state,
+        };
+        for (key, value) in [
+            ("body", json!("edited")),
+            (
+                "state",
+                json!(if state == "PENDING" {
+                    "SUBMITTED"
+                } else {
+                    "PENDING"
+                }),
+            ),
+            ("viewerCanDelete", json!(false)),
+            ("pullRequest", json!({"id":"other"})),
+        ] {
+            let mut changed = current.clone();
+            changed["data"]["node"][key] = value;
+            let (api, calls) = fixture(vec![snapshot(&[]), changed]);
+            assert!(request.send(&api, &AtomicBool::default()).is_err());
+            assert_eq!(calls.lock().unwrap().len(), 2);
+        }
+        let (api, calls) = fixture(vec![
+            snapshot(&[]),
+            current,
+            json!({"data":{"result":{"clientMutationId":"c1"}}}),
+        ]);
+        request.send(&api, &AtomicBool::default()).unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls[2].1["query"], super::DELETE);
+        assert_eq!(calls[2].1["variables"]["input"]["id"], "c1");
+    }
+}
+
+#[test]
+fn deleting_a_pending_comment_refreshes_count_and_keeps_the_remaining_review() {
+    let mut batch = pending();
+    batch["comments"]["totalCount"] = json!(2);
+    batch["comments"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"c2","viewerCanDelete":true,"path":"lib.rs","line":4,"body":"second"}));
+    let before = snapshot(&[batch]);
+    let (api, calls) = fixture(vec![
+        before.clone(),
+        json!({"data":{"node":{"pullRequest":{"id":"pr"},"viewerCanDelete":true,"body":"second","state":"PENDING"}}}),
+        json!({"data":{"result":{"clientMutationId":"c2"}}}),
+        snapshot(&[pending()]),
+    ]);
+    let mut state = State::sample();
+    state.list[0].head = "head".into();
+    state.list[0].base_oid = "base".into();
+    state.list[0].pending_count = 2;
+    state.repo = "org/main".into();
+    state.details.as_mut().unwrap().review = load(
+        &api,
+        &state.repo,
+        &before["data"]["repository"]["pullRequest"],
+        &AtomicBool::default(),
+    )
+    .unwrap();
+    state.repositories = Some(Arc::new(api));
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    state.handle(Event::Summary("keep me".into()), &ctx, root);
+    state.handle(Event::DeletePending(0), &ctx, root);
+    assert!(!state.writing);
+    state.handle(Event::DeletePending(1), &ctx, root);
+    assert!(state.writing);
+    for _ in 0..200 {
+        state.poll_review(&ctx, &[]);
+        if !state.writing {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(calls.lock().unwrap().len(), 4);
+    assert_eq!(state.list[0].pending_count, 1);
+    let review = state.details.unwrap().review;
+    assert_eq!(review.comments[0].1, "first");
+    assert_eq!(review.summary, "keep me");
+}

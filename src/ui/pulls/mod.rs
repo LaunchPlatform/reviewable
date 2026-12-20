@@ -137,6 +137,8 @@ pub(super) enum Event {
     Comment,
     SendLine,
     ToggleThread(usize),
+    DeleteInline(usize),
+    DeletePending(usize),
     SetVerdict(reviews::Verdict),
     Summary(String),
     SubmitReview,
@@ -1239,7 +1241,11 @@ impl State {
             }
             Event::Merge => self.merge(ctx, root),
             Event::LeaveReview | Event::Connect | Event::Back | Event::Settings => {}
-            Event::SendLine | Event::SubmitReview | Event::ToggleThread(_) => {
+            Event::SendLine
+            | Event::SubmitReview
+            | Event::DeletePending(_)
+            | Event::DeleteInline(_)
+            | Event::ToggleThread(_) => {
                 self.send_review(ctx, &event);
             }
             Event::Summary(_) | Event::SetVerdict(_) => self.edit_review(event),
@@ -1324,6 +1330,8 @@ impl State {
             | Event::Merge
             | Event::Comment
             | Event::SendLine
+            | Event::DeletePending(_)
+            | Event::DeleteInline(_)
             | Event::ToggleThread(_)
             | Event::SubmitReview => {
                 self.confirm = false;

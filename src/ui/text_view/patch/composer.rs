@@ -274,6 +274,14 @@ impl PatchState {
         }
     }
 
+    pub(in crate::ui) fn take_delete(&mut self) -> Option<usize> {
+        self.books
+            .get_mut(self.active_book.as_ref()?)?
+            .threads
+            .delete
+            .take()
+    }
+
     pub(in crate::ui) fn take_toggle(&mut self) -> Option<usize> {
         self.books
             .get_mut(self.active_book.as_ref()?)?

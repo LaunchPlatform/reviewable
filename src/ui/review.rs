@@ -11,10 +11,36 @@ pub(super) struct Threads {
     pub collapsed: std::collections::HashSet<usize>,
     pub highlight: Option<usize>,
     pub jump: Option<usize>,
+    pub delete: Option<usize>,
     pub toggle: Option<usize>,
     pub busy: Option<usize>,
     pub error: Option<(usize, String)>,
     pub read_only: bool,
+}
+
+pub(super) fn confirm_delete(ui: &mut Ui, id: &str) -> bool {
+    let button = super::kit::icon_button(ui, "trash", "Delete comment");
+    let mut confirmed = false;
+    egui::Popup::menu(&button)
+        .id(ui.make_persistent_id(("delete-comment", id)))
+        .show(|ui| {
+            ui.label("Delete this comment from GitHub? This cannot be undone.");
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                if ui
+                    .button(
+                        egui::RichText::new("Delete comment").color(ui.visuals().error_fg_color),
+                    )
+                    .clicked()
+                {
+                    confirmed = true;
+                    ui.close();
+                }
+            });
+        });
+    confirmed
 }
 
 pub(super) struct ReviewUi<'a> {
@@ -398,6 +424,7 @@ mod tests {
         root.can_toggle = true;
         let mut reply = crate::ui::fixtures::note("f", 120, 129, "follow up");
         reply.reply_to = Some(0);
+        reply.delete_id = Some("pending-reply".into());
         let comments = [root, reply];
         let mut state = ReviewUi {
             threads: &mut crate::ui::review::Threads::default(),
@@ -432,6 +459,14 @@ mod tests {
             inline_attachments("f", &comments, None, state.threads).len(),
             1
         );
+        let trash = crate::ui::kit::phosphor_icon("trash")
+            .unwrap()
+            .0
+            .to_string();
+        click(&ctx, &mut state, &trash);
+        assert_eq!(state.threads.delete, None);
+        click(&ctx, &mut state, "Delete comment");
+        assert_eq!(state.threads.delete.take(), Some(1));
         click(&ctx, &mut state, "Lines 120–129");
         assert_eq!(state.threads.jump, Some(0));
         click(&ctx, &mut state, "Resolve");

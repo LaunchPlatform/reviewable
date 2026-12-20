@@ -410,6 +410,7 @@ pub(in crate::ui) fn note(
         author: "You".into(),
         resolved: false,
         can_toggle: false,
+        delete_id: None,
         thread_id: String::new(),
         database_id: None,
         reply_to: None,

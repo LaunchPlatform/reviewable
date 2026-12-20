@@ -825,9 +825,9 @@ const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
         comments(first:100){nodes{author{login avatarUrl} createdAt body}}
         pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
             totalCount pageInfo{hasNextPage endCursor}
-            nodes{id path line startLine originalLine body replyTo{id} outdated}}}}
+            nodes{id viewerCanDelete path line startLine originalLine body replyTo{id} outdated}}}}
         reviewThreads(first:100){nodes{id path line startLine diffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
-            comments(first:100){nodes{id fullDatabaseId state author{login avatarUrl} body}}}}
+            comments(first:100){nodes{id viewerCanDelete fullDatabaseId state author{login avatarUrl} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
@@ -866,6 +866,7 @@ fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
                 continue;
             };
             let mut comment = draft.pending();
+            comment.delete_id = (node["viewerCanDelete"] == true).then(|| id.to_owned());
             comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
             comment.body = string(&node["body"]);
             comment.thread_id = string(&thread["id"]);

@@ -3,7 +3,7 @@ use super::{ReviewComment, ReviewDraft, ReviewUi, thread};
 use egui::Ui;
 use thread::Anchor;
 
-fn author(ui: &mut Ui, comment: &ReviewComment, state: &ReviewUi<'_>) {
+fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut ReviewUi<'_>) {
     let handle = comment.author.as_str();
     let login = handle.trim_start_matches('@');
     let profile = (handle.starts_with('@')
@@ -13,6 +13,17 @@ fn author(ui: &mut Ui, comment: &ReviewComment, state: &ReviewUi<'_>) {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
     .then(|| format!("https://github.com/{login}"));
     thread::author(ui, handle, profile.as_deref(), (state.avatar)(login));
+    if let Some(id) = &comment.delete_id
+        && !state.threads.read_only
+        && state.threads.busy.is_none()
+        && state
+            .draft
+            .as_ref()
+            .is_none_or(|d| d.reply_to != Some(index))
+        && super::confirm_delete(ui, id)
+    {
+        state.threads.delete = Some(index);
+    }
     if !comment.submitted {
         ui.colored_label(thread::accent(ui), "Pending")
             .on_hover_text("Submit from the PR overview");
@@ -45,16 +56,17 @@ fn header(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>
         state.threads.highlight = Some(index);
         state.threads.jump = Some(index);
     }
-    author(ui, c, state);
+    author(ui, index, c, state);
 }
 
 fn replies(ui: &mut Ui, index: usize, c: &ReviewComment, state: &mut ReviewUi<'_>) {
-    for reply in state
+    for (i, reply) in state
         .comments
         .iter()
-        .filter(|r| r.reply_to == Some(index) && r.path == c.path)
+        .enumerate()
+        .filter(|(_, r)| r.reply_to == Some(index) && r.path == c.path)
     {
-        ui.horizontal_wrapped(|ui| author(ui, reply, state));
+        ui.horizontal_wrapped(|ui| author(ui, i, reply, state));
         ui.label(&reply.body);
     }
     if let Some((i, error)) = &state.threads.error

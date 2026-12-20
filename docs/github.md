@@ -48,7 +48,9 @@ Existing installations must approve increased permissions. Reading PRs and indiv
 
 ### Submitting a review
 
-**Add to review** and Shift+Enter create or extend your pending GitHub review using [GitHub GraphQL mutations](https://docs.github.com/en/graphql/reference/mutations#addpullrequestreview). You can reopen it on GitHub. The PR list shows the number of pending comments. The overview loads every page, including replies and outdated comments. **Submit review** publishes them with your verdict. Before submitting, Reviewable checks the current revisions, pending review ID, saved summary, comment IDs and text. **Request changes** requires a summary.
+**Add to review** and Shift+Enter create or extend your pending GitHub review using [GitHub GraphQL mutations](https://docs.github.com/en/graphql/reference/mutations#addpullrequestreview). You can reopen it on GitHub. The PR list shows the number of pending comments. The overview loads every page, including replies and outdated comments. **Submit review** publishes them with your verdict. Before submitting, Reviewable checks the current revisions, pending review ID, saved summary, comment IDs and text. **Request changes** requires a summary. On your own PR, GitHub only allows **Comment**. You can submit pending comments without adding a summary.
+
+Use the trash icon on an inline comment or reply, or in the pending list, to delete that comment from GitHub. The icon appears when GitHub grants delete permission. Confirming the deletion rechecks the comment text, publication state and permissions before sending the request. Reviewable then reloads the PR and pending count.
 
 **Comment now** and **Reply now** use the [review comments REST API](https://docs.github.com/en/rest/pulls/comments#create-a-review-comment-for-a-pull-request) immediately. They leave the pending review separate. GitHub validates diff locations and permissions. A failed submission keeps your input available for retry. If a write succeeds but refresh fails, choose **Reload PR** to fetch the saved changes without resubmitting.
 

@@ -147,8 +147,12 @@ impl Repositories {
                 .header("Authorization", auth)
                 .send_json(serde_json::json!({"body":body})),
         };
-        let mut response = response.map_err(|_| Error::Network)?;
+        let response = response.map_err(|_| Error::Network)?;
         super::check(cancel)?;
+        self.read_page(response)
+    }
+
+    fn read_page(&self, mut response: ureq::http::Response<ureq::Body>) -> Result<Page> {
         if !matches!(response.status().as_u16(), 200 | 201) {
             return Err(http_error(response, &self.token));
         }
@@ -258,5 +262,5 @@ fn api_error(source: &str, data: &serde_json::Value, token: &str) -> Error {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    Error::Api(format!("{source} · {:.300}", clean))
+    Error::Api(format!("{source} · {clean:.300}"))
 }
