@@ -68,8 +68,8 @@ pub(super) enum Response {
     Found(Box<Pull>),
     Details(Box<Pull>, Box<Details>),
     Commit(Changes),
-    Merged(Option<&'static str>),
-    BranchDeleted(Option<&'static str>),
+    Merged(Option<CleanupReport>),
+    BranchDeleted(Option<CleanupReport>),
     Closed,
     Commented(String, Markdown),
 }
@@ -126,12 +126,16 @@ fn repository(root: &std::path::Path) -> Option<String> {
     names.sort_by_key(|s| s != "origin");
     names.iter().find_map(|name| {
         let remote = repo.try_find_remote(name.as_str())?.ok()?;
-        let url = remote.url(gix::remote::Direction::Fetch)?;
-        if !url.host()?.eq_ignore_ascii_case("github.com") {
-            return None;
-        }
-        coordinates(std::str::from_utf8(url.path.as_ref()).ok()?)
+        github_remote(&remote)
     })
+}
+
+fn github_remote(remote: &gix::Remote<'_>) -> Option<String> {
+    let url = remote.url(gix::remote::Direction::Fetch)?;
+    if !url.host()?.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    coordinates(std::str::from_utf8(url.path.as_ref()).ok()?)
 }
 
 fn message(s: &str) -> Failure {
@@ -420,12 +424,14 @@ pub(super) fn execute(
                     "Merge declined. Refresh to review the latest checks.",
                 ));
             }
-            let warning = revision.cleanup.and_then(|cleanup| {
+            let report = revision.cleanup.and_then(|cleanup| {
                 delete_branch(api, &repo, n, &cleanup, cancel).unwrap_or(Some(
-                    "Merged. Could not confirm deletion of the source branch on GitHub.",
+                    CleanupReport::Warning(
+                        "Merged. Could not confirm deletion of the source branch on GitHub.",
+                    ),
                 ))
             });
-            Ok(Response::Merged(warning))
+            Ok(Response::Merged(report))
         }
         Request::Comment(repo, n, body) => {
             let reply = api.request(&repo, Operation::Comment(n, &body), cancel)?;
@@ -463,6 +469,11 @@ pub(super) struct Branch {
     pub head: String,
 }
 
+pub(super) enum CleanupReport {
+    Warning(&'static str),
+    Refreshed(crate::git::BranchCatalog),
+}
+
 pub(super) struct Cleanup {
     pub branch: Branch,
     pub local: Option<std::path::PathBuf>,
@@ -474,44 +485,47 @@ fn delete_branch(
     number: u64,
     cleanup: &Cleanup,
     cancel: &AtomicBool,
-) -> Result<Option<&'static str>, Failure> {
+) -> Result<Option<CleanupReport>, Failure> {
     let branch = &cleanup.branch;
-    if check_branch(api, repo, number, &branch.name, cancel)?.as_ref() != Some(branch) {
-        return Err(message(
-            "Branch unavailable or changed. Reopen the pull request to refresh.",
-        ));
+    let check = || check_branch(api, repo, number, &branch.name, cancel);
+    match check()? {
+        BranchState::Present(current) if &current == branch => {
+            let operation = Operation::DeleteBranch {
+                repository_id: &branch.repository_id,
+                branch: &branch.name,
+                head: &branch.head,
+            };
+            let reply = api.request(repo, operation, cancel)?;
+            if !reply.data["data"]["updateRefs"].is_object() {
+                return Err(message("GitHub did not confirm branch deletion."));
+            }
+            if cleanup.local.is_some()
+                && !matches!(check(), Ok(BranchState::Gone(b)) if &b == branch)
+            {
+                return Ok(Some(CleanupReport::Warning(
+                    "Kept the local branch because GitHub did not verify the merge and remote branch removal.",
+                )));
+            }
+        }
+        // GitHub may have automatically removed the source as part of the merge.
+        BranchState::Gone(current) if &current == branch => {}
+        _ => {
+            return Err(message(
+                "Branch unavailable or changed. Reopen the pull request to refresh.",
+            ));
+        }
     }
-    let operation = Operation::DeleteBranch {
-        repository_id: &branch.repository_id,
-        branch: &branch.name,
-        head: &branch.head,
+    let Some(root) = &cleanup.local else {
+        return Ok(None);
     };
-    let reply = api.request(repo, operation, cancel)?;
-    if !reply.data["data"]["updateRefs"].is_object() {
-        return Err(message("GitHub did not confirm branch deletion."));
+    if delete_local(root, repo, branch, cancel).is_none() {
+        return Ok(Some(CleanupReport::Warning(
+            "Remote branch removed. Check the local branch, its upstream and any worktrees before retrying local cleanup.",
+        )));
     }
-    if let Some(root) = &cleanup.local {
-        let query = "query($owner:String!,$name:String!,$number:Int!,$branch:String!){
-            repository(owner:$owner,name:$name){
-                id ref(qualifiedName:$branch){name}
-                pullRequest(number:$number){state headRefName headRefOid}
-            }}";
-        let name = format!("refs/heads/{}", branch.name);
-        let verified = api
-            .request(repo, Operation::Branch(query, Some(number), &name), cancel)
-            .is_ok_and(|page| remote_gone(&page.data["data"]["repository"], branch));
-        if !verified {
-            return Ok(Some(
-                "Kept the local branch because GitHub did not verify the merge and remote branch removal.",
-            ));
-        }
-        if delete_local(root, repo, branch, cancel).is_none() {
-            return Ok(Some(
-                "Remote branch deleted. Local cleanup could not finish. Check for local changes or a checked-out branch.",
-            ));
-        }
-    }
-    Ok(None)
+    Ok(crate::git::branch_catalog(root)
+        .ok()
+        .map(CleanupReport::Refreshed))
 }
 
 fn remote_gone(repository: &Value, branch: &Branch) -> bool {
@@ -534,11 +548,39 @@ fn delete_local(
     }
     let mut repo = gix::open(root).ok()?;
     let name = format!("refs/heads/{}", branch.name);
-    let Some(reference) = repo.try_find_reference(name.as_str()).ok()? else {
+    let oid = gix::ObjectId::from_hex(branch.head.as_bytes()).ok()?;
+    // Direct lookup may resolve a differently cased ref on a case-insensitive filesystem.
+    let mut found = false;
+    for reference in repo.references().ok()?.local_branches().ok()? {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let reference = reference.ok()?;
+        if reference.name().as_bstr() != name.as_bytes() {
+            continue;
+        }
+        let fetch = gix::remote::Direction::Fetch;
+        if reference.try_id()?.detach() != oid {
+            return None;
+        }
+        if let Some(upstream) = reference.remote_ref_name(fetch)
+            && upstream.ok()?.as_bstr() != name.as_bytes()
+        {
+            return None;
+        }
+        if reference.remote_name(fetch).is_some() {
+            let remote = reference.remote(fetch)?.ok()?;
+            if !github_remote(&remote)?.eq_ignore_ascii_case(expected) {
+                return None;
+            }
+        }
+        found = true;
+        break;
+    }
+    if !found {
         return Some(());
-    };
-    let oid = reference.try_id()?.detach();
-    if oid.to_string() != branch.head || cancel.load(Ordering::Relaxed) {
+    }
+    if cancel.load(Ordering::Relaxed) {
         return None;
     }
     // gitoxide checks all worktrees and locks the ref against concurrent pushes or commits.
@@ -590,25 +632,54 @@ fn deletable(pr: &Value) -> Option<Branch> {
         .then_some(branch)
 }
 
+enum BranchState {
+    Present(Branch),
+    Gone(Branch),
+    Unavailable,
+}
+
+fn manual_cleanup(api: &Repositories, repo: &str, p: &Pull, cancel: &AtomicBool) -> Option<Branch> {
+    // Optional cleanup permissions must never prevent reading the review.
+    if p.status == PullStatus::Merged
+        && let BranchState::Present(branch) =
+            check_branch(api, repo, p.number, &p.branch, cancel).ok()?
+        && branch.head == p.head
+    {
+        return Some(branch);
+    }
+    None
+}
+
 fn check_branch(
     api: &Repositories,
     repo: &str,
     n: u64,
     name: &str,
     cancel: &AtomicBool,
-) -> Result<Option<Branch>, Failure> {
+) -> Result<BranchState, Failure> {
     let page = api.request(repo, Operation::Branch(BRANCH, Some(n), name), cancel)?;
     let repository = &page.data["data"]["repository"];
     if repository["dependents"]["totalCount"] != 0
         || repository["pullRequest"]["headRefName"] != name
     {
-        return Ok(None);
+        return Ok(BranchState::Unavailable);
     }
-    Ok(deletable(&repository["pullRequest"]))
+    let pr = &repository["pullRequest"];
+    if let Some(branch) = deletable(pr) {
+        return Ok(BranchState::Present(branch));
+    }
+    if pr.get("headRef") == Some(&Value::Null)
+        && let Some(branch) = source(pr)
+        && remote_gone(repository, &branch)
+    {
+        return Ok(BranchState::Gone(branch));
+    }
+    Ok(BranchState::Unavailable)
 }
 
-const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:String!){
+const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:String!,$qualified:String!){
     repository(owner:$owner,name:$name){
+        id ref(qualifiedName:$qualified){name}
         dependents:pullRequests(first:1,states:[OPEN],baseRefName:$branch){totalCount}
         pullRequest(number:$number){
         state headRefOid headRefName baseRefName isCrossRepository
@@ -657,15 +728,7 @@ fn details(
     let details = Details {
         methods: merge_methods(&v["repository"]),
         source: source(v),
-        // Optional cleanup permissions must never prevent reading the review.
-        deletable: if current.status == PullStatus::Merged {
-            check_branch(api, repo, n, &current.branch, cancel)
-                .ok()
-                .flatten()
-                .filter(|b| b.head == current.head)
-        } else {
-            None
-        },
+        deletable: manual_cleanup(api, repo, &current, cancel),
         avatars: avatars(v),
         body: Markdown::parse(&string(&v["body"])),
         created: date(&v["createdAt"]),
@@ -857,6 +920,98 @@ mod tests {
         }
     }
 
+    struct CleanupGitHub {
+        head: String,
+        deleted: super::AtomicBool,
+        remote_still_present: bool,
+    }
+
+    impl ureq::middleware::Middleware for CleanupGitHub {
+        fn handle(
+            &self,
+            req: ureq::http::Request<ureq::SendBody<'_>>,
+            _: ureq::middleware::MiddlewareNext<'_>,
+        ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+            use super::Ordering::Relaxed;
+            use serde_json::{Value, json};
+            let payload: Value = serde_json::from_reader(req.into_body().into_reader()).unwrap();
+            let vars = &payload["variables"];
+            let reply = if payload["query"].as_str().unwrap().starts_with("mutation") {
+                assert_eq!(vars["head"], self.head);
+                assert!(!self.deleted.swap(true, Relaxed));
+                json!({"data":{"updateRefs":{"clientMutationId":null}}})
+            } else {
+                assert_eq!(vars["qualified"], "refs/heads/topic/work");
+                assert!(
+                    payload["query"]
+                        .as_str()
+                        .unwrap()
+                        .contains("ref(qualifiedName:$qualified)")
+                );
+                let mut pr = merged_branch();
+                pr["headRefOid"] = json!(self.head);
+                pr["headRef"]["target"]["oid"] = json!(self.head);
+                let mut reference = json!({"name":"topic/work"});
+                if self.deleted.load(Relaxed) {
+                    pr["headRef"] = Value::Null;
+                    if !self.remote_still_present {
+                        reference = Value::Null;
+                    }
+                }
+                json!({"data":{"repository":{"id":"repo","ref":reference,"dependents":{"totalCount":0},"pullRequest":pr}}})
+            };
+            Ok(ureq::http::Response::new(
+                ureq::Body::builder().data(reply.to_string()),
+            ))
+        }
+    }
+
+    #[test]
+    fn local_cleanup_waits_for_confirmed_remote_removal_and_refreshes_the_picker() {
+        use crate::test_support::{TempDir, git};
+        let root = TempDir::new("verified-cleanup");
+        git(&root, &["init", "-b", "main"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "https://github.com/org/main.git"],
+        );
+        git(&root, &["commit", "--allow-empty", "-m", "initial"]);
+        git(&root, &["branch", "topic/work"]);
+        let repo = gix::open(&*root).unwrap();
+        let mut branch = super::deletable(&merged_branch()).unwrap();
+        branch.head = repo.head_id().unwrap().to_string();
+        for remote_still_present in [true, false] {
+            let api = super::Repositories::fixture(CleanupGitHub {
+                head: branch.head.clone(),
+                deleted: super::AtomicBool::default(),
+                remote_still_present,
+            });
+            let cleanup = super::Cleanup {
+                branch: branch.clone(),
+                local: Some(root.to_path_buf()),
+            };
+            let report = super::delete_branch(
+                &api,
+                "org/main",
+                121,
+                &cleanup,
+                &super::AtomicBool::default(),
+            )
+            .unwrap();
+            assert_eq!(
+                repo.find_reference("refs/heads/topic/work").is_ok(),
+                remote_still_present
+            );
+            if remote_still_present {
+                assert!(matches!(report, Some(super::CleanupReport::Warning(_))));
+            } else {
+                assert!(
+                    matches!(report, Some(super::CleanupReport::Refreshed(c)) if c.names == ["main"])
+                );
+            }
+        }
+    }
+
     #[test]
     fn local_cleanup_preserves_changed_and_checked_out_branches() {
         use crate::test_support::{TempDir, git};
@@ -868,13 +1023,20 @@ mod tests {
         );
         git(&root, &["commit", "--allow-empty", "-m", "initial"]);
         git(&root, &["branch", "topic/work"]);
-        let repo = gix::open(&root).unwrap();
+        let repo = gix::open(&*root).unwrap();
         let mut branch = super::deletable(&merged_branch()).unwrap();
-        let delete =
-            |repo, branch| super::delete_local(&root, repo, branch, &super::AtomicBool::default());
+        let delete = |repo, branch: &super::Branch| {
+            super::delete_local(&root, repo, branch, &super::AtomicBool::default())
+        };
         assert!(delete("org/main", &branch).is_none());
         branch.head = repo.head_id().unwrap().to_string();
         assert!(delete("other/repo", &branch).is_none());
+        git(
+            &root,
+            &["config", "branch.topic/work.merge", "refs/heads/different"],
+        );
+        assert!(delete("org/main", &branch).is_none());
+        git(&root, &["config", "--unset", "branch.topic/work.merge"]);
         let linked = TempDir::new("cleanup-worktree");
         git(
             &root,
@@ -895,6 +1057,7 @@ mod tests {
         for (number, method, skipped) in [
             (121, MergeMethod::Squash, false),
             (122, MergeMethod::Rebase, true),
+            (123, MergeMethod::Squash, false),
         ] {
             let branch = super::deletable(&merged_branch()).unwrap();
             let revision = super::Revision {
@@ -931,7 +1094,7 @@ mod tests {
             );
             return Some(json!({"data":{"updateRefs":{"clientMutationId":null}}}));
         }
-        if matches!(vars["number"].as_u64(), Some(121 | 122)) && vars["branch"].is_null() {
+        if matches!(vars["number"].as_u64(), Some(121..=123)) && vars["branch"].is_null() {
             return Some(
                 json!({"data":{"repository":{"pullRequest":{"state":"OPEN","headRefOid":"tip","baseRefName":"main","isDraft":false}}}}),
             );
@@ -940,10 +1103,31 @@ mod tests {
             return None;
         }
         assert!(query.contains("baseRefName:$branch"));
+        if vars["number"] == 123 {
+            let mut pr = merged_branch();
+            pr["headRef"] = json!(null);
+            return Some(
+                json!({"data":{"repository":{"id":"repo","ref":null,"dependents":{"totalCount":0},"pullRequest":pr}}}),
+            );
+        }
         let count = u32::from(vars["number"] == 122);
         Some(
             json!({"data":{"repository":{"dependents":{"totalCount":count},"pullRequest":merged_branch()}}}),
         )
+    }
+
+    fn merge_reply(path: &str, body: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        let expected = match path {
+            "/repos/org/main/pulls/121/merge" | "/repos/org/main/pulls/123/merge" => {
+                json!({"sha":"tip","merge_method":"squash"})
+            }
+            "/repos/org/main/pulls/122/merge" => json!({"sha":"tip","merge_method":"rebase"}),
+            "/repos/org/main/pulls/7/merge" => json!({"sha":"abc","merge_method":"merge"}),
+            _ => unreachable!("unexpected merge"),
+        };
+        assert_eq!(body, &expected);
+        json!({"merged":true})
     }
 
     fn github_reply(
@@ -1033,18 +1217,7 @@ mod tests {
                     json!([{"filename":"two"}])
                 }
             }
-            ("PUT", "/repos/org/main/pulls/121/merge") => {
-                assert_eq!(body(), json!({"sha":"tip","merge_method":"squash"}));
-                json!({"merged":true})
-            }
-            ("PUT", "/repos/org/main/pulls/122/merge") => {
-                assert_eq!(body(), json!({"sha":"tip","merge_method":"rebase"}));
-                json!({"merged":true})
-            }
-            ("PUT", "/repos/org/main/pulls/7/merge") => {
-                assert_eq!(body(), json!({"sha":"abc","merge_method":"merge"}));
-                json!({"merged":true})
-            }
+            ("PUT", path) => merge_reply(path, &body()),
             ("POST", "/repos/org/main/issues/7/comments") => {
                 assert_eq!(body(), json!({"body":"Hello"}));
                 response = response.status(201);

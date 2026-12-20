@@ -1712,6 +1712,16 @@ impl super::ReviewApp {
                     .handle(super::pulls::Event::Close, ctx, &session.root);
             }
         }
+        if let Some(catalog) = self.pulls.refreshed_branches.take()
+            && let Some(session) = &mut self.session
+        {
+            session.branches = catalog.names;
+            session.remote_tips = catalog.remote_tips;
+            session
+                .branch_stats
+                .retain(|name, _| session.branches.binary_search(name).is_ok());
+            self.start_branch_stats();
+        }
         if self.in_review()
             && let Some(file) = self.pulls.take_destination()
         {
