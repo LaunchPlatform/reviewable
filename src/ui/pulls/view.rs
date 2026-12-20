@@ -220,7 +220,7 @@ fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
     let p = &s.list[i];
     let mut label = egui::text::LayoutJob::default();
     let selected = s.selected == Some(i);
-    let (icon, status, color) = pull_badge(ui, p.status);
+    let (icon, _, color) = pull_badge(ui, p.status);
     let color = if selected {
         ui.visuals().selection.stroke.color
     } else {
@@ -243,7 +243,12 @@ fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
         egui::FontSelection::Default,
         egui::Align::Center,
     );
-    let meta = RichText::new(format!("\n#{} · {status} · {}", p.number, p.author)).small();
+    let suffix = if p.status == PullStatus::Draft {
+        " · Draft"
+    } else {
+        ""
+    };
+    let meta = RichText::new(format!("\n#{} · {}{suffix}", p.number, p.author)).small();
     let meta = if selected {
         meta.color(ui.visuals().selection.stroke.color)
     } else {
@@ -259,19 +264,20 @@ fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
 }
 
 fn list(ui: &mut Ui, s: &State) -> Option<Event> {
+    let count = s.open_pulls().count();
     let mut event = None;
     ui.horizontal(|ui| {
         if kit::icon_button(ui, "arrows-clockwise", "Refresh pull requests").clicked() {
             event = Some(Event::Refresh);
         }
-        ui.strong(format!("PRs ({})", s.list.len()));
+        ui.strong(format!("Open ({count})"));
         ui.add(egui::Label::new(RichText::new(&s.repo).weak()).truncate());
     });
     ScrollArea::vertical().id_salt("pull-list").show(ui, |ui| {
-        if s.list.is_empty() {
-            ui.weak("No open or recently merged pull requests.");
+        if count == 0 {
+            ui.weak("No open pull requests.");
         }
-        for (i, p) in s.list.iter().enumerate() {
+        for (i, p) in s.open_pulls() {
             let expanded = s.expanded.contains(&p.number);
             ui.horizontal_top(|ui| {
                 if kit::icon_button(
@@ -316,12 +322,7 @@ fn list(ui: &mut Ui, s: &State) -> Option<Event> {
                 });
             }
         }
-        if s.list
-            .iter()
-            .filter(|p| p.status != PullStatus::Merged)
-            .count()
-            == 100
-        {
+        if count == 100 {
             ui.weak("Showing the first 100 open pull requests.");
         }
     });
@@ -1699,6 +1700,36 @@ mod tests {
             );
         }
         assert!(!texts.iter().any(|s| s == "M" || s == "L"));
+    }
+
+    #[test]
+    fn merged_review_stays_on_page_only() {
+        let mut state = State::merged_sample();
+        let sidebar = |s: &State| {
+            labels(285., |ui| {
+                super::list(ui, s);
+            })
+        };
+        let texts = sidebar(&state);
+        assert!(
+            texts.iter().any(|s| s == "No open pull requests."),
+            "{texts:?}"
+        );
+        assert!(!texts.iter().any(|s| s.contains("#248")));
+        assert_eq!(state.number(), Some(248));
+        state.list.push(super::Pull {
+            number: 249,
+            title: "Next review".into(),
+            ..Default::default()
+        });
+        let texts = sidebar(&state);
+        assert!(texts.iter().any(|s| s == "Open (1)"));
+        assert!(!texts.iter().any(|s| s.contains("#248")));
+        assert!(texts.iter().any(|s| s.contains("#249")));
+        assert!(matches!(
+            state.zen(crate::ui::nav::NavKey::Top),
+            Some(super::Event::Open(1))
+        ));
     }
 
     #[test]

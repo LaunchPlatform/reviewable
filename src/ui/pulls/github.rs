@@ -335,16 +335,12 @@ fn changes(
 
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
-    merged:pullRequests(first:20,states:[MERGED],orderBy:{field:UPDATED_AT,direction:DESC}){
-      nodes{...summary}
-    }
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{...summary}
+      nodes{number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
+        commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
   }
-}
-fragment summary on PullRequest {state number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
-        commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}";
+}";
 
 pub(super) fn execute(
     api: Option<&Repositories>,
@@ -363,9 +359,7 @@ pub(super) fn execute(
             if !nodes.is_array() {
                 return Err(Failure::Access(repo));
             }
-            let mut pulls = list(nodes);
-            pulls.extend(list(&page.data["data"]["repository"]["merged"]["nodes"]));
-            Ok(Response::List(repo, pulls))
+            Ok(Response::List(repo, list(nodes)))
         }
         Request::Lookup(repo, n) => {
             let query = "query($owner:String!,$name:String!,$number:Int!){
@@ -792,11 +786,10 @@ mod tests {
                         "after":{"text":"first\ncontext\nafter\nlast\n","isTruncated":false,"isBinary":false}
                     }}})
                 } else if payload["variables"]["number"].is_null() {
-                    assert!(payload["query"].as_str().unwrap().contains("pullRequests("));
-                    json!({"data":{"repository":{
-                        "pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]},
-                        "merged":{"nodes":[{"number":120,"headRefOid":"tip","state":"MERGED"}]}
-                    }}})
+                    let query = payload["query"].as_str().unwrap();
+                    assert!(query.contains("states:[OPEN]"));
+                    assert!(!query.contains("MERGED"));
+                    json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]}}}})
                 } else {
                     if payload["variables"]["number"] == 120 {
                         return response.body(ureq::Body::builder().data(json!({"data":{"repository":{"pullRequest":{
@@ -1021,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_outside_recent_list_restores_metadata_before_approval() {
+    fn merged_tab_restores_metadata_before_approval() {
         use super::super::{Request, State};
         let mut state = State {
             repo: "org/main".into(),
@@ -1083,7 +1076,7 @@ mod tests {
         assert!(api.allows("Org/Main"));
         let run = |req| execute(Some(&api), req, &cancel);
         assert!(
-            matches!(run(list()), Ok(Response::List(_, pulls)) if pulls[0].number==7 && pulls[1].number==120 && pulls[1].status == super::PullStatus::Merged)
+            matches!(run(list()), Ok(Response::List(_, pulls)) if pulls.len()==1 && pulls[0].number==7)
         );
         let Ok(Response::Details(pull, details)) =
             run(Request::Details("org/main".into(), 7, None, None))

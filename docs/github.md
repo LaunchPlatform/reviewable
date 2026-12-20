@@ -48,7 +48,7 @@ Existing installations must approve increased permissions. Reading PRs and indiv
 
 After a merge, **Delete branch** removes only the remote source branch. Reviewable checks that it belongs to this repository, is neither the base nor the default branch, and has no open PRs using it as a source or target. After confirmation it repeats these checks and asks GitHub to delete the branch only if it still points to the merged head SHA.
 
-The list shows up to 100 open PRs, the 20 most recently updated merged PRs and 100 commits per PR. Older reviews can reopen from tabs and history. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts. GitHub returns at most 300 files for a commit comparison.
+The list shows up to 100 open PRs and 100 commits per PR. Merging removes the PR from the list and keeps its review page open for branch cleanup. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts. GitHub returns at most 300 files for a commit comparison.
 
 Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list clears the cache.
 

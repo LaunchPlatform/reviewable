@@ -29,6 +29,12 @@ enum PullStatus {
     Unavailable,
 }
 
+impl PullStatus {
+    fn is_open(self) -> bool {
+        matches!(self, Self::Open | Self::Draft)
+    }
+}
+
 #[derive(Default)]
 struct Pull {
     number: u64,
@@ -238,8 +244,16 @@ impl State {
     pub(super) fn visible(&self) -> bool {
         self.selected.is_some()
     }
+    // Keep stable indices for the active page, even after its row disappears.
+    fn open_pulls(&self) -> impl DoubleEndedIterator<Item = (usize, &Pull)> {
+        self.list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.status.is_open())
+    }
+
     pub(super) fn has_pulls(&self) -> bool {
-        !self.list.is_empty()
+        self.open_pulls().next().is_some()
     }
     pub(super) fn started(&self) -> bool {
         self.generation > 0
@@ -726,9 +740,12 @@ impl State {
     }
 
     fn switch_view(&mut self, tab: Tab, ctx: &egui::Context) {
-        if self.selected.is_none() && !self.list.is_empty() {
-            self.select_pull(0);
-            self.start(ctx, self.details_request(0));
+        if self.selected.is_none() {
+            let first = self.open_pulls().next().map(|(i, _)| i);
+            if let Some(i) = first {
+                self.select_pull(i);
+                self.start(ctx, self.details_request(i));
+            }
         }
         let from_commit = self.commit.is_some();
         self.reset_page();
