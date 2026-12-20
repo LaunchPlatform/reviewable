@@ -1747,7 +1747,7 @@ enum Cmd {
     ToggleNotes,
     CloseNotes,
     MarkSubmitted(usize),
-    TrustProject,
+    ChooseAnalysis(crate::analysis::TrustChoice),
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
     ToggleZen,

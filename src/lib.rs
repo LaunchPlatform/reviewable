@@ -28,3 +28,6 @@ pub(crate) fn idx(id: u32) -> usize {
 pub(crate) fn count_f32(count: usize) -> f32 {
     f32::from(u16::try_from(count).unwrap_or(u16::MAX))
 }
+
+#[cfg(feature = "analysis-worker")]
+pub use analysis::isolated::worker_main;
