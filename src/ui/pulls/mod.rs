@@ -122,6 +122,7 @@ pub(super) enum Event {
     LeaveReview,
     RetryTree,
     RetryReview,
+    CancelChanges(u64),
     Browse(crate::shell::PullFile, bool),
     File(usize),
     FileTab(usize),
@@ -491,7 +492,6 @@ impl State {
             return;
         }
         self.started = Some(std::time::Instant::now());
-        ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
         self.merge_gate = match &request {
             Request::Merge(_, revision) => Some(revision.gate.clone()),
             _ => None,
@@ -516,6 +516,12 @@ impl State {
                 None
             }
         };
+        // The empty pane needs immediate feedback. Keep quiet refreshes delayed.
+        if self.loading_changes() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
+        }
     }
 
     pub(super) fn sync_access(
@@ -951,7 +957,15 @@ impl State {
             self.visit.changed = true;
             return;
         }
-        let request = match &selection {
+        let request = self.review_request(index, &selection);
+        if selection.is_active() {
+            self.commit = Some((selection, Changes::default()));
+        }
+        self.start(ctx, request);
+    }
+
+    fn review_request(&self, index: usize, selection: &CommitSelection) -> Request {
+        match selection {
             CommitSelection::None => self.details_request(index),
             CommitSelection::One { oid } => Request::Commit(self.repo.clone(), oid.clone()),
             CommitSelection::Pair {
@@ -959,11 +973,7 @@ impl State {
                 review_oid,
                 ..
             } => Request::Compare(self.repo.clone(), base_oid.clone(), review_oid.clone()),
-        };
-        if selection.is_active() {
-            self.commit = Some((selection, Changes::default()));
         }
-        self.start(ctx, request);
     }
 
     fn switch_view(&mut self, tab: Tab, ctx: &egui::Context) {
@@ -1153,13 +1163,40 @@ impl State {
         }
     }
 
+    fn needs_changes(&self) -> bool {
+        self.current().is_some()
+            && self.pending_review.is_none()
+            && !self.loading_list()
+            && !self.writing
+            && self
+                .changes()
+                .is_none_or(|c| self.commit.is_some() && c.files.is_empty())
+    }
+
+    fn loading_changes(&self) -> bool {
+        self.worker.is_some() && self.needs_changes()
+    }
+
+    fn cancel_changes(&mut self, generation: u64) {
+        if generation == self.generation && self.loading_changes() {
+            // Drop signals the fetch and disconnects even a reply already in flight.
+            self.worker = None;
+            self.started = None;
+            self.generation += 1;
+            self.error = Some(Failure::Message(
+                "Loading changed files was cancelled.".into(),
+            ));
+        }
+    }
+
     fn retry_review(&mut self, ctx: &egui::Context) {
         if let Some(i) = self.selected {
-            if let Some((selection, _)) = &self.commit {
-                self.load_commit(i, selection.clone(), ctx);
-            } else {
-                self.start(ctx, self.details_request(i));
-            }
+            // Resume in place so a restored file or browser target survives retry.
+            let selection = self
+                .commit
+                .as_ref()
+                .map_or(&CommitSelection::None, |(sel, _)| sel);
+            self.start(ctx, self.review_request(i, selection));
         }
     }
 
@@ -1190,6 +1227,7 @@ impl State {
             }
             Event::RetryReview => self.retry_review(ctx),
             Event::ReloadReview => self.refresh_after_review(ctx),
+            Event::CancelChanges(generation) => self.cancel_changes(generation),
             Event::RetryTree => self.context = context::Context::default(),
             Event::Browse(file, _) => self.browse(file),
             Event::Refresh => self.refresh_list(ctx, root),
@@ -1306,7 +1344,9 @@ impl State {
     #[cfg(feature = "storybook")]
     pub(super) fn preview(&mut self, event: Event, ctx: &egui::Context) {
         match event {
-            Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => *self = Self::sample(),
+            Event::RetryReview | Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => {
+                *self = Self::sample();
+            }
             Event::Open(_) | Event::OpenTab(_) => {
                 self.reset_page();
                 self.tab = Tab::Overview;
@@ -1406,6 +1446,18 @@ impl State {
                 head: p.head.clone(),
             });
         }
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn loading_sample() -> Self {
+        let mut state = Self::sample();
+        state.details = None;
+        state.worker = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        state.started = std::time::Instant::now().checked_sub(super::app::PROGRESS_SHOW_DELAY);
         state
     }
 
