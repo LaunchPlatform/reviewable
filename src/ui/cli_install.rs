@@ -91,7 +91,7 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &CliInstallProps<'_>) -> Option<
                 Some(Err(err)) => {
                     ui.label(
                         egui::RichText::new(err)
-                            .color(egui::Color32::from_rgb(255, 170, 170)),
+                            .color(ui.visuals().error_fg_color),
                     );
                     ui.add_space(6.0);
                     if ui
@@ -124,13 +124,13 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &CliInstallProps<'_>) -> Option<
                     CliFeedback::Success(msg) => {
                         ui.label(
                             egui::RichText::new(msg)
-                                .color(egui::Color32::from_rgb(160, 224, 176)),
+                                .color(crate::ui::sidebar::added_count_color(ui)),
                         );
                     }
                     CliFeedback::Error(msg) => {
                         ui.label(
                             egui::RichText::new(msg)
-                                .color(egui::Color32::from_rgb(255, 170, 170)),
+                                .color(ui.visuals().error_fg_color),
                         );
                     }
                 }
@@ -255,7 +255,7 @@ fn paint_installed(
     ui.label(
         egui::RichText::new("Status: Installed")
             .strong()
-            .color(egui::Color32::from_rgb(160, 224, 176)),
+            .color(crate::ui::sidebar::added_count_color(ui)),
     );
     ui.horizontal_wrapped(|ui| {
         ui.label("Command:");
@@ -304,7 +304,7 @@ fn paint_outdated(
     ui.label(
         egui::RichText::new(heading)
             .strong()
-            .color(egui::Color32::from_rgb(245, 200, 120)),
+            .color(ui.visuals().warn_fg_color),
     );
     ui.horizontal_wrapped(|ui| {
         ui.label("Command:");
@@ -355,7 +355,7 @@ fn paint_conflict(
     ui.label(
         egui::RichText::new("Status: Command name already in use")
             .strong()
-            .color(egui::Color32::from_rgb(255, 170, 170)),
+            .color(ui.visuals().error_fg_color),
     );
     ui.horizontal_wrapped(|ui| {
         ui.label("Existing command:");
@@ -381,7 +381,7 @@ fn paint_path_warnings(ui: &mut egui::Ui, notice: &PathNotice<'_>) {
                 "Warning: {} appears earlier on PATH and will run instead.",
                 other.display()
             ))
-            .color(egui::Color32::from_rgb(245, 200, 120)),
+            .color(ui.visuals().warn_fg_color),
         );
     } else if notice.membership == PathMembership::MissingFromPath {
         paint_path_hint(ui, notice.hint);
@@ -392,7 +392,7 @@ fn paint_path_hint(ui: &mut egui::Ui, path_hint: Option<&str>) {
     ui.add_space(4.0);
     ui.label(
         egui::RichText::new("This folder is not currently on PATH.")
-            .color(egui::Color32::from_rgb(245, 200, 120)),
+            .color(ui.visuals().warn_fg_color),
     );
     if let Some(hint) = path_hint {
         ui.horizontal_wrapped(|ui| {

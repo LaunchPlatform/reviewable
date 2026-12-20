@@ -1126,7 +1126,11 @@ impl crate::ui::ReviewApp {
             .interactable(true)
             .show(ui.ctx(), |ui| {
                 egui::Frame::NONE
-                    .fill(egui::Color32::from_rgba_unmultiplied(18, 22, 30, 215))
+                    .fill(if ui.visuals().dark_mode {
+                        egui::Color32::from_rgba_unmultiplied(18, 22, 30, 215)
+                    } else {
+                        ui.visuals().window_fill
+                    })
                     .stroke(egui::Stroke::new(
                         1.0,
                         egui::Color32::from_rgba_unmultiplied(110, 175, 255, 130),
@@ -1139,7 +1143,7 @@ impl crate::ui::ReviewApp {
                                 egui::Button::new(
                                     egui::RichText::new("Zen Fullscreen · F")
                                         .size(11.5)
-                                        .color(egui::Color32::from_rgb(215, 232, 255)),
+                                        .color(ui.visuals().strong_text_color()),
                                 )
                                 .frame(false),
                             )

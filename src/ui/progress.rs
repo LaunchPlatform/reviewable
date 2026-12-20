@@ -148,7 +148,11 @@ pub(in crate::ui) fn show_overlay(
         .interactable(props.cancel_label.is_some())
         .show(ui.ctx(), |ui| {
             egui::Frame::NONE
-                .fill(egui::Color32::from_rgba_unmultiplied(18, 22, 30, 225))
+                .fill(if ui.visuals().dark_mode {
+                    egui::Color32::from_rgba_unmultiplied(18, 22, 30, 225)
+                } else {
+                    ui.visuals().window_fill
+                })
                 .stroke(egui::Stroke::new(
                     1.0,
                     egui::Color32::from_rgba_unmultiplied(110, 175, 255, 110),
@@ -161,7 +165,7 @@ pub(in crate::ui) fn show_overlay(
                         ui.label(
                             egui::RichText::new(props.title)
                                 .strong()
-                                .color(egui::Color32::from_rgb(225, 236, 250)),
+                                .color(ui.visuals().strong_text_color()),
                         );
                         if !props.detail.is_empty() {
                             ui.label(

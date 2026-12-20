@@ -48,10 +48,16 @@ enum Identity {
     Owner,
 }
 fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> egui::Response {
-    let mut button = egui::Button::new(label);
+    let foreground = |text: egui::RichText| match style {
+        ActionStyle::Primary => text.color(egui::Color32::WHITE),
+        ActionStyle::Secondary => text,
+    };
+    let mut button = egui::Button::new(foreground(egui::RichText::new(label)));
     if let Some((glyph, mut font)) = super::kit::phosphor_icon(symbol) {
         font.size = 20.;
-        button = button.left_text(egui::RichText::new(glyph.to_string()).font(font));
+        button = button.left_text(foreground(
+            egui::RichText::new(glyph.to_string()).font(font),
+        ));
     }
     if matches!(style, ActionStyle::Primary) {
         button = button

@@ -389,6 +389,19 @@ impl super::ReviewApp {
         }
     }
 
+    fn comparison_label(ui: &mut egui::Ui, note: &str) {
+        // Leave room for the trust action beside long branch names.
+        let reserve = ui.text_style_height(&egui::TextStyle::Body) * 19.;
+        let width = (ui.available_width() - reserve).max(0.);
+        if width > 0. {
+            ui.add_sized(
+                [width, ui.spacing().interact_size.y],
+                egui::Label::new(note).truncate().halign(egui::Align::Min),
+            )
+            .on_hover_text(note);
+        }
+    }
+
     fn paint_status_bar(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         let frame =
             egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 3));
@@ -408,16 +421,14 @@ impl super::ReviewApp {
             |ui| {
                 let mut cmd = None;
                 if let Some(error) = &self.error {
-                    ui.label(
-                        egui::RichText::new(error).color(egui::Color32::from_rgb(255, 170, 170)),
-                    );
+                    ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
                 } else if let Some(session) = &self.session {
                     if let Some(status) = &self.git_status {
                         ui.label(status);
                     }
                     let trust = session.trust;
                     let truncated = session.tree_truncated;
-                    ui.label(&session.compare_note);
+                    Self::comparison_label(ui, &session.compare_note);
                     if truncated {
                         ui.label("Some folders are not listed.");
                     }
@@ -1655,6 +1666,8 @@ impl super::ReviewApp {
     pub(super) fn paint_ui(&mut self, ui: &mut egui::Ui) {
         let _ = self.repaint_ctx.set(ui.ctx().clone());
         self.sync_appearance(ui.ctx());
+        // egui constructed the root Ui before we applied the current preferences.
+        ui.set_style(ui.ctx().global_style());
         self.column_shade = super::appearance::Shade::current(ui);
         self.frame_time = ui.ctx().input(|input| input.time);
         self.observe_zen_fullscreen_viewport(ui.ctx());
@@ -2417,7 +2430,22 @@ mod status_bar_about_tests {
         ));
 
         app.session.as_mut().expect("session").trust = crate::analysis::TrustChoice::Syntax;
+        app.session.as_mut().unwrap().compare_note = "Long comparison branch ".repeat(20);
         let syntax = run_frame(&ctx, &mut app, 0.0, Vec::new());
+        let right = syntax
+            .iter()
+            .find(|(label, _)| label == "GitHub")
+            .unwrap()
+            .1;
+        let trust = syntax
+            .iter()
+            .find(|(label, _)| label == crate::ui::trust::TRUST_PROJECT)
+            .unwrap()
+            .1;
+        assert!(
+            trust.right() < right.left(),
+            "trust action overlaps account"
+        );
         let syntax_texts: Vec<&str> = syntax.iter().map(|(text, _)| text.as_str()).collect();
         assert!(
             syntax_texts.contains(&crate::ui::trust::SYNTAX_STATUS),

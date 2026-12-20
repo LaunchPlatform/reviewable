@@ -321,6 +321,9 @@ impl crate::ui::ReviewApp {
 
     pub(super) fn apply_settings_event(&mut self, event: SettingsEvent) {
         self.preferences.apply_event(event);
+        if let Some(ctx) = self.repaint_ctx.get() {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -341,6 +344,23 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn light_theme_reaches_the_root_ui_on_the_first_paint() {
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        paint(&ctx, &mut app);
+        app.apply_settings_event(crate::ui::settings::SettingsEvent::Theme(
+            ThemeChoice::Light,
+        ));
+        let mut dark = true;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.paint_ui(ui);
+            dark = ui.visuals().dark_mode;
+        });
+        output.drop_without_applying_deltas();
+        assert!(!dark, "root UI kept the previous frame's dark theme");
     }
 
     #[test]

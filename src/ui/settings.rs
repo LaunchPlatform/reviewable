@@ -47,7 +47,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SettingsProps<'_>) -> Vec<S
 fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<SettingsEvent>) {
     if let Some(notice) = props.notice {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(notice).color(egui::Color32::from_rgb(255, 170, 140)));
+        ui.label(egui::RichText::new(notice).color(ui.visuals().error_fg_color));
     }
 
     section(ui, "palette", "Theme", "The window color.");

@@ -134,6 +134,18 @@ pub(in crate::ui) fn apply_style(
     let small = interface.size * (9.0 / 13.0);
     let heading = interface.size * (18.0 / 13.0);
     ctx.all_styles_mut(|style| {
+        if !style.visuals.dark_mode {
+            use egui::Color32;
+            let v = &mut style.visuals;
+            v.weak_text_color = Some(Color32::from_rgb(82, 96, 116));
+            v.warn_fg_color = Color32::from_rgb(144, 70, 6);
+            v.error_fg_color = Color32::from_rgb(172, 32, 46);
+            v.hyperlink_color = Color32::from_rgb(20, 82, 166);
+            v.selection.bg_fill = Color32::from_rgb(207, 227, 255);
+            v.selection.stroke.color = Color32::from_rgb(15, 64, 131);
+            v.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(37, 48, 65);
+            v.widgets.inactive.fg_stroke.color = Color32::from_rgb(37, 48, 65);
+        }
         style.text_styles.insert(
             egui::TextStyle::Small,
             egui::FontId::new(small, interface.family.clone()),
@@ -167,4 +179,33 @@ pub(in crate::ui) fn install_code_metrics(ctx: &egui::Context, metrics: CodeMetr
 pub(in crate::ui) fn code_metrics(ctx: &egui::Context) -> CodeMetrics {
     ctx.data(|data| data.get_temp(metrics_id()))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn light_theme_secondary_text_and_warnings_are_legible() {
+        let ctx = egui::Context::default();
+        let settings = UserSettings {
+            theme: ThemeChoice::Light,
+            ..Default::default()
+        };
+        apply_style(&ctx, &settings, &[]);
+        let style = ctx.global_style();
+        let v = &style.visuals;
+        for color in [
+            v.weak_text_color(),
+            v.warn_fg_color,
+            v.error_fg_color,
+            v.hyperlink_color,
+        ] {
+            let c = egui::Rgba::from(color);
+            let luminance = c.r() * 0.2126 + c.g() * 0.7152 + c.b() * 0.0722 + 1. - c.a();
+            assert!(
+                1.05 / (luminance + 0.05) >= 4.5,
+                "{color:?} fails contrast on white"
+            );
+        }
+    }
 }

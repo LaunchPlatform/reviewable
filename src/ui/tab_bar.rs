@@ -76,7 +76,7 @@ pub(in crate::ui) enum TabBarEvent {
     Close(usize),
 }
 
-const ICON_SPACE: f32 = 21.;
+const ICON_SPACE: f32 = 26.;
 const TAB_H: f32 = 28.0;
 const TAB_GAP: f32 = 4.0;
 const TAB_PAD_X: f32 = 10.0;
@@ -431,12 +431,26 @@ fn paint_tab_label(
 ) {
     let mut x = slot.rect.left() + TAB_PAD_X;
     let mut width = slot.label_width;
-    if let Some(icon) = icon.filter(|_| width >= ICON_SPACE + 12.) {
+    if let Some(icon) = icon {
+        let compact = width < ICON_SPACE + 12.;
+        let right = slot.close.map_or(slot.rect.right(), |r| r.left());
+        let size = 20_f32.min((right - slot.rect.left() - 4.).max(0.));
+        if size < 8. {
+            return;
+        }
+        let center = if compact {
+            f32::midpoint(slot.rect.left(), right)
+        } else {
+            x + size * 0.5
+        };
         let rect = egui::Rect::from_center_size(
-            egui::pos2(x + 8., slot.rect.center().y),
-            egui::vec2(16., 16.),
+            egui::pos2(center, slot.rect.center().y),
+            egui::Vec2::splat(size),
         );
-        paint_mark(ui, rect, icon, "", 16., color);
+        paint_mark(ui, rect, icon, "", size, ui.visuals().hyperlink_color);
+        if compact {
+            return;
+        }
         x += ICON_SPACE;
         width -= ICON_SPACE;
     }
@@ -803,6 +817,35 @@ fn paint_mark(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compact_settings_tab_keeps_its_gear() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let icon = crate::ui::kit::page_icon(crate::shell::InternalPage::Settings);
+        let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0.to_string();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let slot = super::TabSlot {
+                rect: egui::Rect::from_min_size(egui::pos2(0., 0.), egui::vec2(60., 28.)),
+                close: None,
+                label_width: 24.,
+            };
+            super::paint_tab_label(
+                ui,
+                &slot,
+                "User Settings",
+                Some(icon),
+                &super::tab_font(ui),
+                ui.visuals().text_color(),
+            );
+        });
+        out.textures_delta.clear();
+        assert!(
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==glyph))
+        );
+    }
+
     #[test]
     fn history_controls_are_two_split_groups() {
         let row = super::history_splits(egui::pos2(4.0, 8.0), 20.0, 6, 8.0);
