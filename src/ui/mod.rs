@@ -27,6 +27,7 @@ pub mod kit;
 mod minimap;
 mod nav;
 mod notes;
+mod page_icon;
 mod progress;
 mod references;
 mod settings;

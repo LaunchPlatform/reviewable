@@ -1143,7 +1143,12 @@ mod tests {
         )));
         run_frame(&ctx, &mut app, vec![], 0.0);
         let labels = crate::ui::tab_bar::TabBarLabels::of(&app.tabs);
-        assert_eq!(labels.props(&app.tabs).icons, &[Some("github-logo")]);
+        assert_eq!(
+            labels.props(&app.tabs).icons,
+            &[crate::ui::page_icon::PageIcon::internal(
+                InternalPage::GitHub
+            )]
+        );
         app.apply(Cmd::OpenPage(InternalPage::GitHub, TabTarget::Current));
         assert_eq!(app.tabs.earlier().len(), 1);
         assert_eq!(

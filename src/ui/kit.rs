@@ -48,6 +48,43 @@ pub fn phosphor_icon(name: &str) -> Option<(char, egui::FontId)> {
     ))
 }
 
+/// Keep an icon and its label on the same button-height line.
+pub(super) fn icon_label(
+    ui: &egui::Ui,
+    glyph: char,
+    icon_font: egui::FontId,
+    color: egui::Color32,
+    name: &str,
+) -> egui::text::LayoutJob {
+    let name_font = egui::TextStyle::Button.resolve(ui.style());
+    let row_height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&name_font));
+    let mark = glyph.to_string();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &mark,
+        0.0,
+        egui::TextFormat {
+            font_id: icon_font,
+            color,
+            valign: egui::Align::Center,
+            line_height: Some(row_height),
+            ..Default::default()
+        },
+    );
+    job.append(
+        name,
+        ui.spacing().icon_spacing,
+        egui::TextFormat {
+            font_id: name_font,
+            color: egui::Color32::PLACEHOLDER,
+            valign: egui::Align::Center,
+            line_height: Some(row_height),
+            ..Default::default()
+        },
+    );
+    job
+}
+
 /// A button showing a Phosphor icon, or the icon name when the glyph is missing.
 pub fn icon_button(ui: &mut egui::Ui, name: &str, tip: &str) -> egui::Response {
     match phosphor_icon(name) {

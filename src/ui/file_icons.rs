@@ -182,34 +182,9 @@ pub(super) fn icon_glyph_and_color(ui: &egui::Ui, icon: FileIcon) -> (char, egui
 /// One line: the type glyph, then the row label, at the sidebar's button size.
 pub(super) fn icon_label(ui: &egui::Ui, icon: FileIcon, name: &str) -> egui::text::LayoutJob {
     let name_font = egui::TextStyle::Button.resolve(ui.style());
-    let row_height = ui.ctx().fonts_mut(|fonts| fonts.row_height(&name_font));
     let icon_font = egui::FontId::new(name_font.size, egui::FontFamily::Name(SETI_FAMILY.into()));
     let (glyph, color) = icon_glyph_and_color(ui, icon);
-    let mark = glyph.to_string();
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        &mark,
-        0.0,
-        egui::TextFormat {
-            font_id: icon_font,
-            color,
-            valign: egui::Align::Center,
-            line_height: Some(row_height),
-            ..Default::default()
-        },
-    );
-    job.append(
-        name,
-        ui.spacing().icon_spacing,
-        egui::TextFormat {
-            font_id: name_font,
-            color: egui::Color32::PLACEHOLDER,
-            valign: egui::Align::Center,
-            line_height: Some(row_height),
-            ..Default::default()
-        },
-    );
-    job
+    super::kit::icon_label(ui, glyph, icon_font, color, name)
 }
 
 #[cfg(test)]
