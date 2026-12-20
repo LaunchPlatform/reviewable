@@ -424,6 +424,10 @@ mod tests {
     #[test]
     fn switching_initial_input_keeps_drafts_separate() {
         use super::super::Intent;
+        let trash = crate::ui::kit::phosphor_icon("trash")
+            .unwrap()
+            .0
+            .to_string();
         let mut story = Example::new(Format::Input(Intent::Ask));
         story.input.as_mut().unwrap().question = "Why clone?".into();
         click(&mut story, "Review comment");
@@ -436,14 +440,14 @@ mod tests {
         assert_eq!(draft.mode, crate::shell::ComposerMode::Ask);
         assert_eq!(draft.body, "Document the cost.");
         assert_eq!(draft.question, "Why clone?");
-        click(&mut story, "Discard");
+        click(&mut story, &trash);
         click(&mut story, "Keep editing");
         assert_eq!(story.input.as_ref().unwrap().question, "Why clone?");
-        click(&mut story, "Discard");
+        click(&mut story, &trash);
         click(&mut story, "Discard changes");
         assert!(story.input.is_none());
         let mut blank = Example::new(Format::Input(Intent::Comment));
-        click(&mut blank, "Discard");
+        click(&mut blank, &trash);
         assert!(blank.input.is_none());
     }
 

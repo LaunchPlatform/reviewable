@@ -112,8 +112,14 @@ pub(super) fn composer(
             ComposerMode::Ask
         };
     }
-    let mut discard = escape;
-    let selected = mode_header(ui, draft);
+    // Reserve the top-right corner before the mode labels wrap in narrow panes.
+    let (selected, discard) = ui
+        .with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            let discard = super::kit::icon_button(ui, "trash", "Discard draft").clicked();
+            let selected = ui.vertical(|ui| mode_header(ui, draft)).inner;
+            (selected, discard)
+        })
+        .inner;
     let ask = draft.mode == ComposerMode::Ask;
     let id = base.with(ask);
     *edit_id = Some(id);
@@ -145,8 +151,7 @@ pub(super) fn composer(
                     }
                     return None;
                 }
-                discard |= ui.button("Discard").clicked();
-                if discard {
+                if discard || escape {
                     if !draft.has_text() {
                         return Some(Action::Discard);
                     }
@@ -425,4 +430,35 @@ fn editors_keep_separate_undo_histories() {
     assert_ne!(review, field(&mut draft));
     let mut reopened = ReviewDraft::from_lines("f", 2, 2, 0, crate::shell::LineOrigin::Review);
     assert_ne!(review, field(&mut reopened));
+}
+
+#[test]
+fn discard_stays_at_the_top_right_when_the_header_wraps() {
+    let ctx = egui::Context::default();
+    super::kit::install_fonts(&ctx);
+    let trash = super::kit::phosphor_icon("trash").unwrap().0.to_string();
+    for width in [190., 640.] {
+        let mut draft = ReviewDraft::from_lines("f", 100, 120, 0, crate::shell::LineOrigin::Review);
+        let mut corner = egui::Pos2::ZERO;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_width(width);
+            corner = ui.available_rect_before_wrap().right_top();
+            composer(ui, &mut draft, &mut false, &mut None);
+        });
+        output.textures_delta.clear();
+        let icon = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == trash => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("visible discard icon");
+        assert!(
+            icon.distance(corner) < 24.,
+            "icon {icon:?} moved away from {corner:?}"
+        );
+    }
 }
