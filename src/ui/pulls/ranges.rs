@@ -61,6 +61,7 @@ pub(super) struct Ranges {
     current: Vec<(u32, u32)>,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[derive(Clone)]
 struct Context {
     first: u32,
@@ -216,3 +217,6 @@ fn suggest_only_the_selected_part_of_a_single_github_hunk() {
     assert_eq!(select(1954, 1955, LineOrigin::Review), None);
     assert_eq!(select(1938, 1946, LineOrigin::Base), Some((1939, 1945)));
 }
+
+#[cfg(test)]
+mod parity;
