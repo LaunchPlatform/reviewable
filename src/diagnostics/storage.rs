@@ -7,12 +7,17 @@ use std::sync::mpsc::Receiver;
 const LIMIT: u64 = 1024 * 1024;
 const KEEP: usize = 4;
 
+fn windows_directory(local: &Path) -> PathBuf {
+    // Explorer receives the raw argument and can fall back to Documents on mixed separators.
+    local.join(r"Amendable\reviewable\logs")
+}
+
 fn directory() -> Option<PathBuf> {
     let dirs = directories::BaseDirs::new()?;
     if cfg!(target_os = "macos") {
         Some(dirs.home_dir().join("Library/Logs/Reviewable"))
     } else if cfg!(windows) {
-        Some(dirs.data_local_dir().join("Amendable/reviewable/logs"))
+        Some(windows_directory(dirs.data_local_dir()))
     } else {
         Some(
             dirs.state_dir()
@@ -153,6 +158,21 @@ fn update_locked(dir: &Path, line: Option<&[u8]>, limit: u64) -> io::Result<()> 
 mod tests {
     use super::{Command, KEEP, serve, update};
     use std::fs;
+
+    #[test]
+    fn explorer_receives_native_separators() {
+        // Path equality on Windows treats both separators as equivalent.
+        let suffix = super::windows_directory(std::path::Path::new(""));
+        assert_eq!(suffix.as_os_str(), r"Amendable\reviewable\logs");
+
+        #[cfg(windows)]
+        assert_eq!(
+            super::windows_directory(std::path::Path::new(r"C:\Users\Ada Lovelace\AppData\Local"))
+                .as_os_str(),
+            r"C:\Users\Ada Lovelace\AppData\Local\Amendable\reviewable\logs"
+        );
+    }
+
     #[test]
     fn rotation_and_clear_only_touch_owned_files() {
         let temp = tempfile::tempdir().unwrap();

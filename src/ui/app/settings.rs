@@ -138,6 +138,9 @@ impl Preferences {
         };
         self.diagnostic_status = Some(match rx.try_recv() {
             Ok(true) => match action {
+                Action::Open if cfg!(windows) => {
+                    r"Asked Explorer to open %LOCALAPPDATA%\Amendable\reviewable\logs"
+                }
                 Action::Open => "Logs folder opened.",
                 Action::Clear => "Logs cleared. New events will still be recorded.",
             },
