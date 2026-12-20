@@ -132,6 +132,7 @@ pub(super) enum Event {
 struct MergeChoice {
     method: Option<MergeMethod>,
     delete: Option<bool>,
+    local_retry: Option<github::Branch>,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -419,7 +420,10 @@ impl State {
         ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
         self.writing = matches!(
             request,
-            Request::Merge(..) | Request::DeleteBranch(..) | Request::Comment(..)
+            Request::Merge(..)
+                | Request::DeleteBranch(..)
+                | Request::RetryLocal(..)
+                | Request::Comment(..)
         );
         // Replacing the worker drops its receiver and cancels the old generation.
         self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
@@ -469,9 +473,21 @@ impl State {
     fn apply_cleanup(&mut self, report: Option<github::CleanupReport>) {
         match report {
             Some(github::CleanupReport::Warning(msg)) => {
+                if let Some(n) = self.number() {
+                    self.choices.entry(n).or_default().local_retry =
+                        self.details.as_ref().and_then(|d| d.source.clone());
+                }
+                self.error = Some(Failure::Message(msg));
+            }
+            Some(github::CleanupReport::Skipped(msg)) => {
                 self.error = Some(Failure::Message(msg.into()));
             }
             Some(github::CleanupReport::Refreshed(catalog)) => {
+                if let Some(n) = self.number()
+                    && let Some(choice) = self.choices.get_mut(&n)
+                {
+                    choice.local_retry = None;
+                }
                 self.refreshed_branches = Some(catalog);
             }
             None => {}
@@ -893,15 +909,37 @@ impl State {
         }
     }
 
+    fn local_retry(&self) -> Option<&github::Branch> {
+        let p = self.current()?;
+        let d = self.details.as_ref()?;
+        let branch = self.choices.get(&p.number)?.local_retry.as_ref()?;
+        (self.defaults.local
+            && p.status == PullStatus::Merged
+            && d.deletable.is_none()
+            && d.source.as_ref() == Some(branch))
+        .then_some(branch)
+    }
+
     fn delete_branch(&mut self, ctx: &egui::Context, root: &Path) {
         if std::mem::take(&mut self.confirm)
             && let Some(p) = self.current().filter(|p| p.status == PullStatus::Merged)
-            && let Some(branch) = self.details.as_ref().and_then(|d| d.deletable.clone())
         {
-            self.start(
-                ctx,
-                Request::DeleteBranch(self.repo.clone(), p.number, self.cleanup(branch, root)),
-            );
+            if let Some(branch) = self.local_retry() {
+                self.start(
+                    ctx,
+                    Request::RetryLocal(
+                        self.repo.clone(),
+                        p.number,
+                        branch.clone(),
+                        root.to_owned(),
+                    ),
+                );
+            } else if let Some(branch) = self.details.as_ref().and_then(|d| d.deletable.clone()) {
+                self.start(
+                    ctx,
+                    Request::DeleteBranch(self.repo.clone(), p.number, self.cleanup(branch, root)),
+                );
+            }
         }
     }
 
