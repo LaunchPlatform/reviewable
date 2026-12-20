@@ -60,6 +60,7 @@ pub(super) enum Request {
     Compare(String, String, String),
     Merge(String, Revision),
     DeleteBranch(String, u64, Cleanup),
+    RetryLocal(String, u64, Branch, std::path::PathBuf),
     Comment(String, u64, String),
 }
 
@@ -405,6 +406,17 @@ pub(super) fn execute(
         Request::DeleteBranch(repo, number, cleanup) => {
             delete_branch(api, &repo, number, &cleanup, cancel).map(Response::BranchDeleted)
         }
+        Request::RetryLocal(repo, number, branch, root) => {
+            let current = check_branch(api, &repo, number, &branch.name, cancel)?;
+            if !matches!(current, BranchState::Gone(b) if b == branch) {
+                return Err(message(
+                    "Local branch kept. GitHub could not verify the same merged PR and absent remote branch.",
+                ));
+            }
+            Ok(Response::BranchDeleted(local_cleanup(
+                &root, &repo, &branch, cancel,
+            )))
+        }
         Request::Merge(repo, revision) => {
             // The merge endpoint checks the head SHA, but cannot pin the target branch.
             let query = "query($owner:String!,$name:String!,$number:Int!){
@@ -426,7 +438,7 @@ pub(super) fn execute(
             }
             let report = revision.cleanup.and_then(|cleanup| {
                 delete_branch(api, &repo, n, &cleanup, cancel).unwrap_or(Some(
-                    CleanupReport::Warning(
+                    CleanupReport::Skipped(
                         "Merged. Could not confirm deletion of the source branch on GitHub.",
                     ),
                 ))
@@ -470,8 +482,10 @@ pub(super) struct Branch {
 }
 
 pub(super) enum CleanupReport {
-    Warning(&'static str),
+    Skipped(&'static str),
+    Warning(String),
     Refreshed(crate::git::BranchCatalog),
+    RemovedWithWarning(Option<crate::git::BranchCatalog>, String),
 }
 
 pub(super) struct Cleanup {
@@ -503,7 +517,7 @@ fn delete_branch(
                 && !matches!(check(), Ok(BranchState::Gone(b)) if &b == branch)
             {
                 return Ok(Some(CleanupReport::Warning(
-                    "Kept the local branch because GitHub did not verify the merge and remote branch removal.",
+                    "Kept the local branch because GitHub did not verify the merge and remote branch removal.".into(),
                 )));
             }
         }
@@ -515,17 +529,34 @@ fn delete_branch(
             ));
         }
     }
-    let Some(root) = &cleanup.local else {
-        return Ok(None);
-    };
-    if delete_local(root, repo, branch, cancel).is_none() {
-        return Ok(Some(CleanupReport::Warning(
-            "Remote branch removed. Check the local branch, its upstream and any worktrees before retrying local cleanup.",
-        )));
+    Ok(cleanup
+        .local
+        .as_deref()
+        .and_then(|root| local_cleanup(root, repo, branch, cancel)))
+}
+
+fn local_cleanup(
+    root: &std::path::Path,
+    repo: &str,
+    branch: &Branch,
+    cancel: &AtomicBool,
+) -> Option<CleanupReport> {
+    match delete_local(root, repo, branch, cancel) {
+        Err(reason) => Some(CleanupReport::Warning(format!(
+            "Remote branch removed. Local branch {} {reason}",
+            branch.name
+        ))),
+        Ok(LocalRemoval::ConfigLeft) => Some(CleanupReport::RemovedWithWarning(
+            crate::git::branch_catalog(root).ok(),
+            format!(
+                "Local and remote branches {} removed. Git could not remove the local branch configuration.",
+                branch.name
+            ),
+        )),
+        Ok(LocalRemoval::Complete) => crate::git::branch_catalog(root)
+            .ok()
+            .map(CleanupReport::Refreshed),
     }
-    Ok(crate::git::branch_catalog(root)
-        .ok()
-        .map(CleanupReport::Refreshed))
 }
 
 fn remote_gone(repository: &Value, branch: &Branch) -> bool {
@@ -537,58 +568,115 @@ fn remote_gone(repository: &Value, branch: &Branch) -> bool {
         && pr["headRefOid"] == branch.head
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum LocalRemoval {
+    Complete,
+    ConfigLeft,
+}
+
 fn delete_local(
     root: &std::path::Path,
     expected: &str,
     branch: &Branch,
     cancel: &AtomicBool,
-) -> Option<()> {
-    if cancel.load(Ordering::Relaxed) || !repository(root)?.eq_ignore_ascii_case(expected) {
-        return None;
+) -> Result<LocalRemoval, String> {
+    use gix::repository::branch::delete::{CheckedOutError, CleanupError};
+    let check = || {
+        if cancel.load(Ordering::Relaxed) {
+            Err("cleanup was cancelled.")
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    if !repository(root)
+        .ok_or("was kept because the checkout’s GitHub remote could not be verified.")?
+        .eq_ignore_ascii_case(expected)
+    {
+        return Err("was kept because the checkout points to another repository.".into());
     }
-    let mut repo = gix::open(root).ok()?;
+    let mut repo = gix::open(root)
+        .map_err(|_| "could not be checked. Could not open the local repository.")?;
     let name = format!("refs/heads/{}", branch.name);
-    let oid = gix::ObjectId::from_hex(branch.head.as_bytes()).ok()?;
+    let oid = gix::ObjectId::from_hex(branch.head.as_bytes())
+        .map_err(|_| "was kept because the PR head is invalid.")?;
     // Direct lookup may resolve a differently cased ref on a case-insensitive filesystem.
     let mut found = false;
-    for reference in repo.references().ok()?.local_branches().ok()? {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        let reference = reference.ok()?;
+    let read_error = "could not be checked. Git could not read the local branches.";
+    for reference in repo
+        .references()
+        .map_err(|_| read_error)?
+        .local_branches()
+        .map_err(|_| read_error)?
+    {
+        check()?;
+        let reference = reference.map_err(|_| read_error)?;
         if reference.name().as_bstr() != name.as_bytes() {
             continue;
         }
-        let fetch = gix::remote::Direction::Fetch;
-        if reference.try_id()?.detach() != oid {
-            return None;
+        let current = reference
+            .try_id()
+            .ok_or("is a symbolic ref and was kept.")?
+            .detach();
+        if current != oid {
+            return Err(format!(
+                "was kept at {current}. The merged PR head was {oid}."
+            ));
         }
+        let fetch = gix::remote::Direction::Fetch;
         if let Some(upstream) = reference.remote_ref_name(fetch)
-            && upstream.ok()?.as_bstr() != name.as_bytes()
+            && upstream
+                .map_err(|_| "has an invalid upstream branch.")?
+                .as_bstr()
+                != name.as_bytes()
         {
-            return None;
+            return Err("tracks a different upstream branch and was kept.".into());
         }
         if reference.remote_name(fetch).is_some() {
-            let remote = reference.remote(fetch)?.ok()?;
-            if !github_remote(&remote)?.eq_ignore_ascii_case(expected) {
-                return None;
+            let unavailable = "was kept because its upstream repository could not be verified.";
+            let remote = reference
+                .remote(fetch)
+                .ok_or(unavailable)?
+                .map_err(|_| unavailable)?;
+            if !github_remote(&remote)
+                .ok_or(unavailable)?
+                .eq_ignore_ascii_case(expected)
+            {
+                return Err("tracks another repository and was kept.".into());
             }
         }
         found = true;
         break;
     }
     if !found {
-        return Some(());
+        return Ok(LocalRemoval::Complete);
     }
-    if cancel.load(Ordering::Relaxed) {
-        return None;
-    }
-    // gitoxide checks all worktrees and locks the ref against concurrent pushes or commits.
-    repo.delete_local_branches_if_unchanged([(
-        name.try_into().ok()?,
+    check()?;
+    // gitoxide checks all worktrees and locks the ref against concurrent commits.
+    let result = repo.delete_local_branches_if_unchanged([(
+        name.try_into().map_err(|_| "has an invalid ref name.")?,
         gix::refs::Target::Object(oid),
-    )])
-    .ok()
+    )]);
+    match result {
+        Ok(()) => Ok(LocalRemoval::Complete),
+        Err(err) if err.downcast_any_ref::<CleanupError>().is_some() => {
+            Ok(LocalRemoval::ConfigLeft)
+        }
+        Err(err) => {
+            if let Some(busy) = err.downcast_any_ref::<CheckedOutError>() {
+                let paths = busy
+                    .worktree_dirs
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "is checked out or in use at {paths}. Switch branches there before retrying."
+                ));
+            }
+            Err(format!("could not be deleted. {err:#}"))
+        }
+    }
 }
 
 fn merge_methods(repo: &Value) -> Vec<MergeMethod> {
@@ -1018,6 +1106,129 @@ mod tests {
     }
 
     #[test]
+    fn checked_out_source_explains_why_local_cleanup_stopped() {
+        use crate::test_support::{TempDir, git};
+        let root = TempDir::new("checked-out-source");
+        git(&root, &["init", "-b", "main"]);
+        git(
+            &root,
+            &["remote", "add", "origin", "https://github.com/org/main.git"],
+        );
+        git(&root, &["commit", "--allow-empty", "-m", "initial"]);
+        git(&root, &["checkout", "-b", "topic/work"]);
+        git(&root, &["config", "branch.topic/work.remote", "origin"]);
+        git(
+            &root,
+            &["config", "branch.topic/work.merge", "refs/heads/topic/work"],
+        );
+        let repo = gix::open(&*root).unwrap();
+        let mut branch = super::deletable(&merged_branch()).unwrap();
+        branch.head = repo.head_id().unwrap().to_string();
+        let api = super::Repositories::fixture(CleanupGitHub {
+            head: branch.head.clone(),
+            deleted: super::AtomicBool::default(),
+            remote_still_present: false,
+        });
+        let cleanup = super::Cleanup {
+            branch,
+            local: Some(root.to_path_buf()),
+        };
+        let report = super::delete_branch(
+            &api,
+            "org/main",
+            121,
+            &cleanup,
+            &super::AtomicBool::default(),
+        )
+        .unwrap();
+        let Some(super::CleanupReport::Warning(msg)) = report else {
+            panic!("expected a local cleanup warning")
+        };
+        assert!(
+            msg.contains("checked out") && msg.contains("topic/work"),
+            "{msg}"
+        );
+        assert!(repo.find_reference("refs/heads/topic/work").is_ok());
+        git(&root, &["checkout", "main"]);
+        let retry = || {
+            super::Request::RetryLocal(
+                "org/main".into(),
+                121,
+                cleanup.branch.clone(),
+                root.to_path_buf(),
+            )
+        };
+        let recreated = super::Repositories::fixture(CleanupGitHub {
+            head: cleanup.branch.head.clone(),
+            deleted: super::AtomicBool::default(),
+            remote_still_present: true,
+        });
+        let cancel = super::AtomicBool::default();
+        assert!(super::execute(Some(&recreated), retry(), &cancel).is_err());
+        assert!(repo.find_reference("refs/heads/topic/work").is_ok());
+        assert!(matches!(
+            super::execute(Some(&api), retry(), &cancel),
+            Ok(super::Response::BranchDeleted(Some(
+                super::CleanupReport::Refreshed(_)
+            )))
+        ));
+        assert!(repo.find_reference("refs/heads/topic/work").is_err());
+    }
+
+    #[test]
+    fn cleanup_of_packed_tracking_branch_after_rebase_merge() {
+        use crate::test_support::{TempDir, git};
+        let root = TempDir::new("packed-tracking");
+        git(&root, &["init", "-b", "master"]);
+        git(
+            &root,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:LaunchPlatform/reviewable.git",
+            ],
+        );
+        git(&root, &["commit", "--allow-empty", "-m", "base"]);
+        git(&root, &["checkout", "-b", "codex/pr-merge-options"]);
+        git(&root, &["commit", "--allow-empty", "-m", "topic"]);
+        git(
+            &root,
+            &[
+                "update-ref",
+                "refs/remotes/origin/codex/pr-merge-options",
+                "HEAD",
+            ],
+        );
+        git(
+            &root,
+            &["branch", "--set-upstream-to=origin/codex/pr-merge-options"],
+        );
+        let repo = gix::open(&*root).unwrap();
+        let branch = super::Branch {
+            repository_id: "repo".into(),
+            name: "codex/pr-merge-options".into(),
+            head: repo.head_id().unwrap().to_string(),
+        };
+        git(&root, &["checkout", "master"]);
+        git(&root, &["commit", "--allow-empty", "-m", "rebased"]);
+        git(&root, &["pack-refs", "--all"]);
+        let result = super::delete_local(
+            &root,
+            "LaunchPlatform/reviewable",
+            &branch,
+            &super::AtomicBool::default(),
+        );
+        assert_eq!(result, Ok(super::LocalRemoval::Complete));
+        assert!(
+            gix::open(&*root)
+                .unwrap()
+                .find_reference("refs/heads/codex/pr-merge-options")
+                .is_err()
+        );
+    }
+
+    #[test]
     fn local_cleanup_preserves_changed_and_checked_out_branches() {
         use crate::test_support::{TempDir, git};
         let root = TempDir::new("local-cleanup");
@@ -1033,24 +1244,37 @@ mod tests {
         let delete = |repo, branch: &super::Branch| {
             super::delete_local(&root, repo, branch, &super::AtomicBool::default())
         };
-        assert!(delete("org/main", &branch).is_none());
+        branch.head = "0".repeat(40);
+        assert!(
+            delete("org/main", &branch)
+                .unwrap_err()
+                .contains("merged PR head")
+        );
         branch.head = repo.head_id().unwrap().to_string();
-        assert!(delete("other/repo", &branch).is_none());
+        assert!(delete("other/repo", &branch).is_err());
         git(
             &root,
             &["config", "branch.topic/work.merge", "refs/heads/different"],
         );
-        assert!(delete("org/main", &branch).is_none());
+        assert!(
+            delete("org/main", &branch)
+                .unwrap_err()
+                .contains("different upstream branch")
+        );
         git(&root, &["config", "--unset", "branch.topic/work.merge"]);
         let linked = TempDir::new("cleanup-worktree");
         git(
             &root,
             &["worktree", "add", &linked.to_string_lossy(), "topic/work"],
         );
-        assert!(delete("org/main", &branch).is_none());
+        assert!(
+            delete("org/main", &branch)
+                .unwrap_err()
+                .contains("cleanup-worktree")
+        );
         assert!(repo.find_reference("refs/heads/topic/work").is_ok());
         git(&linked, &["checkout", "--detach"]);
-        assert!(delete("org/main", &branch).is_some());
+        assert!(delete("org/main", &branch).is_ok());
         assert!(repo.find_reference("refs/heads/topic/work").is_err());
         assert!(repo.find_reference("refs/heads/main").is_ok());
     }

@@ -768,20 +768,35 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
 }
 
 fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
-    if let Some(branch) = &d.deletable {
+    let retry = s.local_retry();
+    if let Some(branch) = d.deletable.as_ref().or(retry) {
         if s.confirm {
-            ui.label(format!(
-                "Delete branch {} from {} on GitHub?",
-                branch.name, s.repo
-            ));
-            local_notice(ui, s);
+            if retry.is_some() {
+                ui.label(format!(
+                    "Delete local branch {} after verifying it is still gone on GitHub?",
+                    branch.name
+                ));
+            } else {
+                ui.label(format!(
+                    "Delete branch {} from {} on GitHub?",
+                    branch.name, s.repo
+                ));
+                local_notice(ui, s);
+            }
             if ui.button("Confirm deletion").clicked() {
                 *event = Some(Event::DeleteBranch);
             }
             if ui.button("Cancel").clicked() {
                 *event = Some(Event::Cancel);
             }
-        } else if ui.button("Delete branch").clicked() {
+        } else if ui
+            .button(if retry.is_some() {
+                "Retry local cleanup"
+            } else {
+                "Delete branch"
+            })
+            .clicked()
+        {
             *event = Some(Event::Confirm);
         }
     }
@@ -1858,6 +1873,38 @@ mod tests {
         state.handle(Event::Confirm, &ctx, root);
         let text = render(&state).join(" ");
         assert!(!text.contains("Delete diff-shortcuts") && !text.contains("local branch"));
+    }
+
+    #[test]
+    fn local_retry_confirms_only_the_original_local_branch() {
+        let mut state = State::merged_sample();
+        state.defaults.local = true;
+        state.details.as_mut().unwrap().deletable = None;
+        state.apply_cleanup(Some(super::super::github::CleanupReport::Warning(
+            "Local branch kept.".into(),
+        )));
+        let render = |s: &State| {
+            labels(960., |ui| {
+                page(ui, s);
+            })
+            .join(" ")
+        };
+        assert!(render(&state).contains("Retry local cleanup"));
+        state.confirm = true;
+        let text = render(&state);
+        assert!(
+            text.contains("Delete local branch diff-shortcuts")
+                && text.contains("Confirm deletion")
+        );
+        state
+            .details
+            .as_mut()
+            .unwrap()
+            .source
+            .as_mut()
+            .unwrap()
+            .head = "other".into();
+        assert!(!render(&state).contains("Confirm deletion"));
     }
 
     #[test]
