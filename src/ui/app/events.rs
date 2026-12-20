@@ -317,8 +317,10 @@ pub(in crate::ui) fn sidebar(
 }
 
 pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
-    if let Some(event) = crate::ui::pulls::page(ui, state) {
-        cmds.push(Cmd::PullRequest(event));
+    match crate::ui::pulls::page(ui, state) {
+        Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
+        Some(event) => cmds.push(Cmd::PullRequest(event)),
+        None => {}
     }
 }
 

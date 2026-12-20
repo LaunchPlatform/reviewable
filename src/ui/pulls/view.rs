@@ -387,6 +387,10 @@ pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Sideba
 
 fn profile(ui: &mut Ui, s: &State, login: &str) {
     avatar(ui, s, login);
+    profile_link(ui, login);
+}
+
+fn profile_link(ui: &mut Ui, login: &str) {
     // Live data uses GitHub logins. Offline stories may only have a display name.
     if login.is_empty() {
         ui.weak("Unknown user");
@@ -932,25 +936,57 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
 
 fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
     let mut event = None;
+    let width = ui.available_width().min(500.);
     ui.vertical_centered(|ui| {
-        ui.add_space(36.);
-        ui.set_max_width(480.);
-        ui.heading(format!("Review PR #{}?", p.number));
-        let author = if p.author.is_empty() { "an unknown author".into() } else { format!("@{}", p.author) };
-        ui.label(format!("This PR was opened by {author} on github.com/{}.", s.repo));
-        ui.add_space(10.);
-        ui.label("PRs may contain code from other contributors. Reviewable downloads and parses the patch without running it. Your local project trust stays unchanged.");
-        ui.add_space(14.);
-        if s.pending_author().is_some() && ui.button(format!("Trust PRs from {author} in this repository")).clicked() {
-            event = Some(Event::TrustAuthor);
-        }
-        if ui.button("Review once").clicked() {
-            event = Some(Event::ReviewOnce);
-        }
-        if ui.button("Back").clicked() {
-            event = Some(Event::Back);
-        }
-        ui.weak("Revoke remembered authors in Settings.");
+        ui.add_space(32.);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                let size = egui::TextStyle::Body.resolve(ui.style()).size;
+                let question = if s.pending_author().is_some() {
+                    "Trust this PR author?"
+                } else {
+                    "Review this PR once?"
+                };
+                ui.heading(RichText::new(question).strong().size((size * 2.).max(24.)));
+                ui.add_space(8.);
+                let repo_url = format!("https://github.com/{}", s.repo);
+                ui.horizontal_wrapped(|ui| {
+                    profile_link(ui, &p.author);
+                    ui.label("opened");
+                    ui.hyperlink_to(format!("PR #{}", p.number), format!("{repo_url}/pull/{}", p.number));
+                    ui.label("in");
+                    ui.hyperlink_to(&s.repo, repo_url);
+                });
+                ui.add_space(12.);
+                ui.label("Other contributors may have added code to this PR. Reviewable reads the patch without running it. Your local project trust stays unchanged.");
+                ui.add_space(16.);
+                ui.spacing_mut().button_padding = egui::vec2(10., 7.);
+                ui.spacing_mut().item_spacing.y = 8.;
+                if let Some(author) = s.pending_author() {
+                    let label = format!("Trust PRs from @{} in this repository", author.handle);
+                    if ui.add(egui::Button::new(icon_label(ui, "shield-check", &label)).wrap()).clicked() {
+                        event = Some(Event::TrustAuthor);
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(icon_label(ui, "eye", "Review once")).clicked() {
+                        event = Some(Event::ReviewOnce);
+                    }
+                    if ui.button(icon_label(ui, "arrow-left", "Back")).clicked() {
+                        event = Some(Event::Back);
+                    }
+                });
+                ui.add_space(10.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Revoke trust in Settings →");
+                    if ui.link("Trusted PR authors").clicked() {
+                        event = Some(Event::Settings);
+                    }
+                });
+            },
+        );
     });
     event
 }
@@ -1054,6 +1090,35 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::{State, column, page};
+    #[test]
+    fn trust_prompt_emphasizes_the_question_and_fits_narrow_pages() {
+        let state = State::pending_sample();
+        let rows = shapes(|ui| {
+            page(ui, &state);
+        });
+        assert!(
+            rows.iter()
+                .any(|row| matches!(&row.shape, egui::Shape::Text(text)
+            if text.galley.text().contains("Trust this PR author?")
+                && text.galley.job.sections.iter().any(|part| part.format.font_id.size >= 24.)))
+        );
+        for width in [260., 820.] {
+            let texts = labels(width, |ui| {
+                page(ui, &state);
+            });
+            for label in ["@maya", "acme/reviewable", "PR #248", "Trusted PR authors"] {
+                assert!(
+                    texts.iter().any(|s| s == label),
+                    "{label} missing in {texts:?}"
+                );
+            }
+            for icon in ["shield-check", "eye", "arrow-left"] {
+                let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0;
+                assert!(texts.iter().any(|s| s.contains(glyph)), "missing {icon}");
+            }
+        }
+    }
+
     #[test]
     fn pr_commit_wait_does_not_paint_the_pr_header() {
         let mut state = State::sample();

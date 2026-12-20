@@ -67,6 +67,7 @@ pub(super) enum Tab {
 pub(super) enum Event {
     Refresh,
     Connect,
+    Settings,
     Back,
     ReviewOnce,
     TrustAuthor,
@@ -742,7 +743,7 @@ impl State {
                     self.start(ctx, Request::Merge(self.repo.clone(), p.into()));
                 }
             }
-            Event::Merge | Event::Connect | Event::Back => {}
+            Event::Merge | Event::Connect | Event::Back | Event::Settings => {}
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
