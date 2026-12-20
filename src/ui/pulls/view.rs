@@ -339,7 +339,7 @@ fn changes_rect(lower: egui::Rect) -> egui::Rect {
 fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     let changes = s.changes();
     // Commit requests have an empty placeholder until the comparison arrives.
-    if s.worker.is_some() && changes.is_none_or(|c| c.files.is_empty()) {
+    if s.worker.is_some() && changes.is_none_or(|c| s.commit.is_some() && c.files.is_empty()) {
         if s.current().is_some() && s.progress_visible() {
             ui.horizontal(|ui| {
                 crate::ui::progress::paint_spinner(ui, 14.);
@@ -1615,6 +1615,14 @@ mod tests {
         assert!(loaded.iter().any(|row| matches!(&row.shape,
             egui::Shape::Text(t) if t.galley.text().starts_with("Changed files (2)") && t.pos.x >= 6.)),
             "missing inset changed files heading");
+
+        // Posting a comment on a loaded, empty PR must not imply a file download.
+        state.details = Some(Box::default());
+        state.writing = true;
+        let empty = paint(&state);
+        assert!(!empty.iter().any(loading));
+        assert!(empty.iter().any(|row| matches!(&row.shape,
+            egui::Shape::Text(t) if t.galley.text() == "No changed files.")));
     }
 
     #[test]
