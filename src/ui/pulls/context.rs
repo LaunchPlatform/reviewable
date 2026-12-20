@@ -25,6 +25,15 @@ pub(super) struct Browser {
 }
 
 impl State {
+    pub(in crate::ui) fn status_label(&self, n: u64) -> String {
+        match self.reviewed_oid() {
+            Some(oid) if !oid.is_empty() && self.number() == Some(n) => {
+                format!("PR #{n} · {} · Syntax only", crate::git::short_oid(oid))
+            }
+            _ => format!("PR #{n}"),
+        }
+    }
+
     pub(in crate::ui) fn take_destination(&mut self) -> Option<crate::shell::PullFile> {
         self.viewer.get_mut().destination.take()
     }

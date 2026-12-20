@@ -909,19 +909,18 @@ fn diff_code_rects<'a>(
     wrap::WrapLines<'a>,
 ) {
     let available = ui.available_rect_before_wrap();
-    let (full_rect, code_rect, map_rect, pane) =
-        if matches!(env.chrome, CenterChrome::Patch | CenterChrome::ReviewFile) {
-            (available, available, None, available.width())
-        } else {
-            let (full, code, map) =
-                split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
-            (
-                full,
-                code,
-                map,
-                wrap_pane_width(available, layout, code.width()),
-            )
-        };
+    let (full_rect, code_rect, map_rect, pane) = if env.chrome.remote() {
+        (available, available, None, available.width())
+    } else {
+        let (full, code, map) =
+            split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
+        (
+            full,
+            code,
+            map,
+            wrap_pane_width(available, layout, code.width()),
+        )
+    };
     let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
     env.wrap = env.wrap.paint_in(code_rect.width());
     (full_rect, code_rect, map_rect, lines)

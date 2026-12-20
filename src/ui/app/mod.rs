@@ -411,6 +411,10 @@ impl super::ReviewApp {
                 let mut cmd = None;
                 if let Some(error) = &self.error {
                     ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
+                } else if let Some(crate::shell::InternalPage::PullRequest(n)) =
+                    self.internal_page()
+                {
+                    Self::comparison_label(ui, &self.pulls.status_label(n));
                 } else if let Some(session) = &self.session {
                     if let Some(status) = &self.git_status {
                         ui.label(status);
@@ -2503,6 +2507,24 @@ mod status_bar_about_tests {
             version_after_error.right() > WIDTH - 32.0 && version_after_error.right() <= WIDTH,
             "version badge stays pinned to the far right even with a long error, got {version_after_error:?}"
         );
+    }
+
+    #[test]
+    fn review_status_does_not_describe_the_checkout() {
+        let mut app = ReviewApp::new(None);
+        let mut session = crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "",
+        );
+        session.compare_note = "Local branch".into();
+        app.session = Some(session);
+        app.pulls = crate::ui::pulls::State::sample();
+        app.tabs.active_mut().view = app.pulls.snapshot().unwrap();
+        let texts = run_frame(&egui::Context::default(), &mut app, 0., Vec::new());
+        assert!(!texts.iter().any(|(s, _)| s == "Local branch"));
+        assert!(texts.iter().any(|(s, _)| s.contains("PR #248")));
     }
 
     #[test]
