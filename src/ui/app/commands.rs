@@ -63,6 +63,7 @@ impl crate::ui::ReviewApp {
             Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
             Cmd::Cli(action) => self.apply_cli(action),
             Cmd::StepHunk(key) => self.step_changed_hunk(key),
+            Cmd::PullRequest(event) => self.apply_pull_request(event),
             Cmd::SideTab(tab) => self.select_side_tab(tab),
             Cmd::ClickCommit { oid, click } => self.apply_click_commit(&oid, click),
             Cmd::SwapCommitSelection => self.swap_commit_selection(),
@@ -215,6 +216,35 @@ impl crate::ui::ReviewApp {
             }
             Cmd::CycleEdge { from, to, pane } => self.cycle_edge(&from, &to, pane),
             _ => {}
+        }
+    }
+
+    fn apply_pull_request(&mut self, event: crate::ui::pulls::Event) {
+        use crate::ui::pulls::Event;
+        if matches!(event, Event::Connect) {
+            self.navigate(
+                &crate::shell::InternalPage::GitHub.snapshot(),
+                TabTarget::Current,
+            );
+            return;
+        }
+        let target = match event {
+            Event::OpenTab(_) => Some(TabTarget::NewTab),
+            Event::Open(_) | Event::Commit(..) | Event::Step(_) | Event::File(_) => {
+                Some(TabTarget::Current)
+            }
+            _ => None,
+        };
+        if let (Some(ctx), Some(session)) = (self.repaint_ctx.get(), &self.session) {
+            self.pulls.handle(event, ctx, &session.root);
+            if let Some(target) = target
+                && let Some(n) = self.pulls.number()
+            {
+                let page = crate::shell::InternalPage::PullRequest(n);
+                if self.internal_page() != Some(page) || matches!(target, TabTarget::NewTab) {
+                    self.navigate(&page.snapshot(), target);
+                }
+            }
         }
     }
 

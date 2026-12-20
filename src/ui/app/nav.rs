@@ -1110,7 +1110,7 @@ impl crate::ui::ReviewApp {
             return;
         }
 
-        if self.internal_page().is_some() {
+        if self.internal_page().is_some() && !self.pull_navigation() {
             if ctx.input_mut(|input| {
                 input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::F)
             }) {
@@ -1127,7 +1127,7 @@ impl crate::ui::ReviewApp {
 
         let now = ctx.input(|input| input.time);
         let shortcut_ctx = ZenShortcutContext {
-            hud_active: self.nav.opacity(now) > 0.01,
+            hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
             in_list: self.nav.level() != NavLevel::Project,
             in_selection: self.nav.level() == NavLevel::Selection,
             has_visual: self.nav.visual_line_range().is_some()
@@ -1160,7 +1160,30 @@ impl crate::ui::ReviewApp {
             });
             found
         });
-        cmds.extend(captured);
+        if self.pull_navigation() {
+            for cmd in captured {
+                match cmd {
+                    Cmd::NavKey(key) => {
+                        if let Some(event) = self.pulls.zen(key) {
+                            cmds.push(Cmd::PullRequest(event));
+                        }
+                    }
+                    Cmd::ToggleZenFullscreen => cmds.push(Cmd::ToggleZenFullscreen),
+                    _ => {}
+                }
+            }
+        } else {
+            cmds.extend(captured);
+        }
+    }
+
+    fn pull_navigation(&self) -> bool {
+        matches!(
+            self.internal_page(),
+            Some(crate::shell::InternalPage::PullRequest(_))
+        ) || (self.internal_page().is_none()
+            && self.side_tab == crate::ui::SideTab::Pulls
+            && self.pulls.started())
     }
 
     /// Starts a compare or a file open for the selected row.
@@ -1347,6 +1370,9 @@ impl crate::ui::ReviewApp {
         if self.internal_page().is_some()
             || !zen_map_allowed(self.nav_mode, self.preferences.zen_hud())
         {
+            return;
+        }
+        if self.pull_navigation() {
             return;
         }
         let now = ui.ctx().input(|input| input.time);

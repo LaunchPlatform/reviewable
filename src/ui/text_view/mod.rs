@@ -35,7 +35,9 @@ mod document;
 mod hover;
 mod idents;
 mod input;
+mod patch;
 mod pointer;
+pub(super) use patch::PatchState;
 mod row;
 mod selection;
 mod sticky;
@@ -265,7 +267,7 @@ fn paint_center_header(
     ui: &mut egui::Ui,
     center: &Center,
     mode: &mut DiffMode,
-    note_count: usize,
+    note_count: Option<usize>,
     cmds: &mut Vec<Cmd>,
 ) {
     ui.horizontal_wrapped(|ui| match center {
@@ -277,7 +279,7 @@ fn paint_center_header(
             }
             ui.selectable_value(mode, DiffMode::Unified, "Unified");
             ui.selectable_value(mode, DiffMode::Split, "Split");
-            if ui.button("Note on this file").clicked() {
+            if note_count.is_some() && ui.button("Note on this file").clicked() {
                 cmds.push(Cmd::FileNote);
             }
         }
@@ -289,7 +291,7 @@ fn paint_center_header(
             if *truncated {
                 ui.label("Showing the first 1 MB.");
             }
-            if ui.button("Note on this file").clicked() {
+            if note_count.is_some() && ui.button("Note on this file").clicked() {
                 cmds.push(Cmd::FileNote);
             }
         }
@@ -297,19 +299,23 @@ fn paint_center_header(
             ui.label("No file selected");
         }
     });
-    if ui.button(format!("Notes ({note_count})")).clicked() {
+    if let Some(note_count) = note_count
+        && ui.button(format!("Notes ({note_count})")).clicked()
+    {
         cmds.push(Cmd::ToggleNotes);
     }
 }
 
 fn paint_center_body(
     ui: &mut egui::Ui,
-    session: &Session,
+    source: (&Center, Option<&Session>),
     mode: DiffMode,
     cmds: &mut Vec<Cmd>,
     env: &mut PaintEnv<'_>,
 ) -> Option<IdentHit> {
-    match &session.center {
+    let (center, session) = source;
+    let highlights = session.and_then(|s| s.highlights.as_ref());
+    match center {
         Center::None => {
             env.code.viewport = None;
             env.code.sticky_rects = sticky::no_pins();
@@ -341,7 +347,7 @@ fn paint_center_body(
                 crate::diff::DiffLayout::Unified
             };
             let empty_scopes = crate::scope_headers::SideScopes::default();
-            let scopes = open_scopes(session, path, &empty_scopes);
+            let scopes = session.map_or(&empty_scopes, |s| open_scopes(s, path, &empty_scopes));
             show_diff(
                 ui,
                 *id,
@@ -350,8 +356,8 @@ fn paint_center_body(
                 cache,
                 diff_layout,
                 DiffHighlights {
-                    new_side: side(session.highlights.as_ref(), path, HighlightSide::New),
-                    old_side: side(session.highlights.as_ref(), path, HighlightSide::Old),
+                    new_side: side(highlights, path, HighlightSide::New),
+                    old_side: side(highlights, path, HighlightSide::Old),
                 },
                 scopes,
                 cmds,
@@ -366,14 +372,14 @@ fn paint_center_body(
             ..
         } => {
             let empty_scopes = crate::scope_headers::SideScopes::default();
-            let scopes = open_scopes(session, path, &empty_scopes);
+            let scopes = session.map_or(&empty_scopes, |s| open_scopes(s, path, &empty_scopes));
             show_file(
                 ui,
                 *id,
                 path,
                 lines,
                 cache,
-                side(session.highlights.as_ref(), path, HighlightSide::New),
+                side(highlights, path, HighlightSide::New),
                 scopes,
                 cmds,
                 env,
@@ -412,95 +418,85 @@ impl<'a> CenterPaint<'a> {
 }
 
 pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<IdentHit> {
+    let Some(session) = view.session else {
+        clear_closed_center(ui, view.code);
+        return None;
+    };
+    paint_document(ui, &session.center, view)
+}
+
+// A remote patch has a normal diff document, but no local indexes, notes or highlights.
+fn paint_document(ui: &mut egui::Ui, center: &Center, view: CenterPaint<'_>) -> Option<IdentHit> {
     let nav_hunk = view.focused_hunk();
     let CenterPaint {
         session,
-        scroll,
-        pulse,
-        nav_line_pulse,
-        nav_split_focus,
         code,
-        split_ratio,
-        divider_drag,
-        divider,
-        track,
         cmds,
-        tab_id,
-        occurrence,
-        mark_pane,
-        symbol_marks,
-        pin_washes,
-        pins,
-        gutter_span,
-        find_hits,
-        find_active,
         find_frame,
         open_deletion,
         deletion_popup,
         notes,
-        hover_bar,
-        find_bar,
-        minimap_load_state,
         hunk_flash,
         minimap_flash_line,
         chrome,
-        line_wrap,
         ..
     } = view;
     let prior_viewport = code.viewport;
     *notes.edit_id = None;
     *deletion_popup = None;
     *find_frame = None;
-    let Some(session) = session else {
-        clear_closed_center(ui, code);
-        return None;
-    };
     clear_row_geometry(code);
     // The header can switch Unified / Split before this column returns.
     // Keep this frame on the layout already on screen. Later frames open the
     // left pane, or close it, while the scroll lands on the same row.
     let (paint_mode, reveal) = painted_split(*view.mode, code.split_reveal);
     if chrome == CenterChrome::Full {
-        paint_center_header(ui, &session.center, view.mode, view.note_count, cmds);
+        paint_center_header(
+            ui,
+            center,
+            view.mode,
+            session.map(|_| view.note_count),
+            cmds,
+        );
     }
-    reset_code_for_view(code, view_key(session, paint_mode), open_deletion);
+    reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     let mut env = PaintEnv {
         nav_hunk,
         code,
         pointer: pointer_frame(ui.ctx()),
-        line: session.highlight_line,
-        line_side: session.highlight_side,
-        index: session.index_for(super::explain::ExplainPane::Current),
-        before_index: session.index_for(super::explain::ExplainPane::Before),
-        before_path: before_path(session),
-        pulse,
-        nav_line_pulse,
-        nav_split_focus,
-        scroll,
-        split_ratio,
+        line: session.and_then(|s| s.highlight_line),
+        line_side: session.and_then(|s| s.highlight_side),
+        index: session.and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
+        before_index: session.and_then(|s| s.index_for(super::explain::ExplainPane::Before)),
+        before_path: session.and_then(before_path),
+        pulse: view.pulse,
+        nav_line_pulse: view.nav_line_pulse,
+        nav_split_focus: view.nav_split_focus,
+        scroll: view.scroll,
+        split_ratio: view.split_ratio,
         split_reveal: reveal,
-        divider_drag,
-        divider,
-        track,
-        tab_id,
-        occurrence,
-        mark_pane,
-        symbol_marks,
-        pin_washes,
-        pins,
-        gutter_span,
-        find_hits,
-        find_active,
+        divider_drag: view.divider_drag,
+        divider: view.divider,
+        track: view.track,
+        tab_id: view.tab_id,
+        occurrence: view.occurrence,
+        mark_pane: view.mark_pane,
+        symbol_marks: view.symbol_marks,
+        pin_washes: view.pin_washes,
+        pins: view.pins,
+        gutter_span: view.gutter_span,
+        find_hits: view.find_hits,
+        find_active: view.find_active,
         find_frame,
         gutter_extra: 0.0,
         open_deletion,
         deletion_popup,
         notes,
-        hover_bar,
-        find_bar,
+        hover_bar: view.hover_bar,
+        find_bar: view.find_bar,
         prior_viewport,
-        minimap: session.minimap.as_ref(),
-        minimap_load_state,
+        minimap: session.and_then(|s| s.minimap.as_ref()),
+        minimap_load_state: view.minimap_load_state,
         active_hunk_line: if hunk_flash > 0.0 {
             minimap_flash_line
         } else {
@@ -508,11 +504,11 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         },
         hunk_flash,
         chrome,
-        line_wrap,
+        line_wrap: view.line_wrap,
         wrap: wrap::WrapPlan::scroll(),
         metrics: crate::ui::appearance::code_metrics(ui.ctx()),
     };
-    paint_center_body(ui, session, paint_mode, cmds, &mut env)
+    paint_center_body(ui, (center, session), paint_mode, cmds, &mut env)
 }
 
 /// Layout to paint, and how far the left pane is open.
@@ -1436,7 +1432,11 @@ pub(super) fn hunk_span(row: &SplitRow) -> [Span<'_>; 1] {
 }
 
 pub(super) fn view_key(session: &Session, mode: DiffMode) -> String {
-    match &session.center {
+    document_key(&session.center, mode)
+}
+
+fn document_key(center: &Center, mode: DiffMode) -> String {
+    match center {
         Center::None => "none".to_owned(),
         Center::Diff { path, .. } => {
             let layout = if mode == DiffMode::Split {
@@ -1444,9 +1444,9 @@ pub(super) fn view_key(session: &Session, mode: DiffMode) -> String {
             } else {
                 "unified"
             };
-            format!("diff:{}:{path}:{layout}", session.center.id())
+            format!("diff:{}:{path}:{layout}", center.id())
         }
-        Center::File { path, .. } => format!("file:{}:{path}", session.center.id()),
+        Center::File { path, .. } => format!("file:{}:{path}", center.id()),
     }
 }
 

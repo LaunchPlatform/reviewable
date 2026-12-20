@@ -23,6 +23,7 @@ const SEARCH_TAB_ICON: &str = "magnifying-glass";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum SideTab {
+    Pulls,
     Git,
     Files,
     Search,
@@ -31,6 +32,7 @@ pub(in crate::ui) enum SideTab {
 impl SideTab {
     const fn icon_name(self) -> &'static str {
         match self {
+            Self::Pulls => "git-pull-request",
             Self::Git => GIT_TAB_ICON,
             Self::Files => FILES_TAB_ICON,
             Self::Search => SEARCH_TAB_ICON,
@@ -39,6 +41,7 @@ impl SideTab {
 
     const fn title(self) -> &'static str {
         match self {
+            Self::Pulls => "PRs",
             Self::Git => "Git",
             Self::Files => "Files",
             Self::Search => "Search",
@@ -47,6 +50,7 @@ impl SideTab {
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
+    pub pulls: &'a super::pulls::State,
     pub tab: SideTab,
     /// Upper-pane share for the Git commits/changed-files split (`0.5` by default).
     pub git_split_ratio: f32,
@@ -79,6 +83,7 @@ pub(in crate::ui) struct SidebarRepo<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SidebarEvent {
     StepHunk(super::nav::NavKey),
+    PullRequest(super::pulls::Event),
     Tab(SideTab),
     Change { path: String, command: bool },
     File { path: String, command: bool },
@@ -110,11 +115,21 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
             bottom: 2,
         })
         .show(ui, |ui| {
+            let compact = ui.available_width() < 225.;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
-                for candidate in [SideTab::Git, SideTab::Files, SideTab::Search] {
-                    let label = side_tab_label(ui, candidate);
+                for candidate in [
+                    SideTab::Pulls,
+                    SideTab::Git,
+                    SideTab::Files,
+                    SideTab::Search,
+                ] {
+                    let label = if compact {
+                        egui::WidgetText::from(candidate.title())
+                    } else {
+                        side_tab_label(ui, candidate).into()
+                    };
                     ui.selectable_value(&mut tab, candidate, label)
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
@@ -123,6 +138,15 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
     let mut search = GlobalSearchReport::default();
     match tab {
+        SideTab::Pulls => {
+            if props.repo.is_none() {
+                ui.label("Open a repository to view pull requests.");
+            } else if let Some(action) =
+                super::pulls::column(ui, props.pulls, props.git_split_ratio)
+            {
+                event = Some(action);
+            }
+        }
         SideTab::Git => {
             show_git(ui, props.repo.as_ref(), props.git_split_ratio, &mut event);
         }
@@ -1254,6 +1278,7 @@ mod tests {
         let branches = vec!["feature/narrow".to_owned(), "master".to_owned()];
         let selection = super::CommitSelection::None;
         let props = super::SidebarProps {
+            pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
             git_split_ratio: 0.5,
             repo: Some(super::SidebarRepo {
@@ -1343,6 +1368,7 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
 
         let expected: Vec<(super::SideTab, char, &str)> = [
+            super::SideTab::Pulls,
             super::SideTab::Git,
             super::SideTab::Files,
             super::SideTab::Search,
@@ -1356,6 +1382,7 @@ mod tests {
         .collect();
 
         let props = super::SidebarProps {
+            pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
             git_split_ratio: 0.5,
             repo: None,
@@ -1429,7 +1456,9 @@ mod tests {
             if let egui::Shape::Text(text) = &clipped.shape {
                 let rendered = text.galley.text();
                 for &(tab, glyph, title) in expected {
-                    if rendered.ends_with(title) && rendered.starts_with(glyph) {
+                    if (width < 200. && rendered == title)
+                        || (rendered.ends_with(title) && rendered.starts_with(glyph))
+                    {
                         let rect = text.galley.rect.translate(text.pos.to_vec2());
                         assert_eq!(text.galley.rows.len(), 1, "tab {title} wrapped at {width}");
                         assert!(
@@ -1449,11 +1478,14 @@ mod tests {
         }
         assert_eq!(
             found.len(),
-            3,
-            "all three sidebar tabs should paint with icons before labels at {width}, found {found:?}"
+            expected.len(),
+            "all sidebar tabs should paint at {width}, found {found:?}"
         );
         assert!(
-            found[0].1.right() < found[1].1.left() && found[1].1.right() < found[2].1.left(),
+            found
+                .windows(2)
+                .all(|pair| pair[0].1.right() < pair[1].1.left()
+                    && (pair[0].1.center().y - pair[1].1.center().y).abs() < 2.),
             "tabs should sit side by side without overlapping at {width}: {found:?}"
         );
         found
@@ -1482,4 +1514,10 @@ mod tests {
         };
         (hi + 0.05) / (lo + 0.05)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pull_requests_use_compact_sidebar_label() {
+    assert_eq!(SideTab::Pulls.title(), "PRs");
 }

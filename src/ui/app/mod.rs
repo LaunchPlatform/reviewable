@@ -105,6 +105,7 @@ impl super::ReviewApp {
             session: None,
             error: None,
             side_tab: SideTab::Git,
+            pulls: super::pulls::State::default(),
             diff_mode: DiffMode::Unified,
             explain_ui: super::explain::ExplainUiState::default(),
             path_edit_id: None,
@@ -943,6 +944,9 @@ impl super::ReviewApp {
     }
 
     fn prepare_frame_jump(&mut self, ctx: &egui::Context) -> (Option<super::ScrollRequest>, f32) {
+        if self.internal_page().is_some() {
+            return (None, 0.);
+        }
         let mut motion = super::ScrollMotion::Ease;
         let taken = self.session.as_mut().and_then(|session| {
             let side = session.highlight_side;
@@ -1610,6 +1614,36 @@ impl super::ReviewApp {
         let _ = self.repaint_ctx.set(ctx.clone());
         self.poll_deferred_nav_load(ctx);
         self.poll_open(ctx);
+        if let Some(session) = &self.session {
+            let page = self.internal_page();
+            let active = self.side_tab == SideTab::Pulls
+                || matches!(page, Some(crate::shell::InternalPage::PullRequest(_)));
+            if active || self.pulls.started() {
+                self.pulls
+                    .sync_access(self.github.repositories.as_ref(), ctx, &session.root);
+                if !self.pulls.started() {
+                    self.pulls
+                        .handle(super::pulls::Event::Refresh, ctx, &session.root);
+                }
+                self.pulls.poll(ctx, &session.root);
+                self.pulls.set_wrap(self.line_wrap);
+            }
+            if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
+                self.pulls.restore(n, ctx, &session.root);
+            } else if self.pulls.visible()
+                && !self.tabs.tabs().iter().any(|tab| {
+                    matches!(
+                        tab.view.kind,
+                        crate::shell::ViewKind::Internal(crate::shell::InternalPage::PullRequest(
+                            _
+                        ))
+                    )
+                })
+            {
+                self.pulls
+                    .handle(super::pulls::Event::Close, ctx, &session.root);
+            }
+        }
         self.poll_picker(ctx);
         self.poll_trust(ctx);
         self.poll_view(ctx);
@@ -1768,9 +1802,9 @@ impl super::ReviewApp {
 
 impl eframe::App for super::ReviewApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_background(ctx);
         self.github.sync_pages(&self.tabs);
         self.github.poll(ctx);
+        self.poll_background(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -2636,6 +2670,19 @@ mod status_bar_about_tests {
             !failed_texts.contains(&crate::ui::trust::NO_SWIFT_LINKS),
             "{failed_texts:?}"
         );
+    }
+
+    #[test]
+    fn pull_connect_opens_existing_github_page() {
+        let mut app = ReviewApp::new(None);
+        app.apply(crate::ui::Cmd::PullRequest(
+            crate::ui::pulls::Event::Connect,
+        ));
+        assert_eq!(
+            app.tabs.active().view.address,
+            "reviewable://settings/github"
+        );
+        assert!(app.tabs.can_back());
     }
 
     #[test]

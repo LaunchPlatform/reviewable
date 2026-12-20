@@ -28,6 +28,7 @@ mod nav;
 mod notes;
 mod page_icon;
 mod progress;
+mod pulls;
 mod references;
 mod settings;
 mod shortcut;
@@ -61,6 +62,7 @@ pub struct ReviewApp {
     path_input: String,
     session: Option<Session>,
     error: Option<String>,
+    pulls: pulls::State,
     side_tab: SideTab,
     diff_mode: DiffMode,
     explain_ui: explain::ExplainUiState,
@@ -1115,6 +1117,7 @@ impl FileCache {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiffOrigin {
+    GitHub,
     Gitoxide,
     GitBinary,
 }
@@ -1706,6 +1709,7 @@ enum Cmd {
     SelectLater(usize),
     SelectTab(usize),
     CloseTab(usize),
+    PullRequest(pulls::Event),
     StepHunk(nav::NavKey),
     SideTab(SideTab),
     ClickCommit {
