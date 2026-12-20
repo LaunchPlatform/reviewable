@@ -91,11 +91,10 @@ pub(in crate::ui) fn hover_toolbar(
     cmds: &mut Vec<Cmd>,
 ) -> Option<egui::Rect> {
     let hover = hover?;
-    let offer = hover.toolbar_offer()?;
     let props = HoverToolbarProps {
         token: hover.token,
         previous: hover.bar,
-        offer,
+        offer: hover.offer,
     };
     let report = crate::ui::hover_toolbar::show(ui, &props);
     match report.event {
@@ -112,6 +111,16 @@ pub(in crate::ui) fn hover_toolbar(
             file: hover.file.clone(),
             line: hover.line,
             column: hover.column,
+            role: hover.role,
+            explain: hover.explain,
+        }),
+        Some(HoverToolbarEvent::Definition) => cmds.push(Cmd::Goto {
+            name: hover.name.clone(),
+            file: hover.file.clone(),
+            line: hover.line,
+            column: hover.column,
+            from_diff: hover.explain.is_some(),
+            new_tab: false,
             role: hover.role,
             explain: hover.explain,
         }),

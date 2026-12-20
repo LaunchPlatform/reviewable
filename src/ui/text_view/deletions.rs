@@ -275,6 +275,7 @@ fn deleted_hit(file: &str, line: &DeletedLine, token: egui::Rect) -> Option<Iden
         side: 0,
         token,
         role: NameRole::Value,
+        definition: crate::shell::LocalDefinition::Missing,
         jump: false,
         new_tab: false,
         explain: crate::ui::explain::explain_pane_for_span(

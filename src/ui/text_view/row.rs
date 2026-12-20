@@ -538,6 +538,7 @@ fn inspect_span_ident(
         token,
         role,
         explain,
+        definition,
         jump: response.clicked()
             && activation == SymbolActivation::LocalJump
             && pointer_wants_jump(jump_mod, env.pointer.click),

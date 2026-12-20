@@ -55,9 +55,10 @@ fn value_hit(
         end,
         side: 0,
         token,
-        toolbar_ok: open,
-        calls: open,
-        references: false,
+        offer: crate::ui::hover_toolbar::ToolbarOffer {
+            calls: open,
+            ..Default::default()
+        },
         column: None,
         role: crate::symbols::NameRole::Value,
         explain: None,
@@ -87,7 +88,7 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
     );
     let mut other_fn = under.clone();
     other_fn.name = "other_fn".to_owned();
-    other_fn.toolbar_ok = true;
+    other_fn.offer.calls = true;
     let mut hover = None;
     let path = [
         (symbol.center(), Some(greet)),
@@ -118,9 +119,10 @@ fn pointer_path_across_the_gap_keeps_the_toolbar() {
         side: 0,
         token: symbol,
         bar: Some(toolbar),
-        toolbar: true,
-        calls: true,
-        references: false,
+        offer: crate::ui::hover_toolbar::ToolbarOffer {
+            calls: true,
+            ..Default::default()
+        },
         column: None,
         role: crate::symbols::NameRole::Value,
         explain: None,
@@ -172,9 +174,10 @@ fn a_scroll_frame_keeps_the_toolbar_until_the_pane_settles() {
         side: 1,
         token: moved,
         bar: Some(toolbar),
-        toolbar: true,
-        calls: true,
-        references: false,
+        offer: crate::ui::hover_toolbar::ToolbarOffer {
+            calls: true,
+            ..Default::default()
+        },
         column: None,
         role: crate::symbols::NameRole::Value,
         explain: None,
@@ -1418,7 +1421,10 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
         let props = crate::ui::hover_toolbar::HoverToolbarProps {
             token,
             previous: None,
-            offer: crate::ui::hover_toolbar::ToolbarOffer::CallPath,
+            offer: crate::ui::hover_toolbar::ToolbarOffer {
+                calls: true,
+                ..Default::default()
+            },
         };
         let painted =
             run_wheel_frame(&mut app, &ctx, 0.30, None, None, Some(props)).expect("toolbar");
@@ -1431,9 +1437,10 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
             side: 0,
             token,
             bar: Some(painted),
-            toolbar: true,
-            calls: true,
-            references: false,
+            offer: crate::ui::hover_toolbar::ToolbarOffer {
+                calls: true,
+                ..Default::default()
+            },
             column: None,
             role: crate::symbols::NameRole::Value,
             explain: None,
@@ -1463,7 +1470,10 @@ fn wheel_delta(toolbar: WheelToolbar, pointer_target: WheelPointer) -> f32 {
         painted.map(|bar| crate::ui::hover_toolbar::HoverToolbarProps {
             token,
             previous: Some(bar),
-            offer: crate::ui::hover_toolbar::ToolbarOffer::CallPath,
+            offer: crate::ui::hover_toolbar::ToolbarOffer {
+                calls: true,
+                ..Default::default()
+            },
         }),
     );
     let after = app.code.scroll_offset.expect("scroll offset");

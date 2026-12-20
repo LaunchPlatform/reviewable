@@ -877,11 +877,45 @@ fn pr_explain_inspects_both_sides_of_a_renamed_file() {
     assert!(viewer.destination.is_none() && viewer.jump.is_none());
 }
 
+#[cfg(test)]
+fn hover_frame(
+    ctx: &egui::Context,
+    center: &Center,
+    viewer: &mut PatchState,
+    events: Vec<egui::Event>,
+) -> std::collections::HashMap<String, egui::Pos2> {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000., 600.),
+            )),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            viewer.show(ui, center, Some(0), None, "abc", "def");
+        },
+    );
+    output.textures_delta.clear();
+    output
+        .shapes
+        .into_iter()
+        .filter_map(|shape| match shape.shape {
+            egui::Shape::Text(t) => Some((
+                t.galley.text().to_owned(),
+                t.visual_bounding_rect().center(),
+            )),
+            _ => None,
+        })
+        .collect::<std::collections::HashMap<_, _>>()
+}
+
 #[test]
-fn pr_hover_offers_call_paths_and_references() {
+fn pr_hover_offers_call_paths_references_and_definition() {
     let ctx = egui::Context::default();
     let parsed = crate::diff::parse_unified(
-        "@@ -0,0 +1,2 @@\n+fn helper(value: i32) -> i32 { value }\n+fn caller() { helper(1); }",
+        "@@ -0,0 +1,2 @@\n+fn helper(value: i32) -> i32 { value }\n+fn caller() { helper(1); missing(); }",
     );
     let (colors, reviewed) = review_document(
         "lib.rs".into(),
@@ -898,53 +932,34 @@ fn pr_hover_offers_call_paths_and_references() {
         colors: Some(colors),
         ..Default::default()
     };
-    let frame = |viewer: &mut PatchState, events| {
-        let mut output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1000., 600.),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                viewer.show(ui, &center, Some(0), None, "abc", "def");
-            },
-        );
-        output.textures_delta.clear();
-        output
-            .shapes
-            .into_iter()
-            .filter_map(|shape| match shape.shape {
-                egui::Shape::Text(t) => Some((
-                    t.galley.text().to_owned(),
-                    t.visual_bounding_rect().center(),
-                )),
-                _ => None,
-            })
-            .collect::<std::collections::HashMap<_, _>>()
-    };
+    let frame = |viewer: &mut PatchState, events| hover_frame(&ctx, &center, viewer, events);
+    let away = || vec![egui::Event::PointerMoved(egui::pos2(900., 400.))];
     frame(&mut viewer, vec![]);
-    let row = viewer
-        .code
-        .geoms
-        .iter()
-        .find(|g| g.line_no == Some(1))
-        .unwrap();
-    let pos = row.origin + egui::vec2(36., 6.);
-    let value = row.origin
-        + row
-            .galley
-            .pos_from_cursor(egui::text::CCursor::new(12))
-            .center()
-            .to_vec2();
+    let at = |line, column| {
+        let row = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.line_no == Some(line))
+            .unwrap();
+        row.origin
+            + row
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(column))
+                .center()
+                .to_vec2()
+    };
+    let pos = at(1, 4);
+    let value = at(1, 12);
+    let call = at(2, 16);
+    let missing = at(2, 27);
     frame(&mut viewer, vec![egui::Event::PointerMoved(value)]);
     let variable = frame(&mut viewer, vec![]);
     assert!(variable.contains_key("References"));
+    assert!(variable.contains_key("Definition"));
     assert!(!variable.contains_key("Call path to here"));
     assert_eq!(viewer.interactions.marks(&viewer.reviewed).len(), 2);
-    frame(&mut viewer, vec![egui::Event::PointerGone]);
+    frame(&mut viewer, away());
     frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
     let labels = frame(&mut viewer, vec![]);
     assert!(labels.contains_key("Call path to here"), "{labels:?}");
@@ -973,7 +988,26 @@ fn pr_hover_offers_call_paths_and_references() {
             assert!(viewer.panes.current_path.is_some());
         }
     }
-    frame(&mut viewer, vec![egui::Event::PointerGone]);
+    frame(&mut viewer, away());
+    frame(&mut viewer, vec![egui::Event::PointerMoved(call)]);
+    assert!(frame(&mut viewer, vec![]).contains_key("Definition"));
+    frame(&mut viewer, vec![egui::Event::PointerMoved(missing)]);
+    let unknown = frame(&mut viewer, vec![]);
+    assert_eq!(
+        viewer.interactions.hover.as_ref().map(|h| h.name.as_str()),
+        Some("missing")
+    );
+    assert!(!unknown.contains_key("Definition"));
+    frame(&mut viewer, vec![egui::Event::PointerMoved(call)]);
+    let actions = frame(&mut viewer, vec![]);
+    let definition = actions["Definition"];
+    click(&mut viewer, definition, egui::PointerButton::Primary);
+    let jump = viewer
+        .jump
+        .as_ref()
+        .expect("jump from helper(1) to fn helper");
+    assert_eq!((jump.pane, jump.line), (ExplainPane::Current, 1));
+    frame(&mut viewer, away());
     click(&mut viewer, value, egui::PointerButton::Secondary);
     let menu = frame(&mut viewer, vec![]);
     assert!(menu.contains_key("Keep highlight"), "{menu:?}");

@@ -8,6 +8,7 @@ use super::JUMP_SECS;
 use super::JumpMotion;
 use super::MenuPick;
 use super::SideTab;
+use crate::ui::hover_toolbar::ToolbarOffer;
 use crate::ui::kit::column_ui;
 use layout::CENTER_MIN;
 use layout::EXPLAIN_MIN;
@@ -496,18 +497,16 @@ impl super::ReviewApp {
 
     /// The same hover record the frame stores after a pointer hit in the code view.
     fn hover_hit_for(&self, hit: &super::IdentHit) -> super::text_view::HoverHit {
-        let (calls, references) = self.toolbar_offers(hit);
-        hover_hit(hit, (calls, references))
+        hover_hit(hit, self.toolbar_offers(hit))
     }
 
-    /// Call path for a function. References for one resolved symbol.
-    fn toolbar_offers(&self, hit: &super::IdentHit) -> (bool, bool) {
+    fn toolbar_offers(&self, hit: &super::IdentHit) -> ToolbarOffer {
         let Some(session) = &self.session else {
-            return (false, false);
+            return ToolbarOffer::default();
         };
         let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
         let Some(index) = session.index_for(pane) else {
-            return (false, false);
+            return ToolbarOffer::default();
         };
         let file = session.source_path(pane, &hit.file);
         toolbar_offers(index, file, hit)
@@ -605,10 +604,7 @@ pub(super) fn place_hover(
     }
 }
 
-pub(super) fn hover_hit(
-    hit: &super::IdentHit,
-    (calls, references): (bool, bool),
-) -> super::text_view::HoverHit {
+pub(super) fn hover_hit(hit: &super::IdentHit, offer: ToolbarOffer) -> super::text_view::HoverHit {
     super::text_view::HoverHit {
         name: hit.name.clone(),
         file: hit.file.clone(),
@@ -617,9 +613,7 @@ pub(super) fn hover_hit(
         end: hit.end,
         side: hit.side,
         token: hit.token,
-        toolbar_ok: calls || references,
-        calls,
-        references,
+        offer,
         column: hit.column,
         role: hit.role,
         explain: hit.explain,
@@ -630,18 +624,19 @@ pub(super) fn toolbar_offers(
     index: &crate::symbols::SymbolIndex,
     file: &str,
     hit: &super::IdentHit,
-) -> (bool, bool) {
+) -> ToolbarOffer {
     if let Some(text) = &hit.removed_line
         && hit
             .line
             .is_none_or(|line| index.line_text(file, line) != Some(text.as_str()))
     {
-        return (false, false);
+        return ToolbarOffer::default();
     }
-    (
-        index.shows_toolbar(&hit.name, file, hit.line, hit.column, hit.role),
-        index.offers_references(&hit.name, file, hit.line, hit.column, hit.role),
-    )
+    ToolbarOffer {
+        calls: index.shows_toolbar(&hit.name, file, hit.line, hit.column, hit.role),
+        references: index.offers_references(&hit.name, file, hit.line, hit.column, hit.role),
+        definition: hit.definition == crate::shell::LocalDefinition::Present,
+    }
 }
 
 pub(super) fn update_hover_toolbar(
@@ -665,7 +660,7 @@ pub(super) fn update_hover_toolbar(
     };
     *current = super::text_view::settle_hover(current.take(), pointer, hover_hit, drag, scroll);
     let toolbar = if matches!(drag, super::text_view::DragState::Dragging)
-        || current.as_ref().is_some_and(|hover| !hover.toolbar)
+        || current.as_ref().is_some_and(|hover| hover.offer.is_empty())
     {
         None
     } else {
@@ -673,10 +668,10 @@ pub(super) fn update_hover_toolbar(
     };
     *current = super::text_view::finish_hover(current.take(), pointer, toolbar, scroll);
     if let Some(hover) = current.as_ref() {
-        let state = if hover.toolbar {
-            super::text_view::ToolbarState::Open
-        } else {
+        let state = if hover.offer.is_empty() {
             super::text_view::ToolbarState::Closed
+        } else {
+            super::text_view::ToolbarState::Open
         };
         if super::text_view::toolbar_underline_name(Some(&hover.name), state).is_some() {
             let segment = super::text_view::anchored_underline(hover.token);
@@ -1845,11 +1840,11 @@ mod occurrence_hover_tests {
         assert_eq!(hit.line, Some(param_line));
         let hover_hit = app.hover_hit_for(&hit);
         assert!(
-            !hover_hit.calls,
+            !hover_hit.offer.calls,
             "a parameter does not open the call-path toolbar"
         );
         assert!(
-            hover_hit.references,
+            hover_hit.offer.references,
             "a parameter lists the places it is read or written"
         );
         app.hover = super::super::text_view::settle_hover(
@@ -1868,7 +1863,7 @@ mod occurrence_hover_tests {
         assert!(
             app.hover
                 .as_ref()
-                .is_some_and(|hover| hover.references && !hover.calls),
+                .is_some_and(|hover| hover.offer.references && !hover.offer.calls),
             "the parameter hover lists references and does not offer call path"
         );
 
@@ -2041,7 +2036,7 @@ mod occurrence_hover_tests {
             assert_eq!(hit.name, name);
             let hover = app.hover_hit_for(&hit);
             assert!(
-                hover.toolbar_ok && hover.references && !hover.calls,
+                hover.offer.definition && hover.offer.references && !hover.offer.calls,
                 "{name}"
             );
         }
