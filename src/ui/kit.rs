@@ -154,27 +154,25 @@ pub(super) fn internal_page(
         .id_salt(page.address())
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.add_space(36.);
-            ui.vertical_centered(|ui| {
-                let width = (ui.available_width() - 24.).clamp(1., 680.);
-                let layout = egui::Layout::top_down(egui::Align::Min);
-                ui.allocate_ui_with_layout(egui::vec2(width, 0.), layout, |ui| {
-                    ui.set_width(width);
-                    page_style(ui);
-                    ui.horizontal_wrapped(|ui| {
-                        icon(ui, page_icon(page), 34.);
-                        ui.heading(page.title());
-                    });
-                    egui::Frame::group(ui.style())
-                        .inner_margin(if width < 420. { 14. } else { 26. })
-                        .corner_radius(10.)
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            body(ui);
-                        });
-
-                    ui.add_space(20.);
+            // Split the page gutter between the outside of the card and its contents.
+            let (outer, inner) = match ui.available_width() {
+                width if width < 460. => (12, 14),
+                width if width < 1000. => (16, 15),
+                _ => (24, 23),
+            };
+            egui::Frame::NONE.inner_margin(outer).show(ui, |ui| {
+                page_style(ui);
+                ui.horizontal_wrapped(|ui| {
+                    icon(ui, page_icon(page), 34.);
+                    ui.heading(page.title());
                 });
+                egui::Frame::group(ui.style())
+                    .inner_margin(inner)
+                    .corner_radius(10.)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        body(ui);
+                    });
             });
         });
 }
@@ -211,6 +209,44 @@ mod tests {
     use super::clamped_u8;
     use super::floor_u32;
     use super::narrow_f32;
+
+    #[test]
+    fn internal_pages_use_the_tab_width_with_responsive_margins() {
+        use crate::shell::InternalPage;
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        for page in [InternalPage::Settings, InternalPage::GitHub] {
+            for width in [300., 900., 1600.] {
+                let mut margins = (0., 0.);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 800.),
+                    )),
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    let tab = ui.available_rect_before_wrap();
+                    super::internal_page(ui, page, |ui| {
+                        let body = ui.available_rect_before_wrap();
+                        margins = (body.left() - tab.left(), tab.right() - body.right());
+                    });
+                });
+                output.drop_without_applying_deltas();
+                let (left, right) = margins;
+                assert!(
+                    (left - right).abs() < 2.,
+                    "{page:?} unbalanced at {width}: {margins:?}"
+                );
+                let range = if width < 420. {
+                    20.0..=30.0
+                } else {
+                    32.0..=49.0
+                };
+                assert!(range.contains(&left), "{page:?} at {width}: {margins:?}");
+            }
+        }
+    }
 
     #[test]
     fn clamped_u8_bounds_and_rounds_channels() {
