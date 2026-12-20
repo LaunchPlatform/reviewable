@@ -22,6 +22,7 @@ struct Cell {
 impl Markdown {
     pub(super) fn parse(source: &str) -> Self {
         let mut doc = Self::default();
+        let mut cells = 0;
         let mut row = Vec::new();
         let mut images = Vec::new();
         let mut strike = false;
@@ -34,7 +35,14 @@ impl Markdown {
         ) {
             match event {
                 Event::Start(Tag::Table(columns)) => {
-                    doc.blocks.push(Block::Table(columns, Vec::new()))
+                    doc.blocks.push(Block::Table(columns, Vec::new()));
+                }
+                // Sparse rows expand into many empty cells. Keep work per frame bounded.
+                Event::Start(Tag::TableCell) => {
+                    cells += 1;
+                    if cells > 1024 {
+                        return Self::plain(source);
+                    }
                 }
                 Event::Start(Tag::TableHead) => header = true,
                 Event::End(TagEnd::TableCell) => row.push(Cell {
@@ -64,15 +72,7 @@ impl Markdown {
                 Event::Start(Tag::CodeBlock(_)) => code = true,
                 Event::Start(Tag::Item) => line.push(egui::RichText::new("• ")),
                 Event::TaskListMarker(done) => {
-                    line.pop();
-                    if let Some((icon, font)) =
-                        crate::ui::kit::phosphor_icon(if done { "check" } else { "square" })
-                    {
-                        line.push(egui::RichText::new(icon.to_string()).font(font));
-                        line.push(egui::RichText::new(" "));
-                    } else {
-                        line.push(egui::RichText::new(if done { "[x] " } else { "[ ] " }));
-                    }
+                    task_marker(&mut line, if done { "check" } else { "square" })
                 }
                 Event::Code(text) => line.push(egui::RichText::new(text).code()),
                 Event::Text(text) => {
@@ -120,6 +120,19 @@ impl Markdown {
         doc
     }
 
+    fn plain(source: &str) -> Self {
+        Self {
+            blocks: vec![Block::Line(Cell {
+                spans: vec![
+                    egui::RichText::new("Large table shown as plain text.\n").weak(),
+                    egui::RichText::new(source).monospace(),
+                ],
+                images: Vec::new(),
+            })],
+            sources: Vec::new(),
+        }
+    }
+
     pub(super) fn show(&self, ui: &mut egui::Ui, images: &Images) {
         if self.blocks.is_empty() {
             ui.weak("No description provided.");
@@ -152,10 +165,14 @@ impl Markdown {
                                                 Alignment::Center => egui::Align::Center,
                                                 _ => egui::Align::Min,
                                             };
-                                            ui.vertical(|ui| {
-                                                ui.set_width(width);
-                                                self.cell(ui, cell, images, align);
-                                            });
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(width, 0.),
+                                                egui::Layout::top_down(align),
+                                                |ui| {
+                                                    ui.set_width(width);
+                                                    self.cell(ui, cell, images, align);
+                                                },
+                                            );
                                         }
                                     });
                                 });
@@ -185,5 +202,19 @@ impl Markdown {
                 ui.add(egui::Image::new(texture).max_width(ui.available_width()));
             }
         }
+    }
+}
+
+fn task_marker(line: &mut Vec<egui::RichText>, name: &str) {
+    line.pop();
+    if let Some((icon, font)) = crate::ui::kit::phosphor_icon(name) {
+        line.push(egui::RichText::new(icon.to_string()).font(font));
+        line.push(egui::RichText::new(" "));
+    } else {
+        line.push(egui::RichText::new(if name == "check" {
+            "[x] "
+        } else {
+            "[ ] "
+        }));
     }
 }

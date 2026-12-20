@@ -1183,6 +1183,9 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
     } else if p.status.is_open() && (d.review.id.is_some() || review_expanded(ui, s)) {
         review_panel(ui, s, d, event);
     }
+    if d.images_truncated() {
+        ui.weak("Only the first 12 HTTPS images are eligible to load.");
+    }
     if s.images.blocked(d) {
         card(ui).inner_margin(12).show(ui, |ui| {
             ui.strong("External images blocked");

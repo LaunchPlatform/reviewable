@@ -503,6 +503,7 @@ impl State {
             if !self.writing {
                 self.worker = None;
             }
+            self.images = images::Images::default();
             self.details = None;
             self.pictures.stop();
             self.reset_page();
@@ -1365,6 +1366,10 @@ impl State {
     }
 
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
+        if event == Event::Close {
+            // A write can outlive its tab. Image permission cannot.
+            self.images = images::Images::default();
+        }
         if (self.writing && event != Event::CancelMerge) || self.blocked(&event) {
             return;
         }
@@ -1499,6 +1504,7 @@ impl State {
     #[cfg(feature = "storybook")]
     pub(super) fn preview(&mut self, event: Event, ctx: &egui::Context) {
         match event {
+            Event::AllowImages | Event::AllowRepoImages => self.images.preview_allowed(),
             Event::RetryReview | Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => {
                 *self = Self::sample();
             }
@@ -1722,7 +1728,7 @@ impl State {
                     head: "807a981".into(),
                 }),
                 body: Markdown::parse(
-                    "## Summary\nMove between changes without leaving the keyboard. The new shortcuts follow the same file order as the changed files pane.\n\n### What changed\n- Use `J` and `K` to move between hunks.\n- Continue into the next file at the last hunk.\n- Keep the active hunk visible in the minimap.\n\n| Keys | Action |\n| --- | --- |\n| J / K | Next or previous change |\n\n![Screenshot](https://example.org/demo.png)\n\n### Testing\n- [x] Unit tests pass locally\n- [x] Checked unified and split diffs",
+                    "## Summary\nMove between changes without leaving the keyboard. The new shortcuts follow the same file order as the changed files pane.\n\n### What changed\n- Use `J` and `K` to move between hunks.\n- Continue into the next file at the last hunk.\n- Keep the active hunk visible in the minimap.\n\n### Testing\n- [x] Unit tests pass locally\n- [x] Checked unified and split diffs",
                 ),
                 created: "2h ago".into(),
                 labels: vec!["enhancement".into(), "navigation".into()],
@@ -1746,6 +1752,17 @@ impl State {
             ..Self::default()
         }
     }
+    pub(super) fn markdown_sample() -> Self {
+        let mut s = Self::sample();
+        s.list[0].identity = Self::pending_sample().list[0].identity.take();
+        if let Some(details) = &mut s.details {
+            details.body = Markdown::parse(
+                "| Keys | Action |\n| --- | --- |\n| J / K | Next or previous change |\n\n![Screenshot](https://example.org/demo.png)\n\n",
+            );
+        }
+        s
+    }
+
     pub(super) fn pending_sample() -> Self {
         let mut s = Self::sample();
         s.list[0].identity = Some(crate::settings::PrAuthor {

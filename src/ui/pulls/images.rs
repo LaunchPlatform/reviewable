@@ -36,6 +36,7 @@ impl Source {
         let github = matches!(
             host.to_ascii_lowercase().as_str(),
             "raw.githubusercontent.com"
+                | "user-attachments.githubusercontent.com"
                 | "user-images.githubusercontent.com"
                 | "private-user-images.githubusercontent.com"
                 | "avatars.githubusercontent.com"
@@ -154,6 +155,11 @@ pub(super) struct Images {
 }
 
 impl Images {
+    #[cfg(feature = "storybook")]
+    pub(super) fn preview_allowed(&mut self) {
+        self.allowed = true;
+    }
+
     pub(super) fn texture(&self, src: &Source) -> Option<&egui::TextureHandle> {
         self.loaded.get(src)?.as_ref()
     }
@@ -163,20 +169,12 @@ impl Images {
     }
 
     fn next<'a>(&self, details: &'a Details) -> Option<&'a Source> {
-        if self.loaded.len() >= 12 {
-            return None;
-        }
         details
             .sources()
             .find(|src| (self.allowed || !src.external) && !self.loaded.contains_key(*src))
     }
 
-    fn poll(&mut self, ctx: &egui::Context, details: &Details, allowed: bool) {
-        if self.allowed && !allowed {
-            self.pending = None;
-            self.loaded.retain(|src, _| !src.external);
-        }
-        self.allowed = allowed;
+    fn poll(&mut self, ctx: &egui::Context, details: &Details) {
         if let Some(Ok((src, image))) = Worker::poll(&mut self.pending) {
             self.loaded.insert(
                 src,
@@ -195,8 +193,18 @@ impl Images {
     }
 }
 
+const MAX_IMAGES: usize = 12;
+
 impl Details {
+    pub(super) fn images_truncated(&self) -> bool {
+        self.all_sources().nth(MAX_IMAGES).is_some()
+    }
+
     fn sources(&self) -> impl Iterator<Item = &Source> {
+        self.all_sources().take(MAX_IMAGES)
+    }
+
+    fn all_sources(&self) -> impl Iterator<Item = &Source> {
         std::iter::once(&self.body)
             .chain(self.comments.iter().map(|(_, _, body)| body))
             .flat_map(|body| body.sources.iter())
@@ -218,8 +226,11 @@ impl State {
         number: u64,
         repos: &[crate::settings::ImageRepo],
     ) {
-        if self.number() != Some(number)
-            || self.pending_review.is_some()
+        if self.number() != Some(number) {
+            self.images = Images::default();
+            return;
+        }
+        if self.pending_review.is_some()
             || self.visit.pending.is_some()
             || self.file.is_some()
             || self.commit.is_some()
@@ -231,7 +242,12 @@ impl State {
         }
         if let Some(d) = &self.details {
             let allowed = self.images.once || self.image_repo().is_some_and(|r| repos.contains(&r));
-            self.images.poll(ctx, d, allowed);
+            if self.images.allowed && !allowed {
+                self.images.pending = None;
+                self.images.loaded.retain(|src, _| !src.external);
+            }
+            self.images.allowed = allowed;
+            self.images.poll(ctx, d);
         }
     }
 }
@@ -255,17 +271,25 @@ mod tests {
             std::path::Path::new("."),
         );
         assert!(state.images.once);
-        state.end_visit();
+        state.writing = true;
+        state.handle(
+            Event::Close,
+            &egui::Context::default(),
+            std::path::Path::new("."),
+        );
+        assert!(state.writing);
         assert!(!state.images.once);
         assert!(state.images.next(state.details.as_ref().unwrap()).is_none());
     }
 
     #[test]
     fn github_media_and_external_hosts_are_distinct() {
-        let mut d = Details::default();
-        d.body = Markdown::parse(
-            "![a](https://raw.githubusercontent.com.example.org/a) ![b](https://github.com/user-attachments/assets/123)",
-        );
+        let d = Details {
+            body: Markdown::parse(
+                "![a](https://raw.githubusercontent.com.example.org/a) ![b](https://github.com/user-attachments/assets/123)",
+            ),
+            ..Details::default()
+        };
         let mut images = Images::default();
         assert_eq!(images.next(&d).unwrap().uri.host(), Some("github.com"));
         images.allowed = true;
@@ -292,6 +316,51 @@ mod tests {
         ] {
             assert!(!public(address.parse().unwrap()));
         }
+    }
+
+    #[test]
+    fn permission_and_downloads_share_the_same_image_limit() {
+        let mut d = Details {
+            body: Markdown::parse(&"![a](https://raw.githubusercontent.com/a) ".repeat(MAX_IMAGES)),
+            ..Details::default()
+        };
+        d.comments.push((
+            String::new(),
+            String::new(),
+            Markdown::parse("![b](https://example.org/b)"),
+        ));
+        assert!(d.images_truncated());
+        assert!(!Images::default().blocked(&d));
+    }
+
+    #[test]
+    fn repo_permission_requires_the_same_id_and_clears_on_revocation() {
+        let mut state = State::markdown_sample();
+        let ctx = egui::Context::default();
+        let repo = state.image_repo().unwrap();
+        let n = state.number().unwrap();
+        let src = state
+            .details
+            .as_ref()
+            .unwrap()
+            .sources()
+            .next()
+            .unwrap()
+            .clone();
+        state.images.loaded.insert(src, None);
+        state.poll_images(&ctx, n, std::slice::from_ref(&repo));
+        assert!(state.images.allowed);
+        state.poll_images(
+            &ctx,
+            n,
+            &[crate::settings::ImageRepo {
+                id: "other".into(),
+                ..repo
+            }],
+        );
+        assert!(!state.images.allowed);
+        assert!(state.images.loaded.is_empty());
+        assert!(state.images.pending.is_none());
     }
 
     #[test]

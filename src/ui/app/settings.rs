@@ -510,6 +510,25 @@ mod tests {
     }
 
     #[test]
+    fn remembered_image_repos_persist_until_revoked() {
+        let mut app = ReviewApp::new(None);
+        app.pulls = crate::ui::pulls::State::markdown_sample();
+        let repo = app.pulls.image_repo().unwrap();
+        for _ in 0..2 {
+            app.apply(crate::ui::Cmd::PullRequest(
+                crate::ui::pulls::Event::AllowRepoImages,
+            ));
+        }
+        let reload = |app: &ReviewApp| {
+            let json = serde_json::to_string(app.preferences.settings()).unwrap();
+            crate::settings::parse_settings(&json).unwrap().image_repos
+        };
+        assert_eq!(reload(&app), [repo]);
+        app.apply_settings_event(crate::ui::settings::SettingsEvent::RevokeImages(0));
+        assert!(reload(&app).is_empty());
+    }
+
+    #[test]
     fn remembered_authors_persist_until_revoked() {
         let mut app = ReviewApp::new(None);
         let author = crate::settings::PrAuthor {
