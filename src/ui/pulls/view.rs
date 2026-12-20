@@ -330,9 +330,26 @@ fn list(ui: &mut Ui, s: &State) -> Option<Event> {
     event
 }
 
+fn changes_rect(lower: egui::Rect) -> egui::Rect {
+    // Keep room for both hunk labels at the narrowest sidebar width.
+    let horizontal = ((lower.width() - 176.) * 0.5).clamp(2., 6.);
+    lower.shrink2(egui::vec2(horizontal, 4.))
+}
+
 fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
+    let changes = s.changes();
+    // Commit requests have an empty placeholder until the comparison arrives.
+    if s.worker.is_some() && changes.is_none_or(|c| s.commit.is_some() && c.files.is_empty()) {
+        if s.current().is_some() && s.progress_visible() {
+            ui.horizontal(|ui| {
+                crate::ui::progress::paint_spinner(ui, 14.);
+                ui.weak("Loading changed files…");
+            });
+        }
+        return None;
+    }
+    let c = changes?;
     let mut action = None;
-    let c = s.changes()?;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 22.));
     commits::paint_changes_heading(ui, rect, &c.files, &font);
@@ -385,7 +402,7 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
                 Event::File(i)
             });
         }
-        if c.files.is_empty() && s.worker.is_none() {
+        if c.files.is_empty() {
             ui.weak("No changed files.");
         }
     });
@@ -432,7 +449,7 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
     if let Some(ratio) = commits::split_handle(ui, area, divider, ratio) {
         event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
-    kit::column_ui(ui, lower, "review-changes", |ui| {
+    kit::column_ui(ui, changes_rect(lower), "review-changes", |ui| {
         if let Some(action) = changed(ui, s) {
             event = Some(SidebarEvent::PullRequest(action));
         }
@@ -485,7 +502,7 @@ pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Sideba
     if let Some(ratio) = commits::split_handle(ui, area, divider, ratio) {
         event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
-    kit::column_ui(ui, lower, "pull-lower", |ui| {
+    kit::column_ui(ui, changes_rect(lower), "pull-lower", |ui| {
         if let Some(action) = changed(ui, s) {
             event = Some(SidebarEvent::PullRequest(action));
         }
@@ -1545,6 +1562,70 @@ mod tests {
         let result = std::mem::take(&mut out.shapes);
         out.drop_without_applying_deltas();
         result
+    }
+
+    #[test]
+    fn changed_files_column_shows_delayed_progress_until_details_arrive() {
+        let mut state = State::sample();
+        let details = state.details.take();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        state.worker = Some(crate::ui::worker::Worker::fixture(
+            std::sync::Arc::default(),
+            rx,
+        ));
+        let paint = |s: &State| {
+            shapes(|ui| {
+                column(ui, s, 0.5);
+            })
+        };
+        let loading = |row: &egui::epaint::ClippedShape| {
+            matches!(&row.shape, egui::Shape::Text(t)
+                if t.galley.text() == "Loading changed files…" && t.pos.y > 400.)
+        };
+        // Font setup on the first frame can take longer than the reveal delay.
+        state.started = std::time::Instant::now().checked_add(std::time::Duration::from_secs(60));
+        assert!(!paint(&state).iter().any(loading));
+
+        state.started = std::time::Instant::now().checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY);
+        let pending = paint(&state);
+        assert!(
+            pending.iter().any(loading),
+            "missing changed files progress"
+        );
+        assert!(
+            pending.iter().any(|row| matches!(&row.shape,
+            egui::Shape::Path(path) if path.points.iter().any(|point| point.y > 400.))),
+            "missing spinner in the lower pane"
+        );
+
+        // A commit request starts with an empty placeholder.
+        state.commit = Some((
+            super::CommitSelection::One {
+                oid: "f0f0abc".into(),
+            },
+            super::super::Changes::default(),
+        ));
+        assert!(paint(&state).iter().any(loading));
+        state.commit = None;
+        let worker = state.worker.take();
+        assert!(!paint(&state).iter().any(loading));
+
+        // Cached files stay usable even if a refresh is still running.
+        state.worker = worker;
+        state.details = details;
+        let loaded = paint(&state);
+        assert!(!loaded.iter().any(loading));
+        assert!(loaded.iter().any(|row| matches!(&row.shape,
+            egui::Shape::Text(t) if t.galley.text().starts_with("Changed files (2)") && t.pos.x >= 6.)),
+            "missing inset changed files heading");
+
+        // Posting a comment on a loaded, empty PR must not imply a file download.
+        state.details = Some(Box::default());
+        state.writing = true;
+        let empty = paint(&state);
+        assert!(!empty.iter().any(loading));
+        assert!(empty.iter().any(|row| matches!(&row.shape,
+            egui::Shape::Text(t) if t.galley.text() == "No changed files.")));
     }
 
     #[test]
