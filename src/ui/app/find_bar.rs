@@ -399,7 +399,7 @@ impl crate::ui::ReviewApp {
         if self.internal_page().is_none() {
             self.search.shortcut(
                 ctx,
-                self.diff_mode,
+                self.painted_diff_mode(),
                 self.session.as_ref().map(|s| &s.center),
                 &mut self.code,
             );

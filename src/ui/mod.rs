@@ -100,14 +100,10 @@ pub struct ReviewApp {
     git_split_ratio: f32,
     explain_width: f32,
     split_ratio: f32,
-    /// Left-pane open amount while Unified and Split trade places.
-    split_reveal: text_view::SplitReveal,
     /// Instant scroll kept until the painted rows match `diff_mode`.
     deferred_layout_scroll: Option<ScrollRequest>,
     split_path: String,
-    split_divider: Option<egui::Rect>,
-    split_track: Option<egui::Rect>,
-    divider_drag: bool,
+
     left_handle_x: f32,
     explain_handle_x: Option<f32>,
     /// Character columns of a call expression the next jump should select.
@@ -722,7 +718,7 @@ struct ScopeCache {
 
 enum MinimapUpdate {
     Slow,
-    Done(minimap::MinimapData),
+    Done(minimap::MinimapData, Option<minimap::MinimapData>),
     Cancelled,
 }
 
@@ -734,6 +730,7 @@ struct DocumentMinimap {
     cancelled_doc: Option<MinimapSourceKey>,
     hunk_flash: Option<MinimapHunkFlash>,
     data: Option<minimap::MinimapData>,
+    alternate: Option<minimap::MinimapData>,
 }
 
 struct MinimapWait {
@@ -780,26 +777,25 @@ impl MinimapSourceKey {
         }
     }
 
-    fn same_source(&self, other: &Self) -> bool {
+    fn same_raster_inputs(&self, other: &Self) -> bool {
         match (self, other) {
             (
                 Self::Diff {
                     parsed: p1,
-                    layout: l1,
+                    layout: _,
                     new_side: n1,
                     old_side: o1,
                     shade: s1,
                 },
                 Self::Diff {
                     parsed: p2,
-                    layout: l2,
+                    layout: _,
                     new_side: n2,
                     old_side: o2,
                     shade: s2,
                 },
             ) => {
                 std::sync::Arc::ptr_eq(p1, p2)
-                    && l1 == l2
                     && Self::opt_ptr_eq(n1.as_ref(), n2.as_ref())
                     && Self::opt_ptr_eq(o1.as_ref(), o2.as_ref())
                     && s1 == s2
@@ -1076,6 +1072,8 @@ struct DiffCache {
     unified: crate::diff::UnifiedModel,
     mapped_unified: viewer::MappedRows,
     mapped_split: viewer::MappedRows,
+    /// Ordered split indices of rows retained by the unified review side.
+    unified_to_split: Vec<usize>,
 }
 
 impl DiffCache {
@@ -1097,6 +1095,12 @@ impl DiffCache {
             unified,
             mapped_unified,
             mapped_split,
+            unified_to_split: parsed
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| row.right_kind.map(|_| i))
+                .collect(),
         }
     }
 }
@@ -1463,6 +1467,9 @@ enum PendingMinimapScroll {
 
 #[derive(Default)]
 struct CodeState {
+    split_divider: Option<egui::Rect>,
+    split_track: Option<egui::Rect>,
+    divider_drag: bool,
     deletion_selection: Option<CodeSelection>,
     selection: Option<CodeSelection>,
     focused: bool,
@@ -1481,12 +1488,11 @@ struct CodeState {
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
     viewer_layout: Option<CachedViewerLayout>,
+    alternate_layout: Option<CachedViewerLayout>,
     minimap: DocumentMinimap,
     minimap_textures: minimap::MinimapTextureCache,
     pending_minimap_scroll: Option<PendingMinimapScroll>,
-    /// Animated split width for this frame. `None` follows the layout being
-    /// painted, so a direct `paint_center` call draws the resting panes.
-    split_reveal: Option<f32>,
+    split_reveal: text_view::SplitReveal,
     /// Pinned scope stacks from the last frame. A wheel over either still scrolls the code.
     /// Index 0 is the only stack, or the left split pane. Index 1 is the right pane.
     sticky_rects: [Option<egui::Rect>; 2],

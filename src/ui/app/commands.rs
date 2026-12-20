@@ -356,6 +356,21 @@ impl crate::ui::ReviewApp {
         side: Option<u8>,
         index: Option<usize>,
     ) {
+        // A minimap click during closing comes from painted split rows,
+        // while screen_scroll expects the final unified range.
+        let (row, end_row) = if self.painted_diff_mode() != self.diff_mode
+            && let Some(crate::ui::Center::Diff { cache, .. }) =
+                self.session.as_ref().map(|s| &s.center)
+            && let Some(mark) = index.and_then(|i| cache.hunk_marks.get(i))
+        {
+            let layout = crate::diff::DiffLayout::Unified;
+            (
+                crate::diff::hunk_scroll_row(mark, layout),
+                crate::diff::hunk_scroll_end_row(mark, layout),
+            )
+        } else {
+            (row, end_row)
+        };
         self.apply_reveal_hunk(
             line,
             (row, end_row),
@@ -579,6 +594,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_scroll_to_row(&mut self, row: u32) {
+        self.deferred_layout_scroll = None;
         self.jump = None;
         self.jump_span = None;
         self.code.pending_minimap_scroll = Some(crate::ui::PendingMinimapScroll::Row(row));
@@ -617,6 +633,7 @@ impl crate::ui::ReviewApp {
     }
 
     fn apply_scrub_minimap(&mut self, fraction: f32) {
+        self.deferred_layout_scroll = None;
         self.jump = None;
         self.jump_span = None;
         self.code.pending_minimap_scroll = Some(crate::ui::PendingMinimapScroll::Fraction(

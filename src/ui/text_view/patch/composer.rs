@@ -168,6 +168,9 @@ impl PatchState {
                             .flatten()
                             .any(|r| r.contains(pos))
                 });
+        let mut ratio = self.ratio.unwrap_or(0.5);
+        self.code.handle_divider(input, &mut ratio);
+        self.ratio = ((ratio - 0.5).abs() > f32::EPSILON).then_some(ratio);
         let open = super::super::input::SelectionInput {
             code: &mut self.code,
             gutter: &mut self.gutter,

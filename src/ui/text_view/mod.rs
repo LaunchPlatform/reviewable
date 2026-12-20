@@ -166,9 +166,6 @@ pub(super) struct PaintEnv<'a> {
     split_ratio: f32,
     /// `0.0` hides the left pane. `1.0` is the resting split. The open stops there.
     split_reveal: f32,
-    divider_drag: SplitDividerState,
-    divider: &'a mut Option<egui::Rect>,
-    track: &'a mut Option<egui::Rect>,
     find_hits: &'a [super::find::TextHit],
     find_active: Option<usize>,
     find_frame: &'a mut Option<PaneFrame>,
@@ -190,12 +187,6 @@ pub(super) struct PaintEnv<'a> {
     line_wrap: LineWrap,
     wrap: wrap::WrapPlan,
     metrics: crate::ui::appearance::CodeMetrics,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SplitDividerState {
-    Idle,
-    Dragging,
 }
 
 /// Chrome above the code rows.
@@ -222,9 +213,6 @@ pub(super) struct CenterPaint<'a> {
     pub(super) zen_level: Option<super::nav::NavLevel>,
     pub(super) code: &'a mut CodeState,
     pub(super) split_ratio: f32,
-    pub(super) divider_drag: SplitDividerState,
-    pub(super) divider: &'a mut Option<egui::Rect>,
-    pub(super) track: &'a mut Option<egui::Rect>,
     pub(super) cmds: &'a mut Vec<Cmd>,
     pub(super) tab_id: u64,
     pub(super) occurrence: Option<&'a str>,
@@ -461,25 +449,20 @@ fn paint_document(
     // The header can switch Unified / Split before this column returns.
     // Keep this frame on the layout already on screen. Later frames open the
     // left pane, or close it, while the scroll lands on the same row.
-    let (paint_mode, reveal) = painted_split(*view.mode, code.split_reveal);
+    let paint_mode = code.begin_layout(ui.ctx(), *view.mode);
+    let reveal = code.split_reveal.shown();
     if chrome != CenterChrome::Code {
         paint_center_header(ui, center, view.mode, chrome, view.note_count, cmds);
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
-    let source = super::MinimapSourceKey::for_document(
-        center,
-        highlights,
-        paint_mode,
-        super::appearance::Shade::current(ui),
-    );
-    code.minimap.sync(source, ui.ctx());
-    let (active_hunk_line, hunk_flash) = code.minimap.active_minimap_hunk_flash(ui.ctx());
+    let (active_hunk_line, hunk_flash) = code.prepare_minimap(ui, center, highlights, paint_mode);
     let zen_line = view.zen_line.filter(|_| {
         matches!(
             view.zen_level,
             Some(super::nav::NavLevel::Line | super::nav::NavLevel::Selection)
         )
     });
+    let scroll = view.scroll.or_else(|| code.layout_land(center, paint_mode));
     let mut env = PaintEnv {
         nav_hunk,
         code,
@@ -498,12 +481,9 @@ fn paint_document(
         pulse: view.pulse,
         nav_line_pulse: view.nav_line_pulse,
         nav_split_focus: view.nav_split_focus,
-        scroll: view.scroll,
+        scroll,
         split_ratio: view.split_ratio,
         split_reveal: reveal,
-        divider_drag: view.divider_drag,
-        divider: view.divider,
-        track: view.track,
         tab_id: view.tab_id,
         occurrence: view.occurrence,
         mark_pane: view.mark_pane,
@@ -538,25 +518,52 @@ fn paint_document(
         }
         _ => reviewed.map_or(&empty, |r| &r.scopes),
     };
-    paint_center_body(ui, (center, scopes, highlights), paint_mode, cmds, &mut env)
+    let hit = paint_center_body(ui, (center, scopes, highlights), paint_mode, cmds, &mut env);
+    search.finish(ui, code);
+    hit
 }
 
-/// Layout to paint, and how far the left pane is open.
-///
-/// `stored` of `None` is the resting width for `draw_mode`. A stored value
-/// keeps the split rows on screen while the left pane shrinks away.
-fn painted_split(draw_mode: DiffMode, stored: Option<f32>) -> (DiffMode, f32) {
-    let reveal = stored.unwrap_or(if draw_mode == DiffMode::Split {
-        1.0
-    } else {
-        0.0
-    });
-    let mode = if draw_mode == DiffMode::Split || reveal > 0.0 {
-        DiffMode::Split
-    } else {
-        DiffMode::Unified
-    };
-    (mode, reveal)
+impl CodeState {
+    fn prepare_minimap(
+        &mut self,
+        ui: &egui::Ui,
+        center: &Center,
+        highlights: Option<&FileHighlights>,
+        paint_mode: DiffMode,
+    ) -> (u32, f32) {
+        let source = super::MinimapSourceKey::for_document(
+            center,
+            highlights,
+            paint_mode,
+            super::appearance::Shade::current(ui),
+        );
+        self.minimap.sync(source, ui.ctx());
+        self.minimap.active_minimap_hunk_flash(ui.ctx())
+    }
+
+    pub(in crate::ui) fn painted_mode(&self, target: DiffMode) -> DiffMode {
+        if target == DiffMode::Split || self.split_reveal.shown() > 0.0 {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        }
+    }
+
+    /// Shared by input preparation and paint. Sampling twice at the same
+    /// timestamp is idempotent. Header clicks take effect next frame.
+    pub(in crate::ui) fn begin_layout(
+        &mut self,
+        ctx: &egui::Context,
+        target: DiffMode,
+    ) -> DiffMode {
+        let now = ctx.input(|i| i.time);
+        self.split_reveal
+            .advance(now, if target == DiffMode::Split { 1. } else { 0. });
+        if self.split_reveal.moving(now) {
+            ctx.request_repaint();
+        }
+        self.painted_mode(target)
+    }
 }
 
 /// A new file or layout starts with a clear selection and no leftover mini-map scroll.
@@ -573,6 +580,10 @@ fn reset_code_for_view(code: &mut CodeState, drawn: String, open_deletion: &mut 
     code.view_key = drawn;
     code.selection = None;
     code.focused = false;
+    code.geoms.clear();
+    code.split_divider = None;
+    code.split_track = None;
+    code.divider_drag = false;
     code.deletion_marks.clear();
     code.pending_minimap_scroll = None;
     *open_deletion = None;
@@ -591,8 +602,8 @@ fn update_diff_viewport(
     env: &mut PaintEnv<'_>,
 ) {
     let Some(viewport) = viewport else {
-        *env.track = None;
-        *env.divider = None;
+        env.code.split_track = None;
+        env.code.split_divider = None;
         return;
     };
     if diff_layout == crate::diff::DiffLayout::Split {
@@ -607,10 +618,10 @@ fn update_diff_viewport(
             egui::pos2(x + SPLIT_DIVIDER_HALF_W, viewport.bottom()),
         )
         .intersect(viewport);
-        *env.track = Some(viewport);
-        let dragging = env.divider_drag == SplitDividerState::Dragging;
+        env.code.split_track = Some(viewport);
+        let dragging = env.code.divider_drag;
         let show_grip = columns.left >= DIVIDER_MIN_LEFT || dragging;
-        *env.divider = show_grip.then_some(divider_rect);
+        env.code.split_divider = show_grip.then_some(divider_rect);
         if show_grip {
             paint_split_grip(ui, viewport, divider_rect, x, env);
         }
@@ -635,8 +646,8 @@ fn update_diff_viewport(
         }
     } else {
         *env.find_frame = Some(PaneFrame::unified(viewport));
-        *env.track = None;
-        *env.divider = None;
+        env.code.split_track = None;
+        env.code.split_divider = None;
     }
 }
 
@@ -647,7 +658,7 @@ fn paint_split_grip(
     x: f32,
     env: &PaintEnv<'_>,
 ) {
-    let dragging = env.divider_drag == SplitDividerState::Dragging;
+    let dragging = env.code.divider_drag;
     let hovered = !dragging
         && env.pointer.pos.is_some_and(|pos| {
             divider_rect.contains(pos) && env.hover_bar.is_none_or(|bar| !bar.contains(pos))
@@ -815,6 +826,7 @@ pub(super) struct DiffHighlights<'a> {
 }
 
 struct MinimapRailGeometry<'a> {
+    unified_to_split: Option<&'a [usize]>,
     map_rect: egui::Rect,
     reveal: f32,
     viewport: Option<egui::Rect>,
@@ -910,8 +922,7 @@ fn diff_code_rects<'a>(
     wrap::WrapLines<'a>,
 ) {
     let available = ui.available_rect_before_wrap();
-    let (full_rect, code_rect, map_rect) =
-        split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
+    let (full_rect, code_rect, map_rect) = diff_rail(available, env.split_reveal);
     let pane = wrap_pane_width(available, layout, code_rect.width());
     let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
     env.wrap = env.wrap.paint_in(code_rect.width());
@@ -1047,6 +1058,7 @@ pub(super) fn show_diff(
         paint_minimap_rail(
             ui,
             &MinimapRailGeometry {
+                unified_to_split: split.then_some(&cache.unified_to_split),
                 map_rect,
                 reveal: env.split_reveal,
                 viewport,
@@ -1281,6 +1293,7 @@ pub(super) fn show_file(
         paint_minimap_rail(
             ui,
             &MinimapRailGeometry {
+                unified_to_split: None,
                 map_rect,
                 reveal: 0.0,
                 viewport,
@@ -1294,6 +1307,14 @@ pub(super) fn show_file(
     }
     ui.advance_cursor_after_rect(full_rect);
     hit
+}
+
+fn diff_rail(available: egui::Rect, reveal: f32) -> (egui::Rect, egui::Rect, Option<egui::Rect>) {
+    // A narrow diff must not mount or unmount the rail partway through a move.
+    if available.width() < super::minimap::MIN_CODE_WIDTH + super::minimap::rail_width(1.) {
+        return (available, available, None);
+    }
+    split_code_and_minimap(available, super::minimap::rail_width(reveal))
 }
 
 fn split_code_and_minimap(
@@ -1339,14 +1360,48 @@ fn paint_minimap_rail(
             geom.total_rows,
             scroll_y + vp.height().max(1.0),
         );
-        super::minimap::MinimapViewport {
+        let current = super::minimap::MinimapViewport {
             top_frac,
             bottom_frac,
+        };
+        let Some(rows) = geom
+            .unified_to_split
+            .filter(|rows| !rows.is_empty() && geom.reveal < 1.)
+        else {
+            return current;
+        };
+        // The lens follows the same row anchor as the code and the same
+        // interpolation as the textures. Deletions occupy no unified rows.
+        let count = crate::count_f32(geom.total_rows);
+        let unified = crate::count_f32(rows.len());
+        let top = top_frac * count;
+        let anchor = rows.partition_point(|&r| crate::count_f32(r) < top.floor());
+        if let Some(other) = &env.code.alternate_layout
+            && other.key.kind == super::LayoutKind::Unified
+            && let Some(dest) = document::find_code_strip(&other.layout, anchor.min(rows.len() - 1))
+            && let Some(src) =
+                document::find_code_strip(geom.layout, super::kit::clamped_usize(top))
+        {
+            let y =
+                (dest.y + scroll_y - src.y).clamp(0., (other.layout.height - vp.height()).max(0.));
+            let fraction = |pos| code_row_fraction_at_y(&other.layout, rows.len(), pos);
+            return super::minimap::MinimapViewport {
+                top_frac: egui::lerp(fraction(y)..=top_frac, geom.reveal),
+                bottom_frac: egui::lerp(fraction(y + vp.height())..=bottom_frac, geom.reveal),
+            };
+        }
+        let span = ((bottom_frac - top_frac) * count / unified).min(1.);
+        let start = ((crate::count_f32(anchor) + top.fract()) / unified).min(1. - span);
+        super::minimap::MinimapViewport {
+            top_frac: egui::lerp(start..=top_frac, geom.reveal),
+            bottom_frac: egui::lerp((start + span)..=bottom_frac, geom.reveal),
         }
     });
     let props = super::minimap::MinimapProps {
         reveal: geom.reveal,
         data: env.code.minimap.data.as_ref(),
+        alternate: env.code.minimap.alternate.as_ref(),
+        unified_to_split: geom.unified_to_split,
         load_state: env.code.minimap.minimap_load_state(),
         viewport: minimap_vp,
         active_hunk_line: env.active_hunk_line,
@@ -1614,7 +1669,11 @@ impl SplitReveal {
                     target,
                     started: now,
                 };
-                self.shown = from;
+                self.shown = if (from - target).abs() <= f32::EPSILON {
+                    target
+                } else {
+                    from
+                };
             }
             RevealPhase::Tracking { .. } => {
                 self.shown = self.sample(now);
