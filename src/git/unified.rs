@@ -41,7 +41,25 @@ pub(super) fn diff_sides(
     if old == new {
         return Ok(identical_unified(&new));
     }
-    let input = gix::diff::blob::InternedInput::new(old.as_ref(), new.as_ref());
+    build_diff(&old, &new, context).map(cap_diff)
+}
+
+/// GitHub has already bounded each complete text blob. Avoid truncating the
+/// combined document when a large replacement contains both versions.
+pub(crate) fn full_file_diff(
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Result<String, GitError> {
+    let old = before.unwrap_or_default();
+    let new = after.unwrap_or_default();
+    if old == new {
+        return Ok(identical_unified(new));
+    }
+    build_diff(old, new, super::FULL_FILE_CONTEXT)
+}
+
+fn build_diff(old: &str, new: &str, context: u32) -> Result<String, GitError> {
+    let input = gix::diff::blob::InternedInput::new(old, new);
     let diff = gix::diff::blob::Diff::compute(gix::diff::blob::Algorithm::Histogram, &input);
     let changes: Vec<(Range<u32>, Range<u32>)> = diff
         .hunks()
@@ -49,7 +67,7 @@ pub(super) fn diff_sides(
         .collect();
     let before = side_lines(&input, DiffSide::Before);
     let after = side_lines(&input, DiffSide::After);
-    let text = cap_diff(emit_unified(&before, &after, &changes, context));
+    let text = emit_unified(&before, &after, &changes, context);
     // An empty body is a failed gitoxide diff, not "no changes". The caller
     // falls back to the git binary instead of painting a blank pane.
     if unified_has_text_line(&text) {

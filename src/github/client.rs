@@ -98,6 +98,24 @@ impl Repositories {
         let agent = &self.client.0;
         let base = format!("https://api.github.com/repos/{repo}");
         let response = match operation {
+            Operation::Sources(before, after) => {
+                let (owner, name) = repo.split_once('/').ok_or(Error::Invalid)?;
+                let query = "query($owner:String!, $name:String!, $before:String!, $after:String!, $old:Boolean!, $new:Boolean!) {
+                    repository(owner:$owner, name:$name) {
+                        before:object(expression:$before) @include(if:$old) { ... on Blob { text isBinary isTruncated } }
+                        after:object(expression:$after) @include(if:$new) { ... on Blob { text isBinary isTruncated } }
+                    }
+                }";
+                agent
+                    .post("https://api.github.com/graphql")
+                    .header("Authorization", auth)
+                    .send_json(serde_json::json!({
+                        "query": query,
+                        "variables": {"owner":owner,"name":name,
+                            "before":before.unwrap_or_default(),"after":after.unwrap_or_default(),
+                            "old":before.is_some(),"new":after.is_some()}
+                    }))
+            }
             Operation::Graph(query, number) => {
                 let (owner, name) = repo.split_once('/').ok_or(Error::Invalid)?;
                 let payload = serde_json::json!({
@@ -152,6 +170,7 @@ impl Repositories {
 #[derive(Clone, Copy)]
 pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
+    Sources(Option<&'a str>, Option<&'a str>),
     Files(&'a str, u32),
     Merge(u64, &'a str),
     Comment(u64, &'a str),

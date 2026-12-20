@@ -52,7 +52,7 @@ impl PatchState {
         if parsed.lines.is_empty() {
             self.clear_document();
             ui.monospace(path);
-            ui.weak("GitHub provided no text patch for this file.");
+            ui.weak(crate::diff::empty_diff_message(parsed).unwrap_or_default());
             return None;
         }
         self.sync_colors(ui.ctx(), *id, path, parsed);

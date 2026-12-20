@@ -318,8 +318,11 @@ pub(in crate::ui) fn show_change_rows(
         if shortened {
             response = response.on_hover_text(full_change_path(file));
         }
-        if response.clicked() {
-            picked = Some((file.path.clone(), super::text_view::ctrl_or_cmd(ui)));
+        if response.clicked() || response.middle_clicked() {
+            picked = Some((
+                file.path.clone(),
+                response.middle_clicked() || super::text_view::ctrl_or_cmd(ui),
+            ));
         }
     }
     picked

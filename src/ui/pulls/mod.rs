@@ -1,8 +1,10 @@
 //! Pull request workspace. Its remote patches never replace the local Git session.
+mod document;
 mod github;
 mod markdown;
 mod navigation;
 mod view;
+mod visit;
 
 use super::commits::{CommitClick, CommitSelection};
 use super::nav::NavKey;
@@ -32,8 +34,17 @@ struct Pull {
     commits: Vec<(String, String)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
+struct Revisions {
+    base: String,
+    head: String,
+    find_merge_base: bool,
+}
+
+#[derive(Clone, Default)]
 struct Changes {
+    revisions: Revisions,
+    recent: std::collections::VecDeque<usize>,
     compare_limit: bool,
     files: Vec<ChangedFile>,
     patches: Vec<Center>,
@@ -41,6 +52,7 @@ struct Changes {
 }
 
 impl Changes {
+    #[cfg(any(test, feature = "storybook"))]
     fn add_patch(&mut self, patch: &str) {
         let Some(file) = self.files.last_mut() else {
             return;
@@ -79,6 +91,7 @@ pub(super) enum Event {
     Anchor,
     Layout,
     File(usize),
+    FileTab(usize),
     Step(NavKey),
     Hunk(usize),
     Tab(Tab),
@@ -90,25 +103,12 @@ pub(super) enum Event {
     Close,
 }
 
-// Indices are valid only within one list generation. Refresh drops positions.
-#[derive(Clone, Default)]
-struct Position {
-    tab: Tab,
-    commit: Option<CommitSelection>,
-    cursor: usize,
-    file: Option<usize>,
-    hunk: Option<usize>,
-    split: bool,
-    ratio: Option<f32>,
-}
-
 #[derive(Default)]
 pub(super) struct State {
+    document: document::Load,
     pending_review: Option<Request>,
     approved_once: bool,
-    positions: HashMap<(u64, u64), Position>,
-    active_tab: Option<u64>,
-    pending_position: Option<Position>,
+    visit: visit::Visit,
     repo: String,
     list: Vec<Pull>,
     expanded: HashSet<u64>,
@@ -143,22 +143,44 @@ struct Pictures {
 }
 
 impl Pictures {
-    fn start(
-        &mut self,
-        ctx: &egui::Context,
-        repo: String,
-        number: u64,
-        api: Arc<crate::github::Repositories>,
-    ) {
+    fn stop(&mut self) {
+        self.worker = None;
+        self.pending = None;
+    }
+
+    fn start(&mut self, ctx: &egui::Context, author: &str, urls: &HashMap<String, String>) {
+        self.stop();
+        // The current author, reviewers and commenters fit within 201 slots.
+        if self.textures.len() + urls.len() > 256 {
+            let visible: HashSet<_> = urls.values().collect();
+            self.textures.retain(|url, _| visible.contains(url));
+        }
+        let mut missing: HashSet<_> = urls
+            .values()
+            .filter(|url| !self.textures.contains_key(*url))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let first = urls.get(author).and_then(|url| missing.take(url));
         let (send, receive) = std::sync::mpsc::channel();
         self.pending = Some(receive);
         let wake = ctx.clone();
         self.worker = Worker::start("pull-avatars", ctx.clone(), move |cancel| {
-            let _ = github::pictures(&api, &repo, number, cancel, |login, image| {
-                if send.send((login, image)).is_ok() {
+            for url in first.into_iter().chain(missing) {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(image) = crate::github::avatar::fetch(&url) {
+                    let size = [crate::idx(image.width()), crate::idx(image.height())];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &image);
+                    if send.send((url, image)).is_err() {
+                        break;
+                    }
                     wake.request_repaint();
                 }
-            });
+            }
         })
         .ok();
     }
@@ -166,9 +188,9 @@ impl Pictures {
     fn poll(&mut self, ctx: &egui::Context) {
         let _ = Worker::poll(&mut self.worker);
         if let Some(rx) = &self.pending {
-            for (login, image) in rx.try_iter() {
+            for (url, image) in rx.try_iter() {
                 self.textures.insert(
-                    login,
+                    url,
                     ctx.load_texture("PR avatar", image, egui::TextureOptions::LINEAR),
                 );
             }
@@ -193,74 +215,6 @@ impl State {
     pub(super) fn number(&self) -> Option<u64> {
         Some(self.current()?.number)
     }
-    pub(super) fn remember(&mut self, tab_id: u64) {
-        let Some(number) = self.number() else { return };
-        self.active_tab = Some(tab_id);
-        let viewer = self.viewer.get_mut();
-        self.positions.insert(
-            (tab_id, number),
-            Position {
-                tab: self.tab,
-                commit: self.commit.as_ref().map(|(selection, _)| selection.clone()),
-                cursor: self.cursor,
-                file: self.file,
-                hunk: self.hunk,
-                split: viewer.split,
-                ratio: viewer.ratio,
-            },
-        );
-    }
-
-    pub(super) fn restore(&mut self, tab_id: u64, n: u64, ctx: &egui::Context, root: &Path) {
-        if self.writing || (self.number() == Some(n) && self.active_tab == Some(tab_id)) {
-            return;
-        }
-        let Some(i) = self.list.iter().position(|p| p.number == n) else {
-            return;
-        };
-        self.end_visit();
-        let pos = self
-            .positions
-            .get(&(tab_id, n))
-            .cloned()
-            .unwrap_or_default();
-        if let Some(selection) = &pos.commit {
-            self.load_commit(i, selection.clone(), ctx);
-        } else {
-            self.handle(Event::Open(i), ctx, root);
-        }
-        self.cursor = pos.cursor;
-        self.active_tab = Some(tab_id);
-        self.confirm = false;
-        self.tab = pos.tab;
-        let viewer = self.viewer.get_mut();
-        viewer.split = pos.split;
-        viewer.ratio = pos.ratio;
-        self.pending_position = Some(pos);
-        self.restore_file();
-    }
-
-    fn restore_file(&mut self) {
-        if self.changes().is_none() || (self.commit.is_some() && self.worker.is_some()) {
-            return;
-        }
-        let Some(pos) = self.pending_position.take() else {
-            return;
-        };
-        if pos.commit.is_some() && pos.file.is_none() {
-            return;
-        }
-        self.file = pos
-            .file
-            .filter(|&i| self.changes().is_some_and(|c| i < c.files.len()));
-        self.hunk = pos.hunk.filter(|&h| {
-            self.changes()
-                .and_then(|c| c.hunks.get(h))
-                .is_some_and(|&(i, _)| self.file == Some(i))
-        });
-        self.viewer.get_mut().reveal = self.hunk.is_some();
-    }
-
     pub(super) fn visible(&self) -> bool {
         self.selected.is_some()
     }
@@ -306,6 +260,10 @@ impl State {
         if let Some(i) = next
             && let Some(&(file, _)) = changes.hunks.get(i)
         {
+            self.visit.requested_hunk = (key == NavKey::K
+                && self.file != Some(file)
+                && matches!(changes.patches.get(file), Some(Center::None)))
+            .then_some(usize::MAX);
             self.file = Some(file);
             self.hunk = Some(i);
             self.viewer.get_mut().reveal = true;
@@ -313,6 +271,8 @@ impl State {
     }
 
     fn select_file(&mut self, i: usize) {
+        self.visit.requested_hunk = None;
+        self.document = document::Load::default();
         self.hunk = self
             .changes()
             .and_then(|c| c.hunks.iter().position(|&(f, _)| f == i));
@@ -333,7 +293,6 @@ impl State {
                 .is_some_and(|key| grants.contains(key));
             if pull.trusted && !trusted {
                 self.cache.retain(|(n, _)| *n != pull.number);
-                self.positions.retain(|(_, n), _| *n != pull.number);
             }
             pull.trusted = trusted;
         }
@@ -346,10 +305,10 @@ impl State {
                 self.worker = None;
             }
             self.details = None;
-            self.pictures = Pictures::default();
+            self.pictures.stop();
             self.reset_page();
             self.selected = None;
-            self.active_tab = None;
+            self.visit.tab = None;
         }
     }
 
@@ -414,6 +373,16 @@ impl State {
         root: &Path,
         grants: &[crate::settings::PrAuthor],
     ) {
+        self.poll_review(ctx, root, grants);
+        self.poll_document(ctx);
+    }
+
+    fn poll_review(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        grants: &[crate::settings::PrAuthor],
+    ) {
         self.pictures.poll(ctx);
         let Some(reply) = Worker::poll(&mut self.worker) else {
             return;
@@ -446,6 +415,7 @@ impl State {
                         self.select_file(0);
                     }
                     self.restore_file();
+                    self.visit.changed = true;
                 }
             }
             Ok(Response::Closed) => {
@@ -465,7 +435,7 @@ impl State {
         }
     }
 
-    fn install_details(&mut self, ctx: &egui::Context, mut pull: Pull, details: Box<Details>) {
+    fn install_details(&mut self, ctx: &egui::Context, mut pull: Pull, mut details: Box<Details>) {
         let Some(index) = self.selected else { return };
         let prior = &self.list[index];
         if prior.number != pull.number {
@@ -473,19 +443,19 @@ impl State {
         }
         if prior.head != pull.head || prior.base_oid != pull.base_oid || prior.base != pull.base {
             // A force-push or retarget can reorder files, hunks and commit rows.
-            self.positions.retain(|(_, n), _| *n != pull.number);
+            self.visit.changed = true;
             self.reset_page();
             self.cursor = 0;
             self.anchor = None;
+        } else if let Some(previous) = &self.details {
+            // A file may have finished loading while metadata was being refreshed.
+            details.changes = Arc::clone(&previous.changes);
         }
-        let n = pull.number;
+        self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
         self.details = Some(details);
         self.restore_file();
-        if let Some(api) = self.repositories.clone() {
-            self.pictures.start(ctx, self.repo.clone(), n, api);
-        }
     }
 
     fn details_request(&self, index: usize) -> Request {
@@ -507,7 +477,7 @@ impl State {
         if self.approved_once {
             self.approved_once = false;
             self.details = None;
-            self.pictures = Pictures::default();
+            self.pictures.stop();
         }
     }
 
@@ -546,7 +516,7 @@ impl State {
             self.selected = Some(index);
             self.cursor = 0;
             self.anchor = None;
-            self.pictures = Pictures::default();
+            self.pictures.stop();
             let n = self.list[index].number;
             self.details = self
                 .cache
@@ -562,7 +532,9 @@ impl State {
     }
 
     fn reset_page(&mut self) {
-        self.pending_position = None;
+        self.document = document::Load::default();
+        self.visit.pending = None;
+        self.visit.requested_hunk = None;
         self.commit = None;
         self.file = None;
         self.hunk = None;
@@ -725,7 +697,7 @@ impl State {
                 viewer.split = !viewer.split;
                 viewer.reveal = true;
             }
-            Event::File(i) => self.select_file(i),
+            Event::File(i) | Event::FileTab(i) => self.select_file(i),
             Event::Step(key) => self.step(key),
             Event::Hunk(index) => {
                 self.hunk = Some(index);
@@ -764,7 +736,7 @@ impl State {
                 self.anchor = None;
                 self.reset_page();
                 self.details = None;
-                self.pictures = Pictures::default();
+                self.pictures.stop();
             }
         }
     }
@@ -1002,7 +974,7 @@ mod tests {
         assert_eq!(state.current().unwrap().title, "New title");
         assert_eq!(state.details.unwrap().comments.len(), 0);
         assert_eq!(state.hunk, None);
-        assert!(!state.positions.contains_key(&(5, 248)));
+        assert!(state.visit.changed);
     }
 
     #[test]
@@ -1114,13 +1086,14 @@ mod tests {
         assert!(s.worker.is_none() && s.pending_review.is_some());
         s.handle(Event::Commit(0, 1, super::CommitClick::Single), &ctx, root);
         assert!(s.worker.is_none() && s.changes().is_none());
+        let visit = s.snapshot().unwrap();
         s.remember(2);
         s.handle(Event::ReviewOnce, &ctx, root);
         assert!(s.worker.is_some() && s.pending_review.is_none());
         s.handle(Event::OpenTab(0), &ctx, root);
         assert!(s.worker.is_none() && s.pending_review.is_some());
         s.handle(Event::Close, &ctx, root);
-        s.restore(2, 248, &ctx, root);
+        s.restore(2, 248, &visit, &ctx, root);
         assert!(s.worker.is_none() && s.pending_review.is_some());
         assert!(s.zen(NavKey::L).is_none());
         assert_eq!(s.zen(NavKey::Escape), Some(Event::Back));
@@ -1150,6 +1123,63 @@ mod tests {
         assert_eq!(state.details.as_ref().map(|d| d.comments.len()), Some(1));
         assert!(state.worker.is_some());
     }
+    #[test]
+    fn restored_file_keeps_its_address_during_one_time_approval() {
+        let mut s = State::sample();
+        s.select_file(1);
+        let view = s.snapshot().unwrap();
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        let mut pending = State::pending_sample();
+        pending.restore(8, 248, &view, &ctx, root);
+        pending.handle(Event::ReviewOnce, &ctx, root);
+        assert_eq!(pending.snapshot().unwrap().path, "src/diff.rs");
+        pending.worker = None;
+        pending.details = State::sample().details;
+        pending.restore_file();
+        assert_eq!(pending.snapshot().unwrap().address, view.address);
+    }
+
+    #[test]
+    fn pr_file_visits_have_distinct_addresses_and_real_history() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(Event::Open(0)));
+        app.pulls.worker = None;
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        let first = app.tabs.active().view.clone();
+        // History inside a one-time review keeps the approval until we leave it.
+        app.pulls.list[0].trusted = false;
+        app.pulls.approved_once = true;
+        assert_eq!(first.path, "src/nav.rs");
+        assert!(first.address.contains("/pull/248/files/src/nav.rs"));
+        assert_eq!(crate::shell::tab_label(&first), "nav.rs diff");
+        app.apply(Cmd::PullRequest(Event::File(1)));
+        assert_ne!(app.tabs.active().view.address, first.address);
+        for (cmd, file) in [
+            (Cmd::Back, Some(0)),
+            (Cmd::Back, None),
+            (Cmd::Forward, Some(0)),
+            (Cmd::Forward, Some(1)),
+        ] {
+            app.apply(cmd);
+            app.poll_background(&ctx);
+            app.pulls.worker = None;
+            assert_eq!(app.pulls.file, file);
+            assert!(app.pulls.pending_review.is_none());
+        }
+    }
+
     #[test]
     fn two_tabs_for_one_pull_restore_independent_files_and_hunks() {
         use crate::ui::{Cmd, ReviewApp, fixtures};
@@ -1197,9 +1227,21 @@ mod tests {
         state.handle(Event::OpenTab(1), &ctx, root);
         assert_eq!(state.draft, "");
         state.handle(Event::Edit("Second draft".into()), &ctx, root);
-        state.restore(1, 248, &ctx, root);
+        state.restore(
+            1,
+            248,
+            &crate::shell::InternalPage::PullRequest(248).snapshot(),
+            &ctx,
+            root,
+        );
         assert_eq!(state.draft, "First draft");
-        state.restore(2, 249, &ctx, root);
+        state.restore(
+            2,
+            249,
+            &crate::shell::InternalPage::PullRequest(249).snapshot(),
+            &ctx,
+            root,
+        );
         assert_eq!(state.draft, "Second draft");
     }
 

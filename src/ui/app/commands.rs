@@ -249,7 +249,7 @@ impl crate::ui::ReviewApp {
                 .sync_trust(&self.preferences.settings().trusted_pr_authors);
         }
         let target = match event {
-            Event::OpenTab(_) => Some(TabTarget::NewTab),
+            Event::OpenTab(_) | Event::FileTab(_) => Some(TabTarget::NewTab),
             Event::Open(_)
             | Event::Tab(_)
             | Event::Commit(..)
@@ -259,18 +259,20 @@ impl crate::ui::ReviewApp {
         };
         if let (Some(ctx), Some(session)) = (self.repaint_ctx.get(), &self.session) {
             self.pulls.handle(event, ctx, &session.root);
+            let Some(dest) = self.pulls.snapshot() else {
+                return;
+            };
             if let Some(target) = target
-                && let Some(n) = self.pulls.number()
+                && (!self.tabs.active().view.same_place(&dest)
+                    || matches!(target, TabTarget::NewTab))
             {
-                let page = crate::shell::InternalPage::PullRequest(n);
-                if self.internal_page() != Some(page) || matches!(target, TabTarget::NewTab) {
-                    self.navigate(&page.snapshot(), target);
-                }
+                self.navigate(&dest, target);
             }
             if matches!(
                 self.internal_page(),
                 Some(crate::shell::InternalPage::PullRequest(_))
             ) {
+                self.tabs.active_mut().view = dest;
                 self.pulls.remember(self.tabs.active().id);
             }
         }

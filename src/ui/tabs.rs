@@ -120,9 +120,10 @@ fn restore_target_for(
     let scroll_to = (force_scroll && view.line > 0).then_some(view.line);
     let highlight_only = (scroll_to.is_none() && view.line > 0).then_some(view.line);
     match view.kind {
-        crate::shell::ViewKind::None | crate::shell::ViewKind::Internal(_) => {
-            super::app::RestoreTarget::None
-        }
+        crate::shell::ViewKind::None
+        | crate::shell::ViewKind::Internal(_)
+        | crate::shell::ViewKind::PullDiff(_)
+        | crate::shell::ViewKind::PullCommits(_) => super::app::RestoreTarget::None,
         crate::shell::ViewKind::Diff => {
             if let Some(line) = scroll_to {
                 match jump_load(JumpSource::Diff, &view.path, line, &view.name) {
@@ -205,6 +206,7 @@ impl super::ReviewApp {
             )
         };
         crate::shell::ViewSnapshot {
+            pull: None,
             endpoints,
             reference,
             path,
@@ -228,10 +230,7 @@ impl super::ReviewApp {
     }
 
     pub(super) fn internal_page(&self) -> Option<crate::shell::InternalPage> {
-        match self.tabs.active().view.kind {
-            crate::shell::ViewKind::Internal(page) => Some(page),
-            _ => None,
-        }
+        self.tabs.active().view.kind.workspace()
     }
 
     pub(super) fn sync_tab(&mut self) {
@@ -448,9 +447,7 @@ impl super::ReviewApp {
         target: TabTarget,
         jump_span: Option<(usize, usize)>,
     ) {
-        if matches!(dest.kind, crate::shell::ViewKind::Internal(_))
-            && self.pending_tabs_rollback.is_some()
-        {
+        if dest.kind.workspace().is_some() && self.pending_tabs_rollback.is_some() {
             self.cancel_view_load();
         }
         self.sync_tab();
@@ -505,7 +502,8 @@ impl super::ReviewApp {
             hunk_index: view.hunk_index,
             selection,
         };
-        if let crate::shell::ViewKind::Internal(page) = view.kind {
+        if let Some(page) = view.kind.workspace() {
+            self.pulls.detach();
             if page == crate::shell::InternalPage::Cli {
                 self.restore_cli_page();
             }

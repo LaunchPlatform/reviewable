@@ -1633,8 +1633,9 @@ impl super::ReviewApp {
                 self.pulls.set_wrap(self.line_wrap);
             }
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
-                self.pulls
-                    .restore(self.tabs.active().id, n, ctx, &session.root);
+                let tab = self.tabs.active_mut();
+                self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
+                self.pulls.update_visit(tab.id, &mut tab.view);
             } else if self.pulls.visible() {
                 // Preserve tab positions, but never route Zen keys to a hidden patch.
                 self.pulls

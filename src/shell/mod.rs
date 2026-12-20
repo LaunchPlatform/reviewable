@@ -8,6 +8,7 @@ mod notes;
 
 pub(crate) use history::DiffEndpoints;
 pub(crate) use history::InternalPage;
+pub(crate) use history::PullVisit;
 pub(crate) use history::ReferenceSource;
 pub(crate) use history::ReferenceTarget;
 pub(crate) use history::TabStrip;
@@ -148,6 +149,7 @@ mod tests {
 
     fn place(path: &str, line: u32) -> ViewSnapshot {
         ViewSnapshot {
+            pull: None,
             endpoints: None,
             reference: None,
             path: path.to_owned(),

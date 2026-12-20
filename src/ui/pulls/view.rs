@@ -351,10 +351,14 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     }
     ScrollArea::vertical().id_salt("pull-files").show(ui, |ui| {
         let selected = s.file.and_then(|i| c.files.get(i)).map(|f| f.path.as_str());
-        if let Some((path, _)) = sidebar::show_change_rows(ui, "pull", &c.files, selected)
+        if let Some((path, new_tab)) = sidebar::show_change_rows(ui, "pull", &c.files, selected)
             && let Some(i) = c.files.iter().position(|f| f.path == path)
         {
-            action = Some(Event::File(i));
+            action = Some(if new_tab {
+                Event::FileTab(i)
+            } else {
+                Event::File(i)
+            });
         }
         if c.files.is_empty() && s.worker.is_none() {
             ui.weak("No changed files.");
@@ -407,7 +411,9 @@ fn profile_link(ui: &mut Ui, login: &str) {
 
 fn avatar(ui: &mut Ui, s: &State, user: &str) {
     let size = egui::Vec2::splat(23.);
-    if let Some(texture) = s.pictures.textures.get(user) {
+    if let Some(url) = s.details.as_ref().and_then(|d| d.avatars.get(user))
+        && let Some(texture) = s.pictures.textures.get(url)
+    {
         ui.add(egui::Image::new((texture.id(), size)).corner_radius(12.));
         return;
     }
@@ -991,12 +997,62 @@ fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
     event
 }
 
+fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
+    let mut event = None;
+    if let Some(changes) = s.changes()
+        && let Some(center) = changes.patches.get(i)
+    {
+        if matches!(center, super::Center::None) {
+            if let Some(message) = &s.document.error {
+                ui.weak(message);
+                if ui.button("Retry").clicked() {
+                    event = Some(Event::File(i));
+                }
+            } else if s.document.visible() {
+                ui.weak("Loading full file…");
+            }
+            return event;
+        }
+        let local = s
+            .hunk
+            .and_then(|h| changes.hunks.get(h))
+            .map(|&(_, index)| index);
+        if let Some(target) = s.viewer.borrow_mut().show(ui, center, local) {
+            let start = changes.hunks.partition_point(|&(file, _)| file < i);
+            event = Some(Event::Hunk(start + target));
+        }
+    }
+    event
+}
+
 pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     let p = s.current()?;
     if s.pending_review.is_some() {
         return ScrollArea::vertical()
             .show(ui, |ui| review_prompt(ui, s, p))
             .inner;
+    }
+    if s.visit.pending.is_some() {
+        if let Some(Failure::Message(msg)) = &s.error {
+            ui.weak(msg);
+        } else if s.progress_visible() {
+            ui.weak("Loading full file…");
+        }
+        return None;
+    }
+    if let Some(i) = s.file {
+        return file_page(ui, s, i);
+    }
+    if s.commit.is_some() {
+        let back = ui.button("Back to commits").clicked();
+        if let Some(Failure::Message(msg)) = &s.error {
+            ui.colored_label(ui.visuals().error_fg_color, msg);
+        } else if s.worker.is_some() {
+            ui.weak("Loading commit changes…");
+        } else {
+            ui.weak("No changed files.");
+        }
+        return back.then_some(Event::Tab(Tab::Commits));
     }
     let mut event = None;
     ui.add_enabled_ui(!s.writing, |ui| {
@@ -1017,13 +1073,11 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                         .min_size(egui::vec2(0., 36.)),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if s.file.is_none() {
-                ui.painter().hline(
-                    tab.rect.x_range(),
-                    tab.rect.top() + 1.,
-                    egui::Stroke::new(2., ui.visuals().hyperlink_color),
-                );
-            }
+            ui.painter().hline(
+                tab.rect.x_range(),
+                tab.rect.top() + 1.,
+                egui::Stroke::new(2., ui.visuals().hyperlink_color),
+            );
             if tab.clicked() {
                 event = Some(Event::Tab(Tab::Overview));
             }
@@ -1039,32 +1093,6 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         });
         if let Some(Failure::Message(message)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
-        }
-        if s.commit.is_some() && s.file.is_none() {
-            if ui.button("Back to commits").clicked() {
-                event = Some(Event::Tab(Tab::Commits));
-            }
-            if s.worker.is_some() {
-                ui.weak("Loading commit changes…");
-            } else if s.error.is_none() {
-                ui.weak("No changed files.");
-            }
-            return;
-        }
-        if let Some(i) = s.file {
-            if let Some(changes) = s.changes()
-                && let Some(center) = changes.patches.get(i)
-            {
-                let local = s
-                    .hunk
-                    .and_then(|h| changes.hunks.get(h))
-                    .map(|&(_, index)| index);
-                if let Some(target) = s.viewer.borrow_mut().show(ui, center, local) {
-                    let start = changes.hunks.partition_point(|&(file, _)| file < i);
-                    event = Some(Event::Hunk(start + target));
-                }
-            }
-            return;
         }
         ScrollArea::vertical()
             .id_salt(("pull-page", s.generation))

@@ -69,6 +69,7 @@ pub(super) enum Response {
 
 #[derive(Default)]
 pub(super) struct Details {
+    pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
     pub comments: Vec<(String, String, Markdown)>,
     pub created: String,
@@ -191,15 +192,88 @@ fn pull(p: &Value) -> Option<Pull> {
     })
 }
 
+fn merge_base(data: &Value) -> Result<String, Failure> {
+    data["merge_base_commit"]["sha"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| message("GitHub did not return the merge base."))
+}
+
+fn unavailable(blob: &Value) -> Option<&'static str> {
+    if blob["isBinary"] == true {
+        Some("Binary file. No text diff.")
+    } else if blob["isTruncated"] != false || !blob["text"].is_string() {
+        Some("GitHub could not provide the complete file.")
+    } else {
+        None
+    }
+}
+
+pub(super) fn document(
+    api: &Repositories,
+    repo: &str,
+    mut revisions: super::Revisions,
+    file: &ChangedFile,
+    cancel: &AtomicBool,
+) -> Result<(super::Center, String), Failure> {
+    if revisions.find_merge_base {
+        // A PR compares the branch point with the head, not today's base tip.
+        let path = format!("compare/{}...{}", revisions.base, revisions.head);
+        revisions.base = merge_base(&api.request(repo, Operation::Files(&path, 1), cancel)?.data)?;
+    }
+    let paths = file.diff_paths();
+    let old = (file.status != "A").then(|| format!("{}:{}", revisions.base, paths.before));
+    let new = (file.status != "D").then(|| format!("{}:{}", revisions.head, paths.current));
+    let page = api.request(
+        repo,
+        Operation::Sources(old.as_deref(), new.as_deref()),
+        cancel,
+    )?;
+    let objects = &page.data["data"]["repository"];
+    let before = old.map(|_| &objects["before"]);
+    let after = new.map(|_| &objects["after"]);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(message("Cancelled"));
+    }
+    let parsed = if let Some(note) = before.into_iter().chain(after).find_map(unavailable) {
+        let mut parsed = crate::diff::parse_unified("");
+        parsed.note = Some(note.into());
+        parsed
+    } else {
+        let text = crate::git::full_file_diff(
+            before.and_then(|b| b["text"].as_str()),
+            after.and_then(|b| b["text"].as_str()),
+        )
+        .map_err(|err| message(&err.to_string()))?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(message("Cancelled"));
+        }
+        crate::diff::parse_unified(&text)
+    };
+    Ok((
+        super::Center::diff(file.path.clone(), parsed, super::DiffOrigin::GitHub),
+        revisions.base,
+    ))
+}
+
 fn changes(
     api: &Repositories,
     repo: &str,
     path: &str,
+    head: &str,
     cancel: &AtomicBool,
 ) -> Result<Changes, Failure> {
     let mut out = Changes::default();
+    head.clone_into(&mut out.revisions.head);
     for number in 1..=30 {
         let page = api.request(repo, Operation::Files(path, number), cancel)?;
+        if number == 1 {
+            if path.starts_with("compare/") {
+                out.revisions.base = merge_base(&page.data)?;
+            } else if path.starts_with("commits/") {
+                out.revisions.base = string(&page.data["parents"][0]["sha"]);
+            }
+        }
         let files = page.data.get("files").unwrap_or(&page.data);
         if !files.is_array() {
             return Err(message("Could not read changed files."));
@@ -227,7 +301,8 @@ fn changes(
                     removed: count("deletions"),
                 },
             });
-            out.add_patch(f["patch"].as_str().unwrap_or_default());
+            // The abbreviated API patch is useful only for initial navigation counts.
+            out.index_file(f["patch"].as_str());
         }
         // Compare paginates commits, with up to 300 changed files on page one only.
         if path.starts_with("compare/") {
@@ -276,12 +351,14 @@ pub(super) fn execute(
             api,
             &repo,
             &format!("compare/{base}...{head}"),
+            &head,
             cancel,
         )?)),
         Request::Commit(repo, sha) => Ok(Response::Commit(changes(
             api,
             &repo,
             &format!("commits/{sha}"),
+            &sha,
             cancel,
         )?)),
         Request::Merge(repo, revision) => {
@@ -311,50 +388,18 @@ pub(super) fn execute(
     }
 }
 
-/// Read avatar URLs separately so unavailable pictures never delay the review.
-pub(super) fn pictures(
-    api: &Repositories,
-    repo: &str,
-    number: u64,
-    cancel: &AtomicBool,
-    mut publish: impl FnMut(String, egui::ColorImage),
-) -> Result<(), Failure> {
-    let query = "query($owner:String!,$name:String!,$number:Int!){
-      repository(owner:$owner,name:$name){pullRequest(number:$number){
-        author{login avatarUrl}
-        comments(first:100){nodes{author{login avatarUrl}}}
-        latestReviews(first:100){nodes{author{login avatarUrl}}}
-      }}}";
-    let value = api
-        .request(repo, Operation::Graph(query, Some(number)), cancel)?
-        .data;
-    let pr = &value["data"]["repository"]["pullRequest"];
-    let mut seen = std::collections::HashSet::new();
-
-    for item in std::iter::once(pr)
+fn avatars(pr: &Value) -> std::collections::HashMap<String, String> {
+    std::iter::once(pr)
         .chain(items(&pr["latestReviews"]["nodes"]))
         .chain(items(&pr["comments"]["nodes"]))
-    {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let author = &item["author"];
-        let login = string(&author["login"]);
-        if !login.is_empty()
-            && seen.insert(login.clone())
-            && let Some(image) = crate::github::avatar::fetch(&string(&author["avatarUrl"]))
-        {
-            let size = [
-                usize::try_from(image.width()).expect("bounded width"),
-                usize::try_from(image.height()).expect("bounded height"),
-            ];
-            publish(
-                login,
-                egui::ColorImage::from_rgba_unmultiplied(size, &image),
-            );
-        }
-    }
-    Ok(())
+        .filter_map(|item| {
+            let author = &item["author"];
+            Some((
+                author["login"].as_str()?.to_owned(),
+                author["avatarUrl"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
 }
 
 fn date(value: &Value) -> String {
@@ -365,6 +410,20 @@ fn date(value: &Value) -> String {
         .to_owned()
 }
 
+const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
+      repository(owner:$owner,name:$name){pullRequest(number:$number){
+        body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner}
+        headRefOid headRefName baseRefName baseRefOid isDraft state
+        commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
+        labels(first:100){nodes{name}}
+        comments(first:100){nodes{author{login avatarUrl} createdAt body}}
+        latestReviews(first:100){nodes{author{login avatarUrl} state}}
+        latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
+          ... on CheckRun{name conclusion status}
+          ... on StatusContext{context state}
+        }}}}}}
+      }}}";
+
 fn details(
     api: &Repositories,
     repo: &str,
@@ -373,20 +432,7 @@ fn details(
     author: Option<&crate::settings::PrAuthor>,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
-    let query = "query($owner:String!,$name:String!,$number:Int!){
-      repository(owner:$owner,name:$name){pullRequest(number:$number){
-        body createdAt mergeable mergeStateStatus number title author{login ... on User{id}} repository{id nameWithOwner}
-        headRefOid headRefName baseRefName baseRefOid isDraft state
-        commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
-        labels(first:100){nodes{name}}
-        comments(first:100){nodes{author{login} createdAt body}}
-        latestReviews(first:100){nodes{author{login} state}}
-        latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
-          ... on CheckRun{name conclusion status}
-          ... on StatusContext{context state}
-        }}}}}}
-      }}}";
-    let page = api.request(repo, Operation::Graph(query, Some(n)), cancel)?;
+    let page = api.request(repo, Operation::Graph(DETAILS, Some(n)), cancel)?;
     let v = &page.data["data"]["repository"]["pullRequest"];
     if !v.is_object() {
         return Err(message("Pull request unavailable."));
@@ -404,6 +450,7 @@ fn details(
     }
     let rollup = &v["latest"]["nodes"][0]["commit"]["statusCheckRollup"];
     let details = Details {
+        avatars: avatars(v),
         body: Markdown::parse(&string(&v["body"])),
         created: date(&v["createdAt"]),
         labels: items(&v["labels"]["nodes"])
@@ -449,7 +496,15 @@ fn details(
                 diff.changes
             }
             _ => {
-                let files = changes(api, repo, &format!("pulls/{n}/files"), cancel)?;
+                let mut files = changes(
+                    api,
+                    repo,
+                    &format!("pulls/{n}/files"),
+                    &current.head,
+                    cancel,
+                )?;
+                files.revisions.base.clone_from(&current.base_oid);
+                files.revisions.find_merge_base = true;
                 // REST paginates by mutable PR number. Never cache pages across a push.
                 let verify = "query($owner:String!,$name:String!,$number:Int!){
                     repository(owner:$owner,name:$name){pullRequest(number:$number){
@@ -512,7 +567,28 @@ mod tests {
                 let payload = body();
                 assert_eq!(payload["variables"]["owner"], "org");
                 assert_eq!(payload["variables"]["name"], "main");
-                if payload["variables"]["number"].is_null() {
+                if let Some(before) = payload["variables"]["before"].as_str() {
+                    if before == "parent:lib.rs" {
+                        assert_eq!(payload["variables"]["after"], "tip:lib.rs");
+                        return response
+                            .body(
+                                ureq::Body::builder().data(
+                                    json!({"data":{"repository":{
+                                        "before":{"text":"a\nb\nc\n","isTruncated":false},
+                                        "after":{"text":"a\nB\nc\n","isTruncated":false}
+                                    }}})
+                                    .to_string(),
+                                ),
+                            )
+                            .unwrap();
+                    }
+                    assert_eq!(before, "merge:old.rs");
+                    assert_eq!(payload["variables"]["after"], "def:changed.rs");
+                    json!({"data":{"repository":{
+                        "before":{"text":"first\ncontext\nbefore\nlast\n","isTruncated":false,"isBinary":false},
+                        "after":{"text":"first\ncontext\nafter\nlast\n","isTruncated":false,"isBinary":false}
+                    }}})
+                } else if payload["variables"]["number"].is_null() {
                     assert!(payload["query"].as_str().unwrap().contains("pullRequests("));
                     json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]}}}})
                 } else {
@@ -520,10 +596,13 @@ mod tests {
                     json!({"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
                 }
             }
+            ("GET", "/repos/org/main/commits/tip") => {
+                json!({"parents":[{"sha":"parent"}],"files":[{"filename":"lib.rs","status":"modified"}]})
+            }
             ("GET", "/repos/org/main/compare/abc...def") => {
                 assert_eq!(parts.uri.query(), Some("per_page=100&page=1"));
                 response = response.header("Link", "<https://api.github.com/next>; rel=\"next\"");
-                json!({"files":[{"filename":"changed.rs","patch":"@@ -1 +1 @@\n-before\n+after"}]})
+                json!({"merge_base_commit":{"sha":"merge"},"files":[{"filename":"changed.rs","previous_filename":"old.rs","status":"renamed","patch":"@@ -3 +3 @@\n-before\n+after"}]})
             }
             ("GET", "/repos/org/main/pulls/7/files") => {
                 if parts.uri.query() == Some("per_page=100&page=1") {
@@ -595,6 +674,91 @@ mod tests {
         state.sync_access(None, &egui::Context::default(), std::path::Path::new("."));
         assert!(state.unavailable());
         assert!(state.list.is_empty() && state.details.is_none() && state.draft.is_empty());
+    }
+
+    #[test]
+    fn complete_sources_use_pr_merge_base_and_commit_first_parent_even_without_a_patch() {
+        use super::{Repositories, Request, Response, document, execute};
+        let api = Repositories::fixture(OfflineGitHub);
+        let cancel = std::sync::atomic::AtomicBool::default();
+        let repo = "org/main";
+        let Ok(Response::Commit(commit)) = execute(
+            Some(&api),
+            Request::Commit(repo.into(), "tip".into()),
+            &cancel,
+        ) else {
+            panic!("missing commit")
+        };
+        let (center, base) =
+            document(&api, repo, commit.revisions, &commit.files[0], &cancel).unwrap();
+        assert_eq!(base, "parent");
+        assert!(
+            matches!(center,crate::ui::Center::Diff{cache,..} if cache.unified.rows.len()==3 && cache.hunk_marks[0].line==2)
+        );
+        let mut file = commit.files[0].clone();
+        file.old_path = Some("old.rs".into());
+        file.path = "changed.rs".into();
+        let revs = super::super::Revisions {
+            base: "abc".into(),
+            head: "def".into(),
+            find_merge_base: true,
+        };
+        let (_, base) = document(&api, repo, revs, &file, &cancel).unwrap();
+        assert_eq!(base, "merge");
+    }
+
+    #[test]
+    fn comparison_opens_the_whole_file_with_only_the_edit_marked() {
+        use super::{Repositories, Request, Response, execute};
+        use crate::diff::LineKind::{Added, Context};
+        use crate::ui::pulls::{Event, State};
+        let api = std::sync::Arc::new(Repositories::fixture(OfflineGitHub));
+        let Ok(Response::Commit(changes)) = execute(
+            Some(&api),
+            Request::Compare("org/main".into(), "abc".into(), "def".into()),
+            &std::sync::atomic::AtomicBool::default(),
+        ) else {
+            panic!("missing comparison")
+        };
+        let mut state = State::sample();
+        state.repo = "org/main".into();
+        state.repositories = Some(api);
+        state.commit = Some((
+            crate::ui::commits::CommitSelection::One { oid: "def".into() },
+            changes,
+        ));
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        state.handle(Event::File(0), &ctx, root);
+        for _ in 0..100 {
+            state.poll(&ctx, root, &[]);
+            if let crate::ui::Center::Diff { cache, parsed, .. } =
+                &state.changes().unwrap().patches[0]
+            {
+                let lines: Vec<_> = cache
+                    .unified
+                    .rows
+                    .iter()
+                    .map(|r| (r.text.as_str(), r.kind))
+                    .collect();
+
+                assert_eq!(
+                    lines,
+                    [
+                        ("first", Context),
+                        ("context", Context),
+                        ("after", Added),
+                        ("last", Context)
+                    ]
+                );
+                assert_eq!(parsed.rows.len(), 4);
+                assert_eq!(parsed.rows[2].left_text.as_deref(), Some("before"));
+                assert_eq!(cache.hunk_marks[0].line, 3);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("full document unavailable");
     }
 
     #[test]
