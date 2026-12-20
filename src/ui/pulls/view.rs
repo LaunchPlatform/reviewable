@@ -370,11 +370,7 @@ fn loading_changes(ui: &mut Ui, generation: u64) -> Option<Event> {
 
 fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     if s.loading_changes() {
-        return if s.progress_due() {
-            loading_changes(ui, s.generation)
-        } else {
-            None
-        };
+        return loading_changes(ui, s.generation);
     }
     if s.needs_changes() && matches!(s.error, Some(Failure::Message(_))) {
         let area = ui.available_rect_before_wrap();
@@ -2000,7 +1996,7 @@ mod tests {
     }
 
     #[test]
-    fn changed_files_column_shows_delayed_progress_until_details_arrive() {
+    fn changed_files_column_shows_progress_on_the_first_frame() {
         let mut state = State::sample();
         let details = state.details.take();
         let (_tx, rx) = std::sync::mpsc::channel();
@@ -2017,11 +2013,9 @@ mod tests {
             matches!(&row.shape, egui::Shape::Text(t)
                 if t.galley.text() == "Loading changed files…" && t.pos.y > 400.)
         };
-        // Font setup on the first frame can take longer than the reveal delay.
+        // Keep elapsed time at zero even if font setup takes a long time.
         state.started = std::time::Instant::now().checked_add(std::time::Duration::from_secs(60));
-        assert!(!paint(&state).iter().any(loading));
-
-        state.started = std::time::Instant::now().checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY);
+        assert!(!state.progress_due());
         let pending = paint(&state);
         assert!(
             pending.iter().any(loading),

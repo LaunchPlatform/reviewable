@@ -492,7 +492,6 @@ impl State {
             return;
         }
         self.started = Some(std::time::Instant::now());
-        ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
         self.merge_gate = match &request {
             Request::Merge(_, revision) => Some(revision.gate.clone()),
             _ => None,
@@ -517,6 +516,12 @@ impl State {
                 None
             }
         };
+        // The empty pane needs immediate feedback. Keep quiet refreshes delayed.
+        if self.loading_changes() {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
+        }
     }
 
     pub(super) fn sync_access(
