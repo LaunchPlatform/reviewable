@@ -77,7 +77,9 @@ struct Changes {
 
     files: Vec<ChangedFile>,
     patches: Vec<Center>,
-    review_ranges: Vec<Option<ranges::Ranges>>,
+    // Shared across document installs and metadata refreshes for exactly
+    // this cached PR comparison. A changed base or head creates a new slot.
+    review_ranges: Arc<std::sync::OnceLock<ranges::Map>>,
     hunks: Vec<(usize, usize)>,
 }
 
@@ -122,6 +124,7 @@ pub(super) enum Event {
     LeaveReview,
     RetryTree,
     RetryReview,
+    RetryRanges,
     CancelChanges(u64),
     Browse(crate::shell::PullFile, bool),
     File(usize),
@@ -570,6 +573,7 @@ impl State {
         self.poll_viewer(ctx);
         self.poll_review(ctx, grants);
         self.poll_document(ctx);
+        self.poll_ranges();
     }
 
     fn apply_cleanup(&mut self, report: Option<github::CleanupReport>) {
@@ -788,9 +792,12 @@ impl State {
             self.file = path.and_then(|p| details.changes.files.iter().position(|f| f.path == p));
             self.cursor = 0;
             self.anchor = None;
-        } else if let Some(previous) = &self.details {
+        } else if let Some(previous) = &mut self.details {
             // A file may have finished loading while metadata was being refreshed.
             details.changes = Arc::clone(&previous.changes);
+            if pull.status.is_open() && previous.ranges.worker.is_some() {
+                details.ranges = std::mem::take(&mut previous.ranges);
+            }
             if previous.review.edited {
                 details.review.summary.clone_from(&previous.review.summary);
                 details.review.verdict = previous.review.verdict;
@@ -801,6 +808,7 @@ impl State {
         pull.trusted = self.list[index].trusted;
         self.list[index] = pull;
         self.details = Some(details);
+        self.start_ranges(ctx);
         self.install_threads();
         self.restore_file();
     }
@@ -840,7 +848,8 @@ impl State {
         if !self.current().is_some_and(|p| p.trusted) {
             self.details = None;
         }
-        if let (Some(n), Some(details)) = (self.number(), self.details.take()) {
+        if let (Some(n), Some(mut details)) = (self.number(), self.details.take()) {
+            details.ranges = ranges::Load::default();
             self.cache.push_front((n, details));
             self.cache.truncate(6);
         }
@@ -1245,6 +1254,7 @@ impl State {
                     self.start(ctx, request);
                 }
             }
+            Event::RetryRanges => self.start_ranges(ctx),
             Event::RetryReview => self.retry_review(ctx),
             Event::ReloadReview => self.refresh_after_review(ctx),
             Event::CancelChanges(generation) => self.cancel_changes(generation),

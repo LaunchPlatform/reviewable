@@ -53,7 +53,6 @@ pub(crate) enum Phase {
     MergeBase,
     Objects,
     Changes,
-    Ranges,
 }
 
 #[derive(Default)]
@@ -73,7 +72,6 @@ impl Progress {
             Phase::MergeBase => "resolve-base",
             Phase::Objects => "prepare-objects",
             Phase::Changes => "changed-files",
-            Phase::Ranges => "review-ranges",
         })
     }
 }

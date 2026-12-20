@@ -58,6 +58,8 @@ Use the trash icon on an inline comment or reply, or in the pending list, to del
 
 ### Comments outside the GitHub diff
 
+You can read and draft while GitHub comment ranges load. Sending a new line comment waits for validation. Existing thread replies use their thread IDs. If validation fails, choose **Retry ranges** in the composer or reopen the PR if the revisions changed. Validated ranges stay in memory with the matching repository, PR, base and head.
+
 Reviewable shows the whole file. GitHub’s API accepts a narrower set of lines. For a new comment, Reviewable checks the selected side against the patch returned by GitHub for the PR. A range within one hunk uses a native line thread, including unchanged context in that hunk. Replies always use their existing thread.
 
 **Settings → Pull requests → Use file comments for lines outside the GitHub diff** is on by default. If the selection extends outside one hunk, spans multiple hunks, or GitHub omits the patch, the composer tells you it will post a file comment. The comment includes your text, a GitHub permalink, the selected source as a code block and a short note linking to [Reviewable](https://github.com/LaunchPlatform/reviewable) and [issue #140](https://github.com/LaunchPlatform/reviewable/issues/140). Original lines link to the merge base and use the old path for renamed files. Current lines link to the PR head. If the complete quote is unavailable or too long, narrow the selection and retry.
@@ -111,7 +113,7 @@ Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable. Compare the fi
 
 - `review-open` measures the whole details or comparison request on its worker. `review-metadata` includes PR details and pending review data.
 - `open-store` covers local repository setup. `check-revisions` checks the pinned commits. `fetch` appears when Git needs history or missing objects. `resolve-base`, `prepare-objects` and `changed-files` measure base selection, scanning for missing blobs and computing the file list.
-- On open PRs, `download-ranges` overlaps Git work. GitHub provides patch context for comment placement. After Git finishes, `review-ranges` includes any remaining download time and the final `validate-ranges` check that both revisions still match. These intervals overlap, so use `review-open` for the total.
+- On open PRs, `download-ranges` overlaps Git work. The file list and diffs become available as soon as Git finishes. The separate `review-ranges` timer covers the remaining wait and `validate-ranges` checks both revisions. Neither blocks reading.
 - A cached comparison can skip the Git and range steps. Opening an individual file has separate timings.
 
 ### Diagnosing file switches

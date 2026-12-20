@@ -12,6 +12,8 @@ pub(super) enum RangeStatus {
     Inline,
     File,
     Outside,
+    Loading,
+    Unavailable,
 }
 
 #[derive(Default)]
@@ -27,6 +29,7 @@ pub(super) struct Threads {
     pub suggestion: Option<(u64, u32, u32)>,
     pub use_suggestion: bool,
     pub range_status: RangeStatus,
+    pub retry_ranges: bool,
 }
 
 pub(super) fn confirm_delete(ui: &mut Ui, id: &str) -> bool {
@@ -255,7 +258,9 @@ pub(super) fn composer(
                     ui.weak("Open the full diff of an open GitHub PR to comment.");
                     return None;
                 }
-                let ready = if status == RangeStatus::Outside || draft.body.trim().is_empty() {
+                let ready = if !matches!(status, RangeStatus::Inline | RangeStatus::File)
+                    || draft.body.trim().is_empty()
+                {
                     thread::Readiness::Empty
                 } else {
                     thread::Readiness::Ready
@@ -328,6 +333,17 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         && matches!(draft.delivery, Delivery::Ready | Delivery::Failed(_))
     {
         match state.threads.range_status {
+            RangeStatus::Loading => {
+                ui.weak("Checking GitHub comment ranges…");
+            }
+            RangeStatus::Unavailable => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Comment ranges unavailable. Reopen the PR if it changed.");
+                    if ui.button("Retry ranges").clicked() {
+                        state.threads.retry_ranges = true;
+                    }
+                });
+            }
             RangeStatus::File => {
                 ui.label("Outside the diff · GitHub file comment with quoted code and a link to these lines");
             }

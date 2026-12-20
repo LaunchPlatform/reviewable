@@ -97,6 +97,7 @@ pub(super) enum Response {
 
 #[derive(Default)]
 pub(super) struct Details {
+    pub ranges: super::ranges::Load,
     pub methods: Vec<MergeMethod>,
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
@@ -996,56 +997,60 @@ fn download_ranges(
     Ok(ranges)
 }
 
-// Overlap the independent REST read with Git only after approval and the
-// metadata identity check. Neither result can be published before validation.
-fn review_ranges(
+// Keep the REST request parallel to Git. The download belongs to this
+// comparison and is dropped immediately on Git failure or cancellation.
+fn with_download(
     api: &Arc<Repositories>,
     repo: &str,
-    pull: &Pull,
-    cancel: &AtomicBool,
-    progress: &crate::timing::Progress,
+    number: u64,
     compare: impl FnOnce() -> Result<Changes, Failure>,
-) -> Result<Changes, Failure> {
-    let number = pull.number;
-    let download = {
-        let api = Arc::clone(api);
-        let repo = repo.to_owned();
-        super::Worker::spawn(
-            "review-ranges",
-            || {},
-            move |stop| download_ranges(&api, &repo, number, stop),
-        )
-    };
-    // Dropping the range worker disconnects it immediately on Git failure,
-    // including a moved head that needs a fresh metadata request.
-    let mut changes = compare()?;
-    let _wait = progress.enter(crate::timing::Phase::Ranges);
-    let mut ranges = match download {
-        Ok(worker) => worker
+) -> Result<(Changes, super::ranges::Load), Failure> {
+    let api = Arc::clone(api);
+    let repo = repo.to_owned();
+    let download = super::Worker::spawn(
+        "review-ranges",
+        || {},
+        move |stop| download_ranges(&api, &repo, number, stop),
+    )
+    .ok();
+    Ok((
+        compare()?,
+        super::ranges::Load {
+            download,
+            ..Default::default()
+        },
+    ))
+}
+
+pub(super) fn validate_ranges(
+    api: &Repositories,
+    repo: &str,
+    target: &crate::git::review::Target,
+    download: Option<super::ranges::Job>,
+    cancel: &AtomicBool,
+) -> Result<super::ranges::Map, Failure> {
+    let _timer = crate::timing::Stage::worker("review-ranges");
+    let ranges = match download {
+        Some(worker) => worker
             .wait_on_worker(cancel)
             .ok_or_else(|| message("Review range worker stopped."))?,
-        Err(_) => download_ranges(api, repo, number, cancel),
+        None => download_ranges(api, repo, target.number, cancel),
     }?;
     let _validate = crate::timing::Stage::worker("validate-ranges");
     // REST pages are addressed by PR number, so a push can invalidate them.
     let query = "query($owner:String!,$name:String!,$number:Int!){
         repository(owner:$owner,name:$name){pullRequest(number:$number){state headRefOid baseRefOid}}}";
-    let check = api.request(repo, Operation::Graph(query, Some(pull.number)), cancel)?;
+    let check = api.request(repo, Operation::Graph(query, Some(target.number)), cancel)?;
     let current = &check.data["data"]["repository"]["pullRequest"];
-    if current["headRefOid"] != pull.head
-        || current["baseRefOid"] != pull.base_oid
+    if current["headRefOid"] != target.head
+        || current["baseRefOid"] != target.base
         || current["state"] != "OPEN"
     {
         return Err(message(
             "The PR changed while loading review ranges. Reopen it to refresh.",
         ));
     }
-    changes.review_ranges = changes
-        .files
-        .iter()
-        .map(|file| ranges.remove(&file.path))
-        .collect();
-    Ok(changes)
+    Ok(ranges)
 }
 
 fn details(
@@ -1072,6 +1077,7 @@ fn details(
         return Ok(Response::Closed);
     }
     let rollup = &v["latest"]["nodes"][0]["commit"]["statusCheckRollup"];
+    let mut ranges = super::ranges::Load::default();
     let details = Details {
         methods: merge_methods(&v["repository"]),
         source: source(v),
@@ -1117,12 +1123,15 @@ fn details(
                 drop(metadata);
                 let compare = || checkout.changes(repo, &(&current).into(), None, cancel);
                 Arc::new(if current.status.is_open() {
-                    review_ranges(api, repo, &current, cancel, &checkout.progress, compare)?
+                    let (changes, load) = with_download(api, repo, current.number, compare)?;
+                    ranges = load;
+                    changes
                 } else {
                     compare()?
                 })
             }
         },
+        ranges,
     };
     Ok(Response::Details(Box::new(current), Box::new(details)))
 }
@@ -1954,6 +1963,125 @@ mod tests {
     }
 
     #[test]
+    fn can_open_a_local_diff_while_github_ranges_are_stalled() {
+        use crate::ui::pulls::{Event, State};
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::{Duration, Instant};
+        struct Stalled {
+            base: String,
+            head: String,
+            started: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+        impl ureq::middleware::Middleware for Stalled {
+            fn handle(
+                &self,
+                req: ureq::http::Request<ureq::SendBody<'_>>,
+                _: ureq::middleware::MiddlewareNext<'_>,
+            ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+                if req.uri().path() == "/graphql" {
+                    let pr = serde_json::json!({"number":7, "state":"OPEN", "title":"test",
+                        "baseRefOid":self.base,"headRefOid":self.head,"baseRefName":"main"});
+                    let reply = serde_json::json!({"data":{"repository":{"pullRequest":pr}}});
+                    return Ok(ureq::http::Response::new(
+                        ureq::Body::builder().data(reply.to_string()),
+                    ));
+                }
+                self.started.send(()).unwrap();
+                let _ = self
+                    .resume
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(10));
+                Ok(github_reply(req))
+            }
+        }
+        let (root, changes) = local_comparison();
+        crate::test_support::git(
+            &root,
+            &["remote", "add", "origin", "git@github.com:org/main.git"],
+        );
+        let (started, rx) = mpsc::channel();
+        let (tx, resume) = mpsc::channel();
+        let mut state = State::sample();
+        state.list[0].number = 7;
+        state.details = None;
+        state.repo = "org/main".into();
+        state.git_root = root.to_path_buf();
+        state.repositories = Some(Arc::new(super::Repositories::fixture(Stalled {
+            base: changes.revisions.base,
+            head: changes.revisions.head,
+            started,
+            resume: Mutex::new(resume),
+        })));
+        let ctx = egui::Context::default();
+        state.handle(Event::Open(0), &ctx, &root);
+        let start = Instant::now();
+        while state.worker.is_some() && start.elapsed() < Duration::from_secs(3) {
+            state.poll(&ctx, &[]);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(
+            state.details.is_some(),
+            "Git files blocked by comment ranges"
+        );
+        state.handle(Event::File(0), &ctx, &root);
+        while state.review_document().is_none() && start.elapsed() < Duration::from_secs(5) {
+            state.poll(&ctx, &[]);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(matches!(
+            state.review_document(),
+            Some(crate::ui::Center::Diff { .. })
+        ));
+        eprintln!("local diff ready after {:?}", start.elapsed());
+        assert!(state.changes().unwrap().review_ranges.get().is_none());
+        tx.send(()).unwrap();
+        for _ in 0..200 {
+            state.poll(&ctx, &[]);
+            if state.changes().unwrap().ranges_for(0).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(state.changes().unwrap().ranges_for(0).is_some());
+        assert_eq!(state.file, Some(0));
+        assert!(state.review_document().is_some());
+        state.start_ranges(&ctx);
+        assert!(state.details.unwrap().ranges.worker.is_none());
+    }
+
+    #[test]
+    fn range_errors_allow_retry_and_parking_disconnects_late_results() {
+        use crate::ui::pulls::{Event, State, Worker};
+        use std::sync::{Arc, mpsc};
+        let mut state = State::sample();
+        state.repo = "org/main".into();
+        state.list[0].number = 7;
+        state.list[0].base_oid = "base".into();
+        state.list[0].head = "abc".into();
+        state.repositories = Some(Arc::new(super::Repositories::fixture(OfflineGitHub)));
+        let (tx, rx) = mpsc::channel();
+        let details = state.details.as_mut().unwrap();
+        details.ranges.worker = Some(Worker::fixture(Arc::default(), rx));
+        tx.send(Err(super::Failure::SignIn)).unwrap();
+        state.poll_ranges();
+        assert!(state.error.is_none());
+        assert!(state.changes().is_some());
+        state.handle(
+            Event::RetryRanges,
+            &egui::Context::default(),
+            std::path::Path::new("."),
+        );
+        assert!(state.details.as_ref().unwrap().ranges.worker.is_some());
+        let (tx, rx) = mpsc::channel();
+        state.details.as_mut().unwrap().ranges.worker = Some(Worker::fixture(Arc::default(), rx));
+        state.park_details();
+        assert!(tx.send(Ok(std::collections::HashMap::new())).is_err());
+    }
+
+    #[test]
     fn git_failure_does_not_wait_for_a_stalled_range_request() {
         use std::sync::{Mutex, mpsc};
         use std::time::Duration;
@@ -1980,17 +2108,10 @@ mod tests {
             super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
                 .unwrap();
         let worker = std::thread::spawn(move || {
-            let failure = super::review_ranges(
-                &api,
-                "org/main",
-                &pull,
-                &super::AtomicBool::default(),
-                &crate::timing::Progress::default(),
-                || {
-                    ready.recv_timeout(Duration::from_secs(5)).unwrap();
-                    Err(super::Failure::NoRemote)
-                },
-            );
+            let failure = super::with_download(&api, "org/main", pull.number, || {
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err(super::Failure::NoRemote)
+            });
             done.send(matches!(failure, Err(super::Failure::NoRemote)))
                 .unwrap();
         });
@@ -2031,22 +2152,21 @@ mod tests {
         let pull =
             super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
                 .unwrap();
-        let (tx, phases) = mpsc::channel();
-        super::review_ranges(
+        let (_, load) = super::with_download(&api, "org/main", pull.number, || {
+            assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(None));
+            compared.store(true, Ordering::Release);
+            Ok(super::Changes::default())
+        })
+        .unwrap();
+        super::validate_ranges(
             &api,
             "org/main",
-            &pull,
+            &(&pull).into(),
+            load.download,
             &AtomicBool::default(),
-            &crate::timing::Progress(Some(tx)),
-            || {
-                assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(None));
-                compared.store(true, Ordering::Release);
-                Ok(super::Changes::default())
-            },
         )
         .unwrap();
         assert_eq!(rx.try_recv(), Ok(Some(true)));
-        assert_eq!(phases.try_recv(), Ok(crate::timing::Phase::Ranges));
     }
 
     #[test]
@@ -2057,10 +2177,8 @@ mod tests {
             super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
                 .unwrap();
         let cancel = super::AtomicBool::default();
-        let progress = crate::timing::Progress::default();
-        let changes =
-            super::review_ranges(&api, "org/main", &pull, &cancel, &progress, || Ok(changes))
-                .unwrap();
+        let ranges =
+            super::validate_ranges(&api, "org/main", &(&pull).into(), None, &cancel).unwrap();
         let draft = crate::shell::ReviewDraft::from_lines(
             "changed.rs",
             2,
@@ -2069,17 +2187,11 @@ mod tests {
             crate::shell::LineOrigin::Review,
         );
         assert_eq!(
-            changes.review_ranges[0]
-                .as_ref()
-                .unwrap()
-                .suggestion(&draft),
+            ranges[&changes.files[0].path].suggestion(&draft),
             Some((3, 3))
         );
         pull.head = "different".into();
-        assert!(
-            super::review_ranges(&api, "org/main", &pull, &cancel, &progress, || Ok(changes))
-                .is_err()
-        );
+        assert!(super::validate_ranges(&api, "org/main", &(&pull).into(), None, &cancel).is_err());
     }
 
     #[test]

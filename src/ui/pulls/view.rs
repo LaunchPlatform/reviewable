@@ -357,7 +357,6 @@ fn loading_changes(ui: &mut Ui, s: &State) -> Option<Event> {
         Phase::MergeBase => "Finding base commit…",
         Phase::Objects => "Checking Git objects…",
         Phase::Changes => "Computing changes…",
-        Phase::Ranges => "Checking comment ranges…",
     };
     let area = ui.available_rect_before_wrap();
     let center = area.center();
@@ -1634,23 +1633,30 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             changes.files[i].old_path.as_deref(),
             |draft| {
                 use crate::ui::review::RangeStatus;
-                if !changes.outside_patch(i, draft) {
+                if changes.review_ranges.get().is_none() {
+                    if s.details
+                        .as_ref()
+                        .is_some_and(|d| d.ranges.worker.is_some())
+                    {
+                        (RangeStatus::Loading, None)
+                    } else {
+                        (RangeStatus::Unavailable, None)
+                    }
+                } else if !changes.outside_patch(i, draft) {
                     (RangeStatus::Inline, None)
                 } else if s.file_comments == super::file_comment::Policy::RequireHunk {
                     (
                         RangeStatus::Outside,
-                        changes
-                            .review_ranges
-                            .get(i)
-                            .and_then(Option::as_ref)
-                            .and_then(|r| r.suggestion(draft)),
+                        changes.ranges_for(i).and_then(|r| r.suggestion(draft)),
                     )
                 } else {
                     (RangeStatus::File, None)
                 }
             },
         );
-        if let Some(index) = viewer.take_delete() {
+        if viewer.take_range_retry() {
+            event = Some(Event::RetryRanges);
+        } else if let Some(index) = viewer.take_delete() {
             event = Some(Event::DeleteInline(index));
         } else if let Some(index) = viewer.take_toggle() {
             event = Some(Event::ToggleThread(index));
