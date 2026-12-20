@@ -28,6 +28,8 @@ pub(crate) enum Family {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub(crate) start_line: u32,
+    /// Last signature line, including lines beyond the syntax color cache.
+    pub(crate) header_end_line: u32,
     pub(crate) end_line: u32,
     pub(crate) label: String,
     /// Raw header lines beginning at [`Self::start_line`], for syntax color.
@@ -55,6 +57,8 @@ pub(crate) struct StickyHeader {
     /// Definition line. Clicking the pin scrolls here when that line is rendered.
     pub(crate) target_line: u32,
     /// Last line of the scope, inclusive.
+    /// Last signature line, including lines beyond the syntax color cache.
+    pub(crate) header_end_line: u32,
     pub(crate) end_line: u32,
     pub(crate) side: HeaderSide,
     /// Raw header lines beginning at `target_line`, for syntax color.
@@ -153,6 +157,7 @@ pub(crate) fn sticky_headers(scopes: &[Scope], first_visible_line: u32) -> Vec<S
             name: scope.label.trim().to_owned(),
             label: scope.label.clone(),
             target_line: scope.start_line,
+            header_end_line: scope.header_end_line.min(scope.end_line),
             end_line: scope.end_line,
             side: HeaderSide::File,
             header_lines: scope.header_lines.clone(),
@@ -242,6 +247,7 @@ mod tests {
     fn scope(start: u32, end: u32, label: &str) -> Scope {
         Scope {
             start_line: start,
+            header_end_line: start,
             end_line: end,
             label: label.to_owned(),
             header_lines: Vec::new(),

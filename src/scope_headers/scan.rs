@@ -110,6 +110,7 @@ fn scan_python(lines: &[&str], cancel: &AtomicBool) -> Option<Vec<Scope>> {
                 let closed = stack.pop().expect("frame was just checked");
                 scopes.push(Scope {
                     start_line: closed.start_line,
+                    header_end_line: closed.header_end_line,
                     end_line: line_no.saturating_sub(1).max(1),
                     label: closed.label,
                     header_lines: closed.header_lines,
@@ -119,6 +120,7 @@ fn scan_python(lines: &[&str], cancel: &AtomicBool) -> Option<Vec<Scope>> {
         if brackets == 0 && is_python_header(masked.code.trim()) {
             let (label, header_lines) = python_signature(lines, index);
             stack.push(PyFrame {
+                header_end_line: line_number(index + header_lines.len().saturating_sub(1)),
                 indent,
                 start_line: line_no,
                 label,
@@ -131,6 +133,7 @@ fn scan_python(lines: &[&str], cancel: &AtomicBool) -> Option<Vec<Scope>> {
     while let Some(closed) = stack.pop() {
         scopes.push(Scope {
             start_line: closed.start_line,
+            header_end_line: closed.header_end_line,
             end_line: end,
             label: closed.label,
             header_lines: closed.header_lines,
@@ -152,6 +155,7 @@ fn bracket_delta(code: &str) -> i32 {
 }
 
 struct PyFrame {
+    header_end_line: u32,
     indent: usize,
     start_line: u32,
     label: String,
@@ -359,11 +363,7 @@ enum OpenText {
 }
 
 enum Frame {
-    Scope {
-        start_line: u32,
-        label: String,
-        header_lines: Vec<String>,
-    },
+    Scope(Scope),
     Block,
     Template,
     /// Swift `\(` … `)`, with the string to resume and the open-paren depth.
@@ -463,18 +463,9 @@ impl BraceScan<'_> {
         }
         let end = line_number(self.lines.len().saturating_sub(1));
         for frame in self.braces.drain(..).rev() {
-            if let Frame::Scope {
-                start_line,
-                label,
-                header_lines,
-            } = frame
-            {
-                self.scopes.push(Scope {
-                    start_line,
-                    end_line: end,
-                    label,
-                    header_lines,
-                });
+            if let Frame::Scope(mut scope) = frame {
+                scope.end_line = end;
+                self.scopes.push(scope);
             }
         }
         true
@@ -1013,11 +1004,13 @@ impl BraceScan<'_> {
             let mut label = header.lead;
             label.push_str(&normalize_label(&header.text));
             let header_lines = self.header_lines_from(header.start_line);
-            self.braces.push(Frame::Scope {
+            self.braces.push(Frame::Scope(Scope {
+                header_end_line: self.line,
+                end_line: self.line,
                 start_line: header.start_line,
                 label,
                 header_lines,
-            });
+            }));
         } else {
             self.braces.push(Frame::Block);
         }
@@ -1043,18 +1036,10 @@ impl BraceScan<'_> {
         match frame {
             Frame::Template => self.strings.push(OpenText::Template),
             Frame::SwiftInterp { resume, .. } => self.strings.push(resume),
-            Frame::Scope {
-                start_line,
-                label,
-                header_lines,
-            } => {
+            Frame::Scope(mut scope) => {
                 let len = line_number(self.lines.len().saturating_sub(1));
-                self.scopes.push(Scope {
-                    start_line,
-                    end_line: self.line.max(1).min(len),
-                    label,
-                    header_lines,
-                });
+                scope.end_line = self.line.max(1).min(len);
+                self.scopes.push(scope);
             }
             Frame::Block => {}
         }
