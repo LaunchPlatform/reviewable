@@ -87,7 +87,7 @@ workspace = true
 
 [features]
 # Component stories in the library (`ui::stories`) and the `storybook` binary.
-storybook = []
+storybook = ["dep:pulldown-cmark"]
 
 [[bin]]
 name = "storybook"
@@ -116,3 +116,4 @@ thiserror = "2"
 tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 reviewable-model = { path = "reviewable-model" }
+pulldown-cmark = { version = "0.13", optional = true, default-features = false }

@@ -48,6 +48,7 @@ pub(in crate::ui) fn view(path: &str, kind: ViewKind, line: u32, name: &str) -> 
 
 fn changed(status: &str, path: &str, old_path: Option<&str>, stat: FileStat) -> ChangedFile {
     ChangedFile {
+        hunk_count: 1,
         status: status.to_owned(),
         path: path.to_owned(),
         old_path: old_path.map(str::to_owned),

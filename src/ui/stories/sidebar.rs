@@ -35,27 +35,33 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Git tab (counts, rename, binary)",
-            make: || Box::new(Fixture::open(SideTab::Git, fixtures::changes(), 320.0)),
+            make: || Box::new(Fixture::open(SideTab::Git, fixtures::changes(), None)),
         },
         Story {
             group: GROUP,
             name: "Long paths, narrow sidebar",
-            make: || Box::new(Fixture::open(SideTab::Git, fixtures::long_changes(), 260.0)),
+            make: || {
+                Box::new(Fixture::open(
+                    SideTab::Git,
+                    fixtures::long_changes(),
+                    Some(260.0),
+                ))
+            },
         },
         Story {
             group: GROUP,
             name: "No changed files",
-            make: || Box::new(Fixture::open(SideTab::Git, Vec::new(), 320.0)),
+            make: || Box::new(Fixture::open(SideTab::Git, Vec::new(), None)),
         },
         Story {
             group: GROUP,
             name: "Deep file tree",
-            make: || Box::new(Fixture::open(SideTab::Files, fixtures::changes(), 320.0)),
+            make: || Box::new(Fixture::open(SideTab::Files, fixtures::changes(), None)),
         },
         Story {
             group: GROUP,
             name: "Search tab",
-            make: || Box::new(Fixture::open(SideTab::Search, fixtures::changes(), 320.0)),
+            make: || Box::new(Fixture::open(SideTab::Search, fixtures::changes(), None)),
         },
     ]
 }
@@ -73,7 +79,7 @@ struct Fixture {
     search_query: String,
     search_results: ProjectSearchResults,
     search_collapsed: HashSet<String>,
-    width: f32,
+    width: Option<f32>,
     last: String,
 }
 
@@ -92,12 +98,12 @@ impl Fixture {
             search_query: String::new(),
             search_results: ProjectSearchResults::default(),
             search_collapsed: HashSet::new(),
-            width: 320.0,
+            width: None,
             last: "none".to_owned(),
         }
     }
 
-    fn open(tab: SideTab, changes: Vec<ChangedFile>, width: f32) -> Self {
+    fn open(tab: SideTab, changes: Vec<ChangedFile>, width: Option<f32>) -> Self {
         let mut paths: Vec<String> = changes.iter().map(|file| file.path.clone()).collect();
         paths.extend(fixtures::deep_paths(8));
         paths.push("README.md".to_owned());
@@ -138,12 +144,7 @@ impl Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(format!("Last event: {}", self.last));
-            ui.separator();
-            ui.add(egui::Slider::new(&mut self.width, 180.0..=520.0).text("Width"));
-        });
-        ui.separator();
+        let width = super::preview_width(ui, &mut self.width, &self.last);
         let props = SidebarProps {
             tab: self.tab,
             git_split_ratio: self.git_split_ratio,
@@ -161,6 +162,7 @@ impl StoryState for Fixture {
                     .then(|| (self.commits[2].oid.as_str(), self.commits[0].oid.as_str())),
                 commits_tail: HistoryTail::Complete,
                 commit_selection: &self.commit_selection,
+                hunks: None,
                 selected: self.selected.as_deref(),
             }),
             search: GlobalSearchProps {
@@ -181,7 +183,7 @@ impl StoryState for Fixture {
             },
         };
         let report = ui
-            .allocate_ui(egui::vec2(self.width, ui.available_height()), |ui| {
+            .allocate_ui(egui::vec2(width, ui.available_height()), |ui| {
                 crate::ui::sidebar::show(ui, &props)
             })
             .inner;
@@ -196,7 +198,8 @@ impl StoryState for Fixture {
                     self.review = branch;
                     self.commit_selection = CommitSelection::None;
                 }
-                SidebarEvent::Refresh
+                SidebarEvent::StepHunk(_)
+                | SidebarEvent::Refresh
                 | SidebarEvent::Pull
                 | SidebarEvent::Fetch
                 | SidebarEvent::LoadMoreCommits => {}

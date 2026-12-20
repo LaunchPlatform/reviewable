@@ -161,6 +161,8 @@ fn one_status_line(text: &str) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedFile {
+    /// Navigation stops in this file, including context-only renames.
+    pub(crate) hunk_count: usize,
     pub(crate) status: String,
     pub(crate) path: String,
     pub(crate) old_path: Option<String>,

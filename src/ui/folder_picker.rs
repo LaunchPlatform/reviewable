@@ -46,6 +46,7 @@ pub(in crate::ui) fn show(
     let mut open = true;
     egui::Window::new("Open folder")
         .id(ui.make_persistent_id("folder-picker"))
+        .constrain_to(ui.clip_rect().intersect(ui.ctx().content_rect()))
         .open(&mut open)
         .collapsible(false)
         .resizable(true)

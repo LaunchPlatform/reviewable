@@ -2260,6 +2260,7 @@ mod tests {
             base: "base".to_owned(),
             review: "review".to_owned(),
             changes: Arc::from([crate::git::ChangedFile {
+                hunk_count: 0,
                 path: "moved.rs".to_owned(),
                 old_path: Some(old_path.to_owned()),
                 status: "R".to_owned(),

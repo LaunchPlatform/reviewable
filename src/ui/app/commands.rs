@@ -62,6 +62,7 @@ impl crate::ui::ReviewApp {
                 .apply(event, &self.repaint_ctx.get().cloned().unwrap_or_default()),
             Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
             Cmd::Cli(action) => self.apply_cli(action),
+            Cmd::StepHunk(key) => self.step_changed_hunk(key),
             Cmd::SideTab(tab) => self.select_side_tab(tab),
             Cmd::ClickCommit { oid, click } => self.apply_click_commit(&oid, click),
             Cmd::SwapCommitSelection => self.swap_commit_selection(),

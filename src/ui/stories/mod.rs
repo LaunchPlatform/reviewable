@@ -21,6 +21,7 @@ mod minimap;
 mod nav;
 mod notes;
 mod progress;
+mod pulls;
 mod references;
 mod settings;
 mod sidebar;
@@ -58,6 +59,7 @@ impl std::fmt::Debug for Story {
 pub fn all() -> Vec<Story> {
     [
         sidebar::stories(),
+        pulls::stories(),
         commits::stories(),
         global_search::stories(),
         tab_bar::stories(),
@@ -84,11 +86,38 @@ pub fn all() -> Vec<Story> {
     .concat()
 }
 
+/// Normal previews follow the window. Narrow fixtures start with a fixed width.
+fn preview_width(ui: &mut egui::Ui, width: &mut Option<f32>, last: &str) -> f32 {
+    let available = ui.available_width();
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Width");
+        if ui.selectable_label(width.is_none(), "Fit").clicked() {
+            *width = None;
+        }
+        if ui.selectable_label(width.is_some(), "Fixed").clicked() {
+            width.get_or_insert(300.);
+        }
+        if let Some(value) = width {
+            ui.add(egui::Slider::new(value, 180.0..=520.0).suffix(" pt"));
+        }
+        ui.separator();
+        ui.add(
+            egui::Label::new(egui::RichText::new(format!("Last event: {last}")).weak()).truncate(),
+        );
+    });
+    ui.separator();
+    width.unwrap_or(available).min(available)
+}
+
 /// Draws one story the way the browser does: the title, then the component.
 pub fn stage(ui: &mut egui::Ui, story: &Story, state: &mut dyn StoryState) {
     ui.heading(story.name);
     ui.add_space(12.0);
-    ui.push_id((story.group, story.name), |ui| state.ui(ui));
+    ui.push_id((story.group, story.name), |ui| {
+        // Floating story windows must stay inside the stage, clear of the story list.
+        ui.shrink_clip_rect(ui.available_rect_before_wrap());
+        state.ui(ui);
+    });
 }
 
 /// Paints `story` headless for `frames` frames on a fresh context with the app fonts.
@@ -114,6 +143,7 @@ pub fn run_story(story: &Story, frames: usize) {
 pub struct Browser {
     stories: Vec<Story>,
     selected: usize,
+    reveal_selection: bool,
     state: Box<dyn StoryState>,
 }
 
@@ -133,12 +163,47 @@ impl Default for Browser {
         Self {
             stories,
             selected: 0,
+            reveal_selection: false,
             state,
         }
     }
 }
 
 impl Browser {
+    /// Select a story by its sidebar labels and reveal it in the component list.
+    /// Omitting the story opens the first entry in the component.
+    ///
+    /// # Errors
+    /// Returns an error if the labels are unknown or the story name is ambiguous.
+    pub fn select_story(
+        &mut self,
+        component: Option<&str>,
+        name: Option<&str>,
+    ) -> Result<(), String> {
+        let mut matches = self.stories.iter().enumerate().filter(|(_, story)| {
+            component.is_none_or(|group| story.group.eq_ignore_ascii_case(group))
+                && name.is_none_or(|title| story.name.eq_ignore_ascii_case(title))
+        });
+        let Some((index, story)) = matches.next() else {
+            return Err(format!(
+                "No match for {} / {}. Use --list to see the available stories.",
+                component.unwrap_or("*"),
+                name.unwrap_or("*")
+            ));
+        };
+        if let Some(title) = name
+            && let Some((_, other)) = matches.next()
+        {
+            return Err(format!(
+                "Story '{title}' is ambiguous. Specify --component, for example '{}' or '{}'.",
+                story.group, other.group
+            ));
+        }
+        self.select(index);
+        self.reveal_selection = true;
+        Ok(())
+    }
+
     fn select(&mut self, index: usize) {
         if index != self.selected {
             self.selected = index;
@@ -149,6 +214,25 @@ impl Browser {
 
 impl eframe::App for Browser {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("storybook-theme")
+            .exact_size(36.)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.heading("Storybook");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        use egui::ThemePreference::{Dark, Light, System};
+                        let current = ui.ctx().options(|o| o.theme_preference);
+                        for (theme, label) in [(Dark, "Dark"), (Light, "Light"), (System, "System")]
+                        {
+                            if ui.selectable_label(current == theme, label).clicked() {
+                                ui.ctx().set_theme(theme);
+                            }
+                        }
+                        ui.weak("Theme");
+                    });
+                });
+            });
         let mut picked = None;
         egui::Panel::left("storybook-components")
             .exact_size(240.0)
@@ -164,10 +248,13 @@ impl eframe::App for Browser {
                             ui.label(egui::RichText::new(group).strong());
                             ui.add_space(4.0);
                         }
-                        if ui
-                            .selectable_label(self.selected == index, story.name)
-                            .clicked()
-                        {
+                        let response = ui.selectable_label(self.selected == index, story.name);
+                        if self.reveal_selection && self.selected == index {
+                            response
+                                .scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+                            self.reveal_selection = false;
+                        }
+                        if response.clicked() {
                             picked = Some(index);
                         }
                     }
@@ -177,12 +264,179 @@ impl eframe::App for Browser {
             self.select(index);
         }
         let story = self.stories[self.selected];
-        stage(ui, &story, self.state.as_mut());
+        egui::CentralPanel::default_margins()
+            .frame(egui::Frame::central_panel(ui.style()).inner_margin(16))
+            .show(ui, |ui| stage(ui, &story, self.state.as_mut()));
     }
 }
 
 #[cfg(test)]
 mod tests {
+    fn click(ctx: &egui::Context, browser: &mut super::Browser, label: &str) {
+        use eframe::App as _;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut pos = egui::Pos2::ZERO;
+        for step in 0..6 {
+            let events = match step {
+                3 => vec![egui::Event::PointerMoved(pos)],
+                4 | 5 => vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: step == 4,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![],
+            };
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960., 780.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| browser.ui(ui, &mut frame));
+            if step == 2 {
+                pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t)
+                            if t.galley.text() == label && (t.pos.x < 240. || t.pos.y < 36.) =>
+                        {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .expect("visible Storybook control");
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn theme_controls_keep_the_selected_story() {
+        use egui::ThemePreference::{Dark, Light, System};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        browser
+            .select_story(None, Some("Overview and changed files"))
+            .unwrap();
+        let index = browser.selected;
+        for (label, theme) in [("Light", Light), ("Dark", Dark), ("System", System)] {
+            click(&ctx, &mut browser, label);
+            assert_eq!(ctx.options(|o| o.theme_preference), theme);
+            assert_eq!(browser.selected, index);
+        }
+    }
+
+    #[test]
+    fn every_story_allows_switching_back_with_one_click() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        for index in 1..browser.stories.len() {
+            browser.select(index);
+            let label = browser.stories[0].name;
+            click(&ctx, &mut browser, label);
+            let story = browser.stories[index];
+            assert_eq!(
+                browser.selected, 0,
+                "{} / {} captured the component list click",
+                story.group, story.name
+            );
+        }
+    }
+
+    #[test]
+    fn startup_accepts_groups_and_unique_stories_and_reports_ambiguity() {
+        let mut browser = super::Browser::default();
+        browser.select_story(Some("pull requests"), None).unwrap();
+        assert_eq!(browser.stories[browser.selected].name, "Connect GitHub");
+        browser
+            .select_story(None, Some("Two commits compared"))
+            .unwrap();
+        assert_eq!(browser.stories[browser.selected].group, "Git view");
+        assert!(
+            browser
+                .select_story(None, Some("No repository"))
+                .unwrap_err()
+                .contains("--component")
+        );
+        browser
+            .select_story(Some("Global search"), Some("No repository"))
+            .unwrap();
+        assert_eq!(browser.stories[browser.selected].group, "Global search");
+        assert!(browser.select_story(Some("bad label"), None).is_err());
+    }
+
+    fn comparison(size: egui::Vec2, theme: egui::Theme) -> Vec<egui::epaint::ClippedShape> {
+        use eframe::App as _;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
+        browser.select(
+            browser
+                .stories
+                .iter()
+                .position(|story| story.name == "Two commits compared")
+                .unwrap(),
+        );
+        let input = egui::RawInput {
+            system_theme: Some(theme),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut out = ctx.run_ui(input, |ui| browser.ui(ui, &mut frame));
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    #[test]
+    fn preview_paints_a_matching_opaque_background_even_on_light_desktops() {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let shapes = comparison(egui::vec2(960., 780.), theme);
+            let expected = match theme {
+                egui::Theme::Light => egui::Visuals::light(),
+                egui::Theme::Dark => egui::Visuals::dark(),
+            };
+            let painted = shapes.iter().any(|shape| {
+                let egui::Shape::Rect(rect) = &shape.shape else {
+                    return false;
+                };
+                rect.fill == expected.panel_fill
+                    && rect.fill.a() == 255
+                    && rect.rect.contains(egui::pos2(900., 730.))
+            });
+            assert!(painted, "missing {theme:?} preview background");
+        }
+    }
+
+    #[test]
+    fn compared_commits_divider_spans_the_preview_at_both_window_sizes() {
+        for size in [egui::vec2(960., 780.), egui::vec2(2048., 1120.)] {
+            let shapes = comparison(size, egui::Theme::Dark);
+            let span = shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::LineSegment { points: [a, b], .. }
+                        if a.y > size.y * 0.4
+                            && a.y < size.y * 0.7
+                            && (a.y - b.y).abs() < f32::EPSILON =>
+                    {
+                        Some(b.x - a.x)
+                    }
+                    _ => None,
+                })
+                .fold(0.0, f32::max);
+            assert!(
+                span > size.x - 320.,
+                "divider spans only {span} points at {size:?}"
+            );
+        }
+    }
     #[test]
     fn every_story_paints_a_few_frames() {
         let stories = super::all();

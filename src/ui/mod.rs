@@ -1707,6 +1707,7 @@ enum Cmd {
     SelectLater(usize),
     SelectTab(usize),
     CloseTab(usize),
+    StepHunk(nav::NavKey),
     SideTab(SideTab),
     ClickCommit {
         oid: String,

@@ -1062,6 +1062,24 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    /// The keyboard HUD previews the first hunk before any explicit jump.
+    /// The sidebar starts at that first hunk and then follows the same path as J/K.
+    pub(super) fn step_changed_hunk(&mut self, key: NavKey) {
+        let side = self.session.as_ref().and_then(|s| s.highlight_side);
+        self.nav_sync_hunk(side);
+        if key == NavKey::J
+            && self.hunk_index.is_none()
+            && self.hunk_at == 0
+            && self.view_wait.is_none()
+            && self.deferred_nav.is_none()
+            && matches!(self.session.as_ref().map(|s|&s.center),Some(Center::Diff{cache,..}) if !cache.hunk_marks.is_empty())
+        {
+            self.reveal_hunk_index(0);
+        } else {
+            self.apply_nav_key(key, self.frame_time);
+        }
+    }
+
     pub(super) fn apply_nav_key(&mut self, key: NavKey, now: f64) {
         let Some(snap) = OwnedNavSnapshot::from_app(self) else {
             return;
@@ -4160,6 +4178,19 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_hunk_clicks_start_at_first_edit_and_keep_zen_off() {
+        let mut app = diff_test_app("@@ -1,3 +1,3 @@\n-one\n+two\n context\n-old\n+new\n");
+        app.nav_mode = NavMode::Off;
+        app.hunk_at = 0;
+        app.hunk_index = None;
+        for (key, index) in [(NavKey::J, 0), (NavKey::J, 1), (NavKey::K, 0)] {
+            app.apply(Cmd::StepHunk(key));
+            assert_eq!(app.hunk_index, Some(index));
+            assert_eq!(app.nav_mode, NavMode::Off);
+        }
+    }
+
+    #[test]
     fn next_hunk_and_zen_j_flash_the_minimap_hunk_then_fade() {
         let mut app = test_app();
         app.frame_time = 4.0;
@@ -4541,6 +4572,7 @@ mod tests {
         session.base_oid = "c".repeat(40);
         session.review_oid.clone_from(&current);
         session.changes = std::sync::Arc::from([crate::git::ChangedFile {
+            hunk_count: 0,
             path: "src/lib.rs".to_owned(),
             old_path: Some("src/old.rs".to_owned()),
             status: "R".to_owned(),
@@ -4565,6 +4597,7 @@ mod tests {
             crate::symbols::line_note_address(Some(&current), "src/lib.rs", 0, 0)
         );
         app.session.as_mut().unwrap().changes = std::sync::Arc::from([crate::git::ChangedFile {
+            hunk_count: 0,
             path: "src/lib.rs".to_owned(),
             old_path: None,
             status: "D".to_owned(),
@@ -5337,6 +5370,7 @@ mod tests {
         if let Some(session) = &mut app.session {
             session.changes = std::sync::Arc::from([
                 crate::git::ChangedFile {
+                    hunk_count: 0,
                     status: "M".to_owned(),
                     path: "src/lib.rs".to_owned(),
                     old_path: None,
@@ -5346,6 +5380,7 @@ mod tests {
                     },
                 },
                 crate::git::ChangedFile {
+                    hunk_count: 0,
                     status: "M".to_owned(),
                     path: "src/next.rs".to_owned(),
                     old_path: None,

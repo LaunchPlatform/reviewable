@@ -986,7 +986,15 @@ fn alternate_choice(row: &RowKind<'_>, placement: TabPlacement) -> Option<PanelC
 
 /// Paints the floating panel. A click outside is a [`CommandPanelEvent::Close`].
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommandPanelProps<'_>) -> CommandPanelReport {
-    let screen = ui.ctx().viewport_rect();
+    show_in(ui, props, ui.ctx().viewport_rect())
+}
+
+/// Limit both the panel and its outside-click target to the supplied host.
+pub(in crate::ui) fn show_in(
+    ui: &mut egui::Ui,
+    props: &CommandPanelProps<'_>,
+    screen: egui::Rect,
+) -> CommandPanelReport {
     let edit_id = ui.make_persistent_id("command-panel-query");
     let mut report = CommandPanelReport {
         edit_id: Some(edit_id),

@@ -228,12 +228,15 @@ pub(in crate::ui) struct CommitsProps<'a> {
     pub selection: &'a CommitSelection,
     pub changes: &'a [ChangedFile],
     pub selected_path: Option<&'a str>,
+    /// Current (one-based) hunk and total for the loaded diff.
+    pub hunks: Option<(usize, usize)>,
     /// Share of the Git sidebar height given to the upper commits pane (`0.5` by default).
     pub split_ratio: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum CommitsEvent {
+    StepHunk(super::nav::NavKey),
     SelectBranch(String),
     Refresh,
     Pull,
@@ -301,6 +304,22 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option
         show_commit_list(ui, props, &mut event);
     });
 
+    if let Some(ratio) = split_handle(ui, area, divider, props.split_ratio) {
+        event = Some(CommitsEvent::SplitRatio(ratio));
+    }
+    super::kit::column_ui(ui, lower, "git-lower", |ui| {
+        show_changes_pane(ui, props, &mut event);
+    });
+    ui.advance_cursor_after_rect(area);
+    event
+}
+
+pub(super) fn split_handle(
+    ui: &mut egui::Ui,
+    area: egui::Rect,
+    divider: egui::Rect,
+    ratio: f32,
+) -> Option<f32> {
     let divider_hovered = ui.rect_contains_pointer(divider);
     let stroke = if divider_hovered {
         ui.visuals().widgets.hovered.bg_stroke
@@ -330,19 +349,9 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &CommitsProps<'_>) -> Option
         divider,
         egui::CursorIcon::ResizeVertical,
     ) {
-        event = Some(CommitsEvent::SplitRatio(dragged_split_ratio(
-            area,
-            pos.y,
-            props.split_ratio,
-        )));
+        return Some(dragged_split_ratio(area, pos.y, ratio));
     }
-
-    super::kit::column_ui(ui, lower, "git-lower", |ui| {
-        show_changes_pane(ui, props, &mut event);
-    });
-
-    ui.advance_cursor_after_rect(area);
-    event
+    None
 }
 
 fn show_branch_header(
@@ -506,6 +515,147 @@ fn show_hint_line(ui: &mut egui::Ui) {
     );
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Progress {
+    pub current: usize,
+    pub total: usize,
+    pub previous: bool,
+    pub next: bool,
+}
+
+impl Progress {
+    fn git(
+        changes: &[ChangedFile],
+        selected: Option<&str>,
+        loaded: Option<(usize, usize)>,
+    ) -> Self {
+        let mut total = 0;
+        let mut current = 0;
+        for file in changes {
+            if Some(file.path.as_str()) == selected {
+                // The displayed diff may be truncated. Prefer its actual navigation stops.
+                let (position, stops) =
+                    loaded.unwrap_or((usize::from(file.hunk_count > 0), file.hunk_count));
+                current = total + position;
+                total += stops;
+            } else {
+                total += file.hunk_count;
+            }
+        }
+        // Local navigation can also step through files without text changes.
+        Self {
+            current,
+            total,
+            previous: !changes.is_empty(),
+            next: !changes.is_empty(),
+        }
+    }
+}
+
+fn count(n: usize) -> f32 {
+    super::kit::narrow_f32(f64::from(u32::try_from(n).unwrap_or(u32::MAX)))
+}
+
+pub(super) fn hunk_buttons(ui: &mut egui::Ui, progress: Progress) -> Option<super::nav::NavKey> {
+    use super::nav::NavKey;
+    let mut step = None;
+    let Progress {
+        current,
+        total,
+        previous,
+        next,
+    } = progress;
+    let fraction = count(current) / count(total.max(1));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
+        ui.spacing_mut().button_padding.x = 2.;
+        let width = ui.available_width();
+        // Reserve the widest count up front so buttons stay put at digit boundaries.
+        let counter_font = egui::FontId::monospace(12.);
+        let color = ui.visuals().strong_text_color();
+        let reserve = ui
+            .painter()
+            .layout_no_wrap(format!("{total} / {total}"), counter_font.clone(), color)
+            .size()
+            .x
+            .max(52.);
+        let button = ((width - reserve - 12.) * 0.5).clamp(25., 94.);
+        let compact = button < 56.;
+        let mut font = egui::TextStyle::Button.resolve(ui.style());
+        font.size = font.size.min(if button < 80. { 11. } else { 13. });
+        let make = |label: &str, icon: &str, side: egui::Align| {
+            let mut job = egui::text::LayoutJob::default();
+            let format = |font| egui::TextFormat::simple(font, egui::Color32::PLACEHOLDER);
+            let arrow = super::kit::phosphor_icon(icon).filter(|_| button >= 80. || compact);
+            if side == egui::Align::Min
+                && let Some((glyph, mut face)) = arrow.clone()
+            {
+                face.size = font.size;
+                job.append(&glyph.to_string(), 0., format(face));
+            }
+            if !compact || arrow.is_none() {
+                job.append(
+                    label,
+                    if job.text.is_empty() { 0. } else { 4. },
+                    format(font.clone()),
+                );
+            }
+            if side == egui::Align::Max
+                && let Some((glyph, mut face)) = arrow
+            {
+                face.size = font.size;
+                job.append(
+                    &glyph.to_string(),
+                    if compact { 0. } else { 4. },
+                    format(face),
+                );
+            }
+            egui::Button::new(job)
+                .min_size(egui::vec2(button, 26.))
+                .truncate()
+        };
+        if ui
+            .add_enabled(previous, make("Prev hunk", "caret-up", egui::Align::Min))
+            .on_hover_text("Prev hunk")
+            .clicked()
+        {
+            step = Some(NavKey::K);
+        }
+        let middle = (width - 2. * button - 12.).max(1.);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(middle, 26.), egui::Sense::hover());
+        let label = format!("{current} / {total}");
+        let galley = ui.painter().layout_no_wrap(label, counter_font, color);
+        let center = rect.center_top() + egui::vec2(0., 8.);
+        ui.painter()
+            .galley(center - galley.size() * 0.5, galley, color);
+        let track = egui::Rect::from_center_size(
+            rect.center_bottom() - egui::vec2(0., 4.),
+            egui::vec2(middle, 4.),
+        );
+        ui.painter().rect_filled(
+            track,
+            2.,
+            ui.visuals().widgets.noninteractive.bg_stroke.color,
+        );
+        if current > 0 {
+            let mut filled = track;
+            filled.set_width(middle * fraction);
+            ui.painter()
+                .rect_filled(filled, 2., ui.visuals().hyperlink_color);
+        }
+        response.on_hover_text(format!("Hunk {current} of {total}"));
+        if ui
+            .add_enabled(next, make("Next hunk", "caret-down", egui::Align::Max))
+            .on_hover_text("Next hunk")
+            .clicked()
+        {
+            step = Some(NavKey::J);
+        }
+    });
+    step
+}
+
 fn show_changes_pane(
     ui: &mut egui::Ui,
     props: &CommitsProps<'_>,
@@ -532,7 +682,7 @@ fn show_changes_pane(
             right_w += 22.0;
         }
         let left_budget = (ui.available_width() - right_w - 4.0).max(0.0);
-        let font = egui::TextStyle::Small.resolve(ui.style());
+        let font = egui::TextStyle::Button.resolve(ui.style());
         let row_h = ui
             .ctx()
             .fonts_mut(|fonts| fonts.row_height(&font))
@@ -553,6 +703,12 @@ fn show_changes_pane(
     });
 
     paint_single_line_weak(ui, &subtitle);
+    if let Some(key) = hunk_buttons(
+        ui,
+        Progress::git(props.changes, props.selected_path, props.hunks),
+    ) {
+        *event = Some(CommitsEvent::StepHunk(key));
+    }
     ui.add_space(2.0);
 
     egui::ScrollArea::vertical()
@@ -634,7 +790,7 @@ fn append_changes_stat(
 /// Paints `Changed files (N)` plus the total `+added −removed` for those files.
 ///
 /// The counts stay visible when the pane is narrow: the label ellipsizes first.
-fn paint_changes_heading(
+pub(super) fn paint_changes_heading(
     ui: &egui::Ui,
     rect: egui::Rect,
     changes: &[ChangedFile],
@@ -660,7 +816,13 @@ fn paint_changes_heading(
         );
     }
     if let Some(mark) = &mark {
+        let gap = (label_budget
+            - ui.painter().layout_job(job.clone()).size().x
+            - ui.spacing().button_padding.x)
+            .max(0.);
+        let first_stat = job.sections.len();
         append_changes_stat(&mut job, mark, font, ui);
+        job.sections[first_stat].leading_space = gap;
     }
     let galley = ui.painter().layout_job(job);
     let clip = rect.intersect(ui.clip_rect());
@@ -1863,6 +2025,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &[],
+            hunks: None,
             selected_path: None,
             split_ratio: 0.5,
         };
@@ -1953,6 +2116,7 @@ mod tests {
                 tail: HistoryTail::Complete,
                 selection: &selection,
                 changes: &changes,
+                hunks: None,
                 selected_path: None,
                 split_ratio: ratio,
             };
@@ -2000,6 +2164,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &changes,
+            hunks: None,
             selected_path: Some("src/ui/sidebar.rs"),
             split_ratio: 0.5,
         };
@@ -2065,6 +2230,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            hunks: None,
             selected_path: None,
             split_ratio: 0.5,
         };
@@ -2167,6 +2333,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            hunks: None,
             selected_path: None,
             split_ratio: 0.5,
         };
@@ -2232,6 +2399,18 @@ mod tests {
     }
 
     #[test]
+    fn git_progress_counts_hunks_across_files() {
+        let mut changes = crate::ui::fixtures::changes();
+        changes.truncate(2);
+        changes[0].hunk_count = 30;
+        changes[1].hunk_count = 2;
+        let start = super::Progress::git(&changes, None, None);
+        assert_eq!((start.current, start.total), (0, 32));
+        let second = super::Progress::git(&changes, Some(&changes[1].path), Some((1, 2)));
+        assert_eq!((second.current, second.total), (31, 32));
+    }
+
+    #[test]
     fn changed_files_heading_shows_the_listed_line_totals() {
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
@@ -2252,6 +2431,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            hunks: None,
             selected_path: None,
             split_ratio: 0.45,
         };
@@ -2328,6 +2508,7 @@ mod tests {
 
     fn changed_file(path: &str, stat: crate::git::FileStat) -> crate::git::ChangedFile {
         crate::git::ChangedFile {
+            hunk_count: 0,
             status: "M".to_owned(),
             path: path.to_owned(),
             old_path: None,
@@ -2338,6 +2519,7 @@ mod tests {
     #[test]
     fn binary_only_heading_uses_the_binary_marker() {
         let changes = vec![crate::git::ChangedFile {
+            hunk_count: 0,
             status: "M".to_owned(),
             path: "assets/icon.png".to_owned(),
             old_path: None,
@@ -2445,6 +2627,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &[],
+            hunks: None,
             selected_path: None,
             split_ratio: 0.62,
         };

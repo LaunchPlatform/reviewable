@@ -71,7 +71,7 @@ struct Fixture {
     collapsed: HashSet<String>,
     active: Option<(String, u32, usize)>,
     searching: Option<String>,
-    width: f32,
+    width: Option<f32>,
     last: String,
 }
 
@@ -90,7 +90,7 @@ impl Fixture {
             collapsed: HashSet::new(),
             active: None,
             searching: None,
-            width: 300.0,
+            width: None,
             last: "none".to_owned(),
         }
     }
@@ -155,12 +155,7 @@ impl Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.label(format!("Last event: {}", self.last));
-            ui.separator();
-            ui.add(egui::Slider::new(&mut self.width, 180.0..=520.0).text("Width"));
-        });
-        ui.separator();
+        let width = super::preview_width(ui, &mut self.width, &self.last);
         let props = GlobalSearchProps {
             repo: self.has_repo.then(|| GlobalSearchRepo {
                 query: &self.query,
@@ -188,7 +183,7 @@ impl StoryState for Fixture {
             }),
         };
         let report = ui
-            .allocate_ui(egui::vec2(self.width, ui.available_height()), |ui| {
+            .allocate_ui(egui::vec2(width, ui.available_height()), |ui| {
                 crate::ui::global_search::show(ui, &props)
             })
             .inner;

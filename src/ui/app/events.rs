@@ -12,7 +12,6 @@ use crate::shell::file_click_opens_new_tab;
 use crate::ui::Center;
 use crate::ui::Cmd;
 use crate::ui::GlobalSearchCmd;
-use crate::ui::GlobalSearchState;
 use crate::ui::Hover;
 use crate::ui::PickerState;
 use crate::ui::PickerWait;
@@ -50,7 +49,6 @@ use crate::ui::nav::NavHover;
 use crate::ui::nav::NavMapEvent;
 use crate::ui::nav::NavState;
 use crate::ui::notes::NotesEvent;
-use crate::ui::sidebar::SideTab;
 use crate::ui::sidebar::SidebarEvent;
 use crate::ui::sidebar::SidebarProps;
 use crate::ui::sidebar::SidebarRepo;
@@ -285,15 +283,14 @@ pub(in crate::ui) struct SidebarFocus {
 /// Draws the Git view (branch switcher, commit history, changed files), file tree, or global search.
 pub(in crate::ui) fn sidebar(
     ui: &mut egui::Ui,
-    tab: SideTab,
-    git_split_ratio: f32,
-    session: Option<&Session>,
-    search: &GlobalSearchState,
+    app: &crate::ui::ReviewApp,
     cmds: &mut Vec<Cmd>,
 ) -> SidebarFocus {
+    let session = app.session.as_ref();
+    let search = &app.global_search;
     let props = SidebarProps {
-        tab,
-        git_split_ratio,
+        tab: app.side_tab,
+        git_split_ratio: app.git_split_ratio,
         repo: session.map(|session| SidebarRepo {
             branches: &session.branches,
             remote_tips: &session.remote_tips,
@@ -312,6 +309,15 @@ pub(in crate::ui) fn sidebar(
             commits_tail: session.history.tail,
             commit_selection: &session.history.selection,
             selected: super::selected_path(session),
+            hunks: match &session.center {
+                Center::Diff { cache, .. } => Some((
+                    cache
+                        .active_hunk_index(app.hunk_index, app.hunk_at)
+                        .map_or(0, |i| i + 1),
+                    cache.hunk_marks.len(),
+                )),
+                _ => None,
+            },
         }),
         search: GlobalSearchProps {
             repo: session.map(|_| GlobalSearchRepo {
@@ -356,6 +362,7 @@ pub(in crate::ui) fn sidebar(
 
 fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
     match event {
+        SidebarEvent::StepHunk(key) => Cmd::StepHunk(key),
         SidebarEvent::Tab(tab) => Cmd::SideTab(tab),
         SidebarEvent::Change { path, command } => {
             let modifiers = if command {

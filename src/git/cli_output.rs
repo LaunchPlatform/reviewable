@@ -25,6 +25,7 @@ pub(super) fn parse_name_status_z(bytes: &[u8]) -> Vec<ChangedFile> {
             let path = String::from_utf8_lossy(parts[index + 1]).into_owned();
             index += 2;
             files.push(ChangedFile {
+                hunk_count: 0,
                 status,
                 path,
                 old_path: Some(old_path),
@@ -34,6 +35,7 @@ pub(super) fn parse_name_status_z(bytes: &[u8]) -> Vec<ChangedFile> {
             let path = String::from_utf8_lossy(parts[index]).into_owned();
             index += 1;
             files.push(ChangedFile {
+                hunk_count: 0,
                 status,
                 path,
                 old_path: None,

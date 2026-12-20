@@ -25,6 +25,7 @@ pub(in crate::ui) fn notes_window(ui: &egui::Ui, notes: &[Note]) -> Vec<NotesEve
     let mut events = Vec::new();
     egui::Window::new("Notes")
         .id(ui.make_persistent_id("notes-window"))
+        .constrain_to(ui.clip_rect().intersect(ui.ctx().content_rect()))
         .open(&mut open)
         .collapsible(false)
         .resizable(true)

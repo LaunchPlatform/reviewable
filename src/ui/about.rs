@@ -106,6 +106,7 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &AboutProps<'_>) -> Option<About
 
     egui::Window::new(format!("About {}", props.name))
         .id(ui.make_persistent_id("about-window"))
+        .constrain_to(ui.clip_rect().intersect(ui.ctx().content_rect()))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)

@@ -15,6 +15,7 @@ Makes code review so enjoyable, you'll beg for more.
 - **Zen fullscreen.** F fills the screen and keeps the explain column. Tab opens the two panes, and they stay until you switch back.
 - **Back and forward.** Each tab keeps its own history.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
+- **Hunk navigation.** Use **Prev hunk** and **Next hunk** above changed files to move across file boundaries.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
 - **User Settings.** Choose a theme, adjust interface and code fonts, and show or hide the Zen navigation map. Open Settings from the toolbar or press Ctrl+, (Cmd+, on macOS). Ctrl/Cmd-click or middle-click Settings to open it in a new tab.
 - **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
@@ -93,7 +94,15 @@ The storybook draws each component alone, with no repository and no review windo
 
 ```bash
 cargo run --features storybook --bin storybook
+cargo run --features storybook --bin storybook -- --list
+cargo run --features storybook --bin storybook -- --component "Pull requests"
+cargo run --features storybook --bin storybook -- --story "Two commits compared"
+cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
 ```
+
+The **Pull requests** component is an offline Storybook preview. It uses sample data and is separate from the desktop app. Git remains the default review view.
+
+Use the sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 
 The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-components.md) explains how to add one.
 

@@ -252,10 +252,39 @@ pub(super) fn name_status(
         root,
         &["diff", "-z", "--numstat", "--find-renames", spec.as_str()],
     )?;
-    Ok((
-        three_dot,
-        with_numstat(parse_name_status_z(&status_bytes), &numstat_bytes),
-    ))
+    let mut files = with_numstat(parse_name_status_z(&status_bytes), &numstat_bytes);
+    // With no context, each @@ section represents one navigation stop.
+    // Use the same ordering and rename detection as the name-status list.
+    let patch = run(
+        root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--find-renames",
+            "--unified=0",
+            "--inter-hunk-context=0",
+            spec.as_str(),
+        ],
+    )?;
+    let mut iter = files.iter_mut();
+    let mut current = None;
+    for line in patch.split(|&b| b == b'\n') {
+        if line.starts_with(b"diff --git ") {
+            current = iter.next();
+        } else if let Some(file) = current.as_deref_mut() {
+            if line.starts_with(b"@@ ") {
+                file.hunk_count += 1;
+            } else if line == b"similarity index 100%" || line.starts_with(b"old mode ") {
+                // The viewer shows an unchanged text file as one context section.
+                file.hunk_count = 1;
+            } else if line.starts_with(b"index ") {
+                file.hunk_count = 0;
+            }
+        }
+    }
+    Ok((three_dot, files))
 }
 
 pub(super) fn commit_id(root: &Path, rev: &str) -> Option<String> {
