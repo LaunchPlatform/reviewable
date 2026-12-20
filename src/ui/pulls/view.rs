@@ -24,14 +24,14 @@ fn prompt(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
 }
 
 fn prompt_heading(ui: &mut Ui, s: &State) {
-    if let Some((glyph, mut font)) = kit::phosphor_icon("github-logo") {
-        font.size = 46.;
-        ui.label(
-            RichText::new(glyph.to_string())
-                .font(font)
-                .color(ui.visuals().hyperlink_color),
-        );
-    }
+    // Seti's circular GitHub mark occupies about 62% of its em square.
+    let family = egui::FontFamily::Name(crate::ui::file_icons::SETI_FAMILY.into());
+    ui.label(
+        RichText::new("\u{e037}")
+            .font(egui::FontId::new(72., family))
+            .line_height(Some(50.))
+            .color(ui.visuals().strong_text_color()),
+    );
     ui.add_space(9.);
     let title = match &s.error {
         Some(Failure::SignIn) => "Connect GitHub",
@@ -64,7 +64,7 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             if ui
                 .add_sized(
                     [ui.available_width(), 34.],
-                    egui::Button::new(icon_label(ui, "link", "Connect GitHub"))
+                    egui::Button::new(icon_label(ui, "plugs-connected", "Connect GitHub"))
                         .stroke(border)
                         .corner_radius(6.),
                 )
@@ -1101,7 +1101,7 @@ mod tests {
     }
 
     #[test]
-    fn connect_prompt_is_centered_with_github_link_and_branch_icons() {
+    fn connect_prompt_is_centered_with_github_plugs_and_branch_icons() {
         let state = State::signed_out();
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -1118,7 +1118,7 @@ mod tests {
             },
         );
         out.textures_delta.clear();
-        let github = crate::ui::kit::phosphor_icon("github-logo").unwrap().0;
+        let github = '\u{e037}';
         let branch = crate::ui::kit::phosphor_icon("git-branch").unwrap().0;
         let mut rows = Vec::new();
         for shape in &out.shapes {
@@ -1134,8 +1134,8 @@ mod tests {
         }
         assert!(rows[0].0.contains(github));
         assert_eq!(rows[1].0, "Connect GitHub");
-        let link = crate::ui::kit::phosphor_icon("link").unwrap().0;
-        assert_eq!(rows[3].0, format!("{link}Connect GitHub"));
+        let plugs = crate::ui::kit::phosphor_icon("plugs-connected").unwrap().0;
+        assert_eq!(rows[3].0, format!("{plugs}Connect GitHub"));
         assert!(rows[4].0.starts_with("We recommend connecting GitHub"));
         assert!(rows[4].0.ends_with("local Git access is also supported."));
         let last = rows.last().unwrap();
