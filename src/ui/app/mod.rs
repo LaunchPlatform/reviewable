@@ -158,6 +158,7 @@ impl super::ReviewApp {
             hunk_at: 0,
             hunk_index: None,
             local_reviews: LocalReviews::default(),
+            #[cfg(test)]
             comments: Vec::new(),
             draft: None,
             review_flags: super::ReviewFlags::default(),
@@ -1323,7 +1324,7 @@ impl super::ReviewApp {
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,
                     review: super::review::ReviewUi {
-                        comments: &mut self.comments,
+                        comments: &[],
                         draft: &mut self.draft,
                         edit_id: &mut self.review_edit_id,
                         draft_scroll: &mut self.review_flags.draft_scroll,
@@ -2263,7 +2264,7 @@ fn paint_washes(
                 open_deletion: &mut app.open_deletion,
                 deletion_popup: &mut app.deletion_popup,
                 review: super::review::ReviewUi {
-                    comments: &mut app.comments,
+                    comments: &app.comments,
                     draft: &mut app.draft,
                     edit_id: &mut app.review_edit_id,
                     draft_scroll: &mut app.review_flags.draft_scroll,

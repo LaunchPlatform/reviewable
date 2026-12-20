@@ -1202,12 +1202,8 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
 }
 
 fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    if p.status.is_open() && d.review.id.is_some() {
+    if p.status.is_open() && (d.review.id.is_some() || review_expanded(ui, s)) {
         review_panel(ui, s, d, event);
-    } else if p.status.is_open() {
-        egui::CollapsingHeader::new("Review changes")
-            .id_salt(("review-form", s.number()))
-            .show(ui, |ui| review_panel(ui, s, d, event));
     }
     let description =
         |ui: &mut Ui| message_card(ui, s, &p.author, &d.created, Some("Author"), &d.body);
@@ -1336,6 +1332,13 @@ fn branch_badge(ui: &mut Ui, name: &str) {
     }
 }
 
+fn review_expanded(ui: &Ui, s: &State) -> bool {
+    ui.data(|data| {
+        data.get_temp(egui::Id::unique(("review-form", &s.repo, s.number())))
+            .unwrap_or(false)
+    })
+}
+
 fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     title_row(ui, s, p);
     ui.horizontal_wrapped(|ui| {
@@ -1369,7 +1372,7 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     });
     ui.add_space(7.);
     let row = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.;
+        ui.spacing_mut().item_spacing.x = if ui.available_width() < 360. { 4. } else { 18. };
         for (tab, icon, text) in [
             (Tab::Overview, "book-open", "Overview".to_owned()),
             (
@@ -1402,6 +1405,20 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
             }
             if response.clicked() {
                 *event = Some(Event::Tab(tab));
+            }
+        }
+        if s.tab == Tab::Overview
+            && p.status.is_open()
+            && s.details.as_ref().is_some_and(|d| d.review.id.is_none())
+        {
+            let expanded = review_expanded(ui, s);
+            if ui.selectable_label(expanded, "Review").clicked() {
+                ui.data_mut(|data| {
+                    data.insert_temp(
+                        egui::Id::unique(("review-form", &s.repo, s.number())),
+                        !expanded,
+                    )
+                });
             }
         }
     });
@@ -1483,7 +1500,7 @@ fn pending_file(ui: &mut Ui, path: &str, started: Option<std::time::Instant>) {
 fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     let mut event = None;
     if let Some(Failure::Message(message)) = &s.error {
-        egui::Area::new(egui::Id::new("review-error"))
+        egui::Area::new(egui::Id::unique("review-error"))
             .fixed_pos(ui.cursor().min)
             .show(ui.ctx(), |ui| {
                 Frame::popup(ui.style()).show(ui, |ui| {
@@ -2449,20 +2466,15 @@ mod tests {
 
     #[test]
     fn pending_review_is_visible_in_list_and_overview() {
-        let mut state = State::sample();
-        state.list[0].pending_count = 1;
-        let review = &mut state.details.as_mut().unwrap().review;
-        review.id = Some("pending".into());
-        review
-            .comments
-            .push(("main.rs · L42".into(), "Check the return value".into()));
+        let state = State::review_sample();
         let texts = labels(700., |ui| {
-            assert!(super::pull_label(ui, &state, 0).text.contains("1 pending"));
+            assert!(super::pull_label(ui, &state, 0).text.contains("2 pending"));
             page(ui, &state);
         });
         for label in [
-            "main.rs · L42",
-            "Check the return value",
+            "src/nav.rs · L42",
+            "Should this also handle Shift+Tab?",
+            "The new test covers this case.",
             "Approve",
             "Request changes",
             "Submit review",

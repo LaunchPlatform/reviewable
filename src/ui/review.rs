@@ -4,7 +4,7 @@ use crate::shell::{ComposerMode, Delivery, ReviewComment, ReviewDraft};
 use egui::{Frame, Key, Modifiers, Ui};
 
 pub(super) struct ReviewUi<'a> {
-    pub(super) comments: &'a mut Vec<ReviewComment>,
+    pub(super) comments: &'a [ReviewComment],
     pub(super) draft: &'a mut Option<ReviewDraft>,
     pub(super) edit_id: &'a mut Option<egui::Id>,
     pub(super) draft_scroll: &'a mut bool,
@@ -139,7 +139,9 @@ pub(super) fn composer(
         .corner_radius(6)
         .inner_margin(8)
         .show(ui, |ui| {
-            text_field(ui, draft, id, hint);
+            if ask || draft.delivery != Delivery::Unavailable {
+                text_field(ui, draft, id, hint);
+            }
             ui.horizontal_wrapped(|ui| {
                 if draft.confirming {
                     ui.strong("Discard draft?");
@@ -163,7 +165,7 @@ pub(super) fn composer(
                     return None;
                 }
                 if draft.delivery == Delivery::Unavailable {
-                    ui.weak("Open a GitHub PR diff to post a review.");
+                    ui.weak("Open the full diff of an open GitHub PR to comment.");
                     return None;
                 }
                 let ready = !draft.body.trim().is_empty();
@@ -234,11 +236,11 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         return;
     };
     if draft.delivery == Delivery::Sending {
-        ui.label(&draft.body);
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label("Sending to GitHub…");
         });
+        ui.label(&draft.body);
         return;
     }
     let action = composer(ui, draft, state.draft_focus, state.edit_id);
@@ -336,7 +338,7 @@ mod tests {
     fn keyboard_submission_keeps_replies_on_their_root() {
         let ctx = egui::Context::default();
         let mut state = ReviewUi {
-            comments: &mut vec![],
+            comments: &[],
             draft: &mut Some(ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base)),
             edit_id: &mut None,
             draft_scroll: &mut false,
@@ -400,7 +402,8 @@ mod tests {
         assert_eq!(state.comments.len(), 0);
         let mut saved = draft.pending();
         saved.submitted = true;
-        state.comments.push(saved);
+        let upstream = [saved];
+        state.comments = &upstream;
         click(&mut state, "Reply");
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Ready;
         frame(&mut state, vec![Event::Text("An answer".into())]);
@@ -411,6 +414,21 @@ mod tests {
         assert_eq!(reply.address, state.comments[0].address);
         assert_eq!(reply.body, "An answer");
         assert_eq!(state.comments.len(), 1);
+        state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Sending;
+        let output = frame(&mut state, vec![]);
+        for label in ["An answer", "Sending to GitHub…"] {
+            assert!(
+                output
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == label))
+            );
+        }
+        state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Failed("Try again".into());
+        click(&mut state, "Reply now");
+        let retry = state.draft.as_ref().unwrap();
+        assert_eq!(retry.delivery, crate::shell::Delivery::Publish);
+        assert_eq!(retry.body, "An answer");
     }
 }
 

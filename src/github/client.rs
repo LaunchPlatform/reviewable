@@ -149,13 +149,12 @@ impl Repositories {
         };
         let mut response = response.map_err(|_| Error::Network)?;
         super::check(cancel)?;
-        match response.status().as_u16() {
-            200 | 201 => (),
-            401 => return Err(Error::Expired),
-            403 | 404 | 429 => return Err(Error::Restricted),
-            405 | 409 | 422 => return Err(Error::Denied),
-            _ => return Err(Error::Network),
-        }
+        check_status(response.status().as_u16())?;
+        let more = response
+            .headers()
+            .get("link")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|h| h.contains("rel=\"next\""));
         let data: serde_json::Value = response
             .body_mut()
             .with_config()
@@ -210,5 +209,15 @@ impl Repositories {
             token: "fixture".into(),
             allowed: ["org/main".to_owned()].into(),
         }
+    }
+}
+
+fn check_status(status: u16) -> Result<()> {
+    match status {
+        200 | 201 => Ok(()),
+        401 => Err(Error::Expired),
+        403 | 404 | 429 => Err(Error::Restricted),
+        405 | 409 | 422 => Err(Error::Denied),
+        _ => Err(Error::Network),
     }
 }

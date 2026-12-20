@@ -884,6 +884,23 @@ fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
     comments
 }
 
+fn checks(rollup: &Value) -> Vec<(String, String)> {
+    items(&rollup["contexts"]["nodes"])
+        .map(|c| {
+            let field = |keys: &[&str]| {
+                keys.iter()
+                    .find_map(|k| c[*k].as_str().filter(|s| !s.is_empty()))
+                    .unwrap_or("Pending")
+                    .to_owned()
+            };
+            (
+                field(&["name", "context"]),
+                field(&["conclusion", "state", "status"]),
+            )
+        })
+        .collect()
+}
+
 fn details(
     api: &Repositories,
     repo: &str,
@@ -932,20 +949,7 @@ fn details(
             .collect(),
         check_total: count(&rollup["contexts"]),
         check_state: string(&rollup["state"]),
-        checks: items(&rollup["contexts"]["nodes"])
-            .map(|c| {
-                let field = |keys: &[&str]| {
-                    keys.iter()
-                        .find_map(|k| c[*k].as_str().filter(|s| !s.is_empty()))
-                        .unwrap_or("Pending")
-                        .to_owned()
-                };
-                (
-                    field(&["name", "context"]),
-                    field(&["conclusion", "state", "status"]),
-                )
-            })
-            .collect(),
+        checks: checks(rollup),
         reviews: items(&v["latestReviews"]["nodes"])
             .map(|r| (string(&r["author"]["login"]), string(&r["state"])))
             .collect(),

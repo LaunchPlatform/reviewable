@@ -2206,8 +2206,6 @@ mod tests {
         app.open_nav_comment_draft(1, 2);
         let draft = app.draft.as_mut().unwrap();
         draft.mode = crate::shell::ComposerMode::Review;
-        draft.body = "Pending".into();
-        app.comments.push(draft.pending());
         draft.body = "Still editing".into();
         let switch = |app: &mut ReviewApp, path: &str| {
             app.session.as_mut().unwrap().center = Center::diff(
@@ -2222,7 +2220,6 @@ mod tests {
             app.draft.is_none(),
             "an invisible draft blocks the next file"
         );
-        assert_eq!(app.comments.len(), 1);
         switch(&mut app, "src/lib.rs");
         assert_eq!(app.draft.as_ref().unwrap().body, "Still editing");
         let original = std::mem::replace(
@@ -2230,11 +2227,9 @@ mod tests {
             "b".repeat(40),
         );
         frame(&mut app);
-        assert_eq!(app.comments.len(), 0);
         assert!(app.draft.is_none());
         app.session.as_mut().unwrap().review_oid = original;
         frame(&mut app);
-        assert_eq!(app.comments.len(), 1);
         assert_eq!(app.draft.as_ref().unwrap().body, "Still editing");
     }
     #[test]

@@ -122,6 +122,7 @@ pub struct ReviewApp {
     hunk_at: u32,
     hunk_index: Option<usize>,
     local_reviews: app::LocalReviews,
+    #[cfg(test)]
     comments: Vec<crate::shell::ReviewComment>,
     draft: Option<crate::shell::ReviewDraft>,
     review_flags: ReviewFlags,

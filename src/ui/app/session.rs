@@ -1089,7 +1089,6 @@ impl crate::ui::ReviewApp {
         if !same_root {
             self.git_status = None;
             self.local_reviews = super::LocalReviews::default();
-            self.comments.clear();
             self.pins.clear();
             self.open_deletion = None;
             self.deletion_popup = None;

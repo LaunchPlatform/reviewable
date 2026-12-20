@@ -691,24 +691,26 @@ impl State {
                     details.deletable = None;
                 }
             }
-            Ok(Response::Reviewed) => {
-                if let Some(i) = self.selected {
-                    self.start(ctx, self.details_request(i));
-                }
-                if self.worker.is_some() {
-                    self.review_stage = reviews::Stage::Refreshing;
-                    self.writing = true;
-                } else {
-                    self.finish_write(None);
-                    self.error = Some(Failure::Message("Saved on GitHub. Refresh the PR.".into()));
-                }
-            }
+            Ok(Response::Reviewed) => self.refresh_after_review(ctx),
             Ok(Response::Commented(login, body)) => {
                 self.draft.clear();
                 if let Some(details) = &mut self.details {
                     details.comments.push((login, "Just now".into(), body));
                 }
             }
+        }
+    }
+
+    fn refresh_after_review(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.selected {
+            self.start(ctx, self.details_request(i));
+        }
+        if self.worker.is_some() {
+            self.review_stage = reviews::Stage::Refreshing;
+            self.writing = true;
+        } else {
+            self.finish_write(None);
+            self.error = Some(Failure::Message("Saved on GitHub. Refresh the PR.".into()));
         }
     }
 
@@ -1328,6 +1330,25 @@ impl State {
         state.apply_cleanup(Some(github::CleanupReport::CheckedOut(
             "Remote branch removed. Local branch diff-shortcuts is checked out here.".into(),
         )));
+        state
+    }
+
+    pub(super) fn review_sample() -> Self {
+        let mut state = Self::sample();
+        state.list[0].pending_count = 2;
+        if let Some(d) = &mut state.details {
+            d.review.id = Some("pending".into());
+            d.review.comments = vec![
+                (
+                    "src/nav.rs · L42".into(),
+                    "Should this also handle Shift+Tab?".into(),
+                ),
+                (
+                    "src/diff.rs · L8–12 · Reply".into(),
+                    "The new test covers this case.".into(),
+                ),
+            ];
+        }
         state
     }
 

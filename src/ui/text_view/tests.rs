@@ -1095,7 +1095,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             open_deletion: &mut app.open_deletion,
             deletion_popup: &mut app.deletion_popup,
             review: crate::ui::review::ReviewUi {
-                comments: &mut app.comments,
+                comments: &app.comments,
                 draft: &mut app.draft,
                 edit_id: &mut app.review_edit_id,
                 draft_scroll: &mut app.review_flags.draft_scroll,
@@ -2208,7 +2208,6 @@ fn paint_marked_row(
     index: Option<&crate::symbols::SymbolIndex>,
 ) {
     let mut code = crate::ui::CodeState::default();
-    let mut comments = Vec::new();
     let mut draft = None;
     let mut edit_id = None;
     let mut draft_scroll = false;
@@ -2245,7 +2244,7 @@ fn paint_marked_row(
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
         review: crate::ui::review::ReviewUi {
-            comments: &mut comments,
+            comments: &[],
             draft: &mut draft,
             edit_id: &mut edit_id,
             draft_scroll: &mut draft_scroll,
@@ -2696,7 +2695,6 @@ fn paint_with_pulse(
     line_side: Option<u8>,
 ) {
     let mut code = crate::ui::CodeState::default();
-    let mut comments = Vec::new();
     let mut draft = None;
     let mut edit_id = None;
     let mut draft_scroll = false;
@@ -2733,7 +2731,7 @@ fn paint_with_pulse(
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
         review: crate::ui::review::ReviewUi {
-            comments: &mut comments,
+            comments: &[],
             draft: &mut draft,
             edit_id: &mut edit_id,
             draft_scroll: &mut draft_scroll,
@@ -2915,7 +2913,7 @@ fn paint_center_cmds(
                     open_deletion: &mut app.open_deletion,
                     deletion_popup: &mut app.deletion_popup,
                     review: crate::ui::review::ReviewUi {
-                        comments: &mut app.comments,
+                        comments: &app.comments,
                         draft: &mut app.draft,
                         edit_id: &mut app.review_edit_id,
                         draft_scroll: &mut app.review_flags.draft_scroll,

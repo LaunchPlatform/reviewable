@@ -1,18 +1,14 @@
-//! Keep unfinished line reviews attached to their comparison and file.
+//! Keep unfinished annotation drafts attached to their comparison and file.
 use super::{revision, session};
 
 #[derive(Default)]
 pub(in crate::ui) struct LocalReviews {
     current: Option<revision::Sources>,
-    comparisons: std::collections::HashMap<revision::Sources, LocalReview>,
+    comparisons: std::collections::HashMap<revision::Sources, Drafts>,
     parked: std::collections::HashMap<String, crate::shell::ReviewDraft>,
 }
 
-#[derive(Default)]
-struct LocalReview {
-    comments: Vec<crate::shell::ReviewComment>,
-    drafts: std::collections::HashMap<String, crate::shell::ReviewDraft>,
-}
+type Drafts = std::collections::HashMap<String, crate::shell::ReviewDraft>;
 
 impl crate::ui::ReviewApp {
     pub(super) fn sync_local_reviews(&mut self) {
@@ -41,11 +37,8 @@ impl crate::ui::ReviewApp {
         }
         if changed {
             if let Some(previous) = reviews.current.replace(sources) {
-                let active = LocalReview {
-                    comments: std::mem::take(&mut self.comments),
-                    drafts: std::mem::take(&mut reviews.parked),
-                };
-                if !active.comments.is_empty() || !active.drafts.is_empty() {
+                let active = std::mem::take(&mut reviews.parked);
+                if !active.is_empty() {
                     reviews.comparisons.insert(previous, active);
                 }
             }
@@ -54,8 +47,7 @@ impl crate::ui::ReviewApp {
                 .as_ref()
                 .and_then(|key| reviews.comparisons.remove(key))
             {
-                self.comments = restored.comments;
-                reviews.parked = restored.drafts;
+                reviews.parked = restored;
             }
         }
         self.draft = reviews.parked.remove(path);

@@ -78,7 +78,7 @@ impl Book {
 
     pub(super) fn ui(&mut self) -> ReviewUi<'_> {
         ReviewUi {
-            comments: &mut self.comments,
+            comments: &self.comments,
             draft: &mut self.draft,
             edit_id: &mut self.edit_id,
             draft_scroll: &mut self.flags.draft_scroll,

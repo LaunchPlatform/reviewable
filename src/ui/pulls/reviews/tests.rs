@@ -18,7 +18,9 @@ impl ureq::middleware::Middleware for GitHub {
         req: ureq::http::Request<ureq::SendBody<'_>>,
         _: ureq::middleware::MiddlewareNext<'_>,
     ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-        assert_eq!(req.method(), "POST");
+        if req.method() != "POST" {
+            return Err(ureq::Error::StatusCode(405));
+        }
         let (parts, body) = req.into_parts();
         let payload = serde_json::from_reader(body.into_reader()).unwrap();
         self.calls
@@ -48,7 +50,7 @@ fn fixture(replies: Vec<Value>) -> (Repositories, Calls) {
     )
 }
 
-fn snapshot(pending: Vec<Value>) -> Value {
+fn snapshot(pending: &[Value]) -> Value {
     json!({"data":{"repository":{"pullRequest":{"number":248,"id":"pr","state":"OPEN","isDraft":false,"headRefOid":"head","baseRefOid":"base","baseRefName":"main","pending":{"nodes":pending}}}}})
 }
 
@@ -99,9 +101,9 @@ fn direct_comments_and_replies_publish_without_touching_a_pending_review() {
 
 #[test]
 fn pending_lines_create_or_extend_the_github_review_and_replies_use_thread_ids() {
-    let existing = snapshot(vec![pending()]);
+    let existing = snapshot(&[pending()]);
     let (api, calls) = fixture(vec![
-        snapshot(vec![]),
+        snapshot(&[]),
         ok(),
         existing.clone(),
         ok(),
@@ -136,7 +138,7 @@ fn pending_pages_include_replies_and_outdated_comments() {
     let mut node = pending();
     node["comments"]["totalCount"] = json!(2);
     node["comments"]["pageInfo"] = json!({"hasNextPage":true,"endCursor":"next"});
-    let pr = snapshot(vec![node]);
+    let pr = snapshot(&[node]);
     let pr = &pr["data"]["repository"]["pullRequest"];
     let (api, calls) = fixture(vec![
         json!({"data":{"node":{"comments":{"nodes":[{"path":"a","originalLine":9,"body":"second","replyTo":{"id":"root"},"outdated":true}]}}}}),
@@ -152,7 +154,7 @@ fn pending_pages_include_replies_and_outdated_comments() {
 
 #[test]
 fn changed_head_or_pending_batch_prevents_verdict() {
-    let (api, calls) = fixture(vec![snapshot(vec![]), snapshot(vec![pending()])]);
+    let (api, calls) = fixture(vec![snapshot(&[]), snapshot(&[pending()])]);
     let mut request = write(Delivery::Queue);
     request.action = Action::Submit(Verdict::Approve, String::new());
     request.head = "old".into();
@@ -165,11 +167,11 @@ fn changed_head_or_pending_batch_prevents_verdict() {
 #[test]
 fn failed_verdict_preserves_content_for_retry_then_refreshes() {
     let (api, calls) = fixture(vec![
-        snapshot(vec![pending()]),
+        snapshot(&[pending()]),
         json!({"errors":[{"message":"denied"}]}),
-        snapshot(vec![pending()]),
+        snapshot(&[pending()]),
         ok(),
-        snapshot(vec![]),
+        snapshot(&[]),
     ]);
     let mut state = State::sample();
     state.repo = "org/main".into();
