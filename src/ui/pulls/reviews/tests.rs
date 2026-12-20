@@ -455,7 +455,7 @@ fn deleting_a_pending_comment_refreshes_count_and_keeps_the_remaining_review() {
 }
 
 #[test]
-fn github_patch_limits_and_translates_split_selections() {
+fn github_patch_translates_only_contiguous_unchanged_lines() {
     // PR #130, src/ui/app/nav.rs. The full file also displays old lines 818–819.
     let patch = "@@ -820,12 +820,7 @@ impl ReviewApp
  context
@@ -482,16 +482,10 @@ fn github_patch_limits_and_translates_split_selections() {
     changes.index_file(Some(patch));
     let select = |a, b, origin| {
         let mut d = ReviewDraft::from_lines("src/ui/app/nav.rs", a, b, 0, origin);
-        changes.review_target(0, &mut d).map(|()| d)
+        changes.review_target(0, &mut d);
+        d
     };
-    assert!(
-        select(818, 831, LineOrigin::Base)
-            .unwrap_err()
-            .contains("823–828")
-    );
-    assert!(select(820, 831, LineOrigin::Base).is_err());
-    assert!(select(825, 829, LineOrigin::Review).is_err());
-    let removed = select(828, 823, LineOrigin::Base).unwrap();
+    let removed = select(828, 823, LineOrigin::Base);
     let direct = super::direct_input(&removed, "head", None).unwrap();
     assert_eq!(
         (direct["start_line"].as_u64(), direct["line"].as_u64()),
@@ -499,7 +493,7 @@ fn github_patch_limits_and_translates_split_selections() {
     );
     assert_eq!(direct["side"], "LEFT");
     assert_eq!(direct["start_side"], "LEFT");
-    let context = select(829, 831, LineOrigin::Base).unwrap();
+    let context = select(829, 831, LineOrigin::Base);
     let pending = super::line_input(&context);
     assert_eq!(pending["startLine"], 824);
     assert_eq!(pending["line"], 826);
@@ -507,9 +501,9 @@ fn github_patch_limits_and_translates_split_selections() {
     assert_eq!(pending["startSide"], "RIGHT");
     assert_eq!(
         pending,
-        super::line_input(&select(824, 826, LineOrigin::Review).unwrap())
+        super::line_input(&select(824, 826, LineOrigin::Review))
     );
-    let added = select(823, 823, LineOrigin::Review).unwrap();
+    let added = select(823, 823, LineOrigin::Review);
     assert!(super::line_input(&added).get("startLine").is_none());
 }
 
@@ -526,13 +520,63 @@ fn replies_use_thread_identity_even_outside_the_current_patch() {
     draft.body = "Question".into();
     root.thread_id = "thread".into();
     root.database_id = Some(42);
-    assert!(matches!(
-        state.line_action(draft.clone(), None),
-        Err(Delivery::InvalidRange(_))
-    ));
     draft.reply_to = Some(0);
     assert!(matches!(
         state.line_action(draft, Some(&root)),
         Ok(Action::Line(_, Some((_, Some(42)))))
     ));
+}
+
+#[test]
+fn github_decides_expanded_context_and_mixed_ranges_on_each_side() {
+    // PR #122, nav.rs. The same numbers in the two screenshots select different text.
+    let patch = "@@ -1893,13 +1898,13 @@ impl ReviewApp
+ side
+ origin
+ draft
+-NoteDraft
++ReviewDraft
+ source
+-mode
+-pin
++mode
++pin
+ assign
+-scroll
+-focus
++scroll
++focus
+ close
+ blank
+ docs";
+    let mut state = State::sample();
+    state.viewer.get_mut().pull = state.list[0].number;
+    state.file = Some(0);
+    let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+    changes.patches.clear();
+    changes.index_file(Some(patch));
+    let filename = changes.files[0].path.clone();
+    for (origin, side, start, end) in [
+        (LineOrigin::Base, "LEFT", 1894, 1905),
+        (LineOrigin::Review, "RIGHT", 1894, 1905),
+        (LineOrigin::Review, "RIGHT", 1899, 1910),
+    ] {
+        let mut draft =
+            ReviewDraft::from_lines(&filename, end, start, u8::from(!origin.is_base()), origin);
+        draft.body = "test".into();
+        let Action::Line(target, None) = state.line_action(draft, None).unwrap() else {
+            panic!("expected line comment")
+        };
+        let direct = super::direct_input(&target, "head", None).unwrap();
+        let pending = super::line_input(&target);
+        for (payload, first, first_side) in [
+            (direct, "start_line", "start_side"),
+            (pending, "startLine", "startSide"),
+        ] {
+            assert_eq!(payload[first], start);
+            assert_eq!(payload[first_side], side);
+            assert_eq!(payload["line"], end);
+            assert_eq!(payload["side"], side);
+        }
+    }
 }

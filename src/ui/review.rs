@@ -148,7 +148,17 @@ fn mode_header(ui: &mut Ui, draft: &mut ReviewDraft) -> bool {
                     .clicked();
             }
         }
-        ui.weak(range(draft.start_line, draft.end_line));
+        let lines = range(draft.start_line, draft.end_line);
+        if draft.delivery == Delivery::Unavailable {
+            ui.weak(lines);
+        } else {
+            let side = if draft.lines.is_base() {
+                "Original"
+            } else {
+                "Current"
+            };
+            ui.weak(format!("{side} {lines}"));
+        }
     });
     selected
 }
@@ -295,7 +305,7 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         return;
     }
     let action = composer(ui, draft, state.draft_focus, state.edit_id);
-    if let Delivery::Failed(message) | Delivery::InvalidRange(message) = &draft.delivery {
+    if let Delivery::Failed(message) = &draft.delivery {
         ui.label(thread::icon_label(
             ui,
             "warning-circle",

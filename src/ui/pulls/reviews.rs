@@ -457,9 +457,7 @@ impl State {
                 })?;
             Some((c.thread_id.clone(), c.database_id))
         } else {
-            changes
-                .review_target(i, &mut draft)
-                .map_err(Delivery::InvalidRange)?;
+            changes.review_target(i, &mut draft);
             None
         };
         Ok(Action::Line(draft, reply))

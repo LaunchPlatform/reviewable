@@ -191,9 +191,9 @@ impl Book {
         }
         if let Some(drag) = drag {
             self.threads.highlight = None;
-            let retry = self
-                .draft
-                .take_if(|d| matches!(d.delivery, crate::shell::Delivery::InvalidRange(_)));
+            let retry = self.draft.take_if(|d| {
+                d.reply_to.is_none() && matches!(d.delivery, crate::shell::Delivery::Failed(_))
+            });
             if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
                 self.flags.draft_scroll = true;
                 self.flags.draft_focus = true;
@@ -508,7 +508,7 @@ fn zen_tabs_never_hide_a_typed_pr_draft() {
 }
 
 #[test]
-fn reselect_after_invalid_range_preserves_the_review_draft() {
+fn reselect_after_failed_line_comment_preserves_the_review_draft() {
     let mut book = Book::default();
     let source = Source {
         path: "nav.rs",
@@ -531,7 +531,7 @@ fn reselect_after_invalid_range_preserves_the_review_draft() {
     select(&mut book, 818, 831);
     let draft = book.draft.as_mut().unwrap();
     draft.body = "test".into();
-    draft.delivery = crate::shell::Delivery::InvalidRange("Select just the deletion".into());
+    draft.delivery = crate::shell::Delivery::Failed("Select just the deletion".into());
     select(&mut book, 828, 823);
     let draft = book.draft.unwrap();
     assert_eq!(draft.body, "test");
