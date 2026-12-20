@@ -1065,7 +1065,9 @@ impl crate::ui::ReviewApp {
             }
             Err(err) => {
                 self.index_wait = None;
-                Some(format!("Could not start the indexer: {err}"))
+                let message = format!("Could not start the indexer: {err}");
+                self.index_unavailable(&message);
+                Some(message)
             }
         }
     }
@@ -1605,7 +1607,9 @@ impl crate::ui::ReviewApp {
 
     pub(in crate::ui) fn clear_revision_index(&mut self) {
         if let Some(session) = &mut self.session {
-            if session.trust.provider().is_some() {
+            if session.trust.provider().is_some()
+                || session.trust == crate::analysis::TrustChoice::Pending
+            {
                 session.trust = crate::analysis::TrustChoice::Ask;
             }
             session.index = std::sync::Arc::default();

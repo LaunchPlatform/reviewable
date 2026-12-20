@@ -409,9 +409,7 @@ pub(in crate::ui) fn status(ui: &mut Ui, s: &State, n: u64) -> Option<Event> {
         event = Some(Event::LeaveReview);
     }
     if active && let Some(oid) = s.reviewed_oid().filter(|id| !id.is_empty()) {
-        let (mode, detail) = s.analysis_status();
-        ui.add(egui::Label::new(format!("{} · {mode}", crate::git::short_oid(oid))).truncate())
-            .on_hover_text(format!("{oid}\n{detail}"));
+        ui.monospace(crate::git::short_oid(oid)).on_hover_text(oid);
     }
     event
 }

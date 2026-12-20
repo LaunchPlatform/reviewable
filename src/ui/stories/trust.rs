@@ -58,20 +58,11 @@ struct Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        match trust::show(
-            ui,
-            trust::SwiftPackage::Present,
-            self.mode,
-            &[
-                crate::analysis::TrustChoice::IsolatedRust,
-                crate::analysis::TrustChoice::HostRust,
-                crate::analysis::TrustChoice::HostSwift,
-            ],
-        ) {
-            trust::TrustBannerEvent::Select(choice) => self.choice = format!("{choice:?}"),
+        match trust::show(ui, trust::SwiftPackage::Present, self.mode) {
+            trust::TrustBannerEvent::Trust => {
+                self.choice = format!("Trust the project ({:?})", self.mode);
+            }
             trust::TrustBannerEvent::Syntax => trust::SYNTAX_ONLY.clone_into(&mut self.choice),
-            trust::TrustBannerEvent::Logs => self.choice = "Logs".into(),
-            trust::TrustBannerEvent::Settings => self.choice = "Settings".into(),
             trust::TrustBannerEvent::None => {}
         }
         if !self.choice.is_empty() {

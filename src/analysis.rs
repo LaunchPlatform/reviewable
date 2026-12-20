@@ -35,6 +35,8 @@ use crate::symbols::SemanticLink;
 pub(crate) enum TrustChoice {
     /// First open. The banner is up and the index stays on syntax.
     Ask,
+    /// Permission for this snapshot, waiting for its index to select a provider.
+    Pending,
     /// The parser, including Rust module paths. Neither language server runs.
     Syntax,
     /// Run one provider on the host for this session only.
@@ -47,7 +49,7 @@ pub(crate) enum TrustChoice {
 impl TrustChoice {
     pub(crate) fn provider(self) -> Option<AnalyzerKind> {
         match self {
-            Self::Ask | Self::Syntax => None,
+            Self::Ask | Self::Syntax | Self::Pending => None,
             Self::HostRust | Self::IsolatedRust => Some(AnalyzerKind::Rust),
             Self::HostSwift => Some(AnalyzerKind::Swift),
         }

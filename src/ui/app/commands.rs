@@ -91,6 +91,7 @@ impl crate::ui::ReviewApp {
             Cmd::ScrubMinimap(fraction) => self.apply_scrub_minimap(fraction),
             Cmd::CancelMinimap => self.cancel_minimap_by_user(),
             Cmd::ChooseAnalysis(choice) => self.choose_trust(choice),
+            Cmd::PullAnalysis(n, oid, choice) => self.pulls.choose_analysis(n, &oid, choice),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
             Cmd::GlobalSearch(action) => self.apply_global_search(action),
             Cmd::ToggleZen => self.toggle_zen_without_ctx(),

@@ -45,7 +45,7 @@ mod settings;
 
 pub(in crate::ui) use settings::Preferences;
 
-pub(super) use jobs::ViewLoadMode;
+pub(super) use jobs::{ViewLoadMode, format_analysis_progress, run_selected_analysis};
 pub(super) use local_reviews::LocalReviews;
 pub(super) use nav::DeferredNavLoad;
 pub(super) use picker::FolderBrowse;
@@ -445,18 +445,14 @@ impl super::ReviewApp {
                 let mut cmd = None;
                 if let Some(crate::shell::InternalPage::PullRequest(n)) = self.internal_page() {
                     cmd = events::pull_status(ui, &self.pulls, n);
+                    if !self.pulls.has_cleanup_notice(n) {
+                        cmd = self.pulls.analysis_status(ui, n).or(cmd);
+                    }
                 } else if self.error.is_none()
                     && let Some(session) = &self.session
                 {
                     if let Some(status) = &self.git_status {
                         ui.add(egui::Label::new(status).truncate());
-                    }
-                    if (analysis_running || !self.analysis_note.is_empty())
-                        && ui
-                            .small_button(super::kit::labeled_icon(super::logs::ICON, "Logs"))
-                            .clicked()
-                    {
-                        cmd = Some(Cmd::Palette(super::command_panel::CommandId::Logs));
                     }
                     let trust = session.trust;
                     let truncated = session.tree_truncated;
@@ -466,7 +462,7 @@ impl super::ReviewApp {
                     }
                     match trust {
                         crate::analysis::TrustChoice::Ask => {
-                            ui.label("View only");
+                            ui.label(super::trust::SYNTAX_STATUS);
                             if !self.analysis_note.is_empty() {
                                 ui.label(&self.analysis_note);
                             }
@@ -485,7 +481,8 @@ impl super::ReviewApp {
                                 ui.label(&self.analysis_note);
                             }
                         }
-                        crate::analysis::TrustChoice::HostRust
+                        crate::analysis::TrustChoice::Pending
+                        | crate::analysis::TrustChoice::HostRust
                         | crate::analysis::TrustChoice::HostSwift
                         | crate::analysis::TrustChoice::IsolatedRust => {
                             if ui
@@ -522,6 +519,13 @@ impl super::ReviewApp {
                 }
                 if let Some(cmd) = events::github_badge(ui, &self.github.view) {
                     right_cmds.push(cmd);
+                }
+                if (self.session.is_some() || self.error.is_some())
+                    && ui
+                        .small_button(super::kit::labeled_icon(super::logs::ICON, "Logs"))
+                        .clicked()
+                {
+                    right_cmds.push(Cmd::Palette(super::command_panel::CommandId::Logs));
                 }
                 if let Some(progress) = &active_progress {
                     ui.separator();
@@ -1713,7 +1717,13 @@ impl super::ReviewApp {
                 self.pulls.update_visit(tab.id, &mut tab.view);
                 self.pulls
                     .poll_images(ctx, n, &self.preferences.settings().image_repos);
-                self.pulls.poll_context(ctx, &session.root, session.trust);
+                self.pulls.poll_context(ctx, &session.root);
+                self.pulls.poll_review_analysis(
+                    ctx,
+                    &session.root,
+                    self.preferences.settings(),
+                    &mut self.analysis_logs,
+                );
             } else if self.pulls.visible() {
                 // Preserve tab positions, but never route Zen keys to a hidden patch.
                 self.pulls
@@ -1791,47 +1801,31 @@ impl super::ReviewApp {
 
     fn paint_analysis_choices(&self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
         use crate::analysis::TrustChoice;
-        let Some(session) = self
-            .session
-            .as_ref()
-            .filter(|s| s.trust == TrustChoice::Ask && self.internal_page().is_none())
-        else {
+        let Some(session) = &self.session else {
             return;
         };
-        let choices = [
-            TrustChoice::IsolatedRust,
-            TrustChoice::HostRust,
-            TrustChoice::HostSwift,
-        ];
-        let available: Vec<_> = choices
-            .into_iter()
-            .filter(|choice| {
-                session.index_ready
-                    && choice.provider().is_some_and(|kind| {
-                        crate::analysis::providers::Provider::eligible(
-                            kind,
-                            &session.index,
-                            session.swift_build_description,
-                        )
-                    })
-            })
-            .collect();
+        let (pull, package) = match self.internal_page() {
+            Some(crate::shell::InternalPage::PullRequest(n))
+                if self.pulls.analysis_choice(n) == Some(TrustChoice::Ask) =>
+            {
+                (Some(n), super::trust::SwiftPackage::Present)
+            }
+            None if session.trust == TrustChoice::Ask => (None, session.swift_package),
+            _ => return,
+        };
         egui::Panel::top("trust").show(ui, |ui| {
-            match super::trust::show(
-                ui,
-                session.swift_package,
-                self.preferences.settings().lsp_mode,
-                &available,
-            ) {
-                super::trust::TrustBannerEvent::Select(choice) => {
-                    cmds.push(Cmd::ChooseAnalysis(choice));
+            let choice = match super::trust::show(ui, package, self.preferences.settings().lsp_mode)
+            {
+                super::trust::TrustBannerEvent::Trust => TrustChoice::Pending,
+                super::trust::TrustBannerEvent::Syntax => TrustChoice::Syntax,
+                super::trust::TrustBannerEvent::None => return,
+            };
+            if let Some(n) = pull {
+                if let Some(oid) = self.pulls.reviewed_oid() {
+                    cmds.push(Cmd::PullAnalysis(n, oid.to_owned(), choice));
                 }
-                super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
-                super::trust::TrustBannerEvent::Settings => cmds.push(Cmd::OpenSettings),
-                super::trust::TrustBannerEvent::Logs => {
-                    cmds.push(Cmd::Palette(super::command_panel::CommandId::Logs));
-                }
-                super::trust::TrustBannerEvent::None => {}
+            } else {
+                cmds.push(Cmd::ChooseAnalysis(choice));
             }
         });
     }
@@ -4574,6 +4568,56 @@ mod background_trust_persistence_tests {
             );
             app.poll_background(ctx);
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn trust_is_clickable_before_indexing_for_both_modes() {
+        use crate::settings::LspMode;
+        use egui::{Event, PointerButton};
+        for mode in [LspMode::Container, LspMode::Host] {
+            let ctx = egui::Context::default();
+            crate::ui::kit::install_fonts(&ctx);
+            let dir = TempDir::new("trust-early");
+            let mut app = app_with_session(&dir, dir.join("trust"));
+            app.preferences.settings_mut().lsp_mode = mode;
+            let mut cmds = Vec::new();
+            let mut frame = |events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.paint_analysis_choices(ui, &mut cmds),
+                )
+            };
+            let mut output = frame(vec![]);
+            output.textures_delta.clear();
+            let text = |label: &str| {
+                output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+            };
+            assert!(text("Syntax parse only").is_some());
+            assert!(text("Run Swift on host").is_none() && text("Run Rust on host").is_none());
+            let pos = text("Trust the project").unwrap();
+            let click = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), click(true)]).drop_without_applying_deltas();
+            frame(vec![click(false)]).drop_without_applying_deltas();
+            assert_eq!(cmds.len(), 1);
+            app.apply(cmds.pop().unwrap());
+            assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Pending);
+            assert!(app.analysis_wait.is_none());
+            app.clear_revision_index();
+            assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Ask);
         }
     }
 

@@ -6,9 +6,7 @@ use crate::analysis::TrustChoice;
 
 pub(in crate::ui) enum TrustBannerEvent {
     None,
-    Logs,
-    Settings,
-    Select(TrustChoice),
+    Trust,
     Syntax,
 }
 
@@ -21,11 +19,11 @@ pub(in crate::ui) enum SwiftPackage {
 
 pub(in crate::ui) use crate::analysis::providers::SwiftBuildDescription;
 
-pub(in crate::ui) const BANNER_TITLE: &str = "Choose analysis for this snapshot";
+pub(in crate::ui) const BANNER_TITLE: &str = "Container mode · Rust in Podman or Docker";
 pub(in crate::ui) const TRUST_PROJECT: &str = "Analysis…";
-pub(in crate::ui) const SYNTAX_ONLY: &str = "View only";
-pub(in crate::ui) const USE_SYNTAX_ONLY: &str = "Use view only";
-pub(in crate::ui) const SYNTAX_STATUS: &str = "View only";
+pub(in crate::ui) const SYNTAX_ONLY: &str = "Syntax parse only";
+pub(in crate::ui) const USE_SYNTAX_ONLY: &str = "Syntax parse only";
+pub(in crate::ui) const SYNTAX_STATUS: &str = "Syntax only";
 pub(in crate::ui) const TRUSTED_STATUS: &str = "Rust on host";
 pub(in crate::ui) const NO_SWIFT_BUILD: &str =
     "No Package.swift, buildServer.json, or compile_commands.json.";
@@ -39,10 +37,10 @@ pub(in crate::ui) const NO_SWIFT_LINKS: &str =
 pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {
     match package {
         SwiftPackage::Absent => {
-            "View only keeps language servers off. Host tools can run project code, read or change your files and use the network."
+            "Host tools can run project code, read or change files and use the network."
         }
         SwiftPackage::Present => {
-            "View only keeps language servers off. Host tools can run project code, read or change your files and use the network. Swift may run package plugins."
+            "Host tools can run project code, read or change files and use the network. Swift may run package plugins."
         }
     }
 }
@@ -50,6 +48,11 @@ pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {
 /// Paint the current trust mode. The label is the mode, not the switch.
 pub(in crate::ui) fn show_status(ui: &mut egui::Ui, choice: crate::analysis::TrustChoice) {
     let (icon, label, tip) = match choice {
+        TrustChoice::Pending => (
+            "hourglass",
+            "Waiting for index…",
+            "Analysis starts when this snapshot is indexed.",
+        ),
         TrustChoice::HostRust => (
             "shield-warning",
             TRUSTED_STATUS,
@@ -77,36 +80,39 @@ pub(in crate::ui) fn show_status(ui: &mut egui::Ui, choice: crate::analysis::Tru
     ui.label(label).on_hover_text(tip);
 }
 
-const CHOICES: [(TrustChoice, &str, &str); 3] = [
-    (
+pub(in crate::ui) fn provider_for(
+    mode: crate::settings::LspMode,
+    index: &crate::symbols::SymbolIndex,
+    swift: SwiftBuildDescription,
+) -> Option<TrustChoice> {
+    [
         TrustChoice::IsolatedRust,
-        "Rust in container",
-        "Builds the local worker on first use. Uses a Linux snapshot without external dependencies.",
-    ),
-    (
         TrustChoice::HostRust,
-        "Run Rust on host",
-        "Only for trusted code. Runs Rust tools on this checkout once.",
-    ),
-    (
         TrustChoice::HostSwift,
-        "Run Swift on host",
-        "Only for trusted code. Swift preparation can run plugins.",
-    ),
-];
+    ]
+    .into_iter()
+    .find(|choice| {
+        mode.allows(*choice)
+            && choice.provider().is_some_and(|kind| {
+                crate::analysis::providers::Provider::eligible(kind, index, swift)
+            })
+    })
+}
+
+pub(in crate::ui) const UNSUPPORTED: &str =
+    "No supported language server for this snapshot in the selected mode. Using syntax only.";
 
 pub(in crate::ui) fn show(
     ui: &mut egui::Ui,
     package: SwiftPackage,
     mode: crate::settings::LspMode,
-    available: &[TrustChoice],
 ) -> TrustBannerEvent {
     let mut event = TrustBannerEvent::None;
     let visuals = ui.visuals();
     let (title, accent) = match mode {
         crate::settings::LspMode::Container => (BANNER_TITLE, visuals.warn_fg_color),
         crate::settings::LspMode::Host => (
-            "Host analysis can run project code",
+            "Host mode · Rust or Swift",
             if visuals.dark_mode {
                 egui::Color32::from_rgb(255, 130, 120)
             } else {
@@ -131,41 +137,17 @@ pub(in crate::ui) fn show(
                     } else {
                         ui.colored_label(
                             ui.visuals().strong_text_color(),
-                            "Rust runs offline in Podman or Docker. First use downloads tools and builds a local image.",
+                            "Analysis runs offline. First use downloads tools and builds a local image.",
                         );
                     }
                 });
                 if ui.button(labeled_icon("eye", SYNTAX_ONLY)).clicked() {
                     event = TrustBannerEvent::Syntax;
                 }
-                if ui.button(labeled_icon("gear", "Settings")).clicked() {
-                    event = TrustBannerEvent::Settings;
-                }
-                if ui.button(labeled_icon(super::logs::ICON, "Logs")).clicked() {
-                    event = TrustBannerEvent::Logs;
-                }
-                for (choice, label, help) in CHOICES {
-                    if !mode.allows(choice) {
-                        continue;
-                    }
-                    let icon = if mode == crate::settings::LspMode::Container {
-                        "cube"
-                    } else {
-                        "desktop"
-                    };
-                    if ui
-                        .add_enabled(
-                            available.contains(&choice),
-                            egui::Button::new(labeled_icon(icon, label)),
-                        )
-                        .on_hover_text(help)
-                        .on_disabled_hover_text(
-                            "Requires an indexed project with matching sources and build support.",
-                        )
-                        .clicked()
-                    {
-                        event = TrustBannerEvent::Select(choice);
-                    }
+                if ui.button(labeled_icon("shield-check", "Trust the project"))
+                    .on_hover_text("Start analysis for this snapshot once indexing finishes. Change the mode in Settings.")
+                    .clicked() {
+                    event = TrustBannerEvent::Trust;
                 }
             });
         });
@@ -175,7 +157,7 @@ pub(in crate::ui) fn show(
 impl crate::settings::LspMode {
     pub(in crate::ui) fn allows(self, choice: TrustChoice) -> bool {
         match choice {
-            TrustChoice::Ask | TrustChoice::Syntax => true,
+            TrustChoice::Ask | TrustChoice::Syntax | TrustChoice::Pending => true,
             TrustChoice::IsolatedRust => self == Self::Container,
             TrustChoice::HostRust | TrustChoice::HostSwift => self == Self::Host,
         }
@@ -200,7 +182,7 @@ mod tests {
             let mut borders = Vec::new();
             for mode in [LspMode::Container, LspMode::Host] {
                 let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    super::show(ui, super::SwiftPackage::Absent, mode, &[]);
+                    super::show(ui, super::SwiftPackage::Absent, mode);
                 });
                 frame.textures_delta.clear();
                 let banner = frame

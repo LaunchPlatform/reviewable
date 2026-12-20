@@ -399,7 +399,7 @@ fn run_trust_persist_worker(
 
 /// Each provider publishes its own complete set as soon as it finishes.
 /// Results share the session cancellation token but never share link storage.
-fn run_selected_analysis(
+pub(in crate::ui) fn run_selected_analysis(
     index: Arc<crate::symbols::SymbolIndex>,
     choice: crate::analysis::TrustChoice,
     root: &std::path::Path,
@@ -1071,14 +1071,11 @@ impl crate::ui::ReviewApp {
     pub(super) fn apply_analysis_policy(&mut self) {
         use crate::analysis::TrustChoice;
         let prefs = self.preferences.settings();
-        let Some(session) = self
-            .session
-            .as_ref()
-            .filter(|s| s.index_ready && s.trust == TrustChoice::Ask)
-        else {
+        let Some(session) = self.session.as_ref().filter(|s| s.index_ready) else {
             return;
         };
-        if prefs.lsp_trust == crate::settings::TrustPolicy::Ask {
+        if session.trust == TrustChoice::Ask && prefs.lsp_trust == crate::settings::TrustPolicy::Ask
+        {
             if prefs.lsp_mode == crate::settings::LspMode::Container
                 && session.index.has_rust_sources()
                 && let Some(ctx) = self.repaint_ctx.get()
@@ -1092,23 +1089,20 @@ impl crate::ui::ReviewApp {
             }
             return;
         }
-        if let Some(choice) = [
-            TrustChoice::IsolatedRust,
-            TrustChoice::HostRust,
-            TrustChoice::HostSwift,
-        ]
-        .into_iter()
-        .find(|choice| {
-            prefs.lsp_mode.allows(*choice)
-                && choice.provider().is_some_and(|kind| {
-                    crate::analysis::providers::Provider::eligible(
-                        kind,
-                        &session.index,
-                        session.swift_build_description,
-                    )
-                })
-        }) {
+        if !matches!(session.trust, TrustChoice::Ask | TrustChoice::Pending) {
+            return;
+        }
+        let selected = crate::ui::trust::provider_for(
+            prefs.lsp_mode,
+            &session.index,
+            session.swift_build_description,
+        );
+        if let Some(choice) = selected {
             self.choose_trust(choice);
+        } else if let Some(session) = &mut self.session {
+            session.trust = TrustChoice::Syntax;
+            crate::ui::trust::UNSUPPORTED.clone_into(&mut self.analysis_note);
+            self.analysis_logs.push(&self.analysis_note);
         }
     }
 
@@ -1139,6 +1133,8 @@ impl crate::ui::ReviewApp {
         if choice == crate::analysis::TrustChoice::Syntax {
             self.trust_restrictions.insert(root.clone(), choice);
             self.enqueue_trust_persist(root, choice, dir);
+        } else if choice == crate::analysis::TrustChoice::Pending {
+            self.apply_analysis_policy();
         } else if choice.provider().is_some() {
             self.maybe_start_analysis();
         }
@@ -1362,6 +1358,9 @@ impl crate::ui::ReviewApp {
                 self.schedule_initial_progress_reveal();
             }
             Err(err) => {
+                if let Some(session) = &mut self.session {
+                    session.trust = crate::analysis::TrustChoice::Syntax;
+                }
                 self.analysis_note = format!("Could not resolve names: {err}");
                 self.analysis_logs.push(&self.analysis_note);
             }
@@ -1436,7 +1435,7 @@ impl crate::ui::ReviewApp {
                     self.analysis_wait = None;
                     if !note.is_empty()
                         && let Some(session) = &mut self.session
-                        && session.trust == crate::analysis::TrustChoice::IsolatedRust
+                        && session.trust.provider().is_some()
                     {
                         session.trust = crate::analysis::TrustChoice::Syntax;
                     }
@@ -1456,6 +1455,10 @@ impl crate::ui::ReviewApp {
             self.analysis_wait = None;
             if generation == self.analysis_generation {
                 "Name resolution stopped.".clone_into(&mut self.analysis_note);
+                self.analysis_logs.push(&self.analysis_note);
+                if let Some(session) = &mut self.session {
+                    session.trust = crate::analysis::TrustChoice::Syntax;
+                }
             }
             ctx.request_repaint();
             return;
@@ -1463,6 +1466,16 @@ impl crate::ui::ReviewApp {
 
         if let Some(wait) = &self.analysis_wait {
             self.schedule_progress_reveal(ctx, wait.started_at);
+        }
+    }
+
+    pub(super) fn index_unavailable(&mut self, message: &str) {
+        self.analysis_logs.push(message);
+        self.error = Some(message.to_owned());
+        if let Some(session) = &mut self.session
+            && !session.index_ready
+        {
+            session.trust = crate::analysis::TrustChoice::Syntax;
         }
     }
 
@@ -1519,7 +1532,7 @@ impl crate::ui::ReviewApp {
                 }
                 crate::ui::IndexUpdate::Failed(error) => {
                     self.index_wait = None;
-                    self.error = Some(format!("Revision index unavailable: {error}"));
+                    self.index_unavailable(&format!("Revision index unavailable: {error}"));
                     ctx.request_repaint();
                     return;
                 }
@@ -1528,9 +1541,8 @@ impl crate::ui::ReviewApp {
                     if let Some(session) = &mut self.session {
                         if session.worktree_changed(&index) {
                             session.index_ready = false;
-                            self.error = Some(
-                                "The open file changed during indexing. Reopen the file."
-                                    .to_owned(),
+                            self.index_unavailable(
+                                "The open file changed during indexing. Reopen the file.",
                             );
                         } else {
                             session.index = Arc::from(index);
@@ -1543,6 +1555,9 @@ impl crate::ui::ReviewApp {
                 }
                 crate::ui::IndexUpdate::Cancelled => {
                     self.index_wait = None;
+                    if self.session.as_ref().is_some_and(|s| !s.index_ready) {
+                        self.index_unavailable("Indexing stopped. Using syntax only.");
+                    }
                     ctx.request_repaint();
                     return;
                 }
@@ -1551,6 +1566,9 @@ impl crate::ui::ReviewApp {
 
         if disconnected {
             self.index_wait = None;
+            if self.session.as_ref().is_some_and(|s| !s.index_ready) {
+                self.index_unavailable("Indexing stopped. Using syntax only.");
+            }
             ctx.request_repaint();
             return;
         }

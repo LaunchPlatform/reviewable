@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Context {
-    key: Option<(u64, String)>,
+    pub(super) key: Option<(u64, String)>,
+    pub(super) analysis: super::analysis::Analysis,
     loader: Option<Worker<Result<tree::Tree, &'static str>>>,
-    tree: Option<Arc<tree::Tree>>,
+    pub(super) tree: Option<Arc<tree::Tree>>,
     indexing: Option<Worker<Arc<SymbolIndex>>>,
-    pub analysis: super::analysis::Analysis,
     pub index: Option<Arc<SymbolIndex>>,
     pub error: Option<&'static str>,
     pub started: Option<std::time::Instant>,
@@ -120,7 +120,6 @@ impl State {
         &mut self,
         ctx: &egui::Context,
         root: &std::path::Path,
-        trust: crate::analysis::TrustChoice,
     ) {
         if self
             .parked
@@ -231,7 +230,7 @@ impl State {
                     let tree = Arc::new(tree);
                     self.context.tree = Some(Arc::clone(&tree));
                     let oid = self.reviewed_oid().unwrap_or_default().to_owned();
-                    self.context.indexing = Worker::queued(
+                    match Worker::queued(
                         crate::ui::worker::Priority::Project,
                         ctx.clone(),
                         move |cancel| {
@@ -242,15 +241,19 @@ impl State {
                                 cancel,
                             ))
                         },
-                    )
-                    .ok();
+                    ) {
+                        Ok(job) => self.context.indexing = Some(job),
+                        Err(_) => self.context.error = Some("Could not start PR indexing."),
+                    }
+
                 }
             }
         }
-        if let Some(Ok(index)) = Worker::poll(&mut self.context.indexing) {
-            self.context.index = Some(index);
+        match Worker::poll(&mut self.context.indexing) {
+            Some(Ok(index)) => self.context.index = Some(index),
+            Some(Err(_)) => self.context.error = Some("PR indexing stopped."),
+            None => {}
         }
-        self.poll_review_analysis(ctx, root, trust);
         self.poll_browser(ctx);
     }
 
@@ -487,7 +490,6 @@ pub(super) mod tests {
             state.poll_context(
                 &ctx,
                 std::path::Path::new("."),
-                crate::analysis::TrustChoice::Syntax,
             );
             if state.context.index.is_some() {
                 return state;
@@ -546,6 +548,58 @@ pub(super) mod tests {
         assert!(state.context.tree.is_none());
         state.sync_trust(&[]);
         assert!(state.context.tree.is_none());
+    }
+
+    #[test]
+    fn approved_pr_still_prompts_for_analysis_independently_of_checkout() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        app.repaint_ctx.set(ctx.clone()).ok();
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            SymbolIndex::default(),
+            "local.rs",
+            "checkout",
+        ));
+        app.pulls = ready();
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.paint_ui(ui));
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="Trust the project")));
+    }
+
+    #[test]
+    fn pr_trust_waits_for_index_and_rejects_stale_grants_and_unmatched_host() {
+        use crate::analysis::TrustChoice::{Ask, HostRust, Pending, Syntax};
+        let mut state = ready();
+        let n = state.number().unwrap();
+        let ctx = egui::Context::default();
+        let prefs = crate::settings::UserSettings {
+            lsp_mode: crate::settings::LspMode::Host,
+            ..Default::default()
+        };
+        let root = crate::test_support::TempDir::new("pr-analysis");
+        let mut logs = crate::ui::logs::Logs::default();
+        let mut poll =
+            |state: &mut State| state.poll_review_analysis(&ctx, &root, &prefs, &mut logs);
+        let index = state.context.index.take().unwrap();
+        state.choose_analysis(n, "other", Pending);
+        assert_eq!(state.analysis_choice(n), Some(Ask));
+        state.choose_analysis(n, HEAD, Pending);
+        poll(&mut state);
+        assert_eq!(state.analysis_choice(n), Some(Pending));
+        state.context.index = Some(Arc::clone(&index));
+        for _ in 0..400 {
+            poll(&mut state);
+            if state.analysis_choice(n) == Some(Syntax) {
+                assert!(Arc::ptr_eq(state.context.index.as_ref().unwrap(), &index));
+                return;
+            }
+            assert_eq!(state.analysis_choice(n), Some(HostRust));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("missing host checkout should leave syntax navigation available")
     }
 
     #[test]
@@ -714,7 +768,7 @@ pub(super) mod tests {
         state.detach();
         state.restore(3, 248, &visit, &ctx, root);
         for _ in 0..200 {
-            state.poll_context(&ctx, root, crate::analysis::TrustChoice::Syntax);
+            state.poll_context(&ctx, root);
             if state.review_document().is_some() {
                 break;
             }

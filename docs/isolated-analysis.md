@@ -1,16 +1,20 @@
 # Choosing how to review a repository
 
-**View only** works without Docker, Rust or Swift. Reviewable uses gitoxide for local history and diffs, and skips a read if gitoxide cannot complete it. Fetch and Pull are separate actions that can contact remotes and run system Git. Avoid those actions for untrusted checkouts. The worktree viewer and symbol index read regular files through directory handles and reject linked path components. Tree-sitter, Git decoding, caches and rendering still run on the host. Use a disposable, disconnected VM for known malware.
+**Syntax parse only** works without Docker, Rust or Swift. Reviewable uses gitoxide for local history and diffs, and skips a read if gitoxide cannot complete it. Fetch and Pull are separate actions that can contact remotes and run system Git. Avoid those actions for untrusted checkouts. The worktree viewer and symbol index read regular files through directory handles and reject linked path components. Tree-sitter, Git decoding, caches and rendering still run on the host. Use a disposable, disconnected VM for known malware.
 
 ## Language server settings
 
-Open **Settings → Language servers and containers** just below Theme. The defaults are **Podman / Docker** and **Ask every time**. A fresh snapshot waits for permission before starting tools. After indexing, select **Rust in container** or **View only**. Reviewable remembers an explicit View only restriction for that repository. Use **Analysis…** in the status bar to choose again. Legacy directory grants never authorize execution.
+Open **Settings → Language servers and containers** just below Theme. The defaults are **Podman / Docker** and **Ask every time**. A fresh snapshot waits for permission before starting tools. The banner shows the configured mode. Choose **Syntax parse only** or **Trust the project** immediately. If indexing is still running, trust queues analysis for that snapshot. Choose **Syntax parse only** in the status bar to cancel it. Reviewable remembers this restriction for the local repository. Use **Analysis…** in the status bar to choose again. Legacy directory grants never authorize execution.
 
 - **Podman / Docker** sends indexed Rust text and definition queries to a local Linux container. The worker gets no checkout mount, dependency cache, daemon socket or external network. A missing runtime, unsupported resource policy, timeout or invalid reply leaves syntax navigation available. Reviewable never retries with host tools.
-- **Host** runs Rust or Swift tooling against the live checkout with your account permissions. Project configuration can affect tool selection. Swift preparation can run plugins. Tools can read secrets, modify files or use the network. Switching to View only clears semantic links and cancels analysis. It cannot undo earlier effects.
+- **Host** runs Rust or Swift tooling against the live checkout with your account permissions. Project configuration can affect tool selection. Swift preparation can run plugins. Tools can read secrets, modify files or use the network. Switching to Syntax parse only clears semantic links and cancels analysis. It cannot undo earlier effects.
 - **Always trust** starts analysis when an eligible index is ready. In mixed host projects Rust takes priority over Swift. Changing mode resets the prompt to Ask every time. **Always trust on host** requires explicit acceptance in Settings. It can execute code from newly opened repositories and later updates without warning. Avoid it on computers used for untrusted reviews.
 
-This setting is separate from trusted PR authors. An internal pull request page does not have its own language server. The analysis controls belong to the local project.
+## Pull requests
+
+Once you approve a PR for viewing or trust its author, the same analysis choices appear for the reviewed revision under **Ask every time**. Author approval alone never grants permission to run tools. A PR choice applies to its active review context, separately from the local checkout. Changing the reviewed commit replaces that context and cancels pending work. **Always trust** also applies to PR revisions.
+
+Container mode uses the indexed Rust sources at the reviewed commit, even if you have a different branch checked out. Host mode requires the reviewed commit to match the checkout’s HEAD. If analysis fails, open **Logs** in the status bar to see the reason.
 
 ## First use
 
@@ -28,8 +32,8 @@ Open **Logs** from the prompt or status bar, or run **Show logs** in the command
 
 - If the app asks you to install or start a runtime, check the standard install location and start the engine or desktop VM. Retry through **Analysis…**.
 - For build errors, check free space, registry connectivity, certificate trust and any custom Containerfile. Builds time out after 20 minutes.
-- If Docker cannot read or parse the profile, the failure is in the CLI before container creation. Docker reads `seccomp.json` from a private temporary directory and sends its contents to the engine. If the engine rejects custom profiles, keep View only enabled and check the endpoint and Linux engine policy. An image cache hit only confirms that the image exists.
-- Use a Linux engine with seccomp and enforced cgroup v2 limits. Rootless engines need delegated memory, PID and CPU controllers. Some engines silently ignore limits. The worker checks effective ceilings, no-new-privileges and seccomp **before reading input**. Unsupported systems stay in View only.
+- If Docker cannot read or parse the profile, the failure is in the CLI before container creation. Docker reads `seccomp.json` from a private temporary directory and sends its contents to the engine. If the engine rejects custom profiles, keep Syntax parse only enabled and check the endpoint and Linux engine policy. An image cache hit only confirms that the image exists.
+- Use a Linux engine with seccomp and enforced cgroup v2 limits. Rootless engines need delegated memory, PID and CPU controllers. Some engines silently ignore limits. The worker checks effective ceilings, no-new-privileges and seccomp **before reading input**. Unsupported systems stay in Syntax parse only.
 
 ## Scope and verification
 

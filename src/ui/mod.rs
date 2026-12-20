@@ -1772,6 +1772,7 @@ enum Cmd {
     /// Cancel in-flight asynchronous mini-map generation.
     CancelMinimap,
     ChooseAnalysis(crate::analysis::TrustChoice),
+    PullAnalysis(u64, String, crate::analysis::TrustChoice),
     SyntaxOnly,
     GlobalSearch(GlobalSearchCmd),
     ToggleZen,
