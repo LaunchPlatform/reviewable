@@ -4,7 +4,7 @@
 //! call, a function passed by value, a type mention, or an import. The
 //! definition itself is not a row. A binding, a field, or a const keeps the
 //! read or write the grammar recorded. Two locals that share a spelling stay
-//! apart because each use points at one symbol address. A field, const, or
+//! apart because each use points at one symbol address. A field without a resolved owner, const, or
 //! type use in another file is included only when the repository has one
 //! symbol of that kind and name. Several stay unresolved rather than guessing.
 //! A type mention stays with a type. It does not attach to a function that
@@ -178,7 +178,7 @@ impl SymbolIndex {
                 types: &types,
                 named: &named,
                 calls: &calls,
-                enum_targets: self.enum_path_targets(),
+                module_targets: self.module_targets(),
             };
             let mut refs = vec![Vec::new(); self.symbols.len()];
             for (file_index, file) in self.files.iter().enumerate() {
@@ -480,7 +480,7 @@ impl SymbolIndex {
 }
 
 struct TargetMaps<'a> {
-    enum_targets: HashMap<(&'a str, u32), usize>,
+    module_targets: HashMap<(&'a str, u32), usize>,
     fields: &'a HashMap<&'a str, usize>,
     consts: &'a HashMap<&'a str, usize>,
     types: &'a HashMap<&'a str, usize>,
@@ -503,7 +503,7 @@ fn site_target(
             None => {}
         }
     }
-    if let Some(target) = maps.enum_targets.get(&(path, site.start)) {
+    if let Some(target) = maps.module_targets.get(&(path, site.start)) {
         return Some(*target);
     }
     if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
