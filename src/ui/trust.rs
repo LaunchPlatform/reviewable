@@ -5,6 +5,8 @@ use crate::analysis::TrustChoice;
 
 pub(in crate::ui) enum TrustBannerEvent {
     None,
+    Logs,
+    Settings,
     Select(TrustChoice),
     Syntax,
 }
@@ -36,10 +38,10 @@ pub(in crate::ui) const NO_SWIFT_LINKS: &str =
 pub(in crate::ui) fn banner_body(package: SwiftPackage) -> &'static str {
     match package {
         SwiftPackage::Absent => {
-            "View only keeps language servers off. Docker analyzes Rust source offline. Host tools can run project code, read or change your files and use the network."
+            "View only keeps language servers off. Host tools can run project code, read or change your files and use the network."
         }
         SwiftPackage::Present => {
-            "View only keeps language servers off. Docker analyzes Rust source offline. Host tools can run project code, read or change your files and use the network. Swift may run package plugins."
+            "View only keeps language servers off. Host tools can run project code, read or change your files and use the network. Swift may run package plugins."
         }
     }
 }
@@ -59,8 +61,8 @@ pub(in crate::ui) fn show_status(ui: &mut egui::Ui, choice: crate::analysis::Tru
         ),
         TrustChoice::IsolatedRust => (
             "shield",
-            "Rust · Docker",
-            "Linux Rust snapshot. No checkout mount or network. Only syntax is available if Docker fails.",
+            "Rust · Container",
+            "Linux Rust snapshot. No checkout mount or network. Only syntax is available if the container fails.",
         ),
         crate::analysis::TrustChoice::Syntax | crate::analysis::TrustChoice::Ask => (
             "shield",
@@ -77,8 +79,8 @@ pub(in crate::ui) fn show_status(ui: &mut egui::Ui, choice: crate::analysis::Tru
 const CHOICES: [(TrustChoice, &str, &str); 3] = [
     (
         TrustChoice::IsolatedRust,
-        "Rust in Docker",
-        "Requires a local worker image. Uses a Linux snapshot without external dependencies.",
+        "Rust in container",
+        "Builds the local worker on first use. Uses a Linux snapshot without external dependencies.",
     ),
     (
         TrustChoice::HostRust,
@@ -95,6 +97,7 @@ const CHOICES: [(TrustChoice, &str, &str); 3] = [
 pub(in crate::ui) fn show(
     ui: &mut egui::Ui,
     package: SwiftPackage,
+    mode: crate::settings::LspMode,
     available: &[TrustChoice],
 ) -> TrustBannerEvent {
     let mut event = TrustBannerEvent::None;
@@ -109,12 +112,27 @@ pub(in crate::ui) fn show(
                 }
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new(BANNER_TITLE).strong());
-                    ui.label(banner_body(package));
+                    if mode == crate::settings::LspMode::Host {
+                        ui.colored_label(ui.visuals().error_fg_color, banner_body(package));
+                    } else {
+                        ui.label(
+                            "Rust runs offline in Podman or Docker. First use downloads tools and builds a local image.",
+                        );
+                    }
                 });
                 if ui.button(SYNTAX_ONLY).clicked() {
                     event = TrustBannerEvent::Syntax;
                 }
+                if ui.button("Settings").clicked() {
+                    event = TrustBannerEvent::Settings;
+                }
+                if ui.button("Logs").clicked() {
+                    event = TrustBannerEvent::Logs;
+                }
                 for (choice, label, help) in CHOICES {
+                    if !mode.allows(choice) {
+                        continue;
+                    }
                     if ui
                         .add_enabled(available.contains(&choice), egui::Button::new(label))
                         .on_hover_text(help)
@@ -129,6 +147,16 @@ pub(in crate::ui) fn show(
             });
         });
     event
+}
+
+impl crate::settings::LspMode {
+    pub(in crate::ui) fn allows(self, choice: TrustChoice) -> bool {
+        match choice {
+            TrustChoice::Ask | TrustChoice::Syntax => true,
+            TrustChoice::IsolatedRust => self == Self::Container,
+            TrustChoice::HostRust | TrustChoice::HostSwift => self == Self::Host,
+        }
+    }
 }
 
 #[cfg(test)]

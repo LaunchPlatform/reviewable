@@ -1606,7 +1606,7 @@ impl crate::ui::ReviewApp {
     pub(in crate::ui) fn clear_revision_index(&mut self) {
         if let Some(session) = &mut self.session {
             if session.trust.provider().is_some() {
-                session.trust = crate::analysis::TrustChoice::Syntax;
+                session.trust = crate::analysis::TrustChoice::Ask;
             }
             session.index = std::sync::Arc::default();
             session.syntax_index = None;
@@ -1972,7 +1972,7 @@ mod tests {
             session.trust = choice;
             app.session = Some(session);
             app.clear_revision_index();
-            assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Syntax);
+            assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Ask);
         }
     }
 

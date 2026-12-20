@@ -54,31 +54,6 @@ impl TrustChoice {
     }
 }
 
-/// Phase of `rust-analyzer` semantic indexing reported to the progress UI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AnalysisStage {
-    Locating,
-    Starting,
-    LoadingWorkspace,
-    Querying,
-}
-
-/// Which language server a progress snapshot belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum AnalyzerKind {
-    Rust,
-    Swift,
-}
-
-/// Snapshot of progress emitted by [`index_with_rust_analyzer_with_progress`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct AnalysisProgress {
-    pub(crate) stage: AnalysisStage,
-    pub(crate) completed: usize,
-    pub(crate) total: Option<usize>,
-    pub(crate) analyzer: AnalyzerKind,
-}
-
 #[derive(Debug)]
 pub(crate) enum AnalysisOutcome {
     Ready(Vec<SemanticLink>),
@@ -221,11 +196,6 @@ where
 }
 
 enum ResolveError {
-    Cancelled,
-    Failed(String),
-}
-
-enum DriveError {
     Cancelled,
     Failed(String),
 }

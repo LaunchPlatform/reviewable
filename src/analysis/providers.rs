@@ -149,8 +149,8 @@ impl Provider {
             .collect()
     }
 
-    pub(crate) fn run_isolated(&self, cancel: &AtomicBool) -> AnalysisOutcome {
-        super::isolated::run(&self.files, &self.queries, cancel)
+    pub(crate) fn run_isolated(&self, cancel: &AtomicBool, log: &dyn Fn(&str)) -> AnalysisOutcome {
+        super::isolated::run(&self.files, &self.queries, cancel, log)
     }
 
     pub(crate) fn run(

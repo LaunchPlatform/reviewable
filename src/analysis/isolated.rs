@@ -17,34 +17,13 @@ use super::AnalysisOutcome;
 use super::AnalysisQuery;
 use super::SemanticLink;
 
-const MAX_INPUT: usize = 32 * 1024 * 1024;
+mod image;
+mod runtime;
+pub(crate) use image::edit;
+pub(crate) use runtime::installation_hint;
+
+include!("../../packaging/analysis/src/snapshot.rs");
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
-const ROOTS: [&str; 4] = ["src/lib.rs", "src/main.rs", "lib.rs", "main.rs"];
-
-fn valid_path(path: &str) -> bool {
-    std::path::Path::new(path)
-        .extension()
-        .is_some_and(|ext| ext == "rs")
-        && path.len() <= 1024
-        && !path.contains(['\\', ':', '\0'])
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && !part.starts_with('.') && part.len() <= 255)
-}
-
-fn valid_snapshot(files: &[(String, String)]) -> bool {
-    let mut seen = HashSet::new();
-    let mut remaining = MAX_INPUT;
-    files.len() <= 4096
-        && files.iter().all(|(path, text)| {
-            let Some(left) = remaining.checked_sub(path.len() + text.len()) else {
-                return false;
-            };
-            remaining = left;
-            valid_path(path) && seen.insert(path.as_str())
-        })
-        && ROOTS.iter().any(|root| seen.contains(root))
-}
 
 // A compromised analyzer may lie about a definition. It must never be able
 // to name a file outside this snapshot or introduce an unsolicited query.
@@ -90,51 +69,70 @@ fn digest(id: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-struct Docker {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    Podman,
+    Docker,
+}
+
+struct Runtime {
+    engine: Engine,
     binary: PathBuf,
     endpoint: String,
 }
 
-impl Docker {
-    fn local() -> Option<Self> {
-        let binary = PathBuf::from(std::env::var_os("REVIEWABLE_DOCKER")?);
-        if !binary.is_absolute() || !binary.is_file() {
-            return None;
-        }
-        #[cfg(windows)]
-        let endpoint = "npipe:////./pipe/docker_engine".to_owned();
-        #[cfg(not(windows))]
-        let endpoint = {
-            let socket = std::env::var("REVIEWABLE_DOCKER_SOCKET")
-                .unwrap_or_else(|_| "/var/run/docker.sock".to_owned());
-            if !socket.starts_with('/') {
-                return None;
-            }
-            format!("unix://{socket}")
-        };
-        Some(Self { binary, endpoint })
-    }
-
+impl Runtime {
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.binary);
         cmd.env_clear()
-            .current_dir(self.binary.parent().expect("absolute executable"))
-            .arg("--host")
-            .arg(&self.endpoint);
+            .current_dir(self.binary.parent().expect("absolute executable"));
+        #[cfg(unix)]
+        cmd.env(
+            "PATH",
+            "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
+        );
         #[cfg(windows)]
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", root);
+        cmd.env("PATH", r"C:\Windows\System32;C:\Windows");
+        for key in [
+            "HOME",
+            "USER",
+            "XDG_RUNTIME_DIR",
+            "SystemRoot",
+            "USERPROFILE",
+            "TEMP",
+            "TMP",
+            "LOCALAPPDATA",
+            "APPDATA",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        if self.engine == Engine::Podman {
+            if self.endpoint.is_empty() {
+                cmd.arg("--remote=false");
+            } else {
+                cmd.args(["--url", &self.endpoint]);
+            }
+        } else {
+            cmd.args(["--host", &self.endpoint]);
         }
         cmd
     }
 
-    fn create(&self, image: &str) -> Command {
+    fn create(&self, image: &str, profile: &std::path::Path) -> Command {
         let mut cmd = self.command();
-        cmd.args([
-            "create",
+        cmd.arg("create");
+        if self.engine == Engine::Podman {
+            cmd.arg("--read-only-tmpfs=false");
+        }
+        let mut seccomp = std::ffi::OsString::from("--security-opt=seccomp=");
+        seccomp.push(profile);
+        cmd.arg(seccomp).args([
             "--interactive",
             "--pull=never",
             "--network=none",
+            "--no-healthcheck",
             "--read-only",
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
@@ -144,7 +142,9 @@ impl Docker {
             "--memory-swap=2g",
             "--cpus=2",
             "--log-driver=none",
-            "--ipc=private",
+            "--ipc=none",
+            "--ulimit=nofile=1024:1024",
+            "--ulimit=core=0:0",
             "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=256m,mode=1777",
             "--entrypoint=/usr/bin/timeout",
             image,
@@ -157,6 +157,33 @@ impl Docker {
     }
 }
 
+// Map known engine errors to actionable messages. Raw stderr can contain
+// source snippets, registry credentials or attacker-controlled control codes.
+fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
+    let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    [
+        (
+            "missing process isolation",
+            "Worker refused to read sources. Verify cgroup v2 CPU, memory and PID limits, seccomp and no-new-privileges.",
+        ),
+        ("no space left","Free disk space in the container engine's storage."),
+        ("certificate","Check the build environment's TLS certificate authorities."),
+        ("unauthorized","Registry authentication failed."),
+        (
+            "permission denied",
+            "Permission denied. Check access to the local engine and build files.",
+        ),
+        ("seccomp","The engine could not apply the required seccomp policy."),
+        ("cgroup","The engine could not enforce the required resource limits."),
+        ("cannot connect","Start the local container engine."),
+        ("failed to download","Could not download a build dependency."),
+        ("could not resolve","Check DNS access for image builds."),
+        ("too many requests","The registry rate limit was reached."),
+    ]
+    .into_iter()
+    .find_map(|(pattern, hint)| text.contains(pattern).then_some(hint))
+}
+
 // Never block cancellation on a full stdin pipe. Stop reading oversized
 // responses and bound the lifetime of each Docker CLI invocation.
 fn exchange(
@@ -165,16 +192,40 @@ fn exchange(
     limit: u64,
     seconds: u64,
     cancel: &AtomicBool,
+    log: &dyn Fn(&str),
 ) -> Option<Vec<u8>> {
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
+    // Never inherit Docker contexts, proxy injection, registry credentials
+    // or a user-selected remote Buildx builder.
+    let config = tempfile::tempdir()
+        .map_err(|_| log("Cannot create private CLI configuration."))
+        .ok()?;
+    cmd.env("DOCKER_CONFIG", config.path());
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
+        .map_err(|e| log(&format!("Cannot start container CLI. {e}")))
         .ok()?;
+    let mut stderr = child.stderr.take()?;
+    let (send, errors) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut tail = Vec::new();
+        let mut chunk = [0; 4096];
+        while let Ok(n) = stderr.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if tail.len() > 16384 {
+                tail.drain(..8192);
+            }
+            tail.extend_from_slice(&chunk[..n]);
+        }
+        let _ = send.send(diagnostic(&tail));
+    });
     let mut stdin = child.stdin.take()?;
     let stdout = child.stdout.take()?;
     let writer = std::thread::spawn(move || stdin.write_all(&input));
@@ -187,11 +238,20 @@ fn exchange(
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
-            Ok(Some(_)) => return None,
+            Ok(Some(status)) => {
+                log(&format!("Container CLI returned {status}."));
+                if let Ok(Some(hint)) = errors.recv_timeout(Duration::from_millis(200)) {
+                    log(hint);
+                }
+                return None;
+            }
             Ok(None) if !cancel.load(Ordering::Relaxed) && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(30));
             }
             _ => {
+                if !cancel.load(Ordering::Relaxed) {
+                    log("Container CLI stopped responding.");
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
@@ -206,153 +266,80 @@ fn analyze(
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
+    log: &dyn Fn(&str),
 ) -> Result<Vec<SemanticLink>, &'static str> {
     if !valid_snapshot(files) {
         return Err(
             "Expected a single Rust crate with lib.rs or main.rs and at most 32 MiB of source.",
         );
     }
-    let docker = Docker::local().ok_or("Set REVIEWABLE_DOCKER to an absolute Docker CLI path.")?;
-    let image = std::env::var("REVIEWABLE_RUST_IMAGE")
-        .ok()
-        .filter(|s| s.strip_prefix("sha256:").is_some_and(digest))
-        .ok_or("Set REVIEWABLE_RUST_IMAGE to the local worker image ID.")?;
+    let runtime = runtime::discover(cancel, log)?;
+    let image = image::ensure(&runtime, cancel, log)?;
+    let temp = tempfile::tempdir().map_err(|_| "Cannot create seccomp directory.")?;
+    let profile = temp.path().join("seccomp.json");
+    std::fs::write(
+        &profile,
+        include_bytes!("../../packaging/analysis/seccomp.json"),
+    )
+    .map_err(|_| "Cannot install seccomp profile.")?;
+    log("Creating read-only worker with seccomp, resource limits and no network.");
     let input = serde_json::to_vec(&(files, queries)).map_err(|_| "Cannot encode snapshot.")?;
     if input.len() > MAX_INPUT {
         return Err("Encoded snapshot exceeds 32 MiB.");
     }
     // Finish creation even on cancellation so we get the ID for cleanup.
     let cleanup = AtomicBool::new(false);
-    let id = exchange(&mut docker.create(&image), Vec::new(), 128, 30, &cleanup)
-        .and_then(|b| String::from_utf8(b).ok())
-        .ok_or("Docker could not create the isolated worker.")?;
-    let id = id.trim();
-    if !digest(id) {
-        return Err("Docker returned an invalid container ID.");
-    }
-    let output = exchange(
-        docker.command().args(["start", "-ai", id]),
-        input,
-        MAX_OUTPUT,
-        150,
-        cancel,
-    );
-    exchange(
-        docker.command().args(["rm", "--force", "--volumes", id]),
+    let id = exchange(
+        &mut runtime.create(&image, &profile),
         Vec::new(),
         128,
         30,
         &cleanup,
+        log,
     )
-    .ok_or("Could not confirm Docker cleanup. Check stopped containers.")?;
-    let bytes = output
-        .ok_or("Docker analysis failed or timed out. Check the worker and resource limits.")?;
-    validated(&bytes, files, queries).ok_or("Docker returned invalid analysis results.")
+    .and_then(|b| String::from_utf8(b).ok())
+    .ok_or("Cannot create the worker. Check seccomp and engine limits.")?;
+    let id = id.trim();
+    if !digest(id) {
+        return Err("Container engine returned an invalid container ID.");
+    }
+    log("Analyzing Rust sources offline.");
+    let output = exchange(
+        runtime.command().args(["start", "-ai", id]),
+        input,
+        MAX_OUTPUT,
+        150,
+        cancel,
+        log,
+    );
+    exchange(
+        runtime.command().args(["rm", "--force", "--volumes", id]),
+        Vec::new(),
+        128,
+        30,
+        &cleanup,
+        log,
+    )
+    .ok_or("Could not confirm container cleanup. Check stopped containers.")?;
+    let bytes =
+        output.ok_or("Worker failed or timed out. Check cgroup v2, seccomp and worker image.")?;
+    validated(&bytes, files, queries).ok_or("Container engine returned invalid analysis results.")
 }
 
 pub(super) fn run(
     files: &[(String, String)],
     queries: &[AnalysisQuery],
     cancel: &AtomicBool,
+    log: &dyn Fn(&str),
 ) -> AnalysisOutcome {
     if cancel.load(Ordering::Relaxed) {
         return AnalysisOutcome::Cancelled;
     }
-    match analyze(files, queries, cancel) {
+    match analyze(files, queries, cancel, log) {
         _ if cancel.load(Ordering::Relaxed) => AnalysisOutcome::Cancelled,
         Ok(links) => AnalysisOutcome::Ready(links),
         Err(message) => AnalysisOutcome::Failed(format!("{message} Using syntax only.")),
     }
-}
-
-#[cfg(any(test, feature = "analysis-worker"))]
-fn limits_enforced(memory: &str, pids: &str, cpu: &str) -> bool {
-    let Some((quota, period)) = cpu.trim().split_once(' ') else {
-        return false;
-    };
-    matches!((quota.parse::<u64>(),period.parse::<u64>()), (Ok(q),Ok(p)) if q > 0 && q <= p.saturating_mul(2))
-        && matches!(memory.trim().parse::<u64>(), Ok(1..=2_147_483_648))
-        && matches!(pids.trim().parse::<u32>(), Ok(1..=128))
-}
-
-#[cfg(feature = "analysis-worker")]
-fn stage(root: &std::path::Path, files: &[(String, String)]) -> std::io::Result<()> {
-    use std::fmt::Write as _;
-    use std::fs;
-    use std::io;
-    fs::create_dir(root)?;
-    for (path, text) in files {
-        let dest = root.join(path);
-        fs::create_dir_all(
-            dest.parent()
-                .ok_or_else(|| io::Error::other("missing parent"))?,
-        )?;
-        fs::write(dest, text)?;
-    }
-    // Only known literal paths enter the manifest. No package config,
-    // dependencies, build scripts or toolchain overrides from the repository.
-    let mut manifest = String::from(
-        "[package]\nname='reviewable_snapshot'\nversion='0.0.0'\nedition='2024'\nbuild=false\nautobins=false\nautolib=false\n",
-    );
-    for (section, candidates) in [
-        ("[lib]", ["src/lib.rs", "lib.rs"]),
-        ("[[bin]]\nname='main'", ["src/main.rs", "main.rs"]),
-    ] {
-        if let Some(path) = candidates.iter().find(|path| root.join(path).is_file()) {
-            writeln!(manifest, "{section}\npath='{path}'").map_err(io::Error::other)?;
-        }
-    }
-    fs::write(root.join("Cargo.toml"), manifest)?;
-    Ok(())
-}
-
-/// Run the worker protocol inside the dedicated Linux image.
-///
-/// # Errors
-/// Returns an error if staging or analysis fails.
-#[cfg(feature = "analysis-worker")]
-pub fn worker_main() -> std::io::Result<()> {
-    use std::fs;
-    use std::io;
-    use std::path::Path;
-    let status = fs::read_to_string("/proc/self/status")?;
-    if !status.lines().any(|line| line == "NoNewPrivs:\t1")
-        || !status.lines().any(|line| line == "Seccomp:\t2")
-        || !limits_enforced(
-            &fs::read_to_string("/sys/fs/cgroup/memory.max")?,
-            &fs::read_to_string("/sys/fs/cgroup/pids.max")?,
-            &fs::read_to_string("/sys/fs/cgroup/cpu.max")?,
-        )
-    {
-        return Err(io::Error::other(
-            "missing process isolation or resource limits",
-        ));
-    }
-    let mut input = Vec::new();
-    io::stdin()
-        .take(32 * 1024 * 1024 + 1)
-        .read_to_end(&mut input)?;
-    if input.len() > MAX_INPUT {
-        return Err(io::Error::other("input too large"));
-    }
-    let (files, queries): (Vec<(String, String)>, Vec<AnalysisQuery>) =
-        serde_json::from_slice(&input)?;
-    if !valid_snapshot(&files) {
-        return Err(io::Error::other("invalid snapshot"));
-    }
-    let root = Path::new("/tmp/reviewable-source");
-    stage(root, &files)?;
-    let links = super::drive(
-        Path::new("/usr/local/cargo/bin/rust-analyzer"),
-        root,
-        &files,
-        &queries,
-        &AtomicBool::new(false),
-        &mut |_| {},
-    )
-    .map_err(|_| io::Error::other("analysis failed"))?;
-    serde_json::to_writer(io::stdout(), &links)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -376,6 +363,34 @@ mod tests {
                 name: "ping".into(),
             }],
         )
+    }
+
+    #[test]
+    fn profile_denies_unlisted_calls_and_engine_logs_do_not_echo_arbitrary_input() {
+        let profile: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../packaging/analysis/seccomp.json"))
+                .unwrap();
+        assert_eq!(profile["defaultAction"], "SCMP_ACT_ERRNO");
+        for rule in profile["syscalls"].as_array().unwrap() {
+            if rule["action"] != "SCMP_ACT_ALLOW" {
+                continue;
+            }
+            for name in rule["names"].as_array().unwrap() {
+                assert!(!matches!(
+                    name.as_str(),
+                    Some("socket" | "mount" | "ptrace" | "unshare" | "bpf" | "setns" | "clone3")
+                ));
+                if name == "clone" {
+                    assert_eq!(rule["args"][0]["op"], "SCMP_CMP_MASKED_EQ");
+                }
+            }
+        }
+        assert_eq!(diagnostic(b"secret contents"), None);
+        assert!(
+            diagnostic(b"secret contents missing process isolation")
+                .unwrap()
+                .contains("cgroup v2")
+        );
     }
 
     #[test]
@@ -434,16 +449,22 @@ mod tests {
 
     #[test]
     fn local_only_no_host_mount_or_automatic_pull() {
-        let docker = Docker {
+        let docker = Runtime {
+            engine: Engine::Docker,
             binary: std::env::current_exe().unwrap(),
             endpoint: "unix:///var/run/docker.sock".into(),
         };
         let id = "a".repeat(64);
         assert!(digest(&id));
         assert!(!digest("latest"));
-        let cmd = docker.create(&format!("sha256:{id}"));
+        let cmd = docker.create(
+            &format!("sha256:{id}"),
+            std::path::Path::new("profile.json"),
+        );
         let args: Vec<_> = cmd.get_args().map(|v| v.to_str().unwrap()).collect();
         for arg in [
+            "--security-opt=seccomp=profile.json",
+            "--ipc=none",
             "--read-only",
             "--network=none",
             "--pull=never",
@@ -463,7 +484,7 @@ mod tests {
         );
         let (files, queries) = fixture();
         assert!(matches!(
-            run(&files, &queries, &AtomicBool::new(true)),
+            run(&files, &queries, &AtomicBool::new(true), &|_| {}),
             AnalysisOutcome::Cancelled
         ));
     }
@@ -490,7 +511,10 @@ mod tests {
     #[ignore = "requires a provisioned local worker with cgroup v2 limits"]
     fn resolves_cross_file_reference_in_docker() {
         let (files, queries) = fixture();
-        let result = analyze(&files, &queries, &AtomicBool::new(false)).unwrap();
+        let result = analyze(&files, &queries, &AtomicBool::new(false), &|msg| {
+            eprintln!("{msg}");
+        })
+        .unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].target_file, "src/item.rs");
         assert_eq!(result[0].target_line, 1);

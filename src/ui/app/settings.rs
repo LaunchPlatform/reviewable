@@ -103,6 +103,11 @@ impl Preferences {
             SettingsEvent::ToggleDiagnostics => return crate::diagnostics::toggle(),
             SettingsEvent::OpenLogs => return self.manage(Action::Open),
             SettingsEvent::ClearLogs => return self.manage(Action::Clear),
+            SettingsEvent::Analysis(mode, trust) => {
+                self.settings.lsp_mode = mode;
+                self.settings.lsp_trust = trust;
+            }
+            SettingsEvent::EditContainerfile => return,
             SettingsEvent::Theme(theme) => self.settings.theme = theme,
             SettingsEvent::InterfaceSize(size) => self.settings.interface_size = size,
             SettingsEvent::DeletionLines(lines) => self.settings.deletion_lines = lines,
@@ -398,11 +403,35 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn apply_settings_event(&mut self, event: SettingsEvent) {
+        if event == SettingsEvent::EditContainerfile {
+            if let Some(ctx) = self.repaint_ctx.get() {
+                self.analysis_logs.edit(ctx.clone());
+            }
+            return;
+        }
+        let old = (
+            self.preferences.settings.lsp_mode,
+            self.preferences.settings.lsp_trust,
+        );
         let revoked = matches!(
             event,
             SettingsEvent::RevokeAuthor(_) | SettingsEvent::RestoreDefaults
         );
         self.preferences.apply_event(event);
+        let current = (
+            self.preferences.settings.lsp_mode,
+            self.preferences.settings.lsp_trust,
+        );
+        // A global policy change must preserve a repository's explicit veto.
+        if old != current
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|session| session.trust != crate::analysis::TrustChoice::Syntax)
+        {
+            self.choose_trust(crate::analysis::TrustChoice::Ask);
+            self.apply_analysis_policy();
+        }
         if revoked {
             self.pulls
                 .sync_trust(&self.preferences.settings.trusted_pr_authors);

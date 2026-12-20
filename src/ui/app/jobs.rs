@@ -423,7 +423,10 @@ fn run_selected_analysis(
         wake_ui(notify);
     };
     let outcome = if choice == crate::analysis::TrustChoice::IsolatedRust {
-        provider.run_isolated(cancel)
+        provider.run_isolated(cancel, &|line| {
+            let _ = tx.send(AnalysisUpdate::Log(line.to_owned()));
+            wake_ui(notify);
+        })
     } else {
         provider.run(root, oid, cancel, report)
     };
@@ -1057,7 +1060,62 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    pub(super) fn poll_installation(&mut self) {
+        if let Some(Ok(Some(line))) = crate::ui::worker::Worker::poll(&mut self.installation_probe)
+        {
+            self.analysis_logs.push(line);
+            line.clone_into(&mut self.analysis_note);
+        }
+    }
+
+    pub(super) fn apply_analysis_policy(&mut self) {
+        use crate::analysis::TrustChoice;
+        let prefs = self.preferences.settings();
+        let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| s.index_ready && s.trust == TrustChoice::Ask)
+        else {
+            return;
+        };
+        if prefs.lsp_trust == crate::settings::TrustPolicy::Ask {
+            if prefs.lsp_mode == crate::settings::LspMode::Container
+                && session.index.has_rust_sources()
+                && let Some(ctx) = self.repaint_ctx.get()
+            {
+                self.installation_probe = crate::ui::worker::Worker::start(
+                    "check-container-install",
+                    ctx.clone(),
+                    |_| crate::analysis::isolated::installation_hint(),
+                )
+                .ok();
+            }
+            return;
+        }
+        if let Some(choice) = [
+            TrustChoice::IsolatedRust,
+            TrustChoice::HostRust,
+            TrustChoice::HostSwift,
+        ]
+        .into_iter()
+        .find(|choice| {
+            prefs.lsp_mode.allows(*choice)
+                && choice.provider().is_some_and(|kind| {
+                    crate::analysis::providers::Provider::eligible(
+                        kind,
+                        &session.index,
+                        session.swift_build_description,
+                    )
+                })
+        }) {
+            self.choose_trust(choice);
+        }
+    }
+
     pub(super) fn choose_trust(&mut self, choice: crate::analysis::TrustChoice) {
+        if !self.preferences.settings().lsp_mode.allows(choice) {
+            return;
+        }
         #[cfg(test)]
         let dir = self.trust_dir_override.clone();
         #[cfg(not(test))]
@@ -1205,7 +1263,9 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn cancel_analysis(&mut self) {
+        self.installation_probe = None;
         if let Some(wait) = self.analysis_wait.take() {
+            self.analysis_logs.push("Analysis cancelled.");
             wait.cancel.store(true, Ordering::Relaxed);
         }
         self.analysis_generation = self.analysis_generation.saturating_add(1);
@@ -1260,7 +1320,7 @@ impl crate::ui::ReviewApp {
         }
         let index = Arc::clone(&session.index);
         let initial = if choice == crate::analysis::TrustChoice::IsolatedRust {
-            "Analyzing Rust in Docker…".to_owned()
+            "Finding Podman or Docker…".to_owned()
         } else {
             format!("Finding {}…", first.server())
         };
@@ -1270,6 +1330,7 @@ impl crate::ui::ReviewApp {
         let generation = self.analysis_generation;
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
+        self.analysis_logs.push(&initial);
         self.analysis_note.clone_from(&initial);
         let (tx, rx) = mpsc::channel();
         let notify = Arc::clone(&self.repaint_ctx);
@@ -1302,6 +1363,7 @@ impl crate::ui::ReviewApp {
             }
             Err(err) => {
                 self.analysis_note = format!("Could not resolve names: {err}");
+                self.analysis_logs.push(&self.analysis_note);
             }
         }
     }
@@ -1340,6 +1402,13 @@ impl crate::ui::ReviewApp {
 
         for update in updates {
             match update {
+                crate::ui::AnalysisUpdate::Log(line) => {
+                    if let Some(wait) = &mut self.analysis_wait {
+                        wait.detail.clone_from(&line);
+                    }
+                    self.analysis_logs.push(&line);
+                    ctx.request_repaint();
+                }
                 crate::ui::AnalysisUpdate::Progress(progress) => {
                     if let Some(wait) = &mut self.analysis_wait
                         && wait.generation == generation
@@ -1371,6 +1440,11 @@ impl crate::ui::ReviewApp {
                     {
                         session.trust = crate::analysis::TrustChoice::Syntax;
                     }
+                    self.analysis_logs.push(if note.is_empty() {
+                        "Analysis complete."
+                    } else {
+                        &note
+                    });
                     self.analysis_note = note;
                     ctx.request_repaint();
                     return;
@@ -1432,6 +1506,7 @@ impl crate::ui::ReviewApp {
                         session.index = Arc::from(index);
                         session.index_ready = true;
                     }
+                    self.apply_analysis_policy();
                     ctx.request_repaint();
                 }
                 crate::ui::IndexUpdate::Before(index) => {
@@ -1462,6 +1537,7 @@ impl crate::ui::ReviewApp {
                             session.index_ready = true;
                         }
                     }
+                    self.apply_analysis_policy();
                     ctx.request_repaint();
                     return;
                 }

@@ -95,6 +95,11 @@ impl StoryState for SettingsFixture {
 fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
     match event {
         SettingsEvent::ToggleDiagnostics | SettingsEvent::OpenLogs | SettingsEvent::ClearLogs => {}
+        SettingsEvent::Analysis(mode, trust) => {
+            settings.lsp_mode = *mode;
+            settings.lsp_trust = *trust;
+        }
+        SettingsEvent::EditContainerfile => {}
         SettingsEvent::Theme(theme) => settings.theme = *theme,
         SettingsEvent::InterfaceSize(size) => settings.interface_size = *size,
         SettingsEvent::DeletionLines(lines) => settings.deletion_lines = *lines,

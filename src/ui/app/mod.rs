@@ -180,6 +180,8 @@ impl super::ReviewApp {
             global_search: super::GlobalSearchState::default(),
             analysis_wait: None,
             analysis_note: String::new(),
+            analysis_logs: super::logs::Logs::default(),
+            installation_probe: None,
             pins: Vec::new(),
             hover_drop: None,
             hover_probe: None,
@@ -449,6 +451,11 @@ impl super::ReviewApp {
                     if let Some(status) = &self.git_status {
                         ui.add(egui::Label::new(status).truncate());
                     }
+                    if (analysis_running || !self.analysis_note.is_empty())
+                        && ui.small_button("Logs").clicked()
+                    {
+                        cmd = Some(Cmd::Palette(super::command_panel::CommandId::Logs));
+                    }
                     let trust = session.trust;
                     let truncated = session.tree_truncated;
                     Self::comparison_label(ui, &session.compare_note);
@@ -458,6 +465,9 @@ impl super::ReviewApp {
                     match trust {
                         crate::analysis::TrustChoice::Ask => {
                             ui.label("View only");
+                            if !self.analysis_note.is_empty() {
+                                ui.label(&self.analysis_note);
+                            }
                         }
                         crate::analysis::TrustChoice::Syntax => {
                             super::trust::show_status(ui, trust);
@@ -1740,6 +1750,8 @@ impl super::ReviewApp {
         self.poll_search(ctx);
         self.poll_hover_probe(ctx);
         self.poll_index(ctx);
+        self.poll_installation();
+        self.analysis_logs.poll();
         self.poll_analysis(ctx);
         self.poll_highlight(ctx);
         self.poll_scopes(ctx);
@@ -1780,7 +1792,7 @@ impl super::ReviewApp {
         let Some(session) = self
             .session
             .as_ref()
-            .filter(|s| s.trust == TrustChoice::Ask)
+            .filter(|s| s.trust == TrustChoice::Ask && self.internal_page().is_none())
         else {
             return;
         };
@@ -1803,11 +1815,20 @@ impl super::ReviewApp {
             })
             .collect();
         egui::Panel::top("trust").show(ui, |ui| {
-            match super::trust::show(ui, session.swift_package, &available) {
+            match super::trust::show(
+                ui,
+                session.swift_package,
+                self.preferences.settings().lsp_mode,
+                &available,
+            ) {
                 super::trust::TrustBannerEvent::Select(choice) => {
                     cmds.push(Cmd::ChooseAnalysis(choice));
                 }
                 super::trust::TrustBannerEvent::Syntax => cmds.push(Cmd::SyntaxOnly),
+                super::trust::TrustBannerEvent::Settings => cmds.push(Cmd::OpenSettings),
+                super::trust::TrustBannerEvent::Logs => {
+                    cmds.push(Cmd::Palette(super::command_panel::CommandId::Logs));
+                }
                 super::trust::TrustBannerEvent::None => {}
             }
         });
@@ -1855,6 +1876,7 @@ impl super::ReviewApp {
             self.paint_analysis_choices(ui, &mut cmds);
             self.paint_status_bar(ui, &mut cmds);
         }
+        self.analysis_logs.show(ui);
         let area = ui.available_rect_before_wrap();
         super::appearance::paint_column_ground(ui, area);
         let open_path = self
@@ -4554,12 +4576,71 @@ mod background_trust_persistence_tests {
     }
 
     #[test]
+    fn container_default_rejects_host_requests_and_logs_open_without_a_repository() {
+        use crate::settings::{LspMode, TrustPolicy};
+        let mut app = ReviewApp::new(None);
+        app.apply(Cmd::Palette(crate::ui::command_panel::CommandId::Logs));
+        assert!(app.analysis_logs.visible);
+        let prefs = crate::settings::parse_settings("{}").unwrap();
+        assert_eq!(
+            (prefs.lsp_mode, prefs.lsp_trust),
+            (LspMode::Container, TrustPolicy::Ask)
+        );
+        let dir = TempDir::new("container-mode");
+        let mut app = app_with_session(&dir, dir.join("trust"));
+        for choice in [TrustChoice::HostRust, TrustChoice::HostSwift] {
+            app.apply(Cmd::ChooseAnalysis(choice));
+            assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Ask);
+        }
+        app.apply_settings_event(crate::ui::settings::SettingsEvent::Analysis(
+            LspMode::Host,
+            TrustPolicy::Ask,
+        ));
+        app.apply(Cmd::ChooseAnalysis(TrustChoice::HostRust));
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::HostRust);
+        app.apply_settings_event(crate::ui::settings::SettingsEvent::RestoreDefaults);
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Ask);
+    }
+
+    #[test]
+    fn automatic_container_policy_never_runs_a_host_or_overrides_view_only() {
+        use crate::settings::TrustPolicy;
+        // No crate root, so the isolated worker rejects the snapshot before starting a CLI.
+        let root = TempDir::with_files("policy", &[("other.rs", "fn demo() {}")]);
+        let mut app = app_with_session(&root, root.join("trust"));
+        let session = app.session.as_mut().unwrap();
+        session.index = std::sync::Arc::new(crate::symbols::index_repo(&root));
+        session.index_ready = true;
+        app.apply_analysis_policy();
+        assert!(app.analysis_wait.is_none());
+        app.preferences.settings_mut().lsp_trust = TrustPolicy::Always;
+        app.apply_analysis_policy();
+        assert_eq!(
+            app.session.as_ref().unwrap().trust,
+            TrustChoice::IsolatedRust
+        );
+        assert!(app.analysis_wait.is_some());
+        app.apply(Cmd::SyntaxOnly);
+        app.apply_analysis_policy();
+        for trust in [TrustPolicy::Ask, TrustPolicy::Always] {
+            app.apply_settings_event(crate::ui::settings::SettingsEvent::Analysis(
+                crate::settings::LspMode::Container,
+                trust,
+            ));
+        }
+        assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::Syntax);
+        assert!(app.analysis_wait.is_none());
+        wait_for_trust(&mut app, &egui::Context::default());
+    }
+
+    #[test]
     fn rapid_trust_toggles_update_memory_immediately_and_persist_final_choice_in_order() {
         let root = TempDir::with_files("trust-async-root", &[("src/lib.rs", "pub fn demo() {}\n")]);
         let trust_dir = TempDir::new("trust-async-dir");
         let ctx = egui::Context::default();
         let mut app = app_with_session(&root, trust_dir.to_path_buf());
 
+        app.preferences.settings_mut().lsp_mode = crate::settings::LspMode::Host;
         app.apply(Cmd::ChooseAnalysis(TrustChoice::HostRust));
         assert_eq!(app.session.as_ref().unwrap().trust, TrustChoice::HostRust);
         app.apply(Cmd::SyntaxOnly);

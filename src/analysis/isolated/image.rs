@@ -1,0 +1,215 @@
+//! The complete build context is embedded in the app. The only override
+//! lives in the user's configuration directory.
+use super::{Runtime, digest, exchange};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+const RECIPE: &[u8] = include_bytes!("../../../packaging/analysis/Dockerfile");
+const SOURCES: &[(&str, &[u8])] = &[
+    (
+        "Cargo.toml",
+        include_bytes!("../../../packaging/analysis/Cargo.toml"),
+    ),
+    (
+        "Cargo.lock",
+        include_bytes!("../../../packaging/analysis/Cargo.lock"),
+    ),
+    (
+        "src/main.rs",
+        include_bytes!("../../../packaging/analysis/src/main.rs"),
+    ),
+    (
+        "src/client.rs",
+        include_bytes!("../../../packaging/analysis/src/client.rs"),
+    ),
+    (
+        "src/wire.rs",
+        include_bytes!("../../../packaging/analysis/src/wire.rs"),
+    ),
+    (
+        "src/snapshot.rs",
+        include_bytes!("../../../packaging/analysis/src/snapshot.rs"),
+    ),
+];
+fn config() -> io::Result<PathBuf> {
+    let dir = crate::settings::settings_path()
+        .filter(|p| p.is_absolute())
+        .and_then(|p| p.parent().map(Path::to_owned))
+        .ok_or_else(|| io::Error::other("Missing user config directory"))?;
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn read(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![];
+    crate::worktree::open_regular(dir, name)?
+        .take(65537)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 65536 {
+        return Err(io::Error::other("Config file exceeds 64 KiB"));
+    }
+    Ok(bytes)
+}
+
+fn export(dir: &Path) -> io::Result<PathBuf> {
+    let path = dir.join("Containerfile");
+    match fs::File::create_new(&path) {
+        Ok(mut file) => file.write_all(RECIPE)?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            read(dir, "Containerfile")?;
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(path)
+}
+
+pub(crate) fn edit() -> io::Result<String> {
+    let path = export(&config()?)?;
+    #[cfg(windows)]
+    let editor = r"C:\Windows\System32\notepad.exe";
+    #[cfg(target_os = "macos")]
+    let editor = "/usr/bin/open";
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let editor = "/usr/bin/xdg-open";
+    let mut cmd = std::process::Command::new(editor);
+    #[cfg(target_os = "macos")]
+    cmd.arg("-t");
+    let mut child = cmd
+        .arg(&path)
+        .current_dir(config()?)
+        .spawn()
+        .map_err(|e| io::Error::other(format!("Open {} manually. {e}", path.display())))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(format!(
+        "Editing {}. Changes apply to the next build.",
+        path.display()
+    ))
+}
+
+fn stage(dir: &Path, recipe: &[u8]) -> io::Result<String> {
+    let mut hash = Sha256::new();
+    fs::create_dir_all(dir.join("src"))?;
+    for (name, bytes) in SOURCES.iter().copied().chain([("Containerfile", recipe)]) {
+        hash.update(name);
+        hash.update(bytes.len().to_le_bytes());
+        hash.update(bytes);
+        fs::write(dir.join(name), bytes)?;
+    }
+    let mut key = String::from("worker-");
+    for byte in hash.finalize() {
+        let _ = write!(key, "{byte:02x}");
+    }
+    key.push_str(".id");
+    Ok(key)
+}
+
+fn image_id(bytes: &[u8]) -> Option<String> {
+    let id = std::str::from_utf8(bytes).ok()?.trim();
+    let hex = id.strip_prefix("sha256:").unwrap_or(id);
+    digest(hex).then(|| format!("sha256:{hex}"))
+}
+
+pub(super) fn ensure(
+    engine: &Runtime,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> Result<String, &'static str> {
+    let dir = config().map_err(|_| "Cannot open user config directory.")?;
+    let recipe = match read(&dir, "Containerfile") {
+        Ok(custom) => {
+            log("Using your custom Containerfile.");
+            custom
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => RECIPE.to_vec(),
+        Err(_) => return Err("Check permissions and size of the custom Containerfile."),
+    };
+    let temp = tempfile::tempdir().map_err(|_| "Cannot create private build directory.")?;
+    let context = temp.path().join("context");
+    let key = stage(&context, &recipe).map_err(|_| "Cannot stage worker build files.")?;
+    if let Some(id) = read(&dir, &key).ok().and_then(|b| image_id(&b))
+        && exchange(
+            engine
+                .command()
+                .args(["image", "inspect", "--format", "{{.Id}}", &id]),
+            vec![],
+            128,
+            15,
+            cancel,
+            &|_| {},
+        )
+        .and_then(|b| image_id(&b))
+        .as_ref()
+            == Some(&id)
+    {
+        log("Using cached worker image.");
+        return Ok(id);
+    }
+    log(
+        "Building the Rust worker locally. Downloading pinned tools and dependencies may take several minutes.",
+    );
+    let iid = temp.path().join("image.id");
+    exchange(
+        engine
+            .command()
+            .args(["build", "--iidfile"])
+            .arg(&iid)
+            .arg("-f")
+            .arg(context.join("Containerfile"))
+            .arg(&context),
+        vec![],
+        8 * 1024 * 1024,
+        1200,
+        cancel,
+        log,
+    )
+    .ok_or(
+        "Worker build failed or timed out. Check registry access, disk space and Containerfile.",
+    )?;
+    let id = read(temp.path(), "image.id")
+        .ok()
+        .and_then(|b| image_id(&b))
+        .ok_or("Invalid worker image ID.")?;
+    if tempfile::NamedTempFile::new_in(&dir)
+        .and_then(|mut f| {
+            f.write_all(id.as_bytes())?;
+            f.persist(dir.join(key))?;
+            Ok(())
+        })
+        .is_err()
+    {
+        log("Could not cache the image ID. The next run will rebuild.");
+    }
+    log("Worker image built locally.");
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn context_is_embedded_and_custom_edits_change_cache_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = export(temp.path()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), RECIPE);
+        fs::write(&path, "FROM scratch").unwrap();
+        export(temp.path()).unwrap();
+        let custom = read(temp.path(), "Containerfile").unwrap();
+        let dir = temp.path().join("context");
+        assert_ne!(stage(&dir, RECIPE).unwrap(), stage(&dir, &custom).unwrap());
+        assert_eq!(
+            fs::read(dir.join("Containerfile")).unwrap(),
+            b"FROM scratch"
+        );
+        assert!(image_id(b"reviewable:latest").is_none());
+        assert_eq!(
+            image_id("a".repeat(64).as_bytes()).unwrap(),
+            format!("sha256:{}", "a".repeat(64))
+        );
+    }
+}

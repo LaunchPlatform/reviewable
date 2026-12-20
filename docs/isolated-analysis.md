@@ -2,38 +2,31 @@
 
 **View only** works without Docker, Rust or Swift. Reviewable uses gitoxide for local history and diffs, and skips a read if gitoxide cannot complete it. Fetch and Pull are separate actions that can contact remotes and run system Git. Avoid those actions for untrusted checkouts. The worktree viewer and symbol index read regular files through directory handles and reject linked path components. Tree-sitter, Git decoding, caches and rendering still run on the host. Use a disposable, disconnected VM for known malware.
 
-After indexing, choose a provider from the banner or **Analysis…** in the status bar. Each choice applies to the current index. Switching revisions or reopening never restarts tools automatically. Reviewable remembers View only. Earlier “Trust project” grants are ignored.
+## Language server settings
 
-- **Rust in Docker** sends indexed Rust text and definition queries to a local Linux container. The container gets no checkout mount, dependency cache, daemon socket or external network. A missing runtime, unsupported resource policy, timeout or invalid reply leaves syntax navigation available. Reviewable never retries with host tools.
-- **Run Rust on host** and **Run Swift on host** start the selected provider with your account privileges against the live checkout. Use these only for code you trust. Project configuration can influence compiler selection and Swift preparation can run plugins. Selecting View only clears semantic links and cancels analysis. It cannot undo earlier effects.
+Open **Settings → Language servers**. The defaults are **Podman / Docker** and **Ask every time**. A fresh snapshot waits for permission before starting tools. After indexing, select **Rust in container** or **View only**. Reviewable remembers an explicit View only restriction for that repository. Use **Analysis…** in the status bar to choose again. Legacy directory grants never authorize execution.
 
-## Provision the experimental worker
+- **Podman / Docker** sends indexed Rust text and definition queries to a local Linux container. The worker gets no checkout mount, dependency cache, daemon socket or external network. A missing runtime, unsupported resource policy, timeout or invalid reply leaves syntax navigation available. Reviewable never retries with host tools.
+- **Host** runs Rust or Swift tooling against the live checkout with your account permissions. Project configuration can affect tool selection. Swift preparation can run plugins. Tools can read secrets, modify files or use the network. Switching to View only clears semantic links and cancels analysis. It cannot undo earlier effects.
+- **Always trust** starts analysis when an eligible index is ready. In mixed host projects Rust takes priority over Swift. Changing mode resets the prompt to Ask every time. **Always trust on host** requires explicit acceptance in Settings. It can execute code from newly opened repositories and later updates without warning. Avoid it on computers used for untrusted reviews.
 
-Build from a **trusted copy of Reviewable**, outside the project you intend to inspect. The Dockerfile builds a Linux worker with the pinned Rust release, rust-analyzer and Rust sources. Building the image downloads dependencies and runs build steps. Provision it separately from viewing.
+This setting is separate from trusted PR authors. An internal pull request page does not have its own language server. The analysis controls belong to the local project.
 
-Use Docker Engine or Docker Desktop with Linux containers, the default seccomp profile and enforced cgroup v2 limits. Rootless Docker needs delegated memory, PID and CPU controllers. The worker checks effective ceilings before reading input. Some daemons silently ignore requested limits. Those machines will remain in View only.
+## First use
 
-On Linux or macOS, from the trusted Reviewable tree, run the following in the same terminal used to launch the app.
+Install and start rootless Podman or Docker with Linux containers. Reviewable checks [fixed installation paths and local endpoints](../src/analysis/isolated/runtime.rs) on Linux, macOS and Windows. It prefers Podman reporting rootless mode, then Docker. Remote Docker contexts, PATH lookup and the old `REVIEWABLE_DOCKER` and `REVIEWABLE_RUST_IMAGE` overrides are unused. Desktop Podman requires a compatible local machine endpoint. The host CLI, engine, user config directory and their installation paths must be trustworthy.
 
-```sh
-docker build -f packaging/analysis/Dockerfile -t reviewable-analysis .
-export REVIEWABLE_DOCKER="$(command -v docker)"
-export REVIEWABLE_RUST_IMAGE="$(docker image inspect reviewable-analysis --format '{{.Id}}')"
-cargo run -- /path/to/review
-```
+The first authorized run builds a local image. The build needs registry and package network access and several GiB of disk space. Reviewable writes only the embedded [recipe](../packaging/analysis/Dockerfile), worker source, manifest and lockfile to a private build context. The reviewed checkout is never the build context. The Rust base is pinned by release and digest, the toolchain components follow that release and Cargo uses the checked-in lockfile. The final image starts from scratch and excludes the builder's shell and package manager. No prebuilt Reviewable image is downloaded or published. The launcher caches the full image ID under a hash of the inputs, checks the ID on reuse and rebuilds after edits, upgrades that change inputs or image removal.
 
-The default socket is `/var/run/docker.sock`. For rootless Docker or Docker Desktop on macOS, set `REVIEWABLE_DOCKER_SOCKET` to the absolute local socket path if needed. Remote contexts are intentionally unsupported.
+**Edit Containerfile…** places a copy beside `settings.json` and opens it with the system editor. Existing edits are preserved. The log shows the file path. Remove the override to resume bundled recipe updates. Treat a custom recipe as executable code. Its build steps have network access and changes can weaken the worker checks. Keep the same entry point and protocol.
 
-For Windows PowerShell with Docker Desktop in Linux mode, use the local Docker Engine named pipe.
+## Troubleshooting
 
-```powershell
-docker build -f packaging/analysis/Dockerfile -t reviewable-analysis .
-$env:REVIEWABLE_DOCKER = (Get-Command docker.exe).Source
-$env:REVIEWABLE_RUST_IMAGE = docker image inspect reviewable-analysis --format '{{.Id}}'
-cargo run -- C:\path\to\review
-```
+Open **Logs** from the prompt or status bar, or run **Show logs** in the command panel. The resizable bottom panel keeps up to 200 entries in memory. It reports runtime selection, builds, cache reuse, cancellations and failures. It translates recognized engine errors into hints without displaying raw worker stderr.
 
-The CLI must be an absolute executable path. The worker must be selected by a full local `sha256:` image ID. A tag alone is rejected. Rebuild and update the ID when upgrading Reviewable. Treat the CLI, daemon, endpoint and image as trusted software. Never source these variables from the repository being reviewed.
+- If the app asks you to install or start a runtime, check the standard install location and start the engine or desktop VM. Retry through **Analysis…**.
+- For build errors, check free space, registry connectivity, certificate trust and any custom Containerfile. Builds time out after 20 minutes.
+- Use a Linux engine with seccomp and enforced cgroup v2 limits. Rootless engines need delegated memory, PID and CPU controllers. Some engines silently ignore limits. The worker checks effective ceilings, no-new-privileges and seccomp **before reading input**. Unsupported systems stay in View only.
 
 ## Scope and verification
 
@@ -41,7 +34,9 @@ The worker creates a synthetic Rust 2024 package with a library or binary rooted
 
 The launcher bounds the snapshot to 4,096 files and a 32 MiB encoded request. It accepts at most 4 MiB of JSON matching known queries, target files and line ranges. A non-root worker runs with dropped capabilities, no new privileges, a read-only image, 256 MiB of writable scratch, 2 GiB of memory, two CPUs, 128 processes and a 120-second timeout. The disposable source copy lives in scratch. Cancellation requests forced removal by container ID. A process crash or daemon outage can leave containers behind. Check `docker ps -a` after an abnormal shutdown.
 
-After provisioning, run the end-to-end check from the trusted Reviewable tree.
+The [seccomp allowlist](../packaging/analysis/seccomp.json) starts with Linux x86-64 `strace -f -c` observations of the Rust cross-file fixture and includes process startup, timeout, file staging and libc compatibility calls. It denies unlisted calls including socket creation, ptrace, mount, unshare and BPF. It masks namespace flags on clone and returns ENOSYS for clone3 to allow libc fallback. This is a compatibility profile, not a proven minimum. Retest after toolchain or architecture changes. Reviewable never retries with seccomp disabled.
+
+From a trusted Reviewable tree, run the end-to-end check on a capable engine.
 
 ```sh
 cargo test --locked --lib resolves_cross_file_reference_in_docker -- --ignored

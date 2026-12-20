@@ -15,6 +15,8 @@ use crate::settings::ZenHud;
 /// What the settings page can change.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SettingsEvent {
+    Analysis(crate::settings::LspMode, crate::settings::TrustPolicy),
+    EditContainerfile,
     Theme(ThemeChoice),
     InterfaceSize(f32),
     CodeSize(f32),
@@ -126,6 +128,8 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     );
     ui.separator();
     pull_settings(ui, props.settings, events);
+    analysis_settings(ui, props.settings, events);
+    ui.separator();
     section(
         ui,
         "git-pull-request",
@@ -418,5 +422,74 @@ fn hud_button(
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() && current != choice {
         events.push(SettingsEvent::ZenHud(choice));
+    }
+}
+
+fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {
+    use crate::settings::{LspMode, TrustPolicy};
+    section(
+        ui,
+        "shield",
+        "Language servers",
+        "Changing mode resets trust to Ask every time.",
+    );
+    let mode = settings.lsp_mode;
+    let policy = settings.lsp_trust;
+    ui.horizontal_wrapped(|ui| {
+        for (value, label) in [
+            (LspMode::Container, "Podman / Docker"),
+            (LspMode::Host, "Host"),
+        ] {
+            if ui.selectable_label(mode == value, label).clicked() && mode != value {
+                events.push(SettingsEvent::Analysis(value, TrustPolicy::Ask));
+            }
+        }
+    });
+    if mode == LspMode::Host {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            "Host tools can run project code with your permissions, change files, read secrets and use the network.",
+        );
+    } else {
+        ui.label("Rust only. Prefers rootless Podman. First use downloads tools and builds a local image. Analysis runs offline.");
+        if ui
+            .button("Edit Containerfile…")
+            .on_hover_text("Open the recipe in your config folder. Existing edits are preserved.")
+            .clicked()
+        {
+            events.push(SettingsEvent::EditContainerfile);
+        }
+        ui.weak("Custom recipes run during builds with network access. Only use edits you trust.");
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .selectable_label(policy == TrustPolicy::Ask, "Ask every time")
+            .clicked()
+            && policy != TrustPolicy::Ask
+        {
+            events.push(SettingsEvent::Analysis(mode, TrustPolicy::Ask));
+        }
+        if mode == LspMode::Container
+            && ui
+                .selectable_label(policy == TrustPolicy::Always, "Always trust")
+                .clicked()
+            && policy != TrustPolicy::Always
+        {
+            events.push(SettingsEvent::Analysis(mode, TrustPolicy::Always));
+        }
+    });
+    if mode == LspMode::Host {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            "Always trust lets any eligible checkout, including future updates, run code on this computer without another prompt. A compromised repository could take over your account.",
+        );
+        if policy == TrustPolicy::Always {
+            ui.strong("Always trust on host is enabled.");
+        } else if ui
+            .button("I accept the risk — always trust on host")
+            .clicked()
+        {
+            events.push(SettingsEvent::Analysis(mode, TrustPolicy::Always));
+        }
     }
 }

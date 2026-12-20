@@ -1,6 +1,6 @@
 # Reviewing untrusted code in Reviewable
 
-Decision proposal based on source at `6540aaf` and upstream documentation. This document records the original design review. See [current behavior and Docker setup](isolated-analysis.md) for the implemented subset.
+Decision proposal based on source at `6540aaf` and upstream documentation. This document records the original design review. See [current behavior and container setup](isolated-analysis.md) for the implemented subset.
 
 **Treat “Trust project” as permission to run project-influenced tools with your account's privileges.** For an unfamiliar repository, choose **View only**. For known malware today, use a disposable VM for the entire viewer, with networking, shared folders, clipboard, agents and credentials disabled. Import only the sample and discard the VM afterward.
 

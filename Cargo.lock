@@ -4683,8 +4683,6 @@ version = "0.51.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "30b1d5d388d99fc4d575e4bb7c649638990e4468b1f4ac17ac6a92f974f96851"
 dependencies = [
- "cap-fs-ext",
- "cap-std",
  "filtra",
  "log",
  "pico-args",
@@ -4698,6 +4696,8 @@ dependencies = [
 name = "reviewable"
 version = "0.2.0"
 dependencies = [
+ "cap-fs-ext",
+ "cap-std",
  "color",
  "directories",
  "eframe",
@@ -4717,6 +4717,7 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "toml_edit",

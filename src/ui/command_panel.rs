@@ -56,6 +56,7 @@ pub(in crate::ui) enum CommandId {
     CloseOtherTabs,
     CloseTabsToTheRight,
     About,
+    Logs,
     Page(crate::shell::InternalPage),
     Exit,
 }
@@ -361,6 +362,12 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         push_repository_commands(&mut commands, gates, key);
     }
     push_close_commands(&mut commands, gates.tabs);
+    commands.push(spec(
+        CommandId::Logs,
+        "Show logs",
+        "Language server and container diagnostics",
+        "",
+    ));
     commands.push(spec(
         CommandId::About,
         "About Reviewable",

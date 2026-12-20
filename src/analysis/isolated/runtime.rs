@@ -1,0 +1,140 @@
+//! Probe local engines without project data or an inherited remote context.
+use super::{Engine, Runtime, exchange};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+
+#[cfg(windows)]
+const PODMAN: &[&str] = &[r"C:\Program Files\RedHat\Podman\podman.exe"];
+#[cfg(windows)]
+const DOCKER: &[&str] = &[r"C:\Program Files\Docker\Docker\resources\bin\docker.exe"];
+#[cfg(target_os = "macos")]
+const PODMAN: &[&str] = &[
+    "/opt/podman/bin/podman",
+    "/opt/homebrew/bin/podman",
+    "/usr/local/bin/podman",
+];
+#[cfg(target_os = "macos")]
+const DOCKER: &[&str] = &[
+    "/Applications/Docker.app/Contents/Resources/bin/docker",
+    "/usr/local/bin/docker",
+];
+#[cfg(not(any(windows, target_os = "macos")))]
+const PODMAN: &[&str] = &["/usr/bin/podman", "/usr/local/bin/podman"];
+#[cfg(not(any(windows, target_os = "macos")))]
+const DOCKER: &[&str] = &["/usr/bin/docker", "/usr/local/bin/docker"];
+
+#[cfg(windows)]
+fn endpoints(engine: Engine) -> Vec<String> {
+    vec![
+        if engine == Engine::Podman {
+            "npipe:////./pipe/podman-machine-default"
+        } else {
+            "npipe:////./pipe/docker_engine"
+        }
+        .into(),
+    ]
+}
+
+#[cfg(not(windows))]
+fn endpoints(engine: Engine) -> Vec<String> {
+    if engine == Engine::Podman {
+        #[cfg(target_os = "macos")]
+        return vec![format!(
+            "unix://{}",
+            std::env::temp_dir()
+                .join("podman/podman-machine-default-api.sock")
+                .display()
+        )];
+        #[cfg(not(target_os = "macos"))]
+        return vec![String::new()];
+    }
+    let mut paths = Vec::new();
+    if let Some(base) = directories::BaseDirs::new() {
+        if let Some(dir) = base.runtime_dir() {
+            paths.push(dir.join("docker.sock"));
+        }
+        paths.push(base.home_dir().join(".docker/run/docker.sock"));
+        paths.push(base.home_dir().join(".docker/desktop/docker.sock"));
+    }
+    paths.push(PathBuf::from("/var/run/docker.sock"));
+    paths
+        .into_iter()
+        .filter(|p| p.is_absolute() && p.exists())
+        .map(|p| format!("unix://{}", p.display()))
+        .collect()
+}
+
+const INSTALL: &str = "Install Podman or Docker Desktop to enable Rust analysis.";
+
+// Only check for installed files until the user authorizes analysis.
+pub(crate) fn installation_hint() -> Option<&'static str> {
+    (!PODMAN
+        .iter()
+        .chain(DOCKER)
+        .any(|p| std::path::Path::new(p).is_file()))
+    .then_some(INSTALL)
+}
+
+pub(super) fn discover(cancel: &AtomicBool, log: &dyn Fn(&str)) -> Result<Runtime, &'static str> {
+    let mut installed = false;
+    for (engine, paths) in [(Engine::Podman, PODMAN), (Engine::Docker, DOCKER)] {
+        for binary in paths.iter().map(PathBuf::from).filter(|p| p.is_file()) {
+            installed = true;
+            for endpoint in endpoints(engine) {
+                let runtime = Runtime {
+                    binary: binary.clone(),
+                    endpoint,
+                    engine,
+                };
+                let (format, expected, name) = if engine == Engine::Podman {
+                    ("{{.Host.Security.Rootless}}", "true", "rootless Podman")
+                } else {
+                    ("{{.OSType}}", "linux", "Docker (Linux containers)")
+                };
+                if exchange(
+                    runtime.command().args(["info", "--format", format]),
+                    vec![],
+                    128,
+                    8,
+                    cancel,
+                    log,
+                )
+                .is_some_and(|b| String::from_utf8_lossy(&b).trim() == expected)
+                {
+                    log(&format!("Selected {name} at {}", binary.display()));
+                    return Ok(runtime);
+                }
+                log(&format!(
+                    "{} did not report a ready {name} runtime.",
+                    binary.display()
+                ));
+            }
+        }
+    }
+    Err(if installed {
+        "Start rootless Podman or Docker with Linux containers."
+    } else {
+        INSTALL
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_fixed_install_locations() {
+        assert!(
+            PODMAN
+                .iter()
+                .chain(DOCKER)
+                .all(|p| std::path::Path::new(p).is_absolute())
+        );
+        let cmd = Runtime {
+            binary: PODMAN[0].into(),
+            endpoint: String::new(),
+            engine: Engine::Podman,
+        }
+        .command();
+        assert!(cmd.get_args().any(|s| s == "--remote=false"));
+    }
+}

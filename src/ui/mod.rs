@@ -25,6 +25,7 @@ mod global_search;
 mod hover_toolbar;
 pub mod kit;
 mod mermaid;
+mod logs;
 mod minimap;
 mod nav;
 mod page_icon;
@@ -144,6 +145,8 @@ pub struct ReviewApp {
     global_search: GlobalSearchState,
     analysis_wait: Option<AnalysisWait>,
     analysis_note: String,
+    analysis_logs: logs::Logs,
+    installation_probe: Option<worker::Worker<Option<&'static str>>>,
     /// Symbols kept marked after the pointer leaves. Cleared when another repository opens.
     pins: Vec<SymbolPin>,
     /// Cached classification for OS-dragged items currently hovering over the window.
@@ -663,6 +666,7 @@ impl IndexWait {
 }
 
 enum AnalysisUpdate {
+    Log(String),
     Progress(crate::analysis::AnalysisProgress),
     Provider {
         root: std::path::PathBuf,
