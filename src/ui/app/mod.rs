@@ -1324,6 +1324,9 @@ impl super::ReviewApp {
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,
                     review: super::review::ReviewUi {
+                        threads: &mut crate::ui::review::Threads::default(),
+                        mapped: None,
+                        avatar: &|_| None,
                         comments: &[],
                         draft: &mut self.draft,
                         edit_id: &mut self.review_edit_id,
@@ -2264,6 +2267,9 @@ fn paint_washes(
                 open_deletion: &mut app.open_deletion,
                 deletion_popup: &mut app.deletion_popup,
                 review: super::review::ReviewUi {
+                    threads: &mut crate::ui::review::Threads::default(),
+                    mapped: None,
+                    avatar: &|_| None,
                     comments: &app.comments,
                     draft: &mut app.draft,
                     edit_id: &mut app.review_edit_id,

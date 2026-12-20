@@ -5,7 +5,8 @@ use crate::ui::{GutterDrag, ReviewFlags, review::ReviewUi};
 
 #[derive(Default)]
 pub(super) struct Book {
-    comments: Vec<ReviewComment>,
+    pub(super) threads: crate::ui::review::Threads,
+    pub(super) comments: Vec<ReviewComment>,
     upstream: std::collections::HashMap<String, usize>,
     owner: Option<crate::settings::PrAuthor>,
     parked: std::collections::HashMap<String, ReviewDraft>,
@@ -23,7 +24,20 @@ pub(super) struct Source<'a> {
 }
 
 impl Book {
+    pub(super) fn annotation_jump(&mut self) -> Option<super::Jump> {
+        let comment = self.comments.get(self.threads.jump.take()?)?;
+        Some(super::Jump {
+            pane: if comment.lines.is_base() {
+                super::ExplainPane::Before
+            } else {
+                super::ExplainPane::Current
+            },
+            line: comment.start_line,
+            span: None,
+        })
+    }
     pub(super) fn set_delivery(&mut self, access: super::ReviewAccess) {
+        self.threads.read_only = access == super::ReviewAccess::ReadOnly;
         if let Some(draft) = &mut self.draft {
             if access == super::ReviewAccess::ReadOnly {
                 draft.delivery = crate::shell::Delivery::Unavailable;
@@ -76,8 +90,15 @@ impl Book {
         true
     }
 
-    pub(super) fn ui(&mut self) -> ReviewUi<'_> {
+    pub(super) fn ui<'a>(
+        &'a mut self,
+        mapped: &'a crate::ui::viewer::MappedRows,
+        avatar: &'a dyn Fn(&str) -> Option<egui::TextureId>,
+    ) -> ReviewUi<'a> {
         ReviewUi {
+            threads: &mut self.threads,
+            mapped: Some(mapped),
+            avatar,
             comments: &self.comments,
             draft: &mut self.draft,
             edit_id: &mut self.edit_id,
@@ -96,7 +117,17 @@ impl Book {
             let (a, b) = crate::shell::ordered_lines(drag.anchor, drag.head);
             return Some((drag.side, a, b));
         }
-        let draft = self.draft.as_ref().filter(|d| d.path == path)?;
+        let Some(draft) = self.draft.as_ref().filter(|d| d.path == path) else {
+            let c = self
+                .comments
+                .get(self.threads.highlight?)
+                .filter(|c| c.path == path)?;
+            return Some((
+                if mode == DiffMode::Unified { 0 } else { c.side },
+                c.start_line,
+                c.end_line,
+            ));
+        };
         if mode == DiffMode::Unified && draft.lines.is_base() {
             return None;
         }
@@ -159,6 +190,7 @@ impl Book {
             }
         }
         if let Some(drag) = drag {
+            self.threads.highlight = None;
             if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
                 self.flags.draft_scroll = true;
                 self.flags.draft_focus = true;
@@ -221,12 +253,57 @@ impl PatchState {
         for (id, mut comment) in incoming {
             comment.reply_to = comment.reply_to.and_then(|i| positions.get(i).copied());
             let index = *book.upstream.entry(id).or_insert(book.comments.len());
+            if comment.reply_to.is_none()
+                && book
+                    .comments
+                    .get(index)
+                    .is_none_or(|old| old.resolved != comment.resolved)
+            {
+                if comment.resolved {
+                    book.threads.collapsed.insert(index);
+                } else {
+                    book.threads.collapsed.remove(&index);
+                }
+            }
             if index == book.comments.len() {
                 book.comments.push(comment);
             } else {
                 book.comments[index] = comment;
             }
             positions.push(index);
+        }
+    }
+
+    pub(in crate::ui) fn take_toggle(&mut self) -> Option<usize> {
+        self.books
+            .get_mut(self.active_book.as_ref()?)?
+            .threads
+            .toggle
+            .take()
+    }
+
+    pub(in crate::ui) fn thread(&self, index: usize) -> Option<&ReviewComment> {
+        self.books
+            .get(self.active_book.as_ref()?)?
+            .comments
+            .get(index)
+    }
+
+    pub(in crate::ui) fn thread_delivery(
+        &mut self,
+        busy: Option<usize>,
+        error: Option<(usize, String)>,
+    ) {
+        if let Some(book) = self
+            .active_book
+            .as_ref()
+            .and_then(|k| self.books.get_mut(k))
+        {
+            book.threads.busy = busy;
+            if let Some((index, _)) = error.as_ref() {
+                book.threads.collapsed.remove(index);
+            }
+            book.threads.error = error;
         }
     }
 

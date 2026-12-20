@@ -2,34 +2,14 @@
 
 use super::{Story, StoryState};
 use crate::ui::kit;
-use egui::{Align, Align2, Color32, FontId, Frame, Layout, RichText, Stroke, Ui, vec2};
+use egui::{Align, Align2, Color32, FontId, Layout, RichText, Stroke, Ui, vec2};
 
 mod diagrams;
 mod review;
 
-fn accent(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(143, 195, 255)
-    } else {
-        Color32::from_rgb(22, 85, 164)
-    }
-}
-
-fn green(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(113, 221, 185)
-    } else {
-        Color32::from_rgb(11, 110, 83)
-    }
-}
-
-fn red(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(255, 160, 156)
-    } else {
-        Color32::from_rgb(168, 50, 54)
-    }
-}
+use crate::ui::review::thread::{
+    Anchor, Readiness, accent, card, collapse_button, composer, green, icon_label, primary, red,
+};
 
 const MODELS: [&str; 3] = ["Claude Sonnet 4", "GPT-5", "Gemini 2.5 Pro"];
 const GROUP: &str = "Code annotations";
@@ -220,29 +200,19 @@ impl View {
             Source::GitHub => ("github-logo", "GitHub", "Review"),
             Source::GitLab => ("gitlab-logo", "GitLab", "Review"),
         };
-        ui.label(icon_label(ui, icon, name, ui.visuals().strong_text_color()));
-        ui.label(kind);
+        crate::ui::review::thread::provider(ui, icon, name, kind);
         self.line_label(ui, target, start);
     }
 
     fn line_label(&mut self, ui: &mut Ui, target: Target, start: u8) {
         let number = target.line;
-        let (label, color) = match (target.side, number) {
-            (Side::Deleted, 42 | 43) => (format!("Deleted line {number}"), red(ui)),
-            (Side::Added, 42 | 43) if start < number => {
-                (format!("Added lines {start}–{number}"), green(ui))
-            }
-            (Side::Added, 42 | 43) => (format!("Added line {number}"), green(ui)),
-            (Side::Deleted, _) => (format!("Original line {number}"), accent(ui)),
-            (Side::Added, _) => (format!("Line {number}"), accent(ui)),
+        let anchor = match (target.side, number) {
+            (Side::Deleted, 42 | 43) => Anchor::Deleted,
+            (Side::Added, 42 | 43) => Anchor::Added,
+            (Side::Deleted, _) => Anchor::Original,
+            (Side::Added, _) => Anchor::Review,
         };
-        let label = RichText::new(label).color(color).strong();
-        let hint = match target.side {
-            Side::Deleted => "Show original line in Split",
-            Side::Added if start < number => "Highlight added lines",
-            Side::Added => "Highlight review line",
-        };
-        if ui.link(label).on_hover_text(hint).clicked() {
+        if anchor.link(ui, u32::from(start), u32::from(number)) {
             self.reveal = Some((start, target));
         }
     }
@@ -345,81 +315,6 @@ impl Conversation {
             },
         });
     }
-}
-
-fn icon_label(ui: &Ui, name: &str, label: &str, color: Color32) -> egui::WidgetText {
-    if let Some((glyph, font)) = kit::phosphor_icon(name) {
-        let mut job = kit::icon_label(ui, glyph, font, color, label);
-        for section in &mut job.sections {
-            section.format.color = color;
-        }
-        job.into()
-    } else {
-        RichText::new(label).color(color).into()
-    }
-}
-
-fn card(ui: &Ui) -> Frame {
-    Frame::new()
-        .fill(ui.visuals().window_fill())
-        .stroke(Stroke::new(1., accent(ui).gamma_multiply(0.55)))
-        .corner_radius(5)
-        .inner_margin(10)
-}
-
-fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
-    let (icon, tip) = if *collapsed {
-        ("caret-right", "Expand thread")
-    } else {
-        ("caret-down", "Collapse thread")
-    };
-    if kit::icon_button(ui, icon, tip).clicked() {
-        *collapsed = !*collapsed;
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Readiness {
-    Empty,
-    Ready,
-}
-
-fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readiness) -> bool {
-    let button = egui::Button::new(icon_label(ui, icon, label, ui.visuals().extreme_bg_color))
-        .min_size(vec2(84., 26.))
-        .fill(accent(ui));
-    ui.add_enabled(matches!(ready, Readiness::Ready), button)
-        .clicked()
-}
-
-// Keep the model and actions inside the same border as the editable text.
-fn composer<R>(
-    ui: &mut Ui,
-    draft: &mut String,
-    hint: &str,
-    actions: impl FnOnce(&mut Ui, Readiness) -> R,
-) -> (egui::Response, R) {
-    Frame::new()
-        .fill(ui.visuals().text_edit_bg_color())
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(6)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            let edit = ui.add(
-                egui::TextEdit::multiline(draft)
-                    .hint_text(hint)
-                    .frame(Frame::NONE)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(2),
-            );
-            let ready = if draft.trim().is_empty() {
-                Readiness::Empty
-            } else {
-                Readiness::Ready
-            };
-            (edit, ui.horizontal(|ui| actions(ui, ready)).inner)
-        })
-        .inner
 }
 
 impl StoryState for Example {

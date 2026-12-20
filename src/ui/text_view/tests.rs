@@ -1095,6 +1095,9 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             open_deletion: &mut app.open_deletion,
             deletion_popup: &mut app.deletion_popup,
             review: crate::ui::review::ReviewUi {
+                threads: &mut crate::ui::review::Threads::default(),
+                mapped: None,
+                avatar: &|_| None,
                 comments: &app.comments,
                 draft: &mut app.draft,
                 edit_id: &mut app.review_edit_id,
@@ -2244,6 +2247,9 @@ fn paint_marked_row(
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
         review: crate::ui::review::ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
             comments: &[],
             draft: &mut draft,
             edit_id: &mut edit_id,
@@ -2731,6 +2737,9 @@ fn paint_with_pulse(
         open_deletion: &mut open_deletion,
         deletion_popup: &mut deletion_popup,
         review: crate::ui::review::ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
             comments: &[],
             draft: &mut draft,
             edit_id: &mut edit_id,
@@ -2913,6 +2922,9 @@ fn paint_center_cmds(
                     open_deletion: &mut app.open_deletion,
                     deletion_popup: &mut app.deletion_popup,
                     review: crate::ui::review::ReviewUi {
+                        threads: &mut crate::ui::review::Threads::default(),
+                        mapped: None,
+                        avatar: &|_| None,
                         comments: &app.comments,
                         draft: &mut app.draft,
                         edit_id: &mut app.review_edit_id,
@@ -3041,6 +3053,8 @@ fn inline_comments_keep_minimap_viewport_and_scrub_aligned_with_code_rows() {
         order: 0,
         key: 1,
         editing: false,
+        collapsed: false,
+        reply_box: false,
         body_lines: 40,
     }];
     let layout = crate::ui::viewer::layout_document(

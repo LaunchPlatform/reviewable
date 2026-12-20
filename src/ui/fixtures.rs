@@ -408,6 +408,8 @@ pub(in crate::ui) fn note(
         end_line: end,
         body: body.to_owned(),
         author: "You".into(),
+        resolved: false,
+        can_toggle: false,
         thread_id: String::new(),
         database_id: None,
         reply_to: None,

@@ -3,7 +3,24 @@ use super::viewer::{DRAFT_KEY, LineAttachment, comment_text_rows};
 use crate::shell::{ComposerMode, Delivery, ReviewComment, ReviewDraft};
 use egui::{Frame, Key, Modifiers, Ui};
 
+mod saved;
+pub(super) mod thread;
+
+#[derive(Default)]
+pub(super) struct Threads {
+    pub collapsed: std::collections::HashSet<usize>,
+    pub highlight: Option<usize>,
+    pub jump: Option<usize>,
+    pub toggle: Option<usize>,
+    pub busy: Option<usize>,
+    pub error: Option<(usize, String)>,
+    pub read_only: bool,
+}
+
 pub(super) struct ReviewUi<'a> {
+    pub(super) threads: &'a mut Threads,
+    pub(super) mapped: Option<&'a super::viewer::MappedRows>,
+    pub(super) avatar: &'a dyn Fn(&str) -> Option<egui::TextureId>,
     pub(super) comments: &'a [ReviewComment],
     pub(super) draft: &'a mut Option<ReviewDraft>,
     pub(super) edit_id: &'a mut Option<egui::Id>,
@@ -15,20 +32,40 @@ pub(super) fn inline_attachments(
     path: &str,
     comments: &[ReviewComment],
     draft: Option<&ReviewDraft>,
+    threads: &Threads,
 ) -> Vec<LineAttachment> {
     let mut blocks = Vec::new();
-    for (index, comment) in comments.iter().enumerate().filter(|(_, c)| c.path == path) {
+    let mut replies = std::collections::HashMap::<usize, usize>::new();
+    for c in comments.iter().filter(|c| c.path == path) {
+        if let Some(root) = c.reply_to {
+            *replies.entry(root).or_default() += 3 + comment_text_rows(&c.body);
+        }
+    }
+    for (index, comment) in comments
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.path == path && c.reply_to.is_none())
+    {
         blocks.push(LineAttachment {
             side: u8::from(!comment.lines.is_base()),
             end_line: comment.end_line,
             lines: comment.lines,
-            order: u32::try_from(comment.reply_to.unwrap_or(index)).unwrap_or(u32::MAX),
+            order: u32::try_from(index).unwrap_or(u32::MAX),
             key: u64::try_from(index).unwrap_or(0),
-            editing: false,
-            body_lines: comment_text_rows(&comment.body),
+            collapsed: threads.collapsed.contains(&index),
+            reply_box: !comment.resolved && !threads.read_only,
+            editing: draft.is_some_and(|d| d.path == path && d.reply_to == Some(index)),
+            body_lines: comment_text_rows(&comment.body)
+                + replies.get(&index).copied().unwrap_or_default(),
         });
     }
-    if let Some(d) = draft.filter(|d| d.path == path && d.mode != ComposerMode::Idle) {
+    if let Some(d) = draft.filter(|d| {
+        d.path == path
+            && d.mode != ComposerMode::Idle
+            && d.reply_to
+                .and_then(|i| comments.get(i))
+                .is_none_or(|c| c.path != path)
+    }) {
         blocks.push(LineAttachment {
             side: u8::from(!d.lines.is_base()),
             end_line: d.end_line,
@@ -38,6 +75,8 @@ pub(super) fn inline_attachments(
                 .and_then(|i| u32::try_from(i).ok())
                 .unwrap_or(u32::MAX),
             key: DRAFT_KEY,
+            collapsed: false,
+            reply_box: false,
             editing: true,
             body_lines: 0,
         });
@@ -168,24 +207,18 @@ pub(super) fn composer(
                     ui.weak("Open the full diff of an open GitHub PR to comment.");
                     return None;
                 }
-                let ready = !draft.body.trim().is_empty();
-                if ui
-                    .add_enabled(
-                        ready,
-                        egui::Button::new(if reply { "Reply now" } else { "Comment now" }),
-                    )
-                    .clicked()
-                {
-                    return Some(Action::Direct);
+                let ready = if draft.body.trim().is_empty() {
+                    thread::Readiness::Empty
+                } else {
+                    thread::Readiness::Ready
+                };
+                let action =
+                    thread::actions(ui, if reply { "Reply now" } else { "Comment now" }, ready);
+                if submit && matches!(ready, thread::Readiness::Ready) {
+                    Some(Action::Pending)
+                } else {
+                    action
                 }
-                if ui
-                    .add_enabled(ready, egui::Button::new("Add to review").selected(true))
-                    .clicked()
-                    || (submit && ready)
-                {
-                    return Some(Action::Pending);
-                }
-                None
             })
             .inner
         })
@@ -210,22 +243,14 @@ pub(super) fn paint_inline_block(
             egui::ScrollArea::vertical()
                 .max_height(rect.height())
                 .show(ui, |ui| {
-                    Frame::new()
-                        .fill(ui.visuals().window_fill())
-                        .stroke(egui::Stroke::new(
-                            1.,
-                            ui.visuals().hyperlink_color.gamma_multiply(0.55),
-                        ))
-                        .corner_radius(5)
-                        .inner_margin(8)
-                        .show(ui, |ui| {
+                    if key == DRAFT_KEY {
+                        thread::card(ui).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            if key == DRAFT_KEY {
-                                edit(ui, state);
-                            } else if let Ok(index) = usize::try_from(key) {
-                                saved(ui, index, state);
-                            }
+                            edit(ui, state);
                         });
+                    } else if let Ok(index) = usize::try_from(key) {
+                        saved::show(ui, index, state);
+                    }
                 });
         },
     );
@@ -259,35 +284,6 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         egui::text_edit::TextEditState::default().store(ui.ctx(), id);
         ui.memory_mut(|m| m.surrender_focus(id));
     }
-}
-
-fn saved(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
-    let Some(c) = state.comments.get(index) else {
-        return;
-    };
-
-    ui.horizontal_wrapped(|ui| {
-        if c.reply_to.is_some() {
-            ui.label("↳ Reply");
-        }
-        ui.strong(&c.author);
-        ui.weak(range(c.start_line, c.end_line));
-        if !c.submitted {
-            ui.colored_label(ui.visuals().hyperlink_color, "Pending");
-            ui.weak("Submit from PR overview");
-        }
-        let busy = state.draft.as_ref().is_some_and(ReviewDraft::has_text);
-        if ui
-            .add_enabled(!busy, egui::Button::new("Reply"))
-            .on_disabled_hover_text("Finish or discard your draft first")
-            .clicked()
-        {
-            *state.draft = Some(ReviewDraft::reply(index, c));
-            *state.draft_scroll = true;
-            *state.draft_focus = true;
-        }
-    });
-    ui.label(&c.body);
 }
 
 fn text_field(ui: &mut Ui, draft: &mut ReviewDraft, id: egui::Id, hint: &str) {
@@ -334,69 +330,144 @@ mod tests {
         }
     }
 
+    fn frame(
+        ctx: &egui::Context,
+        state: &mut ReviewUi<'_>,
+        events: Vec<Event>,
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut top = 0.;
+                for block in
+                    inline_attachments("f", state.comments, state.draft.as_ref(), state.threads)
+                {
+                    let h = crate::ui::viewer::review_block_height(&block);
+                    paint_inline_block(
+                        ui,
+                        egui::Rect::from_min_size(egui::pos2(0., top), egui::vec2(640., h)),
+                        block.key,
+                        state,
+                    );
+                    top += h;
+                }
+            },
+        );
+        out.textures_delta.clear();
+        out
+    }
+
+    fn click(ctx: &egui::Context, state: &mut ReviewUi<'_>, label: &str) {
+        let out = frame(ctx, state, vec![]);
+        let pos = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().ends_with(label) => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("visible button");
+        frame(ctx, state, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                state,
+                vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: egui::PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        frame(ctx, state, vec![Event::PointerMoved(Pos2::ZERO)]);
+    }
+
+    #[test]
+    fn github_thread_uses_annotation_header_and_groups_pending_replies() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut root = crate::ui::fixtures::note("f", 120, 129, "test");
+        root.author = "@fangpenlin".into();
+        root.submitted = true;
+        root.can_toggle = true;
+        let mut reply = crate::ui::fixtures::note("f", 120, 129, "follow up");
+        reply.reply_to = Some(0);
+        let comments = [root, reply];
+        let mut state = ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
+            comments: &comments,
+            draft: &mut None,
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        let out = frame(&ctx, &mut state, vec![]);
+        for label in [
+            "GitHub",
+            "Review",
+            "Lines 120–129",
+            "@fangpenlin",
+            "test",
+            "Pending",
+            "follow up",
+            "Resolve",
+            "Reply to this thread…",
+        ] {
+            assert!(
+                out.shapes.iter().any(
+                    |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(label))
+                ),
+                "missing {label}"
+            );
+        }
+        assert_eq!(
+            inline_attachments("f", &comments, None, state.threads).len(),
+            1
+        );
+        click(&ctx, &mut state, "Lines 120–129");
+        assert_eq!(state.threads.jump, Some(0));
+        click(&ctx, &mut state, "Resolve");
+        assert_eq!(state.threads.toggle, Some(0));
+        let collapse = crate::ui::kit::phosphor_icon("caret-down")
+            .unwrap()
+            .0
+            .to_string();
+        click(&ctx, &mut state, &collapse);
+        let blocks = inline_attachments("f", &comments, None, state.threads);
+        assert!(blocks[0].collapsed);
+        let out = frame(&ctx, &mut state, vec![]);
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="follow up"))
+        );
+    }
+
     #[test]
     fn keyboard_submission_keeps_replies_on_their_root() {
         let ctx = egui::Context::default();
         let mut state = ReviewUi {
+            threads: &mut crate::ui::review::Threads::default(),
+            mapped: None,
+            avatar: &|_| None,
             comments: &[],
             draft: &mut Some(ReviewDraft::from_lines("f", 8, 5, 0, LineOrigin::Base)),
             edit_id: &mut None,
             draft_scroll: &mut false,
             draft_focus: &mut true,
         };
-        let frame = |state: &mut ReviewUi<'_>, events| {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let mut top = 0.;
-                    for block in inline_attachments("f", state.comments, state.draft.as_ref()) {
-                        let h = crate::ui::viewer::review_block_height(&block);
-                        paint_inline_block(
-                            ui,
-                            egui::Rect::from_min_size(egui::pos2(0., top), egui::vec2(640., h)),
-                            block.key,
-                            state,
-                        );
-                        top += h;
-                    }
-                },
-            );
-            out.textures_delta.clear();
-            out
-        };
-        let click = |state: &mut ReviewUi<'_>, label: &str| {
-            let out = frame(state, vec![]);
-            let pos = out
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.pos + t.galley.size() * 0.5)
-                    }
-                    _ => None,
-                })
-                .expect("visible button");
-            frame(state, vec![Event::PointerMoved(pos)]);
-            for pressed in [true, false] {
-                frame(
-                    state,
-                    vec![Event::PointerButton {
-                        pos,
-                        pressed,
-                        button: egui::PointerButton::Primary,
-                        modifiers: Modifiers::NONE,
-                    }],
-                );
-            }
-            frame(state, vec![Event::PointerMoved(Pos2::ZERO)]);
-        };
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Ready;
-        frame(&mut state, vec![]);
-        frame(&mut state, vec![Event::Text("A question".into())]);
-        frame(&mut state, vec![key(Key::Enter, Modifiers::SHIFT)]);
+        frame(&ctx, &mut state, vec![]);
+        frame(&ctx, &mut state, vec![Event::Text("A question".into())]);
+        frame(&ctx, &mut state, vec![key(Key::Enter, Modifiers::SHIFT)]);
         let mut draft = state.draft.take().unwrap();
         assert_eq!(draft.delivery, crate::shell::Delivery::Queue);
         assert_eq!(state.comments.len(), 0);
@@ -404,10 +475,14 @@ mod tests {
         saved.submitted = true;
         let upstream = [saved];
         state.comments = &upstream;
-        click(&mut state, "Reply");
-        state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Ready;
-        frame(&mut state, vec![Event::Text("An answer".into())]);
-        click(&mut state, "Reply now");
+        click(&ctx, &mut state, "Reply to this thread…");
+        assert_eq!(
+            state.draft.as_ref().unwrap().delivery,
+            crate::shell::Delivery::Ready
+        );
+        frame(&ctx, &mut state, vec![Event::Text("An answer".into())]);
+        assert_eq!(state.draft.as_ref().unwrap().body, "An answer");
+        click(&ctx, &mut state, "Reply now");
         let reply = state.draft.as_ref().unwrap();
         assert_eq!(reply.delivery, crate::shell::Delivery::Publish);
         assert_eq!(reply.reply_to, Some(0));
@@ -415,7 +490,7 @@ mod tests {
         assert_eq!(reply.body, "An answer");
         assert_eq!(state.comments.len(), 1);
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Sending;
-        let output = frame(&mut state, vec![]);
+        let output = frame(&ctx, &mut state, vec![]);
         for label in ["An answer", "Sending to GitHub…"] {
             assert!(
                 output
@@ -425,7 +500,7 @@ mod tests {
             );
         }
         state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Failed("Try again".into());
-        click(&mut state, "Reply now");
+        click(&ctx, &mut state, "Reply now");
         let retry = state.draft.as_ref().unwrap();
         assert_eq!(retry.delivery, crate::shell::Delivery::Publish);
         assert_eq!(retry.body, "An answer");

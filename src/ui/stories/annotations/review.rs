@@ -1,9 +1,10 @@
 //! Review fixtures. Replies share the root comment's thread, as on GitHub.
 mod avatar;
+use crate::ui::review::thread::{self, Part};
 
 use super::{
-    REVIEW, Readiness, Side, Source, Target, View, accent, card, collapse_button, composer, green,
-    icon_label, kit, primary,
+    REVIEW, Readiness, Side, Source, Target, View, accent, card, composer, green, icon_label, kit,
+    primary,
 };
 use avatar::Portrait;
 use egui::{Align, Align2, FontId, Layout, Rect, Ui, vec2};
@@ -51,12 +52,8 @@ impl Author {
     }
 
     fn show(self, ui: &mut Ui) {
-        avatar::show(ui, self.portrait).on_hover_text(self.handle);
-        if let Some(link) = self.profile {
-            ui.hyperlink_to(self.handle, link);
-        } else {
-            ui.strong(self.handle);
-        }
+        let texture = self.portrait.unwrap_or(Portrait::Placeholder).texture(ui);
+        thread::author(ui, self.handle, self.profile, Some(texture.id()));
     }
 }
 
@@ -86,37 +83,17 @@ impl Thread {
     }
 
     fn show(&mut self, ui: &mut Ui, posts: &mut Vec<Post>, view: &mut View) {
-        card(ui).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 7.;
-            ui.horizontal(|ui| {
+        let mut controls = thread::Controls {
+            collapsed: self.collapsed,
+            resolved: self.resolved,
+            action: thread::Action::Available,
+        };
+        let toggle = thread::show(ui, &mut controls, self.body, |ui, part| match part {
+            Part::Header => {
                 view.header(ui, self.provider, self.target, self.target.line);
                 self.author.show(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    collapse_button(ui, &mut self.collapsed);
-                    let (icon, label) = if self.resolved {
-                        ("arrow-counter-clockwise", "Reopen")
-                    } else {
-                        ("check-circle", "Resolve")
-                    };
-                    if ui
-                        .button(icon_label(
-                            ui,
-                            icon,
-                            label,
-                            ui.visuals().strong_text_color(),
-                        ))
-                        .clicked()
-                    {
-                        self.resolved = !self.resolved;
-                        self.collapsed = self.resolved;
-                    }
-                });
-            });
-            if self.collapsed {
-                return;
             }
-            ui.label(self.body);
-            ui.indent("thread", |ui| {
+            Part::Replies => {
                 for (author, body) in self.replies {
                     ui.horizontal(|ui| author.show(ui));
                     ui.label(*body);
@@ -138,8 +115,13 @@ impl Thread {
                         });
                     }
                 }
-            });
+            }
         });
+        self.collapsed = controls.collapsed;
+        if toggle {
+            self.resolved = !self.resolved;
+            self.collapsed = self.resolved;
+        }
     }
 }
 
@@ -184,20 +166,29 @@ fn editor(ui: &mut Ui, draft: &mut String, provider: Source, kind: Kind) -> Opti
     };
     ui.horizontal_top(|ui| {
         let me = Author::current(provider);
-        avatar::show(ui, me.portrait).on_hover_text(me.handle);
+        thread::avatar(
+            ui,
+            me.handle,
+            Some(
+                me.portrait
+                    .unwrap_or(Portrait::Placeholder)
+                    .texture(ui)
+                    .id(),
+            ),
+        );
         ui.vertical(|ui| {
             composer(ui, draft, hint, |ui, ready| {
+                if provider == Source::GitHub {
+                    return match thread::actions(ui, single, ready) {
+                        Some(crate::ui::review::Action::Pending) => Some(Status::Pending),
+                        Some(crate::ui::review::Action::Direct) => Some(Status::Submitted),
+                        _ => None,
+                    };
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if provider == Source::GitHub && primary(ui, "plus", "Add to review", ready) {
-                        return Some(Status::Pending);
-                    }
-                    if ui
-                        .add_enabled(matches!(ready, Readiness::Ready), egui::Button::new(single))
+                    ui.add_enabled(matches!(ready, Readiness::Ready), egui::Button::new(single))
                         .clicked()
-                    {
-                        return Some(Status::Submitted);
-                    }
-                    None
+                        .then_some(Status::Submitted)
                 })
                 .inner
             })

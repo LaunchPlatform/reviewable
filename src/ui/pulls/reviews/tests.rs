@@ -289,3 +289,26 @@ fn saved_verdict_with_failed_refresh_disables_resubmission() {
     assert!(!state.details.as_ref().unwrap().review.stale);
     assert_eq!(calls.lock().unwrap().len(), 4);
 }
+
+#[test]
+fn resolution_changes_the_github_thread_without_submitting_the_review() {
+    let (api, calls) = fixture(vec![
+        snapshot(&[pending()]),
+        ok(),
+        snapshot(&[pending()]),
+        ok(),
+    ]);
+    let mut request = write(Delivery::Queue);
+    request.action = Action::Resolve("thread".into());
+    request.send(&api, &AtomicBool::default()).unwrap();
+    request.action = Action::Reopen("thread".into());
+    request.send(&api, &AtomicBool::default()).unwrap();
+    let calls = calls.lock().unwrap();
+    for (i, method) in [(1, "resolveReviewThread"), (3, "unresolveReviewThread")] {
+        assert!(calls[i].1["query"].as_str().unwrap().contains(method));
+        assert_eq!(
+            calls[i].1["variables"]["input"],
+            json!({"threadId":"thread"})
+        );
+    }
+}

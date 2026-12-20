@@ -15,8 +15,12 @@ pub(super) fn review_layout(
     lines: super::wrap::WrapLines<'_>,
     env: &mut PaintEnv<'_>,
 ) -> std::sync::Arc<crate::ui::viewer::ViewerLayout> {
-    let attachments =
-        crate::ui::review::inline_attachments(path, env.review.comments, env.review.draft.as_ref());
+    let attachments = crate::ui::review::inline_attachments(
+        path,
+        env.review.comments,
+        env.review.draft.as_ref(),
+        env.review.threads,
+    );
     let wrap_key = env.wrap.key();
     let key = crate::ui::ViewerLayoutKey {
         center_id,
@@ -83,8 +87,13 @@ pub(super) fn draft_target(
     if !*env.review.draft_scroll {
         return None;
     }
-    let found = layout
-        .strip_for_key(crate::ui::viewer::DRAFT_KEY)
+    let found = env
+        .review
+        .draft
+        .as_ref()
+        .and_then(|d| d.reply_to)
+        .and_then(|i| layout.strip_for_key(u64::try_from(i).ok()?))
+        .or_else(|| layout.strip_for_key(crate::ui::viewer::DRAFT_KEY))
         .map(|strip| (strip.y, strip.height));
     if found.is_some() {
         *env.review.draft_scroll = false;

@@ -1562,8 +1562,11 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             center,
             local,
             changes.files[i].old_path.as_deref(),
-            &changes.revisions.base,
-            &changes.revisions.head,
+            (&changes.revisions.base, &changes.revisions.head),
+            &|login| {
+                let url = s.details.as_ref()?.avatars.get(login)?;
+                Some(s.pictures.textures.get(url)?.id())
+            },
         ) {
             let start = changes.hunks.partition_point(|&(file, _)| file < i);
             event = Some(Event::Hunk {
@@ -1571,7 +1574,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
                 to: start + target,
             });
         }
-        if viewer.outgoing().is_some() {
+        if let Some(index) = viewer.take_toggle() {
+            event = Some(Event::ToggleThread(index));
+        } else if viewer.outgoing().is_some() {
             event = Some(Event::SendLine);
         }
     }
@@ -1622,7 +1627,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             viewer.file_mode();
             viewer.project = s.project_index();
 
-            viewer.show(ui, center, None, None, oid, oid);
+            viewer.show(ui, center, None, None, (oid, oid), &|_| None);
         } else {
             ui.monospace(&target.path);
             if let Some(error) = s.browser.error.or(s.context.error) {

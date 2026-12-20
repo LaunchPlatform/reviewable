@@ -218,8 +218,8 @@ impl PatchState {
         center: &Center,
         index: Option<usize>,
         old_path: Option<&str>,
-        base: &str,
-        head: &str,
+        (base, head): (&str, &str),
+        avatar: &dyn Fn(&str) -> Option<egui::TextureId>,
     ) -> Option<usize> {
         let Center::Diff {
             id,
@@ -298,13 +298,18 @@ impl PatchState {
                 find_active,
                 open_deletion: &mut self.deletion,
                 deletion_popup: &mut self.popup,
-                review: book.ui(),
+                review: book.ui(&cache.mapped_unified, avatar),
                 hover_bar: self.interactions.hover.as_ref().and_then(|h| h.bar),
                 chrome,
                 line_wrap: self.wrap,
             },
         );
         self.record_frames();
+
+        if let Some(jump) = book.annotation_jump() {
+            self.jump = Some(jump);
+            ui.ctx().request_repaint();
+        }
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode);
         if target != next_mode {
@@ -1026,7 +1031,14 @@ fn pr_explain_inspects_both_sides_of_a_renamed_file() {
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), Some("original.rs"), "abc", "def");
+                viewer.show(
+                    ui,
+                    &center,
+                    Some(0),
+                    Some("original.rs"),
+                    ("abc", "def"),
+                    &|_| None,
+                );
             },
         )
         .textures_delta
@@ -1091,7 +1103,7 @@ fn hover_frame(
             ..Default::default()
         },
         |ui| {
-            viewer.show(ui, center, Some(0), None, "abc", "def");
+            viewer.show(ui, center, Some(0), None, ("abc", "def"), &|_| None);
         },
     );
     output.textures_delta.clear();
@@ -1128,7 +1140,7 @@ fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
             ..Default::default()
         };
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            viewer.show(ui, &center, Some(0), None, "abc", "def");
+            viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
         });
         let flashed: Vec<_> = output
             .shapes
@@ -1280,7 +1292,7 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
     assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default(), "lib.rs"));
     egui::Context::default()
         .run_ui(egui::RawInput::default(), |ui| {
-            viewer.show(ui, &center, None, None, "abc", "def");
+            viewer.show(ui, &center, None, None, ("abc", "def"), &|_| None);
         })
         .textures_delta
         .clear();
@@ -1312,7 +1324,14 @@ fn pr_gutter_opens_the_shared_review_composer() {
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), Some("old.rs"), "abc", "def");
+                viewer.show(
+                    ui,
+                    &center,
+                    Some(0),
+                    Some("old.rs"),
+                    ("abc", "def"),
+                    &|_| None,
+                );
             },
         );
         out.textures_delta.clear();
@@ -1408,7 +1427,7 @@ fn pr_deletion_drag_uses_the_press_even_when_motion_arrives_in_the_same_frame() 
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), None, "abc", "def");
+                viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
             },
         );
         out.textures_delta.clear();
@@ -1484,7 +1503,7 @@ fn github_diff_reserves_the_same_minimap_rail_as_a_commit() {
         };
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let right = ui.available_rect_before_wrap().right();
-            viewer.show(ui, &center, Some(0), None, "abc", "def");
+            viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
             let rail = right - viewer.code.viewport.unwrap().right();
             let expected = crate::ui::minimap::rail_width(f32::from(split));
             assert!(
@@ -1523,7 +1542,7 @@ fn github_find_shortcut_focuses_search_in_the_diff() {
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), None, "abc", "def");
+                viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
             },
         )
         .textures_delta
@@ -1564,7 +1583,7 @@ fn github_minimap_builds_and_clicks_the_second_hunk_in_both_layouts() {
                     ..Default::default()
                 },
                 |ui| {
-                    target = viewer.show(ui, &center, Some(0), None, "abc", "def");
+                    target = viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
                 },
             )
             .textures_delta
@@ -1691,7 +1710,7 @@ fn pr_pins_offscreen_functions_in_unified_and_split_views() {
                     ..Default::default()
                 },
                 |ui| {
-                    viewer.show(ui, &center, None, None, "abc", "def");
+                    viewer.show(ui, &center, None, None, ("abc", "def"), &|_| None);
                 },
             );
             output.textures_delta.clear();

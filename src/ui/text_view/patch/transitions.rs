@@ -104,8 +104,8 @@ fn exercise(origin: DiffOrigin) {
                         &app.session.as_ref().unwrap().center,
                         Some(0),
                         None,
-                        "abc",
-                        "def",
+                        ("abc", "def"),
+                        &|_| None,
                     );
                 } else {
                     app.paint_ui(ui);
@@ -185,7 +185,7 @@ fn header_switch_keeps_the_scrolled_review_row_across_a_deletion() {
                 ..Default::default()
             },
             |ui| {
-                viewer.show(ui, &center, Some(0), None, "abc", "def");
+                viewer.show(ui, &center, Some(0), None, ("abc", "def"), &|_| None);
             },
         );
         output.textures_delta.clear();

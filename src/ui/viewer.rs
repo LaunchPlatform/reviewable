@@ -50,6 +50,8 @@ pub(super) struct LineAttachment {
     pub(super) lines: crate::shell::LineOrigin,
     pub(super) order: u32,
     pub(super) key: u64,
+    pub(super) reply_box: bool,
+    pub(super) collapsed: bool,
     pub(super) editing: bool,
     pub(super) body_lines: usize,
 }
@@ -195,10 +197,20 @@ pub(super) fn comment_text_rows(body: &str) -> usize {
 
 /// Bound tall comments and let the card scroll for wrapped text and narrow panes.
 pub(super) fn review_block_height(block: &LineAttachment) -> f32 {
-    if block.editing {
+    if block.key == DRAFT_KEY {
         return 178.;
     }
-    64. + 18. * f32::from(u16::try_from(block.body_lines.min(10)).unwrap_or(10))
+    if block.collapsed {
+        return 56.;
+    }
+    let footer = if block.editing {
+        180.
+    } else if block.reply_box {
+        104.
+    } else {
+        28.
+    };
+    70. + footer + 18. * f32::from(u16::try_from(block.body_lines.min(16)).unwrap_or(16))
 }
 
 #[cfg(test)]
@@ -356,6 +368,8 @@ mod tests {
             lines,
             order,
             key,
+            collapsed: false,
+            reply_box: false,
             editing: false,
             body_lines: 1,
         }

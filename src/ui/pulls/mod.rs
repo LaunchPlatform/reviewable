@@ -136,6 +136,7 @@ pub(super) enum Event {
     Edit(String),
     Comment,
     SendLine,
+    ToggleThread(usize),
     SetVerdict(reviews::Verdict),
     Summary(String),
     SubmitReview,
@@ -236,7 +237,7 @@ impl Pictures {
         if missing.is_empty() {
             return;
         }
-        // The current author, reviewers and commenters fit within 201 slots.
+        // Include inline reviewers while bounding the number of avatar requests.
         if self.textures.len() + missing.len() > 256 {
             let visible: HashSet<_> = urls.values().collect();
             self.textures.retain(|url, _| visible.contains(url));
@@ -246,7 +247,7 @@ impl Pictures {
         self.pending = Some(receive);
         let wake = ctx.clone();
         self.worker = Worker::start("pull-avatars", ctx.clone(), move |cancel| {
-            for url in first.into_iter().chain(missing) {
+            for url in first.into_iter().chain(missing).take(256) {
                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
@@ -1238,7 +1239,9 @@ impl State {
             }
             Event::Merge => self.merge(ctx, root),
             Event::LeaveReview | Event::Connect | Event::Back | Event::Settings => {}
-            Event::SendLine | Event::SubmitReview => self.send_review(ctx, &event),
+            Event::SendLine | Event::SubmitReview | Event::ToggleThread(_) => {
+                self.send_review(ctx, &event);
+            }
             Event::Summary(_) | Event::SetVerdict(_) => self.edit_review(event),
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
@@ -1321,6 +1324,7 @@ impl State {
             | Event::Merge
             | Event::Comment
             | Event::SendLine
+            | Event::ToggleThread(_)
             | Event::SubmitReview => {
                 self.confirm = false;
                 self.error = Some(Failure::Message(

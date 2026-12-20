@@ -149,6 +149,7 @@ pub(super) fn load(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
     Line(u64),
+    Thread(usize),
     Verdict,
 }
 
@@ -173,6 +174,8 @@ pub(super) struct Write {
 enum Action {
     Line(ReviewDraft, Option<(String, Option<u64>)>),
     Submit(Verdict, String),
+    Resolve(String),
+    Reopen(String),
 }
 
 const VERIFY: &str = "query($owner:String!,$name:String!,$number:Int!){
@@ -183,6 +186,8 @@ const VERIFY: &str = "query($owner:String!,$name:String!,$number:Int!){
 const CHECK: &str = "query($owner:String!,$name:String!,$number:Int!){
     repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
     pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor comments(first:1){totalCount}}}}}}";
+const RESOLVE: &str = "mutation($input:ResolveReviewThreadInput!){result:resolveReviewThread(input:$input){item:thread{id}}}";
+const REOPEN: &str = "mutation($input:UnresolveReviewThreadInput!){result:unresolveReviewThread(input:$input){item:thread{id}}}";
 const CREATE: &str = "mutation($input:AddPullRequestReviewInput!){result:addPullRequestReview(input:$input){item:pullRequestReview{id}}}";
 const THREAD: &str = "mutation($input:AddPullRequestReviewThreadInput!){result:addPullRequestReviewThread(input:$input){item:thread{id}}}";
 const REPLY: &str = "mutation($input:AddPullRequestReviewThreadReplyInput!){result:addPullRequestReviewThreadReply(input:$input){item:comment{id}}}";
@@ -268,6 +273,12 @@ impl Write {
         };
         let mut create = json!({"pullRequestId":self.pull_id,"commitOID":self.head});
         match &self.action {
+            Action::Resolve(thread) => {
+                mutation(RESOLVE, json!({"threadId":thread}))?;
+            }
+            Action::Reopen(thread) => {
+                mutation(REOPEN, json!({"threadId":thread}))?;
+            }
             Action::Submit(verdict, body) => {
                 if self.pending.as_deref() != existing
                     || load(api, &self.repo, pr, cancel)?.snapshot != self.snapshot
@@ -312,6 +323,30 @@ impl Write {
 }
 
 impl State {
+    fn thread_action(&self, index: usize) -> Option<Action> {
+        let pull = self.current()?;
+        let details = self.details.as_ref()?;
+        let viewer = self.viewer.borrow();
+        let comment = viewer.thread(index)?;
+        if viewer.pull != pull.number
+            || !comment.submitted
+            || !comment.can_toggle
+            || comment.thread_id.is_empty()
+            || self
+                .file
+                .and_then(|i| details.changes.files.get(i))
+                .is_none_or(|f| f.path != comment.path)
+        {
+            return None;
+        }
+        let action = if comment.resolved {
+            Action::Reopen(comment.thread_id.clone())
+        } else {
+            Action::Resolve(comment.thread_id.clone())
+        };
+        Some(action)
+    }
+
     pub(super) fn send_review(&mut self, ctx: &egui::Context, event: &super::Event) {
         let Some(pull) = self.current() else { return };
         let Some(details) = self.details.as_ref() else {
@@ -330,6 +365,14 @@ impl State {
                 Kind::Verdict,
                 Action::Submit(review.verdict, review.summary.clone()),
             ),
+            super::Event::ToggleThread(index)
+                if self.commit.is_none() && self.browser.target.is_none() =>
+            {
+                let Some(action) = self.thread_action(*index) else {
+                    return;
+                };
+                (Kind::Thread(*index), action)
+            }
             super::Event::SendLine if self.commit.is_none() && self.browser.target.is_none() => {
                 let viewer = self.viewer.borrow();
                 let Some((draft, root)) = viewer.outgoing() else {
@@ -378,6 +421,9 @@ impl State {
             snapshot: Arc::clone(&review.snapshot),
             action,
         };
+        if let Kind::Thread(index) = kind {
+            self.viewer.get_mut().thread_delivery(Some(index), None);
+        }
         if let Kind::Line(editor) = kind {
             self.viewer
                 .get_mut()
@@ -395,6 +441,10 @@ impl State {
 
     pub(super) fn finish_write(&mut self, error: Option<String>) {
         match self.review_write.take() {
+            Some(Kind::Thread(index)) => self
+                .viewer
+                .get_mut()
+                .thread_delivery(None, error.map(|msg| (index, msg))),
             Some(Kind::Line(editor)) => self
                 .viewer
                 .get_mut()

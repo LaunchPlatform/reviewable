@@ -389,6 +389,7 @@ fn avatars(pr: &Value) -> std::collections::HashMap<String, String> {
     std::iter::once(pr)
         .chain(items(&pr["latestReviews"]["nodes"]))
         .chain(items(&pr["comments"]["nodes"]))
+        .chain(items(&pr["reviewThreads"]["nodes"]).flat_map(|t| items(&t["comments"]["nodes"])))
         .filter_map(|item| {
             let author = &item["author"];
             Some((author["login"].as_str()?.to_owned(), avatar_url(author)?))
@@ -818,6 +819,7 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
     }}}";
 
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
+      viewer{avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
         id body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
@@ -829,8 +831,8 @@ const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
         pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
             totalCount pageInfo{hasNextPage endCursor}
             nodes{id path line startLine originalLine body replyTo{id} outdated}}}}
-        reviewThreads(first:100){nodes{id path line startLine diffSide isOutdated
-            comments(first:100){nodes{id fullDatabaseId state author{login} body}}}}
+        reviewThreads(first:100){nodes{id path line startLine diffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
+            comments(first:100){nodes{id fullDatabaseId state author{login avatarUrl} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
@@ -872,6 +874,12 @@ fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
             comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
             comment.body = string(&node["body"]);
             comment.thread_id = string(&thread["id"]);
+            comment.resolved = thread["isResolved"] == true;
+            comment.can_toggle = thread[if comment.resolved {
+                "viewerCanUnresolve"
+            } else {
+                "viewerCanResolve"
+            }] == true;
             let database = &node["fullDatabaseId"];
             comment.database_id = database
                 .as_u64()
@@ -930,7 +938,10 @@ fn details(
         deletable: manual_cleanup(api, repo, &current, cancel),
         review: super::reviews::load(api, repo, v, cancel)?,
         inline: Some(inline_comments(v)),
-        avatars: avatars(v),
+        avatars: avatars(v)
+            .into_iter()
+            .chain(avatar_url(&page.data["data"]["viewer"]).map(|url| (String::new(), url)))
+            .collect(),
         body: Markdown::parse(&string(&v["body"])),
         created: date(&v["createdAt"]),
         labels: items(&v["labels"]["nodes"])
@@ -1978,7 +1989,7 @@ mod tests {
 #[test]
 fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     let pr = serde_json::json!({"baseRefOid":"base","reviewThreads":{"nodes":[
-        {"path":"f","line":8,"startLine":5,"diffSide":"LEFT","comments":{"nodes":[
+        {"id":"thread","viewerCanResolve":true,"path":"f","line":8,"startLine":5,"diffSide":"LEFT","comments":{"nodes":[
             {"id":"a","author":{"login":"maya"},"body":"Why?"},
             {"id":"b","author":{"login":"alex"},"body":"Because."}]}},
         {"path":"f","line":9,"isOutdated":true,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
@@ -1987,6 +1998,8 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     assert_eq!(comments.len(), 2);
     let reply = &comments[1].1;
     assert_eq!(reply.reply_to, Some(0));
+    assert!(comments[0].1.can_toggle);
+    assert_eq!(comments[0].1.thread_id, "thread");
     assert_eq!(reply.author, "@alex");
     assert_eq!((reply.start_line, reply.end_line), (5, 8));
     assert!(reply.lines.is_base());
