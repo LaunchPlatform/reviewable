@@ -114,7 +114,7 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, b"");
     }
 
     #[cfg(unix)]
