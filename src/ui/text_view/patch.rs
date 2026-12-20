@@ -19,6 +19,7 @@ use std::sync::{
 #[derive(Default)]
 pub(super) struct Reviewed {
     pub(super) current: Arc<SymbolIndex>,
+    pub(super) scopes: crate::scope_headers::SideScopes,
     pub(super) before: SymbolIndex,
     pub(super) old_path: String,
 }
@@ -28,6 +29,7 @@ struct Jump {
     line: u32,
     span: Option<(usize, usize)>,
 }
+
 impl Jump {
     #[cfg(test)]
     fn definition(pane: ExplainPane, line: u32) -> Self {
@@ -53,6 +55,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) destination: Option<crate::shell::PullFile>,
     code: CodeState,
+    search: crate::ui::app::find_bar::DocumentFind,
     last_reveal: Option<f64>,
     gutter: Option<crate::ui::GutterDrag>,
     pub(in crate::ui) pull: u64,
@@ -65,6 +68,7 @@ pub(in crate::ui) struct PatchState {
     panes: explain::ExplainPanes,
     interactions: inspection::Interactions,
     jump: Option<Jump>,
+    pulse: Option<crate::ui::NavLinePulse>,
     colors: Option<FileHighlights>,
     pub(in crate::ui) split: bool,
     pub(in crate::ui) reveal: bool,
@@ -75,6 +79,11 @@ pub(in crate::ui) struct PatchState {
 }
 
 impl PatchState {
+    pub(in crate::ui) fn poll(&mut self, ctx: &egui::Context) {
+        self.code.minimap.poll_minimap(ctx);
+        self.search.poll_find();
+    }
+
     fn park_review(&mut self) {
         if let (Some(id), Some(colors)) = (self.document.take(), self.colors.take()) {
             self.recent.push_front(CachedReview {
@@ -133,11 +142,11 @@ impl PatchState {
         };
         self.sync_document(ui.ctx(), *id, &source, parsed);
         self.apply_context();
-        let jump = self.jump_scroll(center, parsed, cache);
+        let jump = self.jump_scroll(ui, center, parsed, cache);
         let mode = self.mode();
         let mut next_mode = mode;
         let mark = index.and_then(|i| cache.hunk_marks.get(i));
-        let scroll = jump.or(self.hunk_scroll(mark));
+        let (find_active, scroll) = self.prepare_scroll(ui, center, mode, mark, jump);
         let input = self.patch_scroll_input(ui, scroll);
         let mut cmds = Vec::new();
         let mut divider = None;
@@ -163,7 +172,7 @@ impl PatchState {
                 mode: &mut next_mode,
                 scroll,
                 pulse: 0.,
-                nav_line_pulse: None,
+                nav_line_pulse: crate::ui::NavLinePulse::sample(&mut self.pulse, ui.ctx()),
                 nav_split_focus: None,
                 zen_level: None,
                 code: &mut self.code,
@@ -182,17 +191,12 @@ impl PatchState {
                 hunk_at: mark.map_or(0, |m| m.line),
                 hunk_index: index,
                 note_count: book.count(),
-                find_hits: &[],
-                find_active: None,
-                find_frame: &mut None,
+                search: &mut self.search,
+                find_active,
                 open_deletion: &mut self.deletion,
                 deletion_popup: &mut self.popup,
                 notes: book.ui(),
                 hover_bar: self.interactions.hover.as_ref().and_then(|h| h.bar),
-                find_bar: None,
-                minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
-                hunk_flash: 0.,
-                minimap_flash_line: 0,
                 chrome,
                 line_wrap: self.wrap,
             },
@@ -200,6 +204,7 @@ impl PatchState {
         book.finish(ui, &source, &cmds);
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode, divider, track);
+        self.search.finish(ui, &self.code);
         self.finish_mode(next_mode);
         if mode != next_mode {
             ui.ctx().request_repaint();
@@ -207,6 +212,29 @@ impl PatchState {
             return index;
         }
         self.hunk_after_paint(ui, cache, index, input, cmds)
+    }
+
+    fn prepare_scroll(
+        &mut self,
+        ui: &mut egui::Ui,
+        center: &Center,
+        mode: DiffMode,
+        mark: Option<&crate::diff::HunkMark>,
+        jump: Option<ScrollRequest>,
+    ) -> (Option<usize>, Option<ScrollRequest>) {
+        if self.reveal
+            && let Some(mark) = mark
+        {
+            self.code
+                .minimap
+                .start_minimap_hunk_flash(mark.line, ui.input(|i| i.time));
+        }
+        self.search.sync_view(Some(center), mode);
+        self.search
+            .shortcut(ui.ctx(), mode, Some(center), &mut self.code);
+        let (find_active, find_scroll) = self.search.show(ui, Some(center), mode, &self.code);
+        let scroll = jump.or(self.hunk_scroll(mark)).or(find_scroll);
+        (find_active, scroll)
     }
 
     fn patch_scroll_input(
@@ -218,6 +246,7 @@ impl PatchState {
             return None;
         }
         if scroll.is_some() {
+            self.code.pending_minimap_scroll = None;
             self.last_reveal = Some(ui.input(|input| input.time));
         }
         // Discard residual wheel motion even on the frame that starts a reveal.
@@ -234,13 +263,44 @@ impl PatchState {
         input: Option<super::ScrollInput>,
         cmds: Vec<Cmd>,
     ) -> Option<usize> {
-        let target = cmds.into_iter().find_map(|cmd| match cmd {
-            Cmd::RevealHunk { index, .. } => index,
-            _ => None,
-        });
-        if target.is_some() {
-            self.reveal = true;
-            return target;
+        use crate::ui::PendingMinimapScroll;
+        for cmd in cmds {
+            match cmd {
+                Cmd::RevealHunk {
+                    index: Some(target),
+                    ..
+                } => {
+                    self.reveal = true;
+                    ui.ctx().request_repaint();
+                    return Some(target);
+                }
+                Cmd::ScrollToRow(row) | Cmd::RevealScope { row, .. } => {
+                    if let Cmd::RevealScope { side, line, .. } = cmd {
+                        self.pulse = Some(crate::ui::NavLinePulse::new(
+                            side,
+                            line,
+                            ui.input(|i| i.time),
+                        ));
+                    }
+                    self.code.pending_minimap_scroll = Some(PendingMinimapScroll::Row(row));
+                    ui.ctx().request_repaint();
+                    return self
+                        .code
+                        .visible_hunk(
+                            &cache.hunk_marks,
+                            self.mode(),
+                            Some(crate::idx(row.saturating_sub(1))),
+                        )
+                        .filter(|&i| Some(i) != index);
+                }
+                Cmd::ScrubMinimap(fraction) => {
+                    self.code.pending_minimap_scroll =
+                        Some(PendingMinimapScroll::Fraction(fraction.clamp(0., 1.)));
+                    ui.ctx().request_repaint();
+                }
+                Cmd::CancelMinimap => self.code.minimap.cancel_by_user(),
+                _ => {}
+            }
         }
         if !input?.moved(ui, &self.code) {
             return None;
@@ -264,6 +324,7 @@ impl PatchState {
             });
         }
     }
+
     fn inspect(&mut self, ui: &egui::Ui, path: &str, hit: Option<crate::ui::IdentHit>) {
         if let Some(hit) = hit
             && self.job.is_none()
@@ -288,14 +349,17 @@ impl PatchState {
     pub(in crate::ui) fn file_mode(&mut self) {
         self.chrome = CenterChrome::ReviewFile;
     }
+
     pub(in crate::ui) fn diff_mode(&mut self) {
         self.chrome = CenterChrome::Patch;
     }
+
     fn finish_mode(&mut self, mode: DiffMode) {
         if self.chrome != CenterChrome::ReviewFile {
             self.split = mode == DiffMode::Split;
         }
     }
+
     fn mode(&self) -> DiffMode {
         if self.split && self.chrome != CenterChrome::ReviewFile {
             DiffMode::Split
@@ -321,6 +385,7 @@ impl PatchState {
 
     fn jump_scroll(
         &mut self,
+        ui: &egui::Ui,
         center: &Center,
         parsed: &crate::diff::ParsedDiff,
         cache: &crate::ui::DiffCache,
@@ -338,6 +403,11 @@ impl PatchState {
             self.split = true;
             row
         };
+        self.pulse = Some(crate::ui::NavLinePulse::new(
+            side,
+            line,
+            ui.input(|i| i.time),
+        ));
         let key = super::document_key(center, self.mode());
         super::reset_code_for_view(&mut self.code, key, &mut self.deletion);
         self.code.selection = span.map(|range| {
@@ -437,6 +507,7 @@ impl PatchState {
             self.panes = explain::ExplainPanes::default();
             self.interactions = inspection::Interactions::default();
             self.jump = None;
+            self.pulse = None;
             self.job = None;
             let (path, old_path) = (source.path, source.before);
             if let Some(i) = self
@@ -447,9 +518,7 @@ impl PatchState {
             {
                 self.reviewed = entry.reviewed;
                 self.colors = Some(entry.colors);
-            } else if crate::highlight::can_highlight(path)
-                || crate::highlight::can_highlight(old_path)
-            {
+            } else {
                 let (base, head) = (source.base.to_owned(), source.head.to_owned());
                 let old_path = old_path.to_owned();
                 let parsed = Arc::clone(parsed);
@@ -517,7 +586,10 @@ fn review_document(
     parsed: &crate::diff::ParsedDiff,
     cancel: &AtomicBool,
 ) -> (FileHighlights, Reviewed) {
-    let side = |old: bool, path: &str, index: &mut SymbolIndex| {
+    let side = |old: bool,
+                path: &str,
+                index: &mut SymbolIndex,
+                scopes: &mut Vec<crate::scope_headers::Scope>| {
         let mut source = String::new();
         let mut numbers: Vec<u32> = Vec::new();
         let mut lines = Vec::new();
@@ -549,6 +621,10 @@ fn review_document(
         }
         // Only a full, contiguous side has source coordinates suitable for Explain.
         if numbers.first() == Some(&1) && lines.is_empty() {
+            *scopes = crate::scope_headers::scan_file_with(path, &source, cancel)?;
+            if !crate::highlight::can_highlight(path) {
+                return None;
+            }
             *index =
                 SymbolIndex::reviewed_file(path, &source, if old { base } else { head }, cancel);
         }
@@ -563,8 +639,18 @@ fn review_document(
         ..Default::default()
     };
     let colors = FileHighlights {
-        new_side: side(false, &path, Arc::make_mut(&mut reviewed.current)),
-        old_side: side(true, &reviewed.old_path, &mut reviewed.before),
+        new_side: side(
+            false,
+            &path,
+            Arc::make_mut(&mut reviewed.current),
+            &mut reviewed.scopes.new,
+        ),
+        old_side: side(
+            true,
+            &reviewed.old_path,
+            &mut reviewed.before,
+            &mut reviewed.scopes.old,
+        ),
         path,
     };
     (colors, reviewed)
@@ -966,4 +1052,169 @@ fn pr_deletion_drag_uses_the_press_even_when_motion_arrives_in_the_same_frame() 
             });
         assert_eq!(copied, Some("previous_value = 123;\n    let second_value"));
     }
+}
+
+#[test]
+fn github_diff_reserves_the_same_minimap_rail_as_a_commit() {
+    let ctx = egui::Context::default();
+    let center = Center::diff(
+        "example.txt".into(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new"),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    for split in [false, true] {
+        let mut viewer = PatchState {
+            split,
+            ..Default::default()
+        };
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let right = ui.available_rect_before_wrap().right();
+            viewer.show(ui, &center, Some(0), None, "abc", "def");
+            let rail = right - viewer.code.viewport.unwrap().right();
+            let expected = crate::ui::minimap::rail_width(f32::from(split));
+            assert!(
+                (rail - expected).abs() < 1.,
+                "split={split}, rail={rail}, expected={expected}"
+            );
+        })
+        .textures_delta
+        .clear();
+    }
+}
+
+#[test]
+fn github_find_shortcut_focuses_search_in_the_diff() {
+    let ctx = egui::Context::default();
+    let center = Center::diff(
+        "example.txt".into(),
+        crate::diff::parse_unified("@@ -1 +1 @@\n-old\n+new"),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    let mut viewer = PatchState::default();
+    for events in [
+        vec![],
+        vec![egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        }],
+        vec![],
+    ] {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                viewer.show(ui, &center, Some(0), None, "abc", "def");
+            },
+        )
+        .textures_delta
+        .clear();
+    }
+    assert!(
+        ctx.egui_wants_keyboard_input(),
+        "Ctrl+F should focus the PR Find field"
+    );
+}
+
+#[test]
+fn github_minimap_builds_and_clicks_the_second_hunk_in_both_layouts() {
+    use std::time::{Duration, Instant};
+    let context = " context\n".repeat(20);
+    let patch = format!("@@ -1,22 +1,22 @@\n-a\n+b\n{context}-c\n+d");
+    let center = Center::diff(
+        "sample.txt".into(),
+        crate::diff::parse_unified(&patch),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    for split in [false, true] {
+        let ctx = egui::Context::default();
+        let mut viewer = PatchState {
+            split,
+            ..Default::default()
+        };
+        let mut frame = |events| {
+            viewer.poll(&ctx);
+            let mut target = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900., 480.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    target = viewer.show(ui, &center, Some(0), None, "abc", "def");
+                },
+            )
+            .textures_delta
+            .clear();
+            let pos = viewer.code.minimap.data.as_ref().map(|data| {
+                assert_eq!(data.bars.len(), if split { 2 } else { 1 });
+                let hunk = &data.bars[0].hunks[1];
+                assert_eq!(hunk.index, 1);
+                let vp = viewer.code.viewport.unwrap();
+                egui::pos2(
+                    vp.right() + 18.,
+                    vp.top() + 2. + f32::from(u16::try_from(hunk.start_row).unwrap()) * 3. + 1.,
+                )
+            });
+            (pos, target)
+        };
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let pos = loop {
+            if let (Some(pos), _) = frame(vec![]) {
+                break pos;
+            }
+            assert!(Instant::now() < deadline, "missing PR minimap");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (_, target) = frame(vec![
+            egui::Event::PointerMoved(pos),
+            button(true),
+            button(false),
+        ]);
+        assert_eq!(target, Some(1), "split={split}");
+        assert!(viewer.reveal);
+    }
+}
+
+#[test]
+fn github_sticky_scopes_use_contiguous_source_on_each_side() {
+    let parsed = crate::diff::parse_unified(
+        "@@ -1,3 +1,3 @@\n-void old_name() {\n+void new_name() {\n     work();\n }",
+    );
+    let (_, reviewed) = review_document(
+        "new.cpp".into(),
+        "old.cpp".into(),
+        "a",
+        "b",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    assert!(
+        reviewed
+            .scopes
+            .new
+            .iter()
+            .any(|s| s.label.contains("new_name"))
+    );
+    assert!(
+        reviewed
+            .scopes
+            .old
+            .iter()
+            .any(|s| s.label.contains("old_name"))
+    );
 }

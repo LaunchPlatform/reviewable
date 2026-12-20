@@ -110,6 +110,7 @@ impl StoryState for Fixture {
             git.ui(ui);
             return;
         }
+        self.0.poll_viewer(ui.ctx());
         let mut event = None;
         if matches!(self.1, Layout::Connection) {
             let mut account = crate::ui::github::View::default();

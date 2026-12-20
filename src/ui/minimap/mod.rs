@@ -5,6 +5,7 @@
 //! (base and change in split diff mode) next to the code scrollbar and returns [`MinimapEvent`].
 //! The rail width follows the split reveal, so the bars and the gap open and close with the panes.
 
+mod controller;
 mod model;
 mod widget;
 

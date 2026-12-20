@@ -730,17 +730,7 @@ fn blend_color(bg: egui::Color32, fg: egui::Color32, alpha: u16) -> egui::Color3
     )
 }
 
-fn line_tokens(hl: Option<&Highlighted>, line_no: Option<u32>) -> &[TokenSpan] {
-    let Some(hl) = hl else {
-        return &[];
-    };
-    let Some(no) = line_no else {
-        return &[];
-    };
-    hl.lines
-        .get(crate::idx(no.saturating_sub(1)))
-        .map_or(&[], Vec::as_slice)
-}
+use crate::ui::text_view::line_tokens;
 
 fn left_split_tokens<'a>(
     row: &SplitRow,

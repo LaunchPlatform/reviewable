@@ -1039,7 +1039,6 @@ fn open_file_app() -> crate::ui::ReviewApp {
         explain: crate::ui::explain::ExplainPanes::default(),
         highlights: None,
         scope_cache: None,
-        minimap: None,
         highlight_line: None,
         highlight_side: None,
         scroll_line: None,
@@ -1057,7 +1056,7 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
     let mut divider = None;
     let mut track = None;
     let mut cmds = Vec::new();
-    let mut find_frame = None;
+
     let gutter_span = app.gutter.as_ref().map(|drag| {
         let (start, end) = crate::shell::ordered_lines(drag.anchor, drag.head);
         (drag.side, start, end)
@@ -1094,9 +1093,8 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
             hunk_at,
             hunk_index,
             note_count,
-            find_hits: &[],
+            search: &mut app.search,
             find_active: None,
-            find_frame: &mut find_frame,
             open_deletion: &mut app.open_deletion,
             deletion_popup: &mut app.deletion_popup,
             notes: crate::ui::notes::NoteUi {
@@ -1108,16 +1106,11 @@ fn paint_open_file(app: &mut crate::ui::ReviewApp, ui: &mut egui::Ui) {
                 open_list: &mut app.note_flags.open,
             },
             hover_bar: app.hover.as_ref().and_then(|hover| hover.bar),
-            find_bar: None,
-            minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
-            hunk_flash: 0.0,
-            minimap_flash_line: 0,
             chrome: super::CenterChrome::Full,
             line_wrap: app.line_wrap,
         },
     );
     app.diff_mode = mode;
-    app.find_frame = find_frame;
 }
 
 /// One real frame: the same begin, paint, and finish the window uses.
@@ -2265,8 +2258,6 @@ fn paint_marked_row(
         hover_bar: None,
         find_bar: None,
         prior_viewport: None,
-        minimap: None,
-        minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
         active_hunk_line: 0,
         hunk_flash: 0.0,
         chrome: super::CenterChrome::Full,
@@ -2762,8 +2753,6 @@ fn paint_with_pulse(
         hover_bar: None,
         find_bar: None,
         prior_viewport: None,
-        minimap: None,
-        minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
         active_hunk_line: 0,
         hunk_flash: 0.0,
         chrome: super::CenterChrome::Full,
@@ -2882,7 +2871,7 @@ fn diff_row_for_side_line_is_strict_per_split_pane() {
 fn wait_for_minimap(app: &mut crate::ui::ReviewApp, ctx: &egui::Context) {
     app.sync_minimap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    while app.minimap_wait.is_some() && std::time::Instant::now() < deadline {
+    while app.code.minimap.wait.is_some() && std::time::Instant::now() < deadline {
         app.poll_minimap(ctx);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -2907,7 +2896,7 @@ fn paint_center_cmds(
             let mut mode = app.diff_mode;
             let mut divider = None;
             let mut track = None;
-            let mut find_frame = None;
+
             let tab_id = app.tabs.active().id;
             let hunk_at = app.hunk_at;
             let note_count = app.notes.len();
@@ -2938,9 +2927,8 @@ fn paint_center_cmds(
                     hunk_at,
                     hunk_index: app.hunk_index,
                     note_count,
-                    find_hits: &[],
+                    search: &mut app.search,
                     find_active: None,
-                    find_frame: &mut find_frame,
                     open_deletion: &mut app.open_deletion,
                     deletion_popup: &mut app.deletion_popup,
                     notes: crate::ui::notes::NoteUi {
@@ -2952,10 +2940,6 @@ fn paint_center_cmds(
                         open_list: &mut app.note_flags.open,
                     },
                     hover_bar: None,
-                    find_bar: None,
-                    minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
-                    hunk_flash: 0.0,
-                    minimap_flash_line: 0,
                     chrome: super::CenterChrome::Full,
                     line_wrap: app.line_wrap,
                 },

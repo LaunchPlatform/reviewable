@@ -127,14 +127,10 @@ impl super::ReviewApp {
             index_wait: None,
             highlight_wait: None,
             scope_wait: None,
-            minimap_wait: None,
             index_generation: 0,
             analysis_generation: 0,
             highlight_generation: 0,
             scope_generation: 0,
-            minimap_generation: 0,
-            minimap_source: None,
-            minimap_cancelled_doc: None,
             column_shade: super::appearance::Shade::Dark,
             preferences: Preferences::new(std::sync::Arc::clone(&repaint_lock)),
             #[cfg(test)]
@@ -170,12 +166,7 @@ impl super::ReviewApp {
             deletion_popup: None,
             occurrence: None,
             note_edit_id: None,
-            find: super::find::FindState::default(),
-            find_cache: None,
-            find_job: find_bar::PendingFind::default(),
-            #[cfg(test)]
-            find_recomputes: 0,
-            find_frame: None,
+            search: find_bar::DocumentFind::default(),
             ranking: command_panel::Ranking::default(),
             command_panel: super::command_panel::CommandPanelState::default(),
             global_search: super::GlobalSearchState::default(),
@@ -209,7 +200,6 @@ impl super::ReviewApp {
             nav_notice: None,
             nav_line_pulse: None,
             line_border_fade: None,
-            minimap_hunk_flash: None,
             frame_time: 0.0,
         };
         if !app.path_input.is_empty() {
@@ -999,42 +989,6 @@ impl super::ReviewApp {
         ))
     }
 
-    fn scroll_to_find(&self, anchor: crate::ui::find::FindAnchor) -> super::ScrollRequest {
-        let mut request = super::ScrollRequest::row(anchor.line, super::ScrollPolicy::IfOffscreen);
-        request.inner = self.find_inner(anchor);
-        request
-    }
-
-    fn find_inner(&self, anchor: crate::ui::find::FindAnchor) -> f32 {
-        if self.line_wrap != super::text_view::LineWrap::Wrap {
-            return 0.0;
-        }
-        let Some(cached) = &self.code.viewer_layout else {
-            return 0.0;
-        };
-        if cached.key.wrap_mode == 0 {
-            return 0.0;
-        }
-        let Some(text) = self
-            .find_cache
-            .as_ref()
-            .map(|cached| cached.matches.label(anchor.index))
-        else {
-            return 0.0;
-        };
-        let columns = match cached.key.kind {
-            super::LayoutKind::Split if anchor.side == 0 => cached.key.wrap_left,
-            super::LayoutKind::Split => cached.key.wrap_right,
-            _ => cached.key.wrap_full,
-        };
-        super::text_view::wrap_scroll_offset(
-            text,
-            columns,
-            f32::from_bits(cached.key.wrap_pitch_bits),
-            anchor.start,
-        )
-    }
-
     fn hold_scroll() -> super::ScrollRequest {
         super::ScrollRequest::range(1, 1, super::ScrollPolicy::IfOffscreen)
             .with_motion(super::ScrollMotion::Hold)
@@ -1315,18 +1269,6 @@ impl super::ReviewApp {
         hit
     }
 
-    fn minimap_load_state(&self) -> super::minimap::MinimapLoadState {
-        if self
-            .minimap_wait
-            .as_ref()
-            .is_some_and(super::MinimapWait::progress_visible)
-        {
-            super::minimap::MinimapLoadState::Loading
-        } else {
-            super::minimap::MinimapLoadState::Idle
-        }
-    }
-
     fn paint_center_column(
         &mut self,
         ui: &mut egui::Ui,
@@ -1355,20 +1297,21 @@ impl super::ReviewApp {
         let hunk_at = self.hunk_at;
         let hunk_index = self.hunk_index;
         let note_count = self.notes.len();
-        self.show_find_bar(ui);
-        let (find_active, find_scroll) = self.prepare_find_scroll();
-        let scroll = scroll.or_else(|| find_scroll.map(|anchor| self.scroll_to_find(anchor)));
+        let (find_active, find_scroll) = self.search.show(
+            ui,
+            self.session.as_ref().map(|s| &s.center),
+            self.painted_diff_mode(),
+            &self.code,
+        );
+        if let Some(error) = self.search.error.take() {
+            self.error = Some(error);
+        }
+        let scroll = scroll.or(find_scroll);
         let scroll = self.scroll_for_open_layout(scroll);
         self.code.split_reveal = Some(self.split_reveal.shown());
         let nav_line_pulse = self.active_nav_line_pulse(ui.ctx());
         let pulse = pulse.max(self.line_border_arrival(ui.ctx()));
-        let (minimap_flash_line, hunk_flash) = self.active_minimap_hunk_flash(ui.ctx());
         let nav_split_focus = self.nav_split_focus();
-        let find_hits = self
-            .find_cache
-            .as_ref()
-            .map_or(&[][..], |cached| cached.matches.hits.as_slice());
-        let minimap_load_state = self.minimap_load_state();
         let chrome = self.center_chrome();
         let scroll_input = self.code_scroll_input(ui);
         column_ui(ui, rect, "col-center", |ui| {
@@ -1383,8 +1326,6 @@ impl super::ReviewApp {
                     scroll,
                     pulse,
                     nav_line_pulse,
-                    hunk_flash,
-                    minimap_flash_line,
                     nav_split_focus,
                     zen_level: (self.nav_mode == super::NavMode::Zen).then(|| self.nav.level()),
                     code: &mut self.code,
@@ -1403,9 +1344,8 @@ impl super::ReviewApp {
                     hunk_at,
                     hunk_index,
                     note_count,
-                    find_hits,
+                    search: &mut self.search,
                     find_active,
-                    find_frame: &mut self.find_frame,
                     open_deletion: &mut self.open_deletion,
                     deletion_popup: &mut self.deletion_popup,
                     notes: super::notes::NoteUi {
@@ -1417,8 +1357,6 @@ impl super::ReviewApp {
                         open_list: &mut self.note_flags.open,
                     },
                     hover_bar: self.hover.as_ref().and_then(|hover| hover.bar),
-                    find_bar: self.find.bar_rect(),
-                    minimap_load_state,
                     chrome,
                     line_wrap: self.line_wrap,
                 },
@@ -1538,14 +1476,7 @@ impl super::ReviewApp {
         open_path: Option<&str>,
         cmds: &mut Vec<Cmd>,
     ) {
-        if let Some(icon) = self.find.hover_cursor() {
-            ui.ctx().set_cursor_icon(icon);
-        }
-        if self.code.frame.pressed_inside
-            && let Some(selection) = self.code.selection
-        {
-            self.find.focus_side(selection.side);
-        }
+        self.search.finish(ui, &self.code);
         self.finish_frame_selection(ui.ctx());
         place_hover(&self.code, &mut self.hover, open_path);
         let dragging = self
@@ -2298,7 +2229,7 @@ fn paint_washes(
         let mut divider = None;
         let mut track = None;
         let mut cmds = Vec::new();
-        let mut find_frame = None;
+
         hit = super::text_view::paint_center(
             ui,
             super::text_view::CenterPaint {
@@ -2325,9 +2256,8 @@ fn paint_washes(
                 hunk_at: 0,
                 hunk_index: None,
                 note_count: 0,
-                find_hits: &[],
+                search: &mut app.search,
                 find_active: None,
-                find_frame: &mut find_frame,
                 open_deletion: &mut app.open_deletion,
                 deletion_popup: &mut app.deletion_popup,
                 notes: super::notes::NoteUi {
@@ -2339,10 +2269,6 @@ fn paint_washes(
                     open_list: &mut app.note_flags.open,
                 },
                 hover_bar: None,
-                find_bar: None,
-                minimap_load_state: super::minimap::MinimapLoadState::Idle,
-                hunk_flash: 0.0,
-                minimap_flash_line: 0,
                 chrome: super::text_view::CenterChrome::Full,
                 line_wrap: app.line_wrap,
             },
@@ -3447,7 +3373,7 @@ mod global_search_tests {
             "Ctrl+Shift+F must restore the sidebar if Explain was expanded"
         );
         assert!(
-            !app.find.is_open(),
+            !app.search.find.is_open(),
             "Ctrl+Shift+F must not open the in-file find bar"
         );
         assert!(
@@ -3468,7 +3394,10 @@ mod global_search_tests {
             vec![key_event(egui::Key::F, ctrl_only)],
         );
         assert_eq!(app.side_tab, SideTab::Files);
-        assert!(app.find.is_open(), "Ctrl+F must still open in-file find");
+        assert!(
+            app.search.find.is_open(),
+            "Ctrl+F must still open in-file find"
+        );
 
         // Cmd+Shift+F on macOS also switches to Search without toggling in-file find.
         let cmd_shift = egui::Modifiers {
@@ -4610,7 +4539,7 @@ mod worker_progress_and_repaint_tests {
 
     fn settle_minimap(app: &mut ReviewApp, ctx: &egui::Context) {
         let deadline = Instant::now() + Duration::from_secs(2);
-        while app.minimap_wait.is_some() && Instant::now() < deadline {
+        while app.code.minimap.wait.is_some() && Instant::now() < deadline {
             app.poll_minimap(ctx);
             std::thread::sleep(Duration::from_millis(5));
         }

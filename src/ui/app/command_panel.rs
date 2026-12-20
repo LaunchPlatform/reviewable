@@ -174,7 +174,9 @@ impl crate::ui::ReviewApp {
         }
     }
     fn open_command_panel(&mut self, mode: PanelMode) {
-        self.find.on_event(&crate::ui::find::FindEvent::Close, 0);
+        self.search
+            .find
+            .on_event(&crate::ui::find::FindEvent::Close, 0);
         self.command_panel.open(mode);
     }
 

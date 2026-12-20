@@ -86,14 +86,10 @@ pub struct ReviewApp {
     index_wait: Option<IndexWait>,
     highlight_wait: Option<HighlightWait>,
     scope_wait: Option<ScopeWait>,
-    minimap_wait: Option<MinimapWait>,
     index_generation: u64,
     analysis_generation: u64,
     highlight_generation: u64,
     scope_generation: u64,
-    minimap_generation: u64,
-    minimap_source: Option<MinimapSourceKey>,
-    minimap_cancelled_doc: Option<MinimapSourceKey>,
     /// Column palette for this frame. Dark until the first paint, so a minimap
     /// built from a test stays on the dark colors.
     column_shade: appearance::Shade,
@@ -140,13 +136,7 @@ pub struct ReviewApp {
     /// Name of a graph block hovered on the previous frame.
     occurrence: Option<String>,
     note_edit_id: Option<egui::Id>,
-    find: find::FindState,
-    find_cache: Option<FindCache>,
-    find_job: app::find_bar::PendingFind,
-    #[cfg(test)]
-    find_recomputes: u64,
-    /// Code viewport from the last paint, so the find bar can float on it.
-    find_frame: Option<text_view::PaneFrame>,
+    search: app::find_bar::DocumentFind,
     command_panel: command_panel::CommandPanelState,
     ranking: app::command_panel::Ranking,
     global_search: GlobalSearchState,
@@ -192,8 +182,6 @@ pub struct ReviewApp {
     nav_line_pulse: Option<NavLinePulse>,
     /// Arrival flash for the current-line border. It eases to a quieter outline.
     line_border_fade: Option<LineBorderFade>,
-    /// Brief highlight on the mini-map stripe for the hunk just jumped to.
-    minimap_hunk_flash: Option<MinimapHunkFlash>,
     /// egui frame timestamp captured at the start of `ui()`.
     frame_time: f64,
 }
@@ -738,6 +726,16 @@ enum MinimapUpdate {
     Cancelled,
 }
 
+#[derive(Default)]
+struct DocumentMinimap {
+    wait: Option<MinimapWait>,
+    generation: u64,
+    source: Option<MinimapSourceKey>,
+    cancelled_doc: Option<MinimapSourceKey>,
+    hunk_flash: Option<MinimapHunkFlash>,
+    data: Option<minimap::MinimapData>,
+}
+
 struct MinimapWait {
     generation: u64,
     progress_visible: bool,
@@ -982,7 +980,6 @@ struct Session {
     explain: explain::ExplainPanes,
     highlights: Option<FileHighlights>,
     scope_cache: Option<ScopeCache>,
-    minimap: Option<minimap::MinimapData>,
     highlight_line: Option<u32>,
     /// Active split-diff pane (`Some(0)` left/base, `Some(1)` right/review) for `highlight_line`.
     /// `None` defaults to the review pane in split mode and the single pane in unified/file view.
@@ -1484,6 +1481,7 @@ struct CodeState {
     menu_ident: Option<MenuIdent>,
     menu_pick: Option<MenuPick>,
     viewer_layout: Option<CachedViewerLayout>,
+    minimap: DocumentMinimap,
     minimap_textures: minimap::MinimapTextureCache,
     pending_minimap_scroll: Option<PendingMinimapScroll>,
     /// Animated split width for this frame. `None` follows the layout being

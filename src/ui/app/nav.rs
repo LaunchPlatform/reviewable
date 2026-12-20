@@ -820,12 +820,7 @@ impl crate::ui::ReviewApp {
     /// Starts a bright arrival highlight on `line` (optionally scoped to one split pane `side`)
     /// that smoothly fades away after switching layouts.
     pub(super) fn start_nav_line_pulse(&mut self, side: Option<u8>, line: u32, now: f64) {
-        self.nav_line_pulse = Some(crate::ui::NavLinePulse {
-            side,
-            line: line.max(1),
-            started: now,
-            duration: VIEW_SWITCH_PULSE_SECS,
-        });
+        self.nav_line_pulse = Some(crate::ui::NavLinePulse::new(side, line, now));
     }
 
     /// Samples the active view-switch line highlight pulse at the current frame time,
@@ -834,15 +829,7 @@ impl crate::ui::ReviewApp {
         &mut self,
         ctx: &egui::Context,
     ) -> Option<(Option<u8>, u32, f32)> {
-        let pulse = self.nav_line_pulse?;
-        let now = ctx.input(|input| input.time);
-        let intensity = nav_line_pulse_intensity(pulse, now);
-        if intensity <= 0.0 {
-            self.nav_line_pulse = None;
-            return None;
-        }
-        ctx.request_repaint();
-        Some((pulse.side, pulse.line, intensity))
+        crate::ui::NavLinePulse::sample(&mut self.nav_line_pulse, ctx)
     }
 
     /// Brightness above the resting outline for the current line.
@@ -892,36 +879,11 @@ impl crate::ui::ReviewApp {
         emphasis
     }
 
-    /// Lights `line` on the mini-map. The highlight holds, then fades out.
     pub(super) fn start_minimap_hunk_flash(&mut self, line: u32, now: f64) {
-        if line == 0 {
-            return;
-        }
-        self.minimap_hunk_flash = Some(crate::ui::MinimapHunkFlash {
-            line,
-            started: now,
-            duration: MINIMAP_HUNK_FLASH_SECS,
-        });
+        self.code.minimap.start_minimap_hunk_flash(line, now);
         if let Some(ctx) = self.repaint_ctx.get() {
             ctx.request_repaint();
         }
-    }
-
-    /// Samples the mini-map hunk flash and keeps the UI painting until it has faded out.
-    ///
-    /// The line is the hunk the navigation landed on. Intensity is `0.0` once the highlight is gone.
-    pub(super) fn active_minimap_hunk_flash(&mut self, ctx: &egui::Context) -> (u32, f32) {
-        let Some(flash) = self.minimap_hunk_flash else {
-            return (0, 0.0);
-        };
-        let now = ctx.input(|input| input.time);
-        let intensity = minimap_hunk_flash_intensity(flash, now);
-        if intensity <= 0.0 {
-            self.minimap_hunk_flash = None;
-            return (0, 0.0);
-        }
-        ctx.request_repaint();
-        (flash.line, intensity)
     }
 
     /// Keeps the same screen row when the user toggles Unified / Split via the
@@ -1054,11 +1016,13 @@ impl crate::ui::ReviewApp {
         let now = ctx.input(|input| input.time);
         let shortcut_ctx = ZenShortcutContext {
             hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
-            in_list: self.nav.level() != NavLevel::Project,
+            // A PR document has its own Find bar. Its page does not handle PageDown.
+            in_list: self.nav.level() != NavLevel::Project
+                && !(self.internal_page().is_some() && self.pulls.review_document().is_some()),
             in_selection: self.nav.level() == NavLevel::Selection,
             has_visual: self.nav.visual_line_range().is_some()
                 || self.nav.visual_commit_anchor().is_some(),
-            find_open: self.find.is_open(),
+            find_open: self.search.find.is_open(),
             is_split: self.diff_mode == DiffMode::Split,
             split_ratio: self.split_ratio,
         };
@@ -2001,6 +1965,61 @@ impl crate::ui::ReviewApp {
         };
         self.pin_note_address(&mut draft);
         self.draft = Some(draft);
+    }
+}
+
+impl crate::ui::NavLinePulse {
+    pub(in crate::ui) fn new(side: Option<u8>, line: u32, now: f64) -> Self {
+        Self {
+            side,
+            line: line.max(1),
+            started: now,
+            duration: VIEW_SWITCH_PULSE_SECS,
+        }
+    }
+    pub(in crate::ui) fn sample(
+        slot: &mut Option<Self>,
+        ctx: &egui::Context,
+    ) -> Option<(Option<u8>, u32, f32)> {
+        let pulse = (*slot)?;
+        let intensity = nav_line_pulse_intensity(pulse, ctx.input(|i| i.time));
+        if intensity <= 0.0 {
+            *slot = None;
+            return None;
+        }
+        ctx.request_repaint();
+        Some((pulse.side, pulse.line, intensity))
+    }
+}
+
+impl crate::ui::DocumentMinimap {
+    /// Lights `line` on the mini-map. The highlight holds, then fades out.
+    pub(in crate::ui) fn start_minimap_hunk_flash(&mut self, line: u32, now: f64) {
+        if line == 0 {
+            return;
+        }
+        self.hunk_flash = Some(crate::ui::MinimapHunkFlash {
+            line,
+            started: now,
+            duration: MINIMAP_HUNK_FLASH_SECS,
+        });
+    }
+
+    /// Samples the mini-map hunk flash and keeps the UI painting until it has faded out.
+    ///
+    /// The line is the hunk the navigation landed on. Intensity is `0.0` once the highlight is gone.
+    pub(in crate::ui) fn active_minimap_hunk_flash(&mut self, ctx: &egui::Context) -> (u32, f32) {
+        let Some(flash) = self.hunk_flash else {
+            return (0, 0.0);
+        };
+        let now = ctx.input(|input| input.time);
+        let intensity = minimap_hunk_flash_intensity(flash, now);
+        if intensity <= 0.0 {
+            self.hunk_flash = None;
+            return (0, 0.0);
+        }
+        ctx.request_repaint();
+        (flash.line, intensity)
     }
 }
 
@@ -4199,7 +4218,7 @@ mod tests {
             1.4,
         );
         assert!(
-            !app.find.is_open(),
+            !app.search.find.is_open(),
             "Ctrl+F in Zen mode should page, not open Find"
         );
         let after_short_fwd = app
@@ -4265,11 +4284,14 @@ mod tests {
             vec![key_event(egui::Key::F, mac_cmd)],
             1.2,
         );
-        assert!(app.find.is_open(), "Cmd+F opens Find even in Zen mode");
+        assert!(
+            app.search.find.is_open(),
+            "Cmd+F opens Find even in Zen mode"
+        );
 
         // Close Find, step up to Project level: Ctrl+F falls through to Find there too.
-        app.find = crate::ui::find::FindState::default();
-        assert!(!app.find.is_open());
+        app.search.find = crate::ui::find::FindState::default();
+        assert!(!app.search.find.is_open());
         app.apply_nav_key(NavKey::H, 1.3); // Line -> File (no hunks)
         app.apply_nav_key(NavKey::H, 1.4); // File -> Target
         app.apply_nav_key(NavKey::H, 1.5); // Target -> Project
@@ -4282,12 +4304,12 @@ mod tests {
             1.7,
         );
         assert!(
-            app.find.is_open(),
+            app.search.find.is_open(),
             "Ctrl+F at Project level falls through to Find"
         );
 
         // Outside Zen mode, Ctrl+F always opens Find.
-        app.find = crate::ui::find::FindState::default();
+        app.search.find = crate::ui::find::FindState::default();
         app.nav_mode = NavMode::Off;
         run_sized_frame(
             &ctx,
@@ -4296,7 +4318,10 @@ mod tests {
             vec![key_event(egui::Key::F, egui::Modifiers::CTRL)],
             1.8,
         );
-        assert!(app.find.is_open(), "Ctrl+F outside Zen mode opens Find");
+        assert!(
+            app.search.find.is_open(),
+            "Ctrl+F outside Zen mode opens Find"
+        );
     }
 
     #[test]
@@ -4570,7 +4595,9 @@ mod tests {
             index: None,
         });
         let flash = app
-            .minimap_hunk_flash
+            .code
+            .minimap
+            .hunk_flash
             .expect("the next-hunk button starts a mini-map flash");
         assert_eq!(flash.line, 12);
         assert_eq!(super::minimap_hunk_flash_intensity(flash, 4.0), 1.0);
@@ -4590,7 +4617,9 @@ mod tests {
         zen.apply_nav_key(NavKey::L, 8.1);
         zen.apply_nav_key(NavKey::J, 8.2);
         let flash = zen
-            .minimap_hunk_flash
+            .code
+            .minimap
+            .hunk_flash
             .expect("zen J starts a mini-map flash");
         assert_eq!(flash.started, 8.2);
         assert_eq!(flash.line, zen.hunk_at);
@@ -4599,7 +4628,9 @@ mod tests {
         let arrived = flash.line;
         zen.apply_nav_key(NavKey::K, 8.5);
         let back = zen
-            .minimap_hunk_flash
+            .code
+            .minimap
+            .hunk_flash
             .expect("zen K starts a mini-map flash");
         assert_eq!(back.started, 8.5);
         assert_ne!(back.line, arrived);

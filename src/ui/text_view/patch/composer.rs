@@ -134,7 +134,16 @@ impl PatchState {
         let input = super::super::pointer_frame(ui.ctx());
         self.code.frame.pressed_inside = false;
         self.code.frame.suppress_press =
-            super::super::hover::pointer_over_toolbar(self.interactions.hover.as_ref(), input.pos);
+            super::super::hover::pointer_over_toolbar(self.interactions.hover.as_ref(), input.pos)
+                || input.pos.is_some_and(|pos| {
+                    self.search.find.covers_pointer(pos)
+                        || self
+                            .code
+                            .sticky_rects
+                            .iter()
+                            .flatten()
+                            .any(|r| r.contains(pos))
+                });
         let open = super::super::input::SelectionInput {
             code: &mut self.code,
             gutter: &mut self.gutter,

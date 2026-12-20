@@ -336,6 +336,9 @@ impl State {
                 && matches!(changes.patches.get(file), Some(Center::None)))
             .then_some(usize::MAX);
             self.browser = context::Browser::default();
+            if self.file != Some(file) {
+                self.viewer.get_mut().clear_document();
+            }
             self.document.select(file);
             self.file = Some(file);
             self.hunk = Some(i);
@@ -369,6 +372,9 @@ impl State {
     fn select_file(&mut self, i: usize) {
         self.browser = context::Browser::default();
         self.visit.requested_hunk = None;
+        if self.file != Some(i) {
+            self.viewer.get_mut().clear_document();
+        }
         self.document.select(i);
         self.hunk = self
             .changes()
@@ -488,7 +494,12 @@ impl State {
         self.start(ctx, Request::List(root.to_owned()));
     }
 
+    pub(super) fn poll_viewer(&mut self, ctx: &egui::Context) {
+        self.viewer.get_mut().poll(ctx);
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
+        self.poll_viewer(ctx);
         self.poll_review(ctx, grants);
         self.poll_document(ctx);
     }
