@@ -53,12 +53,18 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
-            name: "Split review",
-            make: || {
-                let mut story = Example::new(Format::Brief);
-                story.split = true;
-                Box::new(story)
-            },
+            name: "Annotated added line",
+            make: || Box::new(Example::new(Format::Diff(&[REVIEW]))),
+        },
+        Story {
+            group: GROUP,
+            name: "Annotated deleted line",
+            make: || Box::new(Example::new(Format::Diff(&[DELETED]))),
+        },
+        Story {
+            group: GROUP,
+            name: "Both sides annotated",
+            make: || Box::new(Example::new(Format::Diff(&[DELETED, REVIEW]))),
         },
         Story {
             group: GROUP,
@@ -118,6 +124,7 @@ pub(super) fn stories() -> Vec<Story> {
 }
 
 enum Format {
+    Diff(&'static [Target]),
     Walkthrough,
     Brief,
     Diagram,
@@ -134,10 +141,8 @@ struct Turn {
 
 struct Example {
     format: Format,
-    dismissed: bool,
-    split: bool,
+    view: View,
     diagrams: diagrams::Views,
-    target: Target,
     conversations: std::collections::HashMap<Target, Conversation>,
     review: review::Review,
 }
@@ -168,7 +173,65 @@ const REVIEW: Target = Target {
     line: 43,
 };
 
+const DELETED: Target = Target {
+    side: Side::Deleted,
+    line: 43,
+};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Agent,
+    GitHub,
+    GitLab,
+}
+
+#[derive(Default)]
+struct View {
+    split: bool,
+    reveal: Option<Target>,
+    highlighted: Option<Target>,
+}
+
+impl View {
+    fn header(&mut self, ui: &mut Ui, source: Source, target: Target, start: u8) {
+        let (icon, name, kind) = match source {
+            Source::Agent => ("sparkle", "Agent", "Annotation"),
+            Source::GitHub => ("github-logo", "GitHub", "Review"),
+            Source::GitLab => ("gitlab-logo", "GitLab", "Review"),
+        };
+        ui.label(icon_label(ui, icon, name, ui.visuals().strong_text_color()));
+        ui.label(kind);
+        self.line_label(ui, target, start);
+    }
+
+    fn line_label(&mut self, ui: &mut Ui, target: Target, start: u8) {
+        let number = target.line;
+        let (label, color) = match (target.side, number) {
+            (Side::Deleted, 42 | 43) => (format!("Deleted line {number}"), red(ui)),
+            (Side::Added, 42 | 43) if start < number => {
+                (format!("Added lines {start}–{number}"), green(ui))
+            }
+            (Side::Added, 42 | 43) => (format!("Added line {number}"), green(ui)),
+            (Side::Deleted, _) => (format!("Original line {number}"), accent(ui)),
+            (Side::Added, _) => (format!("Line {number}"), accent(ui)),
+        };
+        let label = RichText::new(label).color(color).strong();
+        if target.side == Side::Deleted {
+            if ui
+                .link(label.underline())
+                .on_hover_text("Show original line in Split")
+                .clicked()
+            {
+                self.reveal = Some(target);
+            }
+        } else {
+            ui.label(label);
+        }
+    }
+}
+
 struct Conversation {
+    dismissed: bool,
     collapsed: bool,
     model: &'static str,
     turns: Vec<Turn>,
@@ -179,10 +242,8 @@ impl Example {
     fn new(format: Format) -> Self {
         Self {
             format,
-            dismissed: false,
-            split: false,
+            view: View::default(),
             diagrams: diagrams::Views::default(),
-            target: REVIEW,
             conversations: std::collections::HashMap::new(),
             review: review::Review::default(),
         }
@@ -192,6 +253,7 @@ impl Example {
 impl Default for Conversation {
     fn default() -> Self {
         Self {
+            dismissed: false,
             collapsed: false,
             model: MODELS[0],
             turns: Vec::new(),
@@ -290,6 +352,7 @@ fn composer<R>(
 
 impl StoryState for Example {
     fn ui(&mut self, ui: &mut Ui) {
+        let jump = self.view.reveal.take();
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -305,66 +368,86 @@ impl StoryState for Example {
                 ui.horizontal_wrapped(|ui| {
                     ui.monospace("src/cache.rs");
                     ui.separator();
-                    ui.selectable_value(&mut self.split, false, "Unified");
-                    ui.selectable_value(&mut self.split, true, "Split");
-                    if self.split && !matches!(self.format, Format::Upstream) {
-                        ui.label("Click a changed line to explain it");
-                    } else {
-                        ui.label("Local preview");
+                    if ui
+                        .selectable_value(&mut self.view.split, false, "Unified")
+                        .clicked()
+                    {
+                        self.view.highlighted = None;
                     }
+                    ui.selectable_value(&mut self.view.split, true, "Split");
+                    ui.label("Local preview");
                 });
                 ui.separator();
                 let upstream = matches!(self.format, Format::Upstream);
                 if upstream {
-                    self.review.toolbar(ui);
+                    self.review.toolbar(ui, &mut self.view);
                 }
-                if self.split {
+                if self.view.split {
                     ui.columns(2, |cols| {
-                        cols[0].colored_label(red(&cols[0]), "− Original · Deleted");
-                        cols[1].colored_label(green(&cols[1]), "+ Review · Added");
+                        cols[0].colored_label(red(&cols[0]), "− Original");
+                        cols[1].colored_label(green(&cols[1]), "+ Review");
                     });
                 }
-                let start = if matches!(self.format, Format::Brief) {
-                    43
-                } else {
-                    42
+                let targets: &[Target] = match self.format {
+                    Format::Diff(targets) => targets,
+                    Format::Upstream => &[],
+                    _ => &[REVIEW],
                 };
-                for (number, code) in SOURCE {
-                    let active = !self.dismissed && (start..=43).contains(&number);
-                    if self.split {
-                        self.split_row(ui, number, code);
+                let start = match self.format {
+                    Format::Brief | Format::Diff(_) => 43,
+                    _ => 42,
+                };
+                for (line, code) in SOURCE {
+                    let added = Target {
+                        side: Side::Added,
+                        line,
+                    };
+                    if self.view.split {
+                        self.split_row(ui, line, code, jump);
                     } else {
-                        let highlight = if upstream {
-                            matches!(number, 43 | 46)
+                        let active = if upstream {
+                            matches!(line, 43 | 46)
                         } else {
-                            active
+                            targets.contains(&REVIEW)
+                                && (start..=43).contains(&line)
+                                && !self.conversations.get(&REVIEW).is_some_and(|c| c.dismissed)
                         };
-                        let row = code_line(ui, number, code, highlight.then(|| accent(ui)));
+                        let color = if line == 46 { accent(ui) } else { green(ui) };
+                        let row = code_line(ui, line, code, active.then_some(color));
                         if upstream {
-                            self.review.line(
-                                ui,
-                                row,
-                                Target {
-                                    side: Side::Added,
-                                    line: number,
-                                },
-                            );
+                            self.review.line(ui, row, added);
                         }
                     }
-                    self.show_threads(ui, number, start);
+                    // The two revisions share a row in this fixture. Keep both threads
+                    // anchored there even when the original source is hidden.
+                    if upstream {
+                        for side in [Side::Deleted, Side::Added] {
+                            self.review
+                                .show_line(ui, Target { side, line }, &mut self.view);
+                        }
+                    }
+                    for &target in targets {
+                        if target.line == line {
+                            ui.push_id(target, |ui| self.annotation(ui, target, start));
+                        }
+                    }
+                }
+                if let Some(target) = self.view.reveal {
+                    self.view.split = true;
+                    self.view.highlighted = Some(target);
+                    ui.ctx().request_repaint();
                 }
             });
     }
 }
 
 impl Example {
-    fn split_row(&mut self, ui: &mut Ui, number: u8, code: &str) {
+    fn split_row(&mut self, ui: &mut Ui, number: u8, code: &str, jump: Option<Target>) {
         let before = match number {
             42 => "    if let Some(t) = self.remove(&id) {",
             43 => "        return t;",
             _ => code,
         };
-        let explainable = before != code && !matches!(self.format, Format::Upstream);
         ui.columns(2, |cols| {
             for (col, (side, text)) in cols
                 .iter_mut()
@@ -376,55 +459,19 @@ impl Example {
                 if matches!(self.format, Format::Upstream) {
                     self.review.line(col, row, target);
                 }
-                if explainable {
-                    let response = col
-                        .interact(row, col.scope_id().with(target), egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(match side {
-                            Side::Deleted => "Explain deleted line",
-                            Side::Added => "Explain added line",
-                        });
-                    if response.clicked() {
-                        self.target = target;
-                        self.dismissed = false;
-                    }
-                    if response.hovered() || (!self.dismissed && target == self.target) {
-                        col.painter().rect_stroke(
-                            row,
-                            3,
-                            Stroke::new(1.5, color),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
+                if jump == Some(target) {
+                    col.scroll_to_rect(row, None);
+                }
+                if self.view.highlighted == Some(target) {
+                    col.painter().rect_stroke(
+                        row,
+                        3,
+                        Stroke::new(2., color),
+                        egui::StrokeKind::Inside,
+                    );
                 }
             }
         });
-    }
-
-    fn show_threads(&mut self, ui: &mut Ui, number: u8, start: u8) {
-        if matches!(self.format, Format::Upstream) {
-            if self.split {
-                self.review.show_line(
-                    ui,
-                    Target {
-                        side: Side::Deleted,
-                        line: number,
-                    },
-                );
-            }
-            self.review.show_line(
-                ui,
-                Target {
-                    side: Side::Added,
-                    line: number,
-                },
-            );
-            return;
-        }
-        let target = if self.split { self.target } else { REVIEW };
-        if number == target.line && !self.dismissed {
-            ui.push_id(target, |ui| self.annotation(ui, target, start));
-        }
     }
 }
 
@@ -484,48 +531,33 @@ fn code_line(ui: &mut Ui, number: u8, code: &str, highlight: Option<Color32>) ->
 impl Example {
     fn annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
         let conversation = self.conversations.entry(target).or_default();
-        let color = if self.split {
-            target.side.color(ui)
-        } else {
-            accent(ui)
-        };
+        if conversation.dismissed {
+            return;
+        }
+        let color = target.side.color(ui);
         let frame = card(ui).stroke(Stroke::new(1., color.gamma_multiply(0.65)));
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
             ui.horizontal(|ui| {
-                collapse_button(ui, &mut conversation.collapsed);
-                let anchor = if self.split {
-                    let side = match target.side {
-                        Side::Deleted => "− Deleted",
-                        Side::Added => "+ Added",
-                    };
-                    format!("{side} · Line {}", target.line)
-                } else if start == 43 {
-                    "Line 43".into()
-                } else {
-                    "Lines 42–43".into()
-                };
-                ui.colored_label(color, RichText::new(anchor).strong());
-                let model = icon_label(ui, "sparkle", MODELS[0], ui.visuals().text_color());
-                ui.label(model).on_hover_text("Explanation model");
+                self.view.header(ui, Source::Agent, target, start);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if kit::icon_button(ui, "x", "Dismiss annotation").clicked() {
-                        self.dismissed = true;
+                        conversation.dismissed = true;
+                    }
+                    collapse_button(ui, &mut conversation.collapsed);
+                    if ui.available_width() > 115. {
+                        ui.label(MODELS[0]).on_hover_text("Explanation model");
+                    } else {
+                        ui.label("…").on_hover_text(MODELS[0]);
                     }
                 });
             });
             if conversation.collapsed { return; }
-            match (target.side, target.line) {
-                (Side::Deleted, 42) => {
-                    ui.label("remove takes the tree out of the cache. A second lookup for this ID will miss even if the file hasn’t changed.");
-                }
-                (Side::Deleted, _) => {
+            match target.side {
+                Side::Deleted => {
                     ui.label("The old lookup removed the tree, so this return moves it straight to the caller. There’s no tree left in the cache.");
                 }
-                (Side::Added, 42) => {
-                    ui.label("get borrows the tree instead of removing it. The same cache entry can serve the next lookup.");
-                }
-                (Side::Added, _) => explanation(ui, &self.format, &mut self.diagrams),
+                Side::Added => explanation(ui, &self.format, &mut self.diagrams),
             }
             conversation.show(ui, target);
         });
@@ -589,7 +621,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
             );
         }
         Format::Upstream => {}
-        Format::Brief => {
+        Format::Brief | Format::Diff(_) => {
             ui.colored_label(ui.visuals().strong_text_color(), "Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.");
         }
         Format::Article => {
@@ -673,7 +705,10 @@ mod tests {
         let icon = |name| super::kit::phosphor_icon(name).unwrap().0.to_string();
         click(&mut story, &icon("caret-down"));
         assert!(story.conversations[&REVIEW].collapsed, "header collapses");
-        assert!(!story.dismissed, "collapse keeps the header");
+        assert!(
+            !story.conversations[&REVIEW].dismissed,
+            "collapse keeps the header"
+        );
         click(&mut story, &icon("caret-right"));
         let chat = &story.conversations[&REVIEW];
         assert!(!chat.collapsed, "header expands");
@@ -682,43 +717,44 @@ mod tests {
     }
 
     #[test]
-    fn split_line_clicks_keep_drafts_on_their_own_side() {
-        use super::{Side, Target};
-        let mut story = Example::new(Format::Brief);
-        story.split = true;
+    fn deleted_link_reveals_the_original_without_changing_threads() {
+        use super::DELETED;
+        let mut story = Example::new(Format::Diff(&[DELETED, REVIEW]));
         story.conversations.entry(REVIEW).or_default().draft = "How expensive is clone?".into();
-        click(&mut story, "return t;");
-        let deleted = Target {
-            side: Side::Deleted,
-            line: 43,
-        };
-        assert_eq!(story.target, deleted);
+        click(&mut story, "Deleted line 43");
+        assert!(story.view.split, "deleted link opens split view");
+        assert_eq!(story.view.highlighted, Some(DELETED));
         assert!(
-            story.conversations[&deleted].draft.is_empty(),
-            "original draft must be separate"
+            story.conversations[&DELETED].draft.is_empty(),
+            "draft belongs to added side"
         );
-        click(&mut story, "if let Some(t) = self.remove(&id) {");
-        assert_eq!(
-            story.target,
-            Target {
-                side: Side::Deleted,
-                line: 42
-            }
-        );
-        click(&mut story, "if let Some(t) = self.get(&id) {");
-        assert_eq!(
-            story.target,
-            Target {
-                side: Side::Added,
-                line: 42
-            }
-        );
-        click(&mut story, "return t.clone();");
-        assert_eq!(story.target, REVIEW);
+        click(&mut story, "Unified");
+        assert!(!story.view.split, "unified hides the original code");
         assert_eq!(
             story.conversations[&REVIEW].draft,
             "How expensive is clone?"
         );
+        click(&mut story, "Deleted line 43");
+        assert_eq!(story.view.highlighted, Some(DELETED));
+    }
+
+    #[test]
+    fn source_clicks_leave_the_fixed_annotation_set_alone() {
+        use super::DELETED;
+        for targets in [&[REVIEW][..], &[DELETED], &[DELETED, REVIEW]] {
+            let mut story = Example::new(Format::Diff(targets));
+            click(&mut story, "Split");
+            click(&mut story, "return t;");
+            click(&mut story, "return t.clone();");
+            click(&mut story, "Unified");
+            assert_eq!(story.conversations.len(), targets.len());
+            for target in targets {
+                assert!(
+                    story.conversations.contains_key(target),
+                    "missing {target:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -105,7 +105,7 @@ The **Pull requests** component is an offline Storybook preview. It uses sample 
 
 Use the sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 
-In **Code annotations**, open **Cache walkthrough** to read an explanation with a flowchart and sequence diagram. Each diagram has its own Mermaid source and copy buttons. In **Split review**, click a deleted or added line to see its explanation. Each side and line keeps its own draft, replies and model choice. Collapse an annotation with the caret to keep the conversation and draft. The model picker sits inside the follow-up field.
+In **Code annotations**, open **Cache walkthrough** to read an explanation with a flowchart and sequence diagram. Each diagram has its own Mermaid source and copy buttons. Compare **Annotated added line**, **Annotated deleted line** and **Both sides annotated**. Unified shows the review code and keeps both sides’ annotations. Select **Deleted line 43** to open Split and highlight the original line. Switching views preserves drafts, replies and model choices. Collapse an annotation with the caret to keep the conversation and draft. The model picker sits inside the follow-up field.
 
 **Upstream comments** shows sample GitHub and GitLab threads. In **Pending review**, click a code line or reply to an existing GitHub thread, then choose **Add to review**. Open **Pending** to inspect, discard or submit queued items together. Submissions stay local and reset when switching stories. Linked handles open external profile pages.
 

@@ -1,7 +1,7 @@
 //! Review fixtures. Replies share the root comment's thread, as on GitHub.
 use super::{
-    REVIEW, Readiness, Side, Target, accent, card, collapse_button, composer, green, icon_label,
-    kit, primary,
+    REVIEW, Readiness, Side, Source, Target, View, accent, card, collapse_button, composer, green,
+    icon_label, kit, primary,
 };
 use egui::{Align, Align2, FontId, Layout, Rect, Ui, vec2};
 use std::collections::HashMap;
@@ -44,15 +44,9 @@ impl Author {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Provider {
-    GitHub,
-    GitLab,
-}
-
 struct Thread {
     target: Target,
-    provider: Provider,
+    provider: Source,
     author: Author,
     body: &'static str,
     replies: &'static [(Author, &'static str)],
@@ -62,7 +56,7 @@ struct Thread {
 }
 
 impl Thread {
-    fn new(target: Target, provider: Provider, author: Author, body: &'static str) -> Self {
+    fn new(target: Target, provider: Source, author: Author, body: &'static str) -> Self {
         Self {
             target,
             provider,
@@ -75,19 +69,14 @@ impl Thread {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui, posts: &mut Vec<Post>) {
+    fn show(&mut self, ui: &mut Ui, posts: &mut Vec<Post>, view: &mut View) {
         card(ui).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 7.;
             ui.horizontal(|ui| {
-                collapse_button(ui, &mut self.collapsed);
-                let (logo, name) = match self.provider {
-                    Provider::GitHub => ("github-logo", "GitHub"),
-                    Provider::GitLab => ("gitlab-logo", "GitLab"),
-                };
-                ui.label(icon_label(ui, logo, name, ui.visuals().strong_text_color()));
+                view.header(ui, self.provider, self.target, self.target.line);
                 self.author.show(ui);
-                ui.label(anchor(self.target));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    collapse_button(ui, &mut self.collapsed);
                     let (icon, label) = if self.resolved {
                         ("arrow-counter-clockwise", "Reopen")
                     } else {
@@ -120,7 +109,7 @@ impl Thread {
                     .iter()
                     .filter(|p| p.kind == Kind::Reply && p.target == self.target)
                 {
-                    post.show(ui);
+                    post.show(ui, view);
                 }
                 if !self.resolved {
                     let action = editor(ui, &mut self.draft, self.provider, Kind::Reply);
@@ -136,14 +125,6 @@ impl Thread {
             });
         });
     }
-}
-
-fn anchor(target: Target) -> String {
-    let side = match target.side {
-        Side::Deleted => "Original",
-        Side::Added => "Review",
-    };
-    format!("{side} · Line {}", target.line)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -165,12 +146,12 @@ struct Post {
 }
 
 impl Post {
-    fn show(&self, ui: &mut Ui) {
+    fn show(&self, ui: &mut Ui, view: &mut View) {
         ui.horizontal(|ui| {
-            ui.strong("You");
             if self.kind == Kind::Comment {
-                ui.label(anchor(self.target));
+                view.header(ui, Source::GitHub, self.target, self.target.line);
             }
+            ui.strong("You");
             match self.status {
                 Status::Pending => ui.colored_label(accent(ui), "Pending"),
                 Status::Submitted => ui.colored_label(green(ui), "Submitted locally"),
@@ -180,14 +161,14 @@ impl Post {
     }
 }
 
-fn editor(ui: &mut Ui, draft: &mut String, provider: Provider, kind: Kind) -> Option<Status> {
+fn editor(ui: &mut Ui, draft: &mut String, provider: Source, kind: Kind) -> Option<Status> {
     let (hint, single) = match kind {
         Kind::Comment => ("Leave a review comment…", "Comment now"),
         Kind::Reply => ("Reply to this thread…", "Reply now"),
     };
     composer(ui, draft, hint, |ui, ready| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if provider == Provider::GitHub && primary(ui, "plus", "Add to review", ready) {
+            if provider == Source::GitHub && primary(ui, "plus", "Add to review", ready) {
                 return Some(Status::Pending);
             }
             if ui
@@ -213,7 +194,7 @@ impl Default for Review {
     fn default() -> Self {
         let mut thread = Thread::new(
             REVIEW,
-            Provider::GitHub,
+            Source::GitHub,
             OCTO,
             "Is this a deep copy? What does cloning cost on large files?",
         );
@@ -231,14 +212,14 @@ impl Default for Review {
             threads: vec![
                 Thread::new(
                     ORIGINAL,
-                    Provider::GitHub,
+                    Source::GitHub,
                     HUBOT,
                     "Does removing the entry mean every second lookup has to parse the same file again?",
                 ),
                 thread,
                 Thread::new(
                     INSERT,
-                    Provider::GitLab,
+                    Source::GitLab,
                     SAM,
                     "Could we share the parsed tree instead of cloning it again on insert?",
                 ),
@@ -255,7 +236,7 @@ impl Review {
         let mut review = Self::default();
         review
             .threads
-            .retain(|thread| thread.provider == Provider::GitHub);
+            .retain(|thread| thread.provider == Source::GitHub);
         review.posts = vec![
             Post {
                 target: REVIEW,
@@ -288,7 +269,7 @@ impl Review {
         self.preview = false;
     }
 
-    pub(super) fn toolbar(&mut self, ui: &mut Ui) {
+    pub(super) fn toolbar(&mut self, ui: &mut Ui, view: &mut View) {
         let count = self.pending();
         ui.horizontal_wrapped(|ui| {
             ui.label(icon_label(
@@ -330,7 +311,7 @@ impl Review {
                 let mut keep = true;
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.colored_label(accent(ui), anchor(post.target));
+                    view.line_label(ui, post.target, post.target.line);
                     ui.label(if post.kind == Kind::Reply {
                         "Reply"
                     } else {
@@ -367,10 +348,10 @@ impl Review {
         }
     }
 
-    pub(super) fn show_line(&mut self, ui: &mut Ui, target: Target) {
+    pub(super) fn show_line(&mut self, ui: &mut Ui, target: Target, view: &mut View) {
         ui.push_id(target, |ui| {
             for thread in self.threads.iter_mut().filter(|t| t.target == target) {
-                ui.push_id("upstream", |ui| thread.show(ui, &mut self.posts));
+                ui.push_id("upstream", |ui| thread.show(ui, &mut self.posts, view));
             }
             for post in self
                 .posts
@@ -379,20 +360,19 @@ impl Review {
             {
                 card(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    post.show(ui);
+                    post.show(ui, view);
                 });
             }
             if let Some(draft) = self.drafts.get_mut(&target) {
                 let mut close = false;
                 card(ui).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.strong("GitHub");
-                        ui.label(anchor(target));
+                        view.header(ui, Source::GitHub, target, target.line);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = kit::icon_button(ui, "x", "Cancel comment").clicked();
                         });
                     });
-                    if let Some(status) = editor(ui, draft, Provider::GitHub, Kind::Comment) {
+                    if let Some(status) = editor(ui, draft, Source::GitHub, Kind::Comment) {
                         self.posts.push(Post {
                             target,
                             kind: Kind::Comment,
@@ -413,7 +393,7 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::super::{Example, Format, Side, Target, tests::click};
-    use super::{REVIEW, Status};
+    use super::{ORIGINAL, Status};
 
     #[test]
     fn batch_includes_replies_and_line_comments_but_leaves_drafts_alone() {
@@ -435,11 +415,15 @@ mod tests {
             .review
             .threads
             .iter_mut()
-            .find(|t| t.target == REVIEW)
+            .find(|t| t.target == ORIGINAL)
             .unwrap();
         root.draft = "Good point.".into();
         click(&mut example, "Add to review");
         assert_eq!(example.review.pending(), 2);
+        assert_eq!(example.review.posts[1].target, ORIGINAL);
+        click(&mut example, "Deleted line 42");
+        assert_eq!(example.view.highlighted, Some(ORIGINAL));
+        click(&mut example, "Unified");
         example.review.drafts.insert(line, "Unfinished".into());
         click(&mut example, "Pending (2)");
         click(&mut example, "Submit review (2)");
