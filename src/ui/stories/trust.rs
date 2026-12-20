@@ -15,7 +15,7 @@ pub(super) fn stories() -> Vec<Story> {
                 let mut logs = crate::ui::logs::Logs::default();
                 logs.visible = true;
                 logs.push("Finding Podman or Docker…");
-                logs.push("Install Podman or Docker Desktop to enable Rust analysis.");
+                logs.push("Install Podman or Docker Desktop to enable container analysis.");
                 Box::new(logs)
             },
         },

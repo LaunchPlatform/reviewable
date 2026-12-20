@@ -8,7 +8,7 @@ Makes code review so enjoyable, you'll beg for more.
 
 ## Features
 
-- **View only by default.** Browse files and diffs without starting language servers or system Git. [Choose optional Rust analysis in rootless Podman or Docker, or explicitly run a host provider](docs/isolated-analysis.md).
+- **View only by default.** Browse files and diffs without starting language servers or system Git. [Choose optional Rust or Swift analysis in rootless Podman or Docker, or explicitly run a host provider](docs/isolated-analysis.md).
 - **Call path to here.** A diagram of how the code reached this function, from the names in the tree.
 - **Jump to the call.** Click a path and land on the line that called it.
 - **Zen mode.** Vim-like keys and a nav map. H, J, K, and L move through the changes.

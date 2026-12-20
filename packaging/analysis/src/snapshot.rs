@@ -2,10 +2,31 @@ const MAX_INPUT: usize = 32 * 1024 * 1024;
 
 const ROOTS: [&str; 4] = ["src/lib.rs", "src/main.rs", "lib.rs", "main.rs"];
 
-fn valid_path(path: &str) -> bool {
-    std::path::Path::new(path)
+pub(crate) fn swift_source(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    std::path::Path::new(name)
         .extension()
-        .is_some_and(|ext| ext == "rs")
+        .is_some_and(|ext| ext == "swift")
+        && name != "Package.swift"
+        && !name.starts_with("Package@swift-")
+}
+
+pub(super) fn snapshot_kind(files: &[(String, String)]) -> super::AnalyzerKind {
+    if files.first().is_some_and(|(path, _)| swift_source(path)) {
+        super::AnalyzerKind::Swift
+    } else {
+        super::AnalyzerKind::Rust
+    }
+}
+
+fn valid_path(path: &str, kind: super::AnalyzerKind) -> bool {
+    let source = match kind {
+        super::AnalyzerKind::Swift => swift_source(path),
+        super::AnalyzerKind::Rust => std::path::Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext == "rs"),
+    };
+    source
         && path.len() <= 1024
         && !path.contains(['\\', ':', '\0'])
         && path
@@ -14,6 +35,7 @@ fn valid_path(path: &str) -> bool {
 }
 
 fn valid_snapshot(files: &[(String, String)]) -> bool {
+    let kind = snapshot_kind(files);
     let mut seen = HashSet::new();
     let mut remaining = MAX_INPUT;
     files.len() <= 4096
@@ -22,9 +44,9 @@ fn valid_snapshot(files: &[(String, String)]) -> bool {
                 return false;
             };
             remaining = left;
-            valid_path(path) && seen.insert(path.as_str())
+            valid_path(path, kind) && seen.insert(path.as_str())
         })
-        && ROOTS.iter().any(|root| seen.contains(root))
+        && (kind == super::AnalyzerKind::Swift || ROOTS.iter().any(|root| seen.contains(root)))
 }
 
 #[cfg(any(test, feature = "analysis-worker"))]
@@ -38,7 +60,7 @@ fn limits_enforced(memory: &str, pids: &str, cpu: &str) -> bool {
 }
 
 #[cfg(feature = "analysis-worker")]
-fn stage(root: &std::path::Path, files: &[(String, String)]) -> std::io::Result<()> {
+pub(super) fn stage(root: &std::path::Path, files: &[(String, String)]) -> std::io::Result<()> {
     use std::fmt::Write as _;
     use std::fs;
     use std::io;
@@ -50,6 +72,9 @@ fn stage(root: &std::path::Path, files: &[(String, String)]) -> std::io::Result<
                 .ok_or_else(|| io::Error::other("missing parent"))?,
         )?;
         fs::write(dest, text)?;
+    }
+    if snapshot_kind(files) == super::AnalyzerKind::Swift {
+        return swift_database(root, files);
     }
     // Only known literal paths enter the manifest. No package config,
     // dependencies, build scripts or toolchain overrides from the repository.
@@ -66,6 +91,35 @@ fn stage(root: &std::path::Path, files: &[(String, String)]) -> std::io::Result<
     }
     fs::write(root.join("Cargo.toml"), manifest)?;
     Ok(())
+}
+
+// SourceKit reads an argument array, never shell text. Absolute paths keep
+// filenames from becoming flags or response files. Bound the expanded database.
+#[cfg(feature = "analysis-worker")]
+fn swift_database(root: &std::path::Path, files: &[(String, String)]) -> std::io::Result<()> {
+    use std::io;
+    let mut args = vec![
+        std::path::PathBuf::from("/usr/bin/swiftc"),
+        "-module-name".into(),
+        "Reviewable".into(),
+        "-typecheck".into(),
+    ];
+    args.extend(files.iter().map(|(name, _)| root.join(name)));
+    let mut db = vec![b'['];
+    for file in &args[4..] {
+        if db.len() > 1 {
+            db.push(b',');
+        }
+        serde_json::to_writer(
+            &mut db,
+            &serde_json::json!({"file":file,"directory":root,"arguments":args}),
+        )?;
+        if db.len() > MAX_INPUT / 2 {
+            return Err(io::Error::other("Swift compilation database too large"));
+        }
+    }
+    db.push(b']');
+    std::fs::write(root.join("compile_commands.json"), db)
 }
 
 /// Run the worker protocol inside the dedicated Linux image.
@@ -105,7 +159,11 @@ pub fn worker_main() -> std::io::Result<()> {
     let root = Path::new("/tmp/reviewable-source");
     stage(root, &files)?;
     let links = super::drive(
-        Path::new("/opt/rust/bin/rust-analyzer"),
+        if snapshot_kind(&files) == super::AnalyzerKind::Swift {
+            Path::new("/usr/bin/sourcekit-lsp")
+        } else {
+            Path::new("/opt/rust/bin/rust-analyzer")
+        },
         root,
         &files,
         &queries,

@@ -422,7 +422,7 @@ pub(in crate::ui) fn run_selected_analysis(
         let _ = tx.send(AnalysisUpdate::Progress(progress));
         wake_ui(notify);
     };
-    let outcome = if choice == crate::analysis::TrustChoice::IsolatedRust {
+    let outcome = if choice.isolated() {
         provider.run_isolated(cancel, &|line| {
             let _ = tx.send(AnalysisUpdate::Log(line.to_owned()));
             wake_ui(notify);
@@ -1077,7 +1077,7 @@ impl crate::ui::ReviewApp {
         if session.trust == TrustChoice::Ask && prefs.lsp_trust == crate::settings::TrustPolicy::Ask
         {
             if prefs.lsp_mode == crate::settings::LspMode::Container
-                && session.index.has_rust_sources()
+                && (session.index.has_rust_sources() || session.index.swift_sources_available())
                 && let Some(ctx) = self.repaint_ctx.get()
             {
                 self.installation_probe = crate::ui::worker::Worker::start(
@@ -1307,15 +1307,11 @@ impl crate::ui::ReviewApp {
         let Some(first) = choice.provider() else {
             return;
         };
-        if !crate::analysis::providers::Provider::eligible(
-            first,
-            &session.index,
-            session.swift_build_description,
-        ) {
+        if !choice.eligible(&session.index, session.swift_build_description) {
             return;
         }
         let index = Arc::clone(&session.index);
-        let initial = if choice == crate::analysis::TrustChoice::IsolatedRust {
+        let initial = if choice.isolated() {
             "Finding Podman or Docker…".to_owned()
         } else {
             format!("Finding {}…", first.server())

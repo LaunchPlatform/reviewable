@@ -484,7 +484,8 @@ impl super::ReviewApp {
                         crate::analysis::TrustChoice::Pending
                         | crate::analysis::TrustChoice::HostRust
                         | crate::analysis::TrustChoice::HostSwift
-                        | crate::analysis::TrustChoice::IsolatedRust => {
+                        | crate::analysis::TrustChoice::IsolatedRust
+                        | crate::analysis::TrustChoice::IsolatedSwift => {
                             if ui
                                 .small_button(super::trust::USE_SYNTAX_ONLY)
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)

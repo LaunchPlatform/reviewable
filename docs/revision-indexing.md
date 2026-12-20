@@ -103,7 +103,7 @@ resolution and the UI consume those facts for any snapshot without starting
 a server. Rust adds a module walk, receiver types and enum qualification.
 Swift and Rust can request semantic enrichment of the current index.
 
-A host grant permits one provider to run on this index. The optional [Docker worker](isolated-analysis.md) uses only the indexed Rust snapshot.
+A host grant permits one provider to run on this index. The optional [container worker](isolated-analysis.md) uses the indexed Rust or Swift snapshot.
 The host provider worker checks indexed sources for its language and known build
 inputs such as Cargo.lock and Package.resolved against the checkout before
 and after a successful run. Tracked language inputs under skipped directories
@@ -112,10 +112,10 @@ files in skipped directories, external dependencies and transitive build
 state remain outside this check. Only a unique indexed declaration matching the
 target path, name and line can receive a link. Same-line overloads may
 remain unresolved. A missing, incompatible, cancelled or untrusted
-provider leaves syntax available. Rust and Swift require separate consent.
+provider leaves syntax available. One trust choice authorizes the selected provider for this snapshot.
 Each publication replaces the provider's own links, including empty results.
 The session generation, root, active revision and trust guard installation.
-Switching to View only cancels analysis and clears semantic links, the
+Switching to Syntax parse only cancels analysis and clears semantic links, the
 current cursor target and transient hover actions. A pending refresh cannot
 restore a trust grant revoked while the repository was opening.
 The original pane uses syntax. Reviewable does not prepare or execute a

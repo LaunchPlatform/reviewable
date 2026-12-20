@@ -189,6 +189,15 @@ fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
             "missing process isolation",
             "Worker refused to read sources. Verify cgroup v2 CPU, memory and PID limits, seccomp and no-new-privileges.",
         ),
+        ("swift compilation database too large", "Swift snapshot exceeds the compilation database limit. Try a smaller project."),
+        ("seccomp.json", "The runtime could not use the temporary seccomp.json. Check that Podman Machine can read the Windows temporary directory."),
+        ("memory.swap.max", "The Linux runtime cannot apply the required memory and swap limit."),
+        ("cpu.max", "The Linux runtime cannot apply the CPU quota. Check cgroup v2 delegation."),
+        ("pids.max", "The Linux runtime cannot apply the process limit. Check cgroup v2 delegation."),
+        ("memory.max", "The Linux runtime cannot apply the memory limit. Check cgroup v2 delegation."),
+        ("setrlimit", "The runtime could not set the worker's file or core limits."),
+        ("failed to mount", "The runtime could not mount the required worker filesystems."),
+        ("executable file not found", "Worker executable missing. Check your custom Containerfile and image entrypoint."),
         ("opening seccomp profile", "The CLI could not read the temporary seccomp file."),
         ("compacting json for seccomp", "Docker could not parse the seccomp profile JSON."),
         ("seccomp is not enabled", "The Linux engine needs kernel seccomp support."),
@@ -209,6 +218,8 @@ fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
         ("failed to download","Could not download a build dependency."),
         ("could not resolve","Check DNS access for image builds."),
         ("too many requests","The registry rate limit was reached."),
+        ("oci runtime", "The OCI runtime failed to run the worker. Check the engine's runtime logs."),
+        ("crun:", "Podman's crun runtime could not run the worker."),
         ("seccomp", "The CLI reported a seccomp error. Verify custom profiles are supported on this Linux engine."),
     ]
     .into_iter()
@@ -271,6 +282,11 @@ fn exchange(
             Ok(Some(status)) if status.success() => break,
             Ok(Some(status)) => {
                 log(&format!("Container CLI returned {status}."));
+                if status.code() == Some(125) {
+                    log(
+                        "Exit 125 indicates a container engine error. Check the local engine or Podman machine logs.",
+                    );
+                }
                 if let Ok(Some(hint)) = errors.recv_timeout(Duration::from_millis(200)) {
                     log(hint);
                 }
@@ -293,6 +309,61 @@ fn exchange(
     reader.join().ok()?
 }
 
+fn failed_before_start(
+    runtime: &Runtime,
+    id: &str,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> bool {
+    let Some(bytes) = exchange(
+        runtime
+            .command()
+            .args(["container", "inspect", "--format", "{{json .State}}", id]),
+        vec![],
+        16384,
+        5,
+        cancel,
+        log,
+    ) else {
+        return false;
+    };
+    report_state(&bytes, log)
+}
+
+fn report_state(bytes: &[u8], log: &dyn Fn(&str)) -> bool {
+    let Ok(state) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    // Never display arbitrary engine output, which can include source text.
+    if let Some(hint) = state["Error"]
+        .as_str()
+        .and_then(|s| diagnostic(s.as_bytes()))
+    {
+        log(hint);
+    }
+    if state["OOMKilled"] == true {
+        log("Worker exceeded its memory limit.");
+    } else {
+        match state["Status"].as_str() {
+            Some("created" | "configured" | "initialized") => {
+                log("The engine created the container but could not start the worker.");
+                return state["Running"] == false
+                    && state["StartedAt"]
+                        .as_str()
+                        .is_some_and(|time| time.starts_with("0001-01-01T00:00:00"));
+            }
+            Some("running") => log("The worker was still running when the CLI stopped."),
+            Some("exited" | "stopped") => {
+                if let Some(code) = state["ExitCode"].as_i64() {
+                    log(&format!("Worker container exited with code {code}."));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn analyze(
     files: &[(String, String)],
     queries: &[AnalysisQuery],
@@ -301,11 +372,42 @@ fn analyze(
 ) -> Result<Vec<SemanticLink>, &'static str> {
     if !valid_snapshot(files) {
         return Err(
-            "Expected a single Rust crate with lib.rs or main.rs and at most 32 MiB of source.",
+            "Expected Swift sources or a Rust crate with lib.rs or main.rs, at most 4096 files and 32 MiB.",
         );
     }
-    let runtime = runtime::discover(cancel, log)?;
-    let image = image::ensure(&runtime, cancel, log)?;
+    let input = serde_json::to_vec(&(files, queries)).map_err(|_| "Cannot encode snapshot.")?;
+    if input.len() > MAX_INPUT {
+        return Err("Encoded snapshot exceeds 32 MiB.");
+    }
+    let runtime = runtime::discover(Engine::Podman, cancel, log)?;
+    let kind = snapshot_kind(files);
+    let bytes = match launch(&runtime, kind, input, cancel, log)? {
+        Some(bytes) => bytes,
+        None if runtime.engine == Engine::Podman && !cancel.load(Ordering::Relaxed) => {
+            log(
+                "Podman could not start the worker. Checking local Docker with the same isolation requirements.",
+            );
+            let docker = runtime::discover(Engine::Docker, cancel, log)?;
+            let retry =
+                serde_json::to_vec(&(files, queries)).map_err(|_| "Cannot encode snapshot.")?;
+            launch(&docker, kind, retry, cancel, log)?
+                .ok_or("Docker could not start the worker.")?
+        }
+        None => return Err("Could not start the worker. See Logs for details."),
+    };
+    validated(&bytes, files, queries).ok_or("Container engine returned invalid analysis results.")
+}
+
+// None permits one alternate container engine only after confirmed pre-start
+// failure and successful removal. Never replay a running or exited worker.
+fn launch(
+    runtime: &Runtime,
+    kind: super::AnalyzerKind,
+    input: Vec<u8>,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> Result<Option<Vec<u8>>, &'static str> {
+    let image = image::ensure(runtime, kind, cancel, log)?;
     let temp = tempfile::tempdir().map_err(|_| "Cannot create seccomp directory.")?;
     let profile = temp.path().join("seccomp.json");
     std::fs::write(
@@ -314,10 +416,6 @@ fn analyze(
     )
     .map_err(|_| "Cannot install seccomp profile.")?;
     log("Creating read-only worker with seccomp, resource limits and no network.");
-    let input = serde_json::to_vec(&(files, queries)).map_err(|_| "Cannot encode snapshot.")?;
-    if input.len() > MAX_INPUT {
-        return Err("Encoded snapshot exceeds 32 MiB.");
-    }
     // Finish creation even on cancellation so we get the ID for cleanup.
     let cleanup = AtomicBool::new(false);
     let id = exchange(
@@ -334,7 +432,7 @@ fn analyze(
     if !digest(id) {
         return Err("Container engine returned an invalid container ID.");
     }
-    log("Analyzing Rust sources offline.");
+    log(&format!("Starting the offline {kind:?} worker…"));
     let output = exchange(
         runtime.command().args(["start", "-ai", id]),
         input,
@@ -343,6 +441,9 @@ fn analyze(
         cancel,
         log,
     );
+    let never_started = output.is_none()
+        && !cancel.load(Ordering::Relaxed)
+        && failed_before_start(runtime, id, cancel, log);
     exchange(
         runtime.command().args(["rm", "--force", "--volumes", id]),
         Vec::new(),
@@ -352,9 +453,10 @@ fn analyze(
         log,
     )
     .ok_or("Could not confirm container cleanup. Check stopped containers.")?;
-    let bytes =
-        output.ok_or("Worker failed or timed out. Check cgroup v2, seccomp and worker image.")?;
-    validated(&bytes, files, queries).ok_or("Container engine returned invalid analysis results.")
+    if output.is_none() && !never_started {
+        return Err("Worker did not return results. See Logs for engine and worker details.");
+    }
+    Ok(output)
 }
 
 pub(super) fn run(
@@ -444,6 +546,50 @@ mod tests {
     }
 
     #[test]
+    fn swift_snapshot_rejects_manifests_and_mixed_files() {
+        let mut files = vec![("Sources/main.swift".into(), String::new())];
+        assert!(valid_snapshot(&files));
+        files.push((String::new(), String::new()));
+        for name in [
+            "Package.swift",
+            "sub/Package@swift-6.1.swift",
+            "../bad.swift",
+            "compile_commands.json",
+            "src/lib.rs",
+            ".swiftpm/file.swift",
+        ] {
+            files[1].0 = name.to_owned();
+            assert!(!valid_snapshot(&files), "{name}");
+        }
+    }
+
+    #[cfg(feature = "analysis-worker")]
+    #[test]
+    fn swift_database_treats_filenames_as_literal_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let files = vec![
+            ("-flag.swift".into(), String::new()),
+            ("Source/@a b.swift".into(), String::new()),
+        ];
+        stage(&root, &files).unwrap();
+        let db: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join("compile_commands.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            db[0]["arguments"][4],
+            serde_json::json!(root.join("-flag.swift"))
+        );
+        assert_eq!(
+            db[1]["arguments"][5],
+            serde_json::json!(root.join("Source/@a b.swift"))
+        );
+        assert!(db[0].get("command").is_none());
+        assert!(!root.join("Package.swift").exists());
+        assert!(!root.join("Cargo.toml").exists());
+    }
+
+    #[test]
     fn output_must_match_query_and_snapshot() {
         let (files, queries) = fixture();
         let mut link = SemanticLink {
@@ -509,6 +655,47 @@ mod tests {
         assert_eq!(
             cmd.get_args().collect::<Vec<_>>(),
             ["--connection", "podman-machine-default"]
+        );
+    }
+
+    #[test]
+    fn alternate_engine_requires_confirmed_pre_start_failure() {
+        let mut state = serde_json::json!({"Status":"configured","Running":false,"StartedAt":"0001-01-01T00:00:00Z","Error":"crun: private-path"});
+        let check = |s: &serde_json::Value| {
+            report_state(&serde_json::to_vec(s).unwrap(), &|msg| {
+                assert!(!msg.contains("private-path"));
+            })
+        };
+        assert!(check(&state));
+        for status in ["exited", "running", "stopped", "unknown"] {
+            state["Status"] = status.into();
+            assert!(!check(&state));
+        }
+        state["Status"] = "created".into();
+        state["StartedAt"] = "2026-01-01T00:00:00Z".into();
+        assert!(!check(&state));
+        assert!(!report_state(b"unrecognized", &|_| {}));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_exit_125_explains_start_failure_without_leaking_stderr() {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "echo 'Error: crun: private-path: OCI runtime error' >&2; exit 125",
+        ]);
+        assert!(
+            exchange(&mut cmd, vec![], 128, 5, &AtomicBool::new(false), &|msg| {
+                lines.borrow_mut().push(msg.to_owned());
+            })
+            .is_none()
+        );
+        let log = lines.into_inner().join(" ");
+        assert!(
+            log.contains("125") && log.contains("OCI runtime") && !log.contains("private-path"),
+            "{log}"
         );
     }
 

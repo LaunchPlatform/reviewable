@@ -149,7 +149,17 @@ impl Provider {
             .collect()
     }
 
-    pub(crate) fn run_isolated(&self, cancel: &AtomicBool, log: &dyn Fn(&str)) -> AnalysisOutcome {
+    pub(crate) fn run_isolated(
+        mut self,
+        cancel: &AtomicBool,
+        log: &dyn Fn(&str),
+    ) -> AnalysisOutcome {
+        if self.kind == AnalyzerKind::Swift {
+            self.files
+                .retain(|(path, _)| super::isolated::swift_source(path));
+            self.queries
+                .retain(|q| super::isolated::swift_source(&q.file));
+        }
         super::isolated::run(&self.files, &self.queries, cancel, log)
     }
 

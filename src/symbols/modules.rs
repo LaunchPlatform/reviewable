@@ -234,6 +234,12 @@ impl super::SymbolIndex {
             .collect()
     }
 
+    pub(crate) fn swift_sources_available(&self) -> bool {
+        self.files.iter().any(|file| {
+            file.grammar == "swift" && crate::analysis::isolated::swift_source(&file.path)
+        })
+    }
+
     pub(crate) fn swift_sources(&self) -> Vec<(String, String)> {
         self.files
             .iter()

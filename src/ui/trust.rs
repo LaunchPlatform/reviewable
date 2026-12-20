@@ -19,7 +19,7 @@ pub(in crate::ui) enum SwiftPackage {
 
 pub(in crate::ui) use crate::analysis::providers::SwiftBuildDescription;
 
-pub(in crate::ui) const BANNER_TITLE: &str = "Container mode · Rust in Podman or Docker";
+pub(in crate::ui) const BANNER_TITLE: &str = "Container mode · Rust or Swift in Podman or Docker";
 pub(in crate::ui) const TRUST_PROJECT: &str = "Analysis…";
 pub(in crate::ui) const SYNTAX_ONLY: &str = "Syntax parse only";
 pub(in crate::ui) const USE_SYNTAX_ONLY: &str = "Syntax parse only";
@@ -63,6 +63,11 @@ pub(in crate::ui) fn show_status(ui: &mut egui::Ui, choice: crate::analysis::Tru
             "Swift on host",
             "Swift tools run with your account permissions.",
         ),
+        TrustChoice::IsolatedSwift => (
+            "shield",
+            "Swift · Container",
+            "SourceKit-LSP uses a synthetic Linux module without project build scripts or plugins.",
+        ),
         TrustChoice::IsolatedRust => (
             "shield",
             "Rust · Container",
@@ -87,16 +92,12 @@ pub(in crate::ui) fn provider_for(
 ) -> Option<TrustChoice> {
     [
         TrustChoice::IsolatedRust,
+        TrustChoice::IsolatedSwift,
         TrustChoice::HostRust,
         TrustChoice::HostSwift,
     ]
     .into_iter()
-    .find(|choice| {
-        mode.allows(*choice)
-            && choice.provider().is_some_and(|kind| {
-                crate::analysis::providers::Provider::eligible(kind, index, swift)
-            })
-    })
+    .find(|choice| mode.allows(*choice) && choice.eligible(index, swift))
 }
 
 pub(in crate::ui) const UNSUPPORTED: &str =
@@ -154,11 +155,25 @@ pub(in crate::ui) fn show(
     event
 }
 
+impl TrustChoice {
+    pub(in crate::ui) fn eligible(
+        self,
+        index: &crate::symbols::SymbolIndex,
+        swift: SwiftBuildDescription,
+    ) -> bool {
+        if self == Self::IsolatedSwift {
+            return index.swift_sources_available();
+        }
+        self.provider()
+            .is_some_and(|kind| crate::analysis::providers::Provider::eligible(kind, index, swift))
+    }
+}
+
 impl crate::settings::LspMode {
     pub(in crate::ui) fn allows(self, choice: TrustChoice) -> bool {
         match choice {
             TrustChoice::Ask | TrustChoice::Syntax | TrustChoice::Pending => true,
-            TrustChoice::IsolatedRust => self == Self::Container,
+            TrustChoice::IsolatedRust | TrustChoice::IsolatedSwift => self == Self::Container,
             TrustChoice::HostRust | TrustChoice::HostSwift => self == Self::Host,
         }
     }
@@ -166,6 +181,25 @@ impl crate::settings::LspMode {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn swift_container_needs_no_project_build_description() {
+        use crate::settings::LspMode;
+        let dir = crate::test_support::TempDir::with_files(
+            "swift-container",
+            &[("App.swift", "func demo() {}")],
+        );
+        let index = crate::symbols::index_repo(&dir);
+        let swift = super::SwiftBuildDescription::Absent;
+        let choice =
+            super::provider_for(LspMode::Container, &index, swift).expect("isolated Swift");
+        assert_eq!(
+            choice.provider(),
+            Some(crate::analysis::AnalyzerKind::Swift)
+        );
+        assert!(!LspMode::Host.allows(choice));
+        assert_eq!(super::provider_for(LspMode::Host, &index, swift), None);
+    }
+
     #[test]
     fn trust_banner_has_a_contrasting_warning_border_in_both_themes() {
         use crate::settings::{LspMode, ThemeChoice, UserSettings};

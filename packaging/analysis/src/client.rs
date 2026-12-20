@@ -74,6 +74,7 @@ where
         rx,
         next: 1,
         quiescent: false,
+        analyzer: isolated::snapshot_kind(files),
         stderr: stderr_log,
     };
     let result = drive_conn(&mut conn, root, files, queries, cancel, report);
@@ -88,6 +89,7 @@ struct Conn {
     rx: mpsc::Receiver<Value>,
     next: i64,
     quiescent: bool,
+    analyzer: AnalyzerKind,
     stderr: Arc<Mutex<String>>,
 }
 
@@ -112,9 +114,13 @@ where
         stage: AnalysisStage::LoadingWorkspace,
         completed: 0,
         total: None,
-        analyzer: AnalyzerKind::Rust,
+        analyzer: conn.analyzer,
     });
-    wait_quiescent(conn, cancel)?;
+    // Only rust-analyzer sends experimental/serverStatus. SourceKit uses
+    // our static compilation database without background indexing.
+    if conn.analyzer == AnalyzerKind::Rust {
+        wait_quiescent(conn, cancel)?;
+    }
     let links = query_definitions(conn, root, &sources, queries, cancel, report)?;
     let _ = conn.request("shutdown", &json!(null));
     let _ = conn.notify("exit", &json!(null));
@@ -130,33 +136,30 @@ fn initialize_server(conn: &mut Conn, root: &Path, cancel: &AtomicBool) -> Resul
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("project");
-    conn.request(
-        "initialize",
-        &json!({
-            "processId": std::process::id(),
-            "rootUri": root_uri,
-            "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
-            "capabilities": {
-                "experimental": {
-                    // Without this opt-in the server never sends experimental/serverStatus,
-                    // so the wait below sits until the deadline after loading has finished.
-                    "serverStatusNotification": true
-                }
+    let mut params = json!({
+        "processId": std::process::id(),
+        "rootUri": root_uri,
+        "workspaceFolders": [{ "uri": root_uri, "name": folder_name }],
+        "capabilities": {},
+        "initializationOptions": {"backgroundIndexing": false}
+    });
+    if conn.analyzer == AnalyzerKind::Rust {
+        // Opt in to experimental/serverStatus so the wait ends when loading finishes.
+        params["capabilities"] = json!({"experimental": {"serverStatusNotification": true}});
+        params["initializationOptions"] = json!({
+            "checkOnSave": false,
+            "diagnostics": { "enable": false },
+            "cachePriming": { "enable": false },
+            "cargo": {
+                "features": "all",
+                "buildScripts": { "enable": false },
+                "extraArgs": ["--offline"]
             },
-            "initializationOptions": {
-                "checkOnSave": false,
-                "diagnostics": { "enable": false },
-                "cachePriming": { "enable": false },
-                "cargo": {
-                    "features": "all",
-                    "buildScripts": { "enable": false },
-                    "extraArgs": ["--offline"]
-                },
-                "procMacro": { "enable": false }
-            }
-        }),
-    )
-    .map_err(DriveError::Failed)?;
+            "procMacro": { "enable": false }
+        });
+    }
+    conn.request("initialize", &params)
+        .map_err(DriveError::Failed)?;
     let init = conn.wait_id(1, cancel, Duration::from_secs(30))?;
     if init.get("error").is_some() {
         return Err(DriveError::Failed(
@@ -192,7 +195,7 @@ fn open_query_documents(
             &json!({
                 "textDocument": {
                     "uri": uri,
-                    "languageId": "rust",
+                    "languageId": if conn.analyzer == AnalyzerKind::Swift { "swift" } else { "rust" },
                     "version": 1,
                     "text": text,
                 }
@@ -240,7 +243,7 @@ where
         stage: AnalysisStage::Querying,
         completed: 0,
         total: Some(total),
-        analyzer: AnalyzerKind::Rust,
+        analyzer: conn.analyzer,
     });
     let mut links = Vec::new();
     let mut last_report = Instant::now();
@@ -270,6 +273,13 @@ where
                 Err(DriveError::Cancelled) => return Err(DriveError::Cancelled),
                 Err(DriveError::Failed(_)) => None,
             };
+            if conn.analyzer == AnalyzerKind::Swift
+                && message.as_ref().is_none_or(|m| m.get("error").is_some())
+            {
+                return Err(DriveError::Failed(
+                    "SourceKit-LSP definition query failed.".into(),
+                ));
+            }
             if let Some(target) = message
                 .as_ref()
                 .and_then(|msg| query_location(query, msg.get("result"), root))
@@ -293,7 +303,7 @@ where
                 stage: AnalysisStage::Querying,
                 completed,
                 total: Some(total),
-                analyzer: AnalyzerKind::Rust,
+                analyzer: conn.analyzer,
             });
         }
     }

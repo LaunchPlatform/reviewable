@@ -107,7 +107,7 @@ impl Preferences {
                 self.settings.lsp_mode = mode;
                 self.settings.lsp_trust = trust;
             }
-            SettingsEvent::EditContainerfile => return,
+            SettingsEvent::EditContainerfile(_) => return,
             SettingsEvent::Theme(theme) => self.settings.theme = theme,
             SettingsEvent::InterfaceSize(size) => self.settings.interface_size = size,
             SettingsEvent::DeletionLines(lines) => self.settings.deletion_lines = lines,
@@ -403,9 +403,9 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn apply_settings_event(&mut self, event: SettingsEvent) {
-        if event == SettingsEvent::EditContainerfile {
+        if let SettingsEvent::EditContainerfile(kind) = event {
             if let Some(ctx) = self.repaint_ctx.get() {
-                self.analysis_logs.edit(ctx.clone());
+                self.analysis_logs.edit(ctx.clone(), kind);
             }
             return;
         }

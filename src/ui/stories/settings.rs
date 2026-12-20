@@ -99,7 +99,7 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
             settings.lsp_mode = *mode;
             settings.lsp_trust = *trust;
         }
-        SettingsEvent::EditContainerfile => {}
+        SettingsEvent::EditContainerfile(_) => {}
         SettingsEvent::Theme(theme) => settings.theme = *theme,
         SettingsEvent::InterfaceSize(size) => settings.interface_size = *size,
         SettingsEvent::DeletionLines(lines) => settings.deletion_lines = *lines,

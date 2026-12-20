@@ -21,12 +21,14 @@ impl Logs {
             .push_back(line.chars().filter(|c| !c.is_control()).take(512).collect());
     }
 
-    pub(super) fn edit(&mut self, ctx: egui::Context) {
+    pub(super) fn edit(&mut self, ctx: egui::Context, kind: crate::analysis::AnalyzerKind) {
         self.visible = true;
         if self.editor.is_some() {
             return;
         }
-        match Worker::start("containerfile", ctx, |_| crate::analysis::isolated::edit()) {
+        match Worker::start("containerfile", ctx, move |_| {
+            crate::analysis::isolated::edit(kind)
+        }) {
             Ok(worker) => self.editor = Some(worker),
             Err(err) => self.push(&err.to_string()),
         }

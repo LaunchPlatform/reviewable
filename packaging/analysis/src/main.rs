@@ -46,3 +46,42 @@ mod isolated {
 fn main() -> std::io::Result<()> {
     isolated::worker_main()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the Swift worker toolchain in a fresh scratch container"]
+    fn swift_cross_file_definition() {
+        let root = Path::new("/tmp/reviewable-source");
+        let files = vec![
+            ("Sources/Helper.swift".into(), "func hello() {}\n".into()),
+            (
+                "Sources/App.swift".into(),
+                "func main() { hello() }\n".into(),
+            ),
+        ];
+        let queries = [AnalysisQuery {
+            macro_call: false,
+            file: "Sources/App.swift".into(),
+            start: 14,
+            end: 19,
+            name: "hello".into(),
+        }];
+        isolated::stage(root, &files).unwrap();
+        let links = drive(
+            Path::new("/usr/bin/sourcekit-lsp"),
+            root,
+            &files,
+            &queries,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .ok()
+        .expect("SourceKit-LSP");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target_file, "Sources/Helper.swift");
+        assert_eq!(links[0].target_line, 1);
+    }
+}

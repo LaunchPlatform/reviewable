@@ -212,7 +212,7 @@ impl Analysis {
         self.choice = Some(choice);
         self.note = "Starting PR analysis…".into();
         let job = Worker::start("review-analysis", ctx.clone(), move |cancel| {
-            if choice != TrustChoice::IsolatedRust
+            if !choice.isolated()
                 && crate::git::commit_id(&root, "HEAD").as_deref() != Some(oid.as_str())
             {
                 return "Host analysis requires the reviewed commit to be checked out. Using syntax only.".into();

@@ -42,16 +42,21 @@ pub(crate) enum TrustChoice {
     /// Run one provider on the host for this session only.
     HostRust,
     HostSwift,
-    /// Analyze a copy of indexed Rust text inside a local Linux container.
+    /// Analyze a copy of indexed source text inside a local Linux container.
     IsolatedRust,
+    IsolatedSwift,
 }
 
 impl TrustChoice {
+    pub(crate) fn isolated(self) -> bool {
+        matches!(self, Self::IsolatedRust | Self::IsolatedSwift)
+    }
+
     pub(crate) fn provider(self) -> Option<AnalyzerKind> {
         match self {
             Self::Ask | Self::Syntax | Self::Pending => None,
             Self::HostRust | Self::IsolatedRust => Some(AnalyzerKind::Rust),
-            Self::HostSwift => Some(AnalyzerKind::Swift),
+            Self::HostSwift | Self::IsolatedSwift => Some(AnalyzerKind::Swift),
         }
     }
 }
@@ -1361,6 +1366,7 @@ mod tests {
             TrustChoice::HostRust,
             TrustChoice::HostSwift,
             TrustChoice::IsolatedRust,
+            TrustChoice::IsolatedSwift,
         ] {
             store_trust_at(&dir, &root, mode).unwrap();
             assert_eq!(load_trust_from(&dir, &root), TrustChoice::Syntax);

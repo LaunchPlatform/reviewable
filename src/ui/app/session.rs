@@ -1966,6 +1966,7 @@ mod tests {
             TrustChoice::HostRust,
             TrustChoice::HostSwift,
             TrustChoice::IsolatedRust,
+            TrustChoice::IsolatedSwift,
         ] {
             let mut session = crate::ui::fixtures::file_session(
                 dir.to_path_buf(),

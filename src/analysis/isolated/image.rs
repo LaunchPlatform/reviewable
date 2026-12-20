@@ -9,6 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 const RECIPE: &[u8] = include_bytes!("../../../packaging/analysis/Dockerfile");
+use crate::analysis::AnalyzerKind;
+
+fn recipe(kind: AnalyzerKind) -> (&'static str, &'static [u8]) {
+    match kind {
+        AnalyzerKind::Rust => ("Containerfile", RECIPE),
+        AnalyzerKind::Swift => (
+            "Swift.Containerfile",
+            include_bytes!("../../../packaging/analysis/Swift.Containerfile"),
+        ),
+    }
+}
+
 const SOURCES: &[(&str, &[u8])] = &[
     (
         "Cargo.toml",
@@ -55,20 +67,21 @@ fn read(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn export(dir: &Path) -> io::Result<PathBuf> {
-    let path = dir.join("Containerfile");
+fn export(dir: &Path, kind: AnalyzerKind) -> io::Result<PathBuf> {
+    let (name, bytes) = recipe(kind);
+    let path = dir.join(name);
     match fs::File::create_new(&path) {
-        Ok(mut file) => file.write_all(RECIPE)?,
+        Ok(mut file) => file.write_all(bytes)?,
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            read(dir, "Containerfile")?;
+            read(dir, name)?;
         }
         Err(e) => return Err(e),
     }
     Ok(path)
 }
 
-pub(crate) fn edit() -> io::Result<String> {
-    let path = export(&config()?)?;
+pub(crate) fn edit(kind: AnalyzerKind) -> io::Result<String> {
+    let path = export(&config()?, kind)?;
     #[cfg(windows)]
     let editor = r"C:\Windows\System32\notepad.exe";
     #[cfg(target_os = "macos")]
@@ -117,16 +130,18 @@ fn image_id(bytes: &[u8]) -> Option<String> {
 
 pub(super) fn ensure(
     engine: &Runtime,
+    kind: AnalyzerKind,
     cancel: &AtomicBool,
     log: &dyn Fn(&str),
 ) -> Result<String, &'static str> {
     let dir = config().map_err(|_| "Cannot open user config directory.")?;
-    let recipe = match read(&dir, "Containerfile") {
+    let (name, default) = recipe(kind);
+    let recipe = match read(&dir, name) {
         Ok(custom) => {
-            log("Using your custom Containerfile.");
+            log(&format!("Using your custom {name}."));
             custom
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => RECIPE.to_vec(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => default.to_vec(),
         Err(_) => return Err("Check permissions and size of the custom Containerfile."),
     };
     let temp = tempfile::tempdir().map_err(|_| "Cannot create private build directory.")?;
@@ -150,9 +165,9 @@ pub(super) fn ensure(
         log("Using cached worker image.");
         return Ok(id);
     }
-    log(
-        "Building the Rust worker locally. Downloading pinned tools and dependencies may take several minutes.",
-    );
+    log(&format!(
+        "Building the {kind:?} worker locally. Downloading pinned tools and dependencies may take several minutes."
+    ));
     let iid = temp.path().join("image.id");
     exchange(
         engine
@@ -195,10 +210,10 @@ mod tests {
     #[test]
     fn context_is_embedded_and_custom_edits_change_cache_key() {
         let temp = tempfile::tempdir().unwrap();
-        let path = export(temp.path()).unwrap();
+        let path = export(temp.path(), AnalyzerKind::Rust).unwrap();
         assert_eq!(fs::read(&path).unwrap(), RECIPE);
         fs::write(&path, "FROM scratch").unwrap();
-        export(temp.path()).unwrap();
+        export(temp.path(), AnalyzerKind::Rust).unwrap();
         let custom = read(temp.path(), "Containerfile").unwrap();
         let dir = temp.path().join("context");
         assert_ne!(stage(&dir, RECIPE).unwrap(), stage(&dir, &custom).unwrap());

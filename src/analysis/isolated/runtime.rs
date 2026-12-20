@@ -118,7 +118,7 @@ fn endpoints(engine: Engine) -> Vec<String> {
         .collect()
 }
 
-const INSTALL: &str = "Install Podman or Docker Desktop to enable Rust analysis.";
+const INSTALL: &str = "Install Podman or Docker Desktop to enable container analysis.";
 
 // Only check for installed files until the user authorizes analysis.
 pub(crate) fn installation_hint() -> Option<&'static str> {
@@ -129,9 +129,16 @@ pub(crate) fn installation_hint() -> Option<&'static str> {
     .then_some(INSTALL)
 }
 
-pub(super) fn discover(cancel: &AtomicBool, log: &dyn Fn(&str)) -> Result<Runtime, &'static str> {
+pub(super) fn discover(
+    first: Engine,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> Result<Runtime, &'static str> {
     let mut installed = false;
     for (engine, paths) in [(Engine::Podman, PODMAN), (Engine::Docker, DOCKER)] {
+        if first == Engine::Docker && engine == Engine::Podman {
+            continue;
+        }
         for binary in paths.iter().map(PathBuf::from).filter(|p| p.is_file()) {
             installed = true;
             for endpoint in endpoints(engine) {

@@ -16,7 +16,7 @@ use crate::settings::ZenHud;
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SettingsEvent {
     Analysis(crate::settings::LspMode, crate::settings::TrustPolicy),
-    EditContainerfile,
+    EditContainerfile(crate::analysis::AnalyzerKind),
     Theme(ThemeChoice),
     InterfaceSize(f32),
     CodeSize(f32),
@@ -456,13 +456,23 @@ fn analysis_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Ve
             "Host tools can run project code with your permissions, change files, read secrets and use the network.",
         );
     } else {
-        ui.label("Rust only. Prefers rootless Podman. First use downloads tools and builds a local image. Analysis runs offline.");
+        ui.label("Rust or Swift. Prefers rootless Podman. First use downloads tools and builds a local image. Analysis runs offline.");
         if ui
             .button(labeled_icon("note-pencil", "Edit Containerfile…"))
             .on_hover_text("Open the recipe in your config folder. Existing edits are preserved.")
             .clicked()
         {
-            events.push(SettingsEvent::EditContainerfile);
+            events.push(SettingsEvent::EditContainerfile(
+                crate::analysis::AnalyzerKind::Rust,
+            ));
+        }
+        if ui
+            .button(labeled_icon("note-pencil", "Edit Swift Containerfile…"))
+            .clicked()
+        {
+            events.push(SettingsEvent::EditContainerfile(
+                crate::analysis::AnalyzerKind::Swift,
+            ));
         }
         ui.weak("Custom recipes run during builds with network access. Only use edits you trust.");
     }
