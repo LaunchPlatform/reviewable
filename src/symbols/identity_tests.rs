@@ -1256,3 +1256,75 @@ fn direct() { api::status(); }
     let missing = functions(&index, "missing")[0];
     assert_callees(&index.call_path_for(&missing.address), &[]);
 }
+
+#[test]
+fn rust_binary_calls_its_package_library() {
+    let main = "fn run_gui() { let diagnostics = reviewable::diagnostics::start(); }";
+    let dir = write_tree(
+        "package-library",
+        &[
+            (
+                "Cargo.toml",
+                "[package]\nname = 'reviewable'\nedition = '2024'\n[[bin]]\nname = 'storybook'",
+            ),
+            ("src/main.rs", main),
+            ("src/bin/storybook.rs", "fn main() {}"),
+            ("src/lib.rs", "pub mod diagnostics; mod worker;"),
+            ("src/diagnostics.rs", "pub fn start() {}"),
+            ("src/worker.rs", "pub fn start() {}"),
+        ],
+    );
+    let index = index_repo(&dir);
+    let defs = functions(&index, "start");
+    let target = require(&defs, "src/diagnostics.rs", "");
+    let col = u32::try_from(main.find("start").unwrap()).unwrap();
+    let path = "src/main.rs";
+    let hit = index.resolve_at_byte("start", path, 1, col);
+    assert_eq!(
+        hit.filter(|hit| hit.unique).map(|hit| &hit.best.address),
+        Some(&target.address)
+    );
+    assert!(index.shows_toolbar(
+        "start",
+        path,
+        Some(1),
+        Some(col),
+        index.role_at(path, 1, col)
+    ));
+    assert_callers(
+        &index.call_path_for(&target.address),
+        &functions(&index, "run_gui"),
+    );
+}
+
+#[test]
+fn rust_binary_calls_respect_local_modules_and_library_names() {
+    let dir = write_tree(
+        "renamed-library",
+        &[
+            (
+                "app/Cargo.toml",
+                "[package]\nname = 'my-app'\nedition = '2021'\n[lib]\nname = 'api'\npath = 'lib/root.rs'\n[[bin]]\nname = 'app'\npath = 'cli.rs'",
+            ),
+            (
+                "app/cli.rs",
+                "fn external() { api::start(); } mod nested { mod api { pub fn start() {} } fn local() { api::start(); } }",
+            ),
+            ("app/lib/root.rs", "pub fn start() {}"),
+            (
+                "other/Cargo.toml",
+                "[package]\nname = 'other'\n[lib]\nname = 'api'",
+            ),
+            ("other/src/lib.rs", "pub fn start() {}"),
+        ],
+    );
+    let index = index_repo(&dir);
+    let defs = functions(&index, "start");
+    for (file, caller) in [("app/lib/root.rs", "external"), ("app/cli.rs", "local")] {
+        let target = require(&defs, file, "");
+        assert_callers(
+            &index.call_path_for(&target.address),
+            &functions(&index, caller),
+        );
+    }
+}
