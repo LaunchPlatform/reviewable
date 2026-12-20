@@ -4601,6 +4601,7 @@ mod tests {
         session.base_oid = "c".repeat(40);
         session.review_oid.clone_from(&current);
         session.changes = std::sync::Arc::from([crate::git::ChangedFile {
+            hunk_count: 0,
             path: "src/lib.rs".to_owned(),
             old_path: Some("src/old.rs".to_owned()),
             status: "R".to_owned(),
@@ -4625,6 +4626,7 @@ mod tests {
             crate::symbols::line_note_address(Some(&current), "src/lib.rs", 0, 0)
         );
         app.session.as_mut().unwrap().changes = std::sync::Arc::from([crate::git::ChangedFile {
+            hunk_count: 0,
             path: "src/lib.rs".to_owned(),
             old_path: None,
             status: "D".to_owned(),
@@ -5397,6 +5399,7 @@ mod tests {
         if let Some(session) = &mut app.session {
             session.changes = std::sync::Arc::from([
                 crate::git::ChangedFile {
+                    hunk_count: 0,
                     status: "M".to_owned(),
                     path: "src/lib.rs".to_owned(),
                     old_path: None,
@@ -5406,6 +5409,7 @@ mod tests {
                     },
                 },
                 crate::git::ChangedFile {
+                    hunk_count: 0,
                     status: "M".to_owned(),
                     path: "src/next.rs".to_owned(),
                     old_path: None,

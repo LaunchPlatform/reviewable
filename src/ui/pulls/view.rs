@@ -4,28 +4,87 @@ use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
 
 fn prompt(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+    let height = ui.available_height();
+    ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Measure only this column. Requesting another whole-window pass
+            // would also replay input handling in the adjacent diff viewer.
+            let content = |ui: &mut Ui| {
+                ui.set_max_width((ui.available_width() - 32.).clamp(120., 360.));
+                prompt_body(ui, s)
+            };
+            let mut measure =
+                ui.new_child(egui::UiBuilder::new().id_salt("measure-prompt").invisible());
+            let measured = measure.vertical_centered(content).response.rect.height();
+            ui.add_space(((height - measured) * 0.5).max(12.));
+            ui.vertical_centered(content).inner
+        })
+        .inner
+}
+
+fn prompt_heading(ui: &mut Ui, s: &State) {
+    if let Some((glyph, mut font)) = kit::phosphor_icon("git-pull-request") {
+        font.size = 46.;
+        ui.label(
+            RichText::new(glyph.to_string())
+                .font(font)
+                .color(ui.visuals().hyperlink_color),
+        );
+    }
+    ui.add_space(9.);
+    let title = match &s.error {
+        Some(Failure::SignIn) => "Connect GitHub",
+        Some(Failure::Access(_)) => "Select this repository",
+        _ => "Pull requests",
+    };
+    ui.label(RichText::new(title).heading().strong());
+    ui.add_space(8.);
+}
+
+fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
     let mut event = None;
-    ui.add_space(12.);
-    ui.heading("Pull requests");
+    let sign_in = matches!(s.error, Some(Failure::SignIn));
+    let line_height = egui::TextStyle::Body.resolve(ui.style()).size * 1.5;
+    let border = ui.visuals().widgets.noninteractive.bg_stroke;
+    let muted = ui
+        .visuals()
+        .text_color()
+        .lerp_to_gamma(ui.visuals().strong_text_color(), 0.4);
+    ui.spacing_mut().item_spacing.y = 5.;
+    ui.spacing_mut().button_padding = egui::vec2(8., 6.);
+    prompt_heading(ui, s);
     match &s.error {
         Some(Failure::NoRemote) => {
             ui.label("No GitHub remote found. Add a github.com remote and refresh.");
         }
         Some(Failure::SignIn) => {
-            ui.label("Connect GitHub to review pull requests here.");
-            if ui.button("Connect GitHub").clicked() {
+            ui.label(RichText::new("Connect your account to review pull requests, checks and comments in Reviewable.").color(muted).line_height(Some(line_height)));
+            ui.add_space(14.);
+            if ui
+                .add_sized(
+                    [ui.available_width(), 34.],
+                    egui::Button::new(RichText::new("Connect GitHub").strong())
+                        .stroke(border)
+                        .corner_radius(6.),
+                )
+                .clicked()
+            {
                 event = Some(SidebarEvent::PullRequest(Event::Connect));
             }
             if s.connect {
+                ui.add_space(8.);
                 ui.hyperlink_to("Install GitHub CLI", "https://cli.github.com/");
                 ui.label("Run this in a terminal, then refresh.");
                 ui.code("gh auth login --hostname github.com --web");
             }
         }
         Some(Failure::Access(name)) => {
-            ui.label(format!(
-                "Could not access {name}. Check repository selection and network access."
-            ));
+            ui.colored_label(
+                muted,
+                format!("Could not access {name}. Check repository selection and network access."),
+            );
+            ui.add_space(14.);
             ui.hyperlink_to(
                 "Manage repository selection",
                 "https://github.com/settings/installations",
@@ -44,15 +103,47 @@ fn prompt(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             }
         }
     }
-    if s.worker.is_none() && ui.button("Refresh").clicked() {
+    if (!sign_in || s.connect) && s.worker.is_none() && ui.button("Refresh").clicked() {
         event = Some(SidebarEvent::PullRequest(Event::Refresh));
     }
+    ui.add_space(18.);
     ui.separator();
-    ui.label("Local Git access is supported. We recommend connecting GitHub for the best review experience.");
-    if ui.button("Switch to Git view").clicked() {
+    ui.add_space(10.);
+    ui.strong("Local Git access is supported.");
+    ui.add_space(10.);
+    ui.label(
+        RichText::new("We recommend connecting GitHub for the best review experience.")
+            .color(muted)
+            .line_height(Some(line_height)),
+    );
+    ui.add_space(15.);
+    let label = icon_label(ui, "git-branch", "Switch to Git view");
+    if ui
+        .add(
+            egui::Button::new(label)
+                .min_size(egui::vec2(0., 34.))
+                .stroke(border)
+                .corner_radius(6.),
+        )
+        .clicked()
+    {
         event = Some(SidebarEvent::Tab(SideTab::Git));
     }
     event
+}
+
+fn icon_label(ui: &Ui, icon: &str, text: &str) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let format = |font| egui::TextFormat::simple(font, Color32::PLACEHOLDER);
+    if let Some((glyph, font)) = kit::phosphor_icon(icon) {
+        job.append(&glyph.to_string(), 0., format(font));
+    }
+    job.append(
+        text,
+        5.,
+        format(egui::TextStyle::Button.resolve(ui.style())),
+    );
+    job
 }
 
 fn commit_rows(ui: &mut Ui, p: &Pull, index: usize) -> Option<Event> {
@@ -60,7 +151,11 @@ fn commit_rows(ui: &mut Ui, p: &Pull, index: usize) -> Option<Event> {
     for (i, (oid, subject)) in p.commits.iter().enumerate() {
         let label = format!("{}  {subject}", crate::git::short_oid(oid));
         if ui
-            .add(egui::Button::new(label).truncate().frame(false))
+            .add(
+                egui::Button::new(icon_label(ui, "git-commit", &label))
+                    .truncate()
+                    .frame(false),
+            )
             .on_hover_text(subject)
             .clicked()
         {
@@ -190,12 +285,14 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     let before = s
         .file
         .map_or(0, |file| c.hunks.partition_point(|&(i, _)| i < file));
-    let count = commits::Progress::Pull {
-        current: s.hunk.map_or(before, |i| i + 1),
+    let current = s.hunk.map_or(before, |i| i + 1);
+    let count = commits::Progress {
+        current,
         total: c.hunks.len(),
         previous: s.hunk.unwrap_or(before) > 0,
+        next: current < c.hunks.len(),
     };
-    if let Some(key) = commits::hunk_buttons(ui, &c.files, count) {
+    if let Some(key) = commits::hunk_buttons(ui, count) {
         action = Some(Event::Step(key));
     }
     ScrollArea::vertical().id_salt("pull-files").show(ui, |ui| {
@@ -214,7 +311,7 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
 
 pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
     if s.unavailable() {
-        return ScrollArea::vertical().show(ui, |ui| prompt(ui, s)).inner;
+        return prompt(ui, s);
     }
     let area = ui.available_rect_before_wrap();
     let [upper, divider, lower] = commits::split_rects(area, ratio);
@@ -285,49 +382,130 @@ fn patch(ui: &mut Ui, s: &State, i: usize) {
     });
 }
 
-fn author(ui: &mut Ui, user: &str) {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(24.), egui::Sense::hover());
-        let colors = [
-            Color32::from_rgb(36, 99, 151),
-            Color32::from_rgb(119, 72, 154),
-            Color32::from_rgb(19, 117, 98),
-            Color32::from_rgb(157, 73, 54),
+fn avatar(ui: &mut Ui, s: &State, user: &str) {
+    let size = egui::Vec2::splat(23.);
+    if let Some(texture) = s.pictures.textures.get(user) {
+        ui.add(egui::Image::new((texture.id(), size)).corner_radius(12.));
+        return;
+    }
+    // A small landscape keeps the offline story and missing profiles recognizable.
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let [sky, hills, valley] = if user.bytes().next().is_some_and(|b| b % 2 == 1) {
+        [
+            Color32::from_rgb(255, 207, 136),
+            Color32::from_rgb(227, 114, 98),
+            Color32::from_rgb(107, 53, 81),
+        ]
+    } else {
+        [
+            Color32::from_rgb(141, 230, 252),
+            Color32::from_rgb(45, 130, 175),
+            Color32::from_rgb(21, 54, 95),
+        ]
+    };
+    let c = rect.center();
+    let canvas = ui.painter();
+    canvas.circle_filled(c, 11.5, sky);
+    canvas.circle_filled(
+        c + egui::vec2(4., -4.),
+        3.5,
+        Color32::from_rgb(255, 245, 219),
+    );
+    let point = |x, y| c + egui::vec2(x, y);
+    for (x, color) in [(-5., hills), (5., valley)] {
+        let sign = f32::signum(x);
+        let mut points = vec![
+            point(x, -6.),
+            point(11. * sign, 0.),
+            point(10. * sign, 5.),
+            point(7. * sign, 9.),
+            point(3. * sign, 11.),
+            point(0., 11.),
+            point(-5. * sign, 9.),
         ];
-        let initial = user.chars().next().unwrap_or('?').to_ascii_uppercase();
-        ui.painter().circle_filled(
-            rect.center(),
-            12.,
-            colors[usize::from(user.bytes().next().unwrap_or_default()) % colors.len()],
-        );
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            initial,
-            egui::FontId::proportional(14.),
-            Color32::WHITE,
-        );
-        ui.strong(user);
+        if sign < 0. {
+            points.reverse();
+        }
+        canvas.add(egui::Shape::convex_polygon(
+            points,
+            color,
+            egui::Stroke::NONE,
+        ));
+    }
+}
+
+fn badge(ui: &mut Ui, text: &str, color: Color32) {
+    Frame::NONE
+        .fill(color.gamma_multiply(0.13))
+        .corner_radius(6.)
+        .inner_margin(egui::Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(color).size(12.));
+        });
+}
+
+fn card(ui: &Ui) -> Frame {
+    Frame::NONE
+        .fill(ui.visuals().faint_bg_color)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(8.)
+}
+
+fn message_card(
+    ui: &mut Ui,
+    s: &State,
+    user: &str,
+    when: &str,
+    role: Option<&str>,
+    body: &super::Markdown,
+) {
+    card(ui).show(ui, |ui| {
+        let fill = ui.visuals().code_bg_color;
+        Frame::NONE
+            .fill(fill)
+            .corner_radius(egui::CornerRadius {
+                nw: 8,
+                ne: 8,
+                sw: 0,
+                se: 0,
+            })
+            .inner_margin(egui::Margin::symmetric(15, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    avatar(ui, s, user);
+                    ui.strong(user);
+                    ui.weak(when);
+                    if let Some(role) = role {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            badge(ui, role, ui.visuals().text_color());
+                        });
+                    }
+                });
+            });
+        Frame::NONE.inner_margin(16).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            body.show(ui);
+        });
     });
 }
 
 fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
+    ui.add_space(10.);
     ui.horizontal(|ui| {
-        kit::icon(ui, "chat-circle", 18.);
-        ui.heading(format!("Discussion ({})", d.comments.len()));
+        ui.label(RichText::new("Discussion").strong().size(16.));
+        badge(ui, &d.comments.len().to_string(), ui.visuals().text_color());
     });
-    for (user, text) in &d.comments {
-        Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            author(ui, user);
-            ui.separator();
-            text.show(ui);
-        });
+    for (user, when, text) in &d.comments {
+        message_card(ui, s, user, when, None, text);
     }
+    ui.add_space(6.);
     let mut draft = s.draft.clone();
     if ui
         .add(
             egui::TextEdit::multiline(&mut draft)
+                .desired_rows(3)
+                .margin(10)
                 .desired_width(f32::INFINITY)
                 .hint_text("Write a comment…"),
         )
@@ -335,51 +513,157 @@ fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     {
         *event = Some(Event::Edit(draft));
     }
-    if ui
-        .add_enabled(
-            !s.draft.trim().is_empty(),
-            egui::Button::new("Comment on GitHub"),
-        )
-        .clicked()
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    !s.draft.trim().is_empty(),
+                    egui::Button::new("Comment on GitHub"),
+                )
+                .clicked()
+            {
+                *event = Some(Event::Comment);
+            }
+        });
+    });
+}
+
+#[derive(Clone, Copy)]
+enum Status {
+    Passed,
+    Pending,
+    Failed,
+}
+
+fn status_icon(ui: &mut Ui, status: Status) {
+    let (name, color) = match status {
+        Status::Passed => ("check-circle", sidebar::added_count_color(ui)),
+        Status::Pending => ("minus-circle", ui.visuals().weak_text_color()),
+        Status::Failed => ("x-circle", sidebar::removed_count_color(ui)),
+    };
+    if let Some((glyph, font)) = kit::phosphor_icon(name) {
+        ui.label(RichText::new(glyph.to_string()).font(font).color(color));
+    }
+}
+
+fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
+    let passed = d.checks.iter().filter(|(_, v)| v == "SUCCESS").count();
+    let total = d.checks.len();
+    let summary = match (passed, total) {
+        (_, 0) => "No checks reported".to_owned(),
+        (1, 1) => "1 check passed".to_owned(),
+        (n, t) if n == t => format!("All {t} checks passed"),
+        _ => format!("{passed} of {total} checks passed"),
+    };
+    let id = ui.make_persistent_id(("pull-checks", p.number));
+    let expanded = ui.data(|data| data.get_temp::<bool>(id).unwrap_or_default());
+    let row = ui.horizontal(|ui| {
+        status_icon(
+            ui,
+            if total > 0 && passed == total {
+                Status::Passed
+            } else if d
+                .checks
+                .iter()
+                .any(|(_, status)| matches!(status.as_str(), "FAILURE" | "ERROR" | "TIMED_OUT"))
+            {
+                Status::Failed
+            } else {
+                Status::Pending
+            },
+        );
+        ui.label(summary);
+        if total > 0 {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                kit::icon(
+                    ui,
+                    if expanded {
+                        "caret-down"
+                    } else {
+                        "caret-right"
+                    },
+                    14.,
+                );
+            });
+        }
+    });
+    if total > 0
+        && row
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
     {
-        *event = Some(Event::Comment);
+        ui.data_mut(|data| data.insert_temp(id, !expanded));
+    }
+    if expanded {
+        for (name, status) in &d.checks {
+            ui.label(format!("{name} · {status}"));
+        }
     }
 }
 
 fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    Frame::group(ui.style()).show(ui, |ui| {
+    card(ui).inner_margin(14).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        let passed = d.checks.iter().filter(|(_, v)| v == "SUCCESS").count();
-        let summary = if d.checks.is_empty() {
-            "No checks reported".to_owned()
-        } else {
-            format!("Checks   {passed}/{} passed", d.checks.len())
-        };
-        if d.checks.is_empty() {
-            ui.weak(summary);
-        } else {
-            egui::CollapsingHeader::new(summary)
-                .id_salt(("checks", p.number))
-                .show(ui, |ui| {
-                    for (name, status) in &d.checks {
-                        ui.label(format!("{name} · {status}"));
-                    }
-                });
+        ui.spacing_mut().item_spacing.y = 11.;
+        ui.label(
+            RichText::new(if p.draft {
+                "Draft pull request"
+            } else if d.conflict {
+                "Resolve conflicts"
+            } else if d.mergeable && d.merge_state == "CLEAN" {
+                "Ready to merge"
+            } else {
+                "Merge status"
+            })
+            .strong()
+            .size(15.),
+        );
+        checks(ui, p, d);
+        let approvals = d
+            .reviews
+            .iter()
+            .filter(|(_, status)| status == "APPROVED")
+            .count();
+        ui.horizontal(|ui| {
+            status_icon(
+                ui,
+                if approvals > 0 {
+                    Status::Passed
+                } else {
+                    Status::Pending
+                },
+            );
+            ui.label(if approvals == 1 {
+                "1 approving review".into()
+            } else {
+                format!("{approvals} approving reviews")
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            status_icon(
+                ui,
+                if d.mergeable {
+                    Status::Passed
+                } else if d.conflict {
+                    Status::Failed
+                } else {
+                    Status::Pending
+                },
+            );
+            ui.label(if d.conflict {
+                format!("Conflicts with {}", p.base)
+            } else if d.mergeable {
+                format!("No conflicts with {}", p.base)
+            } else {
+                "Conflict status unknown".into()
+            });
+        });
+        if p.draft || d.conflict {
+            return;
         }
-        ui.separator();
-        ui.strong("Reviewers");
-        if d.reviews.is_empty() {
-            ui.weak("No reviews yet");
-        }
-        for (name, state) in &d.reviews {
-            ui.label(format!("{name} · {state}"));
-        }
-        ui.separator();
-        if p.draft {
-            ui.weak("Draft pull request");
-        } else if d.conflict {
-            ui.weak("Resolve conflicts before merging.");
-        } else if s.confirm {
+        if s.confirm {
             ui.label(format!(
                 "Merge {}#{} into {} on GitHub?",
                 s.repo, p.number, p.base
@@ -390,47 +674,220 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
             if ui.button("Cancel").clicked() {
                 *event = Some(Event::Cancel);
             }
-        } else if ui
-            .add_sized(
-                egui::vec2(ui.available_width(), 30.),
-                egui::Button::new(RichText::new("Merge pull request").color(Color32::WHITE))
-                    .fill(Color32::from_rgb(31, 125, 79)),
-            )
-            .clicked()
-        {
-            *event = Some(Event::Confirm);
+        } else {
+            let mut label = icon_label(ui, "git-merge", "Merge pull request");
+            for section in &mut label.sections {
+                section.format.color = Color32::WHITE;
+            }
+            if ui
+                .add_sized(
+                    [ui.available_width(), 34.],
+                    egui::Button::new(label)
+                        .corner_radius(6.)
+                        .fill(Color32::from_rgb(31, 130, 84)),
+                )
+                .clicked()
+            {
+                *event = Some(Event::Confirm);
+            }
         }
     });
+    reviewers(ui, s, d);
+}
+
+fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
+    ui.add_space(10.);
+    ui.label(RichText::new("Reviewers").strong().size(15.));
+    if d.reviews.is_empty() {
+        ui.weak("No reviews yet");
+    }
+    for (name, state) in &d.reviews {
+        ui.horizontal_wrapped(|ui| {
+            avatar(ui, s, name);
+            ui.label(name);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.scope(|ui| {
+                    status_icon(
+                        ui,
+                        match state.as_str() {
+                            "APPROVED" => Status::Passed,
+                            "CHANGES_REQUESTED" => Status::Failed,
+                            _ => Status::Pending,
+                        },
+                    );
+                })
+                .response
+                .on_hover_text(state);
+            });
+        });
+        if state != "APPROVED" {
+            ui.weak(state);
+        }
+    }
+    if !d.labels.is_empty() {
+        ui.add_space(9.);
+        ui.separator();
+        ui.label(RichText::new("Labels").strong().size(15.));
+        ui.horizontal_wrapped(|ui| {
+            for (i, label) in d.labels.iter().enumerate() {
+                let color = if i % 2 == 1 {
+                    ui.visuals().hyperlink_color
+                } else if ui.visuals().dark_mode {
+                    Color32::from_rgb(198, 165, 255)
+                } else {
+                    Color32::from_rgb(100, 55, 155)
+                };
+                badge(ui, label, color);
+            }
+        });
+    }
 }
 
 fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
-    let description = |ui: &mut Ui| {
-        Frame::group(ui.style()).inner_margin(14).show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            author(ui, &p.author);
-            ui.separator();
-            d.body.show(ui);
-        });
-    };
-    if ui.available_width() > 600. {
+    let description =
+        |ui: &mut Ui| message_card(ui, s, &p.author, &d.created, Some("Author"), &d.body);
+    let width = ui.available_width();
+    if width >= 590. {
         ui.horizontal_top(|ui| {
+            let aside = (width * 0.31).clamp(218., 295.);
             ui.allocate_ui_with_layout(
-                egui::vec2(ui.available_width() - 225., 0.),
+                egui::vec2(width - aside - 22., 0.),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     description(ui);
-                    ui.add_space(12.);
                     discussion(ui, s, d, event);
                 },
             );
+            ui.add_space(14.);
             ui.vertical(|ui| merge(ui, s, p, d, event));
         });
     } else {
         description(ui);
         merge(ui, s, p, d, event);
-        ui.add_space(12.);
         discussion(ui, s, d, event);
     }
+}
+
+fn page_frame(ui: &mut Ui) -> Frame {
+    let dark = ui.visuals().dark_mode;
+    let margin = if ui.available_width() > 650. { 28 } else { 14 };
+    let style = ui.style_mut();
+    style.spacing.item_spacing = egui::vec2(8., 10.);
+    style.spacing.button_padding = egui::vec2(8., 5.);
+    let v = &mut style.visuals;
+    if dark {
+        v.faint_bg_color = Color32::from_rgb(20, 24, 31);
+        v.code_bg_color = Color32::from_rgb(26, 31, 40);
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1., Color32::from_rgb(43, 50, 62));
+        v.override_text_color = Some(Color32::from_rgb(203, 212, 225));
+        v.hyperlink_color = Color32::from_rgb(110, 192, 255);
+        Frame::NONE
+            .fill(Color32::from_rgb(15, 18, 23))
+            .inner_margin(margin)
+    } else {
+        v.faint_bg_color = Color32::WHITE;
+        v.code_bg_color = Color32::from_rgb(242, 246, 251);
+        Frame::NONE
+            .fill(Color32::from_rgb(248, 250, 252))
+            .inner_margin(margin)
+    }
+}
+
+fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+    let mut title = egui::text::LayoutJob::default();
+    let font = egui::FontId::proportional(if ui.available_width() > 500. {
+        23.
+    } else {
+        20.
+    });
+    title.append(
+        &p.title,
+        0.,
+        egui::TextFormat::simple(font.clone(), ui.visuals().strong_text_color()),
+    );
+    title.append(
+        &format!(" #{}", p.number),
+        0.,
+        egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
+    );
+    ui.add(egui::Label::new(title).wrap());
+    ui.horizontal_wrapped(|ui| {
+        let color = if p.draft {
+            ui.visuals().weak_text_color()
+        } else {
+            sidebar::added_count_color(ui)
+        };
+        Frame::NONE
+            .fill(color.gamma_multiply(0.14))
+            .corner_radius(12.)
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                let mut label = icon_label(
+                    ui,
+                    "git-pull-request",
+                    if p.draft { "Draft" } else { "Open" },
+                );
+                for section in &mut label.sections {
+                    section.format.color = color;
+                }
+                ui.label(label);
+            });
+        avatar(ui, s, &p.author);
+        ui.strong(&p.author);
+        let commits = if p.commits.len() == 1 {
+            "commit"
+        } else {
+            "commits"
+        };
+        ui.label(format!("wants to merge {} {commits} into", p.commits.len()));
+        badge(ui, &p.base, ui.visuals().hyperlink_color);
+        ui.label("from");
+        badge(ui, &p.branch, ui.visuals().hyperlink_color);
+    });
+    ui.add_space(7.);
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 18.;
+        for (tab, icon, text) in [
+            (Tab::Overview, "book-open", "Overview".to_owned()),
+            (
+                Tab::Commits,
+                "git-commit",
+                format!("Commits  {}", p.commits.len()),
+            ),
+        ] {
+            let selected = s.tab == tab;
+            let mut label = icon_label(ui, icon, &text);
+            let color = ui.visuals().hyperlink_color;
+            if selected {
+                for section in &mut label.sections {
+                    section.format.color = color;
+                }
+            }
+            let response = ui
+                .add(
+                    egui::Button::new(label)
+                        .frame(false)
+                        .min_size(egui::vec2(0., 34.)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if selected {
+                ui.painter().hline(
+                    response.rect.x_range(),
+                    response.rect.bottom(),
+                    egui::Stroke::new(2., color),
+                );
+            }
+            if response.clicked() {
+                *event = Some(Event::Tab(tab));
+            }
+        }
+    });
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        row.response.rect.bottom() + 1.,
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
+    ui.add_space(10.);
 }
 
 pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
@@ -438,22 +895,42 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     let mut event = None;
     ui.add_enabled_ui(!s.writing, |ui| {
         ui.horizontal(|ui| {
-            if ui
-                .selectable_label(s.file.is_none(), format!("#{} Overview", p.number))
-                .clicked()
-            {
+            let mut label = icon_label(ui, "git-pull-request", &format!("#{} Overview", p.number));
+            label.sections[0].format.color = sidebar::added_count_color(ui);
+            let fill = if ui.visuals().dark_mode {
+                Color32::from_rgb(15, 18, 23)
+            } else {
+                Color32::from_rgb(248, 250, 252)
+            };
+            let tab = ui
+                .add(
+                    egui::Button::new(label)
+                        .fill(fill)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(0.)
+                        .min_size(egui::vec2(0., 36.)),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if s.file.is_none() {
+                ui.painter().hline(
+                    tab.rect.x_range(),
+                    tab.rect.top() + 1.,
+                    egui::Stroke::new(2., ui.visuals().hyperlink_color),
+                );
+            }
+            if tab.clicked() {
                 event = Some(Event::Tab(Tab::Overview));
             }
-
             if s.progress_visible() {
                 ui.spinner();
             }
-            ui.hyperlink_to(
-                "View on GitHub",
-                format!("https://github.com/{}/pull/{}", s.repo, p.number),
-            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.hyperlink_to(
+                    "View on GitHub",
+                    format!("https://github.com/{}/pull/{}", s.repo, p.number),
+                );
+            });
         });
-        ui.separator();
         if let Some(Failure::Message(message)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
         }
@@ -464,35 +941,9 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         ScrollArea::vertical()
             .id_salt(("pull-page", s.generation))
             .show(ui, |ui| {
-                Frame::NONE.inner_margin(16).show(ui, |ui| {
-                    ui.heading(format!("{}  #{}", p.title, p.number));
-                    ui.add_space(5.);
-                    ui.horizontal_wrapped(|ui| {
-                        if p.draft {
-                            ui.weak("Draft");
-                        } else {
-                            ui.colored_label(sidebar::added_count_color(ui), "Open");
-                        }
-                        let commits = if p.commits.len() == 1 {
-                            "commit"
-                        } else {
-                            "commits"
-                        };
-                        ui.label(format!("{} · {} {commits} into", p.author, p.commits.len()));
-                        ui.code(&p.base);
-                        ui.label("from");
-                        ui.code(&p.branch);
-                    });
-                    ui.add_space(10.);
-                    ui.horizontal_wrapped(|ui| {
-                        for (tab, label) in [(Tab::Overview, "Overview"), (Tab::Commits, "Commits")]
-                        {
-                            if ui.selectable_label(s.tab == tab, label).clicked() {
-                                event = Some(Event::Tab(tab));
-                            }
-                        }
-                    });
-                    ui.separator();
+                page_frame(ui).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    header(ui, s, p, &mut event);
                     if s.tab == Tab::Commits {
                         event = commit_rows(ui, p, s.selected.unwrap_or_default()).or(event.take());
                         return;
@@ -529,7 +980,7 @@ mod tests {
         let mut prev = None;
         for shape in &output.shapes {
             if let egui::Shape::Text(t) = &shape.shape {
-                let right = t.pos.x + t.galley.size().x;
+                let right = t.pos.x + t.galley.rect.right();
                 if t.galley.text().contains("Prev hunk") {
                     prev = Some(t.pos.y);
                 }
@@ -550,21 +1001,114 @@ mod tests {
     }
 
     #[test]
+    fn overview_shows_author_metadata_and_merge_summary() {
+        let state = State::sample();
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        for expected in [
+            "Maya Chen",
+            "Author",
+            "Ready to merge",
+            "Leo Park",
+            "Labels",
+            "navigation",
+        ] {
+            assert!(
+                texts.iter().any(|text| text == expected),
+                "{expected} missing: {texts:?}"
+            );
+        }
+        assert!(!texts.iter().any(|s| s == "M" || s == "L"));
+    }
+
+    #[test]
     fn overview_fits_both_column_layouts_and_renders_markdown() {
         let state = State::sample();
         for width in [360., 700., 960.] {
             let texts = labels(width, |ui| {
                 page(ui, &state);
             });
-            for label in ["Summary", "Merge pull request", "Discussion (1)", "Leo"] {
+            for label in ["Summary", "Merge pull request", "Discussion", "Leo Park"] {
                 assert!(
-                    texts.iter().any(|s| s == label),
+                    texts.iter().any(|s| s.contains(label)),
                     "{label} missing at {width}: {texts:?}"
                 );
             }
-            assert!(!texts.iter().any(|s| s == "Discussion" || s == "Checks"));
+            assert_eq!(texts.iter().filter(|s| *s == "Discussion").count(), 1);
+            assert!(!texts.iter().any(|s| s == "Checks"));
             assert!(texts.iter().any(|s| s.contains("Move between changes")));
         }
+    }
+
+    #[test]
+    fn commit_icons_and_cross_file_hunk_position_are_visible() {
+        let mut state = State::sample();
+        state.expanded.insert(248);
+        let glyph = crate::ui::kit::phosphor_icon("git-commit").unwrap().0;
+        let texts = labels(285., |ui| {
+            column(ui, &state, 0.5);
+        });
+        assert!(
+            texts
+                .iter()
+                .any(|s| s.contains(glyph) && s.contains("f0f0abc"))
+        );
+        state.tab = super::Tab::Commits;
+        let texts = labels(700., |ui| {
+            page(ui, &state);
+        });
+        assert!(texts.iter().filter(|s| s.contains(glyph)).count() >= 2);
+        for n in 1..=4 {
+            state.step(crate::ui::nav::NavKey::J);
+            for width in [180., 285.] {
+                let texts = labels(width, |ui| {
+                    column(ui, &state, 0.5);
+                });
+                assert!(texts.contains(&format!("{n} / 4")), "{texts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn connect_prompt_is_centered_with_pull_and_branch_icons() {
+        let state = State::signed_out();
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(300., 760.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                column(ui, &state, 0.5);
+            },
+        );
+        out.textures_delta.clear();
+        let pull = crate::ui::kit::phosphor_icon("git-pull-request").unwrap().0;
+        let branch = crate::ui::kit::phosphor_icon("git-branch").unwrap().0;
+        let mut rows = Vec::new();
+        for shape in &out.shapes {
+            if let egui::Shape::Text(t) = &shape.shape {
+                let center = t.pos + t.galley.rect.center().to_vec2();
+                assert!(
+                    (center.x - 150.).abs() < 2.,
+                    "{} at {center:?}",
+                    t.galley.text()
+                );
+                rows.push((t.galley.text(), center.y));
+            }
+        }
+        assert!(rows[0].0.contains(pull));
+        assert_eq!(rows[1].0, "Connect GitHub");
+        assert_eq!(rows[3].0, "Connect GitHub");
+        assert!(rows[4].0.contains("Local Git"));
+        let last = rows.last().unwrap();
+        assert!(last.0.contains(branch) && last.0.contains("Switch to Git view"));
+        assert!((f32::midpoint(rows[0].1, last.1) - 380.).abs() < 12.);
     }
 
     #[test]
@@ -575,12 +1119,13 @@ mod tests {
             let texts = labels(width, |ui| {
                 column(ui, &state, 0.5);
             });
+            assert!(texts.contains(&"0 / 4".to_owned()));
             assert!(texts.iter().any(|s| s.contains("Next hunk")));
             assert!(texts.iter().any(|s| s.contains("Prev hunk")));
             let texts = labels(width, |ui| {
                 column(ui, &out, 0.5);
             });
-            assert!(texts.iter().any(|s| s == "Switch to Git view"));
+            assert!(texts.iter().any(|s| s.contains("Switch to Git view")));
             assert!(texts.iter().any(|s| s == "Connect GitHub"));
         }
     }

@@ -262,11 +262,12 @@ fn changed_file(
             if entry_mode.is_tree() {
                 return Ok(None);
             }
-            let stat = match try_blob(repo, id)? {
+            let (stat, hunk_count) = match try_blob(repo, id)? {
                 Some(bytes) => lines_or_binary(b"", &bytes),
-                None => FileStat::Unknown,
+                None => (FileStat::Unknown, 0),
             };
             Ok(Some(ChangedFile {
+                hunk_count,
                 status: "A".to_owned(),
                 path: location.to_string(),
                 old_path: None,
@@ -282,11 +283,12 @@ fn changed_file(
             if entry_mode.is_tree() {
                 return Ok(None);
             }
-            let stat = match try_blob(repo, id)? {
+            let (stat, hunk_count) = match try_blob(repo, id)? {
                 Some(bytes) => lines_or_binary(&bytes, b""),
-                None => FileStat::Unknown,
+                None => (FileStat::Unknown, 0),
             };
             Ok(Some(ChangedFile {
+                hunk_count,
                 status: "D".to_owned(),
                 path: location.to_string(),
                 old_path: None,
@@ -303,11 +305,12 @@ fn changed_file(
             if entry_mode.is_tree() {
                 return Ok(None);
             }
-            let stat = match (try_blob(repo, previous_id)?, try_blob(repo, id)?) {
+            let (stat, hunk_count) = match (try_blob(repo, previous_id)?, try_blob(repo, id)?) {
                 (Some(old), Some(new)) => lines_or_binary(&old, &new),
-                _ => FileStat::Unknown,
+                _ => (FileStat::Unknown, 0),
             };
             Ok(Some(ChangedFile {
+                hunk_count,
                 status: "M".to_owned(),
                 path: location.to_string(),
                 old_path: None,
@@ -316,6 +319,8 @@ fn changed_file(
         }
         ChangeDetached::Rewrite {
             source_location,
+            source_id,
+            id,
             location,
             entry_mode,
             copy,
@@ -324,7 +329,12 @@ fn changed_file(
             if entry_mode.is_tree() {
                 return Ok(None);
             }
+            let hunk_count = match (try_blob(repo, source_id)?, try_blob(repo, id)?) {
+                (Some(old), Some(new)) => lines_or_binary(&old, &new).1,
+                _ => 0,
+            };
             Ok(Some(ChangedFile {
+                hunk_count,
                 status: if copy { "C".to_owned() } else { "R".to_owned() },
                 path: location.to_string(),
                 old_path: Some(source_location.to_string()),
@@ -346,23 +356,31 @@ fn try_blob(repo: &gix::Repository, id: gix::ObjectId) -> Result<Option<Vec<u8>>
     })
 }
 
-pub(super) fn lines_or_binary(old: &[u8], new: &[u8]) -> FileStat {
+pub(super) fn lines_or_binary(old: &[u8], new: &[u8]) -> (FileStat, usize) {
     if old.contains(&0) || new.contains(&0) {
-        return FileStat::Binary;
+        return (FileStat::Binary, 0);
     }
-    let (added, removed) = count_line_delta(old, new);
-    FileStat::Lines { added, removed }
-}
-
-fn count_line_delta(old: &[u8], new: &[u8]) -> (u32, u32) {
     let old = String::from_utf8_lossy(old);
     let new = String::from_utf8_lossy(new);
     if old == new {
-        return (0, 0);
+        // diff_sides emits one context-only section for identical nonempty text.
+        return (
+            FileStat::Lines {
+                added: 0,
+                removed: 0,
+            },
+            usize::from(!old.is_empty()),
+        );
     }
     let input = gix::diff::blob::InternedInput::new(old.as_ref(), new.as_ref());
     let diff = gix::diff::blob::Diff::compute(gix::diff::blob::Algorithm::Histogram, &input);
-    (diff.count_additions(), diff.count_removals())
+    (
+        FileStat::Lines {
+            added: diff.count_additions(),
+            removed: diff.count_removals(),
+        },
+        diff.hunks().count(),
+    )
 }
 
 pub(super) fn file_diff(

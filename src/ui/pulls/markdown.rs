@@ -19,13 +19,21 @@ impl Markdown {
                 Event::Start(Tag::CodeBlock(_)) => code = true,
                 Event::Start(Tag::Item) => line.push(egui::RichText::new("• ")),
                 Event::TaskListMarker(done) => {
-                    line.push(egui::RichText::new(if done { "[x] " } else { "[ ] " }));
+                    line.pop();
+                    if let Some((icon, font)) =
+                        crate::ui::kit::phosphor_icon(if done { "check" } else { "square" })
+                    {
+                        line.push(egui::RichText::new(icon.to_string()).font(font));
+                        line.push(egui::RichText::new(" "));
+                    } else {
+                        line.push(egui::RichText::new(if done { "[x] " } else { "[ ] " }));
+                    }
                 }
                 Event::Code(text) => line.push(egui::RichText::new(text).code()),
                 Event::Text(text) => {
                     let mut span = egui::RichText::new(text);
                     if heading {
-                        span = span.heading();
+                        span = span.strong().size(15.);
                     }
                     if strong {
                         span = span.strong();
@@ -72,8 +80,10 @@ impl Markdown {
                     egui::Align::Center,
                 );
             }
+            for section in &mut job.sections {
+                section.format.line_height = Some(section.format.font_id.size * 1.45);
+            }
             ui.add(egui::Label::new(job).wrap());
-            ui.add_space(4.);
         }
     }
 }

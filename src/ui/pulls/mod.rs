@@ -35,6 +35,7 @@ struct Changes {
 impl Changes {
     fn add_patch(&mut self, patch: &str) {
         let lines = crate::diff::parse_unified(patch).lines;
+        let start = self.hunks.len();
         let mut editing = false;
         for (row, line) in lines.iter().enumerate() {
             let edit = matches!(line.kind, LineKind::Added | LineKind::Removed);
@@ -42,6 +43,9 @@ impl Changes {
                 self.hunks.push((self.patches.len(), row));
             }
             editing = edit;
+        }
+        if let Some(file) = self.files.last_mut() {
+            file.hunk_count = self.hunks.len() - start;
         }
         self.patches.push(lines);
     }
@@ -86,6 +90,7 @@ pub(super) struct State {
     scroll: std::cell::Cell<Option<usize>>,
     tab: Tab,
     worker: Option<Worker<Result<Response, Failure>>>,
+    pictures: Pictures,
     error: Option<Failure>,
     writing: bool,
     confirm: bool,
@@ -93,6 +98,44 @@ pub(super) struct State {
     draft: String,
     generation: u64,
     started: Option<std::time::Instant>,
+}
+
+#[derive(Default)]
+struct Pictures {
+    textures: std::collections::HashMap<String, egui::TextureHandle>,
+    pending: Option<std::sync::mpsc::Receiver<(String, egui::ColorImage)>>,
+    worker: Option<Worker<()>>,
+}
+
+impl Pictures {
+    fn start(&mut self, ctx: &egui::Context, repo: String, number: u64) {
+        let (send, receive) = std::sync::mpsc::channel();
+        self.pending = Some(receive);
+        let wake = ctx.clone();
+        self.worker = Worker::start("pull-avatars", ctx.clone(), move |cancel| {
+            let _ = github::pictures(&repo, number, cancel, |login, image| {
+                if send.send((login, image)).is_ok() {
+                    wake.request_repaint();
+                }
+            });
+        })
+        .ok();
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let _ = Worker::poll(&mut self.worker);
+        if let Some(rx) = &self.pending {
+            for (login, image) in rx.try_iter() {
+                self.textures.insert(
+                    login,
+                    ctx.load_texture("PR avatar", image, egui::TextureOptions::LINEAR),
+                );
+            }
+        }
+        if self.worker.is_none() {
+            self.pending = None;
+        }
+    }
 }
 
 impl State {
@@ -204,6 +247,7 @@ impl State {
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context, root: &Path) -> bool {
+        self.pictures.poll(ctx);
         let Some(reply) = Worker::poll(&mut self.worker) else {
             return false;
         };
@@ -215,7 +259,12 @@ impl State {
                 self.list = list;
                 return !self.list.is_empty();
             }
-            Ok(Response::Details(details)) => self.details = Some(details),
+            Ok(Response::Details(details)) => {
+                self.details = Some(details);
+                if let Some(number) = self.number() {
+                    self.pictures.start(ctx, self.repo.clone(), number);
+                }
+            }
             Ok(Response::Commit(changes)) => {
                 if let Some((_, c)) = &mut self.commit {
                     *c = changes;
@@ -228,7 +277,9 @@ impl State {
             Ok(Response::Commented(body)) => {
                 self.draft.clear();
                 if let Some(details) = &mut self.details {
-                    details.comments.push(("You".into(), body));
+                    details
+                        .comments
+                        .push(("You".into(), "Just now".into(), body));
                 }
             }
         }
@@ -272,6 +323,7 @@ impl State {
                 self.reset_page();
                 self.selected = Some(i);
                 self.details = None;
+                self.pictures = Pictures::default();
                 self.tab = Tab::Overview;
                 self.start(ctx, Request::Details(self.repo.clone(), n));
             }
@@ -282,6 +334,7 @@ impl State {
                     }
                     self.selected = Some(index);
                     self.details = None;
+                    self.pictures = Pictures::default();
                     self.draft.clear();
                 }
                 let Some((sha, _)) = self.current().and_then(|p| p.commits.get(i)) else {
@@ -338,6 +391,7 @@ impl State {
                 self.selected = None;
                 self.reset_page();
                 self.details = None;
+                self.pictures = Pictures::default();
             }
         }
     }
@@ -349,6 +403,7 @@ impl State {
         let mut changes = Changes::default();
         for path in ["src/nav.rs", "src/diff.rs"] {
             changes.files.push(ChangedFile {
+                hunk_count: 0,
                 path: path.into(),
                 status: "M".into(),
                 old_path: None,
@@ -364,20 +419,37 @@ impl State {
             list: vec![Pull {
                 number: 248,
                 title: "Add keyboard shortcuts for diff navigation".into(),
-                author: "Maya".into(),
+                author: "Maya Chen".into(),
                 base: "main".into(),
                 branch: "diff-shortcuts".into(),
-                commits: vec![("f0f0abc".into(), "Bind navigation keys".into())],
+                commits: vec![
+                    ("f0f0abc".into(), "Bind navigation keys".into()),
+                    ("2a042aa".into(), "Continue across files".into()),
+                    ("807a981".into(), "Highlight the active hunk".into()),
+                ],
                 ..Pull::default()
             }],
             selected: Some(0),
             details: Some(Box::new(Details {
                 body: Markdown::parse(
-                    "## Summary\nMove **between changes** without leaving the keyboard.\n\n- Use `J` and `K` to navigate.\n- Continue across files.",
+                    "## Summary\nMove between changes without leaving the keyboard. The new shortcuts follow the same file order as the changed files pane.\n\n### What changed\n- Use `J` and `K` to move between hunks.\n- Continue into the next file at the last hunk.\n- Keep the active hunk visible in the minimap.\n\n### Testing\n- [x] Unit tests pass locally\n- [x] Checked unified and split diffs",
                 ),
-                checks: vec![("Unit tests".into(), "SUCCESS".into())],
-                reviews: vec![("Leo".into(), "APPROVED".into())],
-                comments: vec![("Leo".into(), Markdown::parse("Checked in both directions."))],
+                created: "2h ago".into(),
+                labels: vec!["enhancement".into(), "navigation".into()],
+                mergeable: true,
+                merge_state: "CLEAN".into(),
+                checks: ["Unit tests", "Formatting", "Clippy", "Documentation"]
+                    .into_iter()
+                    .map(|name| (name.into(), "SUCCESS".into()))
+                    .collect(),
+                reviews: vec![("Leo Park".into(), "APPROVED".into())],
+                comments: vec![(
+                    "Leo Park".into(),
+                    "1h ago".into(),
+                    Markdown::parse(
+                        "The new highlight makes it much easier to follow the jump. Tested both directions across files.",
+                    ),
+                )],
                 changes,
                 ..Details::default()
             })),

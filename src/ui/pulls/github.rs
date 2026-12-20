@@ -26,7 +26,11 @@ pub(super) enum Response {
 #[derive(Default)]
 pub(super) struct Details {
     pub body: Markdown,
-    pub comments: Vec<(String, Markdown)>,
+    pub comments: Vec<(String, String, Markdown)>,
+    pub created: String,
+    pub labels: Vec<String>,
+    pub merge_state: String,
+    pub mergeable: bool,
     pub checks: Vec<(String, String)>,
     pub reviews: Vec<(String, String)>,
     pub changes: Changes,
@@ -165,6 +169,7 @@ fn changes(endpoint: &str, cancel: &AtomicBool) -> Result<Changes, Failure> {
             let count =
                 |key: &str| u32::try_from(f[key].as_u64().unwrap_or_default()).unwrap_or(u32::MAX);
             out.files.push(ChangedFile {
+                hunk_count: 0,
                 path: string(&f["filename"]),
                 old_path: f["previous_filename"].as_str().map(str::to_owned),
                 status: match f["status"].as_str() {
@@ -253,6 +258,74 @@ pub(super) fn execute(req: Request, cancel: &AtomicBool) -> Result<Response, Fai
     }
 }
 
+/// Read avatar URLs separately so unavailable pictures never delay the review.
+pub(super) fn pictures(
+    repo: &str,
+    number: u64,
+    cancel: &AtomicBool,
+    mut publish: impl FnMut(String, egui::ColorImage),
+) -> Result<(), Failure> {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return Ok(());
+    };
+    let query = "query=query($owner:String!,$name:String!,$number:Int!){
+      repository(owner:$owner,name:$name){pullRequest(number:$number){
+        author{login avatarUrl}
+        comments(first:100){nodes{author{login avatarUrl}}}
+        latestReviews(first:100){nodes{author{login avatarUrl}}}
+      }}}";
+    let value = json(&gh(
+        &[
+            "api",
+            "graphql",
+            "-f",
+            query,
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+            "-F",
+            &format!("number={number}"),
+        ],
+        cancel,
+    )?)?;
+    let pr = &value["data"]["repository"]["pullRequest"];
+    let mut seen = std::collections::HashSet::new();
+
+    for item in std::iter::once(pr)
+        .chain(items(&pr["latestReviews"]["nodes"]))
+        .chain(items(&pr["comments"]["nodes"]))
+    {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let author = &item["author"];
+        let login = string(&author["login"]);
+        if !login.is_empty()
+            && seen.insert(login.clone())
+            && let Some(image) = crate::github::avatar::fetch(&string(&author["avatarUrl"]))
+        {
+            let size = [
+                usize::try_from(image.width()).expect("bounded width"),
+                usize::try_from(image.height()).expect("bounded height"),
+            ];
+            publish(
+                login,
+                egui::ColorImage::from_rgba_unmultiplied(size, &image),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn date(value: &Value) -> String {
+    value
+        .as_str()
+        .and_then(|v| v.get(..10))
+        .unwrap_or_default()
+        .to_owned()
+}
+
 fn details(repo: &str, n: u64, cancel: &AtomicBool) -> Result<Response, Failure> {
     let v = json(&gh(
         &[
@@ -262,16 +335,23 @@ fn details(repo: &str, n: u64, cancel: &AtomicBool) -> Result<Response, Failure>
             "--repo",
             repo,
             "--json",
-            "body,comments,statusCheckRollup,latestReviews,mergeable",
+            "body,comments,statusCheckRollup,latestReviews,mergeable,mergeStateStatus,labels,createdAt",
         ],
         cancel,
     )?)?;
     let details = Details {
         body: Markdown::parse(&string(&v["body"])),
+        created: date(&v["createdAt"]),
+        labels: items(&v["labels"])
+            .map(|label| string(&label["name"]))
+            .collect(),
+        merge_state: string(&v["mergeStateStatus"]),
+        mergeable: v["mergeable"] == "MERGEABLE",
         comments: items(&v["comments"])
             .map(|c| {
                 (
                     string(&c["author"]["login"]),
+                    date(&c["createdAt"]),
                     Markdown::parse(&string(&c["body"])),
                 )
             })

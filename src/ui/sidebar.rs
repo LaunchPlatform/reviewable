@@ -1109,6 +1109,7 @@ mod tests {
     #[test]
     fn reserves_status_and_line_counts_over_long_paths() {
         let file = ChangedFile {
+            hunk_count: 0,
             status: "A".to_owned(),
             path: "migrations/versions/2026-12-02_d6e7f8a9b0c1_hash_access_tokens_and_auth_sessions.py".to_owned(),
             old_path: None,
@@ -1181,6 +1182,7 @@ mod tests {
         );
         let files = [
             ChangedFile {
+                hunk_count: 0,
                 status: "M".to_owned(),
                 path: "beanhub/models/access_token.py".to_owned(),
                 old_path: None,
@@ -1190,6 +1192,7 @@ mod tests {
                 },
             },
             ChangedFile {
+                hunk_count: 0,
                 status: "M".to_owned(),
                 path: "tests/integration/web/account/test_access_token.py".to_owned(),
                 old_path: None,
@@ -1199,6 +1202,7 @@ mod tests {
                 },
             },
             ChangedFile {
+                hunk_count: 0,
                 status: "A".to_owned(),
                 path: "migrations/versions/2026-12-02_d6e7f8a9b0c1_hash_access_tokens_and_auth_sessions.py".to_owned(),
                 old_path: None,
@@ -1208,6 +1212,7 @@ mod tests {
                 },
             },
             ChangedFile {
+                hunk_count: 0,
                 status: "R".to_owned(),
                 path: "src/ui/tab_bar.rs".to_owned(),
                 old_path: Some("src/ui/history_buttons.rs".to_owned()),

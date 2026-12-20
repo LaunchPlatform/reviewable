@@ -678,6 +678,21 @@ fn open_repo_rejects_a_missing_path() {
 }
 
 #[test]
+fn both_backends_count_separated_edits_in_one_patch() {
+    let root = temp_git();
+    init_repo(&root);
+    fs::write(root.join("file"), "a\nb\nc\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "base"]);
+    fs::write(root.join("file"), "A\nb\nC\n").unwrap();
+    git(&root, &["commit", "-am", "edits"]);
+    for list in [super::oxide::name_status, super::cli::name_status] {
+        let (_, files) = list(&root, "HEAD^", "HEAD", DiffRange::TwoDot).unwrap();
+        assert_eq!(files[0].hunk_count, 2);
+    }
+}
+
+#[test]
 fn git_numstat_counts_text_and_marks_rename_and_binary() {
     let temp = temp_git();
     init_repo(&temp);
@@ -745,7 +760,7 @@ fn a_nul_in_the_middle_of_a_buffer_is_binary() {
     changed.extend_from_slice(b"pub fn extra() {}\n");
     assert!(matches!(
         super::oxide::lines_or_binary(&text, &changed),
-        FileStat::Lines { added: 1, .. }
+        (FileStat::Lines { added: 1, .. }, 1)
     ));
     let diff =
         super::unified::diff_sides(Some(&text), Some(&changed), super::FULL_FILE_CONTEXT).unwrap();
@@ -763,7 +778,7 @@ fn a_nul_in_the_middle_of_a_buffer_is_binary() {
     nulled.insert(text.len() / 2, 0);
     assert!(matches!(
         super::oxide::lines_or_binary(&text, &nulled),
-        FileStat::Binary
+        (FileStat::Binary, 0)
     ));
     let binary =
         super::unified::diff_sides(Some(&text), Some(&nulled), super::FULL_FILE_CONTEXT).unwrap();
@@ -1390,6 +1405,7 @@ fn commit_stream_open_cancels_on_drop_and_respects_open_blocking_cancellation() 
 
 fn stat_file(path: &str, stat: FileStat) -> ChangedFile {
     ChangedFile {
+        hunk_count: 0,
         status: "M".to_owned(),
         path: path.to_owned(),
         old_path: None,
