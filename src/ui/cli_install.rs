@@ -1,4 +1,4 @@
-//! The optional "Shell command (`revw`)" installer window.
+//! The optional "Shell command (`revw`)" installer page.
 //!
 //! Draws the current [`CliStatus`] computed off the UI thread by the host and
 //! returns the button action the user clicked without performing I/O during paint.
@@ -19,6 +19,7 @@ pub(in crate::ui) enum CliFeedback {
 /// Borrowed live progress for an in-flight CLI installer operation.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::ui) struct CliProgressView<'a> {
+    pub visible: bool,
     pub title: &'a str,
     pub detail: &'a str,
     pub fraction: Option<f32>,
@@ -27,7 +28,7 @@ pub(in crate::ui) struct CliProgressView<'a> {
 pub(in crate::ui) struct CliInstallProps<'a> {
     /// Current `revw` status, or `None` while the initial check is still running.
     pub status: Option<&'a Result<CliStatus, String>>,
-    /// Optional outcome message from the last action in this window.
+    /// Optional outcome message from the last action in this page.
     pub feedback: Option<&'a CliFeedback>,
     /// Active background operation progress (disables action buttons while running).
     pub busy: Option<CliProgressView<'a>>,
@@ -41,7 +42,6 @@ pub(in crate::ui) enum CliInstallEvent {
     Uninstall,
     Refresh,
     Cancel,
-    Close,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,89 +56,77 @@ impl ControlsState {
     }
 }
 
-pub(in crate::ui) fn show(ui: &egui::Ui, props: &CliInstallProps<'_>) -> Option<CliInstallEvent> {
+pub(in crate::ui) fn show(
+    ui: &mut egui::Ui,
+    props: &CliInstallProps<'_>,
+) -> Option<CliInstallEvent> {
     let mut event = None;
-    let mut open = true;
     let controls = if props.busy.is_some() {
         ControlsState::Disabled
     } else {
         ControlsState::Enabled
     };
 
-    egui::Window::new(format!("Shell command ({COMMAND_NAME})"))
-        .id(ui.make_persistent_id("cli-install"))
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .default_width(460.0)
-        .show(ui.ctx(), |ui| {
-            ui.label(format!(
-                "Install the optional '{COMMAND_NAME}' command to launch Reviewable from a terminal."
-            ));
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(COMMAND_NAME);
-                ui.label("opens the current folder;");
-                ui.monospace(format!("{COMMAND_NAME} <path>"));
-                ui.label("opens another folder.");
-            });
-            ui.separator();
-
-            match props.status {
-                Some(Ok(status)) => {
-                    paint_status(ui, status, props.path_hint, controls, &mut event);
-                }
-                Some(Err(err)) => {
-                    ui.label(
-                        egui::RichText::new(err)
-                            .color(ui.visuals().error_fg_color),
-                    );
-                    ui.add_space(6.0);
-                    if ui
-                        .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
-                        .clicked()
-                    {
-                        event = Some(CliInstallEvent::Refresh);
-                    }
-                }
-                None => {}
-            }
-
-            if let Some(progress) = props.busy {
-                ui.add_space(6.0);
-                let banner = super::progress::ProgressProps {
-                    title: progress.title,
-                    detail: progress.detail,
-                    fraction: progress.fraction,
-                    cancel_label: Some("Cancel"),
-                };
-                if super::progress::show(ui, &banner) == Some(super::progress::ProgressEvent::Cancel)
-                {
-                    event = Some(CliInstallEvent::Cancel);
-                }
-            }
-
-            if let Some(feedback) = props.feedback {
-                ui.separator();
-                match feedback {
-                    CliFeedback::Success(msg) => {
-                        ui.label(
-                            egui::RichText::new(msg)
-                                .color(crate::ui::sidebar::added_count_color(ui)),
-                        );
-                    }
-                    CliFeedback::Error(msg) => {
-                        ui.label(
-                            egui::RichText::new(msg)
-                                .color(ui.visuals().error_fg_color),
-                        );
-                    }
-                }
-            }
+    super::kit::internal_page(ui, crate::shell::InternalPage::Cli, |ui| {
+        ui.label(format!(
+            "Install the optional '{COMMAND_NAME}' command to launch Reviewable from a terminal."
+        ));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace(COMMAND_NAME);
+            ui.label("opens the current folder;");
+            ui.monospace(format!("{COMMAND_NAME} <path>"));
+            ui.label("opens another folder.");
         });
-    if !open {
-        event = Some(CliInstallEvent::Close);
-    }
+        ui.separator();
+
+        match props.status {
+            Some(Ok(status)) => {
+                paint_status(ui, status, props.path_hint, controls, &mut event);
+            }
+            Some(Err(err)) => {
+                ui.label(egui::RichText::new(err).color(ui.visuals().error_fg_color));
+                ui.add_space(6.0);
+                if ui
+                    .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+                    .clicked()
+                {
+                    event = Some(CliInstallEvent::Refresh);
+                }
+            }
+            None if props.busy.is_none() && ui.button("Re-check").clicked() => {
+                event = Some(CliInstallEvent::Refresh);
+            }
+            None => {}
+        }
+
+        if let Some(progress) = props.busy.filter(|progress| progress.visible) {
+            ui.add_space(6.0);
+            let banner = super::progress::ProgressProps {
+                title: progress.title,
+                detail: progress.detail,
+                fraction: progress.fraction,
+                cancel_label: Some("Cancel"),
+            };
+            if super::progress::show(ui, &banner) == Some(super::progress::ProgressEvent::Cancel) {
+                event = Some(CliInstallEvent::Cancel);
+            }
+        }
+
+        if let Some(feedback) = props.feedback {
+            ui.separator();
+            match feedback {
+                CliFeedback::Success(msg) => {
+                    ui.label(
+                        egui::RichText::new(msg).color(crate::ui::sidebar::added_count_color(ui)),
+                    );
+                }
+                CliFeedback::Error(msg) => {
+                    ui.label(egui::RichText::new(msg).color(ui.visuals().error_fg_color));
+                }
+            }
+        }
+    });
     event
 }
 
@@ -225,7 +213,7 @@ fn paint_not_installed(
         paint_path_hint(ui, path_hint);
     }
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(
                 controls.is_enabled(),
@@ -267,7 +255,7 @@ fn paint_installed(
     });
     paint_path_warnings(ui, notice);
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(
                 controls.is_enabled(),
@@ -327,7 +315,7 @@ fn paint_outdated(
     }
     paint_path_warnings(ui, notice);
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .add_enabled(
                 controls.is_enabled(),
@@ -342,6 +330,12 @@ fn paint_outdated(
             .clicked()
         {
             *event = Some(CliInstallEvent::Uninstall);
+        }
+        if ui
+            .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+            .clicked()
+        {
+            *event = Some(CliInstallEvent::Refresh);
         }
     });
 }

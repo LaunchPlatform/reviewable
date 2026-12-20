@@ -505,7 +505,10 @@ impl super::ReviewApp {
             hunk_index: view.hunk_index,
             selection,
         };
-        if matches!(view.kind, crate::shell::ViewKind::Internal(_)) {
+        if let crate::shell::ViewKind::Internal(page) = view.kind {
+            if page == crate::shell::InternalPage::Cli {
+                self.restore_cli_page();
+            }
             // Internal routes never compare branches or load a path from Git.
             self.hover = None;
             self.occurrence = None;
@@ -679,10 +682,10 @@ impl super::ReviewApp {
     ///
     /// Taken before widgets paint, so a focused text field does not treat the
     /// chord as "delete previous word". An open menu is dismissed so it cannot
-    /// roll the close back. Shift and Alt stay free. The folder picker and the
-    /// CLI dialog keep the key. The last tab stays open.
+    /// roll the close back. Shift and Alt stay free. The folder picker keeps
+    /// the key. The last tab stays open.
     pub(super) fn take_close_tab_shortcut(&self, ctx: &egui::Context) -> bool {
-        if self.picker.is_some() || self.cli_dialog.is_some() {
+        if self.picker.is_some() {
             return false;
         }
         let pressed = ctx.input_mut(consume_close_tab_key);
@@ -1301,7 +1304,7 @@ mod tests {
     }
 
     #[test]
-    fn close_tab_chord_waits_for_the_folder_picker_and_the_cli_dialog() {
+    fn close_tab_chord_waits_for_the_folder_picker() {
         let ctx = egui::Context::default();
         let mut app = crate::ui::ReviewApp::new(None);
         open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
@@ -1316,19 +1319,26 @@ mod tests {
             0.1,
         );
         assert_eq!(app.tabs.tabs().len(), 2, "the folder picker keeps the key");
+    }
 
-        app.picker = None;
-        app.cli_dialog = Some(crate::ui::CliDialog {
-            status: None,
-            feedback: None,
-        });
+    #[test]
+    fn close_tab_chord_closes_the_cli_page() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui::ReviewApp::new(None);
+        open_tabs(&mut app, &["src/kept.rs", "src/active.rs"]);
+        app.apply(crate::ui::Cmd::OpenPage(
+            crate::shell::InternalPage::Cli,
+            super::TabTarget::Current,
+        ));
+        assert!(app.cli_wait.is_some());
         run_frame(
             &ctx,
             &mut app,
             vec![key(egui::Key::W, egui::Modifiers::CTRL)],
             0.2,
         );
-        assert_eq!(app.tabs.tabs().len(), 2, "the CLI dialog keeps the key");
+        assert_eq!(app.tabs.tabs().len(), 1);
+        assert_eq!(app.tabs.active().view.path, "src/kept.rs");
     }
 
     #[test]

@@ -114,7 +114,7 @@ impl super::ReviewApp {
             picker_generation: 0,
             about: super::AboutState::Closed,
             github: github::Connection::default(),
-            cli_dialog: None,
+            cli: super::CliState::default(),
             cli_wait: None,
             cli_generation: 0,
             git_wait: None,
@@ -244,16 +244,7 @@ impl super::ReviewApp {
             {
                 self.toggle_command_panel(ui.ctx(), super::command_panel::PanelMode::Files);
             }
-            if ui
-                .button("CLI")
-                .on_hover_text(format!(
-                    "Install or manage the optional '{}' shell command",
-                    crate::cli::COMMAND_NAME
-                ))
-                .clicked()
-            {
-                cmds.push(Cmd::Cli(super::CliAction::Open));
-            }
+            cmds.extend(events::cli_button(ui));
             cmds.extend(events::settings_button(ui));
             if self.session.is_some() {
                 let zen_active = self.nav_mode == super::NavMode::Zen;
@@ -334,7 +325,7 @@ impl super::ReviewApp {
                 },
             });
         }
-        if self.cli_dialog.is_none()
+        if self.internal_page() != Some(crate::shell::InternalPage::Cli)
             && let Some(wait) = &self.cli_wait
             && wait.progress_visible(delay)
         {
@@ -374,10 +365,7 @@ impl super::ReviewApp {
             self.open_wait.as_ref().map(|wait| wait.started_at),
             self.view_wait.as_ref().map(|wait| wait.started_at),
             self.git_wait.as_ref().map(|wait| wait.started_at),
-            self.cli_dialog
-                .is_none()
-                .then(|| self.cli_wait.as_ref().map(|wait| wait.started_at))
-                .flatten(),
+            self.cli_wait.as_ref().map(|wait| wait.started_at),
             self.analysis_wait.as_ref().map(|wait| wait.started_at),
             self.index_wait.as_ref().map(|wait| wait.started_at),
         ];
@@ -1188,7 +1176,7 @@ impl super::ReviewApp {
             column_ui(ui, content, "col-center", |ui| {
                 events::tab_bar(ui, &self.tabs, cmds);
                 ui.push_id(self.tabs.active().id, |ui| {
-                    events::internal_page(ui, page, &self.github.view, &self.preferences, cmds);
+                    events::internal_page(ui, page, self, cmds);
                 });
             });
             ui.advance_cursor_after_rect(area);
@@ -1413,7 +1401,6 @@ impl super::ReviewApp {
             self.finish_code_interactions(ui, hit, open_path, cmds);
         }
         events::folder_picker(ui, self.picker.as_ref(), self.picker_wait.as_ref(), cmds);
-        events::cli_install(ui, self.cli_dialog.as_ref(), self.cli_wait.as_ref(), cmds);
         if self.about == super::AboutState::Open {
             events::about_window(ui, cmds);
         }
@@ -1689,7 +1676,7 @@ impl super::ReviewApp {
             self.take_global_search_shortcut(ui.ctx());
         }
         let mut cmds = self.apply_navigation_shortcuts(ui.ctx());
-        if self.picker.is_none() && self.cli_dialog.is_none() && !self.command_panel.is_open() {
+        if self.picker.is_none() && !self.command_panel.is_open() {
             Self::take_settings_shortcut(ui.ctx(), &mut cmds);
         }
         let (scroll, pulse) = self.prepare_frame_jump(ui.ctx());
@@ -4314,7 +4301,7 @@ mod worker_progress_and_repaint_tests {
     use crate::test_support::TempDir;
     use crate::ui::AnalysisWait;
     use crate::ui::CliAction;
-    use crate::ui::CliDialog;
+    use crate::ui::CliState;
     use crate::ui::CliWait;
     use crate::ui::HighlightWait;
     use crate::ui::HoverProbeWait;
@@ -4513,8 +4500,88 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
-    fn cli_progress_paints_in_dialog_or_status_bar_fallback_and_cancel_preserves_state() {
-        let (_dir, mut app) = app_with_file_session("ui-cli-progress");
+    fn cli_button_opens_a_page_in_the_current_or_a_new_tab() {
+        use egui::PointerButton::{Middle, Primary};
+        for (button, count) in [(Primary, 1), (Middle, 2)] {
+            let mut app = ReviewApp::new(None);
+            let ctx = egui::Context::default();
+            let (items, _) = run_frame_with_events(&mut app, &ctx, 0., vec![]);
+            let pos = items
+                .iter()
+                .find(|(label, _)| label == "CLI")
+                .expect("CLI button")
+                .1
+                .center();
+            for (time, pressed) in [(0.1, true), (0.2, false)] {
+                run_frame_with_events(
+                    &mut app,
+                    &ctx,
+                    time,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(app.tabs.tabs().len(), count);
+            assert_eq!(app.internal_page(), Some(crate::shell::InternalPage::Cli));
+            assert_eq!(app.tabs.can_back(), button == Primary);
+            let (texts, _) = run_frame_with_output(&mut app, &ctx, 0.3);
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text.contains("launch Reviewable from a terminal"))
+            );
+        }
+    }
+
+    #[test]
+    fn cli_page_restores_the_result_of_an_install_completed_while_away() {
+        use crate::ui::{CliJobDone, CliPathDirUpdate, CliUpdate};
+        let mut app = ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        app.cli_wait = Some(CliWait {
+            generation: app.cli_generation,
+            started_at: Instant::now(),
+            title: "Installing 'revw'",
+            detail: "Writing launcher…",
+            fraction: Some(0.25),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::Cli,
+            crate::ui::tabs::TabTarget::Current,
+        ));
+        app.apply(Cmd::Back);
+        let message = "Could not write the launcher";
+        tx.send(CliUpdate::Done(CliJobDone {
+            status: Ok(CliStatus::NotInstalled {
+                install_path: PathBuf::from("/usr/local/bin/revw"),
+                path_membership: PathMembership::OnPath,
+            }),
+            feedback: Some(CliFeedback::Error(message.into())),
+            path_dir_update: CliPathDirUpdate::Keep,
+        }))
+        .unwrap();
+        app.poll_cli(&ctx);
+        app.apply(Cmd::Forward);
+        let (texts, _) = run_frame_with_output(&mut app, &ctx, 0.1);
+        assert!(texts.iter().any(|text| text == message));
+        app.apply(Cmd::Cli(CliAction::Refresh));
+        assert!(app.cli.feedback.is_none());
+        assert!(app.cli_wait.is_some());
+    }
+
+    #[test]
+    fn cli_progress_paints_in_page_or_status_bar_fallback_and_cancel_preserves_state() {
+        let mut app = ReviewApp::new(None);
         app.progress_show_delay = Duration::ZERO;
         let ctx = egui::Context::default();
         let original_status = CliStatus::NotInstalled {
@@ -4522,10 +4589,10 @@ mod worker_progress_and_repaint_tests {
             path_membership: PathMembership::OnPath,
         };
         let original_feedback = CliFeedback::Success("Ready".to_owned());
-        app.cli_dialog = Some(CliDialog {
+        app.cli = CliState {
             status: Some(Ok(original_status.clone())),
             feedback: Some(original_feedback.clone()),
-        });
+        };
         let (_tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.cli_wait = Some(CliWait {
@@ -4538,48 +4605,46 @@ mod worker_progress_and_repaint_tests {
             rx,
         });
 
-        // While the dialog is open, progress renders inside it (with Cancel) rather than duplicating in the status bar.
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::Cli,
+            crate::ui::tabs::TabTarget::Current,
+        ));
         for step in 0..3 {
             let _ = run_frame_with_output(&mut app, &ctx, f64::from(step) * 0.1);
         }
-        let (dialog_texts, _) = run_frame_with_output(&mut app, &ctx, 0.4);
+        let (page_texts, _) = run_frame_with_output(&mut app, &ctx, 0.4);
         assert_eq!(
-            dialog_texts
+            page_texts
                 .iter()
                 .filter(|t| t.as_str() == "Installing 'revw'")
                 .count(),
             1,
-            "CLI progress should appear once inside the open dialog, got {dialog_texts:?}"
+            "CLI progress should appear once on the active page, got {page_texts:?}"
         );
         assert!(
-            dialog_texts.iter().any(|t| t == "Cancel"),
-            "CLI dialog progress must expose Cancel"
+            page_texts.iter().any(|t| t == "Cancel"),
+            "CLI page progress must expose Cancel"
         );
 
-        // If the dialog closes while the job is still running, the status-bar fallback paints.
-        app.cli_dialog = None;
+        app.apply(Cmd::Back);
         let _ = run_frame_with_output(&mut app, &ctx, 0.5);
         let (status_texts, _) = run_frame_with_output(&mut app, &ctx, 0.6);
         assert!(
             status_texts.iter().any(|t| t == "Installing 'revw'"),
-            "status-bar fallback CLI progress must paint when dialog is closed, got {status_texts:?}"
+            "status-bar fallback CLI progress must paint when the page is inactive, got {status_texts:?}"
         );
         assert!(
             status_texts.iter().any(|t| t == "Cancel"),
             "status-bar fallback CLI progress must expose Cancel"
         );
 
-        // Reopen dialog with previous state and cancel via CliAction::Cancel.
-        app.cli_dialog = Some(CliDialog {
-            status: Some(Ok(original_status.clone())),
-            feedback: Some(original_feedback.clone()),
-        });
+        app.apply(Cmd::Forward);
+        assert_eq!(app.internal_page(), Some(crate::shell::InternalPage::Cli));
         app.apply(Cmd::Cli(CliAction::Cancel));
         assert!(cancel.load(Ordering::Relaxed));
         assert!(app.cli_wait.is_none());
-        let dialog = app.cli_dialog.as_ref().expect("dialog remains open");
-        assert_eq!(dialog.status, Some(Ok(original_status)));
-        assert_eq!(dialog.feedback, Some(original_feedback));
+        assert_eq!(app.cli.status, Some(Ok(original_status)));
+        assert_eq!(app.cli.feedback, Some(original_feedback));
     }
 
     #[test]

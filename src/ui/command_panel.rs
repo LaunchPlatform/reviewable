@@ -58,7 +58,6 @@ pub(in crate::ui) enum CommandId {
     CloseTabsToTheRight,
     About,
     Page(crate::shell::InternalPage),
-    InstallCli,
     Exit,
 }
 
@@ -390,8 +389,8 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands.push(spec(
-        CommandId::InstallCli,
-        "CLI command",
+        CommandId::Page(crate::shell::InternalPage::Cli),
+        "Manage revw CLI",
         "Install or remove the revw command",
         "",
     ));

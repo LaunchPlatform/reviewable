@@ -71,7 +71,7 @@ pub struct ReviewApp {
     picker_generation: u64,
     about: AboutState,
     github: app::github::Connection,
-    cli_dialog: Option<CliDialog>,
+    cli: CliState,
     cli_wait: Option<CliWait>,
     cli_generation: u64,
     git_wait: Option<GitWait>,
@@ -524,7 +524,8 @@ struct NoteFlags {
     draft_focus: bool,
 }
 
-struct CliDialog {
+#[derive(Default)]
+struct CliState {
     status: Option<Result<crate::cli::CliStatus, String>>,
     feedback: Option<cli_install::CliFeedback>,
 }
@@ -639,12 +640,10 @@ enum PickerAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CliAction {
-    Open,
     Install,
     Uninstall,
     Refresh,
     Cancel,
-    Close,
 }
 
 enum IndexUpdate {

@@ -139,6 +139,7 @@ pub(in crate::ui) fn narrow_f32(value: f64) -> f32 {
 pub(super) fn page_icon(page: crate::shell::InternalPage) -> &'static str {
     use crate::shell::InternalPage;
     match page {
+        InternalPage::Cli => "terminal",
         InternalPage::Settings => "gear",
         InternalPage::GitHub => "github-logo",
     }
@@ -209,7 +210,11 @@ mod tests {
         use crate::shell::InternalPage;
         let ctx = egui::Context::default();
         super::install_fonts(&ctx);
-        for page in [InternalPage::Settings, InternalPage::GitHub] {
+        for page in [
+            InternalPage::Cli,
+            InternalPage::Settings,
+            InternalPage::GitHub,
+        ] {
             for width in [300., 900., 1600.] {
                 let mut margins = (0., 0.);
                 let input = egui::RawInput {
