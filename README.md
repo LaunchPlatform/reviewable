@@ -95,6 +95,7 @@ The storybook draws each component alone, with no repository and no review windo
 ```bash
 cargo run --features storybook --bin storybook
 cargo run --features storybook --bin storybook -- --list
+cargo run --features storybook --bin storybook -- --component "Code annotations"
 cargo run --features storybook --bin storybook -- --component "Pull requests"
 cargo run --features storybook --bin storybook -- --story "Two commits compared"
 cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
@@ -103,6 +104,10 @@ cargo run --features storybook --bin storybook -- --component "Pull requests" --
 The **Pull requests** component is an offline Storybook preview. It uses sample data and is separate from the desktop app. Git remains the default review view.
 
 Use the sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
+
+In **Code annotations**, open **Cache walkthrough** to read an explanation with a flowchart and sequence diagram. Each diagram has its own Mermaid source and copy buttons. Compare **Annotated added line**, **Annotated deleted line** and **Both sides annotated**. Unified shows the review code and keeps both sides’ annotations. Select **Added line 43** on an annotation or review to highlight the review line in the current view. Select **Deleted line 43** to open Split and highlight the original line. Switching views preserves drafts, replies and model choices. Collapse an annotation with the caret to keep the conversation and draft. Annotations open in reading mode. Click **Reply**, or click the explanation and press Tab to type. Try **Focused annotation** to start with the block highlighted. Escape closes the editor and keeps the draft. **Resume draft** opens it again. The model picker sits inside the follow-up field.
+
+**Upstream comments** shows sample GitHub and GitLab threads. In **Pending review**, click a code line or reply to an existing GitHub thread, then choose **Add to review**. Open **Pending** to inspect, discard or submit queued items together. Submissions stay local and reset when switching stories. Linked handles open external profile pages.
 
 The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-components.md) explains how to add one.
 
