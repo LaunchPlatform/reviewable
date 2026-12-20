@@ -28,6 +28,7 @@ pub(in crate::ui) enum SettingsEvent {
     ToggleDiagnostics,
     OpenLogs,
     ClearLogs,
+    RevokeImages(usize),
     RestoreDefaults,
 }
 
@@ -143,6 +144,24 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     }
     ui.separator();
     diagnostics(ui, events, props.pending_action, props.diagnostic_status);
+    ui.separator();
+    section(
+        ui,
+        "image",
+        "External PR images",
+        "These repositories may load images from third-party hosts in descriptions and comments. Add a repository from the warning on a pull request.",
+    );
+    if props.settings.image_repos.is_empty() {
+        ui.weak("No repositories allowed.");
+    }
+    for (index, repo) in props.settings.image_repos.iter().enumerate() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("github.com/{}", repo.name));
+            if ui.button("Revoke").clicked() {
+                events.push(SettingsEvent::RevokeImages(index));
+            }
+        });
+    }
     ui.separator();
     let mut restore = egui::Button::new("Restore defaults");
     if let Some((glyph, font)) = super::kit::phosphor_icon("arrow-counter-clockwise") {

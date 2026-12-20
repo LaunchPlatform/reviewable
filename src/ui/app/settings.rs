@@ -71,6 +71,13 @@ impl Preferences {
         }
     }
 
+    pub(super) fn allow_images(&mut self, repo: crate::settings::ImageRepo) {
+        if !self.settings.image_repos.contains(&repo) {
+            self.settings.image_repos.push(repo);
+            self.commit();
+        }
+    }
+
     pub(super) fn trust_author(&mut self, author: crate::settings::PrAuthor) {
         if !self.settings.trusted_pr_authors.contains(&author) {
             self.settings.trusted_pr_authors.push(author);
@@ -107,6 +114,9 @@ impl Preferences {
             SettingsEvent::DeleteLocalBranch(value) => self.settings.delete_local_branch = value,
             SettingsEvent::DeleteBranchAfterMerge(value) => {
                 self.settings.delete_branch_after_merge = value;
+            }
+            SettingsEvent::RevokeImages(index) => {
+                self.settings.image_repos.remove(index);
             }
             SettingsEvent::RevokeAuthor(index) => {
                 self.settings.trusted_pr_authors.remove(index);

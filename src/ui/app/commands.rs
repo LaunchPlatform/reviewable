@@ -246,6 +246,12 @@ impl crate::ui::ReviewApp {
             );
             return;
         }
+        if matches!(event, Event::AllowRepoImages)
+            && let Some(repo) = self.pulls.image_repo()
+        {
+            self.preferences.allow_images(repo);
+            return;
+        }
         if matches!(event, Event::TrustAuthor)
             && let Some(author) = self.pulls.pending_author()
         {

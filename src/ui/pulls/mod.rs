@@ -5,6 +5,7 @@ mod diff_nav;
 mod document;
 mod file_comment;
 mod github;
+mod images;
 mod markdown;
 mod navigation;
 mod preview;
@@ -143,6 +144,8 @@ pub(super) enum Event {
     Back,
     ReviewOnce,
     TrustAuthor,
+    AllowImages,
+    AllowRepoImages,
     Expand(u64),
     Open(usize),
     OpenTab(usize),
@@ -238,6 +241,7 @@ pub(super) struct State {
     tab: Tab,
     worker: Option<Worker<Result<Response, Failure>>>,
     pictures: Pictures,
+    images: images::Images,
     error: Option<Failure>,
     writing: bool,
     merge_gate: Option<github::MergeGate>,
@@ -909,6 +913,7 @@ impl State {
     }
 
     fn end_visit(&mut self) {
+        self.images = images::Images::default();
         if self.approved_once {
             self.context = context::Context::default();
             if let Some(n) = self.number() {
@@ -1364,6 +1369,7 @@ impl State {
             return;
         }
         match event {
+            Event::AllowImages | Event::AllowRepoImages => self.images.once = true,
             Event::TrustAuthor | Event::ReviewOnce => {
                 if let Some(request) = self.pending_review.take() {
                     self.approved_once = !self.current().is_some_and(|p| p.trusted);
@@ -1716,7 +1722,7 @@ impl State {
                     head: "807a981".into(),
                 }),
                 body: Markdown::parse(
-                    "## Summary\nMove between changes without leaving the keyboard. The new shortcuts follow the same file order as the changed files pane.\n\n### What changed\n- Use `J` and `K` to move between hunks.\n- Continue into the next file at the last hunk.\n- Keep the active hunk visible in the minimap.\n\n### Testing\n- [x] Unit tests pass locally\n- [x] Checked unified and split diffs",
+                    "## Summary\nMove between changes without leaving the keyboard. The new shortcuts follow the same file order as the changed files pane.\n\n### What changed\n- Use `J` and `K` to move between hunks.\n- Continue into the next file at the last hunk.\n- Keep the active hunk visible in the minimap.\n\n| Keys | Action |\n| --- | --- |\n| J / K | Next or previous change |\n\n![Screenshot](https://example.org/demo.png)\n\n### Testing\n- [x] Unit tests pass locally\n- [x] Checked unified and split diffs",
                 ),
                 created: "2h ago".into(),
                 labels: vec!["enhancement".into(), "navigation".into()],
