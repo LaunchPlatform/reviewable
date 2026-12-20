@@ -3415,3 +3415,35 @@ fn ambiguous_type_mentions_keep_type_candidates_only() {
     assert_eq!(hit.alternatives[0].kind, "enum");
     assert_eq!(index.occurrence_marks("c.rs", 2, 8, "Mode"), Vec::new());
 }
+
+#[test]
+fn rust_conditional_pair_pins_only_its_pattern_and_body() {
+    let temp = temp_dir();
+    let path = "modules.rs";
+    let src = "fn build_modules() {
+    if let Some(pair) = enums.resolve(raw, &mods, info) {
+        spans.extend(pair);
+    }
+    while let Some(pair) = iter.next() {
+        output.extend(pair);
+    }
+}";
+    fs::write(temp.join(path), src).unwrap();
+    let index = index_repo(&temp);
+    let address = |line| {
+        let column = value_col(line_text(src, line), "pair");
+        index
+            .symbol_address(path, line, column, "pair")
+            .expect("pinnable pair")
+    };
+    for line in [2, 5] {
+        let pin = address(line);
+        assert_eq!(address(line + 1), pin);
+        let marks = index.marks_for_address(path, &pin);
+        assert_eq!(
+            marks.iter().map(|m| m.line).collect::<Vec<_>>(),
+            [line, line + 1]
+        );
+    }
+    assert_ne!(address(2), address(5));
+}

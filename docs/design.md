@@ -284,7 +284,7 @@ The model supports navigation. Resolution is still textual, as in the prototype.
 One file model is one blob read with one grammar. It contains:
 
 - A pool of distinct names.
-- A symbol table. Each symbol stores a kind, a display role, a name id, a parent id, the name byte, the syntax span, the scope end, and the signature's end byte. The findings measured that row at 32 bytes. Line and column are recovered from the newline table and the blob.
+- A symbol table. Each symbol stores a kind, a display role, a name id, a parent id, the name byte, the syntax span, the scope start and end, and the signature’s end byte. Each row takes 36 bytes. Rust conditional bindings become visible after the initializer and stay visible through the successful branch. Line and column are recovered from the newline table and the blob.
 - A reference table for `call`, `type`, and `import`. Each reference stores an origin symbol, a name id, the kind, the byte range, and the same-file symbol that scope resolved, when it resolved one. A read or a write is resolved from the token under the cursor and the symbol table.
 - The symbol ids sorted by name id, for a name lookup inside the file.
 - The symbol ids ordered by name byte. Several symbols may share a byte, and the chain selects one.

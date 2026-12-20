@@ -422,6 +422,24 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
             walk_children(node, ctx);
             true
         }
+        Binding::Conditional {
+            names,
+            pattern,
+            body,
+        } => {
+            for name in names {
+                emit_binding(
+                    ctx,
+                    name,
+                    KIND_VAR,
+                    ROLE_LOCAL,
+                    end_byte(body),
+                    Some(end_byte(pattern)..end_byte(node)),
+                );
+            }
+            walk_children(node, ctx);
+            true
+        }
         Binding::Names {
             kind,
             role,
@@ -437,7 +455,7 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
                 ctx.scope_end.max(end_byte(node))
             };
             for name_node in names {
-                emit_binding(ctx, name_node, kind, role, span_end);
+                emit_binding(ctx, name_node, kind, role, span_end, None);
             }
             walk_children(node, ctx);
             true
@@ -455,7 +473,7 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
                         scope_end,
                     } => {
                         for name_node in names {
-                            emit_binding(ctx, name_node, kind, role, scope_end);
+                            emit_binding(ctx, name_node, kind, role, scope_end, None);
                             saw = true;
                         }
                         walk_children(node, ctx);
@@ -509,10 +527,17 @@ fn emit_sole_parameter(node: Node<'_>, ctx: &mut Ctx<'_>) {
     let Some(param) = ctx.lang.sole_parameter(node) else {
         return;
     };
-    emit_binding(ctx, param, KIND_VAR, ROLE_PARAM, ctx.scope_end);
+    emit_binding(ctx, param, KIND_VAR, ROLE_PARAM, ctx.scope_end, None);
 }
 
-fn emit_binding(ctx: &mut Ctx<'_>, name_node: Node<'_>, sym_kind: u8, role: u8, span_end: u32) {
+fn emit_binding(
+    ctx: &mut Ctx<'_>,
+    name_node: Node<'_>,
+    sym_kind: u8,
+    role: u8,
+    scope_end: u32,
+    initializer: Option<std::ops::Range<u32>>,
+) {
     if !ctx.lang.is_ident(name_node.kind()) {
         return;
     }
@@ -534,7 +559,13 @@ fn emit_binding(ctx: &mut Ctx<'_>, name_node: Node<'_>, sym_kind: u8, role: u8, 
         end_byte(name_node),
     );
     if let Some(symbol) = ctx.symbols.get_mut(idx(id)) {
-        symbol.scope_end = span_end.max(symbol.span_end);
+        if let Some(gap) = initializer {
+            // All alternatives declare the same names. Cover the remaining
+            // pattern so repeated declarations resolve to the first one.
+            symbol.span_end = gap.start;
+            symbol.scope_start = gap.end;
+        }
+        symbol.scope_end = scope_end.max(symbol.span_end);
     }
     ctx.def_bytes.insert(start_byte(name_node));
 }
@@ -1001,6 +1032,7 @@ fn push_symbol(
         name_byte,
         span_start,
         span_end,
+        scope_start: span_start,
         scope_end: span_end,
         sig_end,
     });
@@ -1095,6 +1127,82 @@ mod tests {
             .position(|symbol| std::ptr::eq(symbol, target))
             .expect("symbol present");
         u32::try_from(pos).expect("symbol id fits u32")
+    }
+
+    #[test]
+    fn rust_conditional_bindings_shadow_only_after_success() {
+        let src = "fn run(pair: Option<u8>) {
+    if let Some(pair) = pair && check(pair) {
+        use_it(pair);
+    } else { fallback(pair); }
+    while let Some(Item { value: pair, flag }) = next(pair) {
+        consume(pair, flag);
+    }
+    after(pair);
+}";
+        let file = parse("rust", src);
+        let pairs = named(&file, "pair");
+        assert_eq!(pairs.len(), 3);
+        assert_eq!(named(&file, "flag").len(), 1);
+        for (site, binding) in [
+            ("= ", 0),
+            ("check(", 1),
+            ("use_it(", 1),
+            ("fallback(", 0),
+            ("next(", 0),
+            ("consume(", 2),
+            ("after(", 0),
+        ] {
+            let byte = u32::try_from(src.find(site).unwrap() + site.len()).unwrap();
+            assert_eq!(
+                resolve_name(&file, pairs[0].name, byte),
+                Some(symbol_id(&file, pairs[binding])),
+                "{site}"
+            );
+        }
+    }
+
+    #[test]
+    fn rust_conditional_alternatives_share_a_binding_but_exclude_the_initializer() {
+        let src = "fn run(pair: Result<u8, u8>) {
+    if let Ok(pair) | Err(pair) = pair { consume(pair); }
+}";
+        let file = parse("rust", src);
+        let pairs = named(&file, "pair");
+        assert_eq!(pairs.len(), 2);
+        for (site, binding) in [("Ok(", 1), ("Err(", 1), ("= ", 0), ("consume(", 1)] {
+            let byte = u32::try_from(src.find(site).unwrap() + site.len()).unwrap();
+            assert_eq!(
+                resolve_name(&file, pairs[0].name, byte),
+                Some(symbol_id(&file, pairs[binding])),
+                "{site}"
+            );
+        }
+    }
+
+    #[test]
+    fn rust_conditional_guard_binding_stays_in_its_arm() {
+        let src = "fn run(input: Option<u8>) {
+    match input {
+        Some(x) if let Some(pair) = lookup(x) && check(pair) => consume(pair),
+        _ => (),
+    }
+}";
+        let file = parse("rust", src);
+        let pairs = named(&file, "pair");
+        assert_eq!(pairs.len(), 1);
+        let pair = pairs[0];
+        for site in ["check(", "consume("] {
+            let byte = u32::try_from(src.find(site).unwrap() + site.len()).unwrap();
+            assert_eq!(
+                resolve_name(&file, pair.name, byte),
+                Some(symbol_id(&file, pair))
+            );
+        }
+        for site in ["lookup(", "_ =>"] {
+            let byte = u32::try_from(src.find(site).unwrap()).unwrap();
+            assert_eq!(resolve_name(&file, pair.name, byte), None);
+        }
     }
 
     #[test]

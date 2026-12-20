@@ -101,6 +101,15 @@ pub enum Binding<'a> {
         /// Scope ends at this node (a `for` or `range`) rather than the block.
         scope_is_node: bool,
     },
+    /// Pattern names visible after a successful condition.
+    Conditional {
+        /// Names introduced by the pattern.
+        names: Vec<Node<'a>>,
+        /// Whole pattern, including any alternatives that repeat the names.
+        pattern: Node<'a>,
+        /// Last syntax node covered by this condition.
+        body: Node<'a>,
+    },
     /// A single field bound onto an explicit parent container id.
     Field {
         /// Identifier node for the field name.

@@ -142,8 +142,8 @@ pub fn ref_name(kind: u8) -> &'static str {
     }
 }
 
-/// One symbol row. The layout is 32 bytes: two kind bytes, padding, then
-/// seven `u32`s. Line and column stay on the newline table.
+/// One symbol row. The layout is 36 bytes: two kind bytes, padding, then
+/// eight `u32`s. Line and column stay on the newline table.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, rkyv::Archive, rkyv::Deserialize, rkyv::Serialize)]
 pub struct PackedSym {
@@ -163,6 +163,9 @@ pub struct PackedSym {
     pub span_start: u32,
     /// Exclusive end byte offset of the symbol's syntax node.
     pub span_end: u32,
+    /// First byte where uses can see this symbol. Conditional bindings
+    /// become visible after their initializer, later than their name token.
+    pub scope_start: u32,
     /// Exclusive byte where the name stops being visible.
     ///
     /// Equal to `span_end` for a function, type, or other nested syntax node.
@@ -171,6 +174,13 @@ pub struct PackedSym {
     pub scope_end: u32,
     /// Exclusive end byte offset of the symbol signature (before any body).
     pub sig_end: u32,
+}
+
+impl PackedSym {
+    fn in_scope(&self, byte: u32) -> bool {
+        (self.scope_start <= byte && byte < self.scope_end)
+            || (self.span_start <= byte && byte < self.span_end)
+    }
 }
 
 /// One reference row. The layout is 28 bytes. `target` is [`NONE`] until
@@ -481,7 +491,7 @@ pub fn innermost_scope(file: &PackedFile, order: &[u32], byte: u32) -> Option<u3
             return None;
         }
         let symbol = &file.symbols[idx(id)];
-        if symbol.span_start <= byte && byte < symbol.scope_end {
+        if symbol.in_scope(byte) {
             return Some(id);
         }
         id = symbol.parent;
@@ -493,7 +503,7 @@ pub fn innermost_scope(file: &PackedFile, order: &[u32], byte: u32) -> Option<u3
 pub fn tightest_scope(file: &PackedFile, byte: u32) -> Option<u32> {
     let mut best: Option<(u32, u32)> = None;
     for (index, symbol) in file.symbols.iter().enumerate() {
-        if symbol.span_start <= byte && byte < symbol.scope_end {
+        if symbol.in_scope(byte) {
             let len = symbol.scope_end - symbol.span_start;
             let id = u32::try_from(index).unwrap_or(NONE);
             if best.is_none_or(|(prev, _)| len < prev) {
@@ -827,7 +837,7 @@ fn containers_named(symbols: &[PackedSym], name: u32, byte: u32) -> Vec<u32> {
             continue;
         }
         let id = u32::try_from(index).unwrap_or(NONE);
-        if symbol.span_start <= byte && byte < symbol.scope_end {
+        if symbol.in_scope(byte) {
             let len = symbol.scope_end.saturating_sub(symbol.span_start);
             if covering.is_none_or(|(prev, _)| len < prev) {
                 covering = Some((len, id));
@@ -936,7 +946,7 @@ fn visible_here(file: &PackedFile, id: u32, byte: u32) -> bool {
     let Some(symbol) = file.symbols.get(idx(id)) else {
         return false;
     };
-    if symbol.span_start <= byte && byte < symbol.scope_end {
+    if symbol.in_scope(byte) {
         return true;
     }
     let Some(parent) = file.symbols.get(idx(symbol.parent)) else {
@@ -986,7 +996,7 @@ fn value_hides(file: &PackedFile, name: u32, byte: u32) -> bool {
         let Some(symbol) = file.symbols.get(idx(id)) else {
             return false;
         };
-        symbol.kind == KIND_VAR && symbol.span_start <= byte && byte < symbol.scope_end
+        symbol.kind == KIND_VAR && symbol.in_scope(byte)
     })
 }
 
@@ -1313,13 +1323,16 @@ pub fn resolve_kept(
         if !keep(symbol) {
             continue;
         }
-        if symbol.span_start <= byte && byte < symbol.scope_end {
+        if symbol.in_scope(byte) {
             let len = symbol.scope_end - symbol.span_start;
             if best.is_none_or(|(prev, _)| len < prev) {
                 best = Some((len, id));
             }
         } else if symbol.kind == KIND_VAR {
-            idle_vars.push(id);
+            // A conditional binding cannot be a fallback outside its branch.
+            if symbol.scope_start == symbol.span_start {
+                idle_vars.push(id);
+            }
         } else {
             outside.push(id);
         }
