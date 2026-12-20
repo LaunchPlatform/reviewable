@@ -999,10 +999,7 @@ impl State {
     }
 
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
-        if self.writing {
-            return;
-        }
-        if self.blocked(&event) {
+        if self.writing || self.blocked(&event) {
             return;
         }
         match event {
