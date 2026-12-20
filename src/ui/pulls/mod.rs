@@ -1008,7 +1008,7 @@ impl State {
         }
     }
 
-    fn cancel_merge(&mut self) {
+    pub(super) fn cancel_merge(&mut self) {
         if self
             .merge_gate
             .as_ref()
@@ -1185,7 +1185,7 @@ impl State {
         Self {
             writing: true,
             merge_gate: Some(github::MergeGate::default()),
-            started: Some(std::time::Instant::now() - super::app::PROGRESS_SHOW_DELAY),
+            started: std::time::Instant::now().checked_sub(super::app::PROGRESS_SHOW_DELAY),
             ..Self::sample()
         }
     }
@@ -1749,6 +1749,27 @@ mod tests {
         assert!(state.local_retry().is_some());
         state.apply_cleanup(None);
         assert!(state.local_retry().is_none());
+    }
+
+    #[test]
+    fn cancelling_merge_from_another_tab_preserves_its_file_destination() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(egui::Context::default());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "",
+        ));
+        let mut file = State::sample();
+        file.select_file(1);
+        app.tabs.active_mut().view = file.snapshot().unwrap();
+        // Restoring this tab is deferred while the overview is merging the same PR.
+        app.pulls = State::merging_sample();
+        app.apply(Cmd::PullRequest(Event::CancelMerge));
+        assert!(!app.pulls.writing());
+        assert_eq!(app.tabs.active().view.path, "src/diff.rs");
     }
 
     #[test]

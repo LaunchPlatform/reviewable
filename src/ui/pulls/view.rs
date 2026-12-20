@@ -1480,7 +1480,8 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             ui.colored_label(ui.visuals().error_fg_color, message);
         }
         ScrollArea::vertical()
-            .id_salt(("pull-page", s.generation))
+            // The tab scopes this ID. Starting a worker must not reset the viewport.
+            .id_salt(("pull-page", &s.repo, p.number, s.tab == Tab::Commits))
             .show(ui, |ui| {
                 page_frame(ui).show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
@@ -1965,6 +1966,46 @@ mod tests {
                     |command| matches!(command, OutputCommand::CopyText(text) if text == name)
                 )
             );
+        }
+    }
+
+    #[test]
+    fn cancelled_merge_keeps_the_overview_scroll_position() {
+        let ctx = egui::Context::default();
+        let mut state = State::sample();
+        let frame = |state: &State, scroll: f32| {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640., 320.),
+                    )),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(120., 120.))],
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.input_mut(|i| i.smooth_scroll_delta.y = scroll);
+                    page(ui, state);
+                },
+            );
+            let top = out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("#248") => Some(t.pos.y),
+                _ => None,
+            });
+            out.drop_without_applying_deltas();
+            top.unwrap()
+        };
+        frame(&state, 0.);
+        let initial = frame(&state, -12.);
+        let scrolled = frame(&state, 0.);
+        assert!(scrolled < initial);
+        for action in [
+            super::Event::Confirm,
+            super::Event::Merge,
+            super::Event::CancelMerge,
+        ] {
+            state.handle(action, &ctx, std::path::Path::new("."));
+            assert_eq!(frame(&state, 0.), scrolled);
         }
     }
 
