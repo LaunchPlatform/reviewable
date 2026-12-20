@@ -3710,7 +3710,8 @@ fn deletion_frame_aligns_with_added_row_and_colors_old_source() {
                 new_side: None,
             });
         }
-        let output = paint(&mut app);
+        let mut output = paint(&mut app);
+        output.textures_delta.clear();
         let text = |label: &str| {
             output
                 .shapes
@@ -3723,6 +3724,10 @@ fn deletion_frame_aligns_with_added_row_and_colors_old_source() {
         };
         assert!((text("- 332").pos.x - text("+ 333").pos.x).abs() < 0.5);
         let removed = text(old);
+        let pane = app.code.viewport.expect("code viewport");
+        let popup = app.deletion_popup.expect("popup");
+        assert!((popup.left() - pane.left()).abs() < 1.0);
+        assert!((popup.right() - pane.right()).abs() < 1.0);
         assert!((removed.pos.x - text(new).pos.x).abs() < 0.5);
         let sections = &removed.galley.job.sections;
         assert_eq!(
@@ -3764,7 +3769,15 @@ fn deletion_frame_keeps_a_narrow_gutter_aligned_and_skips_offscreen_lines() {
                 ..Default::default()
             },
             |ui| {
-                super::show_deletion_frame(ui, &anchor, &mark, 0, "lib.rs", None);
+                super::show_deletion_frame(
+                    ui,
+                    &anchor,
+                    &mark,
+                    0,
+                    "lib.rs",
+                    None,
+                    &mut super::CodeState::default(),
+                );
             },
         )
     };
@@ -3781,5 +3794,116 @@ fn deletion_frame_keeps_a_narrow_gutter_aligned_and_skips_offscreen_lines() {
         painted_x("-   1"),
         Some(anchor.gutter_left + super::GUTTER_MARK_X)
     );
+    output.drop_without_applying_deltas();
+}
+
+#[test]
+fn deletion_frame_copies_only_dragged_source_across_rows() {
+    use egui::{Event, PointerButton};
+    let mut app = open_file_app();
+    app.session.as_mut().expect("session").center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(
+            "@@ -1,3 +1 @@\n-alpha βeta\n-\n-    final();\n+replacement();\n",
+        ),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                app.begin_frame_selection(ui.ctx());
+                paint_open_file(app, ui);
+                app.finish_frame_selection(ui.ctx());
+                app.copy_selection(ui.ctx());
+            },
+        )
+    };
+    paint(&mut app, vec![]).drop_without_applying_deltas();
+    app.open_deletion = Some(0);
+    paint(&mut app, vec![]).drop_without_applying_deltas();
+    let output = paint(&mut app, vec![]);
+    let at = |label: &str, col| {
+        output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(
+                    t.pos
+                        + t.galley
+                            .pos_from_cursor(egui::text::CCursor::new(col))
+                            .center()
+                            .to_vec2(),
+                ),
+                _ => None,
+            })
+            .expect("painted deletion")
+    };
+    let start = at("alpha βeta", 6);
+    let end = at("    final();", 9);
+    output.drop_without_applying_deltas();
+    let button = |pos, button, pressed| Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for events in [
+        vec![Event::PointerMoved(start)],
+        vec![button(start, PointerButton::Primary, true)],
+        vec![Event::PointerMoved(end)],
+        vec![button(end, PointerButton::Primary, false)],
+    ] {
+        paint(&mut app, events).drop_without_applying_deltas();
+    }
+    assert_deleted_copy(paint(&mut app, vec![Event::Copy]));
+    for pressed in [true, false] {
+        paint(
+            &mut app,
+            vec![button(end, PointerButton::Secondary, pressed)],
+        )
+        .drop_without_applying_deltas();
+    }
+    let mut menu = paint(&mut app, vec![]);
+    menu.textures_delta.clear();
+    let copy = menu
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Copy" => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("Copy menu item");
+    paint(&mut app, vec![Event::PointerMoved(copy)]).drop_without_applying_deltas();
+    paint(&mut app, vec![button(copy, PointerButton::Primary, true)])
+        .drop_without_applying_deltas();
+    assert_deleted_copy(paint(
+        &mut app,
+        vec![button(copy, PointerButton::Primary, false)],
+    ));
+}
+
+fn assert_deleted_copy(output: egui::FullOutput) {
+    let copies: Vec<_> = output
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|cmd| match cmd {
+            egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies, ["βeta\n\n    final"]);
     output.drop_without_applying_deltas();
 }

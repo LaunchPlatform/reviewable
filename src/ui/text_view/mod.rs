@@ -466,6 +466,9 @@ fn paint_document(
     } = view;
     let prior_viewport = code.viewport;
     *notes.edit_id = None;
+    if deletion_popup.is_none() || open_deletion.is_none() {
+        code.deletion_selection = None;
+    }
     *deletion_popup = None;
     *find_frame = None;
     clear_row_geometry(code);
@@ -1176,13 +1179,14 @@ fn show_open_deletion_popup(
 ) -> Option<IdentHit> {
     let model = unified?;
     let index = (*env.open_deletion)?;
-    let anchor = env
+    let anchor = *env
         .code
         .deletion_marks
         .iter()
         .find(|mark| mark.index == index)?;
     let mark = model.marks.get(index)?;
-    let (rect, deleted) = show_deletion_frame(ui, anchor, mark, env.tab_id, path, old_side);
+    let (rect, deleted) =
+        show_deletion_frame(ui, &anchor, mark, env.tab_id, path, old_side, env.code);
     *env.deletion_popup = Some(rect);
     deleted
 }

@@ -317,6 +317,9 @@ impl SelectionInput<'_> {
             None
         };
         let swallow = !matches!(target, DeletionClick::Outside);
+        if !matches!(target, DeletionClick::InsideFrame) {
+            self.code.deletion_selection = None;
+        }
         deletion_click(self.open_deletion, target);
         if swallow || on_gutter.is_some() {
             self.code.frame.suppress_press = true;
@@ -391,7 +394,10 @@ impl SelectionInput<'_> {
         } else {
             DeletionClickOrigin::Foreign
         };
-        self.handle_deletion_click(input, origin);
+        // A Copy menu can extend past the edge of the deletion frame.
+        if self.code.deletion_selection.is_none() || !egui::Popup::is_any_open(ctx) {
+            self.handle_deletion_click(input, origin);
+        }
         let ownership = PointerOwnership {
             press_in_code,
             code_owns_pointer: row_owns,
