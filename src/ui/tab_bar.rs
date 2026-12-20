@@ -69,6 +69,7 @@ pub(in crate::ui) enum TabBarEvent {
 }
 
 const ICON_SPACE: f32 = 26.;
+const MIN_TEXT_WITH_ICON: f32 = 12.;
 const TAB_H: f32 = 28.0;
 const TAB_GAP: f32 = 4.0;
 const TAB_PAD_X: f32 = 10.0;
@@ -106,15 +107,16 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
         .iter()
         .enumerate()
         .map(|(index, label)| {
-            ui.painter()
+            let width = ui
+                .painter()
                 .layout_no_wrap(label.clone(), font.clone(), egui::Color32::WHITE)
                 .rect
-                .width()
-                + if props.icons.get(index).is_some_and(Option::is_some) {
-                    ICON_SPACE
-                } else {
-                    0.
-                }
+                .width();
+            if props.icons.get(index).is_some_and(Option::is_some) {
+                ICON_SPACE + width.max(MIN_TEXT_WITH_ICON)
+            } else {
+                width
+            }
         })
         .collect();
     let close_button = if props.tabs.len() > 1 {
@@ -424,7 +426,7 @@ fn paint_tab_label(
     let mut x = slot.rect.left() + TAB_PAD_X;
     let mut width = slot.label_width;
     if let Some(icon) = icon {
-        let compact = width < ICON_SPACE + 12.;
+        let compact = width < ICON_SPACE + MIN_TEXT_WITH_ICON;
         let right = slot.close.map_or(slot.rect.right(), |r| r.left());
         let size = 20_f32.min((right - slot.rect.left() - 4.).max(0.));
         if size < 8. {
@@ -921,6 +923,33 @@ mod tests {
                 Some(PageIcon::Phosphor(glyph, font.family)),
             ]
         );
+    }
+
+    #[test]
+    fn short_file_tab_paints_its_icon_and_name() {
+        use crate::shell::{TabStrip, ViewKind};
+        use crate::ui::file_icons::{FileIcon, icon_glyph_and_color};
+
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let strip = TabStrip::new(crate::ui::fixtures::view("a", ViewKind::File, 0, ""));
+        let labels = super::TabBarLabels::of(&strip);
+        let mut icon = String::new();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            icon = icon_glyph_and_color(ui, FileIcon::File).0.to_string();
+            let _ = super::show(ui, &labels.props(&strip));
+        });
+        output.textures_delta.clear();
+        let mut painted = Vec::new();
+        for clipped in &output.shapes {
+            visit_tab_shapes(&clipped.shape, &mut |shape| {
+                if let egui::Shape::Text(text) = shape {
+                    painted.push(text.galley.text().to_owned());
+                }
+            });
+        }
+        assert!(painted.iter().any(|text| text == "a"), "missing filename");
+        assert!(painted.contains(&icon), "missing file icon in {painted:?}");
     }
 
     #[test]
