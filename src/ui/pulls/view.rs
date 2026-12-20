@@ -24,7 +24,7 @@ fn prompt(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
 }
 
 fn prompt_heading(ui: &mut Ui, s: &State) {
-    if let Some((glyph, mut font)) = kit::phosphor_icon("git-pull-request") {
+    if let Some((glyph, mut font)) = kit::phosphor_icon("github-logo") {
         font.size = 46.;
         ui.label(
             RichText::new(glyph.to_string())
@@ -64,7 +64,7 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             if ui
                 .add_sized(
                     [ui.available_width(), 34.],
-                    egui::Button::new(icon_label(ui, "github-logo", "Connect GitHub"))
+                    egui::Button::new(icon_label(ui, "link", "Connect GitHub"))
                         .stroke(border)
                         .corner_radius(6.),
                 )
@@ -1071,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn connect_prompt_is_centered_with_pull_and_branch_icons() {
+    fn connect_prompt_is_centered_with_github_link_and_branch_icons() {
         let state = State::signed_out();
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -1088,7 +1088,7 @@ mod tests {
             },
         );
         out.textures_delta.clear();
-        let pull = crate::ui::kit::phosphor_icon("git-pull-request").unwrap().0;
+        let github = crate::ui::kit::phosphor_icon("github-logo").unwrap().0;
         let branch = crate::ui::kit::phosphor_icon("git-branch").unwrap().0;
         let mut rows = Vec::new();
         for shape in &out.shapes {
@@ -1102,10 +1102,10 @@ mod tests {
                 rows.push((t.galley.text(), center.y));
             }
         }
-        assert!(rows[0].0.contains(pull));
+        assert!(rows[0].0.contains(github));
         assert_eq!(rows[1].0, "Connect GitHub");
-        let github = crate::ui::kit::phosphor_icon("github-logo").unwrap().0;
-        assert_eq!(rows[3].0, format!("{github}Connect GitHub"));
+        let link = crate::ui::kit::phosphor_icon("link").unwrap().0;
+        assert_eq!(rows[3].0, format!("{link}Connect GitHub"));
         assert!(rows[4].0.contains("Local Git"));
         let last = rows.last().unwrap();
         assert!(last.0.contains(branch) && last.0.contains("Switch to Git view"));
