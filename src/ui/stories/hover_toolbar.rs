@@ -41,22 +41,31 @@ struct Fixture {
     previous: Option<egui::Rect>,
     clicks: usize,
     reference_clicks: usize,
+    definition_clicks: usize,
 }
 
 impl Fixture {
     fn new(placement: Placement) -> Self {
         Self {
             placement,
-            offer: ToolbarOffer::Both,
+            offer: ToolbarOffer {
+                calls: true,
+                references: true,
+                definition: true,
+            },
             previous: None,
             clicks: 0,
             reference_clicks: 0,
+            definition_clicks: 0,
         }
     }
 
     fn references() -> Self {
         Self {
-            offer: ToolbarOffer::References,
+            offer: ToolbarOffer {
+                references: true,
+                ..Default::default()
+            },
             ..Self::new(Placement::Inline)
         }
     }
@@ -65,8 +74,8 @@ impl Fixture {
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         ui.label(format!(
-            "Call path clicks: {}. Reference clicks: {}.",
-            self.clicks, self.reference_clicks
+            "Call path clicks: {}. Reference clicks: {}. Definition clicks: {}.",
+            self.clicks, self.reference_clicks, self.definition_clicks
         ));
         ui.add_space(64.0);
         let font = egui::TextStyle::Monospace.resolve(ui.style());
@@ -109,6 +118,9 @@ impl StoryState for Fixture {
         }
         if report.event == Some(HoverToolbarEvent::References) {
             self.reference_clicks += 1;
+        }
+        if report.event == Some(HoverToolbarEvent::Definition) {
+            self.definition_clicks += 1;
         }
         self.previous = Some(report.rect);
     }

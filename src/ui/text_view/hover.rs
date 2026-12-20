@@ -33,9 +33,7 @@ pub(in crate::ui) struct HoverHit {
     pub end: usize,
     pub side: u8,
     pub token: egui::Rect,
-    pub toolbar_ok: bool,
-    pub calls: bool,
-    pub references: bool,
+    pub offer: crate::ui::hover_toolbar::ToolbarOffer,
     pub column: Option<u32>,
     pub role: NameRole,
     pub explain: Option<crate::ui::explain::ExplainPane>,
@@ -72,7 +70,7 @@ pub(in crate::ui) enum ToolbarState {
 
 /// Keep the open toolbar across the gap and across text underneath it.
 /// A pointer outside that union dismisses the toolbar, unless it lands on a
-/// name. A name that is not a function still keeps the hover, without the
+/// name. An unresolved name still keeps the hover, without the
 /// toolbar, so the code view can mark that binding. A scroll frame keeps the
 /// current symbol when the pointer has not landed on a different one, so the
 /// toolbar can follow the row.
@@ -89,7 +87,15 @@ pub(in crate::ui) fn settle_hover(
     let inside = current
         .as_ref()
         .is_some_and(|hover| pointer.is_some_and(|pos| hover_contains(hover, pos)));
-    if inside {
+    // The wide bar also covers neighboring names in its bounding box.
+    // A direct hit along the same row should switch targets, while crossing
+    // the gap or moving over the bar should keep the original target.
+    let switch_target = matches!((&current, &hit, pointer), (Some(hover), Some(hit), Some(pos))
+        if hover.token.y_range().contains(pos.y)
+            && hit.token.contains(pos)
+            && !hover.token.contains(pos)
+            && !hover.bar.is_some_and(|bar| bar.contains(pos)));
+    if inside && !switch_target {
         if let Some(hover) = current.as_mut()
             && let Some(hit) = hit.as_ref()
             && same_hover(hover, hit)
@@ -99,9 +105,7 @@ pub(in crate::ui) fn settle_hover(
             hover.end = hit.end;
             hover.side = hit.side;
             hover.explain = hit.explain;
-            hover.toolbar = hit.toolbar_ok;
-            hover.calls = hit.calls;
-            hover.references = hit.references;
+            hover.offer = hit.offer;
             hover.column = hit.column;
             hover.role = hit.role;
         }
@@ -117,9 +121,7 @@ pub(in crate::ui) fn settle_hover(
             side: hit.side,
             token: hit.token,
             bar: None,
-            toolbar: hit.toolbar_ok,
-            calls: hit.calls,
-            references: hit.references,
+            offer: hit.offer,
             column: hit.column,
             role: hit.role,
             explain: hit.explain,

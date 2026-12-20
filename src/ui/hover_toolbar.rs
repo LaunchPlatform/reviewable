@@ -1,21 +1,17 @@
-//! The floating toolbar over a hovered name: call path and references.
+//! The floating toolbar over a hovered name.
 
-/// Which buttons the bar draws. Call path stays the left button.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui) enum ToolbarOffer {
-    /// Call path, then References.
-    Both,
-    CallPath,
-    References,
+/// Each action depends on the hovered occurrence. For example, a module
+/// keyword can have a definition without a reference list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) struct ToolbarOffer {
+    pub calls: bool,
+    pub references: bool,
+    pub definition: bool,
 }
 
 impl ToolbarOffer {
-    const fn calls(self) -> bool {
-        matches!(self, Self::Both | Self::CallPath)
-    }
-
-    const fn references(self) -> bool {
-        matches!(self, Self::Both | Self::References)
+    pub(super) fn is_empty(self) -> bool {
+        !self.calls && !self.references && !self.definition
     }
 }
 
@@ -33,6 +29,7 @@ pub(in crate::ui) struct HoverToolbarProps {
 pub(in crate::ui) enum HoverToolbarEvent {
     CallPath,
     References,
+    Definition,
 }
 
 pub(in crate::ui) struct HoverToolbarReport {
@@ -55,11 +52,14 @@ pub(in crate::ui) fn show(ui: &egui::Ui, props: &HoverToolbarProps) -> HoverTool
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if props.offer.calls() && ui.button("Call path to here").clicked() {
+                    if props.offer.calls && ui.button("Call path to here").clicked() {
                         event = Some(HoverToolbarEvent::CallPath);
                     }
-                    if props.offer.references() && ui.button("References").clicked() {
+                    if props.offer.references && ui.button("References").clicked() {
                         event = Some(HoverToolbarEvent::References);
+                    }
+                    if props.offer.definition && ui.button("Definition").clicked() {
+                        event = Some(HoverToolbarEvent::Definition);
                     }
                 });
             });
@@ -143,7 +143,11 @@ mod tests {
         let mut props = HoverToolbarProps {
             token,
             previous: None,
-            offer: super::ToolbarOffer::Both,
+            offer: super::ToolbarOffer {
+                calls: true,
+                references: true,
+                definition: true,
+            },
         };
         let _ = frame(&ctx, 0.0, Vec::new(), &props);
         let first = frame(&ctx, 0.05, Vec::new(), &props);
@@ -165,13 +169,31 @@ mod tests {
     }
 
     #[test]
-    fn clicking_references_reports_it_when_that_is_the_only_button() {
+    fn references_and_definition_can_each_be_the_only_button() {
+        use super::ToolbarOffer;
+        assert_single_action(
+            ToolbarOffer {
+                references: true,
+                ..Default::default()
+            },
+            HoverToolbarEvent::References,
+        );
+        assert_single_action(
+            ToolbarOffer {
+                definition: true,
+                ..Default::default()
+            },
+            HoverToolbarEvent::Definition,
+        );
+    }
+
+    fn assert_single_action(offer: super::ToolbarOffer, expected: HoverToolbarEvent) {
         let ctx = egui::Context::default();
         let token = egui::Rect::from_min_size(egui::pos2(200.0, 300.0), egui::vec2(60.0, 18.0));
         let mut props = HoverToolbarProps {
             token,
             previous: None,
-            offer: super::ToolbarOffer::References,
+            offer,
         };
         let _ = frame(&ctx, 0.0, Vec::new(), &props);
         let first = frame(&ctx, 0.05, Vec::new(), &props);
@@ -186,6 +208,6 @@ mod tests {
         let _ = frame(&ctx, 0.1, vec![egui::Event::PointerMoved(at)], &props);
         let _ = frame(&ctx, 0.2, vec![press(true)], &props);
         let clicked = frame(&ctx, 0.3, vec![press(false)], &props);
-        assert_eq!(clicked.event, Some(HoverToolbarEvent::References));
+        assert_eq!(clicked.event, Some(expected));
     }
 }
