@@ -9,6 +9,7 @@ const FILE_LIMIT: usize = 4;
 #[derive(Default)]
 pub(super) struct Load {
     file: Option<usize>,
+    visible: bool,
     started: Option<std::time::Instant>,
     worker: Option<Worker<Result<(Center, String), Failure>>>,
 
@@ -21,8 +22,8 @@ impl Load {
             .filter(|_| self.file == Some(i) && self.worker.is_some())
     }
     pub(super) fn select(&mut self, i: usize) {
-        // Adopt an in-flight prefetch instead of restarting it.
-        if self.file != Some(i) || self.error.is_some() {
+        // Foreground navigation must never wait for speculative coloring.
+        if !self.visible || self.file != Some(i) || self.error.is_some() {
             *self = Self::default();
         }
     }
@@ -103,6 +104,7 @@ impl State {
             self.document.started = Some(std::time::Instant::now());
             ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
             let visible = self.file == Some(i);
+            self.document.visible = visible;
             let priority = if visible {
                 Priority::Visible
             } else {
@@ -222,4 +224,59 @@ fn commit_review_reopens_with_code_on_the_first_frame() {
     state.handle(Event::Tab(Tab::Commits), &ctx, root);
     state.load_commit(0, selection, &ctx);
     assert_eq!(state.review_document().map(Center::id), Some(id));
+}
+
+#[test]
+fn selecting_prefetch_requeues_visible_diff_without_waiting_for_both_colors() {
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut load = Load {
+        file: Some(1),
+        worker: Some(Worker::fixture(Arc::default(), rx)),
+        ..Default::default()
+    };
+    load.select(1);
+    assert!(
+        load.worker.is_none(),
+        "a visible file must leave the speculative queue"
+    );
+}
+
+#[test]
+fn stepping_back_reverses_the_prefetch_window() {
+    let mut state = State::sample();
+    state.select_file(1);
+    state.step(super::NavKey::K);
+    assert_eq!(state.file, Some(0));
+    assert!(state.changes().unwrap().direction < 0);
+}
+
+#[test]
+fn review_once_keeps_git_store_between_commit_views_until_visit_ends() {
+    let root = crate::test_support::TempDir::new("once-store");
+    crate::test_support::git(&root, &["init"]);
+    let store = Arc::new(
+        crate::git::review::Store::open(&root, crate::git::review::Retention::Session).unwrap(),
+    );
+    let weak = Arc::downgrade(&store);
+    let mut state = State::sample();
+    state.list[0].trusted = false;
+    state.approved_once = true;
+    state.details = None;
+    state.commit = Some((
+        super::CommitSelection::One { oid: "abc".into() },
+        Changes::default(),
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut changes = Changes::default();
+    changes.revisions.store = Some(store);
+    state.worker = Some(Worker::fixture(Arc::default(), rx));
+    assert!(tx.send(Ok(super::Response::Commit(changes))).is_ok());
+    state.poll_review(&egui::Context::default(), &[]);
+    state.reset_page();
+    assert!(
+        weak.upgrade().is_some(),
+        "changing comparisons lost the session object store"
+    );
+    state.end_visit();
+    assert!(weak.upgrade().is_none());
 }

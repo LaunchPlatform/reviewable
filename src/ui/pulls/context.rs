@@ -84,6 +84,7 @@ impl State {
             .filter(|c| c.revisions.head == id)
             .and_then(|c| c.revisions.store.clone())
         else {
+            self.context = Context::default();
             return;
         };
         if !self
@@ -290,6 +291,13 @@ mod tests {
         ));
         assert_eq!(state.reviewed_oid(), Some("ccc"));
         assert!(state.reviewed_tree().is_none());
+        state.poll_context(
+            &egui::Context::default(),
+            std::path::Path::new("."),
+            crate::analysis::TrustChoice::Syntax,
+        );
+        assert!(state.context.index.is_none());
+        assert!(state.context.tree.is_none());
         state.sync_trust(&[]);
         assert!(state.context.tree.is_none());
     }

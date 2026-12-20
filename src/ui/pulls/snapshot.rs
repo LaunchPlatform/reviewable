@@ -72,9 +72,8 @@ pub(super) fn compare(
     store
         .prepare_objects(url, &[&before, head], cancel)
         .map_err(error)?;
-    let files = git::compare_commits(root, &before, head)
-        .map_err(|e| error(&e.to_string()))?
-        .files;
+    let files = git::review::changed_files(root, &before, head, cancel)
+        .map_err(|e| error(&e.to_string()))?;
     let hunks = files
         .iter()
         .enumerate()

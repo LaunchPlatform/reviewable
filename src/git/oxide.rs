@@ -201,6 +201,16 @@ pub(super) fn name_status(
     review: &str,
     range: DiffRange,
 ) -> Result<(bool, Vec<ChangedFile>), GitError> {
+    name_status_with(root, base, review, range, None)
+}
+
+pub(super) fn name_status_with(
+    root: &Path,
+    base: &str,
+    review: &str,
+    range: DiffRange,
+    cancel: Option<&AtomicBool>,
+) -> Result<(bool, Vec<ChangedFile>), GitError> {
     let repo = open(root)?;
     let review_id = repo
         .rev_parse_single(bstr(review))
@@ -239,7 +249,10 @@ pub(super) fn name_status(
         .map_err(gix_err)?;
     let mut files = Vec::new();
     for change in changes {
-        if let Some(file) = changed_file(&repo, change)? {
+        if cancel.is_some_and(is_cancelled) {
+            return Err(GitError::Cancelled);
+        }
+        if let Some(file) = changed_file(&repo, change, cancel.map(|_| super::document::LIMIT))? {
             files.push(file);
         }
     }
@@ -249,8 +262,10 @@ pub(super) fn name_status(
 fn changed_file(
     repo: &gix::Repository,
     change: gix::object::tree::diff::ChangeDetached,
+    limit: Option<u64>,
 ) -> Result<Option<ChangedFile>, GitError> {
     use gix::object::tree::diff::ChangeDetached;
+    let read = |id| try_blob(repo, id, limit);
     match change {
         ChangeDetached::Addition {
             location,
@@ -261,7 +276,7 @@ fn changed_file(
             if entry_mode.is_tree() {
                 return Ok(None);
             }
-            let (stat, hunk_count) = match try_blob(repo, id)? {
+            let (stat, hunk_count) = match read(id)? {
                 Some(bytes) => lines_or_binary(b"", &bytes),
                 None => (FileStat::Unknown, 0),
             };
@@ -282,7 +297,7 @@ fn changed_file(
             if entry_mode.is_tree() {
                 return Ok(None);
             }
-            let (stat, hunk_count) = match try_blob(repo, id)? {
+            let (stat, hunk_count) = match read(id)? {
                 Some(bytes) => lines_or_binary(&bytes, b""),
                 None => (FileStat::Unknown, 0),
             };
@@ -304,7 +319,7 @@ fn changed_file(
             if entry_mode.is_tree() {
                 return Ok(None);
             }
-            let (stat, hunk_count) = match (try_blob(repo, previous_id)?, try_blob(repo, id)?) {
+            let (stat, hunk_count) = match (read(previous_id)?, read(id)?) {
                 (Some(old), Some(new)) => lines_or_binary(&old, &new),
                 _ => (FileStat::Unknown, 0),
             };
@@ -328,7 +343,7 @@ fn changed_file(
             if entry_mode.is_tree() {
                 return Ok(None);
             }
-            let hunk_count = match (try_blob(repo, source_id)?, try_blob(repo, id)?) {
+            let hunk_count = match (read(source_id)?, read(id)?) {
                 (Some(old), Some(new)) => lines_or_binary(&old, &new).1,
                 _ => 0,
             };
@@ -347,10 +362,19 @@ fn changed_file(
     }
 }
 
-fn try_blob(repo: &gix::Repository, id: gix::ObjectId) -> Result<Option<Vec<u8>>, GitError> {
+fn try_blob(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+    limit: Option<u64>,
+) -> Result<Option<Vec<u8>>, GitError> {
+    if let Some(max) = limit
+        && repo.find_header(id).map_err(gix_err)?.size() > max
+    {
+        return Ok(None);
+    }
     let object = repo.find_object(id).map_err(gix_err)?;
     Ok(match object.try_into_blob() {
-        Ok(blob) => Some(blob.data.clone()),
+        Ok(mut blob) => Some(std::mem::take(&mut blob.data)),
         Err(_) => None,
     })
 }

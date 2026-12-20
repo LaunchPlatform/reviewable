@@ -77,4 +77,4 @@ A file visit records its repository, PR, comparison and path. For example, `revi
 
 ### Diagnosing file switches
 
-Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable to log elapsed times for Git reads, fetching, diff generation, parsing, highlighting, indexing and the first text and color frames. The frame measurements end when egui paints the document. Run `cargo test --release --locked --lib rust_highlight_latency -- --ignored --nocapture` for a separate single-side Rust syntax benchmark.
+Set `REVIEWABLE_CACHE_DIAGNOSTICS=1` before launching Reviewable to log elapsed times for Git reads, fetching, diff generation, parsing, highlighting, indexing and the first text and color frames. The frame measurements end when egui paints the document. Run `cargo test --release --locked --lib rust_highlight_latency -- --ignored --nocapture` for a separate single-side Rust syntax benchmark. Replace `rust_highlight_latency` with `rust_review_first_color` to include local Git reads, diff generation and a headless egui frame. Both probes use synthetic Rust files.

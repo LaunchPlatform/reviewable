@@ -191,6 +191,19 @@ impl Store {
         Ok(())
     }
 }
+pub(crate) fn changed_files(
+    root: &Path,
+    before: &str,
+    head: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<super::ChangedFile>, super::GitError> {
+    let range = super::DiffRange::TwoDot;
+    match super::oxide::name_status_with(root, before, head, range, Some(cancel)) {
+        Ok((_, files)) => Ok(files),
+        Err(_) if cancel.load(Ordering::Relaxed) => Err(super::GitError::Cancelled),
+        Err(_) => super::cli::name_status(root, before, head, range).map(|(_, files)| files),
+    }
+}
 fn fetch_native(
     mut repo: gix::Repository,
     url: &str,
@@ -227,6 +240,26 @@ mod tests {
     use crate::test_support::{TempDir, git};
 
     #[test]
+    fn oversized_objects_skip_statistics_and_cancel_does_not_fall_back() {
+        let dir = TempDir::new("pr-large");
+        git(&dir, &["init"]);
+        dir.write("generated.rs", &"a".repeat(1_000_001));
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-m", "generated"]);
+        let head = crate::git::commit_id(&dir, "HEAD").unwrap();
+        let list =
+            |cancel: &AtomicBool| changed_files(&dir, crate::git::EMPTY_TREE_SHA1, &head, cancel);
+        let files = list(&AtomicBool::default()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].stat, crate::git::FileStat::Unknown);
+        assert_eq!(files[0].hunk_count, 0);
+        assert!(matches!(
+            list(&AtomicBool::new(true)),
+            Err(crate::git::GitError::Cancelled)
+        ));
+    }
+
+    #[test]
     fn fetch_pull_ref_and_review_offline_without_changing_checkout() {
         let remote = TempDir::with_files("pull-remote", &[("lib.rs", "fn original() {}\n")]);
         git(&remote, &["init", "-b", "main"]);
@@ -251,6 +284,10 @@ mod tests {
         };
         for retention in [Retention::Session, Retention::Persistent] {
             let store = Store::open(&local, retention).unwrap();
+            assert!(store.ensure(url, &target, &AtomicBool::new(true)).is_err());
+            let mut moved = target.clone();
+            moved.head = "1".repeat(40);
+            assert_eq!(store.ensure(url, &moved, &cancel), Err(MOVED));
             store.ensure(url, &target, &cancel).unwrap();
             assert_eq!(crate::git::commit_id(&local, "HEAD"), Some(base.clone()));
             assert_eq!(

@@ -1786,3 +1786,82 @@ fn rust_colors_arrive_while_symbol_worker_is_blocked() {
     }
     panic!("both sides should be colored independently of indexing");
 }
+
+#[test]
+#[ignore = "release latency probe for Git read through egui painting"]
+fn rust_review_first_color() {
+    use crate::git::{DiffPaths, document, review::Retention};
+    use crate::test_support::{TempDir, git};
+    use std::time::{Duration, Instant};
+    let ctx = egui::Context::default();
+    for size in [100_000, 500_000] {
+        let line = "pub fn work(a: usize) -> usize { let b = a + 1; b * 2 }\n";
+        let text = line.repeat(size / line.len());
+        let root = TempDir::with_files("review-latency", &[("probe.rs", &text)]);
+        git(&root, &["init"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "base"]);
+        let base = crate::git::commit_id(&root, "HEAD").unwrap();
+        root.write("probe.rs", &text.replacen("work", "edit", 1));
+        git(&root, &["commit", "-am", "head"]);
+        let head = crate::git::commit_id(&root, "HEAD").unwrap();
+        let mut cold = Vec::new();
+        let mut warm = Vec::new();
+        for _ in 0..20 {
+            let start = Instant::now();
+            let parsed = document::load(
+                &root,
+                &base,
+                &head,
+                DiffPaths {
+                    before: "probe.rs",
+                    current: "probe.rs",
+                },
+                None,
+                Retention::Session,
+                &AtomicBool::default(),
+            )
+            .unwrap()
+            .unwrap();
+            let center = Center::diff("probe.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+            let frame = |viewer: &mut PatchState| {
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200., 800.),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        viewer.show(ui, &center, Some(0), None, &base, &head);
+                    },
+                );
+            };
+            let mut viewer = PatchState::default();
+            loop {
+                frame(&mut viewer);
+                if viewer.colors.as_ref().is_some_and(|c| c.new_side.is_some()) {
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            cold.push(start.elapsed());
+            let mut prefetched = PatchState::default();
+            let next = Instant::now();
+            frame(&mut prefetched);
+            warm.push(next.elapsed());
+            assert!(prefetched.colors.as_ref().unwrap().new_side.is_some());
+        }
+        cold.sort();
+        warm.sort();
+        println!(
+            "{} bytes, local Git through colored frame p50 {:?} p95 {:?}, prepared frame p95 {:?}",
+            text.len(),
+            cold[9],
+            cold[18],
+            warm[18]
+        );
+    }
+}

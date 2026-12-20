@@ -169,6 +169,7 @@ pub(super) struct State {
     document: document::Load,
     pending_review: Option<Request>,
     approved_once: bool,
+    visit_store: Option<Arc<crate::git::review::Store>>,
     visit: visit::Visit,
     repo: String,
     list: Vec<Pull>,
@@ -338,16 +339,13 @@ impl State {
         if let Some(i) = next
             && let Some(&(file, _)) = changes.hunks.get(i)
         {
-            self.visit.requested_hunk = (key == NavKey::K
+            let last = key == NavKey::K
                 && self.file != Some(file)
-                && matches!(changes.patches.get(file), Some(Center::None)))
-            .then_some(usize::MAX);
-            self.browser = context::Browser::default();
+                && matches!(changes.patches.get(file), Some(Center::None));
             if self.file != Some(file) {
-                self.viewer.get_mut().clear_document();
+                self.select_file(file);
+                self.visit.requested_hunk = last.then_some(usize::MAX);
             }
-            self.document.select(file);
-            self.file = Some(file);
             self.hunk = Some(i);
             self.viewer.get_mut().reset_navigation();
             self.viewer.get_mut().reveal = true;
@@ -451,7 +449,8 @@ impl State {
             store: self
                 .details
                 .as_ref()
-                .and_then(|d| d.changes.revisions.store.clone()),
+                .and_then(|d| d.changes.revisions.store.clone())
+                .or_else(|| self.visit_store.clone()),
         };
         let metadata = matches!(request, Request::List(_) | Request::Lookup(..));
         self.lookup = if let Request::Lookup(_, n) = &request {
@@ -617,6 +616,9 @@ impl State {
             Ok(Response::Details(pull, details)) => self.install_details(ctx, *pull, details),
             Ok(Response::Commit(changes)) => {
                 if let Some((_, c)) = &mut self.commit {
+                    if self.approved_once {
+                        self.visit_store.clone_from(&changes.revisions.store);
+                    }
                     *c = changes;
                     if !c.files.is_empty() && self.browser.target.is_none() {
                         self.select_file(0);
@@ -626,6 +628,7 @@ impl State {
                 }
             }
             Ok(Response::Closed) => {
+                self.end_visit();
                 self.context = context::Context::default();
                 if let Some(i) = self.selected {
                     self.list[i].status = PullStatus::Unavailable;
@@ -728,6 +731,7 @@ impl State {
                 self.viewer.get_mut().forget_notes(n);
             }
             self.viewer.get_mut().clear_cached_review();
+            self.visit_store = None;
             self.approved_once = false;
             self.details = None;
             self.pictures.stop();
