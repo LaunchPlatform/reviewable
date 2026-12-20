@@ -1442,8 +1442,15 @@ fn diff_label(ui: &egui::Ui, diff: &PanelDiff<'_>) -> egui::text::LayoutJob {
 
 fn command_label(ui: &egui::Ui, command: &CommandSpec) -> egui::text::LayoutJob {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let mut job = egui::text::LayoutJob::default();
-    append_text(&mut job, command.title, &font, ui.visuals().text_color());
+    let mut job = if let CommandId::Page(page) = command.id
+        && let Some(icon) = super::page_icon::PageIcon::internal(page)
+    {
+        icon.label(ui, command.title)
+    } else {
+        let mut label = egui::text::LayoutJob::default();
+        append_text(&mut label, command.title, &font, ui.visuals().text_color());
+        label
+    };
     if !command.detail.is_empty() {
         append_text(
             &mut job,

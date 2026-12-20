@@ -45,6 +45,7 @@ pub(super) fn stories() -> Vec<Story> {
                 ] {
                     strip.record_jump(view(path, ViewKind::File, line, name));
                 }
+                strip.record_jump(crate::shell::InternalPage::GitHub.snapshot());
                 let _ = strip.go_back();
                 Box::new(Fixture::new(strip))
             },

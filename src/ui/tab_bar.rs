@@ -3,13 +3,13 @@
 //! The active tab uses the page color and has no bottom edge, so it reads as
 //! the page itself. Inactive tabs stay in the strip above that edge.
 
-use super::file_icons::{EntryKind, file_icon, icon_label};
-use crate::shell::{ViewKind, ViewSnapshot};
+use super::page_icon::PageIcon;
+use crate::shell::ViewSnapshot;
 
 /// What the strip shows. History rows are formatted when their menu opens.
 pub(in crate::ui) struct TabBarProps<'a> {
     pub tabs: &'a [String],
-    pub icons: &'a [Option<&'static str>],
+    pub icons: &'a [Option<PageIcon>],
     pub active: usize,
     pub can_back: bool,
     pub can_forward: bool,
@@ -22,7 +22,7 @@ pub(in crate::ui) struct TabBarProps<'a> {
 /// Tab labels and history snapshots for a strip, owned so the props can borrow them.
 pub(in crate::ui) struct TabBarLabels {
     tabs: Vec<String>,
-    icons: Vec<Option<&'static str>>,
+    icons: Vec<Option<PageIcon>>,
     earlier: Vec<ViewSnapshot>,
     later: Vec<ViewSnapshot>,
 }
@@ -33,10 +33,7 @@ impl TabBarLabels {
             icons: strip
                 .tabs()
                 .iter()
-                .map(|tab| match tab.view.kind {
-                    ViewKind::Internal(page) => Some(super::kit::page_icon(page)),
-                    _ => None,
-                })
+                .map(|tab| PageIcon::of(&tab.view))
                 .collect(),
             tabs: strip
                 .tabs()
@@ -162,7 +159,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &TabBarProps<'_>) -> Option<
             ui,
             slot,
             label,
-            props.icons.get(index).copied().flatten(),
+            props.icons.get(index).and_then(Option::as_ref),
             &font,
             color,
         );
@@ -420,7 +417,7 @@ fn paint_tab_label(
     ui: &egui::Ui,
     slot: &TabSlot,
     text: &str,
-    icon: Option<&str>,
+    icon: Option<&PageIcon>,
     font: &egui::FontId,
     color: egui::Color32,
 ) {
@@ -438,11 +435,14 @@ fn paint_tab_label(
         } else {
             x + size * 0.5
         };
-        let rect = egui::Rect::from_center_size(
+        let (glyph, icon_font, tint) = icon.glyph(ui, size, ui.visuals().hyperlink_color);
+        ui.painter().text(
             egui::pos2(center, slot.rect.center().y),
-            egui::Vec2::splat(size),
+            egui::Align2::CENTER_CENTER,
+            glyph.to_string(),
+            icon_font,
+            tint,
         );
-        paint_mark(ui, rect, icon, "", size, ui.visuals().hyperlink_color);
         if compact {
             return;
         }
@@ -568,11 +568,10 @@ fn show_split(
 
 fn history_row(ui: &egui::Ui, view: &ViewSnapshot) -> (egui::WidgetText, String) {
     let label = crate::shell::history_label(view);
-    let row = if matches!(view.kind, ViewKind::File | ViewKind::Diff) && !view.path.is_empty() {
-        icon_label(ui, file_icon(&view.path, EntryKind::File), &label).into()
-    } else {
-        label.as_str().into()
-    };
+    let row = PageIcon::of(view).map_or_else(
+        || label.as_str().into(),
+        |icon| icon.label(ui, &label).into(),
+    );
     (row, label)
 }
 
@@ -840,7 +839,7 @@ mod tests {
                 ui,
                 &slot,
                 "User Settings",
-                Some(icon),
+                super::PageIcon::internal(crate::shell::InternalPage::Settings).as_ref(),
                 &super::tab_font(ui),
                 ui.visuals().text_color(),
             );
@@ -854,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn history_rows_use_the_file_path_and_keep_the_full_label() {
+    fn history_rows_use_page_icons_and_keep_the_full_label() {
         use crate::shell::{InternalPage, ViewKind, ViewSnapshot};
         use crate::ui::file_icons::{FileIcon, icon_glyph_and_color};
         use crate::ui::fixtures::view;
@@ -886,13 +885,42 @@ mod tests {
                 super::history_row(ui, &ViewSnapshot::blank()).0.text(),
                 "New tab"
             );
-            let page = InternalPage::GitHub;
-            assert_eq!(
-                super::history_row(ui, &page.snapshot()).0.text(),
-                page.title()
-            );
+            for (page, name) in [
+                (InternalPage::GitHub, "github-logo"),
+                (InternalPage::Settings, "gear"),
+                (InternalPage::Cli, "terminal"),
+            ] {
+                let (glyph, _) = crate::ui::kit::phosphor_icon(name).expect("page icon");
+                let (row, accessible_name) = super::history_row(ui, &page.snapshot());
+                assert_eq!(row.text(), format!("{glyph}{}", page.title()));
+                assert_eq!(accessible_name, page.title());
+            }
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn tabs_and_history_share_page_icons() {
+        use super::PageIcon;
+        use crate::shell::{InternalPage, TabStrip, ViewKind, ViewSnapshot};
+        use crate::ui::file_icons::FileIcon;
+        use crate::ui::fixtures::view;
+
+        let mut strip = TabStrip::new(ViewSnapshot::blank());
+        strip.open_new(view("lib.rs", ViewKind::File, 0, ""));
+        strip.open_new(view("app.py", ViewKind::Diff, 3, "run"));
+        strip.open_new(InternalPage::GitHub.snapshot());
+        let labels = super::TabBarLabels::of(&strip);
+        let (glyph, font) = crate::ui::kit::phosphor_icon("github-logo").expect("GitHub logo");
+        assert_eq!(
+            labels.props(&strip).icons,
+            &[
+                None,
+                Some(PageIcon::File(FileIcon::Rust)),
+                Some(PageIcon::File(FileIcon::Python)),
+                Some(PageIcon::Phosphor(glyph, font.family)),
+            ]
+        );
     }
 
     #[test]

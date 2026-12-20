@@ -758,33 +758,41 @@ pub(super) fn github_badge(ui: &mut egui::Ui, state: &crate::ui::github::View) -
         .login
         .as_ref()
         .map_or_else(|| "GitHub".to_owned(), |login| format!("@{login}"));
-    let mut badge = egui::Button::new(title).small();
-    if let Some((glyph, font)) = crate::ui::kit::phosphor_icon("github-logo") {
-        badge = badge.left_text(egui::RichText::new(glyph.to_string()).font(font));
-    }
+    let page = crate::shell::InternalPage::GitHub;
     let response = ui
-        .add(badge)
+        .add(page_button(ui, page, title).small())
         .on_hover_text("GitHub connection · Ctrl/Cmd-click or middle-click for a new tab");
-    page_click(ui, &response, crate::shell::InternalPage::GitHub)
+    page_click(ui, &response, page)
 }
 
 pub(super) fn cli_button(ui: &mut egui::Ui) -> Option<Cmd> {
-    let response = ui.button("CLI").on_hover_text(format!(
+    let page = crate::shell::InternalPage::Cli;
+    let response = ui.add(page_button(ui, page, "CLI")).on_hover_text(format!(
         "Manage the '{}' shell command · Ctrl/Cmd-click or middle-click for a new tab",
         crate::cli::COMMAND_NAME
     ));
-    page_click(ui, &response, crate::shell::InternalPage::Cli)
+    page_click(ui, &response, page)
 }
 
 pub(super) fn settings_button(ui: &mut egui::Ui) -> Option<Cmd> {
-    let mut button = egui::Button::new("Settings");
-    if let Some((glyph, font)) = crate::ui::kit::phosphor_icon("gear") {
-        button = button.left_text(egui::RichText::new(glyph.to_string()).font(font));
-    }
+    let page = crate::shell::InternalPage::Settings;
     let response = ui
-        .add(button)
+        .add(page_button(ui, page, "Settings"))
         .on_hover_text(crate::ui::shortcut::CommandKey::current(ui.ctx()).settings());
-    page_click(ui, &response, crate::shell::InternalPage::Settings)
+    page_click(ui, &response, page)
+}
+
+fn page_button(
+    ui: &egui::Ui,
+    page: crate::shell::InternalPage,
+    title: impl Into<egui::WidgetText>,
+) -> egui::Button<'static> {
+    let button = egui::Button::new(title.into());
+    if let Some(icon) = crate::ui::page_icon::PageIcon::internal(page) {
+        button.left_text(icon.rich_text(ui, 16.))
+    } else {
+        button
+    }
 }
 
 fn page_click(
