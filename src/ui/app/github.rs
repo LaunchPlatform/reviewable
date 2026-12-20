@@ -240,7 +240,7 @@ impl Connection {
                     self.load_avatars(ctx);
                 }
                 if let Err(error) = result {
-                    self.view.error = Some(error);
+                    self.view.error = Some(error.clone());
                     self.view.access = None;
                     self.repositories = None;
                     if error == Error::Storage && self.view.login.is_none() {

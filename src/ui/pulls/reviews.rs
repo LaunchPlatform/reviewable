@@ -35,6 +35,7 @@ struct Snapshot {
 pub(super) struct Review {
     snapshot: Arc<Snapshot>,
     pub stale: bool,
+    pub own_pr: bool,
     pub pull_id: String,
     pub id: Option<String>,
     pub comments: Vec<(String, String)>,
@@ -46,7 +47,7 @@ pub(super) struct Review {
 
 impl Review {
     pub(super) fn can_submit(&self) -> bool {
-        if self.stale {
+        if self.stale || (self.own_pr && self.verdict != Verdict::Comment) {
             return false;
         }
         !self.summary.trim().is_empty()
@@ -84,6 +85,7 @@ pub(super) fn load(
     cancel: &AtomicBool,
 ) -> Result<Review, Failure> {
     let mut review = Review {
+        own_pr: pr["viewerDidAuthor"] == true,
         pull_id: pr["id"].as_str().unwrap_or_default().into(),
         ..Review::default()
     };
@@ -287,7 +289,10 @@ impl Write {
                         "Pending review changed. Reopen the PR before submitting.".into(),
                     ));
                 }
-                let mut input = json!({"event":verdict.event(),"body":body});
+                let mut input = json!({"event":verdict.event()});
+                if !body.trim().is_empty() || !self.snapshot.summary.is_empty() {
+                    input["body"] = json!(body);
+                }
                 if let Some(id) = existing {
                     input["pullRequestReviewId"] = json!(id);
                     mutation(SUBMIT, input)?;

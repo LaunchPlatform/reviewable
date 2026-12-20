@@ -34,6 +34,13 @@ impl ureq::middleware::Middleware for GitHub {
             .pop_front()
             .expect("unexpected network call");
         Ok(ureq::http::Response::builder()
+            .status(
+                next["status"]
+                    .as_str()
+                    .unwrap_or("200")
+                    .parse::<u16>()
+                    .unwrap(),
+            )
             .body(ureq::Body::builder().data(next.to_string()))
             .unwrap())
     }
@@ -311,4 +318,48 @@ fn resolution_changes_the_github_thread_without_submitting_the_review() {
             json!({"threadId":"thread"})
         );
     }
+}
+
+#[test]
+fn comment_errors_preserve_github_validation_and_graphql_details() {
+    let (api, _) = fixture(vec![
+        snapshot(&[]),
+        json!({"status":"422","message":"Validation Failed","errors":[{"message":"Line must be part of the diff"}]}),
+        snapshot(&[]),
+        json!({"errors":[{"type":"UNPROCESSABLE","message":"A pending review already exists"}]}),
+    ]);
+    for (delivery, expected) in [
+        (Delivery::Publish, "Line must be part of the diff"),
+        (Delivery::Queue, "A pending review already exists"),
+    ] {
+        let Err(super::Failure::Message(msg)) = write(delivery).send(&api, &AtomicBool::default())
+        else {
+            panic!("expected a review error");
+        };
+        assert!(msg.contains(expected), "{msg}");
+    }
+}
+
+#[test]
+fn own_pull_request_accepts_a_comment_without_a_summary() {
+    let mut pr = snapshot(&[pending()])["data"]["repository"]["pullRequest"].take();
+    pr["viewerDidAuthor"] = json!(true);
+    let (api, calls) = fixture(vec![snapshot(&[pending()]), ok()]);
+    let cancel = AtomicBool::default();
+    let mut review = load(&api, "org/main", &pr, &cancel).unwrap();
+    assert!(review.can_submit());
+    for verdict in [Verdict::Approve, Verdict::RequestChanges] {
+        review.verdict = verdict;
+        review.summary = "feedback".into();
+        assert!(!review.can_submit());
+    }
+    let mut request = write(Delivery::Queue);
+    request.pending = review.id;
+    request.snapshot = review.snapshot;
+    request.action = Action::Submit(Verdict::Comment, String::new());
+    request.send(&api, &cancel).unwrap();
+    assert_eq!(
+        calls.lock().unwrap()[1].1["variables"]["input"],
+        json!({"event":"COMMENT","pullRequestReviewId":"pending"})
+    );
 }

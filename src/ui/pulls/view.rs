@@ -1170,6 +1170,9 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                 (Verdict::Approve, "Approve"),
                 (Verdict::RequestChanges, "Request changes"),
             ] {
+                if review.own_pr && choice != Verdict::Comment {
+                    continue;
+                }
                 if ui
                     .selectable_label(review.verdict == choice, label)
                     .clicked()
@@ -1178,6 +1181,9 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
                 }
             }
         });
+        if review.own_pr {
+            ui.weak("You can only leave a comment on your own pull request.");
+        }
         if let Some(message) = &review.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
         }

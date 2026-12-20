@@ -169,12 +169,7 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
             Error::Expired => Self::SignIn,
-            Error::Restricted => message(
-                "GitHub denied this request. Check the app permissions, repository access and rate limit.",
-            ),
-            Error::Denied => {
-                message("GitHub declined the change. Refresh and check the pull request.")
-            }
+            Error::Restricted => message("This repository is outside the GitHub App installation."),
             Error::Invalid => message("Could not read the GitHub response."),
             other => Self::Message(other.to_string()),
         }
@@ -821,7 +816,7 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
       viewer{avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        id body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
+        id viewerDidAuthor body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
         headRefOid headRefName baseRefName baseRefOid isDraft state

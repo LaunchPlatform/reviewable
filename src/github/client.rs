@@ -149,7 +149,9 @@ impl Repositories {
         };
         let mut response = response.map_err(|_| Error::Network)?;
         super::check(cancel)?;
-        check_status(response.status().as_u16())?;
+        if !matches!(response.status().as_u16(), 200 | 201) {
+            return Err(http_error(response, &self.token));
+        }
         let more = response
             .headers()
             .get("link")
@@ -161,8 +163,11 @@ impl Repositories {
             .limit(64 * 1024 * 1024)
             .read_json()
             .map_err(|_| Error::Invalid)?;
-        if data.get("errors").is_some() {
-            return Err(Error::Restricted);
+        if data["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+        {
+            return Err(api_error("GitHub GraphQL", &data, &self.token));
         }
         Ok(Page { data })
     }
@@ -202,6 +207,7 @@ impl Repositories {
             account_id: 1,
             client: Client(
                 ureq::Agent::config_builder()
+                    .http_status_as_error(false)
                     .middleware(middleware)
                     .build()
                     .into(),
@@ -212,12 +218,45 @@ impl Repositories {
     }
 }
 
-fn check_status(status: u16) -> Result<()> {
-    match status {
-        200 | 201 => Ok(()),
-        401 => Err(Error::Expired),
-        403 | 404 | 429 => Err(Error::Restricted),
-        405 | 409 | 422 => Err(Error::Denied),
-        _ => Err(Error::Network),
+fn http_error(mut response: ureq::http::Response<ureq::Body>, token: &str) -> Error {
+    let status = response.status();
+    if status.as_u16() == 401 {
+        return Error::Expired;
     }
+    let data = response
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_json()
+        .unwrap_or_default();
+    api_error(&format!("GitHub HTTP {status}"), &data, token)
+}
+
+// Only show structured diagnostics, never headers, raw bodies or request variables.
+fn api_error(source: &str, data: &serde_json::Value, token: &str) -> Error {
+    let detail = data["errors"]
+        .as_array()
+        .and_then(|errors| {
+            errors.iter().find_map(|e| {
+                e["message"]
+                    .as_str()
+                    .or_else(|| e.as_str())
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        Some(format!(
+                            "{} ({})",
+                            e["field"].as_str()?,
+                            e["code"].as_str()?
+                        ))
+                    })
+            })
+        })
+        .or_else(|| data["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "Request failed.".into());
+    let clean = detail
+        .replace(token, "[redacted]")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Error::Api(format!("{source} · {:.300}", clean))
 }
