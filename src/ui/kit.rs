@@ -179,7 +179,6 @@ pub(super) fn page_icon(page: crate::shell::InternalPage) -> &'static str {
         InternalPage::Cli => "terminal",
         InternalPage::Settings => "gear",
         InternalPage::GitHub => "github-logo",
-        InternalPage::PullRequest(_) => "git-pull-request",
     }
 }
 

@@ -12,18 +12,20 @@ use crate::ui::fixtures;
 
 const GROUP: &str = "Git view";
 
+pub(super) fn default_branch() -> Box<dyn StoryState> {
+    Box::new(Fixture::new(
+        CommitSelection::None,
+        None,
+        HistoryTail::Complete,
+    ))
+}
+
 pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
             name: "Default branch diff",
-            make: || {
-                Box::new(Fixture::new(
-                    CommitSelection::None,
-                    None,
-                    HistoryTail::Complete,
-                ))
-            },
+            make: default_branch,
         },
         Story {
             group: GROUP,

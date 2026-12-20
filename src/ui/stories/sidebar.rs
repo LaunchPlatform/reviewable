@@ -146,7 +146,6 @@ impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let width = super::preview_width(ui, &mut self.width, &self.last);
         let props = SidebarProps {
-            pulls: &crate::ui::pulls::State::default(),
             tab: self.tab,
             git_split_ratio: self.git_split_ratio,
             repo: self.repo.as_ref().map(|(changes, tree)| SidebarRepo {
@@ -200,7 +199,6 @@ impl StoryState for Fixture {
                     self.commit_selection = CommitSelection::None;
                 }
                 SidebarEvent::StepHunk(_)
-                | SidebarEvent::PullRequest(_)
                 | SidebarEvent::Refresh
                 | SidebarEvent::Pull
                 | SidebarEvent::Fetch

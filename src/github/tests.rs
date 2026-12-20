@@ -151,7 +151,7 @@ fn restore_rotates_and_checks_identity_then_disconnects() {
         )
         .unwrap();
     assert!(
-        matches!(&updates.borrow()[..],[Update::Profile(login,Some(url),Persistence::Saved,_),Update::Access(access, _)] if url.ends_with("/42") && login=="new" && access.is_empty())
+        matches!(&updates.borrow()[..],[Update::Profile(login,Some(url),Persistence::Saved,_),Update::Access(access)] if url.ends_with("/42") && login=="new" && access.is_empty())
     );
     assert_eq!(
         store.0.borrow().as_ref().unwrap()["tokens"]["refresh"],

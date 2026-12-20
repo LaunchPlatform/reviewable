@@ -20,7 +20,6 @@ enum Message {
 #[derive(Default)]
 pub(in crate::ui) struct Connection {
     pub view: View,
-    pub(super) repositories: Option<Arc<crate::github::Repositories>>,
     account: Arc<Mutex<Account>>,
     channel: Option<Channel>,
     generation: u64,
@@ -214,12 +213,8 @@ impl Connection {
                 self.view.persistence = storage;
                 self.refresh_at = Instant::now().checked_add(delay);
             }
-            Message::Update(Update::Access(access, repos)) => {
-                self.repositories = Some(repos);
-                self.view.access = Some(access);
-            }
+            Message::Update(Update::Access(access)) => self.view.access = Some(access),
             Message::Update(Update::SignedOut) => {
-                self.repositories = None;
                 let busy = self.view.busy;
                 self.refresh_at = None;
                 self.returning = false;
@@ -238,7 +233,6 @@ impl Connection {
                 if let Err(error) = result {
                     self.view.error = Some(error);
                     self.view.access = None;
-                    self.repositories = None;
                     if error == Error::Storage && self.view.login.is_none() {
                         self.view.persistence = Persistence::Unavailable;
                     }

@@ -1132,28 +1132,6 @@ mod tests {
     }
 
     #[test]
-    fn pull_request_pages_restore_by_number_and_close_without_a_checkout() {
-        use super::TabTarget;
-        use crate::shell::InternalPage::PullRequest;
-        use crate::ui::Cmd;
-        let mut app = crate::ui::ReviewApp::new(None);
-        app.apply(Cmd::OpenPage(PullRequest(11), TabTarget::Current));
-        app.apply(Cmd::OpenPage(PullRequest(21), TabTarget::Current));
-        app.apply(Cmd::Back);
-        assert_eq!(app.internal_page(), Some(PullRequest(11)));
-        assert_eq!(app.tabs.active().view.address, "reviewable://pull/11");
-        app.apply(Cmd::Forward);
-        assert_eq!(
-            crate::shell::tab_label(&app.tabs.active().view),
-            "Pull request #21"
-        );
-        app.apply(Cmd::OpenPage(PullRequest(22), TabTarget::NewTab));
-        assert_eq!(app.tabs.tabs().len(), 2);
-        app.close_tab(1);
-        assert_eq!(app.internal_page(), Some(PullRequest(21)));
-    }
-
-    #[test]
     fn github_page_uses_real_history_and_tabs_without_a_checkout() {
         use super::TabTarget;
         use crate::shell::InternalPage;

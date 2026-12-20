@@ -1,9 +1,9 @@
 use super::{Details, Event, Failure, LineKind, Pull, State, Tab};
-use crate::ui::sidebar::{self, SideTab, SidebarEvent};
+use crate::ui::sidebar;
 use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
 
-fn prompt(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+fn prompt(ui: &mut Ui, s: &State) -> Option<Event> {
     let height = ui.available_height();
     ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -42,7 +42,7 @@ fn prompt_heading(ui: &mut Ui, s: &State) {
     ui.add_space(8.);
 }
 
-fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+fn prompt_body(ui: &mut Ui, s: &State) -> Option<Event> {
     let mut event = None;
     let sign_in = matches!(s.error, Some(Failure::SignIn));
     let line_height = egui::TextStyle::Body.resolve(ui.style()).size * 1.5;
@@ -55,9 +55,6 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
     ui.spacing_mut().button_padding = egui::vec2(8., 6.);
     prompt_heading(ui, s);
     match &s.error {
-        Some(Failure::NoRemote) => {
-            ui.label("No GitHub remote found. Add a github.com remote and refresh.");
-        }
         Some(Failure::SignIn) => {
             ui.label(RichText::new("Connect your account to review pull requests, checks and comments in Reviewable.").color(muted).line_height(Some(line_height)));
             ui.add_space(14.);
@@ -70,7 +67,7 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
                 )
                 .clicked()
             {
-                event = Some(SidebarEvent::PullRequest(Event::Connect));
+                event = Some(Event::Connect);
             }
         }
         Some(Failure::Access(name)) => {
@@ -80,20 +77,13 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             );
             ui.add_space(14.);
             if ui.button("Manage repository selection").clicked() {
-                event = Some(SidebarEvent::PullRequest(Event::Connect));
+                event = Some(Event::Connect);
             }
         }
-        Some(Failure::Message(msg)) => {
-            ui.label(msg);
-        }
-        None => {
-            if s.progress_visible() {
-                ui.weak("Checking GitHub access…");
-            }
-        }
+        None => {}
     }
-    if !sign_in && s.worker.is_none() && ui.button("Refresh").clicked() {
-        event = Some(SidebarEvent::PullRequest(Event::Refresh));
+    if !sign_in && ui.button("Refresh").clicked() {
+        event = Some(Event::Refresh);
     }
     ui.add_space(18.);
     ui.separator();
@@ -114,7 +104,7 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
         )
         .clicked()
     {
-        event = Some(SidebarEvent::Tab(SideTab::Git));
+        event = Some(Event::Git);
     }
     event
 }
@@ -259,7 +249,7 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 22.));
     commits::paint_changes_heading(ui, rect, &c.files, &font);
-    if let Some((idx, _)) = s.commit.as_ref()
+    if let Some(idx) = s.commit.as_ref()
         && let Some(p) = s.current()
     {
         ui.weak(format!(
@@ -289,14 +279,14 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
         {
             action = Some(Event::File(i));
         }
-        if c.files.is_empty() && s.worker.is_none() {
+        if c.files.is_empty() {
             ui.weak("No changed files.");
         }
     });
     action
 }
 
-pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
+pub(super) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Event> {
     if s.unavailable() {
         return prompt(ui, s);
     }
@@ -304,14 +294,14 @@ pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Sideba
     let [upper, divider, lower] = commits::split_rects(area, ratio);
     let mut event = None;
     kit::column_ui(ui, upper, "pull-upper", |ui| {
-        event = list(ui, s).map(SidebarEvent::PullRequest);
+        event = list(ui, s);
     });
     if let Some(ratio) = commits::split_handle(ui, area, divider, ratio) {
-        event = Some(SidebarEvent::GitSplitRatio(ratio));
+        event = Some(Event::Split(ratio));
     }
     kit::column_ui(ui, lower, "pull-lower", |ui| {
         if let Some(action) = changed(ui, s) {
-            event = Some(SidebarEvent::PullRequest(action));
+            event = Some(action);
         }
     });
     ui.advance_cursor_after_rect(area);
@@ -369,8 +359,8 @@ fn patch(ui: &mut Ui, s: &State, i: usize) {
     });
 }
 
-fn profile(ui: &mut Ui, s: &State, login: &str) {
-    avatar(ui, s, login);
+fn profile(ui: &mut Ui, login: &str) {
+    avatar(ui, login);
     // Live data uses GitHub logins. Offline stories may only have a display name.
     if login.is_empty() {
         ui.weak("Unknown user");
@@ -385,12 +375,8 @@ fn profile(ui: &mut Ui, s: &State, login: &str) {
     }
 }
 
-fn avatar(ui: &mut Ui, s: &State, user: &str) {
+fn avatar(ui: &mut Ui, user: &str) {
     let size = egui::Vec2::splat(23.);
-    if let Some(texture) = s.pictures.textures.get(user) {
-        ui.add(egui::Image::new((texture.id(), size)).corner_radius(12.));
-        return;
-    }
     // A small landscape keeps the offline story and missing profiles recognizable.
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let [sky, hills, valley] = if user.bytes().next().is_some_and(|b| b % 2 == 1) {
@@ -454,14 +440,7 @@ fn card(ui: &Ui) -> Frame {
         .corner_radius(8.)
 }
 
-fn message_card(
-    ui: &mut Ui,
-    s: &State,
-    user: &str,
-    when: &str,
-    role: Option<&str>,
-    body: &super::Markdown,
-) {
+fn message_card(ui: &mut Ui, user: &str, when: &str, role: Option<&str>, body: &super::Markdown) {
     card(ui).show(ui, |ui| {
         let fill = ui.visuals().code_bg_color;
         Frame::NONE
@@ -476,7 +455,7 @@ fn message_card(
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    profile(ui, s, user);
+                    profile(ui, user);
                     ui.weak(when);
                     if let Some(role) = role {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -499,7 +478,7 @@ fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
         badge(ui, &d.comments.len().to_string(), ui.visuals().text_color());
     });
     for (user, when, text) in &d.comments {
-        message_card(ui, s, user, when, None, text);
+        message_card(ui, user, when, None, text);
     }
     ui.add_space(6.);
     let mut draft = s.draft.clone();
@@ -694,10 +673,10 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
             }
         }
     });
-    reviewers(ui, s, d);
+    reviewers(ui, d);
 }
 
-fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
+fn reviewers(ui: &mut Ui, d: &Details) {
     ui.add_space(10.);
     ui.label(RichText::new("Reviewers").strong().size(15.));
     if d.reviews.is_empty() {
@@ -705,7 +684,7 @@ fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
     }
     for (name, state) in &d.reviews {
         ui.horizontal_wrapped(|ui| {
-            profile(ui, s, name);
+            profile(ui, name);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.scope(|ui| {
                     status_icon(
@@ -746,7 +725,7 @@ fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
 
 fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     let description =
-        |ui: &mut Ui| message_card(ui, s, &p.author, &d.created, Some("Author"), &d.body);
+        |ui: &mut Ui| message_card(ui, &p.author, &d.created, Some("Author"), &d.body);
     let width = ui.available_width();
     if width >= 590. {
         ui.horizontal_top(|ui| {
@@ -833,7 +812,7 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                 }
                 ui.label(label);
             });
-        profile(ui, s, &p.author);
+        profile(ui, &p.author);
         let commits = if p.commits.len() == 1 {
             "commit"
         } else {
@@ -890,10 +869,10 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     ui.add_space(10.);
 }
 
-pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
+pub(super) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     let p = s.current()?;
     let mut event = None;
-    ui.add_enabled_ui(!s.writing, |ui| {
+    ui.scope(|ui| {
         ui.horizontal(|ui| {
             let mut label = icon_label(ui, "git-pull-request", &format!("#{} Overview", p.number));
             label.sections[0].format.color = sidebar::added_count_color(ui);
@@ -921,18 +900,12 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             if tab.clicked() {
                 event = Some(Event::Tab(Tab::Overview));
             }
-            if s.progress_visible() {
-                ui.spinner();
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.hyperlink_to(
-                    "View on GitHub",
-                    format!("https://github.com/{}/pull/{}", s.repo, p.number),
-                );
+                ui.add_enabled(false, egui::Link::new("View on GitHub"));
             });
         });
-        if let Some(Failure::Message(message)) = &s.error {
-            ui.colored_label(ui.visuals().error_fg_color, message);
+        if let Some(message) = s.notice {
+            ui.weak(message);
         }
         if let Some(i) = s.file {
             patch(ui, s, i);

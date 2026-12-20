@@ -1061,11 +1061,6 @@ impl crate::ui::ReviewApp {
         self.hover = None;
         self.edge_cursor = None;
         self.before_edge = None;
-        self.pulls = crate::ui::pulls::State::default();
-        if let Some(ctx) = self.repaint_ctx.get() {
-            self.pulls
-                .handle(crate::ui::pulls::Event::Refresh, ctx, &root);
-        }
         self.session = Some(session);
         let index_error = self.start_indexer(&root);
         if same_root && !self.global_search.query.is_empty() {

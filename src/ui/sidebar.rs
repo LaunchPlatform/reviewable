@@ -23,7 +23,6 @@ const SEARCH_TAB_ICON: &str = "magnifying-glass";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum SideTab {
-    Pulls,
     Git,
     Files,
     Search,
@@ -32,7 +31,6 @@ pub(in crate::ui) enum SideTab {
 impl SideTab {
     const fn icon_name(self) -> &'static str {
         match self {
-            Self::Pulls => "git-pull-request",
             Self::Git => GIT_TAB_ICON,
             Self::Files => FILES_TAB_ICON,
             Self::Search => SEARCH_TAB_ICON,
@@ -41,7 +39,6 @@ impl SideTab {
 
     const fn title(self) -> &'static str {
         match self {
-            Self::Pulls => "Pull Requests",
             Self::Git => "Git",
             Self::Files => "Files",
             Self::Search => "Search",
@@ -50,7 +47,6 @@ impl SideTab {
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
-    pub pulls: &'a super::pulls::State,
     pub tab: SideTab,
     /// Upper-pane share for the Git commits/changed-files split (`0.5` by default).
     pub git_split_ratio: f32,
@@ -83,7 +79,6 @@ pub(in crate::ui) struct SidebarRepo<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SidebarEvent {
     StepHunk(super::nav::NavKey),
-    PullRequest(super::pulls::Event),
     Tab(SideTab),
     Change { path: String, command: bool },
     File { path: String, command: bool },
@@ -115,22 +110,10 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
             bottom: 2,
         })
         .show(ui, |ui| {
-            let narrow = ui.available_width() < 310.;
-            if narrow {
-                ui.selectable_value(&mut tab, SideTab::Pulls, side_tab_label(ui, SideTab::Pulls));
-            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
-                for candidate in [
-                    SideTab::Pulls,
-                    SideTab::Git,
-                    SideTab::Files,
-                    SideTab::Search,
-                ] {
-                    if narrow && candidate == SideTab::Pulls {
-                        continue;
-                    }
+                for candidate in [SideTab::Git, SideTab::Files, SideTab::Search] {
                     let label = side_tab_label(ui, candidate);
                     ui.selectable_value(&mut tab, candidate, label)
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -140,15 +123,6 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
     let mut search = GlobalSearchReport::default();
     match tab {
-        SideTab::Pulls => {
-            if props.repo.is_none() {
-                ui.label("Open a repository to view pull requests.");
-            } else if let Some(action) =
-                super::pulls::column(ui, props.pulls, props.git_split_ratio)
-            {
-                event = Some(action);
-            }
-        }
         SideTab::Git => {
             show_git(ui, props.repo.as_ref(), props.git_split_ratio, &mut event);
         }
@@ -1280,7 +1254,6 @@ mod tests {
         let branches = vec!["feature/narrow".to_owned(), "master".to_owned()];
         let selection = super::CommitSelection::None;
         let props = super::SidebarProps {
-            pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
             git_split_ratio: 0.5,
             repo: Some(super::SidebarRepo {
@@ -1383,7 +1356,6 @@ mod tests {
         .collect();
 
         let props = super::SidebarProps {
-            pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
             git_split_ratio: 0.5,
             repo: None,
