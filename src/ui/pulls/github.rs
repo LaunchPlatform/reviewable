@@ -969,17 +969,21 @@ fn download_ranges(
     repo: &str,
     number: u64,
     cancel: &AtomicBool,
+    parent: &AtomicBool,
 ) -> Result<std::collections::HashMap<String, super::ranges::Ranges>, Failure> {
     let _timer = crate::timing::Stage::worker("download-ranges");
     let mut ranges = std::collections::HashMap::new();
     for page in 1..=30 {
+        if parent.load(Ordering::Relaxed) {
+            return Err(message("Cancelled"));
+        }
         let response = api.request(repo, Operation::ReviewFiles(number, page), cancel)?;
         for file in response
             .data
             .as_array()
             .ok_or_else(|| message("Could not read GitHub review ranges."))?
         {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) || parent.load(Ordering::Relaxed) {
                 return Err(message("Cancelled"));
             }
             if let (Some(path), Some(patch)) = (file["filename"].as_str(), file["patch"].as_str()) {
@@ -1003,6 +1007,7 @@ fn with_download(
     api: &Arc<Repositories>,
     repo: &str,
     number: u64,
+    parent: Arc<AtomicBool>,
     compare: impl FnOnce() -> Result<Changes, Failure>,
 ) -> Result<(Changes, super::ranges::Load), Failure> {
     let api = Arc::clone(api);
@@ -1010,7 +1015,7 @@ fn with_download(
     let download = super::Worker::spawn(
         "review-ranges",
         || {},
-        move |stop| download_ranges(&api, &repo, number, stop),
+        move |stop| download_ranges(&api, &repo, number, stop, &parent),
     )
     .ok();
     Ok((
@@ -1034,7 +1039,7 @@ pub(super) fn validate_ranges(
         Some(worker) => worker
             .wait_on_worker(cancel)
             .ok_or_else(|| message("Review range worker stopped."))?,
-        None => download_ranges(api, repo, target.number, cancel),
+        None => download_ranges(api, repo, target.number, cancel, cancel),
     }?;
     let _validate = crate::timing::Stage::worker("validate-ranges");
     // REST pages are addressed by PR number, so a push can invalidate them.
@@ -1123,7 +1128,13 @@ fn details(
                 drop(metadata);
                 let compare = || checkout.changes(repo, &(&current).into(), None, cancel);
                 Arc::new(if current.status.is_open() {
-                    let (changes, load) = with_download(api, repo, current.number, compare)?;
+                    let (changes, load) = with_download(
+                        api,
+                        repo,
+                        current.number,
+                        Arc::clone(&checkout.parent),
+                        compare,
+                    )?;
                     ranges = load;
                     changes
                 } else {
@@ -2058,6 +2069,8 @@ mod tests {
         use std::sync::{Arc, mpsc};
         let mut state = State::sample();
         state.repo = "org/main".into();
+        std::sync::Arc::make_mut(&mut state.details.as_mut().unwrap().changes).review_ranges =
+            std::sync::Arc::default();
         state.list[0].number = 7;
         state.list[0].base_oid = "base".into();
         state.list[0].head = "abc".into();
@@ -2079,6 +2092,17 @@ mod tests {
         state.details.as_mut().unwrap().ranges.worker = Some(Worker::fixture(Arc::default(), rx));
         state.park_details();
         assert!(tx.send(Ok(std::collections::HashMap::new())).is_err());
+    }
+
+    #[test]
+    fn cancelled_parent_stops_parallel_range_download() {
+        let api = super::Repositories::fixture(OfflineGitHub);
+        let stop = super::AtomicBool::new(true);
+        // No fixture exists for PR 999. A request would panic.
+        assert!(
+            super::download_ranges(&api, "org/main", 999, &super::AtomicBool::default(), &stop)
+                .is_err()
+        );
     }
 
     #[test]
@@ -2108,10 +2132,16 @@ mod tests {
             super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
                 .unwrap();
         let worker = std::thread::spawn(move || {
-            let failure = super::with_download(&api, "org/main", pull.number, || {
-                ready.recv_timeout(Duration::from_secs(5)).unwrap();
-                Err(super::Failure::NoRemote)
-            });
+            let failure = super::with_download(
+                &api,
+                "org/main",
+                pull.number,
+                std::sync::Arc::default(),
+                || {
+                    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Err(super::Failure::NoRemote)
+                },
+            );
             done.send(matches!(failure, Err(super::Failure::NoRemote)))
                 .unwrap();
         });
@@ -2152,11 +2182,17 @@ mod tests {
         let pull =
             super::pull(&serde_json::json!({"number":7,"baseRefOid":"base","headRefOid":"abc"}))
                 .unwrap();
-        let (_, load) = super::with_download(&api, "org/main", pull.number, || {
-            assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(None));
-            compared.store(true, Ordering::Release);
-            Ok(super::Changes::default())
-        })
+        let (_, load) = super::with_download(
+            &api,
+            "org/main",
+            pull.number,
+            std::sync::Arc::default(),
+            || {
+                assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(None));
+                compared.store(true, Ordering::Release);
+                Ok(super::Changes::default())
+            },
+        )
         .unwrap();
         super::validate_ranges(
             &api,

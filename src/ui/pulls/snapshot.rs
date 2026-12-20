@@ -23,6 +23,7 @@ impl From<&Pull> for Target {
 
 #[derive(Default)]
 pub(super) struct Checkout {
+    pub parent: Arc<AtomicBool>,
     pub progress: Progress,
     pub root: PathBuf,
     pub retention: crate::git::review::Retention,

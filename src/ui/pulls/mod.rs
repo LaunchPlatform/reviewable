@@ -90,6 +90,11 @@ impl Changes {
             return;
         };
         let parsed = crate::diff::parse_unified(patch);
+        let slot = Arc::make_mut(&mut self.review_ranges);
+        slot.get_or_init(Default::default);
+        if let Some(map) = slot.get_mut() {
+            map.insert(file.path.clone(), ranges::Ranges::from_patch(&parsed.lines));
+        }
         let center = Center::diff(file.path.clone(), parsed, DiffOrigin::GitHub);
         if let Center::Diff { cache, .. } = &center {
             file.hunk_count = cache.hunk_marks.len();
@@ -462,7 +467,8 @@ impl State {
             self.git_root.clone_from(root);
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        let checkout = snapshot::Checkout {
+        let mut checkout = snapshot::Checkout {
+            parent: Arc::default(),
             progress: crate::timing::Progress(Some(tx)),
             root: self.git_root.clone(),
             retention: if self.approved_once {
@@ -514,14 +520,20 @@ impl State {
                 | Request::Review(..)
         );
         // Replacing the worker drops its receiver and cancels the old generation.
-        self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
-            let _open = matches!(
-                request,
-                Request::Details(..) | Request::Commit(..) | Request::Compare(..)
-            )
-            .then(|| checkout.progress.enter(crate::timing::Phase::Starting));
-            github::execute_with(api.as_ref(), request, &checkout, cancel)
-        }) {
+        let wake = ctx.clone();
+        self.worker = match Worker::spawn(
+            "pull-request",
+            move || wake.request_repaint(),
+            move |cancel| {
+                checkout.parent = Arc::clone(cancel);
+                let _open = matches!(
+                    request,
+                    Request::Details(..) | Request::Commit(..) | Request::Compare(..)
+                )
+                .then(|| checkout.progress.enter(crate::timing::Phase::Starting));
+                github::execute_with(api.as_ref(), request, &checkout, cancel)
+            },
+        ) {
             Ok(worker) => Some(worker),
             Err(err) => {
                 self.merge_gate = None;
