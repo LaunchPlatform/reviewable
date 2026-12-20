@@ -1,6 +1,8 @@
 //! Tree-sitter highlight queries. The UI paints plain text first and applies
 //! these spans when a background job finishes.
 
+mod blob;
+pub(crate) use blob::Blob;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use tree_sitter::StreamingIterator;
 
 use reviewable_model::MAX_FILE_BYTES;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TokenKind {
     Keyword,
     Function,
@@ -31,7 +33,7 @@ pub(crate) enum TokenKind {
     Variable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TokenSpan {
     pub(crate) start: u32,
     pub(crate) end: u32,
@@ -39,7 +41,7 @@ pub(crate) struct TokenSpan {
 }
 
 /// One entry per source line. Offsets are bytes within that line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Highlighted {
     /// Sparse source positions for remote patches. Full files use contiguous lines.
     pub(crate) source_lines: Option<Vec<u32>>,
@@ -89,11 +91,19 @@ pub(crate) fn highlight_source(path: &str, source: &str) -> Option<Highlighted> 
         return None;
     }
     let lang = reviewable_model::for_highlight(Path::new(path))?;
-    let queries = highlight_queries(lang);
+
     let grammar = lang.grammar();
     let mut parser = Parser::new();
     parser.set_language(&grammar).ok()?;
     let tree = parser.parse(source, None)?;
+    highlight_tree(lang, source, &tree)
+}
+fn highlight_tree(
+    lang: &dyn reviewable_model::Language,
+    source: &str,
+    tree: &tree_sitter::Tree,
+) -> Option<Highlighted> {
+    let queries = highlight_queries(lang);
     let mut raw = Vec::new();
     let mut order = 0u32;
     for query in queries.iter() {

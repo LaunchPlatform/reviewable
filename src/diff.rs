@@ -246,7 +246,14 @@ pub(crate) fn diff_side_snap_line(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RevisionText {
+    pub old: Option<std::sync::Arc<crate::highlight::Blob>>,
+    pub new: Option<std::sync::Arc<crate::highlight::Blob>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedDiff {
+    pub(crate) sources: Option<RevisionText>,
     pub(crate) lines: Vec<DiffLine>,
     pub(crate) rows: Vec<SplitRow>,
     pub(crate) binary: bool,
@@ -373,6 +380,7 @@ pub(crate) fn parse_unified(diff: &str) -> ParsedDiff {
     flush(&mut pending_del, &mut pending_add, &mut rows);
 
     ParsedDiff {
+        sources: None,
         lines,
         rows,
         binary,

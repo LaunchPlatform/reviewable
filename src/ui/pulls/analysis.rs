@@ -328,7 +328,12 @@ mod tests {
         let files = sources();
         let cancel = AtomicBool::default();
         let oid = "a".repeat(40);
-        let index = Arc::new(SymbolIndex::reviewed_tree(&files, &oid, &cancel));
+        let index = Arc::new(SymbolIndex::reviewed_tree(
+            &files,
+            &oid,
+            crate::git::review::Retention::Session,
+            &cancel,
+        ));
         assert!(index.semantic_queries().iter().any(|q| q.name == "helper"));
         let local = tempfile::tempdir().unwrap();
         let resolved = analyze(Arc::clone(&index), &files, local.path(), &oid, &cancel).unwrap();

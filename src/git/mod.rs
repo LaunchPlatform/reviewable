@@ -3,8 +3,10 @@
 
 mod cli;
 mod cli_output;
+pub(crate) mod document;
 mod oxide;
 mod read;
+pub(crate) mod review;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -749,20 +751,12 @@ fn check_rev_name(name: &str) -> Result<(), GitError> {
 ///
 /// A binary blob, a blob over the cap, or invalid UTF-8 is `None`.
 fn raw_indexable_text(bytes: Vec<u8>) -> Option<String> {
-    if u64::try_from(bytes.len()).map_or(true, |len| len > reviewable_model::MAX_FILE_BYTES)
+    if u64::try_from(bytes.len()).map_or(true, |len| len > crate::git::document::LIMIT)
         || bytes.contains(&0)
     {
         return None;
     }
     String::from_utf8(bytes).ok()
-}
-
-fn indexable_text(bytes: Vec<u8>) -> Option<String> {
-    let mut text = raw_indexable_text(bytes)?;
-    if text.contains('\r') {
-        text.retain(|ch| ch != '\r');
-    }
-    Some(text)
 }
 
 /// Short name of a branch ref that belongs in the review list.

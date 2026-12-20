@@ -192,6 +192,7 @@ impl Cache {
         };
         let mut files = Vec::new();
         let version = self.root.join("code").join(FORMAT_VERSION);
+        collect(&version.join("highlights"), Kind::Tree, &mut files, cancel)?;
         collect(&version.join("trees"), Kind::Tree, &mut files, cancel)?;
         collect(&version.join("blobs"), Kind::Blob, &mut files, cancel)?;
         let mut total: u64 = files.iter().map(|file| file.len).sum();
@@ -261,7 +262,10 @@ fn collect(
             collect(&path, kind, out, cancel)?;
             continue;
         }
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rkyv") {
+        if !matches!(
+            path.extension().and_then(|ext| ext.to_str()),
+            Some("rkyv" | "json")
+        ) {
             continue;
         }
         let key = path

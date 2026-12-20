@@ -16,6 +16,7 @@ mod sourcekit;
 mod symbols;
 #[cfg(test)]
 mod test_support;
+mod timing;
 pub mod ui;
 mod worktree;
 

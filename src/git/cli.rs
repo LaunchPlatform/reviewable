@@ -24,7 +24,6 @@ use super::cli_output::parse_name_status_z;
 use super::cli_output::with_numstat;
 use super::commit_subject;
 use super::fallback_default;
-use super::indexable_text;
 use super::is_empty_tree;
 use super::read::configured_label;
 use super::read::tracking_refspec;
@@ -44,6 +43,7 @@ fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .output()
         .map_err(|err| GitError::Spawn(err.to_string()))?;
     if output.status.success() {
@@ -430,22 +430,23 @@ pub(super) fn visit_revision_files(
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
-    if is_empty_tree(rev) {
+    let spec = format!("{rev}:{path}");
+    let Ok(size) = run(root, &["cat-file", "-s", &spec]) else {
+        run(root, &["rev-parse", "--verify", rev])?;
+        return Ok(None);
+    };
+    if String::from_utf8_lossy(&size)
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(u64::MAX)
+        > crate::git::document::LIMIT
+    {
         return Ok(None);
     }
-    match show_raw(root, rev, path) {
-        Some(text) => Ok(indexable_text(text.into_bytes())),
-        None => match run(root, &["rev-parse", "--verify", rev]) {
-            Err(GitError::Spawn(err)) => Err(GitError::Spawn(err)),
-            _ => Ok(None),
-        },
-    }
-}
-
-fn show_raw(root: &Path, rev: &str, path: &str) -> Option<String> {
-    let spec = format!("{rev}:{path}");
-    let bytes = run(root, &["show", "--no-color", "--format=", spec.as_str()]).ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(super::raw_indexable_text(run(
+        root,
+        &["cat-file", "blob", &spec],
+    )?))
 }
 
 pub(super) fn object_hash(root: &Path) -> Result<ObjectHash, GitError> {
@@ -803,6 +804,7 @@ pub(super) fn run_cancellable(
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GCM_INTERACTIVE", "Never")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -32,6 +32,10 @@ impl RevisionSources<'_> {
     }
 
     pub(crate) fn read(&self, path: &str) -> Option<String> {
+        self.read_bounded(path, reviewable_model::MAX_FILE_BYTES)
+    }
+
+    pub(crate) fn read_bounded(&self, path: &str, limit: u64) -> Option<String> {
         let entry = self.entries.get(path)?;
         if self.cancel.load(Ordering::Relaxed) {
             return None;
@@ -42,7 +46,7 @@ impl RevisionSources<'_> {
             Blob::Native(id) => {
                 let repo = self.repo.as_ref()?;
                 if let Ok(header) = repo.find_header(*id) {
-                    if header.size() > reviewable_model::MAX_FILE_BYTES {
+                    if header.size() > limit {
                         return None;
                     }
                     if let Ok(mut blob) = repo.find_blob(*id) {
@@ -61,7 +65,7 @@ impl RevisionSources<'_> {
                 }
             }
         };
-        if size > reviewable_model::MAX_FILE_BYTES {
+        if size > limit {
             return None;
         }
         let bytes =

@@ -1,13 +1,15 @@
 //! Warm full files while the overview is visible. A separate slot lets a cached PR
 //! refresh its metadata without cancelling the file the user is reading.
-use super::{Center, Changes, Failure, State, Worker, github};
+use super::{Center, Changes, Failure, State, Worker};
+use crate::ui::worker::Priority;
 use std::sync::Arc;
 
-const FILE_LIMIT: usize = 3;
+const FILE_LIMIT: usize = 4;
 
 #[derive(Default)]
 pub(super) struct Load {
     file: Option<usize>,
+    visible: bool,
     started: Option<std::time::Instant>,
     worker: Option<Worker<Result<(Center, String), Failure>>>,
 
@@ -20,36 +22,32 @@ impl Load {
             .filter(|_| self.file == Some(i) && self.worker.is_some())
     }
     pub(super) fn select(&mut self, i: usize) {
-        // Adopt an in-flight prefetch instead of restarting it.
-        if self.file != Some(i) || self.error.is_some() {
+        // Foreground navigation must never wait for speculative coloring.
+        if !self.visible || self.file != Some(i) || self.error.is_some() {
             *self = Self::default();
         }
     }
 }
 
 impl Changes {
-    fn next_file(&self, selected: Option<usize>) -> Option<usize> {
-        let missing = |i: &usize| matches!(self.patches.get(*i), Some(Center::None));
-        if let Some(i) = selected {
-            // Always prioritize the requested file. Read ahead at most one file.
-            return [i, i + 1].into_iter().find(missing);
-        }
-        if self.recent.len() >= FILE_LIMIT {
-            return None;
-        }
-        (0..FILE_LIMIT).find(missing)
+    fn window(selected: Option<usize>, direction: isize) -> [Option<usize>; 4] {
+        let Some(i) = selected else {
+            return [Some(0), Some(1), Some(2), None];
+        };
+        let dir = if direction < 0 { -1 } else { 1 };
+        [
+            Some(i),
+            i.checked_add_signed(dir),
+            i.checked_add_signed(dir * 2),
+            i.checked_add_signed(-dir),
+        ]
     }
 
-    pub(super) fn index_file(&mut self, patch: Option<&str>) {
-        let i = self.patches.len();
-        let count = patch.map_or(1, |text| {
-            crate::diff::hunk_marks(&crate::diff::parse_unified(text).lines)
-                .len()
-                .max(1)
-        });
-        self.files[i].hunk_count = count;
-        self.hunks.extend((0..count).map(|h| (i, h)));
-        self.patches.push(Center::None);
+    fn next_file(&self, selected: Option<usize>) -> Option<usize> {
+        Self::window(selected, self.direction)
+            .into_iter()
+            .flatten()
+            .find(|&i| matches!(self.patches.get(i), Some(Center::None)))
     }
 
     fn install(
@@ -60,7 +58,7 @@ impl Changes {
         selected: Option<usize>,
     ) -> std::ops::Range<usize> {
         self.revisions.base = base;
-        self.revisions.find_merge_base = false;
+
         let count = match &center {
             Center::Diff { cache, .. } => cache.hunk_marks.len(),
             _ => 0,
@@ -73,7 +71,10 @@ impl Changes {
         self.patches[i] = center;
         self.recent.push_back(i);
         if self.recent.len() > FILE_LIMIT
-            && let Some(slot) = self.recent.iter().position(|&j| Some(j) != selected)
+            && let Some(slot) = self
+                .recent
+                .iter()
+                .position(|&j| !Self::window(selected, self.direction).contains(&Some(j)))
             && let Some(evicted) = self.recent.remove(slot)
         {
             self.patches[evicted] = Center::None;
@@ -97,17 +98,36 @@ impl State {
             let Some(changes) = self.changes() else {
                 return;
             };
-            let Some(api) = self.repositories.clone() else {
-                return;
-            };
-            let repo = self.repo.clone();
             let revisions = changes.revisions.clone();
             let file = changes.files[i].clone();
             self.document.file = Some(i);
             self.document.started = Some(std::time::Instant::now());
             ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
-            match Worker::start("pull-file", ctx.clone(), move |cancel| {
-                github::document(&api, &repo, revisions, &file, cancel)
+            let visible = self.file == Some(i);
+            self.document.visible = visible;
+            let priority = if visible {
+                Priority::Visible
+            } else {
+                Priority::Prefetch
+            };
+            match Worker::queued(priority, ctx.clone(), move |cancel| {
+                let result = document(revisions, &file, cancel)?;
+                if !visible
+                    && let Center::Diff { parsed, .. } = &result.0
+                    && let Some(s) = &parsed.sources
+                {
+                    for (blob, path) in [
+                        (&s.new, file.path.as_str()),
+                        (&s.old, file.diff_paths().before),
+                    ] {
+                        if !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                            && let Some(b) = blob
+                        {
+                            b.colors(path);
+                        }
+                    }
+                }
+                Ok(result)
             }) {
                 Ok(job) => self.document.worker = Some(job),
                 Err(err) => self.document.error = Some(err.to_string()),
@@ -124,7 +144,7 @@ impl State {
             Ok(Err(Failure::Message(msg))) => self.document.error = Some(msg),
             _ => {
                 self.document.error =
-                    Some("Could not load this file. Check your GitHub access.".into());
+                    Some("Could not read the pinned file from Git. Retry the review.".into());
             }
         }
     }
@@ -143,7 +163,16 @@ impl State {
             .map_or(0, |&(_, h)| h);
         let range = changes.install(i, center, base, self.file);
         if self.file != Some(i) {
-            // Read-ahead only touches files after the cursor, never its hunk.
+            if let Some(selected) = self.file
+                && i < selected
+            {
+                self.hunk = self.hunk.and_then(|_| {
+                    changes
+                        .hunks
+                        .iter()
+                        .position(|&pair| pair == (selected, local))
+                });
+            }
             return;
         }
         let local = self.visit.requested_hunk.take().unwrap_or(local);
@@ -151,6 +180,33 @@ impl State {
         self.visit.changed = true;
         self.viewer.get_mut().reveal = self.hunk.is_some();
     }
+}
+
+pub(super) fn document(
+    revisions: super::Revisions,
+    file: &crate::git::ChangedFile,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<(Center, String), Failure> {
+    let store = revisions.store.ok_or(Failure::NoRemote)?;
+    let parsed = crate::git::document::load(
+        &store.root,
+        &revisions.base,
+        &revisions.head,
+        file.diff_paths(),
+        Some(file),
+        store.retention(),
+        cancel,
+    )
+    .map_err(|e| Failure::Message(e.to_string()))?
+    .unwrap_or_else(|| {
+        let mut diff = crate::diff::parse_unified("");
+        diff.note = Some("Binary, oversized or unavailable Git object.".into());
+        diff
+    });
+    Ok((
+        Center::diff(file.path.clone(), parsed, super::DiffOrigin::GitHub),
+        revisions.base,
+    ))
 }
 
 #[test]
@@ -168,4 +224,59 @@ fn commit_review_reopens_with_code_on_the_first_frame() {
     state.handle(Event::Tab(Tab::Commits), &ctx, root);
     state.load_commit(0, selection, &ctx);
     assert_eq!(state.review_document().map(Center::id), Some(id));
+}
+
+#[test]
+fn selecting_prefetch_requeues_visible_diff_without_waiting_for_both_colors() {
+    let (_tx, rx) = std::sync::mpsc::channel();
+    let mut load = Load {
+        file: Some(1),
+        worker: Some(Worker::fixture(Arc::default(), rx)),
+        ..Default::default()
+    };
+    load.select(1);
+    assert!(
+        load.worker.is_none(),
+        "a visible file must leave the speculative queue"
+    );
+}
+
+#[test]
+fn stepping_back_reverses_the_prefetch_window() {
+    let mut state = State::sample();
+    state.select_file(1);
+    state.step(super::NavKey::K);
+    assert_eq!(state.file, Some(0));
+    assert!(state.changes().unwrap().direction < 0);
+}
+
+#[test]
+fn review_once_keeps_git_store_between_commit_views_until_visit_ends() {
+    let root = crate::test_support::TempDir::new("once-store");
+    crate::test_support::git(&root, &["init"]);
+    let store = Arc::new(
+        crate::git::review::Store::open(&root, crate::git::review::Retention::Session).unwrap(),
+    );
+    let weak = Arc::downgrade(&store);
+    let mut state = State::sample();
+    state.list[0].trusted = false;
+    state.approved_once = true;
+    state.details = None;
+    state.commit = Some((
+        super::CommitSelection::One { oid: "abc".into() },
+        Changes::default(),
+    ));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut changes = Changes::default();
+    changes.revisions.store = Some(store);
+    state.worker = Some(Worker::fixture(Arc::default(), rx));
+    assert!(tx.send(Ok(super::Response::Commit(changes))).is_ok());
+    state.poll_review(&egui::Context::default(), &[]);
+    state.reset_page();
+    assert!(
+        weak.upgrade().is_some(),
+        "changing comparisons lost the session object store"
+    );
+    state.end_visit();
+    assert!(weak.upgrade().is_none());
 }

@@ -321,27 +321,49 @@ where
         return Ok(None);
     }
     report("Loading diff…", 0.35);
-    let loaded = crate::git::file_diff_with_context(
-        &req.root,
-        &req.base,
-        &req.review,
-        req.paths(),
-        crate::git::DiffRange::TwoDot,
-        req.context,
-    )
-    .map_err(|err| err.to_string())?;
+    let local = if req.context == crate::git::FULL_FILE_CONTEXT {
+        crate::git::document::load(
+            &req.root,
+            &req.base,
+            &req.review,
+            req.paths(),
+            None,
+            crate::git::review::Retention::Persistent,
+            cancel,
+        )
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
     if is_cancelled(cancel) {
         return Ok(None);
     }
-    report("Parsing diff…", 0.85);
-    let parsed = crate::diff::parse_unified(&loaded.text);
+    let (parsed, fallback) = if let Some(diff) = local {
+        (diff, false)
+    } else {
+        let loaded = crate::git::file_diff_with_context(
+            &req.root,
+            &req.base,
+            &req.review,
+            req.paths(),
+            crate::git::DiffRange::TwoDot,
+            req.context,
+        )
+        .map_err(|err| err.to_string())?;
+        if is_cancelled(cancel) {
+            return Ok(None);
+        }
+        report("Parsing diff…", 0.85);
+        (crate::diff::parse_unified(&loaded.text), loaded.used_binary)
+    };
     if is_cancelled(cancel) {
         return Ok(None);
     }
     Ok(Some(crate::ui::LoadedDiffView {
         path: req.path,
         parsed,
-        fallback: loaded.used_binary,
+        fallback,
         scroll_to: req.scroll_to,
         highlight_only: req.highlight_only,
         name: req.name,
@@ -716,7 +738,23 @@ fn load_initial_diff(
     before: &str,
     review: &str,
     first: &crate::git::ChangedFile,
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<crate::ui::InitialDiff, String> {
+    if let Ok(Some(parsed)) = crate::git::document::load(
+        root,
+        before,
+        review,
+        first.diff_paths(),
+        Some(first),
+        crate::git::review::Retention::Persistent,
+        cancel,
+    ) {
+        return Ok(crate::ui::InitialDiff {
+            path: first.path.clone(),
+            parsed,
+            fallback: false,
+        });
+    }
     crate::git::file_diff_with_context(
         root,
         before,
@@ -817,7 +855,7 @@ where
         } else {
             &base_oid
         };
-        load_initial_diff(&root, before, &review_oid, first)
+        load_initial_diff(&root, before, &review_oid, first, cancel)
     });
     if is_cancelled() {
         return LoadRepoOutcome::Cancelled;

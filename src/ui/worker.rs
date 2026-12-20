@@ -69,6 +69,89 @@ impl<F: FnOnce()> Drop for WakeOnDrop<F> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Priority {
+    Visible,
+    Inspect,
+    Prefetch,
+    Project,
+}
+
+struct Task {
+    priority: Priority,
+    cancel: Arc<AtomicBool>,
+    run: Box<dyn FnOnce() + Send>,
+}
+type Queue = (std::sync::Mutex<Vec<Task>>, std::sync::Condvar);
+static QUEUE: Queue = (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
+static POOL: std::sync::OnceLock<std::io::Result<()>> = std::sync::OnceLock::new();
+
+fn dispatch(lane: usize) {
+    let (lock, wake) = &QUEUE;
+    loop {
+        let mut tasks = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let task = loop {
+            if let Some(i) = tasks
+                .iter()
+                .position(|t| lane != 0 || t.priority == Priority::Visible)
+            {
+                break tasks.remove(i);
+            }
+            tasks = wake
+                .wait(tasks)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        };
+        drop(tasks);
+        if !task.cancel.load(Ordering::Relaxed) {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task.run));
+        }
+    }
+}
+
+impl<T: Send + 'static> Worker<T> {
+    /// Limit review CPU jobs to four, reserving a lane for visible documents.
+    pub(super) fn queued(
+        priority: Priority,
+        ctx: egui::Context,
+        work: impl FnOnce(&AtomicBool) -> T + Send + 'static,
+    ) -> std::io::Result<Self> {
+        POOL.get_or_init(|| {
+            for i in 0..4 {
+                std::thread::Builder::new()
+                    .name(format!("review-{i}"))
+                    .spawn(move || dispatch(i))?;
+            }
+            Ok(())
+        })
+        .as_ref()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let (tx, rx) = mpsc::channel();
+        let task = Task {
+            priority,
+            cancel: Arc::clone(&cancel),
+            run: Box::new(move || {
+                let _wake = WakeOnDrop(Some(move || ctx.request_repaint()));
+                let sender = tx;
+                let value = work(&flag);
+                if !flag.load(Ordering::Relaxed) {
+                    let _ = sender.send(value);
+                }
+            }),
+        };
+        let mut tasks = QUEUE
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let i = tasks.partition_point(|t| t.priority <= priority);
+        tasks.insert(i, task);
+        QUEUE.1.notify_all();
+        Ok(Self { cancel, rx })
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::Worker;

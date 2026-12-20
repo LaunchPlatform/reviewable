@@ -44,7 +44,7 @@ pub(super) fn diff_sides(
     build_diff(&old, &new, context).map(cap_diff)
 }
 
-/// GitHub has already bounded each complete text blob. Avoid truncating the
+/// The document loader bounds each complete text blob. Avoid truncating the
 /// combined document when a large replacement contains both versions.
 pub(crate) fn full_file_diff(
     before: Option<&str>,
