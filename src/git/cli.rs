@@ -49,7 +49,7 @@ use super::unified::cap_diff;
 #[cfg(test)]
 use super::unified::identical_unified;
 
-#[cfg(test)]
+// Once an explicit checkout switch starts, let Git finish the mutation.
 fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     let output = Command::new("git")
         .arg("-C")
