@@ -507,7 +507,7 @@ impl super::ReviewApp {
         };
         if let crate::shell::ViewKind::Internal(page) = view.kind {
             if page == crate::shell::InternalPage::Cli {
-                self.inspect_cli();
+                self.restore_cli_page();
             }
             // Internal routes never compare branches or load a path from Git.
             self.hover = None;

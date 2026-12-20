@@ -331,6 +331,12 @@ fn paint_outdated(
         {
             *event = Some(CliInstallEvent::Uninstall);
         }
+        if ui
+            .add_enabled(controls.is_enabled(), egui::Button::new("Re-check"))
+            .clicked()
+        {
+            *event = Some(CliInstallEvent::Refresh);
+        }
     });
 }
 

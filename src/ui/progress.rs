@@ -43,32 +43,37 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ProgressProps<'_>) -> Optio
         .stroke(stroke)
         .inner_margin(egui::Margin::symmetric(12, 6))
         .show(ui, |ui| {
-            let ((), right_event) = egui::Sides::new().shrink_left().show(
-                ui,
-                |ui| {
-                    paint_spinner(ui, 12.0);
-                    ui.label(egui::RichText::new(props.title).strong());
-                    if !props.detail.is_empty() {
-                        ui.label(
-                            egui::RichText::new(props.detail).color(ui.visuals().weak_text_color()),
-                        );
-                    }
-                },
-                |ui| {
-                    let mut clicked = None;
-                    if let Some(label) = props.cancel_label {
-                        let response = ui
-                            .button(label)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if response.clicked() {
-                            clicked = Some(ProgressEvent::Cancel);
-                        }
-                    }
-                    paint_bar_sized(ui, 160.0, 6.0, props.fraction);
-                    clicked
-                },
-            );
-            event = right_event;
+            let summary = |ui: &mut egui::Ui| {
+                paint_spinner(ui, 12.0);
+                ui.label(egui::RichText::new(props.title).strong());
+                if !props.detail.is_empty() {
+                    ui.label(
+                        egui::RichText::new(props.detail).color(ui.visuals().weak_text_color()),
+                    );
+                }
+            };
+            let controls = |ui: &mut egui::Ui| {
+                let mut clicked = None;
+                if let Some(label) = props.cancel_label
+                    && ui
+                        .button(label)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                {
+                    clicked = Some(ProgressEvent::Cancel);
+                }
+                paint_bar_sized(ui, ui.available_width().min(160.0), 6.0, props.fraction);
+                clicked
+            };
+            event = if ui.available_width() < 540.0 {
+                ui.horizontal_wrapped(summary);
+                ui.horizontal(controls).inner
+            } else {
+                egui::Sides::new()
+                    .shrink_left()
+                    .show(ui, summary, controls)
+                    .1
+            };
         });
     event
 }
@@ -345,6 +350,37 @@ mod tests {
             .unwrap_or(Duration::MAX);
         output.drop_without_applying_deltas();
         (texts, emitted, delay)
+    }
+
+    #[test]
+    fn narrow_cli_page_keeps_cancel_clear_of_progress_text() {
+        use crate::ui::cli_install::{CliInstallProps, CliProgressView};
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300., 600.));
+        let props = CliInstallProps {
+            status: None,
+            feedback: None,
+            path_hint: None,
+            busy: Some(CliProgressView {
+                visible: true,
+                title: "Installing 'revw'",
+                detail: "Writing launcher…",
+                fraction: Some(0.25),
+            }),
+        };
+        let (texts, _, _) = run_widget(screen, 0.4, vec![], |ui| {
+            let _ = crate::ui::cli_install::show(ui, &props);
+            None
+        });
+        let rect = |label: &str| texts.iter().find(|(text, _)| text == label).unwrap().1;
+        let cancel = rect("Cancel");
+        assert!(screen.contains_rect(cancel));
+        for label in ["Installing 'revw'", "Writing launcher…"] {
+            let text = rect(label);
+            assert!(
+                screen.contains_rect(text) && !text.intersects(cancel),
+                "{label} at {text:?}, Cancel at {cancel:?}"
+            );
+        }
     }
 
     #[test]

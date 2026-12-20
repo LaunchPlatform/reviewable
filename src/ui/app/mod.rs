@@ -4541,6 +4541,45 @@ mod worker_progress_and_repaint_tests {
     }
 
     #[test]
+    fn cli_page_restores_the_result_of_an_install_completed_while_away() {
+        use crate::ui::{CliJobDone, CliPathDirUpdate, CliUpdate};
+        let mut app = ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        app.cli_wait = Some(CliWait {
+            generation: app.cli_generation,
+            started_at: Instant::now(),
+            title: "Installing 'revw'",
+            detail: "Writing launcher…",
+            fraction: Some(0.25),
+            cancel: Arc::new(AtomicBool::new(false)),
+            rx,
+        });
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::Cli,
+            crate::ui::tabs::TabTarget::Current,
+        ));
+        app.apply(Cmd::Back);
+        let message = "Could not write the launcher";
+        tx.send(CliUpdate::Done(CliJobDone {
+            status: Ok(CliStatus::NotInstalled {
+                install_path: PathBuf::from("/usr/local/bin/revw"),
+                path_membership: PathMembership::OnPath,
+            }),
+            feedback: Some(CliFeedback::Error(message.into())),
+            path_dir_update: CliPathDirUpdate::Keep,
+        }))
+        .unwrap();
+        app.poll_cli(&ctx);
+        app.apply(Cmd::Forward);
+        let (texts, _) = run_frame_with_output(&mut app, &ctx, 0.1);
+        assert!(texts.iter().any(|text| text == message));
+        app.apply(Cmd::Cli(CliAction::Refresh));
+        assert!(app.cli.feedback.is_none());
+        assert!(app.cli_wait.is_some());
+    }
+
+    #[test]
     fn cli_progress_paints_in_page_or_status_bar_fallback_and_cancel_preserves_state() {
         let mut app = ReviewApp::new(None);
         app.progress_show_delay = Duration::ZERO;

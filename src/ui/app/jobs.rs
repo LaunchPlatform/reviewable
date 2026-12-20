@@ -1553,8 +1553,12 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    pub(in crate::ui) fn inspect_cli(&mut self) {
-        self.start_cli_job(CliOp::Inspect);
+    pub(in crate::ui) fn restore_cli_page(&mut self) {
+        // An install may have finished while another tab was active. Keep its
+        // result visible until the user chooses Re-check or runs a new action.
+        if self.cli.feedback.is_none() {
+            self.start_cli_job(CliOp::Inspect);
+        }
     }
 
     pub(super) fn start_cli_job(&mut self, op: CliOp) {
