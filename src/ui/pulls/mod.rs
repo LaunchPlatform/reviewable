@@ -9,7 +9,7 @@ use super::{Center, DiffOrigin};
 use crate::git::ChangedFile;
 use github::{Details, Failure, Request, Response};
 use markdown::Markdown;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 pub(super) use view::{column, page};
@@ -23,6 +23,7 @@ struct Pull {
     branch: String,
     head: String,
     draft: bool,
+    commit_total: usize,
     commits: Vec<(String, String)>,
 }
 
@@ -76,8 +77,22 @@ pub(super) enum Event {
     Close,
 }
 
+// Indices are valid only within one list generation. Refresh drops positions.
+#[derive(Clone, Copy, Default)]
+struct Position {
+    tab: Tab,
+    commit: Option<usize>,
+    file: Option<usize>,
+    hunk: Option<usize>,
+    split: bool,
+    ratio: Option<f32>,
+}
+
 #[derive(Default)]
 pub(super) struct State {
+    positions: HashMap<(u64, u64), Position>,
+    active_tab: Option<u64>,
+    pending_position: Option<Position>,
     repo: String,
     list: Vec<Pull>,
     expanded: HashSet<u64>,
@@ -95,6 +110,8 @@ pub(super) struct State {
     confirm: bool,
     repositories: Option<Arc<crate::github::Repositories>>,
     draft: String,
+    drafts: HashMap<u64, String>,
+    draft_repo: String,
     generation: u64,
     started: Option<std::time::Instant>,
 }
@@ -147,7 +164,7 @@ impl State {
     pub(super) fn set_wrap(&mut self, wrap: super::text_view::LineWrap) {
         self.viewer.get_mut().wrap = wrap;
     }
-    fn progress_visible(&self) -> bool {
+    pub(super) fn progress_visible(&self) -> bool {
         self.worker.is_some()
             && self
                 .started
@@ -175,13 +192,73 @@ impl State {
     pub(super) fn number(&self) -> Option<u64> {
         Some(self.current()?.number)
     }
-    pub(super) fn restore(&mut self, n: u64, ctx: &egui::Context, root: &Path) {
-        if self.number() != Some(n)
-            && let Some(i) = self.list.iter().position(|p| p.number == n)
-        {
-            self.handle(Event::Open(i), ctx, root);
-        }
+    pub(super) fn remember(&mut self, tab_id: u64) {
+        let Some(number) = self.number() else { return };
+        self.active_tab = Some(tab_id);
+        let viewer = self.viewer.get_mut();
+        self.positions.insert(
+            (tab_id, number),
+            Position {
+                tab: self.tab,
+                commit: self.commit.as_ref().map(|(i, _)| *i),
+                file: self.file,
+                hunk: self.hunk,
+                split: viewer.split,
+                ratio: viewer.ratio,
+            },
+        );
     }
+
+    pub(super) fn restore(&mut self, tab_id: u64, n: u64, ctx: &egui::Context, root: &Path) {
+        if self.writing || (self.number() == Some(n) && self.active_tab == Some(tab_id)) {
+            return;
+        }
+        let Some(i) = self.list.iter().position(|p| p.number == n) else {
+            return;
+        };
+        let pos = self
+            .positions
+            .get(&(tab_id, n))
+            .copied()
+            .unwrap_or_default();
+        if self.number() != Some(n) || self.commit.as_ref().map(|(i, _)| *i) != pos.commit {
+            let event = pos
+                .commit
+                .map_or(Event::Open(i), |commit| Event::Commit(i, commit));
+            self.handle(event, ctx, root);
+        }
+        self.active_tab = Some(tab_id);
+        self.confirm = false;
+        self.tab = pos.tab;
+        let viewer = self.viewer.get_mut();
+        viewer.split = pos.split;
+        viewer.ratio = pos.ratio;
+        self.pending_position = Some(pos);
+        self.restore_file();
+    }
+
+    fn restore_file(&mut self) {
+        let Some(pos) = self.pending_position else {
+            return;
+        };
+        if self.worker.is_some() || self.changes().is_none() {
+            return;
+        }
+        self.pending_position = None;
+        if pos.commit.is_some() && pos.file.is_none() {
+            return;
+        }
+        self.file = pos
+            .file
+            .filter(|&i| self.changes().is_some_and(|c| i < c.files.len()));
+        self.hunk = pos.hunk.filter(|&h| {
+            self.changes()
+                .and_then(|c| c.hunks.get(h))
+                .is_some_and(|&(i, _)| self.file == Some(i))
+        });
+        self.viewer.get_mut().reveal = self.hunk.is_some();
+    }
+
     pub(super) fn visible(&self) -> bool {
         self.selected.is_some()
     }
@@ -296,11 +373,16 @@ impl State {
             }
             Err(error) => self.error = Some(error),
             Ok(Response::List(repo, list)) => {
+                if !self.draft_repo.eq_ignore_ascii_case(&repo) {
+                    self.drafts.clear();
+                    self.draft_repo.clone_from(&repo);
+                }
                 self.repo = repo;
                 self.list = list;
             }
             Ok(Response::Details(details)) => {
                 self.details = Some(details);
+                self.restore_file();
                 if let (Some(number), Some(api)) = (self.number(), self.repositories.clone()) {
                     self.pictures.start(ctx, self.repo.clone(), number, api);
                 }
@@ -311,6 +393,7 @@ impl State {
                     if !c.files.is_empty() {
                         self.select_file(0);
                     }
+                    self.restore_file();
                 }
             }
             Ok(Response::Merged) => self.handle(Event::Refresh, ctx, root),
@@ -323,7 +406,35 @@ impl State {
         }
     }
 
+    pub(super) fn loading_list(&self) -> bool {
+        self.worker.is_some() && self.repo.is_empty()
+    }
+
+    pub(super) fn writing(&self) -> bool {
+        self.writing
+    }
+
+    fn save_draft(&mut self) {
+        if let Some(n) = self.number()
+            && !self.draft.is_empty()
+        {
+            self.drafts.insert(n, std::mem::take(&mut self.draft));
+        }
+    }
+
+    fn select_pull(&mut self, index: usize) {
+        if self.selected != Some(index) {
+            self.save_draft();
+            self.selected = Some(index);
+            self.draft = self
+                .drafts
+                .remove(&self.list[index].number)
+                .unwrap_or_default();
+        }
+    }
+
     fn reset_page(&mut self) {
+        self.pending_position = None;
         self.commit = None;
         self.file = None;
         self.hunk = None;
@@ -336,10 +447,9 @@ impl State {
             if index >= self.list.len() {
                 return;
             }
-            self.selected = Some(index);
+            self.select_pull(index);
             self.details = None;
             self.pictures = Pictures::default();
-            self.draft.clear();
         }
         let Some((sha, _)) = self.current().and_then(|p| p.commits.get(i)) else {
             return;
@@ -356,7 +466,10 @@ impl State {
         }
         match event {
             Event::Refresh => {
+                self.save_draft();
                 *self = Self {
+                    drafts: std::mem::take(&mut self.drafts),
+                    draft_repo: std::mem::take(&mut self.draft_repo),
                     generation: self.generation,
                     repositories: self.repositories.clone(),
                     ..Self::default()
@@ -372,16 +485,13 @@ impl State {
                 let Some(p) = self.list.get(i) else {
                     return;
                 };
-                let n = p.number;
-                if self.selected != Some(i) {
-                    self.draft.clear();
-                }
+                let revision = p.into();
                 self.reset_page();
-                self.selected = Some(i);
+                self.select_pull(i);
                 self.details = None;
                 self.pictures = Pictures::default();
                 self.tab = Tab::Overview;
-                self.start(ctx, Request::Details(self.repo.clone(), n));
+                self.start(ctx, Request::Details(self.repo.clone(), revision));
             }
             Event::Commit(index, i) => self.open_commit(index, i, ctx),
             Event::File(i) => self.select_file(i),
@@ -397,7 +507,7 @@ impl State {
                     if self.details.is_none()
                         && let Some(p) = self.current()
                     {
-                        self.start(ctx, Request::Details(self.repo.clone(), p.number));
+                        self.start(ctx, Request::Details(self.repo.clone(), p.into()));
                     }
                 }
                 self.reset_page();
@@ -411,10 +521,7 @@ impl State {
                     && !p.draft
                     && self.details.as_ref().is_some_and(|d| !d.conflict)
                 {
-                    self.start(
-                        ctx,
-                        Request::Merge(self.repo.clone(), p.number, p.head.clone()),
-                    );
+                    self.start(ctx, Request::Merge(self.repo.clone(), p.into()));
                 }
             }
             Event::Merge | Event::Connect => {}
@@ -430,6 +537,7 @@ impl State {
                 }
             }
             Event::Close => {
+                self.save_draft();
                 self.worker = None;
                 self.selected = None;
                 self.reset_page();
@@ -550,6 +658,54 @@ impl State {
 mod tests {
     use super::{Event, NavKey, State, Tab};
     use std::path::Path;
+    #[test]
+    fn two_tabs_for_one_pull_restore_independent_files_and_hunks() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(Event::File(1)));
+        app.apply(Cmd::PullRequest(Event::Step(NavKey::J)));
+        assert_eq!(app.pulls.hunk, Some(3));
+        app.apply(Cmd::PullRequest(Event::OpenTab(0)));
+        // Supply the same remote response without making a GitHub request.
+        app.pulls.worker = None;
+        app.pulls.details = State::sample().details;
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        app.select_tab(0);
+        app.poll_background(&ctx);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
+        app.select_tab(1);
+        app.poll_background(&ctx);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn switching_pull_tabs_preserves_each_unsent_comment() {
+        let mut state = State::sample();
+        state.list.push(super::Pull {
+            number: 249,
+            ..super::Pull::default()
+        });
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        state.handle(Event::Edit("First draft".into()), &ctx, root);
+        state.handle(Event::OpenTab(1), &ctx, root);
+        assert_eq!(state.draft, "");
+        state.handle(Event::Edit("Second draft".into()), &ctx, root);
+        state.restore(1, 248, &ctx, root);
+        assert_eq!(state.draft, "First draft");
+        state.restore(2, 249, &ctx, root);
+        assert_eq!(state.draft, "Second draft");
+    }
 
     #[test]
     fn steps_over_file_boundaries_and_stops_at_edges() {

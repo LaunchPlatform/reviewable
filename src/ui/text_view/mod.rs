@@ -203,6 +203,8 @@ pub(super) enum SplitDividerState {
 pub(super) enum CenterChrome {
     /// Path, view buttons, and notes.
     Full,
+    /// Remote changes have no checkout for notes, symbol actions or a mini-map.
+    Patch,
     /// Diff or file rows alone. Zen Fullscreen uses this.
     Code,
 }
@@ -336,7 +338,7 @@ fn paint_center_body(
                 paint_loose_notes(ui, *id, path, env);
                 return None;
             }
-            if env.chrome == CenterChrome::Full
+            if env.chrome != CenterChrome::Code
                 && let Some(note) = &parsed.note
             {
                 ui.label(note);
@@ -450,7 +452,7 @@ fn paint_document(ui: &mut egui::Ui, center: &Center, view: CenterPaint<'_>) -> 
     // Keep this frame on the layout already on screen. Later frames open the
     // left pane, or close it, while the scroll lands on the same row.
     let (paint_mode, reveal) = painted_split(*view.mode, code.split_reveal);
-    if chrome == CenterChrome::Full {
+    if chrome != CenterChrome::Code {
         paint_center_header(
             ui,
             center,
@@ -880,9 +882,18 @@ fn diff_code_rects<'a>(
     wrap::WrapLines<'a>,
 ) {
     let available = ui.available_rect_before_wrap();
-    let (full_rect, code_rect, map_rect) =
-        split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
-    let pane = wrap_pane_width(available, layout, code_rect.width());
+    let (full_rect, code_rect, map_rect, pane) = if env.chrome == CenterChrome::Patch {
+        (available, available, None, available.width())
+    } else {
+        let (full, code, map) =
+            split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
+        (
+            full,
+            code,
+            map,
+            wrap_pane_width(available, layout, code.width()),
+        )
+    };
     let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
     env.wrap = env.wrap.paint_in(code_rect.width());
     (full_rect, code_rect, map_rect, lines)

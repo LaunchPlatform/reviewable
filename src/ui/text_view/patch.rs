@@ -8,9 +8,9 @@ use crate::ui::{ScrollPolicy, ScrollRequest};
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
     code: CodeState,
-    split: bool,
+    pub(in crate::ui) split: bool,
     pub(in crate::ui) reveal: bool,
-    ratio: Option<f32>,
+    pub(in crate::ui) ratio: Option<f32>,
     deletion: Option<usize>,
     popup: Option<egui::Rect>,
     pub(in crate::ui) wrap: LineWrap,
@@ -107,7 +107,7 @@ impl PatchState {
                 minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
                 hunk_flash: 0.,
                 minimap_flash_line: 0,
-                chrome: CenterChrome::Full,
+                chrome: CenterChrome::Patch,
                 line_wrap: self.wrap,
             },
         );

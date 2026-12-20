@@ -807,6 +807,10 @@ pub(super) fn internal_page(
         crate::shell::InternalPage::PullRequest(n) => {
             if app.pulls.number() == Some(n) {
                 pull_page(ui, &app.pulls, cmds);
+            } else if app.pulls.loading_list() || app.pulls.writing() {
+                if app.pulls.progress_visible() {
+                    ui.spinner();
+                }
             } else {
                 ui.label(format!(
                     "Pull request #{n} is unavailable. Refresh the PRs list."

@@ -447,6 +447,9 @@ fn inspect_span_ident(
     env: &mut PaintEnv<'_>,
     saw_secondary_ident: &mut bool,
 ) -> Option<IdentHit> {
+    if env.chrome == super::CenterChrome::Patch {
+        return None;
+    }
     let pos = pointer?;
     if !ctx.span_rect.contains(pos) || pos.x < ctx.text_pos.x {
         return None;

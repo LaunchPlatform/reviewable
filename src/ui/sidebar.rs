@@ -115,25 +115,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
             bottom: 2,
         })
         .show(ui, |ui| {
-            let compact = ui.available_width() < 225.;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
-                for candidate in [
-                    SideTab::Pulls,
-                    SideTab::Git,
-                    SideTab::Files,
-                    SideTab::Search,
-                ] {
-                    let label = if compact {
-                        egui::WidgetText::from(candidate.title())
-                    } else {
-                        side_tab_label(ui, candidate).into()
-                    };
-                    ui.selectable_value(&mut tab, candidate, label)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                }
-            });
+            ui.horizontal(|ui| show_tabs(ui, &mut tab));
         });
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
     let mut search = GlobalSearchReport::default();
@@ -161,6 +143,58 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
         }
     }
     SidebarReport { event, search }
+}
+
+fn show_tabs(ui: &mut egui::Ui, tab: &mut SideTab) {
+    let tabs = [
+        SideTab::Pulls,
+        SideTab::Git,
+        SideTab::Files,
+        SideTab::Search,
+    ];
+    ui.spacing_mut().item_spacing.x = 4.;
+    ui.spacing_mut().button_padding = egui::vec2(5., 2.);
+    let labels = tabs.map(|candidate| side_tab_label(ui, candidate));
+    let available = ui.available_width()
+        - 3. * ui.spacing().item_spacing.x
+        - 8. * ui.spacing().button_padding.x;
+    let width =
+        |job: &egui::text::LayoutJob| ui.fonts_mut(|f| f.layout_job(job.clone()).size().x.ceil());
+    let compact = labels.iter().map(width).sum::<f32>() > available;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let minimal = compact
+        && tabs
+            .iter()
+            .map(|t| {
+                ui.painter()
+                    .layout_no_wrap(t.title().into(), font.clone(), egui::Color32::PLACEHOLDER)
+                    .size()
+                    .x
+                    .ceil()
+            })
+            .sum::<f32>()
+            > available;
+    if minimal {
+        ui.spacing_mut().button_padding.x = 2.;
+    }
+    for (candidate, label) in tabs.into_iter().zip(labels) {
+        let text: egui::WidgetText = if !compact {
+            label.into()
+        } else if minimal
+            && candidate != SideTab::Pulls
+            && let Some((icon, mut icon_font)) = super::kit::phosphor_icon(candidate.icon_name())
+        {
+            icon_font.size = font.size;
+            egui::RichText::new(icon.to_string()).font(icon_font).into()
+        } else {
+            egui::RichText::new(candidate.title())
+                .font(font.clone())
+                .into()
+        };
+        ui.selectable_value(tab, candidate, text)
+            .on_hover_text(candidate.title())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
 }
 
 fn side_tab_label(ui: &egui::Ui, tab: SideTab) -> egui::text::LayoutJob {
@@ -1430,6 +1464,13 @@ mod tests {
             clicked,
             Some(super::SidebarEvent::Tab(super::SideTab::Search))
         );
+
+        ctx.global_style_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size = 22.;
+            }
+        });
+        paint_sidebar_tabs_at_width(&ctx, &props, &expected, 180.);
     }
 
     fn paint_sidebar_tabs_at_width(
@@ -1456,7 +1497,9 @@ mod tests {
             if let egui::Shape::Text(text) = &clipped.shape {
                 let rendered = text.galley.text();
                 for &(tab, glyph, title) in expected {
-                    if (width < 200. && rendered == title)
+                    if (width < 200.
+                        && (rendered == title
+                            || (tab != super::SideTab::Pulls && rendered == glyph.to_string())))
                         || (rendered.ends_with(title) && rendered.starts_with(glyph))
                     {
                         let rect = text.galley.rect.translate(text.pos.to_vec2());

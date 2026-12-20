@@ -5,11 +5,43 @@ use crate::github::{Error, Operation, Repositories};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(super) struct Revision {
+    number: u64,
+    base: String,
+    head: String,
+    draft: bool,
+}
+
+impl From<&Pull> for Revision {
+    fn from(p: &Pull) -> Self {
+        Self {
+            number: p.number,
+            base: p.base.clone(),
+            head: p.head.clone(),
+            draft: p.draft,
+        }
+    }
+}
+
+impl Revision {
+    fn verify(&self, pr: &Value) -> Result<(), Failure> {
+        if pr["headRefOid"] != self.head
+            || pr["baseRefName"] != self.base
+            || pr["isDraft"] != self.draft
+        {
+            return Err(message(
+                "This pull request changed. Refresh the PRs list and review it again.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(super) enum Request {
     List(std::path::PathBuf),
-    Details(String, u64),
+    Details(String, Revision),
     Commit(String, String),
-    Merge(String, u64, String),
+    Merge(String, Revision),
     Comment(String, u64, String),
 }
 
@@ -29,6 +61,8 @@ pub(super) struct Details {
     pub labels: Vec<String>,
     pub merge_state: String,
     pub mergeable: bool,
+    pub check_total: usize,
+    pub check_state: String,
     pub checks: Vec<(String, String)>,
     pub reviews: Vec<(String, String)>,
     pub changes: Changes,
@@ -101,6 +135,13 @@ fn string(v: &Value) -> String {
 fn items(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
+fn count(connection: &Value) -> usize {
+    connection["totalCount"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or_default()
+}
+
 fn list(v: &Value) -> Vec<Pull> {
     items(v)
         .filter_map(|p| {
@@ -112,6 +153,7 @@ fn list(v: &Value) -> Vec<Pull> {
                 branch: string(&p["headRefName"]),
                 head: p["headRefOid"].as_str()?.to_owned(),
                 draft: p["isDraft"].as_bool().unwrap_or_default(),
+                commit_total: count(&p["commits"]),
                 commits: items(&p["commits"]["nodes"])
                     .map(|c| &c["commit"])
                     .map(|c| (string(&c["oid"]), string(&c["messageHeadline"])))
@@ -170,7 +212,7 @@ const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
       nodes{number title author{login} isDraft baseRefName headRefName headRefOid
-        commits(first:100){nodes{commit{oid messageHeadline}}}}
+        commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
   }
 }";
@@ -194,15 +236,23 @@ pub(super) fn execute(
             }
             Ok(Response::List(repo, list(nodes)))
         }
-        Request::Details(repo, n) => details(api, &repo, n, cancel),
+        Request::Details(repo, revision) => details(api, &repo, &revision, cancel),
         Request::Commit(repo, sha) => Ok(Response::Commit(changes(
             api,
             &repo,
             &format!("commits/{sha}"),
             cancel,
         )?)),
-        Request::Merge(repo, n, head) => {
-            let reply = api.request(&repo, Operation::Merge(n, &head), cancel)?;
+        Request::Merge(repo, revision) => {
+            // The merge endpoint checks the head SHA, but cannot pin the target branch.
+            let query = "query($owner:String!,$name:String!,$number:Int!){
+                repository(owner:$owner,name:$name){pullRequest(number:$number){
+                    headRefOid baseRefName isDraft
+                }}}";
+            let n = revision.number;
+            let page = api.request(&repo, Operation::Graph(query, Some(n)), cancel)?;
+            revision.verify(&page.data["data"]["repository"]["pullRequest"])?;
+            let reply = api.request(&repo, Operation::Merge(n, &revision.head), cancel)?;
             if reply.data["merged"] != true {
                 return Err(message(
                     "Merge declined. Refresh to review the latest checks.",
@@ -277,16 +327,17 @@ fn date(value: &Value) -> String {
 fn details(
     api: &Repositories,
     repo: &str,
-    n: u64,
+    revision: &Revision,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
+    let n = revision.number;
     let query = "query($owner:String!,$name:String!,$number:Int!){
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        body createdAt mergeable mergeStateStatus
+        body createdAt mergeable mergeStateStatus headRefOid baseRefName isDraft
         labels(first:100){nodes{name}}
         comments(first:100){nodes{author{login} createdAt body}}
         latestReviews(first:100){nodes{author{login} state}}
-        commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{
+        commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
           ... on StatusContext{context state}
         }}}}}}
@@ -296,6 +347,7 @@ fn details(
     if !v.is_object() {
         return Err(message("Pull request unavailable."));
     }
+    revision.verify(v)?;
     let rollup = &v["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
     let details = Details {
         body: Markdown::parse(&string(&v["body"])),
@@ -314,6 +366,8 @@ fn details(
                 )
             })
             .collect(),
+        check_total: count(&rollup["contexts"]),
+        check_state: string(&rollup["state"]),
         checks: items(&rollup["contexts"]["nodes"])
             .map(|c| {
                 let field = |keys: &[&str]| {
@@ -340,6 +394,15 @@ fn details(
 #[cfg(test)]
 mod tests {
     use super::{coordinates, list};
+
+    fn revision() -> super::Revision {
+        super::Revision {
+            number: 7,
+            base: "main".into(),
+            head: "abc".into(),
+            draft: false,
+        }
+    }
 
     struct OfflineGitHub;
     impl ureq::middleware::Middleware for OfflineGitHub {
@@ -368,10 +431,10 @@ mod tests {
                 assert_eq!(payload["variables"]["name"], "main");
                 if payload["variables"]["number"].is_null() {
                     assert!(payload["query"].as_str().unwrap().contains("pullRequests("));
-                    json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc"}]}}}})
+                    json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]}}}})
                 } else {
                     assert_eq!(payload["variables"]["number"], 7);
-                    json!({"data":{"repository":{"pullRequest":{"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
+                    json!({"data":{"repository":{"pullRequest":{"headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
                 }
             }
             ("GET", "/repos/org/main/pulls/7/files") => {
@@ -398,6 +461,44 @@ mod tests {
         response
             .body(ureq::Body::builder().data(reply.to_string()))
             .unwrap()
+    }
+
+    #[test]
+    fn refuses_merge_when_reviewed_head_has_changed() {
+        let api = super::Repositories::fixture(OfflineGitHub);
+        let request = super::Request::Merge(
+            "org/main".into(),
+            super::Revision {
+                head: "obsolete".into(),
+                ..revision()
+            },
+        );
+        let result = super::execute(
+            Some(&api),
+            request,
+            &std::sync::atomic::AtomicBool::default(),
+        );
+        assert!(matches!(result, Err(super::Failure::Message(_))));
+    }
+
+    #[test]
+    fn refuses_retargeted_pr_even_with_unchanged_head() {
+        let api = super::Repositories::fixture(OfflineGitHub);
+        let changed = || super::Revision {
+            base: "release".into(),
+            ..revision()
+        };
+        for request in [
+            super::Request::Details("org/main".into(), changed()),
+            super::Request::Merge("org/main".into(), changed()),
+        ] {
+            let result = super::execute(
+                Some(&api),
+                request,
+                &std::sync::atomic::AtomicBool::default(),
+            );
+            assert!(matches!(result, Err(super::Failure::Message(_))));
+        }
     }
 
     #[test]
@@ -432,7 +533,8 @@ mod tests {
         assert!(api.allows("Org/Main"));
         let run = |req| execute(Some(&api), req, &cancel);
         assert!(matches!(run(list()), Ok(Response::List(_, pulls)) if pulls[0].number==7));
-        let Ok(Response::Details(details)) = run(Request::Details("org/main".into(), 7)) else {
+        let Ok(Response::Details(details)) = run(Request::Details("org/main".into(), revision()))
+        else {
             panic!("expected details")
         };
         assert_eq!(details.comments[0].0, "maya");
@@ -442,7 +544,7 @@ mod tests {
             matches!(run(Request::Comment("org/main".into(),7,"Hello".into())),Ok(Response::Commented(login,_)) if login=="maya")
         );
         assert!(matches!(
-            run(Request::Merge("org/main".into(), 7, "abc".into())),
+            run(Request::Merge("org/main".into(), revision())),
             Ok(Response::Merged)
         ));
         git(
@@ -455,7 +557,7 @@ mod tests {
             ],
         );
         assert!(matches!(run(list()), Err(Failure::Access(repo)) if repo=="org/other"));
-        assert!(run(Request::Merge("org/other".into(), 7, "abc".into())).is_err());
+        assert!(run(Request::Merge("org/other".into(), revision())).is_err());
     }
 
     #[test]

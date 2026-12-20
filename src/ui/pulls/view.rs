@@ -135,6 +135,13 @@ fn icon_label(ui: &Ui, icon: &str, text: &str) -> egui::text::LayoutJob {
 
 fn commit_rows(ui: &mut Ui, p: &Pull, index: usize) -> Option<Event> {
     let mut event = None;
+    if p.commit_total > p.commits.len() {
+        ui.weak(format!(
+            "Showing the first {} of {} commits",
+            p.commits.len(),
+            p.commit_total
+        ));
+    }
     for (i, (oid, subject)) in p.commits.iter().enumerate() {
         let label = format!("{}  {subject}", crate::git::short_oid(oid));
         if ui
@@ -500,7 +507,12 @@ fn status_icon(ui: &mut Ui, status: Status) {
 fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     let passed = d.checks.iter().filter(|(_, v)| v == "SUCCESS").count();
     let total = d.checks.len();
+    let partial = d.check_total > total;
     let summary = match (passed, total) {
+        _ if partial => format!(
+            "Checks {} · showing {total} of {}",
+            d.check_state, d.check_total
+        ),
         (_, 0) => "No checks reported".to_owned(),
         (1, 1) => "1 check passed".to_owned(),
         (n, t) if n == t => format!("All {t} checks passed"),
@@ -511,12 +523,12 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     let row = ui.horizontal(|ui| {
         status_icon(
             ui,
-            if total > 0 && passed == total {
+            if total > 0 && passed == total && !partial {
                 Status::Passed
-            } else if d
-                .checks
-                .iter()
-                .any(|(_, status)| matches!(status.as_str(), "FAILURE" | "ERROR" | "TIMED_OUT"))
+            } else if d.check_state == "FAILURE"
+                || d.checks
+                    .iter()
+                    .any(|(_, status)| matches!(status.as_str(), "FAILURE" | "ERROR" | "TIMED_OUT"))
             {
                 Status::Failed
             } else {
@@ -783,12 +795,15 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                 ui.label(label);
             });
         profile(ui, s, &p.author);
-        let commits = if p.commits.len() == 1 {
+        let commits = if p.commit_total.max(p.commits.len()) == 1 {
             "commit"
         } else {
             "commits"
         };
-        ui.label(format!("wants to merge {} {commits} into", p.commits.len()));
+        ui.label(format!(
+            "wants to merge {} {commits} into",
+            p.commit_total.max(p.commits.len())
+        ));
         badge(ui, &p.base, ui.visuals().hyperlink_color);
         ui.label("from");
         badge(ui, &p.branch, ui.visuals().hyperlink_color);
@@ -801,7 +816,7 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
             (
                 Tab::Commits,
                 "git-commit",
-                format!("Commits  {}", p.commits.len()),
+                format!("Commits  {}", p.commit_total.max(p.commits.len())),
             ),
         ] {
             let selected = s.tab == tab;
@@ -936,6 +951,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn split_patch_paints_both_sides_without_local_note_controls() {
+        let mut state = State::sample();
+        state.select_file(0);
+        state.viewer.get_mut().split = true;
+        let texts = labels(800., |ui| {
+            page(ui, &state);
+        });
+        assert!(!texts.iter().any(|s| matches!(s.as_str(), "Previous hunk" | "Next hunk")));
+        for label in ["old", "new"] {
+            assert!(
+                texts.iter().any(|s| s == label),
+                "{label} missing: {texts:?}"
+            );
+        }
+        assert!(!texts.iter().any(|s| s.contains("Note on this file")));
+    }
+
     fn labels(width: f32, paint: impl Fn(&mut egui::Ui)) -> Vec<String> {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -972,6 +1005,23 @@ mod tests {
         }
         output.drop_without_applying_deltas();
         labels
+    }
+
+    #[test]
+    fn partial_check_results_do_not_claim_all_passed() {
+        let mut state = State::sample();
+        let d = state.details.as_mut().unwrap();
+        d.check_total = 101;
+        d.check_state = "FAILURE".into();
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        assert!(
+            texts
+                .iter()
+                .any(|s| s.contains("FAILURE") && s.contains("4 of 101"))
+        );
+        assert!(!texts.iter().any(|s| s.contains("All 4 checks passed")));
     }
 
     #[test]

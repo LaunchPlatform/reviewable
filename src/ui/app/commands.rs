@@ -221,6 +221,9 @@ impl crate::ui::ReviewApp {
 
     fn apply_pull_request(&mut self, event: crate::ui::pulls::Event) {
         use crate::ui::pulls::Event;
+        if self.pulls.writing() {
+            return;
+        }
         if matches!(event, Event::Connect) {
             self.navigate(
                 &crate::shell::InternalPage::GitHub.snapshot(),
@@ -244,6 +247,12 @@ impl crate::ui::ReviewApp {
                 if self.internal_page() != Some(page) || matches!(target, TabTarget::NewTab) {
                     self.navigate(&page.snapshot(), target);
                 }
+            }
+            if matches!(
+                self.internal_page(),
+                Some(crate::shell::InternalPage::PullRequest(_))
+            ) {
+                self.pulls.remember(self.tabs.active().id);
             }
         }
     }

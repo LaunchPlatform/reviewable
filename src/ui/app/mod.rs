@@ -1629,7 +1629,8 @@ impl super::ReviewApp {
                 self.pulls.set_wrap(self.line_wrap);
             }
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
-                self.pulls.restore(n, ctx, &session.root);
+                self.pulls
+                    .restore(self.tabs.active().id, n, ctx, &session.root);
             } else if self.pulls.visible()
                 && !self.tabs.tabs().iter().any(|tab| {
                     matches!(

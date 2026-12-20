@@ -20,7 +20,9 @@ Makes code review so enjoyable, you'll beg for more.
 - **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
 - **PRs.** Review GitHub pull requests, commits, changed files, checks and discussion. Use **Prev hunk** and **Next hunk** to cross file boundaries in either PRs or Git.
 
-Choose **Connect GitHub** in PRs and follow the [GitHub App sign-in steps](docs/github.md). If the repository is missing, choose **Manage repository selection**. Reviewable checks the GitHub.com remote (preferring `origin`) against the connected repositories and lists up to 100 open PRs. Select **Git** for local review without signing in.
+Git opens by default. Choose **Connect GitHub** in **PRs** and follow the [GitHub App sign-in steps](docs/github.md). If the repository is missing, choose **Manage repository selection**. Reviewable checks the GitHub.com remote (preferring `origin`) against the connected repositories and lists up to 100 open PRs. Select **Git** for local review without signing in.
+
+Select a PR or expand its commits, then choose a changed file. The same **Unified** and **Split** views used for Git display the patch supplied by GitHub. Local notes, symbol navigation and the minimap stay with the local checkout.
 
 In Zen, J/K move between pull requests. L enters the changes, J/K move between hunks and H returns to the overview. **Comment on GitHub** posts to the PR. **Merge pull request** asks for confirmation and checks the reviewed head SHA.
 
