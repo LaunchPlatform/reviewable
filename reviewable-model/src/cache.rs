@@ -19,11 +19,9 @@ use crate::tree::TreeModel;
 
 /// On-disk cache format generation embedded in cache paths.
 ///
-/// `v9` keeps one Python local across an `if`/`else` assignment. `v8` stored
-/// the branch assignment as another binding, so a kept mark on the first
-/// assignment left the `else` name dark. `v8` also treats `(place) = …` as a
-/// write of `place`.
-pub const FORMAT_VERSION: &str = "v9";
+/// `v10` indexes Rust match bindings within each arm. Earlier snapshots
+/// stored the pattern names as references.
+pub const FORMAT_VERSION: &str = "v10";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]

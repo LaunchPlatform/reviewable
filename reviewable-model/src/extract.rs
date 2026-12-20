@@ -1093,6 +1093,59 @@ mod tests {
     }
 
     #[test]
+    fn rust_match_arm_bindings_resolve_only_in_their_guard_and_body() {
+        let src = "fn draw(input: MinimapInput, layout: u8) {
+    match input {
+        MinimapInput::Diff { layout, new_side, old_side: Some(old) } if ready(layout) =>
+            render(layout, new_side, old),
+        _ => fallback(layout),
+    }
+}";
+        let file = parse("rust", src);
+        let locals: Vec<_> = file
+            .symbols
+            .iter()
+            .filter(|sym| sym.role == ROLE_LOCAL)
+            .map(|sym| file.strings[idx(sym.name)].as_str())
+            .collect();
+        assert_eq!(locals, ["layout", "new_side", "old"]);
+        let layouts = named(&file, "layout");
+        for (site, expected) in [
+            ("ready(", layouts[1]),
+            ("render(", layouts[1]),
+            ("fallback(", layouts[0]),
+        ] {
+            let byte = u32::try_from(src.find(site).unwrap() + site.len()).unwrap();
+            assert_eq!(
+                resolve_name(&file, expected.name, byte),
+                Some(symbol_id(&file, expected)),
+                "{site}"
+            );
+        }
+    }
+
+    #[test]
+    fn rust_match_arm_distinguishes_constants_and_alternatives() {
+        let src = "const _LIMIT: u8 = 1;
+fn check(n: Option<u8>) {
+    match n {
+        Some(_LIMIT) | None => (),
+        Some(LOW..=HIGH) => (),
+        Some(_side @ 2) | Some(_side @ 3) => use_side(_side),
+        Some(value) => use_value(value)
+    }
+}";
+        let file = parse("rust", src);
+        let locals: Vec<_> = file
+            .symbols
+            .iter()
+            .filter(|sym| sym.role == ROLE_LOCAL)
+            .map(|sym| file.strings[idx(sym.name)].as_str())
+            .collect();
+        assert_eq!(locals, ["_side", "value"]);
+    }
+
+    #[test]
     fn rust_design_snippet_addresses_match_the_note() {
         let src = "fn parse(src: &str) {\n    let name = \"x\";\n    fn inner() {\n        let name = \"y\";\n    }\n}\n";
         let file = parse("rust", src);

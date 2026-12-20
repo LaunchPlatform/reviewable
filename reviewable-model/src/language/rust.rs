@@ -71,6 +71,7 @@ impl Language for Rust {
             "macro_definition" => named_container(KIND_MACRO, ROLE_ITEM, node),
             "closure_expression" => Some(unnamed_function(crate::model::ROLE_CLOSURE)),
             "closure_parameters" => closure_parameters(node),
+            "match_arm" | "last_match_arm" => match_bindings(node, scope.src),
             "let_declaration" | "parameter" | "for_expression" => binding(node),
             _ => None,
         }
@@ -241,4 +242,58 @@ fn binding(node: Node<'_>) -> Option<Definition<'_>> {
         names,
         scope_is_node: node.kind() == "for_expression",
     }))
+}
+
+fn match_bindings<'a>(arm: Node<'a>, src: &str) -> Option<Definition<'a>> {
+    let mut names = Vec::new();
+    collect_match_names(arm.child_by_field_name("pattern")?, src, &mut names, 0);
+    Some(Definition::Binding(super::Binding::Names {
+        kind: KIND_VAR,
+        role: ROLE_LOCAL,
+        names,
+        scope_is_node: true,
+    }))
+}
+
+fn collect_match_names<'a>(node: Node<'a>, src: &str, names: &mut Vec<Node<'a>>, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    match node.kind() {
+        "shorthand_field_identifier" => names.push(node),
+        "identifier" => {
+            // Bare constants and unit variants like None also parse as identifiers.
+            let name = syntax::node_text(node, src).unwrap_or_default();
+            let bare = name.trim_start_matches("r#").trim_start_matches('_');
+            if !bare.starts_with(char::is_uppercase) {
+                names.push(node);
+            }
+        }
+        "match_pattern"
+        | "struct_pattern"
+        | "tuple_struct_pattern"
+        | "field_pattern"
+        | "tuple_pattern"
+        | "slice_pattern"
+        | "captured_pattern"
+        | "ref_pattern"
+        | "reference_pattern"
+        | "mut_pattern"
+        | "or_pattern" => {
+            let constructor = node.child_by_field_name("type");
+            let guard = node.child_by_field_name("condition");
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.is_extra() || Some(child) == constructor || Some(child) == guard {
+                    continue;
+                }
+                collect_match_names(child, src, names, depth + 1);
+                // All alternatives must bind the same names. Keep one definition.
+                if node.kind() == "or_pattern" {
+                    break;
+                }
+            }
+        }
+        _ => {}
+    }
 }
