@@ -18,7 +18,6 @@ use super::FileStat;
 use super::GitError;
 use super::commit_subject;
 use super::fallback_default;
-use super::indexable_text;
 use super::is_empty_tree;
 use super::read::configured_label;
 use super::read::tracking_refspec;
@@ -434,13 +433,16 @@ fn blob_bytes(repo: &gix::Repository, rev: &str, path: &str) -> Result<Option<Ve
 }
 
 pub(super) fn blob_text(root: &Path, rev: &str, path: &str) -> Result<Option<String>, GitError> {
-    if is_empty_tree(rev) {
+    let repo = open(root)?;
+    let Ok(id) = repo.rev_parse_single(bstr(&format!("{rev}:{path}"))) else {
+        repo.rev_parse_single(bstr(rev)).map_err(gix_err)?;
+        return Ok(None);
+    };
+    if repo.find_header(id).map_err(gix_err)?.size() > crate::git::document::LIMIT {
         return Ok(None);
     }
-    let repo = open(root)?;
-    repo.rev_parse_single(bstr(rev)).map_err(gix_err)?;
-    let bytes = blob_bytes(&repo, rev, path)?;
-    Ok(bytes.and_then(indexable_text))
+    let mut blob = repo.find_blob(id).map_err(gix_err)?;
+    Ok(super::raw_indexable_text(std::mem::take(&mut blob.data)))
 }
 
 pub(super) fn revision_file(

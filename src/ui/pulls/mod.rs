@@ -6,6 +6,7 @@ mod document;
 mod github;
 mod markdown;
 mod navigation;
+mod snapshot;
 mod tree;
 mod view;
 mod visit;
@@ -61,14 +62,15 @@ struct Pull {
 struct Revisions {
     base: String,
     head: String,
-    find_merge_base: bool,
+    store: Option<Arc<crate::git::review::Store>>,
 }
 
 #[derive(Clone, Default)]
 struct Changes {
+    direction: isize,
     revisions: Revisions,
     recent: std::collections::VecDeque<usize>,
-    compare_limit: bool,
+
     files: Vec<ChangedFile>,
     patches: Vec<Center>,
     hunks: Vec<(usize, usize)>,
@@ -114,6 +116,7 @@ pub(super) enum Event {
     Anchor,
     LeaveReview,
     RetryTree,
+    RetryReview,
     Browse(crate::shell::PullFile, bool),
     File(usize),
     FileTab(usize),
@@ -160,6 +163,7 @@ struct MergeDefaults {
 
 #[derive(Default)]
 pub(super) struct State {
+    git_root: std::path::PathBuf,
     context: context::Context,
     browser: context::Browser,
     document: document::Load,
@@ -379,6 +383,14 @@ impl State {
         if self.file != Some(i) {
             self.viewer.get_mut().clear_document();
         }
+        if let Some(previous) = self.file.filter(|p| *p != i) {
+            if let Some((_, c)) = &mut self.commit {
+                c.direction = if i < previous { -1 } else { 1 };
+            } else if let Some(d) = &mut self.details {
+                Arc::make_mut(&mut d.changes).direction = if i < previous { -1 } else { 1 };
+            }
+        }
+        self.viewer.get_mut().start_timing();
         self.document.select(i);
         self.hunk = self
             .changes()
@@ -401,6 +413,7 @@ impl State {
                 .is_some_and(|key| grants.contains(key));
             if pull.trusted && !trusted {
                 self.viewer.get_mut().forget_notes(pull.number);
+                self.viewer.get_mut().clear_cached_review();
                 self.cache.retain(|(n, _)| *n != pull.number);
                 self.commit_cache.retain(|(n, _, _)| *n != pull.number);
             }
@@ -424,6 +437,22 @@ impl State {
     }
 
     fn start(&mut self, ctx: &egui::Context, request: Request) {
+        if let Request::List(root) = &request {
+            self.git_root.clone_from(root);
+        }
+        let checkout = snapshot::Checkout {
+            root: self.git_root.clone(),
+            retention: if self.approved_once {
+                crate::git::review::Retention::Session
+            } else {
+                crate::git::review::Retention::Persistent
+            },
+            target: self.current().map(Into::into),
+            store: self
+                .details
+                .as_ref()
+                .and_then(|d| d.changes.revisions.store.clone()),
+        };
         let metadata = matches!(request, Request::List(_) | Request::Lookup(..));
         self.lookup = if let Request::Lookup(_, n) = &request {
             Some(*n)
@@ -460,7 +489,7 @@ impl State {
         );
         // Replacing the worker drops its receiver and cancels the old generation.
         self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
-            github::execute(api.as_deref(), request, cancel)
+            github::execute_with(api.as_deref(), request, &checkout, cancel)
         }) {
             Ok(worker) => Some(worker),
             Err(err) => {
@@ -656,8 +685,14 @@ impl State {
         }
         if prior.head != pull.head || prior.base_oid != pull.base_oid || prior.base != pull.base {
             // A force-push or retarget can reorder files, hunks and commit rows.
+            let path = self
+                .file
+                .and_then(|i| self.changes()?.files.get(i))
+                .map(|f| f.path.clone());
             self.visit.changed = true;
             self.reset_page();
+            self.context = context::Context::default();
+            self.file = path.and_then(|p| details.changes.files.iter().position(|f| f.path == p));
             self.cursor = 0;
             self.anchor = None;
         } else if let Some(previous) = &self.details {
@@ -692,6 +727,7 @@ impl State {
             if let Some(n) = self.number() {
                 self.viewer.get_mut().forget_notes(n);
             }
+            self.viewer.get_mut().clear_cached_review();
             self.approved_once = false;
             self.details = None;
             self.pictures.stop();
@@ -1037,6 +1073,16 @@ impl State {
         }
     }
 
+    fn retry_review(&mut self, ctx: &egui::Context) {
+        if let Some(i) = self.selected {
+            if let Some((selection, _)) = &self.commit {
+                self.load_commit(i, selection.clone(), ctx);
+            } else {
+                self.start(ctx, self.details_request(i));
+            }
+        }
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
         if (self.writing && event != Event::CancelMerge) || self.blocked(&event) {
             return;
@@ -1048,6 +1094,7 @@ impl State {
                     self.start(ctx, request);
                 }
             }
+            Event::RetryReview => self.retry_review(ctx),
             Event::RetryTree => self.context = context::Context::default(),
             Event::Browse(file, _) => self.browse(file),
             Event::Refresh => self.refresh_list(ctx, root),

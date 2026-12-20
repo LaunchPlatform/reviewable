@@ -1,4 +1,5 @@
 //! Isolated input state for a diff that has no local checkout.
+use crate::ui::worker::Priority;
 mod composer;
 mod inspection;
 use super::{
@@ -69,8 +70,12 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) deleted: bool,
     books: std::collections::HashMap<(u64, String, String), composer::Book>,
     document: Option<u64>,
+    first_text: Option<std::time::Instant>,
+    first_color: Option<std::time::Instant>,
     recent: std::collections::VecDeque<CachedReview>,
-    job: Option<Worker<(FileHighlights, Reviewed)>>,
+    job: Option<Worker<Reviewed>>,
+    paint_jobs: [Option<Worker<Option<Arc<crate::highlight::Highlighted>>>>; 2],
+    scope_job: Option<Worker<crate::scope_headers::SideScopes>>,
     reviewed: Reviewed,
     panes: explain::ExplainPanes,
     interactions: inspection::Interactions,
@@ -86,6 +91,10 @@ pub(in crate::ui) struct PatchState {
 }
 
 impl PatchState {
+    pub(in crate::ui) fn start_timing(&mut self) {
+        self.first_text = Some(std::time::Instant::now());
+        self.first_color = self.first_text;
+    }
     pub(in crate::ui) fn open_find(&mut self, center: &Center) {
         self.search
             .open(self.painted_mode(), Some(center), &mut self.code);
@@ -147,10 +156,26 @@ impl PatchState {
         self.search.poll_find();
     }
 
+    pub(in crate::ui) fn clear_cached_review(&mut self) {
+        self.clear_document();
+        self.recent.clear();
+    }
+
     fn park_review(&mut self) {
         // The document cache outlives a PR visit and its analysis permissions.
         if let Some(file) = self.file_index.take() {
             self.reviewed.current = file;
+        }
+        if self.job.is_some()
+            || self.scope_job.is_some()
+            || self.paint_jobs.iter().any(Option::is_some)
+        {
+            self.document = None;
+            self.colors = None;
+            self.job = None;
+            self.scope_job = None;
+            self.paint_jobs = Default::default();
+            return;
         }
         if let (Some(id), Some(colors)) = (self.document.take(), self.colors.take()) {
             self.recent.push_front(CachedReview {
@@ -272,12 +297,27 @@ impl PatchState {
             },
         );
         book.finish(ui, &source, &cmds);
+        self.record_frames();
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode);
         if target != next_mode {
             self.switch_header(ui.ctx(), parsed, next_mode);
         }
         self.hunk_after_paint(ui, cache, index, input, cmds)
+    }
+
+    fn record_frames(&mut self) {
+        if let Some(start) = self.first_text.take() {
+            crate::timing::record("first-text-frame", start);
+        }
+        if self
+            .colors
+            .as_ref()
+            .is_some_and(|c| c.new_side.is_some() || c.old_side.is_some())
+            && let Some(start) = self.first_color.take()
+        {
+            crate::timing::record("first-color-frame", start);
+        }
     }
 
     fn has_rows(
@@ -670,19 +710,66 @@ impl PatchState {
                 self.reviewed = entry.reviewed;
                 self.colors = Some(entry.colors);
             } else {
-                let (base, head) = (source.base.to_owned(), source.head.to_owned());
-                let old_path = old_path.to_owned();
-                let parsed = Arc::clone(parsed);
-                let path = path.to_owned();
-                self.job = Worker::start("review-document", ctx.clone(), move |cancel| {
-                    review_document(path, old_path, &base, &head, &parsed, cancel)
+                let input = Input {
+                    path: path.into(),
+                    old_path: old_path.into(),
+                    base: source.base.into(),
+                    head: source.head.into(),
+                    parsed: Arc::clone(parsed),
+                };
+                let mut colors = FileHighlights {
+                    path: path.into(),
+                    new_side: None,
+                    old_side: None,
+                };
+                for (old, slot) in [
+                    (ExplainPane::Current, &mut colors.new_side),
+                    (ExplainPane::Before, &mut colors.old_side),
+                ] {
+                    if let Some(blob) = input.blob(old) {
+                        *slot = blob.ready();
+                        if slot.is_some() {
+                            continue;
+                        }
+                    } else if parsed.sources.is_some() {
+                        continue;
+                    }
+                    let side = input.clone();
+                    self.paint_jobs[usize::from(old == ExplainPane::Before)] =
+                        Worker::queued(Priority::Visible, ctx.clone(), move |cancel| {
+                            side.paint(old, cancel)
+                        })
+                        .ok();
+                }
+                self.colors = Some(colors);
+                let scopes = input.clone();
+                self.scope_job = Worker::queued(Priority::Inspect, ctx.clone(), move |cancel| {
+                    scopes.scopes(cancel)
+                })
+                .ok();
+                self.job = Worker::queued(Priority::Inspect, ctx.clone(), move |cancel| {
+                    input.index(cancel)
                 })
                 .ok();
             }
         }
-        if let Some(Ok((colors, reviewed))) = Worker::poll(&mut self.job) {
-            self.colors = Some(colors);
+        if let Some(colors) = self.colors.as_mut() {
+            for (job, side) in self
+                .paint_jobs
+                .iter_mut()
+                .zip([&mut colors.new_side, &mut colors.old_side])
+            {
+                if let Some(Ok(value)) = Worker::poll(job) {
+                    *side = value;
+                }
+            }
+        }
+        if let Some(Ok(scopes)) = Worker::poll(&mut self.scope_job) {
+            self.reviewed.scopes = scopes;
+        }
+        if let Some(Ok(mut reviewed)) = Worker::poll(&mut self.job) {
             self.file_index = None;
+            reviewed.scopes = std::mem::take(&mut self.reviewed.scopes);
             self.reviewed = reviewed;
         }
     }
@@ -701,8 +788,155 @@ impl PatchState {
     }
 }
 
-// Use only the supplied fragments. Padding up to a remote hunk's line number
-// could allocate an entire file for a two-line patch.
+#[derive(Clone)]
+struct Input {
+    path: String,
+    old_path: String,
+    head: String,
+    base: String,
+    parsed: Arc<crate::diff::ParsedDiff>,
+}
+
+impl Input {
+    fn blob(&self, old: ExplainPane) -> Option<&crate::highlight::Blob> {
+        let sources = self.parsed.sources.as_ref()?;
+        if old == ExplainPane::Before {
+            sources.old.as_deref()
+        } else {
+            sources.new.as_deref()
+        }
+    }
+    fn path(&self, old: ExplainPane) -> &str {
+        if old == ExplainPane::Before {
+            &self.old_path
+        } else {
+            &self.path
+        }
+    }
+
+    // Story and partial-patch inputs can contain discontinuous line ranges.
+    // Missing lines may close a scope or string, so never join across a gap.
+    fn fragments(
+        &self,
+        old: ExplainPane,
+        cancel: &AtomicBool,
+    ) -> Vec<(u32, Arc<crate::highlight::Blob>)> {
+        let mut chunks: Vec<(u32, String)> = Vec::new();
+        let mut next = None;
+        for line in &self.parsed.lines {
+            if cancel.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
+            if let Some(n) = if old == ExplainPane::Before {
+                line.old_no
+            } else {
+                line.new_no
+            } {
+                if next != Some(n) {
+                    chunks.push((n, String::new()));
+                }
+                let text = &mut chunks.last_mut().expect("started fragment").1;
+                text.push_str(&line.text);
+                text.push('\n');
+                next = n.checked_add(1);
+            }
+        }
+        chunks
+            .into_iter()
+            .map(|(n, text)| {
+                (
+                    n,
+                    crate::highlight::Blob::new(
+                        self.path(old),
+                        text,
+                        crate::git::review::Retention::Session,
+                    ),
+                )
+            })
+            .collect()
+    }
+    fn paint(
+        &self,
+        old: ExplainPane,
+        cancel: &AtomicBool,
+    ) -> Option<Arc<crate::highlight::Highlighted>> {
+        let path = self.path(old);
+        if self.parsed.sources.is_some() {
+            return self.blob(old)?.colors(path);
+        }
+        let mut lines = Vec::new();
+        let mut numbers = Vec::new();
+        for (first, blob) in self.fragments(old, cancel) {
+            let colors = blob.colors(path)?;
+            numbers.extend((first..).take(colors.lines.len()));
+            lines.extend_from_slice(&colors.lines);
+        }
+        (!lines.is_empty()).then(|| {
+            Arc::new(crate::highlight::Highlighted {
+                lines,
+                source_lines: Some(numbers),
+            })
+        })
+    }
+
+    fn scopes(&self, cancel: &AtomicBool) -> crate::scope_headers::SideScopes {
+        let side = |old| {
+            if self.parsed.sources.is_some() {
+                return self
+                    .blob(old)
+                    .and_then(|b| b.scopes(cancel))
+                    .unwrap_or_default();
+            }
+            let mut scopes = Vec::new();
+            for (first, blob) in self.fragments(old, cancel) {
+                let offset = first.saturating_sub(1);
+                for mut scope in blob.scopes(cancel).unwrap_or_default() {
+                    scope.start_line = scope.start_line.saturating_add(offset);
+                    scope.header_end_line = scope.header_end_line.saturating_add(offset);
+                    scope.end_line = scope.end_line.saturating_add(offset);
+                    scopes.push(scope);
+                }
+            }
+            scopes
+        };
+        crate::scope_headers::SideScopes {
+            new: side(ExplainPane::Current),
+            old: side(ExplainPane::Before),
+            ..Default::default()
+        }
+    }
+
+    fn index(&self, cancel: &AtomicBool) -> Reviewed {
+        let _timer = crate::timing::Stage::worker("file-index");
+        let side = |old| {
+            let path = self.path(old);
+            let oid = if old == ExplainPane::Before {
+                &self.base
+            } else {
+                &self.head
+            };
+            if !cancel.load(Ordering::Relaxed) {
+                if let Some(blob) = self.blob(old) {
+                    return SymbolIndex::reviewed_file(path, blob, oid, cancel);
+                }
+                if self.parsed.sources.is_none()
+                    && let [(1, blob)] = self.fragments(old, cancel).as_slice()
+                {
+                    return SymbolIndex::reviewed_file(path, blob, oid, cancel);
+                }
+            }
+            SymbolIndex::default()
+        };
+        Reviewed {
+            current: Arc::new(side(ExplainPane::Current)),
+            before: side(ExplainPane::Before),
+            old_path: self.old_path.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
 fn review_document(
     path: String,
     old_path: String,
@@ -711,85 +945,23 @@ fn review_document(
     parsed: &crate::diff::ParsedDiff,
     cancel: &AtomicBool,
 ) -> (FileHighlights, Reviewed) {
-    let side = |old: bool,
-                path: &str,
-                index: &mut SymbolIndex,
-                scopes: &mut Vec<crate::scope_headers::Scope>| {
-        let mut source = String::new();
-        let mut numbers: Vec<u32> = Vec::new();
-        let mut lines = crate::highlight::can_highlight(path).then(Vec::new);
-        let mut start = 0;
-        // A gap can close a scope, comment or string. Scan each contiguous fragment
-        // independently and translate its one-based lines back to source coordinates.
-        let mut flush = |source: &mut String, first: u32| {
-            let fragment = crate::scope_headers::scan_file_with(path, source, cancel)?;
-            let offset = first.saturating_sub(1);
-            scopes.extend(fragment.into_iter().map(|mut scope| {
-                scope.start_line = scope.start_line.saturating_add(offset);
-                scope.end_line = scope.end_line.saturating_add(offset);
-                scope
-            }));
-            if let Some(tokens) = &mut lines {
-                if let Some(fragment) = crate::highlight::highlight_source(path, source) {
-                    tokens.extend(fragment.lines);
-                } else {
-                    lines = None;
-                }
-            }
-            source.clear();
-            Some(())
-        };
-        for line in &parsed.lines {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-            if let Some(number) = if old { line.old_no } else { line.new_no } {
-                if numbers
-                    .last()
-                    .is_some_and(|n| n.checked_add(1) != Some(number))
-                {
-                    flush(&mut source, numbers[start])?;
-                    start = numbers.len();
-                }
-                numbers.push(number);
-                source.push_str(&line.text);
-                source.push('\n');
-            }
-        }
-        if source.is_empty() || cancel.load(Ordering::Relaxed) {
-            return None;
-        }
-        // Only a full, contiguous side has source coordinates suitable for Explain.
-        if numbers.first() == Some(&1) && start == 0 && crate::highlight::can_highlight(path) {
-            *index =
-                SymbolIndex::reviewed_file(path, &source, if old { base } else { head }, cancel);
-        }
-        flush(&mut source, numbers[start])?;
-        Some(Arc::new(crate::highlight::Highlighted {
-            lines: lines?,
-            source_lines: Some(numbers),
-        }))
-    };
-    let mut reviewed = Reviewed {
+    let input = Input {
+        path: path.clone(),
         old_path,
-        ..Default::default()
+        base: base.into(),
+        head: head.into(),
+        parsed: Arc::new(parsed.clone()),
     };
-    let colors = FileHighlights {
-        new_side: side(
-            false,
-            &path,
-            Arc::make_mut(&mut reviewed.current),
-            &mut reviewed.scopes.new,
-        ),
-        old_side: side(
-            true,
-            &reviewed.old_path,
-            &mut reviewed.before,
-            &mut reviewed.scopes.old,
-        ),
-        path,
-    };
-    (colors, reviewed)
+    let mut reviewed = input.index(cancel);
+    reviewed.scopes = input.scopes(cancel);
+    (
+        FileHighlights {
+            path,
+            new_side: input.paint(ExplainPane::Current, cancel),
+            old_side: input.paint(ExplainPane::Before, cancel),
+        },
+        reviewed,
+    )
 }
 
 #[test]
@@ -1582,4 +1754,35 @@ fn pr_scopes_follow_renames_and_stop_at_patch_gaps_without_highlighting() {
     };
     assert_eq!(ranges(&reviewed.scopes.old), [(20, 21)]);
     assert_eq!(ranges(&reviewed.scopes.new), [(30, 31), (300, 302)]);
+}
+
+#[test]
+fn rust_colors_arrive_while_symbol_worker_is_blocked() {
+    let mut viewer = PatchState::default();
+    let ctx = egui::Context::default();
+    let source = composer::Source {
+        path: "lib.rs",
+        before: "lib.rs",
+        base: "abc",
+        head: "def",
+        deleted: false,
+    };
+    let parsed = Arc::new(crate::diff::parse_unified(
+        "@@ -1 +1 @@\n-fn old() {}\n+fn new() {}",
+    ));
+    viewer.sync_document(&ctx, 42, &source, &parsed);
+    let (_tx, rx) = std::sync::mpsc::channel();
+    viewer.job = Some(Worker::fixture(Arc::default(), rx));
+    for _ in 0..200 {
+        viewer.sync_document(&ctx, 42, &source, &parsed);
+        if let Some(colors) = &viewer.colors
+            && colors.new_side.is_some()
+            && colors.old_side.is_some()
+        {
+            assert!(viewer.job.is_some());
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("both sides should be colored independently of indexing");
 }

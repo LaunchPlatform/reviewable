@@ -12,7 +12,7 @@ pub(super) struct Visit {
     restoring: bool,
     pub(super) changed: bool,
     pub(super) pending: Option<ViewSnapshot>,
-    // The API can omit the entire patch. Keep the requested local position
+    // Keep the requested local position
     // until the actual edit regions are known. MAX requests the last edit.
     pub(super) requested_hunk: Option<usize>,
 }

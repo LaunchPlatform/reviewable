@@ -1,6 +1,6 @@
 //! Pull requests for repositories selected in the desktop GitHub App.
+use super::snapshot::Checkout;
 use super::{Changes, Markdown, Pull, PullStatus};
-use crate::git::{ChangedFile, FileStat};
 use crate::github::{Error, MergeMethod, Operation, Repositories};
 use serde_json::Value;
 use std::sync::Arc;
@@ -236,128 +236,23 @@ fn pull(p: &Value) -> Option<Pull> {
     })
 }
 
-fn merge_base(data: &Value) -> Result<String, Failure> {
-    data["merge_base_commit"]["sha"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| message("GitHub did not return the merge base."))
-}
-
-fn unavailable(blob: &Value) -> Option<&'static str> {
-    if blob["isBinary"] == true {
-        Some("Binary file. No text diff.")
-    } else if blob["isTruncated"] != false || !blob["text"].is_string() {
-        Some("GitHub could not provide the complete file.")
-    } else {
-        None
-    }
-}
-
-pub(super) fn document(
-    api: &Repositories,
-    repo: &str,
-    mut revisions: super::Revisions,
-    file: &ChangedFile,
-    cancel: &AtomicBool,
-) -> Result<(super::Center, String), Failure> {
-    if revisions.find_merge_base {
-        // A PR compares the branch point with the head, not today's base tip.
-        let path = format!("compare/{}...{}", revisions.base, revisions.head);
-        revisions.base = merge_base(&api.request(repo, Operation::Files(&path, 1), cancel)?.data)?;
-    }
-    let paths = file.diff_paths();
-    let old = (file.status != "A").then(|| format!("{}:{}", revisions.base, paths.before));
-    let new = (file.status != "D").then(|| format!("{}:{}", revisions.head, paths.current));
-    let page = api.request(
-        repo,
-        Operation::Sources(old.as_deref(), new.as_deref()),
-        cancel,
-    )?;
-    let objects = &page.data["data"]["repository"];
-    let before = old.map(|_| &objects["before"]);
-    let after = new.map(|_| &objects["after"]);
-    if cancel.load(Ordering::Relaxed) {
-        return Err(message("Cancelled"));
-    }
-    let parsed = if let Some(note) = before.into_iter().chain(after).find_map(unavailable) {
-        let mut parsed = crate::diff::parse_unified("");
-        parsed.note = Some(note.into());
-        parsed
-    } else {
-        let text = crate::git::full_file_diff(
-            before.and_then(|b| b["text"].as_str()),
-            after.and_then(|b| b["text"].as_str()),
-        )
-        .map_err(|err| message(&err.to_string()))?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(message("Cancelled"));
+pub(super) fn fetch_url(root: &std::path::Path, expected: &str) -> Option<String> {
+    let repo = gix::open(root).ok()?;
+    let mut names: Vec<_> = repo
+        .remote_names()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    names.sort_by_key(|s| s != "origin");
+    names.iter().find_map(|name| {
+        let r = repo.try_find_remote(name.as_str())?.ok()?;
+        if !github_remote(&r)?.eq_ignore_ascii_case(expected) {
+            return None;
         }
-        crate::diff::parse_unified(&text)
-    };
-    Ok((
-        super::Center::diff(file.path.clone(), parsed, super::DiffOrigin::GitHub),
-        revisions.base,
-    ))
-}
-
-fn changes(
-    api: &Repositories,
-    repo: &str,
-    path: &str,
-    head: &str,
-    cancel: &AtomicBool,
-) -> Result<Changes, Failure> {
-    let mut out = Changes::default();
-    head.clone_into(&mut out.revisions.head);
-    for number in 1..=30 {
-        let page = api.request(repo, Operation::Files(path, number), cancel)?;
-        if number == 1 {
-            if path.starts_with("compare/") {
-                out.revisions.base = merge_base(&page.data)?;
-            } else if path.starts_with("commits/") {
-                out.revisions.base = string(&page.data["parents"][0]["sha"]);
-            }
-        }
-        let files = page.data.get("files").unwrap_or(&page.data);
-        if !files.is_array() {
-            return Err(message("Could not read changed files."));
-        }
-        for f in items(files) {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(message("Cancelled"));
-            }
-            let count =
-                |key: &str| u32::try_from(f[key].as_u64().unwrap_or_default()).unwrap_or(u32::MAX);
-            out.files.push(ChangedFile {
-                hunk_count: 0,
-                path: string(&f["filename"]),
-                old_path: f["previous_filename"].as_str().map(str::to_owned),
-                status: match f["status"].as_str() {
-                    Some("added") => "A",
-                    Some("removed") => "D",
-                    Some("renamed") => "R",
-                    Some("copied") => "C",
-                    _ => "M",
-                }
-                .into(),
-                stat: FileStat::Lines {
-                    added: count("additions"),
-                    removed: count("deletions"),
-                },
-            });
-            // The abbreviated API patch is useful only for initial navigation counts.
-            out.index_file(f["patch"].as_str());
-        }
-        // Compare paginates commits, with up to 300 changed files on page one only.
-        if path.starts_with("compare/") {
-            out.compare_limit = out.files.len() == 300;
-            break;
-        }
-        if !page.more {
-            break;
-        }
-    }
-    Ok(out)
+        let url = r.url(gix::remote::Direction::Fetch)?;
+        matches!(url.scheme, gix::url::Scheme::Https | gix::url::Scheme::Ssh)
+            .then(|| url.to_string())
+    })
 }
 
 const LIST: &str = "query($owner:String!,$name:String!){
@@ -369,9 +264,19 @@ const LIST: &str = "query($owner:String!,$name:String!){
   }
 }";
 
-pub(super) fn execute(
+#[cfg(test)]
+fn execute(
     api: Option<&Repositories>,
     req: Request,
+    cancel: &AtomicBool,
+) -> Result<Response, Failure> {
+    execute_with(api, req, &Checkout::default(), cancel)
+}
+
+pub(super) fn execute_with(
+    api: Option<&Repositories>,
+    req: Request,
+    checkout: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
     let api = api.ok_or(Failure::SignIn)?;
@@ -405,20 +310,22 @@ pub(super) fn execute(
                 .ok_or_else(|| message("Pull request unavailable."))
         }
         Request::Details(repo, n, cached, author) => {
-            details(api, &repo, n, cached, author.as_deref(), cancel)
+            let run = |cached| details(api, &repo, n, cached, author.as_deref(), checkout, cancel);
+            match run(cached) {
+                Err(Failure::Message(m)) if m == crate::git::review::MOVED => run(None),
+                other => other,
+            }
         }
-        Request::Compare(repo, base, head) => Ok(Response::Commit(changes(
-            api,
+        Request::Compare(repo, base, head) => Ok(Response::Commit(checkout.changes(
             &repo,
-            &format!("compare/{base}...{head}"),
-            &head,
+            checkout.target.as_ref().ok_or(Failure::NoRemote)?,
+            Some((Some(&base), &head)),
             cancel,
         )?)),
-        Request::Commit(repo, sha) => Ok(Response::Commit(changes(
-            api,
+        Request::Commit(repo, sha) => Ok(Response::Commit(checkout.changes(
             &repo,
-            &format!("commits/{sha}"),
-            &sha,
+            checkout.target.as_ref().ok_or(Failure::NoRemote)?,
+            Some((None, &sha)),
             cancel,
         )?)),
         Request::DeleteBranch(repo, number, cleanup) => {
@@ -922,6 +829,7 @@ fn details(
     n: u64,
     cached: Option<CachedDiff>,
     author: Option<&crate::settings::PrAuthor>,
+    checkout: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
     let page = api.request(repo, Operation::Graph(DETAILS, Some(n)), cancel)?;
@@ -987,36 +895,7 @@ fn details(
             {
                 diff.changes
             }
-            _ => {
-                let mut files = changes(
-                    api,
-                    repo,
-                    &format!("pulls/{n}/files"),
-                    &current.head,
-                    cancel,
-                )?;
-                files.revisions.base.clone_from(&current.base_oid);
-                files.revisions.find_merge_base = true;
-                // REST paginates by mutable PR number. Never cache pages across a push.
-                let verify = "query($owner:String!,$name:String!,$number:Int!){
-                    repository(owner:$owner,name:$name){pullRequest(number:$number){
-                        state headRefOid baseRefOid
-                    }}}";
-                let latest = api.request(repo, Operation::Graph(verify, Some(n)), cancel)?;
-                let revision = &latest.data["data"]["repository"]["pullRequest"];
-                if revision["state"] != "OPEN" && revision["state"] != "MERGED" {
-                    return Ok(Response::Closed);
-                }
-                if revision["state"] != v["state"]
-                    || revision["headRefOid"] != current.head
-                    || revision["baseRefOid"] != current.base_oid
-                {
-                    return Err(message(
-                        "The PR changed while downloading files. Reopen it to refresh.",
-                    ));
-                }
-                Arc::new(files)
-            }
+            _ => Arc::new(checkout.changes(repo, &(&current).into(), None, cancel)?),
         },
     };
     Ok(Response::Details(Box::new(current), Box::new(details)))
@@ -1047,6 +926,19 @@ mod tests {
         ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
             Ok(github_reply(req))
         }
+    }
+
+    #[test]
+    fn review_tree_reads_pinned_git_objects_offline() {
+        use crate::test_support::{TempDir, git};
+        let root = TempDir::with_files("review-tree", &[("lib.rs", "fn pinned() {}")]);
+        git(&root, &["init"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "base"]);
+        let oid = gix::open(&*root).unwrap().head_id().unwrap().to_string();
+        root.write("lib.rs", "fn dirty() {}");
+        let tree = super::super::tree::load(&oid, &root, &super::AtomicBool::default()).unwrap();
+        assert_eq!(tree.sources["lib.rs"], "fn pinned() {}");
     }
 
     fn merged_branch() -> serde_json::Value {
@@ -1587,28 +1479,7 @@ mod tests {
                 }
                 assert_eq!(payload["variables"]["owner"], "org");
                 assert_eq!(payload["variables"]["name"], "main");
-                if let Some(before) = payload["variables"]["before"].as_str() {
-                    if before == "parent:lib.rs" {
-                        assert_eq!(payload["variables"]["after"], "tip:lib.rs");
-                        return response
-                            .body(
-                                ureq::Body::builder().data(
-                                    json!({"data":{"repository":{
-                                        "before":{"text":"a\nb\nc\n","isTruncated":false},
-                                        "after":{"text":"a\nB\nc\n","isTruncated":false}
-                                    }}})
-                                    .to_string(),
-                                ),
-                            )
-                            .unwrap();
-                    }
-                    assert_eq!(before, "merge:old.rs");
-                    assert_eq!(payload["variables"]["after"], "def:changed.rs");
-                    json!({"data":{"repository":{
-                        "before":{"text":"first\ncontext\nbefore\nlast\n","isTruncated":false,"isBinary":false},
-                        "after":{"text":"first\ncontext\nafter\nlast\n","isTruncated":false,"isBinary":false}
-                    }}})
-                } else if payload["variables"]["number"].is_null() {
+                if payload["variables"]["number"].is_null() {
                     let query = payload["query"].as_str().unwrap();
                     assert!(query.contains("states:[OPEN]"));
                     assert!(!query.contains("MERGED"));
@@ -1622,30 +1493,6 @@ mod tests {
                     }
                     assert_eq!(payload["variables"]["number"], 7);
                     json!({"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
-                }
-            }
-            ("GET", "/repos/org/main/commits/tip") => {
-                json!({"parents":[{"sha":"parent"}],"files":[{"filename":"lib.rs","status":"modified"}]})
-            }
-            ("GET", "/repos/org/main/compare/abc...def") => {
-                assert_eq!(parts.uri.query(), Some("per_page=100&page=1"));
-                response = response.header(
-                    "Link",
-                    format!("<{}/next>; rel=\"next\"", crate::github::API_ORIGIN),
-                );
-                json!({"merge_base_commit":{"sha":"merge"},"files":[{"filename":"changed.rs","previous_filename":"old.rs","status":"renamed","patch":"@@ -3 +3 @@\n-before\n+after"}]})
-            }
-            ("GET", "/repos/org/main/pulls/120/files") => json!([{"filename":"stories.rs"}]),
-            ("GET", "/repos/org/main/pulls/7/files") => {
-                if parts.uri.query() == Some("per_page=100&page=1") {
-                    response = response.header(
-                        "Link",
-                        format!("<{}/next>; rel=\"next\"", crate::github::API_ORIGIN),
-                    );
-                    json!([{"filename":"one"}])
-                } else {
-                    assert_eq!(parts.uri.query(), Some("per_page=100&page=2"));
-                    json!([{"filename":"two"}])
                 }
             }
             ("PUT", path) => merge_reply(path, &body()),
@@ -1720,49 +1567,54 @@ mod tests {
         assert!(state.list.is_empty() && state.details.is_none() && state.draft.is_empty());
     }
 
-    #[test]
-    fn complete_sources_use_pr_merge_base_and_commit_first_parent_even_without_a_patch() {
-        use super::{Repositories, Request, Response, document, execute};
-        let api = Repositories::fixture(OfflineGitHub);
-        let cancel = std::sync::atomic::AtomicBool::default();
-        let repo = "org/main";
-        let Ok(Response::Commit(commit)) = execute(
-            Some(&api),
-            Request::Commit(repo.into(), "tip".into()),
-            &cancel,
-        ) else {
-            panic!("missing commit")
-        };
-        let (center, base) =
-            document(&api, repo, commit.revisions, &commit.files[0], &cancel).unwrap();
-        assert_eq!(base, "parent");
-        assert!(
-            matches!(center,crate::ui::Center::Diff{cache,..} if cache.unified.rows.len()==3 && cache.hunk_marks[0].line==2)
+    fn local_comparison() -> (crate::test_support::TempDir, super::Changes) {
+        use crate::test_support::{TempDir, git};
+        let root = TempDir::with_files(
+            "pr-comparison",
+            &[("old.rs", "first\ncontext\nbefore\nlast\n")],
         );
-        let mut file = commit.files[0].clone();
-        file.old_path = Some("old.rs".into());
-        file.path = "changed.rs".into();
-        let revs = super::super::Revisions {
-            base: "abc".into(),
-            head: "def".into(),
-            find_merge_base: true,
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "base"]);
+        let merge = crate::git::commit_id(&root, "HEAD").unwrap();
+        git(&root, &["checkout", "-b", "feature"]);
+        git(&root, &["mv", "old.rs", "changed.rs"]);
+        root.write("changed.rs", "first\ncontext\nafter\nlast\n");
+        git(&root, &["commit", "-am", "renamed"]);
+        let head = crate::git::commit_id(&root, "HEAD").unwrap();
+        git(&root, &["checkout", "main"]);
+        root.write("old.rs", "diverged");
+        git(&root, &["commit", "-am", "advance"]);
+        let tip = crate::git::commit_id(&root, "HEAD").unwrap();
+        let store = std::sync::Arc::new(
+            crate::git::review::Store::open(&root, crate::git::review::Retention::Persistent)
+                .unwrap(),
+        );
+        let compare = |base| {
+            super::super::snapshot::compare(
+                std::sync::Arc::clone(&store),
+                "offline",
+                base,
+                &head,
+                &super::AtomicBool::default(),
+            )
+            .unwrap()
         };
-        let (_, base) = document(&api, repo, revs, &file, &cancel).unwrap();
-        assert_eq!(base, "merge");
+        let range = compare(Some(&tip));
+        assert_eq!(range.revisions.base, merge);
+        assert_eq!(compare(None).revisions.base, merge);
+        assert_eq!(range.files[0].old_path.as_deref(), Some("old.rs"));
+        assert_eq!(range.files[0].path, "changed.rs");
+        assert_eq!(range.hunks.len(), 1);
+        (root, range)
     }
 
     #[test]
     fn overview_prepares_full_file_while_review_refresh_is_pending() {
-        use super::{Repositories, Request, Response, execute};
+        use super::Repositories;
         use crate::ui::pulls::{Event, State};
         let api = std::sync::Arc::new(Repositories::fixture(OfflineGitHub));
-        let Ok(Response::Commit(changes)) = execute(
-            Some(&api),
-            Request::Compare("org/main".into(), "abc".into(), "def".into()),
-            &std::sync::atomic::AtomicBool::default(),
-        ) else {
-            panic!("missing changes")
-        };
+        let (_dir, changes) = local_comparison();
         let mut state = State::sample();
         state.repo = "org/main".into();
         state.repositories = Some(api);
@@ -1794,17 +1646,11 @@ mod tests {
 
     #[test]
     fn comparison_opens_the_whole_file_with_only_the_edit_marked() {
-        use super::{Repositories, Request, Response, execute};
+        use super::Repositories;
         use crate::diff::LineKind::{Added, Context};
         use crate::ui::pulls::{Event, State};
         let api = std::sync::Arc::new(Repositories::fixture(OfflineGitHub));
-        let Ok(Response::Commit(changes)) = execute(
-            Some(&api),
-            Request::Compare("org/main".into(), "abc".into(), "def".into()),
-            &std::sync::atomic::AtomicBool::default(),
-        ) else {
-            panic!("missing comparison")
-        };
+        let (_dir, changes) = local_comparison();
         let mut state = State::sample();
         state.repo = "org/main".into();
         state.repositories = Some(api);
@@ -1879,14 +1725,20 @@ mod tests {
     #[test]
     fn merged_pr_remains_viewable_after_branch_removal() {
         let api = super::Repositories::fixture(OfflineGitHub);
-        let request = super::Request::Details("org/main".into(), 120, None, None);
+        let (_dir, changes) = local_comparison();
+        let cached = super::CachedDiff {
+            base: "base".into(),
+            head: "tip".into(),
+            changes: std::sync::Arc::new(changes),
+        };
+        let request = super::Request::Details("org/main".into(), 120, Some(cached), None);
         let Ok(super::Response::Details(pull, details)) =
             super::execute(Some(&api), request, &super::AtomicBool::default())
         else {
             panic!("merged PR #120 should still load its details");
         };
         assert_eq!(pull.title, "Annotation stories");
-        assert_eq!(details.changes.files[0].path, "stories.rs");
+        assert_eq!(details.changes.files[0].path, "changed.rs");
     }
 
     #[test]
@@ -1911,15 +1763,21 @@ mod tests {
         assert!(
             matches!(run(list()), Ok(Response::List(_, pulls)) if pulls.len()==1 && pulls[0].number==7)
         );
+        let (_dir, changes) = local_comparison();
+        let cached = super::CachedDiff {
+            base: "base".into(),
+            head: "abc".into(),
+            changes: std::sync::Arc::new(changes),
+        };
         let Ok(Response::Details(pull, details)) =
-            run(Request::Details("org/main".into(), 7, None, None))
+            run(Request::Details("org/main".into(), 7, Some(cached), None))
         else {
             panic!("expected details")
         };
         assert_eq!(pull.title, "Updated");
         assert_eq!(details.comments[0].0, "maya");
         assert_eq!(details.checks[0].1, "SUCCESS");
-        assert_eq!(details.changes.files[1].path, "two");
+        assert_eq!(details.changes.files[0].path, "changed.rs");
         for (head, base, reuse) in [
             ("abc", "base", true),
             ("old", "base", false),
@@ -1930,25 +1788,16 @@ mod tests {
                 base: base.into(),
                 changes: std::sync::Arc::clone(&details.changes),
             };
-            let Ok(Response::Details(_, refreshed)) =
-                run(Request::Details("org/main".into(), 7, Some(cached), None))
-            else {
-                panic!("expected refreshed details")
-            };
-            assert_eq!(
-                std::sync::Arc::ptr_eq(&details.changes, &refreshed.changes),
-                reuse
-            );
+            let refreshed = run(Request::Details("org/main".into(), 7, Some(cached), None));
+            if reuse {
+                let Ok(Response::Details(_, refreshed)) = refreshed else {
+                    panic!("expected cached details")
+                };
+                assert!(std::sync::Arc::ptr_eq(&details.changes, &refreshed.changes));
+            } else {
+                assert!(matches!(refreshed, Err(Failure::NoRemote)));
+            }
         }
-        let Ok(Response::Commit(range)) = run(Request::Compare(
-            "org/main".into(),
-            "abc".into(),
-            "def".into(),
-        )) else {
-            panic!("expected compare")
-        };
-        assert_eq!(range.files[0].path, "changed.rs");
-        assert_eq!(range.hunks.len(), 1);
         assert!(
             matches!(run(Request::Comment("org/main".into(),7,"Hello".into())),Ok(Response::Commented(login,_)) if login=="maya")
         );

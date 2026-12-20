@@ -103,21 +103,6 @@ impl Repositories {
                 .header("Authorization", &auth)
         };
         let response = match operation {
-            Operation::Sources(before, after) => {
-                let (owner, name) = repo.split_once('/').ok_or(Error::Invalid)?;
-                let query = "query($owner:String!, $name:String!, $before:String!, $after:String!, $old:Boolean!, $new:Boolean!) {
-                    repository(owner:$owner, name:$name) {
-                        before:object(expression:$before) @include(if:$old) { ... on Blob { text isBinary isTruncated } }
-                        after:object(expression:$after) @include(if:$new) { ... on Blob { text isBinary isTruncated } }
-                    }
-                }";
-                graphql().send_json(serde_json::json!({
-                    "query": query,
-                    "variables": {"owner":owner,"name":name,
-                        "before":before.unwrap_or_default(),"after":after.unwrap_or_default(),
-                        "old":before.is_some(),"new":after.is_some()}
-                }))
-            }
             Operation::Graph(query, number) | Operation::Branch(query, number, _) => {
                 let branch = match operation {
                     Operation::Branch(_, _, branch) => Some(branch),
@@ -130,14 +115,6 @@ impl Repositories {
                 });
                 graphql().send_json(payload)
             }
-            Operation::Tree(oid) => agent
-                .get(format!("{base}/git/trees/{oid}?recursive=1"))
-                .header("Authorization", auth)
-                .call(),
-            Operation::Files(path, page) => agent
-                .get(format!("{base}/{path}?per_page=100&page={page}"))
-                .header("Authorization", auth)
-                .call(),
             Operation::DeleteBranch {
                 repository_id,
                 branch,
@@ -172,11 +149,6 @@ impl Repositories {
             405 | 409 | 422 => return Err(Error::Denied),
             _ => return Err(Error::Network),
         }
-        let more = response
-            .headers()
-            .get("link")
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(|h| h.contains("rel=\"next\""));
         let data: serde_json::Value = response
             .body_mut()
             .with_config()
@@ -186,7 +158,7 @@ impl Repositories {
         if data.get("errors").is_some() {
             return Err(Error::Restricted);
         }
-        Ok(Page { data, more })
+        Ok(Page { data })
     }
 }
 
@@ -202,9 +174,6 @@ pub(crate) enum MergeMethod {
 pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
     Branch(&'a str, Option<u64>, &'a str),
-    Sources(Option<&'a str>, Option<&'a str>),
-    Tree(&'a str),
-    Files(&'a str, u32),
     DeleteBranch {
         repository_id: &'a str,
         branch: &'a str,
@@ -216,7 +185,6 @@ pub(crate) enum Operation<'a> {
 
 pub(crate) struct Page {
     pub data: serde_json::Value,
-    pub more: bool,
 }
 
 #[cfg(test)]

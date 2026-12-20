@@ -13,6 +13,7 @@ use crate::ui::ScopeDone;
 use crate::ui::ScopeWait;
 
 struct DocumentJob {
+    sources: Option<crate::diff::RevisionText>,
     generation: u64,
     root: std::path::PathBuf,
     path: String,
@@ -30,6 +31,10 @@ impl DocumentJob {
             Center::File { path, lines, .. } => (path, Some(Arc::clone(lines))),
         };
         Some(Self {
+            sources: match &session.center {
+                Center::Diff { parsed, .. } => parsed.sources.clone(),
+                _ => None,
+            },
             generation,
             root: session.root.clone(),
             path: path.clone(),
@@ -77,25 +82,37 @@ fn run_highlight(job: DocumentJob, cancel: &AtomicBool) -> Option<HighlightDone>
             old_side: None,
         });
     }
-    let new_blob = crate::git::show_blob(&job.root, &job.review, &job.path);
-    if cancel.load(Ordering::Relaxed) {
-        return None;
-    }
+    let new_blob = job.sources.as_ref().map_or_else(
+        || {
+            crate::git::document::read_blob(
+                &job.root,
+                &job.review,
+                &job.path,
+                crate::git::review::Retention::Persistent,
+            )
+        },
+        |s| s.new.clone(),
+    );
     let new_side = new_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
-        .and_then(|text| crate::highlight::highlight_source(&job.path, &text))
-        .map(Arc::new);
+        .and_then(|blob| blob.colors(&job.path));
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let old_blob = crate::git::show_blob(&job.root, &job.base, &job.old_path);
-    if cancel.load(Ordering::Relaxed) {
-        return None;
-    }
+    let old_blob = job.sources.as_ref().map_or_else(
+        || {
+            crate::git::document::read_blob(
+                &job.root,
+                &job.base,
+                &job.old_path,
+                crate::git::review::Retention::Persistent,
+            )
+        },
+        |s| s.old.clone(),
+    );
     let old_side = old_blob
         .filter(|_| !cancel.load(Ordering::Relaxed))
-        .and_then(|text| crate::highlight::highlight_source(&job.old_path, &text))
-        .map(Arc::new);
+        .and_then(|blob| blob.colors(&job.old_path));
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -129,23 +146,43 @@ fn run_scopes(job: DocumentJob, cancel: &AtomicBool) -> Option<ScopeDone> {
             },
         });
     }
-    let new_blob = crate::git::show_blob(&job.root, &job.review, &job.path);
+    let new_blob = job.sources.as_ref().map_or_else(
+        || {
+            crate::git::document::read_blob(
+                &job.root,
+                &job.review,
+                &job.path,
+                crate::git::review::Retention::Persistent,
+            )
+        },
+        |s| s.new.clone(),
+    );
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
     let new_scopes = match new_blob.as_deref() {
-        Some(text) => crate::scope_headers::scan_file_with(&job.path, text, cancel)?,
+        Some(blob) => blob.scopes(cancel)?,
         None => Vec::new(),
     };
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    let old_blob = crate::git::show_blob(&job.root, &job.base, &job.old_path);
+    let old_blob = job.sources.as_ref().map_or_else(
+        || {
+            crate::git::document::read_blob(
+                &job.root,
+                &job.base,
+                &job.old_path,
+                crate::git::review::Retention::Persistent,
+            )
+        },
+        |s| s.old.clone(),
+    );
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
     let old_scopes = match old_blob.as_deref() {
-        Some(text) => crate::scope_headers::scan_file_with(&job.old_path, text, cancel)?,
+        Some(blob) => blob.scopes(cancel)?,
         None => Vec::new(),
     };
     if cancel.load(Ordering::Relaxed) {
@@ -377,6 +414,7 @@ mod tests {
 
     fn job(root: &Path, range: DiffRange, file_lines: Option<Arc<[String]>>) -> DocumentJob {
         DocumentJob {
+            sources: None,
             generation: 7,
             root: root.to_path_buf(),
             path: "lib.rs".to_owned(),

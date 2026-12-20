@@ -122,37 +122,68 @@ where
 /// Build a syntax snapshot from a reviewed blob without accessing a checkout.
 pub(super) fn review_tree(
     sources: &BTreeMap<String, String>,
+    retention: crate::git::review::Retention,
     cancel: &AtomicBool,
 ) -> Option<SnapshotIndex> {
     let paths = sources
         .keys()
-        .filter(|p| indexable(Path::new(p)))
+        .filter(|p| {
+            indexable(Path::new(p))
+                && u64::try_from(sources[*p].len()).is_ok_and(|n| n <= MAX_FILE_BYTES)
+        })
         .cloned()
         .collect();
     index_files(
         paths,
         |p| sources.get(p).cloned(),
         ObjectHash::Sha1,
-        None,
+        (retention == crate::git::review::Retention::Persistent)
+            .then(Cache::project)
+            .flatten()
+            .as_ref(),
         &mut SharedFiles::new(),
         cancel,
         &mut |_| {},
     )
 }
 
-pub(super) fn single_file(path: &str, source: &str, cancel: &AtomicBool) -> Option<SnapshotIndex> {
-    if u64::try_from(source.len()).ok()? > MAX_FILE_BYTES || for_path(Path::new(path)).is_none() {
+pub(super) fn single_file(
+    path: &str,
+    blob: &crate::highlight::Blob,
+    cancel: &AtomicBool,
+) -> Option<SnapshotIndex> {
+    let lang = for_path(Path::new(path))?;
+    if u64::try_from(blob.text.len()).ok()? > MAX_FILE_BYTES || cancel.load(Ordering::Relaxed) {
         return None;
     }
-    index_files(
-        vec![path.to_owned()],
-        |_| Some(source.to_owned()),
-        ObjectHash::Sha1,
-        None,
-        &mut SharedFiles::new(),
-        cancel,
-        &mut |_| {},
-    )
+    let cache = (blob.retention == crate::git::review::Retention::Persistent)
+        .then(Cache::project)
+        .flatten();
+    let mut stats = CacheStats::default();
+    let model = load_model(
+        cache.as_ref(),
+        &mut None,
+        lang,
+        &blob.id,
+        &blob.text,
+        &mut stats,
+        Some(blob),
+    )?;
+    let files = vec![Arc::new(IndexedSource {
+        path: path.into(),
+        blob_id: blob.id.clone(),
+        grammar: lang.id().into(),
+        model,
+        source: blob.text.clone(),
+    })];
+    let tree = load_tree(cache.as_ref(), &files, &mut stats, cancel);
+    Some(SnapshotIndex {
+        files,
+        tree,
+        manifests: BTreeMap::new(),
+        files_skipped: 0,
+        truncated: false,
+    })
 }
 
 fn index_files(
@@ -200,7 +231,7 @@ fn index_files(
                     files.push(Arc::clone(file));
                     stats.hits += 1;
                 } else if let Some(model) =
-                    load_model(cache, &mut parser, lang, &id, &source, &mut stats)
+                    load_model(cache, &mut parser, lang, &id, &source, &mut stats, None)
                 {
                     let file = Arc::new(IndexedSource {
                         path,
@@ -307,6 +338,7 @@ fn load_model(
     blob_id: &str,
     source: &str,
     stats: &mut CacheStats,
+    blob: Option<&crate::highlight::Blob>,
 ) -> Option<PackedFile> {
     let grammar = lang.id();
     if let Some(cache) = cache
@@ -317,7 +349,12 @@ fn load_model(
         stats.hits += 1;
         return Some(model);
     }
-    let model = process(parser, lang, source)?;
+    let shared = cache.and_then(|_| crate::highlight::Blob::existing(blob_id, grammar));
+    let model = if let Some(tree) = blob.or(shared.as_deref()).and_then(|b| b.tree(lang)) {
+        publish(reviewable_model::extract::extract_tree(tree, lang, source).file)
+    } else {
+        process(parser, lang, source)?
+    };
     if let Some(cache) = cache {
         stats.write(
             &cache

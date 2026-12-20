@@ -367,16 +367,22 @@ impl SymbolIndex {
     pub(crate) fn reviewed_tree(
         sources: &std::collections::BTreeMap<String, String>,
         oid: &str,
+        retention: crate::git::review::Retention,
         cancel: &AtomicBool,
     ) -> Self {
         let mut index = Self::default();
-        if let Some(snapshot) = index_files::review_tree(sources, cancel) {
+        if let Some(snapshot) = index_files::review_tree(sources, retention, cancel) {
             index.project_cancellable(Some(oid), snapshot, cancel, &mut |_| {});
         }
         index
     }
 
-    pub(crate) fn reviewed_file(path: &str, source: &str, oid: &str, cancel: &AtomicBool) -> Self {
+    pub(crate) fn reviewed_file(
+        path: &str,
+        source: &crate::highlight::Blob,
+        oid: &str,
+        cancel: &AtomicBool,
+    ) -> Self {
         let mut index = Self::default();
         if let Some(snapshot) = index_files::single_file(path, source, cancel) {
             index.project_cancellable(Some(oid), snapshot, cancel, &mut |_| {});

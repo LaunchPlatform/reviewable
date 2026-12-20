@@ -372,9 +372,6 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
             }
             CommitSelection::None => {}
         }
-        if c.compare_limit {
-            ui.weak("GitHub shows at most 300 files per comparison.");
-        }
     }
     // A binary or rename-only file sits between hunks. Stepping back
     // should still reach the last hunk of the preceding file.
@@ -1488,6 +1485,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         pending_file(ui, &view.path, s.started.filter(|_| s.worker.is_some()));
         if let Some(Failure::Message(msg)) = &s.error {
             ui.weak(msg);
+            return ui.button("Retry").clicked().then_some(Event::RetryReview);
         }
         return None;
     }
@@ -1498,6 +1496,9 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         let back = ui.button("Back to commits").clicked();
         if let Some(Failure::Message(msg)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, msg);
+            if ui.button("Retry").clicked() {
+                return Some(Event::RetryReview);
+            }
         } else if s.worker.is_some() {
             if s.progress_visible() {
                 crate::ui::progress::paint_spinner(ui, 14.);
@@ -1512,6 +1513,9 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
     ui.add_enabled_ui(!s.writing, |ui| {
         if let Some(Failure::Message(message)) = &s.error {
             ui.colored_label(ui.visuals().error_fg_color, message);
+            if s.details.is_none() && ui.button("Retry").clicked() {
+                event = Some(Event::RetryReview);
+            }
         }
         ScrollArea::vertical()
             // The tab scopes this ID. Starting a worker must not reset the viewport.

@@ -105,6 +105,11 @@ struct ValueUse {
 /// Parses `src` with `parser` and extracts symbols and references using `lang`.
 pub fn extract_with(parser: &mut Parser, lang: &dyn Language, src: &str) -> Option<Extracted> {
     let tree = parser.parse(src, None)?;
+    Some(extract_tree(&tree, lang, src))
+}
+
+/// Extract from a tree parsed with this grammar and the exact same source bytes.
+pub fn extract_tree(tree: &tree_sitter::Tree, lang: &dyn Language, src: &str) -> Extracted {
     let mut ctx = Ctx {
         lang,
         src,
@@ -138,11 +143,11 @@ pub fn extract_with(parser: &mut Parser, lang: &dyn Language, src: &str) -> Opti
         src,
         ..
     } = ctx;
-    Some(Extracted {
+    Extracted {
         file: finish(strings, symbols, sites, src, field_spans, method_spans),
         unhandled,
         truncated,
-    })
+    }
 }
 
 fn resolve_value_paths(ctx: &mut Ctx<'_>) {

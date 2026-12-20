@@ -79,27 +79,32 @@ impl State {
             self.context = Context::default();
             return;
         };
+        let Some(store) = self
+            .changes()
+            .filter(|c| c.revisions.head == id)
+            .and_then(|c| c.revisions.store.clone())
+        else {
+            return;
+        };
         if !self
             .context
             .key
             .as_ref()
             .is_some_and(|(a, b)| *a == n && b == id)
         {
-            let Some(api) = self.repositories.clone() else {
-                return;
-            };
             let oid = id.to_owned();
-            let repo = self.repo.clone();
-            let dir = root.to_owned();
+            let dir = Arc::clone(&store);
             self.context = Context {
                 key: Some((n, oid.clone())),
                 started: Some(std::time::Instant::now()),
                 ..Default::default()
             };
             ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
-            match Worker::start("review-tree", ctx.clone(), move |cancel| {
-                tree::load(&api, &repo, &oid, &dir, cancel)
-            }) {
+            match Worker::queued(
+                crate::ui::worker::Priority::Project,
+                ctx.clone(),
+                move |cancel| tree::load(&oid, &dir.root, cancel),
+            ) {
                 Ok(w) => self.context.loader = Some(w),
                 Err(_) => self.context.error = Some("Could not start the review tree worker."),
             }
@@ -116,11 +121,19 @@ impl State {
                     let tree = Arc::new(tree);
                     self.context.tree = Some(Arc::clone(&tree));
                     let oid = self.reviewed_oid().unwrap_or_default().to_owned();
-                    self.context.indexing =
-                        Worker::start("review-index", ctx.clone(), move |cancel| {
-                            Arc::new(SymbolIndex::reviewed_tree(&tree.sources, &oid, cancel))
-                        })
-                        .ok();
+                    self.context.indexing = Worker::queued(
+                        crate::ui::worker::Priority::Project,
+                        ctx.clone(),
+                        move |cancel| {
+                            Arc::new(SymbolIndex::reviewed_tree(
+                                &tree.sources,
+                                &oid,
+                                store.retention(),
+                                cancel,
+                            ))
+                        },
+                    )
+                    .ok();
                 }
             }
         }
@@ -155,18 +168,29 @@ impl State {
                 return;
             };
             let path = target.path.clone();
-            self.browser.worker = Worker::start("review-file", ctx.clone(), move |cancel| {
-                let text = tree.sources.get(&path)?;
-                let diff = crate::git::full_file_diff(Some(text), Some(text)).ok()?;
-                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                    return None;
-                }
-                Some(Center::diff(
-                    path,
-                    crate::diff::parse_unified(&diff),
-                    super::DiffOrigin::GitHub,
-                ))
-            })
+            let retention = if self.approved_once {
+                crate::git::review::Retention::Session
+            } else {
+                crate::git::review::Retention::Persistent
+            };
+            self.browser.worker = Worker::queued(
+                crate::ui::worker::Priority::Visible,
+                ctx.clone(),
+                move |cancel| {
+                    let text = tree.sources.get(&path)?;
+                    let diff = crate::git::full_file_diff(Some(text), Some(text)).ok()?;
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        return None;
+                    }
+                    let blob = crate::highlight::Blob::new(&path, text.clone(), retention);
+                    let mut parsed = crate::diff::parse_unified(&diff);
+                    parsed.sources = Some(crate::diff::RevisionText {
+                        new: Some(Arc::clone(&blob)),
+                        old: Some(blob),
+                    });
+                    Some(Center::diff(path, parsed, super::DiffOrigin::GitHub))
+                },
+            )
             .ok();
             if self.browser.worker.is_none() {
                 self.browser.error = Some("Could not start the file worker.");
@@ -187,54 +211,30 @@ impl State {
 mod tests {
     use super::*;
     use crate::ui::pulls::{Event, NavKey};
-    use serde_json::json;
-    const HEAD: &str = "1111111111111111111111111111111111111111";
-    struct Review;
-    impl ureq::middleware::Middleware for Review {
-        fn handle(
-            &self,
-            req: ureq::http::Request<ureq::SendBody<'_>>,
-            _: ureq::middleware::MiddlewareNext<'_>,
-        ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
-            let reply = reply(req);
-            Ok(ureq::http::Response::builder()
-                .body(ureq::Body::builder().data(reply.to_string()))
-                .unwrap())
-        }
-    }
-
-    fn reply(req: ureq::http::Request<ureq::SendBody<'_>>) -> serde_json::Value {
-        if req.uri().path() == "/graphql" {
-            let payload: serde_json::Value =
-                serde_json::from_reader(req.into_body().into_reader()).unwrap();
-            assert!(
-                payload["query"]
-                    .as_str()
-                    .unwrap()
-                    .contains("b1:object(oid:")
-            );
-            json!({"data":{"repository":{
-                "b0":{"isTruncated":false,"text":"pub fn remote_only() {}\n"},
-                "b1":{"isTruncated":false,"text":"mod helper;\nfn main(){ helper::remote_only(); }\n"}
-            }}})
-        } else {
-            assert_eq!(
-                req.uri().path(),
-                format!("/repos/org/main/git/trees/{HEAD}")
-            );
-            assert_eq!(req.uri().query(), Some("recursive=1"));
-            json!({"truncated":false,"tree":[
-                {"mode":"100644","path":"src/helper.rs","sha":"2".repeat(40),"size":24},
-                {"mode":"100755","path":"src/main.rs","sha":"3".repeat(40),"size":45},
-                {"mode":"120000","path":"link","sha":"4".repeat(40),"size":3}
-            ]})
-        }
-    }
     fn ready() -> State {
+        use crate::test_support::{TempDir, git};
+        let root = TempDir::with_files(
+            "review-context",
+            &[
+                ("src/helper.rs", "pub fn remote_only() {}\n"),
+                (
+                    "src/main.rs",
+                    "mod helper;\nfn main(){ helper::remote_only(); }\n",
+                ),
+            ],
+        );
+        git(&root, &["init"]);
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "sources"]);
         let mut state = State::sample();
-        state.list[0].head = HEAD.into();
+        state.list[0].head = crate::git::commit_id(&root, "HEAD").unwrap();
+        let rev = &mut Arc::make_mut(&mut state.details.as_mut().unwrap().changes).revisions;
+        rev.head.clone_from(&state.list[0].head);
+        rev.store = Some(Arc::new(
+            crate::git::review::Store::open(&root, crate::git::review::Retention::Persistent)
+                .unwrap(),
+        ));
         state.repo = "org/main".into();
-        state.repositories = Some(Arc::new(crate::github::Repositories::fixture(Review)));
         let ctx = egui::Context::default();
         for _ in 0..400 {
             state.poll_context(
@@ -279,7 +279,7 @@ mod tests {
             .unwrap()
             .symbol_at("src/helper.rs", 1, "remote_only")
             .unwrap();
-        assert!(symbol.address.contains(HEAD));
+        assert!(symbol.address.contains(&state.list[0].head));
         state.commit = Some((
             CommitSelection::Pair {
                 base_oid: "bbb".into(),
@@ -306,9 +306,10 @@ mod tests {
             "checkout",
         ));
         app.pulls = ready();
+        let head = app.pulls.list[0].head.clone();
         app.apply(Cmd::PullRequest(Event::File(0)));
         app.apply(Cmd::SideTab(SideTab::Git));
-        assert_eq!(app.pulls.reviewed_oid(), Some(HEAD));
+        assert_eq!(app.pulls.reviewed_oid(), Some(head.as_str()));
         app.apply(Cmd::SideTab(SideTab::Files));
         app.apply(Cmd::File {
             path: "src/helper.rs".into(),
@@ -316,11 +317,11 @@ mod tests {
         });
         let view = &app.tabs.active().view;
         assert!(view.address.contains("/pull/248/tree/"));
-        assert_eq!(view.review, HEAD);
+        assert_eq!(view.review, head);
         app.apply(Cmd::PullRequest(Event::LeaveReview));
         assert!(app.tabs.active().view.pull.is_none());
         app.apply(Cmd::Back);
-        assert_eq!(app.tabs.active().view.review, HEAD);
+        assert_eq!(app.tabs.active().view.review, head);
     }
 
     #[test]
@@ -338,7 +339,7 @@ mod tests {
         assert!(
             visit
                 .address
-                .ends_with(&format!("/tree/{HEAD}/src/main.rs#L2"))
+                .ends_with(&format!("/tree/{}/src/main.rs#L2", state.list[0].head))
         );
         assert_eq!(state.zen(NavKey::H), Some(Event::Back));
         assert_eq!(state.zen(NavKey::J), None);
