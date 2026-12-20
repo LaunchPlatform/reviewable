@@ -241,15 +241,29 @@ impl SymbolIndex {
         Some(self.list_for(index))
     }
 
+    fn reference_records(&self, symbol_index: usize) -> &[StoredRef] {
+        self.ref_sites.get(symbol_index).map_or(&[], Vec::as_slice)
+    }
+
+    /// The same resolved sites as References, before preview generation and truncation.
+    /// Rebuild appends in file order, so painting need only visit the open file.
+    pub(super) fn reference_site_ids(
+        &self,
+        symbol_index: usize,
+        file_index: usize,
+    ) -> impl Iterator<Item = usize> {
+        let records = self.reference_records(symbol_index);
+        let first = records.partition_point(|record| crate::idx(record.file_id) < file_index);
+        records[first..]
+            .iter()
+            .take_while(move |record| crate::idx(record.file_id) == file_index)
+            .map(|record| crate::idx(record.site_id))
+    }
+
     fn list_for(&self, symbol_index: usize) -> ReferenceList {
         let symbol = &self.symbols[symbol_index];
         let mut sites = Vec::new();
-        let empty: &[StoredRef] = &[];
-        let records = self
-            .ref_sites
-            .get(symbol_index)
-            .map_or(empty, Vec::as_slice);
-        for record in records {
+        for record in self.reference_records(symbol_index) {
             if let Some(site) = self.site_row(record, symbol) {
                 sites.push(site);
             }
@@ -978,6 +992,10 @@ fn callback(f: fn()) { f(); }
         );
         let text = index.line_text("other.rs", 1).unwrap();
         let column = u32::try_from(text.find("LIMIT").unwrap()).unwrap();
+        let marks = index.occurrence_marks("other.rs", 1, column, "LIMIT");
+        assert_eq!(marks, index.marks_for_address("other.rs", &list.address));
+        assert_eq!(marks.len(), 1);
+        assert_eq!(&text[marks[0].start..marks[0].end], "LIMIT");
         assert!(index.offers_references(
             "LIMIT",
             "other.rs",
@@ -985,6 +1003,27 @@ fn callback(f: fn()) { f(); }
             Some(column),
             NameRole::Value
         ));
+    }
+
+    #[test]
+    fn marks_include_imports_and_reads_beyond_the_reference_list_cap() {
+        let temp = TempDir::new("uncapped-marks");
+        temp.write("lib.rs", "pub const LIMIT: u8 = 1;");
+        let reads = "    let _ = LIMIT;\n".repeat(super::REFERENCE_CAP);
+        let path = "other.rs";
+        temp.write(path, &format!("use crate::LIMIT;\nfn read() {{\n{reads}}}"));
+        let index = index_repo(&temp);
+        let ReferenceLookup::Ready(list) = at(&index, "lib.rs", "LIMIT", NameRole::Value) else {
+            panic!("expected LIMIT references");
+        };
+        assert_eq!(list.omitted, 1);
+        let marks = index.marks_for_address(path, &list.address);
+        assert_eq!(marks.len(), super::REFERENCE_CAP + 1);
+        assert_eq!(marks[0].line, 1);
+        assert_eq!(
+            marks.last().unwrap().line,
+            u32::try_from(super::REFERENCE_CAP).unwrap() + 2
+        );
     }
 
     #[test]
@@ -999,6 +1038,7 @@ fn callback(f: fn()) { f(); }
             let ReferenceLookup::Ready(list) = list else {
                 panic!("{path} {list:?}");
             };
+            assert_eq!(index.marks_for_address("c.rs", &list.address), Vec::new());
             assert!(
                 list.sites.iter().all(|site| site.path != "c.rs"),
                 "{path} {:?}",
@@ -1151,6 +1191,24 @@ fn alias() { use crate::ui::E as Other; let _ = Other::A; }
         };
         assert_eq!(type_lines(&imported), [2, 6, 9]);
         assert_eq!(type_lines(&local), [5, 7]);
+
+        let path = "src/jobs.rs";
+        let alias = index.line_text(path, 9).unwrap();
+        let column = u32::try_from(alias.rfind("Other").unwrap()).unwrap();
+        let marks = index.occurrence_marks(path, 9, column, "Other");
+        assert_eq!(marks, index.marks_for_address(path, &imported.address));
+        assert_eq!(
+            marks
+                .iter()
+                .map(|m| (m.line, m.start, m.end))
+                .collect::<Vec<_>>(),
+            imported
+                .sites
+                .iter()
+                .filter(|s| s.path == path)
+                .map(|s| (s.line, s.start, s.end))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

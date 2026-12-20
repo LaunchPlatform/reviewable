@@ -3295,3 +3295,47 @@ fn swift_queries_keep_a_later_file_when_an_earlier_file_fills_the_cap() {
         "a later Swift file must still be queried after an earlier file fills the call cap"
     );
 }
+
+#[test]
+fn retention_marks_cover_the_cross_file_type_and_variant_qualifier() {
+    let temp = temp_dir();
+    temp.write("src/lib.rs", "mod git; mod symbols;");
+    temp.write("src/git/mod.rs", "pub mod review;");
+    temp.write("src/git/review.rs", "pub enum Retention { Persistent }");
+    temp.write("src/symbols/mod.rs", "mod index_files;");
+    let path = "src/symbols/index_files.rs";
+    let source = "\
+fn review_tree(
+    retention: crate::git::review::Retention,
+) {
+    let _ = retention == crate::git::review::Retention::Persistent;
+    let _ = \"Retention\";
+    // Retention
+}
+";
+    temp.write(path, source);
+    let index = index_repo(&temp);
+    let expected = [2, 4].map(|line| {
+        let start = line_text(source, line).find("Retention").unwrap();
+        super::SymbolMark {
+            line,
+            start,
+            end: start + "Retention".len(),
+        }
+    });
+    for mark in expected {
+        let column = u32::try_from(mark.start).unwrap();
+        let address = index
+            .symbol_address(path, mark.line, column, "Retention")
+            .unwrap();
+        assert_eq!(
+            index.symbol_by_address(&address).unwrap().path,
+            "src/git/review.rs"
+        );
+        assert_eq!(
+            index.occurrence_marks(path, mark.line, column, "Retention"),
+            expected
+        );
+        assert_eq!(index.marks_for_address(path, &address), expected);
+    }
+}
