@@ -18,6 +18,7 @@ use super::AnalysisQuery;
 use super::SemanticLink;
 
 mod image;
+mod profile;
 mod runtime;
 pub(crate) use image::edit;
 pub(crate) use runtime::installation_hint;
@@ -92,7 +93,10 @@ impl Runtime {
             "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin",
         );
         #[cfg(windows)]
-        cmd.env("PATH", r"C:\Windows\System32;C:\Windows");
+        cmd.env(
+            "PATH",
+            r"C:\Windows\System32;C:\Windows;C:\Windows\System32\OpenSSH",
+        );
         for key in [
             "HOME",
             "USER",
@@ -134,18 +138,7 @@ impl Runtime {
             cmd.arg("--read-only-tmpfs=false");
         }
         let mut seccomp = std::ffi::OsString::from("--security-opt=seccomp=");
-        // Docker reads and serializes the JSON on the client. Keep Windows
-        // drive letters, UNC prefixes and user names out of the option.
-        // Podman needs the full path for its machine path translation.
-        if self.engine == Engine::Docker
-            && let Some(dir) = profile.parent().filter(|p| !p.as_os_str().is_empty())
-            && let Some(name) = profile.file_name()
-        {
-            cmd.current_dir(dir);
-            seccomp.push(name);
-        } else {
-            seccomp.push(profile);
-        }
+        seccomp.push(profile);
         cmd.arg(seccomp).args([
             "--interactive",
             "--pull=never",
@@ -184,13 +177,30 @@ fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
         .filter(|line| !line.trim_start().starts_with("warning:"))
         .collect::<Vec<_>>()
         .join("\n");
+    if text.contains("opening seccomp profile") {
+        return Some(
+            if text.contains("defaultaction") || text.contains("file name too long") {
+                "The engine treated inline seccomp JSON as a filename. Check which engine serves the Docker endpoint."
+            } else if text.contains("error response from daemon") {
+                "The container engine could not read the seccomp profile."
+            } else if text.contains("access is denied") || text.contains("permission denied") {
+                "The Docker CLI was denied read access to the local seccomp profile."
+            } else if text.contains("cannot find")
+                || text.contains("no such file")
+                || text.contains("not found")
+            {
+                "The Docker CLI could not read the local seccomp profile. File or directory not found."
+            } else {
+                "The Docker CLI could not read the local seccomp profile."
+            },
+        );
+    }
     [
         (
             "missing process isolation",
             "Worker refused to read sources. Verify cgroup v2 CPU, memory and PID limits, seccomp and no-new-privileges.",
         ),
         ("swift compilation database too large", "Swift snapshot exceeds the compilation database limit. Try a smaller project."),
-        ("seccomp.json", "The runtime could not use the temporary seccomp.json. Check that Podman Machine can read the Windows temporary directory."),
         ("memory.swap.max", "The Linux runtime cannot apply the required memory and swap limit."),
         ("cpu.max", "The Linux runtime cannot apply the CPU quota. Check cgroup v2 delegation."),
         ("pids.max", "The Linux runtime cannot apply the process limit. Check cgroup v2 delegation."),
@@ -198,7 +208,6 @@ fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
         ("setrlimit", "The runtime could not set the worker's file or core limits."),
         ("failed to mount", "The runtime could not mount the required worker filesystems."),
         ("executable file not found", "Worker executable missing. Check your custom Containerfile and image entrypoint."),
-        ("opening seccomp profile", "The CLI could not read the temporary seccomp file."),
         ("compacting json for seccomp", "Docker could not parse the seccomp profile JSON."),
         ("seccomp is not enabled", "The Linux engine needs kernel seccomp support."),
         ("seccomp is not supported", "The selected engine lacks seccomp support."),
@@ -398,8 +407,8 @@ fn analyze(
     validated(&bytes, files, queries).ok_or("Container engine returned invalid analysis results.")
 }
 
-// None permits one alternate container engine only after confirmed pre-start
-// failure and successful removal. Never replay a running or exited worker.
+// None permits an alternate engine only before creation or after a confirmed
+// pre-start failure and successful removal. Never replay a running or exited worker.
 fn launch(
     runtime: &Runtime,
     kind: super::AnalyzerKind,
@@ -408,18 +417,28 @@ fn launch(
     log: &dyn Fn(&str),
 ) -> Result<Option<Vec<u8>>, &'static str> {
     let image = image::ensure(runtime, kind, cancel, log)?;
-    let temp = tempfile::tempdir().map_err(|_| "Cannot create seccomp directory.")?;
-    let profile = temp.path().join("seccomp.json");
-    std::fs::write(
-        &profile,
-        include_bytes!("../../packaging/analysis/seccomp.json"),
-    )
-    .map_err(|_| "Cannot install seccomp profile.")?;
+    profile::with_profile(runtime, log, |profile| {
+        run_worker(runtime, &image, profile, kind, input, cancel, log)
+    })
+}
+
+fn run_worker(
+    runtime: &Runtime,
+    image: &str,
+    profile: &std::path::Path,
+    kind: super::AnalyzerKind,
+    input: Vec<u8>,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> Result<Option<Vec<u8>>, &'static str> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Analysis cancelled.");
+    }
     log("Creating read-only worker with seccomp, resource limits and no network.");
     // Finish creation even on cancellation so we get the ID for cleanup.
     let cleanup = AtomicBool::new(false);
     let id = exchange(
-        &mut runtime.create(&image, &profile),
+        &mut runtime.create(image, profile),
         Vec::new(),
         128,
         30,
@@ -625,7 +644,7 @@ mod tests {
     }
 
     #[test]
-    fn docker_reads_the_profile_by_filename_from_a_private_directory() {
+    fn docker_profile_survives_a_changed_working_directory() {
         let runtime = Runtime {
             engine: Engine::Docker,
             binary: std::env::current_exe().unwrap(),
@@ -636,12 +655,18 @@ mod tests {
             .tempdir()
             .unwrap();
         let profile = dir.path().join("seccomp.json");
-        let cmd = runtime.create("sha256:fixture", &profile);
-        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
-        assert!(
-            cmd.get_args()
-                .any(|arg| arg == "--security-opt=seccomp=seccomp.json")
-        );
+        std::fs::write(&profile, b"trusted profile").unwrap();
+        let mut cmd = runtime.create("sha256:fixture", &profile);
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("seccomp.json"), b"wrong profile").unwrap();
+        cmd.current_dir(other.path());
+        let arg = cmd
+            .get_args()
+            .filter_map(|arg| arg.to_str())
+            .find_map(|arg| arg.strip_prefix("--security-opt=seccomp="))
+            .unwrap();
+        let opened = cmd.get_current_dir().unwrap().join(arg);
+        assert_eq!(std::fs::read(opened).unwrap(), b"trusted profile");
     }
 
     #[test]
@@ -696,6 +721,20 @@ mod tests {
         assert!(
             log.contains("125") && log.contains("OCI runtime") && !log.contains("private-path"),
             "{log}"
+        );
+    }
+
+    #[test]
+    fn docker_profile_error_distinguishes_local_read_from_server_reinterpretation() {
+        let local = diagnostic(br"opening seccomp profile (C:\private\seccomp.json) failed: The system cannot find the file specified.").unwrap();
+        assert!(
+            local.contains("Docker CLI") && !local.contains("private"),
+            "{local}"
+        );
+        let server = diagnostic(br#"Error response from daemon: opening seccomp profile ({"defaultAction":"SCMP_ACT_ERRNO"}): file name too long"#).unwrap();
+        assert!(
+            server.contains("inline") && !server.contains("defaultAction"),
+            "{server}"
         );
     }
 

@@ -129,6 +129,41 @@ pub(crate) fn installation_hint() -> Option<&'static str> {
     .then_some(INSTALL)
 }
 
+const SERVER_FORMAT: &str = "{{.Server.Os}}|{{range .Server.Components}}{{.Name}}|{{end}}";
+
+fn docker_server(data: &[u8], log: &dyn Fn(&str)) -> bool {
+    let reply = String::from_utf8_lossy(data);
+    let mut fields = reply.trim().split('|');
+    if fields.next() != Some("linux") {
+        log("Docker must be running Linux containers.");
+        return false;
+    }
+    if fields.clone().any(|name| name == "Podman Engine") {
+        log(
+            "This Docker endpoint is served by Podman. Use the native rootless Podman connection or start Docker Desktop's Linux engine.",
+        );
+        return false;
+    }
+    if !fields.any(|name| name == "Engine") {
+        log("Cannot confirm a Docker Engine behind this endpoint. Skipping it.");
+        return false;
+    }
+    true
+}
+
+fn ready(runtime: &Runtime, cancel: &AtomicBool, log: &dyn Fn(&str)) -> bool {
+    let args = match runtime.engine {
+        Engine::Podman => ["info", "--format", "{{.Host.Security.Rootless}}"],
+        Engine::Docker => ["version", "--format", SERVER_FORMAT],
+    };
+    exchange(runtime.command().args(args), vec![], 4096, 8, cancel, log).is_some_and(|reply| {
+        match runtime.engine {
+            Engine::Podman => String::from_utf8_lossy(&reply).trim() == "true",
+            Engine::Docker => docker_server(&reply, log),
+        }
+    })
+}
+
 pub(super) fn discover(
     first: Engine,
     cancel: &AtomicBool,
@@ -156,21 +191,11 @@ pub(super) fn discover(
                 if runtime.endpoint.starts_with("npipe:") {
                     log(&format!("Checking Docker endpoint {}", runtime.endpoint));
                 }
-                let (format, expected, name) = if engine == Engine::Podman {
-                    ("{{.Host.Security.Rootless}}", "true", "rootless Podman")
-                } else {
-                    ("{{.OSType}}", "linux", "Docker (Linux containers)")
+                let name = match engine {
+                    Engine::Podman => "rootless Podman",
+                    Engine::Docker => "Docker (Linux containers)",
                 };
-                if exchange(
-                    runtime.command().args(["info", "--format", format]),
-                    vec![],
-                    128,
-                    8,
-                    cancel,
-                    log,
-                )
-                .is_some_and(|b| String::from_utf8_lossy(&b).trim() == expected)
-                {
+                if ready(&runtime, cancel, log) {
                     log(&format!("Selected {name} at {}", binary.display()));
                     return Ok(runtime);
                 }
@@ -191,6 +216,19 @@ pub(super) fn discover(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_pipe_requires_linux_docker_and_rejects_podman_compatibility_api() {
+        assert!(docker_server(b"linux|Engine|containerd|runc|\r\n", &|_| {}));
+        for response in [
+            "linux|Podman Engine|Conmon|",
+            "linux|Podman Engine|Engine|",
+            "linux",
+            "windows|Engine|",
+        ] {
+            assert!(!docker_server(response.as_bytes(), &|_| {}));
+        }
+    }
+
     #[test]
     fn windows_prefers_dedicated_linux_engine_and_local_podman_machine() {
         assert_eq!(windows_endpoints(Engine::Podman), [MACHINE]);
