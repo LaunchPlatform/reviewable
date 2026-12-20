@@ -560,11 +560,13 @@ struct TypeBinding {
     at: u32,
     scope: std::ops::Range<u32>,
     target: TypeTarget,
+    shadows_module: bool,
 }
 
 enum TypeTarget {
     Declaration(u32),
     Import(Vec<Seg>),
+    GroupedImport,
 }
 
 #[derive(Default)]
@@ -624,7 +626,9 @@ fn build_modules(
     };
     let mut mods = Vec::new();
     let mut claimed = HashSet::new();
-    for root_file in crate_roots(manifests, &present) {
+    let roots = crate_roots(manifests, &present);
+    let mut root_ids = HashMap::new();
+    for root_file in roots.files {
         if !claimed.insert(root_file.clone()) {
             continue;
         }
@@ -632,6 +636,7 @@ fn build_modules(
             continue;
         };
         let id = mods.len();
+        root_ids.insert(root_file.clone(), id);
         mods.push(Mod {
             parent: None,
             children: BTreeMap::new(),
@@ -707,8 +712,13 @@ fn build_modules(
         }
         tests.insert(path.clone(), info.tests.iter().copied().collect());
     }
+    let libraries = roots
+        .libraries
+        .into_iter()
+        .filter_map(|(bin, (name, lib))| Some((*root_ids.get(&bin)?, (name, *root_ids.get(&lib)?))))
+        .collect();
     Built {
-        module_calls: module_calls(index, &mods, &infos, cancel),
+        module_calls: module_calls(index, &mods, &infos, &libraries, cancel),
         symbols,
         spans,
         queries,
@@ -807,6 +817,7 @@ fn module_calls(
     index: &super::SymbolIndex,
     mods: &[Mod],
     infos: &BTreeMap<String, FileInfo>,
+    libraries: &HashMap<usize, (String, usize)>,
     cancel: &AtomicBool,
 ) -> Vec<(usize, Option<usize>)> {
     use reviewable_model::model::{CALL_SCOPED, KIND_FN, KIND_MOD};
@@ -848,27 +859,35 @@ fn module_calls(
             let Some((name, prefix)) = raw.segments.split_last() else {
                 continue;
             };
-            if prefix.is_empty() {
+            let Some((first, rest)) = prefix.split_first() else {
                 continue;
-            }
+            };
             let Some(&slot) = sites.get(&(raw.file.as_str(), name.start)) else {
                 continue;
             };
             let Some(start) = module_at(mods, &raw.file, raw.at) else {
                 continue;
             };
-            let Some(module) = prefix
-                .iter()
-                .try_fold(start, |cursor, seg| step_module(mods, cursor, seg))
-            else {
+            let local = step_module(mods, start, first);
+            let library = libraries
+                .get(&crate_of(mods, start))
+                .filter(|(name, _)| matches!(first.kind, SegKind::Name) && first.name == *name)
+                .map(|(_, root)| *root);
+            // A leading :: selects the extern crate even under a local alias.
+            let absolute = raw.at < first.start && library.is_some();
+            let first_module = if absolute { library } else { local.or(library) };
+            let Some(module) = first_module.and_then(|root| {
+                rest.iter()
+                    .try_fold(root, |cursor, seg| step_module(mods, cursor, seg))
+            }) else {
                 continue;
             };
-            // A block-local import can hide a child module of the same name.
-            if let Some(first) = prefix.first()
+            // Never jump through a shadowed name when its binding is unresolved.
+            if !absolute
                 && matches!(first.kind, SegKind::Name)
                 && info.bindings.get(&first.name).is_some_and(|bindings| {
                     bindings.iter().any(|binding| {
-                        matches!(binding.target, TypeTarget::Import(_))
+                        (local.is_none() || binding.shadows_module)
                             && binding.scope.contains(&raw.at)
                             && module_at(mods, &raw.file, binding.at) == Some(start)
                     })
@@ -1120,6 +1139,7 @@ fn decl_from(item: Node<'_>, src: &str) -> Decl {
 }
 
 fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
+    let mut item = node;
     let (name, target) = match node.kind() {
         "enum_item" | "struct_item" | "union_item" | "type_item" | "mod_item" | "trait_item" => {
             let name = node.child_by_field_name("name")?;
@@ -1127,6 +1147,20 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
                 node_text(src, name).to_owned(),
                 TypeTarget::Declaration(node_start(name)),
             )
+        }
+        "use_as_clause" | "identifier" | "scoped_identifier"
+            if node.parent()?.kind() == "use_list" =>
+        {
+            // Keep just the exposed name. Rebuilding a shared prefix for
+            // every leaf of a large group would duplicate the whole path.
+            let name = node
+                .child_by_field_name("alias")
+                .or_else(|| node.child_by_field_name("name"))
+                .unwrap_or(node);
+            while item.kind() != "use_declaration" {
+                item = item.parent()?;
+            }
+            (node_text(src, name).to_owned(), TypeTarget::GroupedImport)
         }
         "use_declaration" => {
             let arg = node.child_by_field_name("argument")?;
@@ -1145,11 +1179,12 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
         }
         _ => return None,
     };
-    let parent = node.parent()?;
+    let parent = item.parent()?;
     Some((
         name,
         TypeBinding {
-            at: node_start(node),
+            shadows_module: item.kind() == "use_declaration" || parent.kind() == "block",
+            at: node_start(item),
             scope: node_start(parent)..node_end(parent),
             target,
         },
@@ -1465,6 +1500,7 @@ impl<'a> EnumPaths<'a> {
                 return None;
             }
             match &nearest.target {
+                TypeTarget::GroupedImport => return None,
                 TypeTarget::Declaration(byte) => {
                     *self.declarations.get(&(raw.file.as_str(), *byte))?
                 }
@@ -1750,128 +1786,111 @@ fn child_dir(file: &str, kind: ModuleFileKind) -> String {
     join_rel(&parent, stem)
 }
 
-fn crate_roots(manifests: &BTreeMap<String, String>, present: &BTreeSet<String>) -> Vec<String> {
-    let mut roots = Vec::new();
-    let mut seen = HashSet::new();
-    for (package, manifest) in manifests {
-        for rel in roots_of_package(package, manifest, present) {
-            if seen.insert(rel.clone()) {
-                roots.push(rel);
-            }
+#[derive(Default)]
+struct CrateRoots {
+    files: BTreeSet<String>,
+    // Binary root -> (extern crate name, library root) within one package.
+    libraries: HashMap<String, (String, String)>,
+}
+
+fn crate_roots(manifests: &BTreeMap<String, String>, present: &BTreeSet<String>) -> CrateRoots {
+    let mut roots = CrateRoots::default();
+    for (dir, manifest) in manifests {
+        if let Ok(doc) = toml_edit::Document::parse(manifest) {
+            roots.add_package(dir, doc.as_table(), present);
+        } else {
+            // Keep local navigation usable during an incomplete manifest edit.
+            roots.add_defaults(dir, present);
         }
     }
-    if roots.is_empty() {
+    if manifests.is_empty() {
+        roots.add_defaults("", present);
+    }
+    roots
+}
+
+impl CrateRoots {
+    fn add_defaults(&mut self, dir: &str, present: &BTreeSet<String>) {
         for candidate in ["src/lib.rs", "src/main.rs"] {
-            if present.contains(candidate) && seen.insert(candidate.to_owned()) {
-                roots.push(candidate.to_owned());
+            let file = join_rel(dir, candidate);
+            if present.contains(&file) {
+                self.files.insert(file);
             }
         }
     }
-    roots.sort();
-    roots
-}
 
-fn roots_of_package(package: &str, manifest: &str, present: &BTreeSet<String>) -> Vec<String> {
-    let mut saw_lib = false;
-    let mut saw_bin = false;
-    let mut lib_path: Option<String> = None;
-    let mut bin_paths = Vec::new();
-    let mut section = Section::Other;
-    let mut bin_path: Option<String> = None;
-    for line in manifest.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            if section == Section::Bin {
-                bin_paths.push(bin_path.take());
-            }
-            section = if trimmed == "[lib]" {
-                Section::Lib
-            } else if trimmed.starts_with("[[bin]]") {
-                Section::Bin
-            } else {
-                Section::Other
-            };
-            if section == Section::Lib {
-                saw_lib = true;
-            }
-            if section == Section::Bin {
-                saw_bin = true;
-                bin_path = None;
-            }
-            continue;
+    fn add_package(&mut self, dir: &str, doc: &toml_edit::Table, present: &BTreeSet<String>) {
+        let package = doc.get("package");
+        let lib = doc.get("lib");
+        let bins = doc.get("bin").and_then(toml_edit::Item::as_array_of_tables);
+        if package.is_none() && lib.is_none() && bins.is_none() {
+            return;
         }
-        let Some(value) = quoted_path(trimmed) else {
-            continue;
+        let package_name = package.and_then(|p| p.get("name")?.as_str());
+        let lib_path = lib
+            .and_then(|l| l.get("path")?.as_str())
+            .unwrap_or("src/lib.rs");
+        let library = normalize_rel(&join_rel(dir, lib_path));
+        let autolib = package
+            .and_then(|p| p.get("autolib")?.as_bool())
+            .unwrap_or(true);
+        let library_name = if (autolib || lib.is_some()) && present.contains(&library) {
+            self.files.insert(library.clone());
+            lib.and_then(|l| l.get("name")?.as_str())
+                .or(package_name)
+                .map(|name| name.replace('-', "_"))
+        } else {
+            None
         };
-        match section {
-            Section::Lib => lib_path = Some(value),
-            Section::Bin => bin_path = Some(value),
-            Section::Other => {}
-        }
-    }
-    if section == Section::Bin {
-        bin_paths.push(bin_path);
-    }
-    let mut roots = Vec::new();
-    if saw_lib {
-        let rel = lib_path.unwrap_or_else(|| "src/lib.rs".to_owned());
-        let full = join_rel(package, &rel);
-        if present.contains(&full) {
-            roots.push(full);
-        }
-    } else {
-        let full = join_rel(package, "src/lib.rs");
-        if present.contains(&full) {
-            roots.push(full);
-        }
-    }
-    if saw_bin {
-        for path in bin_paths.into_iter().flatten() {
-            let full = join_rel(package, &path);
-            if present.contains(&full) {
-                roots.push(full);
+
+        let mut add_binary = |file: String| {
+            if present.contains(&file) {
+                self.files.insert(file.clone());
+                if let Some(name) = &library_name {
+                    self.libraries.insert(file, (name.clone(), library.clone()));
+                }
+            }
+        };
+        for bin in bins.into_iter().flatten() {
+            if let Some(path) = bin.get("path").and_then(toml_edit::Item::as_str) {
+                add_binary(normalize_rel(&join_rel(dir, path)));
+            } else if let Some(name) = bin.get("name").and_then(toml_edit::Item::as_str) {
+                if Some(name) == package_name {
+                    add_binary(join_rel(dir, "src/main.rs"));
+                }
+                add_binary(join_rel(dir, &format!("src/bin/{name}.rs")));
+                add_binary(join_rel(dir, &format!("src/bin/{name}/main.rs")));
             }
         }
-    } else {
-        let main = join_rel(package, "src/main.rs");
-        if present.contains(&main) {
-            roots.push(main);
-        }
-        let bin_dir = join_rel(package, "src/bin");
-        let prefix = format!("{bin_dir}/");
-        for file in present {
-            if let Some(name) = file.strip_prefix(&prefix)
-                && !name.contains('/')
-                && Path::new(name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+        // Modern Cargo still discovers src/main.rs alongside explicit [[bin]] entries.
+        let autobins = package
+            .and_then(|p| p.get("autobins")?.as_bool())
+            .unwrap_or_else(|| {
+                bins.is_none()
+                    || package
+                        .and_then(|p| p.get("edition"))
+                        .is_some_and(|e| e.as_str() != Some("2015"))
+            });
+        if autobins {
+            add_binary(join_rel(dir, "src/main.rs"));
+            let prefix = join_rel(dir, "src/bin/");
+            for file in present
+                .range(prefix.clone()..)
+                .take_while(|p| p.starts_with(&prefix))
             {
-                roots.push(file.clone());
+                let rel = &file[prefix.len()..];
+                if (!rel.contains('/')
+                    && Path::new(rel)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs")))
+                    || rel
+                        .split_once('/')
+                        .is_some_and(|(_, rest)| rest == "main.rs")
+                {
+                    add_binary(file.clone());
+                }
             }
         }
-    }
-    roots
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
-    Other,
-    Lib,
-    Bin,
-}
-
-fn quoted_path(line: &str) -> Option<String> {
-    let rest = line.strip_prefix("path")?.trim_start();
-    let rest = rest.strip_prefix('=')?.trim();
-    let quote = rest.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let inner = rest[1..].split(quote).next()?;
-    if inner.is_empty() {
-        None
-    } else {
-        Some(inner.to_owned())
     }
 }
 
