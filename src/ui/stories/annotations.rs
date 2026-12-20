@@ -63,6 +63,7 @@ struct Example {
     draft: String,
 }
 
+#[derive(Clone, Copy)]
 enum Action {
     Dismiss,
     Rephrase,
