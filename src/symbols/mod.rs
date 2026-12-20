@@ -348,6 +348,8 @@ pub(crate) struct SymbolIndex {
     modules: modules::ModuleIndex,
     /// Parallel to `symbols`. One entry per use, including the preview's syntax colors.
     ref_sites: Arc<[Vec<references::StoredRef>]>,
+    /// Type mentions by file and byte, including unresolved mentions.
+    type_sites: Arc<[Vec<references::TypeSite>]>,
     /// Highlight of each indexed file. Built with the index, so a reference
     /// click does not parse.
     highlights: Arc<HashMap<String, crate::highlight::Highlighted>>,

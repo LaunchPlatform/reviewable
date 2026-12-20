@@ -1,30 +1,19 @@
 //! Occurrences of one resolved symbol inside the file that is open.
 //!
-//! A mark is a name the index already tied to that symbol: the definition's
-//! name span, a reference whose target is that symbol, or a cross-file call
-//! the tree resolved to it. A doc comment is the exception. An identifier in
-//! the doc comment of a function is that function's parameter or binding when
-//! the function has exactly one of that name. An unresolved name is left
-//! alone. Identical spellings are not a search.
+//! Marks combine the definition with the same resolved sites used by References.
+//! Hovering an identifier in a doc comment can select a unique binding of the
+//! documented function. Identical spellings alone never add marks.
 
 use reviewable_model::KIND_FN;
 use reviewable_model::KIND_VAR;
 use reviewable_model::PackedFile;
-use reviewable_model::model::PackedSite;
-use reviewable_model::model::REF_CALL;
-use reviewable_model::model::REF_READ;
-use reviewable_model::model::REF_VALUE;
-use reviewable_model::model::REF_WRITE;
 
 use super::NameRole;
-use super::Symbol;
 use super::SymbolIndex;
-use super::call_targets_symbol;
 use super::packed::byte_for;
 use super::packed::line_limit;
 use super::packed::line_of_byte;
 use super::packed::line_start;
-use super::packed::span_hit;
 use super::packed::string_id;
 
 /// One name in the open file, in char columns on a 1-based line.
@@ -79,7 +68,7 @@ impl SymbolIndex {
         let Some(symbol_index) = self.hovered_symbol(path, line, byte_col, name) else {
             return Vec::new();
         };
-        self.marks_of(path, symbol_index, name)
+        self.marks_of(path, symbol_index)
     }
 
     /// Address of the one symbol at this name. Empty when it does not resolve.
@@ -101,19 +90,13 @@ impl SymbolIndex {
 
     /// Every name of `address` in `path`. Empty when that symbol is not in the file.
     pub(crate) fn marks_for_address(&self, path: &str, address: &str) -> Vec<SymbolMark> {
-        if address.is_empty() {
-            return Vec::new();
-        }
-        let Some(symbol_index) = self.symbols.iter().position(|item| item.address == address)
-        else {
+        let Some(symbol_index) = self.symbol_index_by_address(address) else {
             return Vec::new();
         };
-        let name = self.symbols[symbol_index].name.clone();
-        self.marks_of(path, symbol_index, &name)
+        self.marks_of(path, symbol_index)
     }
 
-    fn marks_of(&self, path: &str, symbol_index: usize, name: &str) -> Vec<SymbolMark> {
-        let sole_field = self.sole_indexed_field(name);
+    fn marks_of(&self, path: &str, symbol_index: usize) -> Vec<SymbolMark> {
         let symbol = &self.symbols[symbol_index];
         if symbol.address.is_empty() {
             return Vec::new();
@@ -121,64 +104,26 @@ impl SymbolIndex {
         let Some(&file_index) = self.file_at.get(path) else {
             return Vec::new();
         };
-        let Some(file) = self.files.get(file_index) else {
-            return Vec::new();
-        };
-        let mut ranges = Vec::new();
-        if symbol.path == path
-            && let Some((origin_file, packed_id)) = self.origin.get(symbol_index).copied()
-            && crate::idx(origin_file) == file_index
-            && let Some(range) = name_range(&file.model, packed_id)
-        {
-            ranges.push(range);
-        }
-        // A field read in this file stays unbound when the declaration is
-        // elsewhere. It still belongs to the one field of that name.
-        for site in &file.model.sites {
-            // Project resolution below supersedes the blob's local guess.
-            if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
-                continue;
-            }
-            if site.target == reviewable_model::NONE {
-                if sole_field == Some(symbol_index) && unbound_field_use(&file.model, site, name) {
-                    ranges.push((site.start, site.end));
-                }
-                continue;
-            }
-            let Some(hit) = self.symbol_in(file_index, site.target) else {
-                continue;
-            };
-            if hit.address == symbol.address {
-                ranges.push((site.start, site.end));
-            }
-        }
-        self.project_calls(path, symbol, &mut ranges);
-        ranges.sort_unstable();
-        ranges.dedup();
+        let file = &self.files[file_index];
         let mut marks = Vec::new();
-        for (start, end) in ranges {
-            if let Some(mark) = mark_on_line(&file.source, &file.model, start, end, name) {
+        if symbol.path == path
+            && let Some(mark) = self.definition_mark(&symbol.address)
+        {
+            marks.push(mark);
+        }
+        for id in self.reference_site_ids(symbol_index, file_index) {
+            // A resolved alias has its own spelling and length at the use site.
+            if let Some(site) = file.model.sites.get(id)
+                && let Some(name) = file.model.strings.get(crate::idx(site.name))
+                && let Some(mark) =
+                    mark_on_line(&file.source, &file.model, site.start, site.end, name)
+            {
                 marks.push(mark);
             }
         }
         marks.sort_by_key(|mark| (mark.line, mark.start, mark.end));
         marks.dedup();
         marks
-    }
-
-    /// The one indexed field of `name`. Several fields, or none, are absent.
-    fn sole_indexed_field(&self, name: &str) -> Option<usize> {
-        let mut found = None;
-        for (index, symbol) in self.symbols.iter().enumerate() {
-            if symbol.name != name || !symbol.is_field() {
-                continue;
-            }
-            if found.is_some() {
-                return None;
-            }
-            found = Some(index);
-        }
-        found
     }
 
     pub(super) fn hovered_symbol(
@@ -226,9 +171,7 @@ impl SymbolIndex {
         {
             return None;
         }
-        self.symbols
-            .iter()
-            .position(|item| item.address == resolved.best.address)
+        self.symbol_index_by_address(&resolved.best.address)
     }
 
     /// The one parameter or other binding of the function this doc comment documents.
@@ -261,18 +204,6 @@ impl SymbolIndex {
             found = u32::try_from(index).ok();
         }
         self.symbol_position(u32::try_from(file_index).ok()?, found?)
-    }
-
-    fn project_calls(&self, path: &str, symbol: &Symbol, ranges: &mut Vec<(u32, u32)>) {
-        for call in &self.tree.calls {
-            let Some(call_path) = self.tree.paths.get(crate::idx(call.path_index)) else {
-                continue;
-            };
-            if call_path != path || !call_targets_symbol(&call.target, symbol) {
-                continue;
-            }
-            ranges.push((call.start, call.end));
-        }
     }
 }
 
@@ -320,18 +251,6 @@ fn repeated_field(file: &PackedFile, name: &str) -> bool {
         .filter(|symbol| symbol.name == name_id && symbol.kind == reviewable_model::KIND_FIELD)
         .nth(1)
         .is_some()
-}
-
-fn unbound_field_use(file: &PackedFile, site: &PackedSite, name: &str) -> bool {
-    if !matches!(site.ref_kind, REF_READ | REF_WRITE) {
-        return false;
-    }
-    if !span_hit(&file.field_spans, site.start) {
-        return false;
-    }
-    file.strings
-        .get(crate::idx(site.name))
-        .is_some_and(|text| text == name)
 }
 
 fn name_range(file: &PackedFile, id: u32) -> Option<(u32, u32)> {
