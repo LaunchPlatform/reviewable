@@ -1,4 +1,5 @@
 //! Resolve PR metadata to immutable local comparisons on the request worker.
+mod cache;
 use super::{Changes, Failure, Pull, Revisions, github};
 use crate::git::{
     self,
@@ -83,8 +84,22 @@ pub(super) fn compare(
         .prepare_objects(url, &[&before, head], cancel, progress)
         .map_err(error)?;
     let _changes = progress.enter(Phase::Changes);
-    let files = git::review::changed_files(root, &before, head, cancel)
-        .map_err(|e| error(&e.to_string()))?;
+    let entry = cache::Entry::open(store.retention(), &before, head);
+    let files = if let Some(files) = entry.as_ref().and_then(cache::Entry::read) {
+        files
+    } else {
+        let files = git::review::changed_files(root, &before, head, cancel)
+            .map_err(|e| error(&e.to_string()))?;
+        if let Some(entry) = entry
+            && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let _ = entry.write(&files);
+        }
+        files
+    };
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(error("Cancelled"));
+    }
     let hunks = files
         .iter()
         .enumerate()

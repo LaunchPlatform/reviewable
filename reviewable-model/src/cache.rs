@@ -191,6 +191,7 @@ impl Cache {
         };
         let mut files = Vec::new();
         let version = self.root.join("code").join(FORMAT_VERSION);
+        collect(&version.join("comparisons"), Kind::Tree, &mut files, cancel)?;
         collect(&version.join("highlights"), Kind::Tree, &mut files, cancel)?;
         collect(&version.join("trees"), Kind::Tree, &mut files, cancel)?;
         collect(&version.join("blobs"), Kind::Blob, &mut files, cancel)?;
