@@ -1,8 +1,11 @@
 //! Review fixtures. Replies share the root comment's thread, as on GitHub.
+mod avatar;
+
 use super::{
     REVIEW, Readiness, Side, Source, Target, View, accent, card, collapse_button, composer, green,
     icon_label, kit, primary,
 };
+use avatar::Portrait;
 use egui::{Align, Align2, FontId, Layout, Rect, Ui, vec2};
 use std::collections::HashMap;
 
@@ -19,23 +22,36 @@ const INSERT: Target = Target {
 struct Author {
     handle: &'static str,
     profile: Option<&'static str>,
+    portrait: Option<Portrait>,
 }
 
 const OCTO: Author = Author {
     handle: "@octocat",
+    portrait: Some(Portrait::Cat),
     profile: Some("https://github.com/octocat"),
 };
 const HUBOT: Author = Author {
     handle: "@hubot",
+    portrait: Some(Portrait::Robot),
     profile: Some("https://github.com/hubot"),
 };
 const SAM: Author = Author {
     handle: "@sam",
+    portrait: None,
     profile: None,
 };
 
 impl Author {
+    fn current(provider: Source) -> Self {
+        Self {
+            handle: "You",
+            profile: None,
+            portrait: (provider == Source::GitHub).then_some(Portrait::Reader),
+        }
+    }
+
     fn show(self, ui: &mut Ui) {
+        avatar::show(ui, self.portrait).on_hover_text(self.handle);
         if let Some(link) = self.profile {
             ui.hyperlink_to(self.handle, link);
         } else {
@@ -102,14 +118,14 @@ impl Thread {
             ui.label(self.body);
             ui.indent("thread", |ui| {
                 for (author, body) in self.replies {
-                    author.show(ui);
+                    ui.horizontal(|ui| author.show(ui));
                     ui.label(*body);
                 }
                 for post in posts
                     .iter()
                     .filter(|p| p.kind == Kind::Reply && p.target == self.target)
                 {
-                    post.show(ui, view);
+                    post.show(ui, view, self.provider);
                 }
                 if !self.resolved {
                     let action = editor(ui, &mut self.draft, self.provider, Kind::Reply);
@@ -146,12 +162,12 @@ struct Post {
 }
 
 impl Post {
-    fn show(&self, ui: &mut Ui, view: &mut View) {
+    fn show(&self, ui: &mut Ui, view: &mut View, provider: Source) {
         ui.horizontal(|ui| {
             if self.kind == Kind::Comment {
                 view.header(ui, Source::GitHub, self.target, self.target.line);
             }
-            ui.strong("You");
+            Author::current(provider).show(ui);
             match self.status {
                 Status::Pending => ui.colored_label(accent(ui), "Pending"),
                 Status::Submitted => ui.colored_label(green(ui), "Submitted locally"),
@@ -166,21 +182,29 @@ fn editor(ui: &mut Ui, draft: &mut String, provider: Source, kind: Kind) -> Opti
         Kind::Comment => ("Leave a review comment…", "Comment now"),
         Kind::Reply => ("Reply to this thread…", "Reply now"),
     };
-    composer(ui, draft, hint, |ui, ready| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if provider == Source::GitHub && primary(ui, "plus", "Add to review", ready) {
-                return Some(Status::Pending);
-            }
-            if ui
-                .add_enabled(matches!(ready, Readiness::Ready), egui::Button::new(single))
-                .clicked()
-            {
-                return Some(Status::Submitted);
-            }
-            None
+    ui.horizontal_top(|ui| {
+        let me = Author::current(provider);
+        avatar::show(ui, me.portrait).on_hover_text(me.handle);
+        ui.vertical(|ui| {
+            composer(ui, draft, hint, |ui, ready| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if provider == Source::GitHub && primary(ui, "plus", "Add to review", ready) {
+                        return Some(Status::Pending);
+                    }
+                    if ui
+                        .add_enabled(matches!(ready, Readiness::Ready), egui::Button::new(single))
+                        .clicked()
+                    {
+                        return Some(Status::Submitted);
+                    }
+                    None
+                })
+                .inner
+            })
         })
         .inner
     })
+    .inner
 }
 
 pub(super) struct Review {
@@ -311,6 +335,7 @@ impl Review {
                 let mut keep = true;
                 ui.separator();
                 ui.horizontal(|ui| {
+                    Author::current(Source::GitHub).show(ui);
                     view.line_label(ui, post.target, post.target.line);
                     ui.label(if post.kind == Kind::Reply {
                         "Reply"
@@ -360,7 +385,7 @@ impl Review {
             {
                 card(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    post.show(ui, view);
+                    post.show(ui, view, Source::GitHub);
                 });
             }
             if let Some(draft) = self.drafts.get_mut(&target) {
@@ -393,7 +418,48 @@ impl Review {
 #[cfg(test)]
 mod tests {
     use super::super::{Example, Format, Side, Target, tests::click};
-    use super::{ORIGINAL, Status};
+    use super::{ORIGINAL, REVIEW, Status};
+
+    #[test]
+    fn review_avatars_keep_the_same_circle_for_missing_images_and_drafts() {
+        use super::super::StoryState;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut story = Example::new(Format::Upstream);
+        story.review.drafts.insert(REVIEW, "New comment".into());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(720., 1600.),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| story.ui(ui));
+        output.textures_delta.clear();
+        let avatars: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Rect(rect) if rect.brush.is_some() => Some(rect),
+                _ => None,
+            })
+            .collect();
+        // Three authors, two nested replies, three reply editors and one line draft.
+        assert_eq!(avatars.len(), 9);
+        for rect in &avatars {
+            assert_eq!(rect.rect.size(), egui::Vec2::splat(24.));
+            assert_eq!(rect.corner_radius, egui::CornerRadius::same(12));
+        }
+        let textures: std::collections::HashSet<_> = avatars
+            .iter()
+            .map(|rect| rect.brush.as_ref().unwrap().fill_texture_id)
+            .collect();
+        assert_eq!(
+            textures.len(),
+            4,
+            "two reviewers, the current user and a shared placeholder"
+        );
+    }
 
     #[test]
     fn batch_includes_replies_and_line_comments_but_leaves_drafts_alone() {
