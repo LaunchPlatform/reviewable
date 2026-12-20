@@ -1189,13 +1189,18 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
     if s.images.blocked(d) {
         card(ui).inner_margin(12).show(ui, |ui| {
             ui.strong("External images blocked");
+            ui.weak(d.external_hosts());
             ui.label("Image hosts can see your IP address and when you view this PR. This includes images in comments.");
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Allow for this PR").on_hover_text("Until you leave this PR").clicked() {
                     *event = Some(Event::AllowImages);
                 }
-                if let Some(repo) = s.image_repo() && ui.button(format!("Always allow for {}", repo.name)).on_hover_text("Applies to all PRs in this repository. Revoke in Settings.").clicked() {
-                    *event = Some(Event::AllowRepoImages);
+                if let Some(repo) = s.image_repo() {
+                    let button = egui::Button::new(format!("Always allow for {}", repo.name)).wrap();
+                    let hint = "Applies to all PRs in this repository. Revoke in Settings.";
+                    if ui.add(button).on_hover_text(hint).clicked() {
+                        *event = Some(Event::AllowRepoImages);
+                    }
                 }
             });
         });
@@ -2734,6 +2739,22 @@ mod tests {
             "Submit review",
         ] {
             assert!(texts.iter().any(|s| s.contains(label)), "{label}");
+        }
+    }
+
+    #[test]
+    fn external_image_warning_names_the_host_and_consent_scopes() {
+        let state = State::markdown_sample();
+        let texts = labels(360., |ui| {
+            page(ui, &state);
+        });
+        for label in [
+            "External images blocked",
+            "example.org",
+            "Allow for this PR",
+            "Always allow for acme/reviewable",
+        ] {
+            assert!(texts.iter().any(|s| s == label), "{texts:?}");
         }
     }
 

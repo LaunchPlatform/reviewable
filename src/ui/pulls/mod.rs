@@ -1374,7 +1374,7 @@ impl State {
             return;
         }
         match event {
-            Event::AllowImages | Event::AllowRepoImages => self.images.once = true,
+            Event::AllowImages => self.images.once = true,
             Event::TrustAuthor | Event::ReviewOnce => {
                 if let Some(request) = self.pending_review.take() {
                     self.approved_once = !self.current().is_some_and(|p| p.trusted);
@@ -1442,7 +1442,6 @@ impl State {
                 }
             }
             Event::Merge => self.merge(ctx, root),
-            Event::LeaveReview | Event::Connect | Event::Back | Event::Settings => {}
             Event::SendLine
             | Event::SubmitReview
             | Event::DeletePending(_)
@@ -1451,6 +1450,11 @@ impl State {
                 self.send_review(ctx, &event);
             }
             Event::Summary(_) | Event::SetVerdict(_) => self.edit_review(event),
+            Event::AllowRepoImages
+            | Event::LeaveReview
+            | Event::Connect
+            | Event::Back
+            | Event::Settings => {}
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
@@ -1752,9 +1756,20 @@ impl State {
             ..Self::default()
         }
     }
+
+    fn sample_identity(&self) -> crate::settings::PrAuthor {
+        crate::settings::PrAuthor {
+            platform: "github.com".into(),
+            repository: self.repo.clone(),
+            repository_id: "R_1".into(),
+            handle: "maya".into(),
+            account_id: "U_1".into(),
+        }
+    }
+
     pub(super) fn markdown_sample() -> Self {
         let mut s = Self::sample();
-        s.list[0].identity = Self::pending_sample().list[0].identity.take();
+        s.list[0].identity = Some(s.sample_identity());
         if let Some(details) = &mut s.details {
             details.body = Markdown::parse(
                 "| Keys | Action |\n| --- | --- |\n| J / K | Next or previous change |\n\n![Screenshot](https://example.org/demo.png)\n\n",
@@ -1765,13 +1780,7 @@ impl State {
 
     pub(super) fn pending_sample() -> Self {
         let mut s = Self::sample();
-        s.list[0].identity = Some(crate::settings::PrAuthor {
-            platform: "github.com".into(),
-            repository: s.repo.clone(),
-            repository_id: "R_1".into(),
-            handle: "maya".into(),
-            account_id: "U_1".into(),
-        });
+        s.list[0].identity = Some(s.sample_identity());
         s.list[0].author = "maya".into();
         s.list[0].trusted = false;
         s.details = None;

@@ -72,7 +72,7 @@ impl Markdown {
                 Event::Start(Tag::CodeBlock(_)) => code = true,
                 Event::Start(Tag::Item) => line.push(egui::RichText::new("• ")),
                 Event::TaskListMarker(done) => {
-                    task_marker(&mut line, if done { "check" } else { "square" })
+                    task_marker(&mut line, if done { "check" } else { "square" });
                 }
                 Event::Code(text) => line.push(egui::RichText::new(text).code()),
                 Event::Text(text) => {
@@ -216,5 +216,50 @@ fn task_marker(line: &mut Vec<egui::RichText>, name: &str) {
         } else {
             "[ ] "
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sparse_tables_fall_back_to_plain_text() {
+        let source = format!("| A | B | C |\n| - | - | - |\n{}", "| one |\n".repeat(400));
+        let doc = Markdown::parse(&source);
+        assert!(matches!(doc.blocks.as_slice(), [Block::Line(_)]));
+    }
+
+    #[test]
+    fn column_alignment_moves_short_labels_to_the_requested_edge() {
+        let doc =
+            Markdown::parse("| Left | Center | Right |\n| :--- | :---: | ---: |\n| A | B | C |");
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 300.),
+                )),
+                ..Default::default()
+            },
+            |ui| doc.show(ui, &Images::default()),
+        );
+        let x = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => {
+                        Some(t.pos.x + t.galley.rect.center().x)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(x("A") < 40.);
+        assert!((x("B") - 300.).abs() < 15.);
+        assert!(x("C") > 560.);
+        output.drop_without_applying_deltas();
     }
 }

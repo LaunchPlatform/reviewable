@@ -196,6 +196,16 @@ impl Images {
 const MAX_IMAGES: usize = 12;
 
 impl Details {
+    pub(super) fn external_hosts(&self) -> String {
+        self.sources()
+            .filter(|src| src.external)
+            .filter_map(|src| src.uri.host())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     pub(super) fn images_truncated(&self) -> bool {
         self.all_sources().nth(MAX_IMAGES).is_some()
     }

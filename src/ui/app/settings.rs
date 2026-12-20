@@ -525,7 +525,7 @@ mod tests {
         };
         assert_eq!(reload(&app), [repo]);
         app.apply_settings_event(crate::ui::settings::SettingsEvent::RevokeImages(0));
-        assert!(reload(&app).is_empty());
+        assert_eq!(reload(&app), []);
     }
 
     #[test]
