@@ -105,7 +105,7 @@ The **Pull requests** component is an offline Storybook preview. It uses sample 
 
 Use the sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 
-In **Code annotations**, switch between Unified and Split to compare the original and review lines. Try a follow-up, switch models, or submit a local reply to a sample GitHub or GitLab thread. **Mermaid sequence** pairs a drawn example with copyable Mermaid source. All examples are offline and reset when you switch stories.
+In **Code annotations**, open **Cache walkthrough** to read an explanation with a flowchart and sequence diagram. Each diagram has its own Mermaid source and copy buttons. In **Split review**, click a deleted or added line to see its explanation. Each side and line keeps its own draft, replies and model choice. **Upstream comments** shows local GitHub and GitLab threads. All examples are offline and reset when you switch stories.
 
 The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-components.md) explains how to add one.
 

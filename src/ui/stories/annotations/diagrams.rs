@@ -3,7 +3,7 @@ use super::{accent, green, red};
 use egui::{Align2, Color32, FontId, Stroke, Ui, vec2};
 use std::fmt::Write as _;
 
-pub(super) fn flow(ui: &mut Ui) {
+fn flow(ui: &mut Ui) {
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 116.0), egui::Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(area, 6, ui.visuals().extreme_bg_color);
@@ -74,24 +74,70 @@ fn mermaid() -> String {
     source
 }
 
-pub(super) fn sequence(ui: &mut Ui, source: &mut bool) {
-    ui.horizontal_wrapped(|ui| {
-        ui.heading("Cache miss");
-        ui.separator();
-        ui.selectable_value(source, false, "Preview");
-        ui.selectable_value(source, true, "Mermaid source");
-        if ui
-            .button("Copy")
-            .on_hover_text("Copy Mermaid source")
-            .clicked()
-        {
-            ui.ctx().copy_text(mermaid());
-        }
-    });
-    if *source {
-        ui.code(mermaid());
-        return;
+const FLOW: &str = "flowchart LR
+    A[cache.get] -->|Hit| B[Return clone]
+    A -->|Miss| C[Parse + store]";
+
+#[derive(Default)]
+pub(super) struct Views {
+    flow: Diagram,
+    sequence: Diagram,
+}
+
+impl Views {
+    pub(super) fn flow(&mut self, ui: &mut Ui) {
+        self.flow.show(ui, "Lookup paths", || FLOW.to_owned(), flow);
     }
+
+    pub(super) fn sequence(&mut self, ui: &mut Ui) {
+        self.sequence.show(ui, "Cache miss", mermaid, sequence);
+    }
+}
+
+#[derive(Default)]
+struct Diagram {
+    source: bool,
+    copied_until: f64,
+}
+
+impl Diagram {
+    fn show(&mut self, ui: &mut Ui, title: &str, code: fn() -> String, draw: fn(&mut Ui)) {
+        ui.push_id(title, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong(title);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let now = ui.input(|i| i.time);
+                    let icon = if now < self.copied_until {
+                        "check"
+                    } else {
+                        "copy"
+                    };
+                    if super::kit::icon_button(ui, icon, "Copy Mermaid source").clicked() {
+                        ui.ctx().copy_text(code());
+                        self.copied_until = now + 1.5;
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(1500));
+                    }
+                    let (icon, tip) = if self.source {
+                        ("eye", "Show diagram")
+                    } else {
+                        ("code", "Show Mermaid source")
+                    };
+                    if super::kit::icon_button(ui, icon, tip).clicked() {
+                        self.source = !self.source;
+                    }
+                });
+            });
+            if self.source {
+                ui.code(code());
+            } else {
+                draw(ui);
+            }
+        });
+    }
+}
+
+fn sequence(ui: &mut Ui) {
     let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 248.), egui::Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(area, 5, ui.visuals().extreme_bg_color);
