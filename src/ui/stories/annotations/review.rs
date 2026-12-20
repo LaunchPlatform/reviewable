@@ -257,6 +257,11 @@ impl Default for Review {
 }
 
 impl Review {
+    pub(super) fn comment_input(&mut self, ui: &mut Ui, target: Target) {
+        let draft = self.drafts.entry(target).or_default();
+        editor(ui, draft, Source::GitHub, Kind::Comment);
+    }
+
     pub(super) fn pending_example() -> Self {
         let mut review = Self::default();
         review
@@ -420,6 +425,24 @@ impl Review {
 mod tests {
     use super::super::{Example, Format, Side, Target, tests::click};
     use super::{ORIGINAL, REVIEW, Status};
+
+    #[test]
+    fn switching_initial_input_keeps_drafts_separate() {
+        use super::super::Intent;
+        let mut story = Example::new(Format::Input(Intent::Ask));
+        story.conversations.entry(REVIEW).or_default().draft = "Why clone?".into();
+        click(&mut story, "Review comment");
+        assert!(matches!(story.format, Format::Input(Intent::Comment)));
+        assert_eq!(story.review.drafts[&REVIEW], "");
+        story
+            .review
+            .drafts
+            .insert(REVIEW, "Document the cost.".into());
+        click(&mut story, "Ask agent");
+        assert!(matches!(story.format, Format::Input(Intent::Ask)));
+        assert_eq!(story.review.drafts[&REVIEW], "Document the cost.");
+        assert_eq!(story.conversations[&REVIEW].draft, "Why clone?");
+    }
 
     #[test]
     fn review_avatars_keep_the_same_circle_for_missing_images_and_drafts() {

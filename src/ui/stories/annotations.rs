@@ -38,6 +38,16 @@ pub(super) fn stories() -> Vec<Story> {
     vec![
         Story {
             group: GROUP,
+            name: "Ask agent",
+            make: || Box::new(Example::new(Format::Input(Intent::Ask))),
+        },
+        Story {
+            group: GROUP,
+            name: "Review comment",
+            make: || Box::new(Example::new(Format::Input(Intent::Comment))),
+        },
+        Story {
+            group: GROUP,
             name: "Cache walkthrough",
             make: || Box::new(Example::new(Format::Walkthrough)),
         },
@@ -120,19 +130,19 @@ pub(super) fn stories() -> Vec<Story> {
         Story {
             group: GROUP,
             name: "Follow-up conversation",
-            make: || {
-                let mut example = Example::new(Format::Brief);
-                let conversation = example.conversations.entry(REVIEW).or_default();
-                conversation.model = MODELS[1];
-                conversation.draft = "What if the file changes?".into();
-                conversation.ask(REVIEW);
-                Box::new(example)
-            },
+            make: || Box::new(Example::follow_up()),
         },
     ]
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Intent {
+    Ask,
+    Comment,
+}
+
 enum Format {
+    Input(Intent),
     Diff(&'static [Target]),
     Walkthrough,
     Brief,
@@ -274,6 +284,15 @@ struct Conversation {
 }
 
 impl Example {
+    fn follow_up() -> Self {
+        let mut example = Self::new(Format::Brief);
+        let conversation = example.conversations.entry(REVIEW).or_default();
+        conversation.model = MODELS[1];
+        conversation.draft = "What if the file changes?".into();
+        conversation.ask(REVIEW);
+        example
+    }
+
     fn new(format: Format) -> Self {
         Self {
             format,
@@ -558,6 +577,46 @@ fn code_line(ui: &mut Ui, number: u8, code: &str, highlight: Option<Color32>) ->
 
 impl Example {
     fn annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
+        let Format::Input(intent) = &mut self.format else {
+            self.existing_annotation(ui, target, start);
+            return;
+        };
+        card(ui).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 7.;
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(
+                    intent,
+                    Intent::Ask,
+                    icon_label(ui, "sparkle", "Ask agent", ui.visuals().strong_text_color()),
+                );
+                ui.selectable_value(
+                    intent,
+                    Intent::Comment,
+                    icon_label(
+                        ui,
+                        "chat-circle",
+                        "Review comment",
+                        ui.visuals().strong_text_color(),
+                    ),
+                );
+                ui.separator();
+                self.view.line_label(ui, target, start);
+            });
+            // Preview the initial input only. Neither action sends anything.
+            match intent {
+                Intent::Ask => {
+                    self.conversations.entry(target).or_default().agent_input(
+                        ui,
+                        "Ask about the selected lines…",
+                        "Ask",
+                    );
+                }
+                Intent::Comment => self.review.comment_input(ui, target),
+            }
+        });
+    }
+
+    fn existing_annotation(&mut self, ui: &mut Ui, target: Target, start: u8) {
         let conversation = self.conversations.entry(target).or_default();
         if conversation.dismissed {
             return;
@@ -630,6 +689,25 @@ impl Example {
 }
 
 impl Conversation {
+    fn agent_input(&mut self, ui: &mut Ui, hint: &str, submit: &str) -> (egui::Response, bool) {
+        composer(ui, &mut self.draft, hint, |ui, ready| {
+            egui::ComboBox::from_id_salt("reply-model")
+                .selected_text(self.model)
+                .width(136.0)
+                .show_ui(ui, |ui| {
+                    for model in MODELS {
+                        ui.selectable_value(&mut self.model, model, model);
+                    }
+                })
+                .response
+                .on_hover_text("Agent model");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                primary(ui, "paper-plane-tilt", submit, ready)
+            })
+            .inner
+        })
+    }
+
     fn reply_button(&self, ui: &mut Ui) -> egui::Response {
         let label = if self.draft.is_empty() {
             "Reply"
@@ -654,27 +732,7 @@ impl Conversation {
         if self.mode != Mode::Editing {
             return;
         }
-        let (edit, send) = composer(
-            ui,
-            &mut self.draft,
-            "Ask a follow-up about this code…",
-            |ui, ready| {
-                egui::ComboBox::from_id_salt("reply-model")
-                    .selected_text(self.model)
-                    .width(136.0)
-                    .show_ui(ui, |ui| {
-                        for model in MODELS {
-                            ui.selectable_value(&mut self.model, model, model);
-                        }
-                    })
-                    .response
-                    .on_hover_text("Model for the next reply");
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    primary(ui, "paper-plane-tilt", "Submit", ready)
-                })
-                .inner
-            },
-        );
+        let (edit, send) = self.agent_input(ui, "Ask a follow-up about this code…", "Submit");
         if previous != Mode::Editing {
             edit.request_focus();
             edit.scroll_to_me(None);
@@ -712,7 +770,7 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
                 "The caller gets the original tree. The cache keeps the clone for later requests.",
             );
         }
-        Format::Upstream => {}
+        Format::Input(_) | Format::Upstream => {}
         Format::Brief | Format::Diff(_) => {
             ui.colored_label(ui.visuals().strong_text_color(), "Cloning gives the caller its own tree while keeping the cached tree available for the next lookup.");
         }
