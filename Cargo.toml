@@ -101,7 +101,7 @@ egui = "0.37"
 # sha1 is required: with default features off, gix does not select a hash.
 # blocking-network-client fetches local and git:// remotes without OpenSSL.
 # https remotes fall back to the system git binary.
-gix = { version = "0.89.0", default-features = false, features = ["basic", "sha1", "blocking-network-client"] }
+gix = { version = "0.90.0", default-features = false, features = ["basic", "sha1", "blocking-network-client"] }
 # Phosphor glyphs via iconflow. The crate is MIT; Phosphor Icons are MIT.
 # egui-phosphor 0.14 depends on egui ^0.36 and does not build with egui 0.37.
 iconflow = { version = "2.1.0", default-features = false, features = ["pack-phosphor"] }
