@@ -1328,3 +1328,69 @@ fn rust_binary_calls_respect_local_modules_and_library_names() {
         );
     }
 }
+
+#[test]
+fn rust_binary_calls_distinguish_absolute_paths_and_block_shadowing() {
+    let dir = write_tree(
+        "library-shadowing",
+        &[
+            ("Cargo.toml", "[package]\nname = 'my-api'\nedition = '2021'"),
+            ("src/lib.rs", "pub fn start() {}"),
+            (
+                "src/main.rs",
+                "mod my_api { pub fn start() {} } fn absolute() { ::my_api::start(); } fn relative() { my_api::start(); }",
+            ),
+            (
+                "src/bin/grouped.rs",
+                "mod other { pub fn start() {} } use crate::{other as my_api}; fn grouped() { my_api::start(); }",
+            ),
+            (
+                "src/bin/tool.rs",
+                "fn shadowed() { mod my_api { pub fn start() {} } my_api::start(); }",
+            ),
+        ],
+    );
+    let index = index_repo(&dir);
+    let defs = functions(&index, "start");
+    let lib = require(&defs, "src/lib.rs", "");
+    let local = require(&defs, "src/main.rs", "");
+    assert_callers(
+        &index.call_path_for(&lib.address),
+        &functions(&index, "absolute"),
+    );
+    assert_callers(
+        &index.call_path_for(&local.address),
+        &functions(&index, "relative"),
+    );
+}
+
+#[test]
+fn rust_binary_calls_handle_incomplete_and_disabled_targets() {
+    let dir = write_tree(
+        "manifest-discovery",
+        &[
+            ("bad/Cargo.toml", "[package]\nname = "),
+            (
+                "bad/src/main.rs",
+                "mod other; fn run() { crate::other::start(); }",
+            ),
+            ("bad/src/other.rs", "pub fn start() {}"),
+            (
+                "off/Cargo.toml",
+                "[package]\nname = 'off'\nedition = '2024'\nautobins = false",
+            ),
+            ("off/src/main.rs", "fn ignored() { off::start(); }"),
+            ("off/src/lib.rs", "pub fn start() {}"),
+        ],
+    );
+    let index = index_repo(&dir);
+    let defs = functions(&index, "start");
+    assert_callers(
+        &index.call_path_for(&require(&defs, "bad/src/other.rs", "").address),
+        &functions(&index, "run"),
+    );
+    assert_callers(
+        &index.call_path_for(&require(&defs, "off/src/lib.rs", "").address),
+        &[],
+    );
+}

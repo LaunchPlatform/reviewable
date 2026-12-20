@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -559,11 +560,13 @@ struct TypeBinding {
     at: u32,
     scope: std::ops::Range<u32>,
     target: TypeTarget,
+    shadows_module: bool,
 }
 
 enum TypeTarget {
     Declaration(u32),
     Import(Vec<Seg>),
+    GroupedImport,
 }
 
 #[derive(Default)]
@@ -865,22 +868,26 @@ fn module_calls(
             let Some(start) = module_at(mods, &raw.file, raw.at) else {
                 continue;
             };
-            // A local module wins over an extern crate with the same name.
-            let first_module = step_module(mods, start, first).or_else(|| {
-                let (name, library) = libraries.get(&crate_of(mods, start))?;
-                (matches!(first.kind, SegKind::Name) && first.name == *name).then_some(*library)
-            });
+            let local = step_module(mods, start, first);
+            let library = libraries
+                .get(&crate_of(mods, start))
+                .filter(|(name, _)| matches!(first.kind, SegKind::Name) && first.name == *name)
+                .map(|(_, root)| *root);
+            // A leading :: selects the extern crate even under a local alias.
+            let absolute = raw.at < first.start && library.is_some();
+            let first_module = if absolute { library } else { local.or(library) };
             let Some(module) = first_module.and_then(|root| {
                 rest.iter()
                     .try_fold(root, |cursor, seg| step_module(mods, cursor, seg))
             }) else {
                 continue;
             };
-            // A block-local import can hide a child module of the same name.
-            if matches!(first.kind, SegKind::Name)
+            // Never jump through a shadowed name when its binding is unresolved.
+            if !absolute
+                && matches!(first.kind, SegKind::Name)
                 && info.bindings.get(&first.name).is_some_and(|bindings| {
                     bindings.iter().any(|binding| {
-                        matches!(binding.target, TypeTarget::Import(_))
+                        (local.is_none() || binding.shadows_module)
                             && binding.scope.contains(&raw.at)
                             && module_at(mods, &raw.file, binding.at) == Some(start)
                     })
@@ -1132,6 +1139,7 @@ fn decl_from(item: Node<'_>, src: &str) -> Decl {
 }
 
 fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
+    let mut item = node;
     let (name, target) = match node.kind() {
         "enum_item" | "struct_item" | "union_item" | "type_item" | "mod_item" | "trait_item" => {
             let name = node.child_by_field_name("name")?;
@@ -1139,6 +1147,20 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
                 node_text(src, name).to_owned(),
                 TypeTarget::Declaration(node_start(name)),
             )
+        }
+        "use_as_clause" | "identifier" | "scoped_identifier"
+            if node.parent()?.kind() == "use_list" =>
+        {
+            // Keep just the exposed name. Rebuilding a shared prefix for
+            // every leaf of a large group would duplicate the whole path.
+            let name = node
+                .child_by_field_name("alias")
+                .or_else(|| node.child_by_field_name("name"))
+                .unwrap_or(node);
+            while item.kind() != "use_declaration" {
+                item = item.parent()?;
+            }
+            (node_text(src, name).to_owned(), TypeTarget::GroupedImport)
         }
         "use_declaration" => {
             let arg = node.child_by_field_name("argument")?;
@@ -1157,11 +1179,12 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
         }
         _ => return None,
     };
-    let parent = node.parent()?;
+    let parent = item.parent()?;
     Some((
         name,
         TypeBinding {
-            at: node_start(node),
+            shadows_module: item.kind() == "use_declaration" || parent.kind() == "block",
+            at: node_start(item),
             scope: node_start(parent)..node_end(parent),
             target,
         },
@@ -1477,6 +1500,7 @@ impl<'a> EnumPaths<'a> {
                 return None;
             }
             match &nearest.target {
+                TypeTarget::GroupedImport => return None,
                 TypeTarget::Declaration(byte) => {
                     *self.declarations.get(&(raw.file.as_str(), *byte))?
                 }
@@ -1774,19 +1798,27 @@ fn crate_roots(manifests: &BTreeMap<String, String>, present: &BTreeSet<String>)
     for (dir, manifest) in manifests {
         if let Ok(doc) = toml_edit::Document::parse(manifest) {
             roots.add_package(dir, doc.as_table(), present);
+        } else {
+            // Keep local navigation usable during an incomplete manifest edit.
+            roots.add_defaults(dir, present);
         }
     }
-    if roots.files.is_empty() && manifests.is_empty() {
-        for candidate in ["src/lib.rs", "src/main.rs"] {
-            if present.contains(candidate) {
-                roots.files.insert(candidate.to_owned());
-            }
-        }
+    if manifests.is_empty() {
+        roots.add_defaults("", present);
     }
     roots
 }
 
 impl CrateRoots {
+    fn add_defaults(&mut self, dir: &str, present: &BTreeSet<String>) {
+        for candidate in ["src/lib.rs", "src/main.rs"] {
+            let file = join_rel(dir, candidate);
+            if present.contains(&file) {
+                self.files.insert(file);
+            }
+        }
+    }
+
     fn add_package(&mut self, dir: &str, doc: &toml_edit::Table, present: &BTreeSet<String>) {
         let package = doc.get("package");
         let lib = doc.get("lib");
@@ -1847,7 +1879,10 @@ impl CrateRoots {
                 .take_while(|p| p.starts_with(&prefix))
             {
                 let rel = &file[prefix.len()..];
-                if (!rel.contains('/') && rel.ends_with(".rs"))
+                if (!rel.contains('/')
+                    && Path::new(rel)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs")))
                     || rel
                         .split_once('/')
                         .is_some_and(|(_, rest)| rest == "main.rs")
