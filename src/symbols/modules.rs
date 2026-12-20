@@ -754,6 +754,7 @@ struct Import {
     tree: Export,
 }
 
+#[derive(Clone, Copy)]
 enum ImportBase {
     Root,
     Relative,
