@@ -120,3 +120,33 @@ fn restart_preserves_renames_but_rejects_wrong_revisions_and_damaged_entries() {
     cache.with_budget(0).evict(&[]).unwrap();
     assert!(!first.path.exists());
 }
+
+#[test]
+#[ignore = "release comparison cache probe using REVIEWABLE_BENCH_REPO"]
+fn comparison_cache_latency() {
+    use std::time::Instant;
+    let root = PathBuf::from(std::env::var_os("REVIEWABLE_BENCH_REPO").unwrap());
+    let base = crate::git::commit_id(&root, "HEAD~5").unwrap();
+    let head = crate::git::commit_id(&root, "HEAD").unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let entry = Entry::at(&Cache::open(temp.path()), &base, &head).unwrap();
+    let cancel = std::sync::atomic::AtomicBool::default();
+    let mut cold = Vec::new();
+    let mut hits = Vec::new();
+    for _ in 0..21 {
+        let start = Instant::now();
+        let files = crate::git::review::changed_files(&root, &base, &head, &cancel).unwrap();
+        cold.push(start.elapsed());
+        entry.write(&files).unwrap();
+        let start = Instant::now();
+        let restored = entry.read().unwrap();
+        hits.push(start.elapsed());
+        assert_eq!(restored, files);
+    }
+    cold.sort();
+    hits.sort();
+    println!(
+        "File list median from Git {:?}, from disk {:?}",
+        cold[10], hits[10]
+    );
+}
