@@ -743,7 +743,7 @@ impl NavState {
         self.reset_file_cursor(line);
     }
 
-    /// Syncs navigation state after a mouse click on a diff hunk in the hunk bar.
+    /// Syncs navigation state for hunk navigation.
     pub(in crate::ui) fn sync_to_hunk(&mut self, mode: crate::ui::DiffMode, side: Option<u8>) {
         self.level = NavLevel::Hunk;
         self.sync_diff_layout_for_side(mode, side);

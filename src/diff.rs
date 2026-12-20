@@ -469,7 +469,7 @@ pub(crate) struct HunkMark {
     pub(crate) split_end_row: usize,
 }
 
-/// Full edit-region geometry for one [`HunkMark`], used by both the hunk bar and the mini-map.
+/// Full edit-region geometry for one [`HunkMark`], used by hunk navigation and the mini-map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HunkRegion {
     pub(crate) mark: HunkMark,
@@ -756,7 +756,8 @@ fn extend_span(start: &mut Option<usize>, len: &mut usize, row: usize) {
 
 /// Next hunk in file order, preferring `current_index` over `current_line` so
 /// duplicate `mark.line` values still advance and wrap cleanly.
-pub(crate) fn next_hunk_at(
+#[cfg(test)]
+fn next_hunk_at(
     marks: &[HunkMark],
     current_index: Option<usize>,
     current_line: u32,
@@ -782,7 +783,8 @@ pub(crate) fn next_hunk_at(
 }
 
 /// Previous hunk in file order, preferring `current_index` over `current_line`.
-pub(crate) fn prev_hunk_at(
+#[cfg(test)]
+fn prev_hunk_at(
     marks: &[HunkMark],
     current_index: Option<usize>,
     current_line: u32,

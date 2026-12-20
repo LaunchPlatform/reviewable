@@ -11,7 +11,6 @@ src/ui/branch_picker.rs    searchable branch dropdown popup
 src/ui/commits.rs          Git sidebar view: searchable branch switcher, commit list, adjustable changed-files split
 src/ui/global_search.rs    VSCode-style project-wide search sidebar view with virtualized grouped results
 src/ui/tab_bar.rs          Back and Forward split buttons, tabs
-src/ui/hunk_bar.rs         Previous hunk, counter, Next hunk
 src/ui/minimap/            async code mini-map rail (single or dual split bars) with clickable hunks
 src/ui/find/               find bar: search engine, FindState reducer, bar widget
 src/ui/command_panel.rs    command panel: files, git diffs, and window commands
@@ -38,7 +37,7 @@ The code view (`src/ui/text_view/`) stays app code. It reads the session directl
 ## The pattern
 
 1. The host builds props that borrow its own state: `SidebarProps { tab, repo: Some(SidebarRepo { changes: &session.changes, .. }) }`. Anything expensive is computed before paint. The folder picker gets a listing read when the folder changed, and the call-path diagram gets a `CallPathView` laid out when the path was stored.
-2. `show(ui, &props)` paints and returns the component's own event type: `SidebarEvent`, `TabBarEvent`, `HunkBarEvent`, and so on. A component with more than one output returns a report, such as `ExplainReport { events, node_hover }` or `HoverToolbarReport { rect, event }`.
+2. `show(ui, &props)` paints and returns the component's own event type: `SidebarEvent`, `TabBarEvent`, and so on. A component with more than one output returns a report, such as `ExplainReport { events, node_hover }` or `HoverToolbarReport { rect, event }`.
 3. The host applies the events. In the review window, `app::events` maps them to `Cmd` in one function per component. A component that owns window state has a small reducer: `ExplainUiState::on_event` handles Hide, Expand, Restore, and the divider share, and `FindState::on_report` handles the find bar.
 4. A click that depends on Ctrl or Cmd reports the modifier (`command: bool`). The host decides what it means, for example a new tab.
 
@@ -51,10 +50,9 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Component | Props in | Events out | Stories |
 | --- | --- | --- | --- |
 | Sidebar (`sidebar::show`) | `SidebarProps`, `SidebarRepo`, `GlobalSearchProps` | `SidebarReport` (`SidebarEvent`, `GlobalSearchReport`) | No repository; Git tab (counts, rename, binary); Long paths, narrow sidebar; No changed files; Deep file tree; Search tab |
-| Git view (`commits::show`) | `CommitsProps` | `CommitsEvent::{SelectBranch, Refresh, Pull, Fetch, ClickCommit, SwapSelection, ClearSelection, LoadMore, Change, SplitRatio}` | Default branch diff; Single commit selected; Two commits compared; Many searchable branches; Narrow sidebar; More commits available; Empty history |
+| Git view (`commits::show`) | `CommitsProps` | `CommitsEvent::{SelectBranch, Refresh, Pull, Fetch, ClickCommit, SwapSelection, ClearSelection, LoadMore, Change, StepHunk, SplitRatio}` | Default branch diff; Single commit selected; Two commits compared; Many searchable branches; Narrow sidebar; More commits available; Empty history |
 | Global search (`global_search::show`) | `GlobalSearchProps`, `GlobalSearchRepo` | `GlobalSearchReport` (`GlobalSearchEvent::{QueryChanged, ToggleCase, ToggleWord, ToggleFilters, IncludeChanged, ExcludeChanged, Submit, Clear, Cancel, ToggleFileCollapsed, CollapseAll, ExpandAll, OpenHit}`) | No repository; Empty query; Matches across files; Searching in progress; No results found; With include and exclude filters; Capped results |
 | Tab bar (`tab_bar::show`) | `TabBarProps`, built by `TabBarLabels::of(&TabStrip)` | `TabBarEvent::{Back, Forward, Earlier, Later, Select, Close}` | One tab, no history; Several tabs; Back and forward menus |
-| Hunk bar (`hunk_bar::show`) | `HunkBarProps::new(&marks, current)` | `HunkBarEvent::{Previous, Next}` | None selected; Middle hunk; Single hunk; No hunks |
 | Mini-map (`minimap::show`) | `MinimapProps { reveal, data, load_state, viewport, active_hunk_line, hunk_flash }` | `MinimapEvent::{JumpToHunk, ScrollToRow, ScrubFraction, Cancel}` | Unified diff; Split diff (two bars); Large file with tiny hunks; Read-only file; Loading |
 | Find bar (`find::show`) | `FindModel` from `FindState::model` | `FindReport` (`FindEvent`s, chrome) | Empty query; Current match; Two matches on a line; Split view; Next and previous; Close |
 | Command panel (`command_panel::show`) | `CommandPanelProps` | `CommandPanelReport` (`CommandPanelEvent::{Query, Mode, Select, Accept, Close}`) | Files; Diffs; Commands; No workspace; No matches |
@@ -86,15 +84,18 @@ Stories are compiled only with the `storybook` feature.
 1. Write a type that holds the story's state and implements `StoryState`. Build the data with `ui::fixtures` and apply the component's events the way the app would:
 
    ```rust
-   struct Fixture { marks: Vec<HunkMark>, current: u32 }
+   struct Fixture { open: bool }
 
    impl StoryState for Fixture {
        fn ui(&mut self, ui: &mut egui::Ui) {
-           let Some(props) = HunkBarProps::new(&self.marks, self.current) else { return };
-           if let Some(event) = hunk_bar::show(ui, &props)
-               && let Some(mark) = event.target(&self.marks, self.current)
+           let props = AboutProps::current();
+           if let Some(VersionBadgeEvent::Clicked) =
+               crate::ui::about::show_version_button(ui, props.version)
            {
-               self.current = mark.line;
+               self.open = !self.open;
+           }
+           if self.open && crate::ui::about::show(ui, &props) == Some(AboutEvent::Close) {
+               self.open = false;
            }
        }
    }
@@ -103,7 +104,7 @@ Stories are compiled only with the `storybook` feature.
 2. Register it in that component's `stories()` list in `src/ui/stories/<component>.rs`:
 
    ```rust
-   Story { group: "Hunk bar", name: "Middle hunk", make: || Box::new(Fixture::new(5, Some(2))) }
+   Story { group: "About", name: "Status bar version", make: || Box::new(Fixture { open: false }) }
    ```
 
    A new component also adds its `stories()` to `ui::stories::all()`. Keep a group's stories next to each other. The browser starts a new heading when the group changes, and the test fails if a group is split.

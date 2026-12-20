@@ -599,7 +599,7 @@ impl crate::ui::ReviewApp {
     }
 
     /// True while optional Zen Fullscreen is active (native monitor fullscreen hiding the top
-    /// bar, the left sidebar, file tabs, history buttons, and the hunk bar). The explain
+    /// bar, the left sidebar, file tabs, and history buttons). The explain
     /// column keeps its open, collapsed, or expanded width.
     pub(super) fn is_zen_fullscreen(&self) -> bool {
         self.session.is_some()
@@ -885,7 +885,7 @@ impl crate::ui::ReviewApp {
         self.nav.sync_to_file(line);
     }
 
-    /// Syncs navigation position silently when the user clicks a change hunk in the hunk bar.
+    /// Syncs navigation position silently for hunk navigation.
     /// Does not reveal the floating keyboard HUD.
     pub(super) fn nav_sync_hunk(&mut self, side: Option<u8>) {
         self.nav.sync_to_hunk(self.diff_mode, side);
@@ -1880,14 +1880,25 @@ impl crate::ui::ReviewApp {
                 return None;
             };
             let mark = cache.hunk_marks.get(index)?;
-            let unified = (file_view == FileView::Unified).then_some(&cache.unified);
-            Some(super::events::hunk_reveal(
-                parsed,
-                mark,
-                Some(index),
-                file_view,
-                unified,
-            ))
+            let reveal_for = |view| {
+                let unified = (view == FileView::Unified).then_some(&cache.unified);
+                super::events::hunk_reveal(parsed, mark, Some(index), view, unified)
+            };
+            let reveal = reveal_for(file_view);
+            // Outside Zen, use the populated pane for added or deleted files.
+            if self.nav_mode == NavMode::Off && matches!(reveal, Cmd::RevealHunk { nav: None, .. })
+            {
+                let other = match file_view {
+                    FileView::SplitLeft => FileView::SplitRight,
+                    FileView::SplitRight => FileView::SplitLeft,
+                    FileView::Unified => return Some(reveal),
+                };
+                let fallback = reveal_for(other);
+                if matches!(fallback, Cmd::RevealHunk { nav: Some(_), .. }) {
+                    return Some(fallback);
+                }
+            }
+            Some(reveal)
         });
         if let Some(Cmd::RevealHunk {
             line,
@@ -1903,6 +1914,9 @@ impl crate::ui::ReviewApp {
             } else {
                 crate::ui::ScrollPolicy::IfOffscreen
             };
+            if side != file_view.pulse_side() {
+                self.nav.sync_diff_layout_for_side(self.diff_mode, side);
+            }
             self.apply_reveal_hunk(line, (row, end_row), nav, side, index, policy);
         }
     }
@@ -3668,8 +3682,6 @@ mod tests {
         let normal = paint_texts(&ctx, &mut app, 1.1);
         let chrome = [
             "lib.rs diff",
-            "Next hunk",
-            "Previous hunk",
             "Unified",
             "Split",
             "Note on this file",
@@ -3713,7 +3725,7 @@ mod tests {
         let full_viewport = app.code.viewport.expect("Zen Fullscreen paints the code");
         assert!(
             full_viewport.top() + 24.0 < normal_top,
-            "code should start higher without the tab and hunk bar: {} vs {normal_top}",
+            "code should start higher without the tabs and diff header: {} vs {normal_top}",
             full_viewport.top()
         );
         assert!(full_viewport.height() > 100.0);
@@ -4504,6 +4516,45 @@ mod tests {
                 }
             }
             _ => {}
+        }
+    }
+
+    #[test]
+    fn sidebar_hunk_clicks_highlight_the_populated_split_pane() {
+        for (diff, side, expected) in [
+            ("@@ -1,1 +0,0 @@\n-gone\n", 1, 0),
+            ("@@ -0,0 +1,1 @@\n+new\n", 0, 1),
+        ] {
+            let mut app = diff_test_app(diff);
+            app.nav_mode = NavMode::Off;
+            app.diff_mode = DiffMode::Split;
+            app.session.as_mut().unwrap().highlight_side = Some(side);
+            app.apply(Cmd::StepHunk(NavKey::J));
+            let session = app.session.as_ref().unwrap();
+            assert_eq!(session.highlight_line, Some(1));
+            assert_eq!(session.highlight_side, Some(expected));
+            assert_eq!(app.nav.file_view().pulse_side(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn code_view_omits_local_hunk_controls() {
+        for mode in [DiffMode::Unified, DiffMode::Split] {
+            let mut app = test_app();
+            app.diff_mode = mode;
+            let ctx = egui::Context::default();
+            let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.paint_center_column(ui, ui.max_rect(), None, 1.0, None, &mut Vec::new());
+            });
+            let texts = painted_text(&out);
+            out.drop_without_applying_deltas();
+            assert!(texts.iter().any(|text| text == "region 1"));
+            for label in ["Previous hunk", "0 / 3", "Next hunk"] {
+                assert!(
+                    !texts.iter().any(|text| text == label),
+                    "{mode:?}: {texts:?}"
+                );
+            }
         }
     }
 
@@ -5618,7 +5669,7 @@ mod tests {
         app.toggle_zen_without_ctx();
         assert_eq!(app.nav_mode, NavMode::Off);
 
-        // Non-Zen hunk bar click highlights right side (line 6, side Some(1)).
+        // Non-Zen hunk click highlights right side (line 6, side Some(1)).
         app.apply(Cmd::RevealHunk {
             line: 6,
             row: 6,
