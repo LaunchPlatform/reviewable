@@ -39,7 +39,7 @@ impl<T: Send + 'static> Worker<T> {
         Ok(Self { cancel, rx })
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "storybook"))]
     pub(super) fn fixture(cancel: Arc<AtomicBool>, rx: mpsc::Receiver<T>) -> Self {
         Self { cancel, rx }
     }

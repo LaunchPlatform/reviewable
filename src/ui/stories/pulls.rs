@@ -27,6 +27,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Loading changed files",
+            make: || Box::new(Fixture(State::loading_sample(), Layout::Workspace)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Checking before merge",
             make: || Box::new(Fixture(State::merging_sample(), Layout::Page)),
         },

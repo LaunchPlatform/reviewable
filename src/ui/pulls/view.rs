@@ -346,19 +346,37 @@ fn changes_rect(lower: egui::Rect) -> egui::Rect {
     lower.shrink2(egui::vec2(horizontal, 4.))
 }
 
+fn loading_changes(ui: &mut Ui, generation: u64) -> Option<Event> {
+    let area = ui.available_rect_before_wrap();
+    let center = area.center();
+    let width = (area.width() - 16.).clamp(0., 200.);
+    let bar = egui::Rect::from_center_size(center, egui::vec2(width, 6.));
+    crate::ui::progress::paint_bar_in_rect(ui, bar, None);
+    let offset = (area.height() * 0.25).min(22.);
+    let row = |dy, width| {
+        egui::Rect::from_center_size(center + egui::vec2(0., dy), egui::vec2(width, offset))
+    };
+    ui.put(
+        row(-offset, area.width()),
+        egui::Label::new(RichText::new("Loading changed files…").weak()).truncate(),
+    );
+    ui.put(
+        row(offset, area.width().min(80.)),
+        egui::Button::new("Cancel"),
+    )
+    .clicked()
+    .then_some(Event::CancelChanges(generation))
+}
+
 fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
-    let changes = s.changes();
-    // Commit requests have an empty placeholder until the comparison arrives.
-    if s.worker.is_some() && changes.is_none_or(|c| s.commit.is_some() && c.files.is_empty()) {
-        if s.current().is_some() && s.progress_visible() {
-            ui.horizontal(|ui| {
-                crate::ui::progress::paint_spinner(ui, 14.);
-                ui.weak("Loading changed files…");
-            });
-        }
-        return None;
+    if s.loading_changes() {
+        return if s.progress_due() {
+            loading_changes(ui, s.generation)
+        } else {
+            None
+        };
     }
-    let c = changes?;
+    let c = s.changes()?;
     let mut action = None;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 22.));
@@ -1872,6 +1890,65 @@ mod tests {
     }
 
     #[test]
+    fn changed_files_cancel_stops_only_the_clicked_load_and_allows_retry() {
+        use std::sync::{Arc, atomic::Ordering};
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        let mut state = State::sample();
+        state.details = None;
+        state.generation = 7;
+        state.started = std::time::Instant::now().checked_sub(crate::ui::app::PROGRESS_SHOW_DELAY);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let flag = Arc::default();
+        state.worker = Some(crate::ui::worker::Worker::fixture(Arc::clone(&flag), rx));
+        let frame = |events| {
+            let mut event = None;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200., 88.),
+                )),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| event = super::changed(ui, &state))
+                .drop_without_applying_deltas();
+            event
+        };
+        assert_eq!(frame(vec![]), None);
+        let pos = egui::pos2(100., 66.);
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let cancel = frame(vec![
+            egui::Event::PointerMoved(pos),
+            click(true),
+            click(false),
+        ])
+        .unwrap();
+        assert_eq!(cancel, super::Event::CancelChanges(7));
+        state.handle(super::Event::CancelChanges(6), &ctx, root);
+        assert!(!flag.load(Ordering::Relaxed));
+        state.handle(cancel.clone(), &ctx, root);
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(tx.send(Err(super::Failure::SignIn)).is_err());
+        assert!(!state.progress_visible());
+        assert!(
+            labels(640., |ui| {
+                page(ui, &state);
+            })
+            .iter()
+            .any(|s| s == "Retry")
+        );
+        state.handle(super::Event::RetryReview, &ctx, root);
+        state.handle(cancel, &ctx, root);
+        assert!(state.worker.is_some() && state.error.is_none());
+    }
+
+    #[test]
     fn changed_files_column_shows_delayed_progress_until_details_arrive() {
         let mut state = State::sample();
         let details = state.details.take();
@@ -1899,11 +1976,39 @@ mod tests {
             pending.iter().any(loading),
             "missing changed files progress"
         );
-        assert!(
-            pending.iter().any(|row| matches!(&row.shape,
-            egui::Shape::Path(path) if path.points.iter().any(|point| point.y > 400.))),
-            "missing spinner in the lower pane"
-        );
+        let cancel = pending
+            .iter()
+            .find_map(|row| match &row.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Cancel" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("cancel in lower pane");
+        assert!((cancel.x - 172.5).abs() < 3. && (cancel.y - 625.).abs() < 12.);
+        let bars = |time| {
+            shapes_at(time, |ui| {
+                column(ui, &state, 0.5);
+            })
+            .into_iter()
+            .filter_map(|row| match row.shape {
+                egui::Shape::Rect(r)
+                    if r.rect.top() > 400. && (r.rect.height() - 6.).abs() < 0.01 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+        };
+        let early = bars(0.4);
+        let late = bars(0.8);
+        assert_eq!(early.len(), 2);
+        assert_eq!(late.len(), 2);
+        assert_eq!(early[0], late[0]);
+        assert!((early[0].center().x - 172.5).abs() < 1.);
+        assert!((early[0].center().y - 602.).abs() < 5.);
+        assert!(early[1].left() < late[1].left());
 
         // A commit request starts with an empty placeholder.
         state.commit = Some((

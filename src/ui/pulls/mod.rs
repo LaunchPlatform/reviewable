@@ -122,6 +122,7 @@ pub(super) enum Event {
     LeaveReview,
     RetryTree,
     RetryReview,
+    CancelChanges(u64),
     Browse(crate::shell::PullFile, bool),
     File(usize),
     FileTab(usize),
@@ -1153,6 +1154,28 @@ impl State {
         }
     }
 
+    fn loading_changes(&self) -> bool {
+        self.current().is_some()
+            && self.worker.is_some()
+            && !self.loading_list()
+            && !self.writing
+            && self
+                .changes()
+                .is_none_or(|c| self.commit.is_some() && c.files.is_empty())
+    }
+
+    fn cancel_changes(&mut self, generation: u64) {
+        if generation == self.generation && self.loading_changes() {
+            // Drop signals the fetch and disconnects even a reply already in flight.
+            self.worker = None;
+            self.started = None;
+            self.generation += 1;
+            self.error = Some(Failure::Message(
+                "Loading changed files was cancelled.".into(),
+            ));
+        }
+    }
+
     fn retry_review(&mut self, ctx: &egui::Context) {
         if let Some(i) = self.selected {
             if let Some((selection, _)) = &self.commit {
@@ -1190,6 +1213,7 @@ impl State {
             }
             Event::RetryReview => self.retry_review(ctx),
             Event::ReloadReview => self.refresh_after_review(ctx),
+            Event::CancelChanges(generation) => self.cancel_changes(generation),
             Event::RetryTree => self.context = context::Context::default(),
             Event::Browse(file, _) => self.browse(file),
             Event::Refresh => self.refresh_list(ctx, root),
@@ -1306,7 +1330,9 @@ impl State {
     #[cfg(feature = "storybook")]
     pub(super) fn preview(&mut self, event: Event, ctx: &egui::Context) {
         match event {
-            Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => *self = Self::sample(),
+            Event::RetryReview | Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => {
+                *self = Self::sample();
+            }
             Event::Open(_) | Event::OpenTab(_) => {
                 self.reset_page();
                 self.tab = Tab::Overview;
@@ -1406,6 +1432,18 @@ impl State {
                 head: p.head.clone(),
             });
         }
+        state
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn loading_sample() -> Self {
+        let mut state = Self::sample();
+        state.details = None;
+        state.worker = Some(Worker::fixture(
+            Arc::default(),
+            std::sync::mpsc::channel().1,
+        ));
+        state.started = std::time::Instant::now().checked_sub(super::app::PROGRESS_SHOW_DELAY);
         state
     }
 
