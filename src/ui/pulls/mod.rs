@@ -19,7 +19,7 @@ use markdown::Markdown;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-pub(super) use view::{column, context_header, page, review_files, review_git};
+pub(super) use view::{cleanup_status, column, context_header, page, review_files, review_git};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum PullStatus {
@@ -123,6 +123,7 @@ pub(super) enum Event {
     Cancel,
     Merge,
     DeleteBranch,
+    SwitchAndRetry(u64),
     Edit(String),
     Comment,
     Close,
@@ -133,6 +134,18 @@ struct MergeChoice {
     method: Option<MergeMethod>,
     delete: Option<bool>,
     local_retry: Option<github::Branch>,
+    notice: Option<CleanupNotice>,
+}
+
+pub(super) struct Checkout {
+    pub(super) branch: String,
+    pub(super) tree: crate::worktree::TreeNode,
+    pub(super) truncated: bool,
+}
+
+struct CleanupNotice {
+    message: String,
+    switch: bool,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -170,6 +183,7 @@ pub(super) struct State {
     writing: bool,
     confirm: bool,
     defaults: MergeDefaults,
+    pub(super) checkout: Option<Checkout>,
     pub(super) refreshed_branches: Option<crate::git::BranchCatalog>,
     choices: HashMap<u64, MergeChoice>,
     repositories: Option<Arc<crate::github::Repositories>>,
@@ -471,31 +485,43 @@ impl State {
     }
 
     fn apply_cleanup(&mut self, report: Option<github::CleanupReport>) {
-        if let Some(n) = self.number()
-            && let Some(choice) = self.choices.get_mut(&n)
-        {
-            choice.local_retry = None;
-        }
-        match report {
-            Some(github::CleanupReport::Warning(msg)) => {
-                if let Some(n) = self.number() {
-                    self.choices.entry(n).or_default().local_retry =
-                        self.details.as_ref().and_then(|d| d.source.clone());
-                }
-                self.error = Some(Failure::Message(msg));
+        use github::CleanupReport;
+        let Some(n) = self.number() else { return };
+        let choice = self.choices.entry(n).or_default();
+        choice.local_retry = None;
+        let switch = matches!(report, Some(CleanupReport::CheckedOut(_)));
+        let message = match report {
+            Some(CleanupReport::Warning(msg) | CleanupReport::CheckedOut(msg)) => {
+                choice.local_retry = self.details.as_ref().and_then(|d| d.source.clone());
+                Some(msg)
             }
-            Some(github::CleanupReport::Skipped(msg)) => {
-                self.error = Some(Failure::Message(msg.into()));
-            }
-            Some(github::CleanupReport::Refreshed(catalog)) => {
+            Some(CleanupReport::Skipped(msg)) => Some(msg.into()),
+            Some(CleanupReport::Refreshed(catalog)) => {
                 self.refreshed_branches = Some(catalog);
+                None
             }
-            Some(github::CleanupReport::RemovedWithWarning(catalog, msg)) => {
+            Some(CleanupReport::RemovedWithWarning(catalog, msg)) => {
                 self.refreshed_branches = catalog;
-                self.error = Some(Failure::Message(msg));
+                Some(msg)
             }
-            None => {}
+            None => None,
+        };
+        choice.notice = message.map(|message| CleanupNotice { message, switch });
+    }
+
+    fn cleanup_notice(&self, n: u64) -> Option<&CleanupNotice> {
+        if self.number() != Some(n) || self.pending_review.is_some() {
+            return None;
         }
+        let choice = self.choices.get(&n)?;
+        if choice.local_retry.is_some() && self.local_retry().is_none() {
+            return None;
+        }
+        choice.notice.as_ref()
+    }
+
+    pub(super) fn has_cleanup_notice(&self, n: u64) -> bool {
+        self.cleanup_notice(n).is_some()
     }
 
     fn poll_review(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
@@ -565,6 +591,10 @@ impl State {
                     self.list[i].status = PullStatus::Merged;
                     self.start(ctx, self.details_request(i));
                 }
+                self.apply_cleanup(report);
+            }
+            Ok(Response::Switched(checkout, report)) => {
+                self.checkout = Some(checkout);
                 self.apply_cleanup(report);
             }
             Ok(Response::BranchDeleted(report)) => {
@@ -926,6 +956,24 @@ impl State {
         .then_some(branch)
     }
 
+    fn switch_and_retry(&mut self, n: u64, ctx: &egui::Context, root: &Path) {
+        if self.cleanup_notice(n).is_some_and(|notice| notice.switch)
+            && let Some(branch) = self.local_retry().cloned()
+        {
+            self.confirm = false;
+            self.start(
+                ctx,
+                Request::RetryLocal(
+                    self.repo.clone(),
+                    n,
+                    branch,
+                    root.to_owned(),
+                    github::Retry::Switch,
+                ),
+            );
+        }
+    }
+
     fn delete_branch(&mut self, ctx: &egui::Context, root: &Path) {
         if std::mem::take(&mut self.confirm)
             && let Some(p) = self.current().filter(|p| p.status == PullStatus::Merged)
@@ -938,6 +986,7 @@ impl State {
                         p.number,
                         branch.clone(),
                         root.to_owned(),
+                        github::Retry::Local,
                     ),
                 );
             } else if let Some(branch) = self.details.as_ref().and_then(|d| d.deletable.clone()) {
@@ -950,10 +999,7 @@ impl State {
     }
 
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
-        if self.writing {
-            return;
-        }
-        if self.blocked(&event) {
+        if self.writing || self.blocked(&event) {
             return;
         }
         match event {
@@ -1012,6 +1058,7 @@ impl State {
             Event::Confirm => self.confirm = true,
             Event::Cancel => self.confirm = false,
             Event::DeleteBranch => self.delete_branch(ctx, root),
+            Event::SwitchAndRetry(n) => self.switch_and_retry(n, ctx, root),
             Event::ChooseMethod(method) => {
                 if let Some(n) = self.number() {
                     self.confirm = false;
@@ -1100,7 +1147,7 @@ impl State {
                 ));
                 self.select_file(0);
             }
-            Event::Merge | Event::DeleteBranch | Event::Comment => {
+            Event::Merge | Event::DeleteBranch | Event::SwitchAndRetry(_) | Event::Comment => {
                 self.confirm = false;
                 self.error = Some(Failure::Message(
                     "Preview only. No changes were sent to GitHub.".into(),
@@ -1110,6 +1157,20 @@ impl State {
         }
     }
 
+    pub(super) fn cleanup_sample() -> Self {
+        let mut state = Self::merged_sample();
+        state.defaults.local = true;
+        state
+            .details
+            .as_mut()
+            .expect("merged fixture has details")
+            .deletable = None;
+        state.apply_cleanup(Some(github::CleanupReport::CheckedOut(
+            "Remote branch removed. Local branch diff-shortcuts is checked out here.".into(),
+        )));
+        state
+    }
+
     pub(super) fn merged_sample() -> Self {
         let mut state = Self::sample();
         let p = &mut state.list[0];
@@ -1117,6 +1178,7 @@ impl State {
         if let Some(d) = &mut state.details {
             d.deletable = Some(github::Branch {
                 repository_id: "fixture".into(),
+                default: "master".into(),
                 name: p.branch.clone(),
                 head: p.head.clone(),
             });
@@ -1160,6 +1222,7 @@ impl State {
                 methods: vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase],
                 source: Some(github::Branch {
                     repository_id: "fixture".into(),
+                    default: "master".into(),
                     name: "diff-shortcuts".into(),
                     head: "807a981".into(),
                 }),

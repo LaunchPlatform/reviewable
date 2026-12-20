@@ -319,6 +319,34 @@ pub(in crate::ui) fn sidebar(
     }
 }
 
+pub(super) fn cleanup_status(
+    ui: &mut egui::Ui,
+    state: &crate::ui::pulls::State,
+    number: u64,
+) -> Option<Cmd> {
+    crate::ui::pulls::cleanup_status(ui, state, number).map(Cmd::PullRequest)
+}
+
+pub(super) fn overlay_cleanup(
+    ui: &egui::Ui,
+    above: egui::Rect,
+    state: &crate::ui::pulls::State,
+    n: u64,
+    cmds: &mut Vec<Cmd>,
+) {
+    egui::Area::new(egui::Id::unique("cleanup_status"))
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(above.right_bottom())
+        .show(ui.ctx(), |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_width((above.width() - 24.).clamp(0., 680.));
+                ui.horizontal(|ui| {
+                    cmds.extend(cleanup_status(ui, state, n));
+                });
+            });
+        });
+}
+
 pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
     match crate::ui::pulls::page(ui, state) {
         Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
