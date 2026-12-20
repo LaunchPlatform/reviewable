@@ -101,12 +101,42 @@ pub(super) fn compare(
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(error("Cancelled"));
     }
+    Ok(assemble(store, before, head, files))
+}
+
+pub(super) fn cached(
+    root: &std::path::Path,
+    repo: &str,
+    target: &Target,
+    cancel: &AtomicBool,
+) -> Option<Changes> {
+    let base = &target.base;
+    let head = &target.head;
+    gix::ObjectId::from_hex(base.as_bytes()).ok()?;
+    gix::ObjectId::from_hex(head.as_bytes()).ok()?;
+    github::fetch_url(root, repo)?;
+    let before = git::merge_base_commit(root, base, head)?;
+    let store = Arc::new(Store::open(root, git::review::Retention::Persistent).ok()?);
+    let entry = cache::Entry::open(root, store.retention(), &before, head)?;
+    let files = entry.read()?;
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    Some(assemble(store, before, head, files))
+}
+
+fn assemble(
+    store: Arc<Store>,
+    before: String,
+    head: &str,
+    files: Vec<git::ChangedFile>,
+) -> Changes {
     let hunks = files
         .iter()
         .enumerate()
         .flat_map(|(i, f)| (0..f.hunk_count).map(move |h| (i, h)))
         .collect();
-    Ok(Changes {
+    Changes {
         revisions: Revisions {
             base: before,
             head: head.into(),
@@ -116,7 +146,7 @@ pub(super) fn compare(
         files,
         hunks,
         ..Default::default()
-    })
+    }
 }
 
 #[test]
