@@ -289,6 +289,34 @@ mod tests {
     }
 
     #[test]
+    fn long_rust_signature_keeps_the_method_pinned_inside_its_impl() {
+        let source = "impl super::ReviewApp {
+    fn paint_center_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        scroll: Option<super::ScrollRequest>,
+        pulse: f32,
+        open_path: Option<&str>,
+        cmds: &mut Vec<Cmd>,
+    ) -> (Option<super::IdentHit>, Option<String>) {
+        draw(scroll);
+    }
+}";
+        let scopes = scan_scopes(source, Family::Rust);
+        let headers = sticky_headers(&scopes, line_of(source, "draw(scroll)"));
+        assert_eq!(
+            headers
+                .iter()
+                .map(|header| header.target_line)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(headers[1].name.starts_with("fn paint_center_column("));
+        assert!(headers[1].name.ends_with('…'));
+    }
+
+    #[test]
     fn rust_lifetimes_stay_inside_the_signature() {
         let source = [
             "fn parse(&mut self, input: &'a str) {",
