@@ -730,16 +730,19 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    /// Animated jumps change the offset too. Only follow a minimap scrub,
-    /// a vertical scrollbar drag, or a wheel event consumed in the code view.
-    pub(super) fn zen_scroll_input(&self, ui: &egui::Ui) -> Option<ZenScrollInput> {
-        if self.nav_mode != NavMode::Zen
-            || self.nav.visual_line_range().is_some()
-            || !matches!(
+    fn follows_code_scroll(&self) -> bool {
+        self.nav_mode == NavMode::Zen
+            && self.nav.visual_line_range().is_none()
+            && matches!(
                 self.nav.level(),
                 NavLevel::File | NavLevel::Hunk | NavLevel::Line
             )
-        {
+    }
+
+    /// Animated jumps change the offset too. Only follow a minimap scrub,
+    /// a vertical scrollbar drag, or a wheel event consumed in the code view.
+    pub(super) fn zen_scroll_input(&self, ui: &egui::Ui) -> Option<ZenScrollInput> {
+        if !self.follows_code_scroll() {
             return None;
         }
         let previous_y = self.code.scroll_offset?.y;
@@ -749,7 +752,20 @@ impl crate::ui::ReviewApp {
             Some(crate::ui::PendingMinimapScroll::Fraction(_))
         );
         let bar_width = ui.spacing().scroll.bar_width;
-        ui.input(|input| {
+        ui.input_mut(|input| {
+            // egui smooths a wheel notch over several frames. Once a key takes
+            // over, discard that tail only inside the code viewport.
+            if input.smooth_scroll_delta.y != 0.0
+                && input
+                    .pointer
+                    .hover_pos()
+                    .is_some_and(|pos| viewport.contains(pos))
+                && self.nav.last_key_at().is_some_and(|key| {
+                    input.time - f64::from(input.time_since_last_scroll()) <= key
+                })
+            {
+                input.smooth_scroll_delta.y = 0.0;
+            }
             let dragging = input.pointer.primary_down()
                 && input.pointer.press_origin().is_some_and(|pos| {
                     viewport.contains(pos) && pos.x >= viewport.right() - bar_width
@@ -760,9 +776,23 @@ impl crate::ui::ReviewApp {
         })
     }
 
-    /// Follow the middle of the viewport without issuing another scroll or
-    /// extending a visual selection. Use placed rows so wraps and notes count.
     pub(super) fn sync_zen_scroll(&mut self, ui: &egui::Ui, input: ZenScrollInput) {
+        if self
+            .code
+            .scroll_offset
+            .is_some_and(|offset| (offset.y - input.previous_y).abs() > f32::EPSILON)
+            && (!input.wheel || ui.input(|i| i.smooth_scroll_delta.y == 0.0))
+        {
+            self.sync_zen_position(None);
+        }
+    }
+
+    /// Follow the clicked minimap row or the middle of the viewport without
+    /// issuing another scroll. Use placed rows so wraps and notes count.
+    pub(super) fn sync_zen_position(&mut self, clicked: Option<usize>) {
+        if !self.follows_code_scroll() {
+            return;
+        }
         let (Some(viewport), Some(offset), Some(cached), Some(session)) = (
             self.code.viewport,
             self.code.scroll_offset,
@@ -771,11 +801,6 @@ impl crate::ui::ReviewApp {
         ) else {
             return;
         };
-        if (offset.y - input.previous_y).abs() <= f32::EPSILON
-            || (input.wheel && ui.input(|i| i.smooth_scroll_delta.y != 0.0))
-        {
-            return;
-        }
         let view = self.nav.file_view();
         let (mapped, marks, side) = match &session.center {
             Center::File { cache, .. } => (&cache.mapped, &[][..], None),
@@ -791,45 +816,51 @@ impl crate::ui::ReviewApp {
             }
             _ => return,
         };
-        let strips = &cached.layout.strips;
-        let first = strips.partition_point(|strip| strip.y + strip.height <= offset.y);
-        let middle = offset.y + viewport.height() * 0.5;
-        let visible = strips[first..]
-            .iter()
-            .take_while(|strip| strip.y < offset.y + viewport.height())
-            .filter_map(|strip| {
-                let crate::ui::viewer::Strip::Code { row, .. } = strip.strip else {
-                    return None;
-                };
-                let code = mapped.rows.get(row)?;
-                let line = if side == Some(1) {
-                    code.side1
-                } else {
-                    code.side0
-                };
-                let distance = (middle - middle.clamp(strip.y, strip.y + strip.height)).abs();
-                Some((distance, row, line))
-            });
-        if let Some((_, row, _)) = visible.clone().min_by(|a, b| a.0.total_cmp(&b.0))
-            && let Some(index) = hunk_near_row(marks, view, row)
-        {
+        let source_line = |row: usize| {
+            let code = mapped.rows.get(row)?;
+            if side == Some(1) {
+                code.side1
+            } else {
+                code.side0
+            }
+        };
+        let (row, line) = if let Some(row) = clicked {
+            (row, source_line(row))
+        } else {
+            let strips = &cached.layout.strips;
+            let first = strips.partition_point(|strip| strip.y + strip.height <= offset.y);
+            let middle = offset.y + viewport.height() * 0.5;
+            let visible = strips[first..]
+                .iter()
+                .take_while(|strip| strip.y < offset.y + viewport.height())
+                .filter_map(|strip| {
+                    let crate::ui::viewer::Strip::Code { row, .. } = strip.strip else {
+                        return None;
+                    };
+                    let distance = (middle - middle.clamp(strip.y, strip.y + strip.height)).abs();
+                    Some((distance, row, source_line(row)))
+                });
+            let Some((_, row, _)) = visible.clone().min_by(|a, b| a.0.total_cmp(&b.0)) else {
+                return;
+            };
+            let line = visible
+                .filter_map(|(distance, _, line)| Some((distance, line?)))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, line)| line);
+            (row, line)
+        };
+        if let Some(index) = hunk_near_row(marks, view, row) {
             self.hunk_index = Some(index);
             self.hunk_at = marks[index].line;
         }
-        let line = visible
-            .filter_map(|(distance, _, line)| Some((distance, line?)))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, line)| line);
-        if let Some(line) = line {
-            self.nav.set_line_cursor(line);
-        } else {
-            self.nav.clear_file_cursor();
-        }
-        session.highlight_line = line;
+        // An entire screen of additions may be blank on the focused side.
+        let Some(line) = line else { return };
+        self.nav.set_line_cursor(line);
+        session.highlight_line = Some(line);
         session.highlight_side = side;
         self.nav_line_pulse = None;
         self.jump = None;
-        self.line_border_fade = line.map(|line| crate::ui::LineBorderFade {
+        self.line_border_fade = Some(crate::ui::LineBorderFade {
             line,
             side,
             started: self.frame_time - LINE_BORDER_FADE_SECS,
@@ -2704,12 +2735,11 @@ mod tests {
         );
     }
 
-    fn wheel_down(ctx: &egui::Context, app: &mut ReviewApp) {
-        run_sized_frame(ctx, app, 720.0, Vec::new(), 1.5);
-        let at = app
-            .code
-            .viewport
-            .map_or(egui::pos2(640.0, 400.0), |rect| rect.center());
+    fn start_wheel(ctx: &egui::Context, app: &mut ReviewApp) {
+        run_sized_frame(ctx, app, 720.0, Vec::new(), 1.984);
+        let at = app.code.viewport.map_or(egui::pos2(640.0, 400.0), |rect| {
+            rect.left_top() + egui::vec2(90.0, 100.0)
+        });
         run_sized_frame(
             ctx,
             app,
@@ -2726,6 +2756,10 @@ mod tests {
             ],
             2.0,
         );
+    }
+
+    fn wheel_down(ctx: &egui::Context, app: &mut ReviewApp) {
+        start_wheel(ctx, app);
         for step in 0..8 {
             run_sized_frame(ctx, app, 720.0, Vec::new(), 2.1 + f64::from(step) * 0.05);
         }
@@ -2789,6 +2823,72 @@ mod tests {
         let session = app.session.as_ref().unwrap();
         assert_eq!(session.highlight_side, Some(0));
         assert_eq!(session.scroll_line, Some(line - 1));
+    }
+
+    #[test]
+    fn zen_scroll_yields_to_a_key_before_the_wheel_settles() {
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
+        start_wheel(&ctx, &mut app);
+        let line = app.nav.line_cursor();
+        let before = app.code.scroll_offset.unwrap().y;
+        assert!(line > 1);
+        run_sized_frame(
+            &ctx,
+            &mut app,
+            720.0,
+            vec![key_event(egui::Key::J, egui::Modifiers::NONE)],
+            2.016,
+        );
+        for step in 2..30 {
+            run_sized_frame(
+                &ctx,
+                &mut app,
+                720.0,
+                Vec::new(),
+                2.0 + f64::from(step) * 0.016,
+            );
+        }
+        let after = app.code.scroll_offset.unwrap().y;
+        assert!(
+            (after - before).abs() < 1.0,
+            "wheel moved from {before} to {after} after J"
+        );
+        assert_eq!(app.nav.line_cursor(), line + 1);
+    }
+
+    #[test]
+    fn zen_scroll_over_an_empty_split_pane_keeps_the_cursor() {
+        let additions = "+added\n".repeat(100);
+        let mut app = diff_test_app(&format!(
+            "@@ -101,3 +1,103 @@\n-old\n+new\n kept\n{additions} tail\n"
+        ));
+        app.apply_nav_key(NavKey::ShiftTab, 0.1);
+        app.split_reveal.advance(0.1, 1.0);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::L, 1.1);
+        wheel_down(&egui::Context::default(), &mut app);
+        assert!((101..=102).contains(&app.nav.line_cursor()));
+    }
+
+    #[test]
+    fn zen_scroll_resumes_at_a_clicked_minimap_row() {
+        let mut app = line_nav_app();
+        let ctx = egui::Context::default();
+        run_sized_frame(&ctx, &mut app, 720.0, Vec::new(), 1.5);
+        app.apply(Cmd::ScrollToRow(80));
+        for step in 0..10 {
+            run_sized_frame(
+                &ctx,
+                &mut app,
+                720.0,
+                Vec::new(),
+                2.0 + f64::from(step) * 0.05,
+            );
+        }
+        assert!(app.code.scroll_offset.unwrap().y > 500.0);
+        app.apply_nav_key(NavKey::J, 3.0);
+        assert_eq!(app.session.as_ref().unwrap().scroll_line, Some(81));
     }
 
     #[test]

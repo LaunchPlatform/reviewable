@@ -561,6 +561,10 @@ impl NavState {
         }
     }
 
+    pub(in crate::ui) fn last_key_at(&self) -> Option<f64> {
+        self.key_flash.map(|flash| flash.started_at)
+    }
+
     pub(in crate::ui) const fn line_cursor(&self) -> u32 {
         self.line_cursor
     }
