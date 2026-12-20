@@ -382,11 +382,11 @@ impl super::ReviewApp {
         let reserve = ui.text_style_height(&egui::TextStyle::Body) * 19.;
         let width = (ui.available_width() - reserve).max(0.);
         if width > 0. {
-            ui.add_sized(
-                [width, ui.spacing().interact_size.y],
-                egui::Label::new(note).truncate().halign(egui::Align::Min),
-            )
-            .on_hover_text(note);
+            // Cap long labels without centering short ones in the available space.
+            ui.allocate_ui(egui::vec2(width, ui.spacing().interact_size.y), |ui| {
+                ui.add(egui::Label::new(note).truncate())
+                    .on_hover_text(note);
+            });
         }
     }
 
@@ -2399,6 +2399,35 @@ mod status_bar_about_tests {
         assert!(
             version_after_error.right() > WIDTH - 32.0 && version_after_error.right() <= WIDTH,
             "version badge stays pinned to the far right even with a long error, got {version_after_error:?}"
+        );
+    }
+
+    #[test]
+    fn comparison_starts_at_the_left_with_the_trust_action_beside_it() {
+        let dir = crate::test_support::TempDir::new("ui-comparison");
+        let mut session = crate::ui::fixtures::file_session(
+            dir.to_path_buf(),
+            crate::symbols::SymbolIndex::default(),
+            "lib.rs",
+            "",
+        );
+        let note = "Changes on codex/connect-prs since the merge base with master.";
+        session.compare_note = note.into();
+        session.trust = crate::analysis::TrustChoice::Trusted;
+        let mut app = ReviewApp::new(None);
+        app.session = Some(session);
+        let texts = run_frame(&egui::Context::default(), &mut app, 0., Vec::new());
+        let rect = |label: &str| texts.iter().find(|(text, _)| text == label).unwrap().1;
+        let comparison = rect(note);
+        let action = rect(crate::ui::trust::USE_SYNTAX_ONLY);
+        assert!(
+            comparison.left() < 40.,
+            "comparison is offset: {comparison:?}"
+        );
+        let gap = action.left() - comparison.right();
+        assert!(
+            (0.0..30.0).contains(&gap),
+            "unexpected trust action gap: {gap}"
         );
     }
 
