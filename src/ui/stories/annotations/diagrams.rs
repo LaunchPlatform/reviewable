@@ -1,0 +1,138 @@
+//! Offline diagram fixtures. Both views of the sequence use the same messages.
+use super::{accent, green, red};
+use egui::{Align2, Color32, FontId, Stroke, Ui, vec2};
+use std::fmt::Write as _;
+
+pub(super) fn flow(ui: &mut Ui) {
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 116.0), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(area, 6, ui.visuals().extreme_bg_color);
+    let lookup =
+        egui::Rect::from_center_size(area.left_center() + vec2(65.0, 0.0), vec2(104.0, 34.0));
+    let node = |rect: egui::Rect, color: Color32, label: &str| {
+        painter.rect_filled(rect, 5, color.gamma_multiply(0.1));
+        painter.rect_stroke(
+            rect,
+            5,
+            Stroke::new(1.0, color.gamma_multiply(0.65)),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::monospace(12.0),
+            color,
+        );
+    };
+    node(lookup, accent(ui), "cache.get");
+    for (offset, color, branch, label) in [
+        (-25.0, green(ui), "Hit", "Return clone"),
+        (25.0, red(ui), "Miss", "Parse + store"),
+    ] {
+        let target = egui::Rect::from_center_size(
+            area.right_center() + vec2(-76.0, offset),
+            vec2(126.0, 34.0),
+        );
+        let origin = lookup.right_center();
+        let fork = origin + vec2(16.0, 0.0);
+        let elbow = fork + vec2(0.0, offset);
+        let end = target.left_center();
+        let stroke = Stroke::new(1.5, color);
+        painter.line_segment([origin, fork], Stroke::new(1.5, accent(ui)));
+        painter.line_segment([fork, elbow], stroke);
+        painter.line_segment([elbow, end - vec2(12.0, 0.0)], stroke);
+        painter.arrow(end - vec2(14.0, 0.0), vec2(14.0, 0.0), stroke);
+        painter.text(
+            elbow.lerp(end, 0.5) - vec2(0.0, 4.0),
+            Align2::CENTER_BOTTOM,
+            branch,
+            FontId::proportional(12.0),
+            color,
+        );
+        node(target, color, label);
+    }
+}
+
+const ACTORS: [&str; 4] = ["Caller", "Loader", "Cache", "Parser"];
+const MESSAGES: [(usize, usize, &str); 7] = [
+    (0, 1, "load(id)"),
+    (1, 2, "get(id)"),
+    (2, 1, "Miss"),
+    (1, 3, "parse(id)"),
+    (3, 1, "Tree"),
+    (1, 2, "insert(id, clone)"),
+    (1, 0, "Tree"),
+];
+
+fn mermaid() -> String {
+    let mut source = String::from("sequenceDiagram\n");
+    for (from, to, label) in MESSAGES {
+        let arrow = if from < to { "->>" } else { "-->>" };
+        let _ = writeln!(source, "    {}{arrow}{}: {label}", ACTORS[from], ACTORS[to]);
+    }
+    source
+}
+
+pub(super) fn sequence(ui: &mut Ui, source: &mut bool) {
+    ui.horizontal_wrapped(|ui| {
+        ui.heading("Cache miss");
+        ui.separator();
+        ui.selectable_value(source, false, "Preview");
+        ui.selectable_value(source, true, "Mermaid source");
+        if ui
+            .button("Copy")
+            .on_hover_text("Copy Mermaid source")
+            .clicked()
+        {
+            ui.ctx().copy_text(mermaid());
+        }
+    });
+    if *source {
+        ui.code(mermaid());
+        return;
+    }
+    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 248.), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(area, 5, ui.visuals().extreme_bg_color);
+    let color = accent(ui);
+    let centers = [0.11, 0.37, 0.65, 0.89].map(|fraction| area.left() + area.width() * fraction);
+    let mut y = area.top() + 19.;
+    for (actor, x) in ACTORS.into_iter().zip(centers) {
+        let center = egui::pos2(x, y);
+        let rect = egui::Rect::from_center_size(center, vec2(66., 25.));
+        painter.rect_filled(rect, 4, color.gamma_multiply(0.13));
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            actor,
+            FontId::monospace(13.),
+            color,
+        );
+        painter.extend(egui::Shape::dashed_line(
+            &[rect.center_bottom(), egui::pos2(x, area.bottom() - 6.)],
+            Stroke::new(1., ui.visuals().text_color().gamma_multiply(0.45)),
+            4.,
+            4.,
+        ));
+    }
+    for (from, to, label) in MESSAGES {
+        y += 30.;
+        let start = egui::pos2(centers[from], y);
+        let end = egui::pos2(centers[to], y);
+        let stroke = Stroke::new(1.5, if from < to { color } else { green(ui) });
+        let head = (end - start).normalized() * 13.;
+        if from < to {
+            painter.line_segment([start, end], stroke);
+        } else {
+            painter.extend(egui::Shape::dashed_line(&[start, end], stroke, 5., 4.));
+        }
+        painter.arrow(end - head, head, stroke);
+        let pos = start.lerp(end, 0.5) - vec2(0., 10.);
+        let font = FontId::monospace(12.);
+        let text = painter.layout_no_wrap(label.into(), font, ui.visuals().strong_text_color());
+        let rect = egui::Rect::from_center_size(pos, text.size());
+        painter.rect_filled(rect.expand(1.), 2, ui.visuals().extreme_bg_color);
+        painter.galley(rect.min, text, color);
+    }
+}

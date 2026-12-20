@@ -95,6 +95,7 @@ The storybook draws each component alone, with no repository and no review windo
 ```bash
 cargo run --features storybook --bin storybook
 cargo run --features storybook --bin storybook -- --list
+cargo run --features storybook --bin storybook -- --component "Code annotations"
 cargo run --features storybook --bin storybook -- --component "Pull requests"
 cargo run --features storybook --bin storybook -- --story "Two commits compared"
 cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
@@ -104,7 +105,7 @@ The **Pull requests** component is an offline Storybook preview. It uses sample 
 
 Use the sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 
-Open **Code annotations** to compare a diagram, a single-line explanation, an article, and a follow-up conversation. Change the reply model, try **Explain another way**, or dismiss and restore an annotation. Replies are scripted and stay in Storybook.
+In **Code annotations**, switch between Unified and Split to compare the original and review lines. Try a follow-up, switch models, or submit a local reply to a sample GitHub or GitLab thread. **Mermaid sequence** pairs a drawn example with copyable Mermaid source. All examples are offline and reset when you switch stories.
 
 The stories live in `src/ui/stories/`. [docs/ui-components.md](docs/ui-components.md) explains how to add one.
 
