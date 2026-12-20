@@ -62,6 +62,7 @@ pub(crate) enum Delivery {
     Queue,
     Publish,
     Sending,
+    InvalidRange(String),
     Failed(String),
 }
 

@@ -1206,7 +1206,8 @@ fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) 
             } else if ui
                 .add_enabled(
                     review.can_submit(),
-                    egui::Button::new("Submit review").selected(true),
+                    egui::Button::new(icon_label(ui, "paper-plane-tilt", "Submit review"))
+                        .selected(true),
                 )
                 .clicked()
             {

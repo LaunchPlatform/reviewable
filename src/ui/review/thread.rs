@@ -216,7 +216,15 @@ pub(in crate::ui) fn actions(ui: &mut Ui, single: &str, ready: Readiness) -> Opt
                 return Some(super::Action::Pending);
             }
             if ui
-                .add_enabled(matches!(ready, Readiness::Ready), egui::Button::new(single))
+                .add_enabled(
+                    matches!(ready, Readiness::Ready),
+                    egui::Button::new(icon_label(
+                        ui,
+                        "paper-plane-tilt",
+                        single,
+                        ui.visuals().text_color(),
+                    )),
+                )
                 .clicked()
             {
                 return Some(super::Action::Direct);

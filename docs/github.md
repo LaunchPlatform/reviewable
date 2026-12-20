@@ -48,6 +48,8 @@ Existing installations must approve increased permissions. Reading PRs and indiv
 
 ### Submitting a review
 
+For a new comment, select lines in one GitHub diff hunk. Select deleted lines in the left pane. For additions or unchanged context, use the right pane. Reviewable also translates unchanged left-side lines to their current line numbers. If a selection mixes deleted and unchanged lines on the left or extends beyond the patch, select a new range in the same file to keep your draft. When GitHub omits the patch, GitHub validates the location on submission. Replies identify the original thread and need no new line selection.
+
 **Add to review** and Shift+Enter create or extend your pending GitHub review using [GitHub GraphQL mutations](https://docs.github.com/en/graphql/reference/mutations#addpullrequestreview). You can reopen it on GitHub. The PR list shows the number of pending comments. The overview loads every page, including replies and outdated comments. **Submit review** publishes them with your verdict. Before submitting, Reviewable checks the current revisions, pending review ID, saved summary, comment IDs and text. **Request changes** requires a summary. On your own PR, GitHub only allows **Comment**. You can submit pending comments without adding a summary.
 
 Use the trash icon on an inline comment or reply, or in the pending list, to delete that comment from GitHub. The icon appears when GitHub grants delete permission. Confirming the deletion rechecks the comment text, publication state and permissions before sending the request. Reviewable then reloads the PR and pending count.

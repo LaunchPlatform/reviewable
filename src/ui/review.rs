@@ -295,8 +295,13 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         return;
     }
     let action = composer(ui, draft, state.draft_focus, state.edit_id);
-    if let Delivery::Failed(message) = &draft.delivery {
-        ui.colored_label(ui.visuals().error_fg_color, message);
+    if let Delivery::Failed(message) | Delivery::InvalidRange(message) = &draft.delivery {
+        ui.label(thread::icon_label(
+            ui,
+            "warning-circle",
+            message,
+            ui.visuals().error_fg_color,
+        ));
     } else if draft.mode == ComposerMode::Review && draft.delivery != Delivery::Unavailable {
         ui.weak("Shift+Enter adds to your pending GitHub review");
     }

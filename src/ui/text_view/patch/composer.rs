@@ -191,6 +191,9 @@ impl Book {
         }
         if let Some(drag) = drag {
             self.threads.highlight = None;
+            let retry = self
+                .draft
+                .take_if(|d| matches!(d.delivery, crate::shell::Delivery::InvalidRange(_)));
             if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
                 self.flags.draft_scroll = true;
                 self.flags.draft_focus = true;
@@ -211,6 +214,13 @@ impl Book {
                 ),
                 source,
             );
+            if let (Some(prior), Some(d)) = (retry, self.draft.as_mut()) {
+                d.body = prior.body;
+                d.question = prior.question;
+                d.editor = prior.editor;
+                d.source = prior.source;
+                d.delivery = crate::shell::Delivery::Ready;
+            }
             if nav == crate::ui::NavMode::Zen {
                 self.start_visual();
             }
@@ -495,4 +505,36 @@ fn zen_tabs_never_hide_a_typed_pr_draft() {
     assert_ne!(draft.mode, ComposerMode::Idle);
     assert_eq!(draft.body, "keep");
     assert_eq!((draft.start_line, draft.end_line), (2, 5));
+}
+
+#[test]
+fn reselect_after_invalid_range_preserves_the_review_draft() {
+    let mut book = Book::default();
+    let source = Source {
+        path: "nav.rs",
+        before: "nav.rs",
+        base: "base",
+        head: "head",
+    };
+    let select = |book: &mut Book, anchor, head| {
+        book.select(
+            Some(GutterDrag {
+                anchor,
+                head,
+                side: 0,
+            }),
+            &source,
+            DiffMode::Split,
+            crate::ui::NavMode::Off,
+        );
+    };
+    select(&mut book, 818, 831);
+    let draft = book.draft.as_mut().unwrap();
+    draft.body = "test".into();
+    draft.delivery = crate::shell::Delivery::InvalidRange("Select just the deletion".into());
+    select(&mut book, 828, 823);
+    let draft = book.draft.unwrap();
+    assert_eq!(draft.body, "test");
+    assert_eq!((draft.start_line, draft.end_line), (823, 828));
+    assert_eq!(draft.delivery, crate::shell::Delivery::Ready);
 }

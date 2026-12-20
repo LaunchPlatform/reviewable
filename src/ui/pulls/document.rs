@@ -50,6 +50,22 @@ impl Changes {
             .find(|&i| matches!(self.patches.get(i), Some(Center::None)))
     }
 
+    #[cfg(test)]
+    pub(super) fn index_file(&mut self, patch: Option<&str>) {
+        let i = self.patches.len();
+        let parsed = patch.map(crate::diff::parse_unified);
+        self.review_ranges.push(
+            parsed
+                .as_ref()
+                .filter(|p| !p.lines.is_empty())
+                .map(|p| super::ranges::Ranges::from_patch(&p.lines)),
+        );
+        let count = parsed.map_or(1, |p| crate::diff::hunk_marks(&p.lines).len().max(1));
+        self.files[i].hunk_count = count;
+        self.hunks.extend((0..count).map(|h| (i, h)));
+        self.patches.push(Center::None);
+    }
+
     fn install(
         &mut self,
         i: usize,

@@ -7,6 +7,7 @@ mod github;
 mod markdown;
 mod navigation;
 mod snapshot;
+mod ranges;
 mod reviews;
 mod tree;
 mod view;
@@ -75,6 +76,7 @@ struct Changes {
 
     files: Vec<ChangedFile>,
     patches: Vec<Center>,
+    review_ranges: Vec<Option<ranges::Ranges>>,
     hunks: Vec<(usize, usize)>,
 }
 

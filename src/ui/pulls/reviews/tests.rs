@@ -453,3 +453,86 @@ fn deleting_a_pending_comment_refreshes_count_and_keeps_the_remaining_review() {
     assert_eq!(review.comments[0].1, "first");
     assert_eq!(review.summary, "keep me");
 }
+
+#[test]
+fn github_patch_limits_and_translates_split_selections() {
+    // PR #130, src/ui/app/nav.rs. The full file also displays old lines 818–819.
+    let patch = "@@ -820,12 +820,7 @@ impl ReviewApp
+ context
+ context
+ context
+-old
+-old
+-old
+-old
+-old
+-old
++new
+ context
+ context
+ context
+@@ -834,2 +829,2 @@
+-old
++new
+ context";
+    let mut changes = super::super::Changes::default();
+    changes
+        .files
+        .push(State::sample().details.as_ref().unwrap().changes.files[0].clone());
+    changes.index_file(Some(patch));
+    let select = |a, b, origin| {
+        let mut d = ReviewDraft::from_lines("src/ui/app/nav.rs", a, b, 0, origin);
+        changes.review_target(0, &mut d).map(|()| d)
+    };
+    assert!(
+        select(818, 831, LineOrigin::Base)
+            .unwrap_err()
+            .contains("823–828")
+    );
+    assert!(select(820, 831, LineOrigin::Base).is_err());
+    assert!(select(825, 829, LineOrigin::Review).is_err());
+    let removed = select(828, 823, LineOrigin::Base).unwrap();
+    let direct = super::direct_input(&removed, "head", None).unwrap();
+    assert_eq!(
+        (direct["start_line"].as_u64(), direct["line"].as_u64()),
+        (Some(823), Some(828))
+    );
+    assert_eq!(direct["side"], "LEFT");
+    assert_eq!(direct["start_side"], "LEFT");
+    let context = select(829, 831, LineOrigin::Base).unwrap();
+    let pending = super::line_input(&context);
+    assert_eq!(pending["startLine"], 824);
+    assert_eq!(pending["line"], 826);
+    assert_eq!(pending["side"], "RIGHT");
+    assert_eq!(pending["startSide"], "RIGHT");
+    assert_eq!(
+        pending,
+        super::line_input(&select(824, 826, LineOrigin::Review).unwrap())
+    );
+    let added = select(823, 823, LineOrigin::Review).unwrap();
+    assert!(super::line_input(&added).get("startLine").is_none());
+}
+
+#[test]
+fn replies_use_thread_identity_even_outside_the_current_patch() {
+    let mut state = State::sample();
+    state.viewer.get_mut().pull = state.list[0].number;
+    state.file = Some(0);
+    let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+    changes.patches.clear();
+    changes.index_file(Some("@@ -1 +1 @@\n-old\n+new"));
+    let mut draft = ReviewDraft::from_lines(&changes.files[0].path, 50, 50, 1, LineOrigin::Review);
+    let mut root = draft.pending();
+    draft.body = "Question".into();
+    root.thread_id = "thread".into();
+    root.database_id = Some(42);
+    assert!(matches!(
+        state.line_action(draft.clone(), None),
+        Err(Delivery::InvalidRange(_))
+    ));
+    draft.reply_to = Some(0);
+    assert!(matches!(
+        state.line_action(draft, Some(&root)),
+        Ok(Action::Line(_, Some((_, Some(42)))))
+    ));
+}

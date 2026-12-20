@@ -435,6 +435,36 @@ impl State {
         Some((kind, Action::Delete { id, body, state }))
     }
 
+    fn line_action(
+        &self,
+        mut draft: ReviewDraft,
+        root: Option<&crate::shell::ReviewComment>,
+    ) -> Result<Action, Delivery> {
+        let stale = || Delivery::Failed("Selection changed. Reopen the PR.".into());
+        let changes = &self.details.as_ref().ok_or_else(stale)?.changes;
+        let i = self.file.ok_or_else(stale)?;
+        if self.number() != Some(self.viewer.borrow().pull)
+            || draft.body.trim().is_empty()
+            || changes.files.get(i).is_none_or(|f| f.path != draft.path)
+        {
+            return Err(stale());
+        }
+        let reply = if draft.reply_to.is_some() {
+            let c = root
+                .filter(|c| c.path == draft.path && !c.thread_id.is_empty())
+                .ok_or_else(|| {
+                    Delivery::Failed("Thread no longer available. Refresh the PR.".into())
+                })?;
+            Some((c.thread_id.clone(), c.database_id))
+        } else {
+            changes
+                .review_target(i, &mut draft)
+                .map_err(Delivery::InvalidRange)?;
+            None
+        };
+        Ok(Action::Line(draft, reply))
+    }
+
     pub(super) fn send_review(&mut self, ctx: &egui::Context, event: &super::Event) {
         let Some(pull) = self.current() else { return };
         let Some(details) = self.details.as_ref() else {
@@ -472,36 +502,16 @@ impl State {
                 let Some((draft, root)) = viewer.outgoing() else {
                     return;
                 };
-                if viewer.pull != pull.number
-                    || draft.body.trim().is_empty()
-                    || self
-                        .file
-                        .and_then(|i| details.changes.files.get(i))
-                        .is_none_or(|f| f.path != draft.path)
-                {
-                    let editor = draft.editor;
-                    drop(viewer);
-                    self.viewer.get_mut().delivery(
-                        editor,
-                        Some(Delivery::Failed("Selection changed. Reopen the PR.".into())),
-                    );
-                    return;
+                let editor = draft.editor;
+                let result = self.line_action(draft.clone(), root);
+                drop(viewer);
+                match result {
+                    Ok(action) => (Kind::Line(editor), action),
+                    Err(error) => {
+                        self.viewer.get_mut().delivery(editor, Some(error));
+                        return;
+                    }
                 }
-                let reply = root.map(|c| (c.thread_id.clone(), c.database_id));
-                if draft.reply_to.is_some()
-                    && root.is_none_or(|c| c.path != draft.path || c.thread_id.is_empty())
-                {
-                    let editor = draft.editor;
-                    drop(viewer);
-                    self.viewer.get_mut().delivery(
-                        editor,
-                        Some(Delivery::Failed(
-                            "Thread no longer available. Refresh the PR.".into(),
-                        )),
-                    );
-                    return;
-                }
-                (Kind::Line(draft.editor), Action::Line(draft.clone(), reply))
             }
             _ => return,
         };
