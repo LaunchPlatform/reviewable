@@ -87,7 +87,7 @@ impl State {
                 .small_button(trust::USE_SYNTAX_ONLY)
                 .clicked()
                 .then_some(TrustChoice::Syntax),
-        }?;
+        };
         trust::show_status(ui, choice);
         if !self.context.analysis.note.is_empty() {
             ui.label(&self.context.analysis.note);
@@ -95,7 +95,7 @@ impl State {
         Some(crate::ui::Cmd::PullAnalysis(
             n,
             self.reviewed_oid()?.to_owned(),
-            next,
+            next?,
         ))
     }
 

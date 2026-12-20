@@ -566,7 +566,14 @@ pub(super) mod tests {
         app.apply(Cmd::PullRequest(Event::File(0)));
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.paint_ui(ui));
         output.textures_delta.clear();
-        assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="Trust the project")));
+        for label in ["Trust the project", "Syntax only", "Logs"] {
+            assert!(
+                output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label)
+                }),
+                "missing {label} on the PR page"
+            );
+        }
     }
 
     #[test]
