@@ -790,7 +790,7 @@ fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>
 fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     card(ui).inner_margin(14).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 11.;
+        ui.spacing_mut().item_spacing.y = 7.;
         ui.label(
             RichText::new(if p.status == PullStatus::Merged {
                 "Pull request merged"
@@ -940,7 +940,7 @@ fn merge_controls(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Opt
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Choose merge method");
-            egui::Popup::menu(&menu).show(ui, |ui| {
+            egui::Popup::menu(&menu).show(|ui| {
                 for &option in &d.methods {
                     if ui
                         .selectable_label(
@@ -1050,7 +1050,7 @@ fn page_frame(ui: &mut Ui) -> Frame {
     let dark = ui.visuals().dark_mode;
     let margin = if ui.available_width() > 650. { 28 } else { 14 };
     let style = ui.style_mut();
-    style.spacing.item_spacing = egui::vec2(8., 10.);
+    style.spacing.item_spacing = egui::vec2(8., if margin == 14 { 7. } else { 10. });
     style.spacing.button_padding = egui::vec2(8., 5.);
     let v = &mut style.visuals;
     if dark {

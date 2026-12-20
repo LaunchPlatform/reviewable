@@ -126,7 +126,7 @@ impl Repositories {
                 let (owner, name) = repo.split_once('/').ok_or(Error::Invalid)?;
                 let payload = serde_json::json!({
                     "query": query,
-                    "variables": {"owner":owner,"name":name,"number":number,"branch":branch}
+                    "variables": {"owner":owner,"name":name,"number":number,"branch":branch,"qualified":branch.map(|name| format!("refs/heads/{name}"))}
                 });
                 graphql().send_json(payload)
             }

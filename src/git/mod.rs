@@ -272,6 +272,10 @@ struct GitTextSlot<T> {
     used_binary: bool,
 }
 
+pub(crate) fn branch_catalog(root: &Path) -> Result<BranchCatalog, GitError> {
+    Ok(prefer_gix(|| oxide::catalog(root), || cli::catalog(root))?.value)
+}
+
 pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
     let start = if path.is_file() {
         path.parent().unwrap_or(path)
@@ -285,7 +289,7 @@ pub(crate) fn open_repo(path: &Path) -> Result<Repo, GitError> {
         )));
     }
     let root = prefer_gix(|| oxide::toplevel(start), || cli::toplevel(start))?.value;
-    let catalog = prefer_gix(|| oxide::catalog(&root), || cli::catalog(&root))?.value;
+    let catalog = branch_catalog(&root)?;
     let branches = catalog.names;
     let remote_tips = catalog.remote_tips;
     if branches.is_empty() {

@@ -114,34 +114,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
             .weak(),
     );
     ui.separator();
-    section(
-        ui,
-        "git-merge",
-        "Pull requests",
-        "You can change this choice before each merge.",
-    );
-    let mut delete = props.settings.delete_branch_after_merge;
-    if ui
-        .checkbox(
-            &mut delete,
-            "Delete the source branch after merging by default",
-        )
-        .changed()
-    {
-        events.push(SettingsEvent::DeleteBranchAfterMerge(delete));
-    }
-    let mut local = props.settings.delete_local_branch;
-    if ui
-        .checkbox(
-            &mut local,
-            "Also delete the local branch after GitHub confirms deletion",
-        )
-        .changed()
-    {
-        events.push(SettingsEvent::DeleteLocalBranch(local));
-    }
-    ui.weak("Applies to automatic and manual deletion. Changed branches and branches checked out in any worktree are kept.");
-    ui.separator();
+    pull_settings(ui, props.settings, events);
     section(
         ui,
         "git-pull-request",
@@ -172,6 +145,37 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
     {
         events.push(SettingsEvent::RestoreDefaults);
     }
+}
+
+fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<SettingsEvent>) {
+    section(
+        ui,
+        "git-merge",
+        "Pull requests",
+        "You can change this choice before each merge.",
+    );
+    let mut delete = settings.delete_branch_after_merge;
+    if ui
+        .checkbox(
+            &mut delete,
+            "Delete the source branch after merging by default",
+        )
+        .changed()
+    {
+        events.push(SettingsEvent::DeleteBranchAfterMerge(delete));
+    }
+    let mut local = settings.delete_local_branch;
+    if ui
+        .checkbox(
+            &mut local,
+            "Also delete the local branch after GitHub confirms deletion",
+        )
+        .changed()
+    {
+        events.push(SettingsEvent::DeleteLocalBranch(local));
+    }
+    ui.weak("Applies to automatic and manual deletion. Changed branches and branches checked out in any worktree are kept.");
+    ui.separator();
 }
 
 fn section(ui: &mut egui::Ui, symbol: &str, title: &str, detail: &str) {

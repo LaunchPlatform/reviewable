@@ -169,6 +169,7 @@ pub(super) struct State {
     writing: bool,
     confirm: bool,
     defaults: MergeDefaults,
+    pub(super) refreshed_branches: Option<crate::git::BranchCatalog>,
     choices: HashMap<u64, MergeChoice>,
     repositories: Option<Arc<crate::github::Repositories>>,
     draft: String,
@@ -465,6 +466,18 @@ impl State {
         self.poll_document(ctx);
     }
 
+    fn apply_cleanup(&mut self, report: Option<github::CleanupReport>) {
+        match report {
+            Some(github::CleanupReport::Warning(msg)) => {
+                self.error = Some(Failure::Message(msg.into()));
+            }
+            Some(github::CleanupReport::Refreshed(catalog)) => {
+                self.refreshed_branches = Some(catalog);
+            }
+            None => {}
+        }
+    }
+
     fn poll_review(&mut self, ctx: &egui::Context, grants: &[crate::settings::PrAuthor]) {
         self.pictures.poll(ctx);
         let Some(reply) = Worker::poll(&mut self.worker) else {
@@ -526,17 +539,15 @@ impl State {
                         .into(),
                 ));
             }
-            Ok(Response::Merged(warning)) => {
+            Ok(Response::Merged(report)) => {
                 if let Some(i) = self.selected {
                     self.list[i].status = PullStatus::Merged;
                     self.start(ctx, self.details_request(i));
-                    if let Some(msg) = warning {
-                        self.error = Some(Failure::Message(msg.into()));
-                    }
                 }
+                self.apply_cleanup(report);
             }
-            Ok(Response::BranchDeleted(warning)) => {
-                self.error = warning.map(|msg| Failure::Message(msg.into()));
+            Ok(Response::BranchDeleted(report)) => {
+                self.apply_cleanup(report);
                 if let Some(details) = &mut self.details {
                     details.deletable = None;
                 }

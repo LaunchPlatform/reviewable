@@ -94,7 +94,7 @@ impl Preferences {
             SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,
             SettingsEvent::DeleteLocalBranch(value) => self.settings.delete_local_branch = value,
             SettingsEvent::DeleteBranchAfterMerge(value) => {
-                self.settings.delete_branch_after_merge = value
+                self.settings.delete_branch_after_merge = value;
             }
             SettingsEvent::RevokeAuthor(index) => {
                 self.settings.trusted_pr_authors.remove(index);
