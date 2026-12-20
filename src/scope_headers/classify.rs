@@ -159,7 +159,7 @@ pub(super) struct HeaderParts {
 }
 
 pub(super) fn is_scope_header(text: &str, family: Family) -> bool {
-    let normalized = normalize_label(text);
+    let normalized = normalize_header(text);
     let header = normalized.trim_start_matches(['}', ' ', '\t']);
     let header = header.trim();
     if header.is_empty() || starts_control(header) || starts_reject(header) {
@@ -180,6 +180,11 @@ pub(super) fn is_scope_header(text: &str, family: Family) -> bool {
 }
 
 pub(super) fn normalize_label(text: &str) -> String {
+    // Truncate only for display. Classification needs the closing parentheses.
+    truncate_label(&normalize_header(text))
+}
+
+fn normalize_header(text: &str) -> String {
     let mut label = String::new();
     let mut pending_space = false;
     for ch in text.chars() {
@@ -196,8 +201,7 @@ pub(super) fn normalize_label(text: &str) -> String {
     let label = label.trim().trim_end_matches('{').trim().to_owned();
     let label = label.trim_end_matches(',').trim().to_owned();
     let label = label.replace(" ,", ",");
-    let label = label.replace("( ", "(").replace(" )", ")");
-    truncate_label(&label)
+    label.replace("( ", "(").replace(" )", ")")
 }
 
 pub(super) fn extract_header(
@@ -345,7 +349,7 @@ fn floor_boundary(text: &str, mut index: usize) -> usize {
 }
 
 fn is_control_header(text: &str) -> bool {
-    let header = normalize_label(text);
+    let header = normalize_header(text);
     starts_control(&header) || starts_reject(&header)
 }
 

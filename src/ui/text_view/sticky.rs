@@ -599,18 +599,9 @@ fn definition_on_screen(header: &StickyHeader, screen: &OnScreen) -> bool {
         HeaderSide::Old => &screen.old,
         HeaderSide::New | HeaderSide::File => &screen.current,
     };
-    let last = header_last_line(header);
     lines
         .iter()
-        .any(|line| (header.target_line..=last).contains(line))
-}
-
-/// Last source line collapsed into the pin. A one-line definition is only
-/// `target_line`. A wrapped signature covers each stored header line.
-fn header_last_line(header: &StickyHeader) -> u32 {
-    let count = u32::try_from(header.header_lines.len()).unwrap_or(0);
-    let last = header.target_line.saturating_add(count.saturating_sub(1));
-    last.min(header.end_line.max(header.target_line))
+        .any(|line| (header.target_line..=header.header_end_line).contains(line))
 }
 
 fn lines_on_screen(
@@ -825,6 +816,7 @@ mod tests {
             name: "context".to_owned(),
             label: "context".to_owned(),
             target_line: source,
+            header_end_line: source,
             end_line: source,
             side: HeaderSide::New,
             header_lines: Vec::new(),
@@ -870,6 +862,7 @@ mod tests {
             name: "read_file".to_owned(),
             label: "pub fn read_file(path: &Path) -> bool {".to_owned(),
             target_line: 4,
+            header_end_line: 4,
             end_line: 7,
             side: HeaderSide::Old,
             header_lines: Vec::new(),
@@ -886,6 +879,7 @@ mod tests {
         let right = crate::scope_headers::StickyHeader {
             side: HeaderSide::New,
             target_line: 5,
+            header_end_line: 5,
             ..header
         };
         let (right_row, right_line) =
@@ -898,6 +892,7 @@ mod tests {
     fn scope(start: u32, end: u32, label: &str) -> crate::scope_headers::Scope {
         crate::scope_headers::Scope {
             start_line: start,
+            header_end_line: start,
             end_line: end,
             label: label.to_owned(),
             header_lines: Vec::new(),
@@ -996,6 +991,9 @@ mod tests {
 pub(in crate::ui) fn file_session(
     root: PathBuf,
     index: SymbolIndex,
+    revision: Revision,
+    scroll: Option<super::ScrollRequest>,
+    open_path: Option<&str>,
     path: &str,
     source: &str,
 ) -> Session {
@@ -1019,8 +1017,7 @@ pub(in crate::ui) fn file_session(
         );
         let mapped = crate::ui::viewer::map_file(source.lines().count());
         let layout = crate::ui::viewer::layout_document(&mapped, &[], 18.0, |_| 0.0);
-        let span = u32::try_from(function.header_lines.len().saturating_sub(1)).unwrap_or(0);
-        let tail = function.start_line.saturating_add(span);
+        let tail = 9u32; // The closing line is beyond the eight cached color lines.
         let row_top =
             |line: u32| f32::from(u16::try_from(line.saturating_sub(1)).unwrap_or(0)) * 18.0;
         let still_reading = file_pins(&layout, row_top(tail), 18.0 * 12.0, &scopes);
@@ -1054,6 +1051,7 @@ pub(in crate::ui) fn file_session(
         let body = DiffBody::Unified(&model);
         let scopes = vec![crate::scope_headers::Scope {
             start_line: 1,
+            header_end_line: 4,
             end_line: 7,
             label: "pub fn file_session(root: PathBuf, source: &str) -> Session".to_owned(),
             header_lines: vec![

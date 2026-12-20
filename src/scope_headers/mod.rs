@@ -28,6 +28,8 @@ pub(crate) enum Family {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
     pub(crate) start_line: u32,
+    /// Last signature line, including lines beyond the syntax color cache.
+    pub(crate) header_end_line: u32,
     pub(crate) end_line: u32,
     pub(crate) label: String,
     /// Raw header lines beginning at [`Self::start_line`], for syntax color.
@@ -55,6 +57,8 @@ pub(crate) struct StickyHeader {
     /// Definition line. Clicking the pin scrolls here when that line is rendered.
     pub(crate) target_line: u32,
     /// Last line of the scope, inclusive.
+    /// Last signature line, including lines beyond the syntax color cache.
+    pub(crate) header_end_line: u32,
     pub(crate) end_line: u32,
     pub(crate) side: HeaderSide,
     /// Raw header lines beginning at `target_line`, for syntax color.
@@ -153,6 +157,7 @@ pub(crate) fn sticky_headers(scopes: &[Scope], first_visible_line: u32) -> Vec<S
             name: scope.label.trim().to_owned(),
             label: scope.label.clone(),
             target_line: scope.start_line,
+            header_end_line: scope.header_end_line.min(scope.end_line),
             end_line: scope.end_line,
             side: HeaderSide::File,
             header_lines: scope.header_lines.clone(),
@@ -242,6 +247,7 @@ mod tests {
     fn scope(start: u32, end: u32, label: &str) -> Scope {
         Scope {
             start_line: start,
+            header_end_line: start,
             end_line: end,
             label: label.to_owned(),
             header_lines: Vec::new(),
@@ -286,6 +292,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![10]
         );
+    }
+
+    #[test]
+    fn long_rust_signature_keeps_the_method_pinned_inside_its_impl() {
+        let source = "impl super::ReviewApp {
+    fn paint_center_column(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        scroll: Option<super::ScrollRequest>,
+        pulse: f32,
+        open_path: Option<&str>,
+        cmds: &mut Vec<Cmd>,
+    ) -> (Option<super::IdentHit>, Option<String>) {
+        draw(scroll);
+    }
+}";
+        let scopes = scan_scopes(source, Family::Rust);
+        let headers = sticky_headers(&scopes, line_of(source, "draw(scroll)"));
+        assert_eq!(
+            headers
+                .iter()
+                .map(|header| header.target_line)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(headers[1].name.starts_with("fn paint_center_column("));
+        assert!(headers[1].name.ends_with('…'));
     }
 
     #[test]
