@@ -1,0 +1,215 @@
+use super::{
+    Action, Delivery, Repositories, ReviewDraft, State, Verdict, Write, load, pending_count,
+};
+use crate::shell::LineOrigin;
+use crate::ui::pulls::Event;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex, atomic::AtomicBool};
+
+type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+struct GitHub {
+    calls: Calls,
+    replies: Mutex<std::collections::VecDeque<Value>>,
+}
+
+impl ureq::middleware::Middleware for GitHub {
+    fn handle(
+        &self,
+        req: ureq::http::Request<ureq::SendBody<'_>>,
+        _: ureq::middleware::MiddlewareNext<'_>,
+    ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        assert_eq!(req.method(), "POST");
+        let (parts, body) = req.into_parts();
+        let payload = serde_json::from_reader(body.into_reader()).unwrap();
+        self.calls
+            .lock()
+            .unwrap()
+            .push((parts.uri.path().into(), payload));
+        let next = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("unexpected network call");
+        Ok(ureq::http::Response::builder()
+            .body(ureq::Body::builder().data(next.to_string()))
+            .unwrap())
+    }
+}
+
+fn fixture(replies: Vec<Value>) -> (Repositories, Calls) {
+    let calls = Calls::default();
+    (
+        Repositories::fixture(GitHub {
+            calls: Arc::clone(&calls),
+            replies: Mutex::new(replies.into()),
+        }),
+        calls,
+    )
+}
+
+fn snapshot(pending: Vec<Value>) -> Value {
+    json!({"data":{"repository":{"pullRequest":{"number":248,"id":"pr","state":"OPEN","isDraft":false,"headRefOid":"head","baseRefOid":"base","baseRefName":"main","pending":{"nodes":pending}}}}})
+}
+
+fn pending() -> Value {
+    json!({"id":"pending","viewerDidAuthor":true,"comments":{"totalCount":1,"nodes":[{"path":"lib.rs","line":3,"body":"first"}]}})
+}
+
+fn write(delivery: Delivery) -> Write {
+    let mut draft = ReviewDraft::from_lines("lib.rs", 8, 3, 0, LineOrigin::Base);
+    draft.body = "Why?".into();
+    draft.delivery = delivery;
+    Write {
+        repo: "org/main".into(),
+        number: 248,
+        head: "head".into(),
+        base: "base".into(),
+        pull_id: "pr".into(),
+        pending: None,
+        count: 0,
+        action: Action::Line(draft, None),
+    }
+}
+
+fn ok() -> Value {
+    json!({"data":{"result":{"item":{"id":"created"}}}})
+}
+
+#[test]
+fn direct_comments_and_replies_publish_without_touching_a_pending_review() {
+    let (api, calls) = fixture(vec![json!({"id":1}), json!({"id":2})]);
+    let mut request = write(Delivery::Publish);
+    request.send(&api, &AtomicBool::default()).unwrap();
+    if let Action::Line(_, reply) = &mut request.action {
+        *reply = Some(("thread".into(), Some(9_876_543_210)));
+    }
+    request.send(&api, &AtomicBool::default()).unwrap();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls[0].0, "/repos/org/main/pulls/248/comments");
+    assert_eq!(
+        calls[0].1,
+        json!({"body":"Why?","path":"lib.rs","commit_id":"head","line":8,"side":"LEFT","start_line":3,"start_side":"LEFT"})
+    );
+    assert_eq!(
+        calls[1].1,
+        json!({"body":"Why?","in_reply_to":9_876_543_210_u64})
+    );
+}
+
+#[test]
+fn pending_lines_create_or_extend_the_github_review_and_replies_use_thread_ids() {
+    let existing = snapshot(vec![pending()]);
+    let (api, calls) = fixture(vec![
+        snapshot(vec![]),
+        ok(),
+        existing.clone(),
+        ok(),
+        existing,
+        ok(),
+    ]);
+    let mut request = write(Delivery::Queue);
+    for _ in 0..2 {
+        request.send(&api, &AtomicBool::default()).unwrap();
+    }
+    if let Action::Line(_, reply) = &mut request.action {
+        *reply = Some(("thread".into(), None));
+    }
+    request.send(&api, &AtomicBool::default()).unwrap();
+    let calls = calls.lock().unwrap();
+    let create = &calls[1].1["variables"]["input"];
+    assert_eq!(create["threads"][0]["startLine"], 3);
+    assert_eq!(create["commitOID"], "head");
+    assert!(create.get("event").is_none());
+    assert_eq!(
+        calls[3].1["variables"]["input"]["pullRequestReviewId"],
+        "pending"
+    );
+    assert_eq!(
+        calls[5].1["variables"]["input"],
+        json!({"pullRequestReviewId":"pending","pullRequestReviewThreadId":"thread","body":"Why?"})
+    );
+}
+
+#[test]
+fn pending_pages_include_replies_and_outdated_comments() {
+    let mut node = pending();
+    node["comments"]["totalCount"] = json!(2);
+    node["comments"]["pageInfo"] = json!({"hasNextPage":true,"endCursor":"next"});
+    let pr = snapshot(vec![node]);
+    let pr = &pr["data"]["repository"]["pullRequest"];
+    let (api, calls) = fixture(vec![
+        json!({"data":{"node":{"comments":{"nodes":[{"path":"a","originalLine":9,"body":"second","replyTo":{"id":"root"},"outdated":true}]}}}}),
+    ]);
+    assert_eq!(pending_count(pr), 2);
+    let review = load(&api, "org/main", pr, &AtomicBool::default()).unwrap();
+    assert_eq!(
+        review.comments[1],
+        ("a · L9 · Reply · Outdated".into(), "second".into())
+    );
+    assert_eq!(calls.lock().unwrap()[0].1["variables"]["after"], "next");
+}
+
+#[test]
+fn changed_head_or_pending_batch_prevents_verdict() {
+    let (api, calls) = fixture(vec![snapshot(vec![]), snapshot(vec![pending()])]);
+    let mut request = write(Delivery::Queue);
+    request.action = Action::Submit(Verdict::Approve, String::new());
+    request.head = "old".into();
+    assert!(request.send(&api, &AtomicBool::default()).is_err());
+    request.head = "head".into();
+    assert!(request.send(&api, &AtomicBool::default()).is_err());
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn failed_verdict_preserves_content_for_retry_then_refreshes() {
+    let (api, calls) = fixture(vec![
+        snapshot(vec![pending()]),
+        json!({"errors":[{"message":"denied"}]}),
+        snapshot(vec![pending()]),
+        ok(),
+        snapshot(vec![]),
+    ]);
+    let mut state = State::sample();
+    state.repo = "org/main".into();
+    state.repositories = Some(Arc::new(api));
+    state.list[0].head = "head".into();
+    state.list[0].base_oid = "base".into();
+    state.list[0].pending_count = 1;
+    let review = &mut state.details.as_mut().unwrap().review;
+    review.pull_id = "pr".into();
+    review.id = Some("pending".into());
+    review.comments.push(("a".into(), "body".into()));
+    let ctx = egui::Context::default();
+    let root = std::path::Path::new(".");
+    let wait = |state: &mut State| {
+        for _ in 0..200 {
+            state.poll_review(&ctx, &[]);
+            if !state.writing {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("review worker timed out");
+    };
+    state.handle(Event::SetVerdict(Verdict::RequestChanges), &ctx, root);
+    state.handle(Event::Summary("needs work".into()), &ctx, root);
+    state.handle(Event::SubmitReview, &ctx, root);
+    assert!(state.writing);
+    state.handle(Event::SubmitReview, &ctx, root);
+    wait(&mut state);
+    let review = &state.details.as_ref().unwrap().review;
+    assert!(review.error.is_some());
+    assert_eq!(review.summary, "needs work");
+    state.handle(Event::SubmitReview, &ctx, root);
+    wait(&mut state);
+    assert_eq!(state.list[0].pending_count, 0);
+    assert_eq!(state.details.unwrap().review.comments.len(), 0);
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(
+        calls[3].1["variables"]["input"],
+        json!({"pullRequestReviewId":"pending","body":"needs work","event":"REQUEST_CHANGES"})
+    );
+}

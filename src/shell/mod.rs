@@ -17,7 +17,7 @@ pub(crate) use history::history_label;
 pub(crate) use history::tab_label;
 pub(crate) use history::{PullFile, PullVisit};
 pub(crate) use review::{
-    ComposerMode, DraftSource, LineOrigin, ReviewComment, ReviewDraft, ordered_lines,
+    ComposerMode, Delivery, DraftSource, LineOrigin, ReviewComment, ReviewDraft, ordered_lines,
 };
 
 /// No symbol-to-docs index is built. Callers must not open a browser.

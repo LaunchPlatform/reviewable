@@ -244,12 +244,22 @@ fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
         egui::FontSelection::Default,
         egui::Align::Center,
     );
-    let suffix = if p.status == PullStatus::Draft {
-        " · Draft"
-    } else {
-        ""
-    };
-    let meta = RichText::new(format!("\n#{} · {}{suffix}", p.number, p.author)).small();
+    let meta = RichText::new(format!(
+        "\n#{} · {}{}{}",
+        p.number,
+        p.author,
+        if p.status == PullStatus::Draft {
+            " · Draft"
+        } else {
+            ""
+        },
+        if p.pending_count > 0 {
+            format!(" · {} pending", p.pending_count)
+        } else {
+            String::new()
+        }
+    ))
+    .small();
     let meta = if selected {
         meta.color(ui.visuals().selection.stroke.color)
     } else {
@@ -1115,7 +1125,90 @@ fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
     }
 }
 
+fn review_panel(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
+    use super::reviews::{Kind, Verdict};
+    let review = &d.review;
+    let sending = s.review_write == Some(Kind::Verdict);
+    card(ui).inner_margin(12).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("Your review");
+            badge(
+                ui,
+                &format!("{} pending", review.comments.len()),
+                ui.visuals().hyperlink_color,
+            );
+        });
+        if !review.comments.is_empty() {
+            ScrollArea::vertical()
+                .id_salt(("pending-review", s.number()))
+                .max_height(220.)
+                .show(ui, |ui| {
+                    for (location, body) in &review.comments {
+                        ui.separator();
+                        ui.monospace(location);
+                        ui.label(body);
+                    }
+                });
+        }
+        let mut summary = review.summary.clone();
+        if ui
+            .add(
+                egui::TextEdit::multiline(&mut summary)
+                    .id_salt(("verdict-body", s.number()))
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("Leave a review summary…"),
+            )
+            .changed()
+        {
+            *event = Some(Event::Summary(summary));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (choice, label) in [
+                (Verdict::Comment, "Comment"),
+                (Verdict::Approve, "Approve"),
+                (Verdict::RequestChanges, "Request changes"),
+            ] {
+                if ui
+                    .selectable_label(review.verdict == choice, label)
+                    .clicked()
+                {
+                    *event = Some(Event::SetVerdict(choice));
+                }
+            }
+        });
+        if let Some(message) = &review.error {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if sending {
+                ui.spinner();
+                ui.label("Submitting review to GitHub…");
+            } else if ui
+                .add_enabled(
+                    review.can_submit(),
+                    egui::Button::new("Submit review").selected(true),
+                )
+                .clicked()
+            {
+                *event = Some(Event::SubmitReview);
+            }
+            if !review.can_submit() && review.verdict == Verdict::RequestChanges {
+                ui.weak("Explain the requested changes above.");
+            }
+        });
+    });
+}
+
 fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
+    if p.status.is_open() && d.review.id.is_some() {
+        review_panel(ui, s, d, event);
+    } else if p.status.is_open() {
+        egui::CollapsingHeader::new("Review changes")
+            .id_salt(("review-form", s.number()))
+            .show(ui, |ui| review_panel(ui, s, d, event));
+    }
     let description =
         |ui: &mut Ui| message_card(ui, s, &p.author, &d.created, Some("Author"), &d.body);
     let width = ui.available_width();
@@ -1389,6 +1482,15 @@ fn pending_file(ui: &mut Ui, path: &str, started: Option<std::time::Instant>) {
 
 fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
     let mut event = None;
+    if let Some(Failure::Message(message)) = &s.error {
+        egui::Area::new(egui::Id::new("review-error"))
+            .fixed_pos(ui.cursor().min)
+            .show(ui.ctx(), |ui| {
+                Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                });
+            });
+    }
     if let Some(changes) = s.changes()
         && let Some(center) = changes.patches.get(i)
     {
@@ -1409,8 +1511,16 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
         let mut viewer = s.viewer.borrow_mut();
         viewer.pull = s.number().unwrap_or_default();
         viewer.diff_mode();
-        viewer.deleted = changes.files[i].status == "D";
         viewer.project = s.project_index();
+        viewer.access = if s.commit.is_none()
+            && s.details.is_some()
+            && s.current().is_some_and(|p| p.status.is_open())
+        {
+            crate::ui::text_view::ReviewAccess::Pull
+        } else {
+            crate::ui::text_view::ReviewAccess::ReadOnly
+        };
+
         if let Some(target) = viewer.show(
             ui,
             center,
@@ -1424,6 +1534,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
                 from: s.hunk,
                 to: start + target,
             });
+        }
+        if viewer.outgoing().is_some() {
+            event = Some(Event::SendLine);
         }
     }
     event
@@ -1472,6 +1585,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             viewer.pull = p.number;
             viewer.file_mode();
             viewer.project = s.project_index();
+
             viewer.show(ui, center, None, None, oid, oid);
         } else {
             ui.monospace(&target.path);
@@ -2331,6 +2445,30 @@ mod tests {
                 .iter()
                 .any(|s| s.contains("deletion") || s.contains("Delete branch"))
         );
+    }
+
+    #[test]
+    fn pending_review_is_visible_in_list_and_overview() {
+        let mut state = State::sample();
+        state.list[0].pending_count = 1;
+        let review = &mut state.details.as_mut().unwrap().review;
+        review.id = Some("pending".into());
+        review
+            .comments
+            .push(("main.rs · L42".into(), "Check the return value".into()));
+        let texts = labels(700., |ui| {
+            assert!(super::pull_label(ui, &state, 0).text.contains("1 pending"));
+            page(ui, &state);
+        });
+        for label in [
+            "main.rs · L42",
+            "Check the return value",
+            "Approve",
+            "Request changes",
+            "Submit review",
+        ] {
+            assert!(texts.iter().any(|s| s.contains(label)), "{label}");
+        }
     }
 
     #[test]

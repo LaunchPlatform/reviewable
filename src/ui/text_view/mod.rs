@@ -37,7 +37,7 @@ mod idents;
 mod input;
 mod patch;
 mod pointer;
-pub(super) use patch::PatchState;
+pub(super) use patch::{PatchState, ReviewAccess};
 mod row;
 mod scroll;
 pub(super) use scroll::ScrollInput;

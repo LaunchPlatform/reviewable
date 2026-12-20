@@ -103,6 +103,13 @@ impl Repositories {
                 .header("Authorization", &auth)
         };
         let response = match operation {
+            Operation::GraphInput(query, variables) => {
+                graphql().send_json(serde_json::json!({"query":query,"variables":variables}))
+            }
+            Operation::LineComment(number, body) => agent
+                .post(format!("{base}/pulls/{number}/comments"))
+                .header("Authorization", auth)
+                .send_json(body),
             Operation::Graph(query, number) | Operation::Branch(query, number, _) => {
                 let branch = match operation {
                     Operation::Branch(_, _, branch) => Some(branch),
@@ -174,6 +181,8 @@ pub(crate) enum MergeMethod {
 pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
     Branch(&'a str, Option<u64>, &'a str),
+    GraphInput(&'a str, &'a serde_json::Value),
+    LineComment(u64, &'a serde_json::Value),
     DeleteBranch {
         repository_id: &'a str,
         branch: &'a str,

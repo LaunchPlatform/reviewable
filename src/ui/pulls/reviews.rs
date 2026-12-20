@@ -1,0 +1,374 @@
+//! GitHub owns pending reviews. Network and JSON work runs on the PR worker.
+use super::{Failure, State};
+use crate::github::{Operation, Repositories};
+use crate::shell::{Delivery, ReviewDraft};
+use serde_json::{Value, json};
+use std::fmt::Write as _;
+use std::sync::atomic::AtomicBool;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui) enum Verdict {
+    #[default]
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
+impl Verdict {
+    fn event(self) -> &'static str {
+        match self {
+            Self::Comment => "COMMENT",
+            Self::Approve => "APPROVE",
+            Self::RequestChanges => "REQUEST_CHANGES",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Review {
+    pub pull_id: String,
+    pub id: Option<String>,
+    pub comments: Vec<(String, String)>,
+    pub verdict: Verdict,
+    pub summary: String,
+    pub edited: bool,
+    pub error: Option<String>,
+}
+
+impl Review {
+    pub(super) fn can_submit(&self) -> bool {
+        !self.summary.trim().is_empty()
+            || self.verdict == Verdict::Approve
+            || (self.verdict == Verdict::Comment && !self.comments.is_empty())
+    }
+}
+
+fn pending(pr: &Value) -> Option<&Value> {
+    pr["pending"]["nodes"]
+        .as_array()?
+        .iter()
+        .find(|v| v["viewerDidAuthor"] == true)
+}
+
+pub(super) fn pending_count(pr: &Value) -> usize {
+    pending(pr)
+        .and_then(|v| v["comments"]["totalCount"].as_u64())
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or_default()
+}
+
+const MORE: &str = "query($id:ID!,$after:String!){node(id:$id){... on PullRequestReview{
+    comments(first:100,after:$after){pageInfo{hasNextPage endCursor}
+    nodes{id path line startLine originalLine body replyTo{id} outdated}}}}}";
+
+fn invalid() -> Failure {
+    Failure::Message("Incomplete GitHub response. Refresh the pull request.".into())
+}
+
+pub(super) fn load(
+    api: &Repositories,
+    repo: &str,
+    pr: &Value,
+    cancel: &AtomicBool,
+) -> Result<Review, Failure> {
+    let mut review = Review {
+        pull_id: pr["id"].as_str().unwrap_or_default().into(),
+        ..Review::default()
+    };
+    let Some(node) = pending(pr) else {
+        return Ok(review);
+    };
+    let id = node["id"].as_str().ok_or_else(invalid)?;
+    review.id = Some(id.into());
+    review.summary = node["body"].as_str().unwrap_or_default().into();
+    let mut page = &node["comments"];
+    let mut next;
+    let mut cursor = String::new();
+    loop {
+        for c in page["nodes"].as_array().ok_or_else(invalid)? {
+            let mut label = c["path"].as_str().ok_or_else(invalid)?.to_owned();
+            if let Some(line) = c["line"].as_u64().or_else(|| c["originalLine"].as_u64()) {
+                let start = c["startLine"].as_u64().unwrap_or(line);
+
+                if start == line {
+                    let _ = write!(label, " · L{line}");
+                } else {
+                    let _ = write!(label, " · L{start}–{line}");
+                }
+            }
+            if c["replyTo"].is_object() {
+                label.push_str(" · Reply");
+            }
+            if c["outdated"] == true {
+                label.push_str(" · Outdated");
+            }
+            review
+                .comments
+                .push((label, c["body"].as_str().ok_or_else(invalid)?.into()));
+        }
+        if page["pageInfo"]["hasNextPage"] != true {
+            break;
+        }
+        let after = page["pageInfo"]["endCursor"].as_str().ok_or_else(invalid)?;
+        if after == cursor || review.comments.len() >= pending_count(pr) {
+            return Err(invalid());
+        }
+        after.clone_into(&mut cursor);
+        next = api.request(
+            repo,
+            Operation::GraphInput(MORE, &json!({"id":id,"after":cursor})),
+            cancel,
+        )?;
+        page = &next.data["data"]["node"]["comments"];
+    }
+    if review.comments.len() != pending_count(pr) {
+        return Err(invalid());
+    }
+    Ok(review)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Line(u64),
+    Verdict,
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(super) enum Stage {
+    #[default]
+    Sending,
+    Refreshing,
+}
+
+pub(super) struct Write {
+    repo: String,
+    number: u64,
+    head: String,
+    base: String,
+    pull_id: String,
+    pending: Option<String>,
+    count: usize,
+    action: Action,
+}
+
+enum Action {
+    Line(ReviewDraft, Option<(String, Option<u64>)>),
+    Submit(Verdict, String),
+}
+
+const CHECK:&str="query($owner:String!,$name:String!,$number:Int!){
+    repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
+    pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor comments(first:1){totalCount}}}}}}";
+const CREATE: &str = "mutation($input:AddPullRequestReviewInput!){result:addPullRequestReview(input:$input){item:pullRequestReview{id}}}";
+const THREAD: &str = "mutation($input:AddPullRequestReviewThreadInput!){result:addPullRequestReviewThread(input:$input){item:thread{id}}}";
+const REPLY: &str = "mutation($input:AddPullRequestReviewThreadReplyInput!){result:addPullRequestReviewThreadReply(input:$input){item:comment{id}}}";
+const SUBMIT: &str = "mutation($input:SubmitPullRequestReviewInput!){result:submitPullRequestReview(input:$input){item:pullRequestReview{id}}}";
+
+fn line_input(d: &ReviewDraft) -> Value {
+    let side = if d.lines.is_base() { "LEFT" } else { "RIGHT" };
+    let mut input = json!({"body":d.body,"path":d.path,"line":d.end_line,"side":side});
+    if d.start_line != d.end_line {
+        input["startLine"] = json!(d.start_line);
+        input["startSide"] = json!(side);
+    }
+    input
+}
+
+impl Write {
+    pub(super) fn send(&self, api: &Repositories, cancel: &AtomicBool) -> Result<(), Failure> {
+        if let Action::Line(d, reply) = &self.action
+            && d.delivery == Delivery::Publish
+        {
+            let body = if let Some((_, root)) = reply {
+                json!({"body":d.body,"in_reply_to":root.ok_or_else(invalid)?})
+            } else {
+                let mut input = line_input(d);
+                input["commit_id"] = json!(self.head);
+                input["start_line"] = input["startLine"].take();
+                input["start_side"] = input["startSide"].take();
+                input
+                    .as_object_mut()
+                    .ok_or_else(invalid)?
+                    .retain(|_, v| !v.is_null());
+                input
+            };
+            let response = api.request(
+                &self.repo,
+                Operation::LineComment(self.number, &body),
+                cancel,
+            )?;
+            return response.data["id"].as_u64().map(|_| ()).ok_or_else(invalid);
+        }
+        // Do not approve an unseen head or submit a different pending batch.
+        let snapshot = api.request(
+            &self.repo,
+            Operation::Graph(CHECK, Some(self.number)),
+            cancel,
+        )?;
+        let pr = &snapshot.data["data"]["repository"]["pullRequest"];
+        let existing = pending(pr).and_then(|p| p["id"].as_str());
+        if pr["id"] != self.pull_id
+            || pr["state"] != "OPEN"
+            || pr["headRefOid"] != self.head
+            || pr["baseRefOid"] != self.base
+        {
+            return Err(Failure::Message(
+                "PR changed. Refresh and review the latest version.".into(),
+            ));
+        }
+        let mutation = |query, input: Value| -> Result<String, Failure> {
+            let page = api.request(
+                &self.repo,
+                Operation::GraphInput(query, &json!({"input":input})),
+                cancel,
+            )?;
+            page.data["data"]["result"]["item"]["id"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        };
+        let mut create = json!({"pullRequestId":self.pull_id,"commitOID":self.head});
+        match &self.action {
+            Action::Submit(verdict, body) => {
+                if self.pending.as_deref() != existing || pending_count(pr) != self.count {
+                    return Err(Failure::Message(
+                        "Pending review changed. Reopen the PR before submitting.".into(),
+                    ));
+                }
+                let mut input = json!({"event":verdict.event(),"body":body});
+                if let Some(id) = existing {
+                    input["pullRequestReviewId"] = json!(id);
+                    mutation(SUBMIT, input)?;
+                } else {
+                    create["event"] = json!(verdict.event());
+                    create["body"] = json!(body);
+                    mutation(CREATE, create)?;
+                }
+            }
+            Action::Line(d, Some((thread, _))) => {
+                let review = match existing {
+                    Some(id) => id.to_owned(),
+                    None => mutation(CREATE, create)?,
+                };
+                mutation(
+                    REPLY,
+                    json!({"pullRequestReviewId":review,"pullRequestReviewThreadId":thread,"body":d.body}),
+                )?;
+            }
+            Action::Line(d, None) => {
+                let mut input = line_input(d);
+                if let Some(id) = existing {
+                    input["pullRequestReviewId"] = json!(id);
+                    mutation(THREAD, input)?;
+                } else {
+                    create["threads"] = json!([input]);
+                    mutation(CREATE, create)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl State {
+    pub(super) fn send_review(&mut self, ctx: &egui::Context, event: &super::Event) {
+        let Some(pull) = self.current() else { return };
+        let Some(details) = self.details.as_ref() else {
+            return;
+        };
+        if !pull.trusted && !self.approved_once
+            || self.pending_review.is_some()
+            || !pull.status.is_open()
+        {
+            return;
+        }
+        let review = &details.review;
+        let (kind, action) = match event {
+            super::Event::SubmitReview if review.can_submit() => (
+                Kind::Verdict,
+                Action::Submit(review.verdict, review.summary.clone()),
+            ),
+            super::Event::SendLine if self.commit.is_none() && self.browser.target.is_none() => {
+                let viewer = self.viewer.borrow();
+                let Some((draft, root)) = viewer.outgoing() else {
+                    return;
+                };
+                if viewer.pull != pull.number
+                    || draft.body.trim().is_empty()
+                    || self
+                        .file
+                        .and_then(|i| details.changes.files.get(i))
+                        .is_none_or(|f| f.path != draft.path)
+                {
+                    let editor = draft.editor;
+                    drop(viewer);
+                    self.viewer.get_mut().delivery(
+                        editor,
+                        Some(Delivery::Failed("Selection changed. Reopen the PR.".into())),
+                    );
+                    return;
+                }
+                let reply = root.map(|c| (c.thread_id.clone(), c.database_id));
+                if draft.reply_to.is_some()
+                    && root.is_none_or(|c| c.path != draft.path || c.thread_id.is_empty())
+                {
+                    let editor = draft.editor;
+                    drop(viewer);
+                    self.viewer.get_mut().delivery(
+                        editor,
+                        Some(Delivery::Failed(
+                            "Thread no longer available. Refresh the PR.".into(),
+                        )),
+                    );
+                    return;
+                }
+                (Kind::Line(draft.editor), Action::Line(draft.clone(), reply))
+            }
+            _ => return,
+        };
+        let write = Write {
+            repo: self.repo.clone(),
+            number: pull.number,
+            head: pull.head.clone(),
+            base: pull.base_oid.clone(),
+            pull_id: review.pull_id.clone(),
+            pending: review.id.clone(),
+            count: review.comments.len(),
+            action,
+        };
+        if let Kind::Line(editor) = kind {
+            self.viewer
+                .get_mut()
+                .delivery(editor, Some(Delivery::Sending));
+        }
+        if let Some(d) = &mut self.details {
+            d.review.error = None;
+        }
+        self.review_write = Some(kind);
+        self.start(ctx, super::Request::Review(Box::new(write)));
+        if self.worker.is_none() {
+            self.finish_write(Some("Could not start GitHub request. Retry.".into()));
+        }
+    }
+
+    pub(super) fn finish_write(&mut self, error: Option<String>) {
+        match self.review_write.take() {
+            Some(Kind::Line(editor)) => self
+                .viewer
+                .get_mut()
+                .delivery(editor, error.map(Delivery::Failed)),
+            Some(Kind::Verdict) => {
+                if let Some(d) = &mut self.details {
+                    if error.is_none() {
+                        d.review = Review::default();
+                    }
+                    d.review.error = error;
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

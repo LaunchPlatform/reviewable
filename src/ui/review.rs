@@ -1,6 +1,6 @@
 //! Inline annotations shared by local files, PRs and the input stories.
 use super::viewer::{DRAFT_KEY, LineAttachment, comment_text_rows};
-use crate::shell::{ComposerMode, ReviewComment, ReviewDraft};
+use crate::shell::{ComposerMode, Delivery, ReviewComment, ReviewDraft};
 use egui::{Frame, Key, Modifiers, Ui};
 
 pub(super) struct ReviewUi<'a> {
@@ -162,6 +162,10 @@ pub(super) fn composer(
                     ui.weak("Coming soon · Tab to review");
                     return None;
                 }
+                if draft.delivery == Delivery::Unavailable {
+                    ui.weak("Open a GitHub PR diff to post a review.");
+                    return None;
+                }
                 let ready = !draft.body.trim().is_empty();
                 if ui
                     .add_enabled(
@@ -229,22 +233,24 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
     let Some(draft) = state.draft.as_mut() else {
         return;
     };
+    if draft.delivery == Delivery::Sending {
+        ui.label(&draft.body);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Sending to GitHub…");
+        });
+        return;
+    }
     let action = composer(ui, draft, state.draft_focus, state.edit_id);
-    if draft.mode == ComposerMode::Review {
-        ui.weak("Shift+Enter adds to review · Local only");
+    if let Delivery::Failed(message) = &draft.delivery {
+        ui.colored_label(ui.visuals().error_fg_color, message);
+    } else if draft.mode == ComposerMode::Review && draft.delivery != Delivery::Unavailable {
+        ui.weak("Shift+Enter adds to your pending GitHub review");
     }
     match action {
         Some(Action::Discard) => *state.draft = None,
-        Some(post) => {
-            let mut comment = draft.pending();
-            comment.submitted = post == Action::Direct;
-            state.comments.push(comment);
-            if draft.question.is_empty() {
-                *state.draft = None;
-            } else {
-                draft.mode = ComposerMode::Ask;
-            }
-        }
+        Some(Action::Pending) => draft.delivery = Delivery::Queue,
+        Some(Action::Direct) => draft.delivery = Delivery::Publish,
         None => return,
     }
     if let Some(id) = *state.edit_id {
@@ -257,7 +263,7 @@ fn saved(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
     let Some(c) = state.comments.get(index) else {
         return;
     };
-    let mut submit = false;
+
     ui.horizontal_wrapped(|ui| {
         if c.reply_to.is_some() {
             ui.label("↳ Reply");
@@ -266,10 +272,7 @@ fn saved(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         ui.weak(range(c.start_line, c.end_line));
         if !c.submitted {
             ui.colored_label(ui.visuals().hyperlink_color, "Pending");
-            let count = state.comments.iter().filter(|c| !c.submitted).count();
-            submit = ui.button(format!("Submit locally ({count})")).clicked();
-        } else if c.author == "You" {
-            ui.weak("Local");
+            ui.weak("Submit from PR overview");
         }
         let busy = state.draft.as_ref().is_some_and(ReviewDraft::has_text);
         if ui
@@ -283,11 +286,6 @@ fn saved(ui: &mut Ui, index: usize, state: &mut ReviewUi<'_>) {
         }
     });
     ui.label(&c.body);
-    if submit {
-        for c in state.comments.iter_mut() {
-            c.submitted = true;
-        }
-    }
 }
 
 fn text_field(ui: &mut Ui, draft: &mut ReviewDraft, id: egui::Id, hint: &str) {
@@ -393,23 +391,26 @@ mod tests {
             }
             frame(state, vec![Event::PointerMoved(Pos2::ZERO)]);
         };
+        state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Ready;
         frame(&mut state, vec![]);
         frame(&mut state, vec![Event::Text("A question".into())]);
         frame(&mut state, vec![key(Key::Enter, Modifiers::SHIFT)]);
-        assert_eq!(state.comments.len(), 1);
-        assert_eq!(state.comments[0].body, "A question");
-        assert!(!state.comments[0].submitted);
-        assert!(state.draft.is_none());
+        let mut draft = state.draft.take().unwrap();
+        assert_eq!(draft.delivery, crate::shell::Delivery::Queue);
+        assert_eq!(state.comments.len(), 0);
+        let mut saved = draft.pending();
+        saved.submitted = true;
+        state.comments.push(saved);
         click(&mut state, "Reply");
+        state.draft.as_mut().unwrap().delivery = crate::shell::Delivery::Ready;
         frame(&mut state, vec![Event::Text("An answer".into())]);
         click(&mut state, "Reply now");
-        assert_eq!(state.comments.len(), 2);
-        assert_eq!(state.comments[1].reply_to, Some(0));
-        assert_eq!(state.comments[1].address, state.comments[0].address);
-        assert!(state.comments[1].submitted);
-        assert!(!state.comments[0].submitted);
-        click(&mut state, "Submit locally (1)");
-        assert!(state.comments[0].submitted);
+        let reply = state.draft.as_ref().unwrap();
+        assert_eq!(reply.delivery, crate::shell::Delivery::Publish);
+        assert_eq!(reply.reply_to, Some(0));
+        assert_eq!(reply.address, state.comments[0].address);
+        assert_eq!(reply.body, "An answer");
+        assert_eq!(state.comments.len(), 1);
     }
 }
 

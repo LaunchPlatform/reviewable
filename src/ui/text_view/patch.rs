@@ -48,6 +48,13 @@ struct CachedReview {
     reviewed: Reviewed,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::ui) enum ReviewAccess {
+    #[default]
+    ReadOnly,
+    Pull,
+}
+
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
     pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
@@ -60,6 +67,7 @@ pub(in crate::ui) struct PatchState {
     code: CodeState,
     pub(in crate::ui) search: crate::ui::app::find_bar::DocumentFind,
     pub(in crate::ui) nav: crate::ui::nav::NavState,
+    pub(in crate::ui) access: ReviewAccess;
     pub(in crate::ui) zen: crate::ui::NavMode,
     pub(in crate::ui) compose_selection: Option<crate::shell::ComposerMode>,
     nav_line: Option<u32>,
@@ -253,6 +261,7 @@ impl PatchState {
             mode,
             self.zen,
         );
+        book.set_delivery(self.access);
         let marks = self.interactions.marks(&self.reviewed);
         let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
             Some(self.reviewed.source(pane, path))
@@ -503,6 +512,7 @@ impl PatchState {
     }
 
     pub(in crate::ui) fn file_mode(&mut self) {
+        self.access = ReviewAccess::ReadOnly;
         self.chrome = CenterChrome::ReviewFile;
     }
 

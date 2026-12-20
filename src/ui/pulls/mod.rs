@@ -7,6 +7,7 @@ mod github;
 mod markdown;
 mod navigation;
 mod snapshot;
+mod reviews;
 mod tree;
 mod view;
 mod visit;
@@ -43,6 +44,7 @@ impl PullStatus {
 
 #[derive(Default)]
 struct Pull {
+    pending_count: usize,
     number: u64,
     title: String,
     author: String,
@@ -133,6 +135,10 @@ pub(super) enum Event {
     SwitchAndRetry(u64),
     Edit(String),
     Comment,
+    SendLine,
+    SetVerdict(reviews::Verdict),
+    Summary(String),
+    SubmitReview,
     Close,
 }
 
@@ -191,6 +197,8 @@ pub(super) struct State {
     error: Option<Failure>,
     writing: bool,
     merge_gate: Option<github::MergeGate>,
+    review_write: Option<reviews::Kind>,
+    review_stage: reviews::Stage,
     confirm: bool,
     defaults: MergeDefaults,
     pub(super) checkout: Option<Checkout>,
@@ -486,6 +494,7 @@ impl State {
                 | Request::DeleteBranch(..)
                 | Request::RetryLocal(..)
                 | Request::Comment(..)
+                | Request::Review(..)
         );
         // Replacing the worker drops its receiver and cancels the old generation.
         self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
@@ -585,7 +594,27 @@ impl State {
         };
         self.merge_gate = None;
         self.writing = false;
-        match reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into()))) {
+        let result =
+            reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into())));
+        if std::mem::take(&mut self.review_stage) == reviews::Stage::Refreshing {
+            self.finish_write(None);
+            if result.is_err() {
+                self.error = Some(Failure::Message(
+                    "Saved on GitHub. Refresh the PR to load the changes.".into(),
+                ));
+                return;
+            }
+        } else if self.review_write.is_some()
+            && let Err(failure) = &result
+        {
+            let message = match failure {
+                Failure::Message(text) => text.clone(),
+                _ => "GitHub access expired. Sign in and retry.".into(),
+            };
+            self.finish_write(Some(message));
+            return;
+        }
+        match result {
             Err(Failure::SignIn) => {
                 *self = Self {
                     error: Some(Failure::SignIn),
@@ -662,6 +691,18 @@ impl State {
                     details.deletable = None;
                 }
             }
+            Ok(Response::Reviewed) => {
+                if let Some(i) = self.selected {
+                    self.start(ctx, self.details_request(i));
+                }
+                if self.worker.is_some() {
+                    self.review_stage = reviews::Stage::Refreshing;
+                    self.writing = true;
+                } else {
+                    self.finish_write(None);
+                    self.error = Some(Failure::Message("Saved on GitHub. Refresh the PR.".into()));
+                }
+            }
             Ok(Response::Commented(login, body)) => {
                 self.draft.clear();
                 if let Some(details) = &mut self.details {
@@ -702,6 +743,11 @@ impl State {
         } else if let Some(previous) = &self.details {
             // A file may have finished loading while metadata was being refreshed.
             details.changes = Arc::clone(&previous.changes);
+            if previous.review.edited {
+                details.review.summary.clone_from(&previous.review.summary);
+                details.review.verdict = previous.review.verdict;
+                details.review.edited = true;
+            }
         }
         self.pictures.start(ctx, &pull.author, &details.avatars);
         pull.trusted = self.list[index].trusted;
@@ -1161,6 +1207,18 @@ impl State {
             }
             Event::Merge => self.merge(ctx, root),
             Event::LeaveReview | Event::Connect | Event::Back | Event::Settings => {}
+            Event::SendLine | Event::SubmitReview => self.send_review(ctx, &event),
+            Event::Summary(_) | Event::SetVerdict(_) => {
+                if let Some(d) = &mut self.details {
+                    if let Event::Summary(text) = event {
+                        d.review.summary = text;
+                    } else if let Event::SetVerdict(choice) = event {
+                        d.review.verdict = choice;
+                    }
+                    d.review.edited = true;
+                    d.review.error = None;
+                }
+            }
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
@@ -1235,7 +1293,12 @@ impl State {
                 ));
                 self.select_file(0);
             }
-            Event::Merge | Event::DeleteBranch | Event::SwitchAndRetry(_) | Event::Comment => {
+            Event::DeleteBranch
+            | Event::SwitchAndRetry(_)
+            | Event::Merge
+            | Event::Comment
+            | Event::SendLine
+            | Event::SubmitReview => {
                 self.confirm = false;
                 self.error = Some(Failure::Message(
                     "Preview only. No changes were sent to GitHub.".into(),

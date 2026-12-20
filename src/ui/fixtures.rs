@@ -408,6 +408,8 @@ pub(in crate::ui) fn note(
         end_line: end,
         body: body.to_owned(),
         author: "You".into(),
+        thread_id: String::new(),
+        database_id: None,
         reply_to: None,
         submitted: false,
         address: format!("reviewable://worktree/{path}#L{start}-{end}"),

@@ -1,4 +1,4 @@
-//! Session-local review threads. A reply always points to the root's stable index.
+//! GitHub review threads and unsent drafts. A reply always points to the root's stable index.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ComposerMode {
     #[default]
@@ -43,6 +43,8 @@ pub(crate) struct ReviewComment {
     pub(crate) end_line: u32,
     pub(crate) body: String,
     pub(crate) author: String,
+    pub(crate) thread_id: String,
+    pub(crate) database_id: Option<u64>,
     pub(crate) reply_to: Option<usize>,
     pub(crate) submitted: bool,
     pub(crate) address: String,
@@ -51,7 +53,18 @@ pub(crate) struct ReviewComment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Delivery {
+    Unavailable,
+    Ready,
+    Queue,
+    Publish,
+    Sending,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReviewDraft {
+    pub(crate) delivery: Delivery,
     /// Reopening a discarded range must never restore its editor undo stack.
     pub(crate) editor: u64,
     pub(crate) path: String,
@@ -80,6 +93,7 @@ impl ReviewDraft {
         static NEXT_EDITOR: AtomicU64 = AtomicU64::new(1);
         let (start_line, end_line) = ordered_lines(anchor, head);
         Self {
+            delivery: Delivery::Unavailable,
             editor: NEXT_EDITOR.fetch_add(1, Ordering::Relaxed),
             path: path.to_owned(),
             start_line,
@@ -120,6 +134,8 @@ impl ReviewDraft {
             end_line: self.end_line,
             body: std::mem::take(&mut self.body),
             author: "You".into(),
+            thread_id: String::new(),
+            database_id: None,
             submitted: false,
             reply_to: self.reply_to,
             address: self.address.clone(),

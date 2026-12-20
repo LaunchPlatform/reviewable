@@ -304,6 +304,7 @@ impl Example {
                     1,
                     crate::shell::LineOrigin::Review,
                 );
+                draft.delivery = crate::shell::Delivery::Ready;
                 if intent == Intent::Ask {
                     draft.mode = crate::shell::ComposerMode::Ask;
                 }

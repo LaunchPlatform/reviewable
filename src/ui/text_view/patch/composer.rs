@@ -1,4 +1,4 @@
-//! Local comments belong to the PR and exact comparison that supplied the lines.
+//! GitHub comments belong to the PR and exact comparison that supplied the lines.
 use super::{DiffMode, PatchState};
 use crate::shell::{LineOrigin, ReviewComment, ReviewDraft};
 use crate::ui::{GutterDrag, ReviewFlags, review::ReviewUi};
@@ -23,6 +23,16 @@ pub(super) struct Source<'a> {
 }
 
 impl Book {
+    pub(super) fn set_delivery(&mut self, access: super::ReviewAccess) {
+        if let Some(draft) = &mut self.draft {
+            if access == super::ReviewAccess::ReadOnly {
+                draft.delivery = crate::shell::Delivery::Unavailable;
+            } else if draft.delivery == crate::shell::Delivery::Unavailable {
+                draft.delivery = crate::shell::Delivery::Ready;
+            }
+        }
+    }
+
     pub(super) fn start_visual(&mut self) {
         if let Some(d) = &mut self.draft
             && !d.has_text()
@@ -39,6 +49,9 @@ impl Book {
         let Some(d) = self.draft.as_mut().filter(|d| d.source == DraftSource::Zen) else {
             return false;
         };
+        if d.delivery == crate::shell::Delivery::Sending {
+            return true;
+        }
         match key {
             NavKey::Tab | NavKey::ShiftTab => {
                 d.mode = d.mode.step(if key == NavKey::Tab {
@@ -187,7 +200,7 @@ impl Book {
 }
 
 impl PatchState {
-    // Keep local replies and drafts attached across refreshes even if GitHub
+    // Keep reply drafts attached across refreshes even if GitHub
     // changes the order of threads. Retire missing slots without renumbering.
     pub(in crate::ui) fn update_threads(
         &mut self,
@@ -214,6 +227,43 @@ impl PatchState {
                 book.comments[index] = comment;
             }
             positions.push(index);
+        }
+    }
+
+    pub(in crate::ui) fn outgoing(&self) -> Option<(&ReviewDraft, Option<&ReviewComment>)> {
+        let book = self.books.get(self.active_book.as_ref()?)?;
+        let draft = book.draft.as_ref()?;
+        if !matches!(
+            draft.delivery,
+            crate::shell::Delivery::Queue | crate::shell::Delivery::Publish
+        ) {
+            return None;
+        }
+        Some((
+            draft,
+            draft.reply_to.and_then(|index| book.comments.get(index)),
+        ))
+    }
+
+    pub(in crate::ui) fn delivery(&mut self, editor: u64, status: Option<crate::shell::Delivery>) {
+        let Some(book) = self
+            .active_book
+            .as_ref()
+            .and_then(|key| self.books.get_mut(key))
+        else {
+            return;
+        };
+        let Some(draft) = book.draft.as_mut().filter(|d| d.editor == editor) else {
+            return;
+        };
+        if let Some(status) = status {
+            draft.delivery = status;
+        } else if draft.question.is_empty() {
+            book.draft = None;
+        } else {
+            draft.body.clear();
+            draft.mode = crate::shell::ComposerMode::Ask;
+            draft.delivery = crate::shell::Delivery::Ready;
         }
     }
 

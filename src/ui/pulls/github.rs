@@ -79,6 +79,7 @@ pub(super) enum Request {
     DeleteBranch(String, u64, Cleanup),
     RetryLocal(String, u64, Branch, std::path::PathBuf, Retry),
     Comment(String, u64, String),
+    Review(Box<super::reviews::Write>),
 }
 
 pub(super) enum Response {
@@ -89,6 +90,7 @@ pub(super) enum Response {
     Merged(Option<CleanupReport>),
     BranchDeleted(Option<CleanupReport>),
     Switched(super::Checkout, Option<CleanupReport>),
+    Reviewed,
     Closed,
     Commented(String, Markdown),
 }
@@ -98,6 +100,7 @@ pub(super) struct Details {
     pub methods: Vec<MergeMethod>,
     pub source: Option<Branch>,
     pub deletable: Option<Branch>,
+    pub review: super::reviews::Review,
     pub inline: Option<Vec<(String, crate::shell::ReviewComment)>>,
     pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
@@ -212,6 +215,7 @@ fn avatar_url(author: &Value) -> Option<String> {
 
 fn pull(p: &Value) -> Option<Pull> {
     Some(Pull {
+        pending_count: super::reviews::pending_count(p),
         number: p["number"].as_u64()?,
         title: string(&p["title"]),
         author: string(&p["author"]["login"]),
@@ -259,7 +263,8 @@ pub(super) fn fetch_url(root: &std::path::Path, expected: &str) -> Option<String
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
+      nodes{pending:reviews(first:1,states:[PENDING]){nodes{viewerDidAuthor comments(first:1){totalCount}}}
+        number title author{login avatarUrl ... on User{id}} repository{id nameWithOwner} isDraft baseRefName baseRefOid headRefName headRefOid
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
   }
@@ -365,6 +370,10 @@ pub(super) fn execute_with(
                 ))
             });
             Ok(Response::Merged(report))
+        }
+        Request::Review(write) => {
+            write.send(api, cancel)?;
+            Ok(Response::Reviewed)
         }
         Request::Comment(repo, n, body) => {
             let reply = api.request(&repo, Operation::Comment(n, &body), cancel)?;
@@ -810,15 +819,18 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
 
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
+        id body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
         headRefOid headRefName baseRefName baseRefOid isDraft state
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
         labels(first:100){nodes{name}}
         comments(first:100){nodes{author{login avatarUrl} createdAt body}}
-        reviewThreads(first:100){nodes{path line startLine diffSide isOutdated
-            comments(first:100){nodes{id author{login} body}}}}
+        pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
+            totalCount pageInfo{hasNextPage endCursor}
+            nodes{id path line startLine originalLine body replyTo{id} outdated}}}}
+        reviewThreads(first:100){nodes{id path line startLine diffSide isOutdated
+            comments(first:100){nodes{id fullDatabaseId state author{login} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
@@ -859,7 +871,12 @@ fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewComment)> {
             let mut comment = draft.pending();
             comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
             comment.body = string(&node["body"]);
-            comment.submitted = true;
+            comment.thread_id = string(&thread["id"]);
+            let database = &node["fullDatabaseId"];
+            comment.database_id = database
+                .as_u64()
+                .or_else(|| database.as_str()?.parse().ok());
+            comment.submitted = node["state"] != "PENDING";
             comments.push((id.to_owned(), comment));
             draft.reply_to = Some(root);
         }
@@ -894,6 +911,7 @@ fn details(
         methods: merge_methods(&v["repository"]),
         source: source(v),
         deletable: manual_cleanup(api, repo, &current, cancel),
+        review: super::reviews::load(api, repo, v, cancel)?,
         inline: Some(inline_comments(v)),
         avatars: avatars(v),
         body: Markdown::parse(&string(&v["body"])),
