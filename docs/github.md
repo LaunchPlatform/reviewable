@@ -1,10 +1,10 @@
 # Connect GitHub to Reviewable
 
-Reviewable connects one GitHub.com account on this computer. Local review works offline and requires no account. The connection reads your profile and lists the repositories available to both you and the installed app. It does not upload local files or notes, change Git credentials, or perform pull request operations.
+Reviewable connects one GitHub.com account on this computer. Local review works offline and requires no account. The connection reads your profile and lists the repositories available to both you and the installed app. The PRs tab uses this same account to read reviews and changes, post comments, and merge after confirmation. Local files, review notes and Git credentials stay on this computer.
 
 ## Sign in and select repositories
 
-1. Click **GitHub** in the bottom bar, or use Ctrl+Shift+P (Cmd+Shift+P on macOS) and choose **Connect GitHub**.
+1. Choose **Connect GitHub** in PRs, click **GitHub** in the bottom bar, or use Ctrl+Shift+P (Cmd+Shift+P on macOS) and choose **Connect GitHub**.
    This opens **GitHub connection** in your current tab. Use Back and Forward to revisit pages. Ctrl/Cmd-click or middle-click the status button, or press Ctrl/Cmd+Enter in the command panel, to open a new tab.
 2. Choose **Continue with GitHub**. Click **Copy code and open GitHub**.
 3. On [github.com/login/device](https://github.com/login/device), paste only the code you just requested in Reviewable. Check the account and app name before authorizing. Never enter a code sent by another person.
@@ -26,7 +26,7 @@ The desktop build defaults to [Reviewable Desktop](https://github.com/apps/revie
 2. Set the homepage to `https://github.com/LaunchPlatform/reviewable`. Describe the app as a desktop code review tool.
 3. Under user authorization, enable **Device Flow** and keep user token expiration enabled. Leave **Request user authorization (OAuth) during installation** unchecked. Leave callback and setup URLs empty and redirect on update disabled.
 4. Disable **Active** under Webhook. No webhook endpoint, event subscriptions, private key, or client secret are needed.
-5. Under repository permissions keep the mandatory **Metadata** permission at **Read-only**. Leave all other repository, organization and account permissions at **No access**.
+5. Under repository permissions keep the mandatory **Metadata** permission at **Read-only**. Enable **Pull requests** and **Contents** at **Read and write**, plus **Checks** and **Commit statuses** at **Read-only**. Leave other permissions at **No access**.
 6. For the public app select **Any account** under installation availability. Save changes or click **Create GitHub App**. Marketplace publication is optional.
 7. For a development build, copy the public **Client ID** (different from App ID) and slug from the app page URL. Set both at build time. Each client ID has its own keyring entry.
 
@@ -42,6 +42,18 @@ GitHub's [device flow](https://docs.github.com/en/apps/creating-github-apps/auth
 
 Repeat on Windows, macOS, and Linux with a test account. Start signed out, cancel one code, deny another, then authorize. Select one private test repository and leave a second unselected. Verify only the first appears. Restart and verify the account is restored. Change selection, return to Reviewable and confirm the list updates. Repeat with an organization requiring approval. Disconnect, restart and verify the account stays signed out and the shared installation remains. Test offline local review and a locked keyring separately.
 
-## Later permissions
+## Pull request permissions
 
-Before shipping PR support, request **Pull requests** read for PRs and review comments, then write for posting inline comments, reviews and PR conversation comments. Direct merges require **Contents** write and remain subject to user permissions and repository rules. Plan for existing installations to approve permission increases. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
+Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting conversation comments requires **Pull requests** write access. Confirmed merges require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
+
+The list shows up to 100 open PRs and 100 commits per PR. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts. GitHub returns at most 300 files for a commit comparison.
+
+Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list clears the cache.
+
+## PR author trust
+
+The sidebar loads titles, authors and commit summaries before approval. Opening a PR, a commit or a range asks for approval before fetching the review content. **Review once** applies while that PR remains active. Remembering an author stores the platform, repository name and ID, and account handle and ID in your local settings. Accounts without a verified GitHub user ID can only be reviewed once. Revoke individual approvals in **Settings → Trusted PR authors**.
+
+The author is the person who opened the PR. Other people may have pushed commits. Approval does not enable local project analysis or execute PR code. Reviewable fetches full file contents from GitHub by revision and path without checking out the PR. The Git diff engine compares the PR head to its merge base, a single commit to its first parent, or a comparison head to the range’s merge base. GitHub’s abbreviated patches only estimate hunk counts until a file opens. Binary files and unavailable contents show a notice.
+
+A file visit records its repository, PR, comparison and path. For example, `reviewable://github.com/org/repo/pull/42/files/src/lib.rs` identifies the file within PR #42. Commit and range addresses add `commit/<sha>` or `compare/<base>...<head>` before `files/`. The app keeps up to three full documents per cached review. Public GitHub avatar thumbnails are shared in memory across the account and PR views.

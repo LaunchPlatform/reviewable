@@ -87,6 +87,9 @@ fn apply(settings: &mut UserSettings, event: &SettingsEvent) {
         SettingsEvent::InterfaceFont(id) => settings.interface_font.clone_from(id),
         SettingsEvent::CodeFont(id) => settings.code_font.clone_from(id),
         SettingsEvent::ZenHud(hud) => settings.zen_hud = *hud,
+        SettingsEvent::RevokeAuthor(i) => {
+            settings.trusted_pr_authors.remove(*i);
+        }
         SettingsEvent::RestoreDefaults => *settings = UserSettings::default(),
     }
     settings.normalize();

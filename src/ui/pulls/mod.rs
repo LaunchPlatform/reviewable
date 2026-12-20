@@ -1,0 +1,1429 @@
+//! Pull request workspace. Its remote patches never replace the local Git session.
+mod context;
+mod document;
+mod github;
+mod markdown;
+mod navigation;
+mod tree;
+mod view;
+mod visit;
+
+use super::commits::{CommitClick, CommitSelection};
+use super::nav::NavKey;
+use super::worker::Worker;
+use super::{Center, DiffOrigin};
+use crate::git::ChangedFile;
+use github::{Details, Failure, Request, Response};
+use markdown::Markdown;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::Arc;
+pub(super) use view::{column, context_header, page, review_files, review_git};
+
+#[derive(Default)]
+struct Pull {
+    number: u64,
+    title: String,
+    author: String,
+    identity: Option<crate::settings::PrAuthor>,
+    trusted: bool,
+    base: String,
+    base_oid: String,
+    branch: String,
+    head: String,
+    unavailable: bool,
+    draft: bool,
+    commit_total: usize,
+    commits: Vec<(String, String)>,
+}
+
+#[derive(Clone, Default)]
+struct Revisions {
+    base: String,
+    head: String,
+    find_merge_base: bool,
+}
+
+#[derive(Clone, Default)]
+struct Changes {
+    revisions: Revisions,
+    recent: std::collections::VecDeque<usize>,
+    compare_limit: bool,
+    files: Vec<ChangedFile>,
+    patches: Vec<Center>,
+    hunks: Vec<(usize, usize)>,
+}
+
+impl Changes {
+    #[cfg(any(test, feature = "storybook"))]
+    fn add_patch(&mut self, patch: &str) {
+        let Some(file) = self.files.last_mut() else {
+            return;
+        };
+        let parsed = crate::diff::parse_unified(patch);
+        let center = Center::diff(file.path.clone(), parsed, DiffOrigin::GitHub);
+        if let Center::Diff { cache, .. } = &center {
+            file.hunk_count = cache.hunk_marks.len();
+            let index = self.patches.len();
+            self.hunks.extend((0..file.hunk_count).map(|h| (index, h)));
+        }
+        self.patches.push(center);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    Overview,
+    Commits,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Event {
+    Refresh,
+    Connect,
+    Settings,
+    Back,
+    ReviewOnce,
+    TrustAuthor,
+    Expand(u64),
+    Open(usize),
+    OpenTab(usize),
+    Commit(usize, usize, CommitClick),
+    Cursor(usize),
+    Anchor,
+    Layout,
+    LeaveReview,
+    RetryTree,
+    Browse(crate::shell::PullFile, bool),
+    File(usize),
+    FileTab(usize),
+    Step(NavKey),
+    Hunk(usize),
+    Tab(Tab),
+    Confirm,
+    Cancel,
+    Merge,
+    Edit(String),
+    Comment,
+    Close,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    context: context::Context,
+    browser: context::Browser,
+    document: document::Load,
+    pending_review: Option<Request>,
+    approved_once: bool,
+    visit: visit::Visit,
+    repo: String,
+    list: Vec<Pull>,
+    expanded: HashSet<u64>,
+    selected: Option<usize>,
+    details: Option<Box<Details>>,
+    cache: std::collections::VecDeque<(u64, Box<Details>)>,
+    commit: Option<(CommitSelection, Changes)>,
+    commit_cache: std::collections::VecDeque<(u64, CommitSelection, Changes)>,
+    cursor: usize,
+    anchor: Option<usize>,
+    file: Option<usize>,
+    hunk: Option<usize>,
+    viewer: std::cell::RefCell<super::text_view::PatchState>,
+    tab: Tab,
+    worker: Option<Worker<Result<Response, Failure>>>,
+    pictures: Pictures,
+    error: Option<Failure>,
+    writing: bool,
+    confirm: bool,
+    repositories: Option<Arc<crate::github::Repositories>>,
+    draft: String,
+    drafts: HashMap<u64, String>,
+    draft_repo: String,
+    generation: u64,
+    started: Option<std::time::Instant>,
+}
+
+#[derive(Default)]
+struct Pictures {
+    textures: std::collections::HashMap<String, egui::TextureHandle>,
+    pending: Option<std::sync::mpsc::Receiver<(String, egui::ColorImage)>>,
+    worker: Option<Worker<()>>,
+}
+
+impl Pictures {
+    fn stop(&mut self) {
+        self.worker = None;
+        self.pending = None;
+    }
+
+    fn start(&mut self, ctx: &egui::Context, author: &str, urls: &HashMap<String, String>) {
+        self.stop();
+        // The current author, reviewers and commenters fit within 201 slots.
+        if self.textures.len() + urls.len() > 256 {
+            let visible: HashSet<_> = urls.values().collect();
+            self.textures.retain(|url, _| visible.contains(url));
+        }
+        let mut missing: HashSet<_> = urls
+            .values()
+            .filter(|url| !self.textures.contains_key(*url))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let first = urls.get(author).and_then(|url| missing.take(url));
+        let (send, receive) = std::sync::mpsc::channel();
+        self.pending = Some(receive);
+        let wake = ctx.clone();
+        self.worker = Worker::start("pull-avatars", ctx.clone(), move |cancel| {
+            for url in first.into_iter().chain(missing) {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+                if let Some(image) = crate::github::avatar::fetch(&url) {
+                    let size = [crate::idx(image.width()), crate::idx(image.height())];
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, &image);
+                    if send.send((url, image)).is_err() {
+                        break;
+                    }
+                    wake.request_repaint();
+                }
+            }
+        })
+        .ok();
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let _ = Worker::poll(&mut self.worker);
+        if let Some(rx) = &self.pending {
+            for (url, image) in rx.try_iter() {
+                self.textures.insert(
+                    url,
+                    ctx.load_texture("PR avatar", image, egui::TextureOptions::LINEAR),
+                );
+            }
+        }
+        if self.worker.is_none() {
+            self.pending = None;
+        }
+    }
+}
+
+impl State {
+    pub(super) fn set_wrap(&mut self, wrap: super::text_view::LineWrap) {
+        self.viewer.get_mut().wrap = wrap;
+    }
+    pub(super) fn progress_visible(&self) -> bool {
+        self.worker.is_some()
+            && self
+                .started
+                .is_some_and(|start| start.elapsed() >= super::app::PROGRESS_SHOW_DELAY)
+    }
+
+    pub(super) fn number(&self) -> Option<u64> {
+        Some(self.current()?.number)
+    }
+    pub(super) fn visible(&self) -> bool {
+        self.selected.is_some()
+    }
+    pub(super) fn has_pulls(&self) -> bool {
+        !self.list.is_empty()
+    }
+    pub(super) fn started(&self) -> bool {
+        self.generation > 0
+    }
+    pub(super) fn unavailable(&self) -> bool {
+        self.repo.is_empty()
+    }
+    fn current(&self) -> Option<&Pull> {
+        self.list.get(self.selected?)
+    }
+    fn changes(&self) -> Option<&Changes> {
+        if self.pending_review.is_some() {
+            return None;
+        }
+        if let Some((_, c)) = &self.commit {
+            return Some(c);
+        }
+        Some(&self.details.as_ref()?.changes)
+    }
+
+    fn step(&mut self, key: NavKey) {
+        let Some(changes) = self.changes() else {
+            return;
+        };
+        let next = match (key, self.hunk) {
+            (NavKey::J, Some(i)) => Some(i + 1),
+            (NavKey::K, Some(i)) => i.checked_sub(1),
+            (NavKey::J, None) => changes
+                .hunks
+                .iter()
+                .position(|&(f, _)| self.file.is_none_or(|file| f >= file)),
+            (NavKey::K, None) => changes
+                .hunks
+                .iter()
+                .rposition(|&(f, _)| self.file.is_some_and(|file| f < file)),
+            _ => None,
+        };
+        if let Some(i) = next
+            && let Some(&(file, _)) = changes.hunks.get(i)
+        {
+            self.visit.requested_hunk = (key == NavKey::K
+                && self.file != Some(file)
+                && matches!(changes.patches.get(file), Some(Center::None)))
+            .then_some(usize::MAX);
+            self.browser = context::Browser::default();
+            self.document.select(file);
+            self.file = Some(file);
+            self.hunk = Some(i);
+            self.viewer.get_mut().reveal = true;
+        }
+    }
+
+    pub(super) fn review_document(&self) -> Option<&Center> {
+        if self.visit.pending.is_some() {
+            return None;
+        }
+        if self.browser.target.is_some() {
+            return self.browser.center.as_ref();
+        }
+        self.changes()?
+            .patches
+            .get(self.file?)
+            .filter(|c| matches!(c, Center::Diff { .. }))
+    }
+
+    pub(super) fn take_explain_request(&self) -> bool {
+        self.viewer.borrow_mut().take_explain_request()
+    }
+
+    pub(super) fn explain(&self, ui: &mut egui::Ui, state: &mut super::explain::ExplainUiState) {
+        if let Some(center) = self.review_document() {
+            self.viewer.borrow_mut().explain(ui, center, state);
+        }
+    }
+
+    fn select_file(&mut self, i: usize) {
+        self.browser = context::Browser::default();
+        self.visit.requested_hunk = None;
+        self.document.select(i);
+        self.hunk = self
+            .changes()
+            .and_then(|c| c.hunks.iter().position(|&(f, _)| f == i));
+        self.file = Some(i);
+        self.viewer.get_mut().reveal = true;
+    }
+
+    pub(super) fn pending_author(&self) -> Option<&crate::settings::PrAuthor> {
+        self.pending_review.as_ref()?;
+        self.current()?.identity.as_ref()
+    }
+
+    pub(super) fn sync_trust(&mut self, grants: &[crate::settings::PrAuthor]) {
+        for pull in &mut self.list {
+            let trusted = pull
+                .identity
+                .as_ref()
+                .is_some_and(|key| grants.contains(key));
+            if pull.trusted && !trusted {
+                self.viewer.get_mut().forget_notes(pull.number);
+                self.cache.retain(|(n, _)| *n != pull.number);
+                self.commit_cache.retain(|(n, _, _)| *n != pull.number);
+            }
+            pull.trusted = trusted;
+        }
+        if self.current().is_some_and(|p| !p.trusted)
+            && !self.approved_once
+            && self.pending_review.is_none()
+        {
+            self.context = context::Context::default();
+            self.save_draft();
+            if !self.writing {
+                self.worker = None;
+            }
+            self.details = None;
+            self.pictures.stop();
+            self.reset_page();
+            self.selected = None;
+            self.visit.tab = None;
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context, request: Request) {
+        if !matches!(request, Request::List(_)) && self.current().is_some_and(|p| p.unavailable) {
+            return;
+        }
+        let api = self.repositories.clone();
+        self.error = None;
+        self.generation += 1;
+        if !matches!(request, Request::List(_))
+            && !self.approved_once
+            && !self.current().is_some_and(|p| p.trusted)
+        {
+            self.worker = None;
+            self.pending_review = Some(request);
+            return;
+        }
+        self.started = Some(std::time::Instant::now());
+        ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
+        self.writing = matches!(request, Request::Merge(..) | Request::Comment(..));
+        // Replacing the worker drops its receiver and cancels the old generation.
+        self.worker = match Worker::start("pull-request", ctx.clone(), move |cancel| {
+            github::execute(api.as_deref(), request, cancel)
+        }) {
+            Ok(worker) => Some(worker),
+            Err(err) => {
+                self.writing = false;
+                self.error = Some(Failure::Message(err.to_string()));
+                None
+            }
+        };
+    }
+
+    pub(super) fn sync_access(
+        &mut self,
+        api: Option<&Arc<crate::github::Repositories>>,
+        ctx: &egui::Context,
+        root: &Path,
+    ) {
+        match (&self.repositories, api) {
+            (None, None) => return,
+            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return,
+            _ => {}
+        }
+        // Token rotation for an unchanged installation should preserve the review.
+        if let (Some(old), Some(new)) = (&self.repositories, api)
+            && old.account_id == new.account_id
+            && new.allows(&self.repo)
+        {
+            self.repositories = api.cloned();
+            return;
+        }
+        // Dropping both workers prevents an old account's replies reaching this view.
+        *self = Self {
+            repositories: api.cloned(),
+            ..Self::default()
+        };
+        self.start(ctx, Request::List(root.to_owned()));
+    }
+
+    pub(super) fn poll(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        grants: &[crate::settings::PrAuthor],
+    ) {
+        self.poll_review(ctx, root, grants);
+        self.poll_document(ctx);
+    }
+
+    fn poll_review(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        grants: &[crate::settings::PrAuthor],
+    ) {
+        self.pictures.poll(ctx);
+        let Some(reply) = Worker::poll(&mut self.worker) else {
+            return;
+        };
+        self.writing = false;
+        match reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into()))) {
+            Err(Failure::SignIn) => {
+                *self = Self {
+                    error: Some(Failure::SignIn),
+                    generation: self.generation,
+                    repositories: self.repositories.clone(),
+                    ..Self::default()
+                };
+            }
+            Err(error) => self.error = Some(error),
+            Ok(Response::List(repo, list)) => {
+                if !self.draft_repo.eq_ignore_ascii_case(&repo) {
+                    self.drafts.clear();
+                    self.draft_repo.clone_from(&repo);
+                }
+                self.repo = repo;
+                self.list = list;
+                self.sync_trust(grants);
+                self.viewer.get_mut().validate_books(|n, owner| {
+                    self.list
+                        .iter()
+                        .any(|p| p.number == n && p.trusted && p.identity.as_ref() == Some(owner))
+                });
+            }
+            Ok(Response::Details(pull, details)) => self.install_details(ctx, *pull, details),
+            Ok(Response::Commit(changes)) => {
+                if let Some((_, c)) = &mut self.commit {
+                    *c = changes;
+                    if !c.files.is_empty() && self.browser.target.is_none() {
+                        self.select_file(0);
+                    }
+                    self.restore_file();
+                    self.visit.changed = true;
+                }
+            }
+            Ok(Response::Closed) => {
+                self.context = context::Context::default();
+                if let Some(i) = self.selected {
+                    self.list[i].unavailable = true;
+                    let n = self.list[i].number;
+                    self.viewer.get_mut().forget_notes(n);
+                    self.commit_cache.retain(|(num, _, _)| *num != n);
+                    self.commit = None;
+                }
+                self.reset_page();
+                self.details = None;
+                self.error = Some(Failure::Message(
+                    "This pull request closed or its identity changed. Refresh the PRs list."
+                        .into(),
+                ));
+            }
+            Ok(Response::Merged) => self.handle(Event::Refresh, ctx, root),
+            Ok(Response::Commented(login, body)) => {
+                self.draft.clear();
+                if let Some(details) = &mut self.details {
+                    details.comments.push((login, "Just now".into(), body));
+                }
+            }
+        }
+    }
+
+    fn install_details(&mut self, ctx: &egui::Context, mut pull: Pull, mut details: Box<Details>) {
+        let Some(index) = self.selected else { return };
+        let prior = &self.list[index];
+        if prior.number != pull.number {
+            return;
+        }
+        if prior.head != pull.head || prior.base_oid != pull.base_oid || prior.base != pull.base {
+            // A force-push or retarget can reorder files, hunks and commit rows.
+            self.visit.changed = true;
+            self.reset_page();
+            self.cursor = 0;
+            self.anchor = None;
+        } else if let Some(previous) = &self.details {
+            // A file may have finished loading while metadata was being refreshed.
+            details.changes = Arc::clone(&previous.changes);
+        }
+        self.pictures.start(ctx, &pull.author, &details.avatars);
+        pull.trusted = self.list[index].trusted;
+        self.list[index] = pull;
+        self.details = Some(details);
+        self.restore_file();
+    }
+
+    fn details_request(&self, index: usize) -> Request {
+        let pull = &self.list[index];
+        let cached = self.details.as_ref().map(|details| github::CachedDiff {
+            head: pull.head.clone(),
+            base: pull.base_oid.clone(),
+            changes: Arc::clone(&details.changes),
+        });
+        Request::Details(
+            self.repo.clone(),
+            pull.number,
+            cached,
+            pull.identity.clone().map(Box::new),
+        )
+    }
+
+    fn end_visit(&mut self) {
+        if self.approved_once {
+            self.context = context::Context::default();
+            if let Some(n) = self.number() {
+                self.viewer.get_mut().forget_notes(n);
+            }
+            self.approved_once = false;
+            self.details = None;
+            self.pictures.stop();
+        }
+    }
+
+    fn park_details(&mut self) {
+        self.pending_review = None;
+        self.end_visit();
+        if !self.current().is_some_and(|p| p.trusted) {
+            self.details = None;
+        }
+        if let (Some(n), Some(details)) = (self.number(), self.details.take()) {
+            self.cache.push_front((n, details));
+            self.cache.truncate(6);
+        }
+    }
+
+    pub(super) fn loading_list(&self) -> bool {
+        self.worker.is_some() && self.repo.is_empty()
+    }
+
+    pub(super) fn writing(&self) -> bool {
+        self.writing
+    }
+
+    fn save_draft(&mut self) {
+        if let Some(n) = self.number()
+            && !self.draft.is_empty()
+        {
+            self.drafts.insert(n, std::mem::take(&mut self.draft));
+        }
+    }
+
+    fn select_pull(&mut self, index: usize) {
+        if self.selected != Some(index) {
+            self.save_draft();
+            self.park_details();
+            self.selected = Some(index);
+            self.cursor = 0;
+            self.anchor = None;
+            self.pictures.stop();
+            let n = self.list[index].number;
+            self.details = self
+                .cache
+                .iter()
+                .position(|(number, _)| *number == n)
+                .and_then(|slot| self.cache.remove(slot))
+                .map(|(_, details)| details);
+            self.draft = self
+                .drafts
+                .remove(&self.list[index].number)
+                .unwrap_or_default();
+        }
+    }
+
+    fn park_commit(&mut self) {
+        if let Some((selection, changes)) = self.commit.take()
+            && !changes.files.is_empty()
+            && let Some(pull) = self.current().filter(|p| p.trusted)
+        {
+            self.commit_cache
+                .push_front((pull.number, selection, changes));
+            self.commit_cache.truncate(4);
+        }
+    }
+
+    fn reset_page(&mut self) {
+        self.browser = context::Browser::default();
+        self.context.catalog = Arc::default();
+        self.document = document::Load::default();
+        self.visit.pending = None;
+        self.visit.requested_hunk = None;
+        self.park_commit();
+        self.file = None;
+        self.hunk = None;
+        self.confirm = false;
+        self.viewer.get_mut().clear_document();
+    }
+
+    fn pick(&self, index: usize, i: usize, click: CommitClick) -> Option<CommitSelection> {
+        let commits = &self.list.get(index)?.commits;
+        let (oid, _) = commits.get(i)?;
+        let previous = if self.selected == Some(index) {
+            self.anchor
+                .and_then(|a| commits.get(a))
+                .map(|(oid, _)| CommitSelection::One { oid: oid.clone() })
+                .or_else(|| self.commit.as_ref().map(|(selection, _)| selection.clone()))
+                .or_else(|| {
+                    // After returning from a diff the highlighted row is still the endpoint.
+                    (self.tab == Tab::Commits)
+                        .then(|| commits.get(self.cursor))
+                        .flatten()
+                        .map(|(oid, _)| CommitSelection::One { oid: oid.clone() })
+                })
+                .unwrap_or_default()
+        } else {
+            CommitSelection::None
+        };
+        // GitHub returns oldest first. Git's selection model indexes newest first.
+        let order = commits
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, (id, _))| (id.clone(), i))
+            .collect();
+        Some(previous.select(oid, click, &[], Some(&order)))
+    }
+
+    fn select_commit_row(&mut self, index: usize, clicked: usize, selection: &CommitSelection) {
+        self.tab = if selection.is_active() {
+            Tab::Commits
+        } else {
+            Tab::Overview
+        };
+        self.cursor = match selection {
+            CommitSelection::One { oid } => self.list[index]
+                .commits
+                .iter()
+                .position(|(id, _)| id == oid)
+                .unwrap_or(clicked),
+            _ => clicked,
+        };
+    }
+
+    fn load_commit(&mut self, index: usize, selection: CommitSelection, ctx: &egui::Context) {
+        self.reset_page();
+        self.select_pull(index);
+        let n = self.list[index].number;
+        self.expanded.insert(n);
+        self.tab = Tab::Commits;
+        self.anchor = None;
+        // Commit and range endpoints are immutable. Cache only approved reviews.
+        if self.list[index].trusted
+            && let Some(slot) = self
+                .commit_cache
+                .iter()
+                .position(|(number, sel, _)| *number == n && *sel == selection)
+            && let Some((_, _, changes)) = self.commit_cache.remove(slot)
+        {
+            self.worker = None;
+            self.error = None;
+            self.pending_review = None;
+            self.commit = Some((selection, changes));
+            self.select_file(0);
+            self.visit.changed = true;
+            return;
+        }
+        let request = match &selection {
+            CommitSelection::None => self.details_request(index),
+            CommitSelection::One { oid } => Request::Commit(self.repo.clone(), oid.clone()),
+            CommitSelection::Pair {
+                base_oid,
+                review_oid,
+                ..
+            } => Request::Compare(self.repo.clone(), base_oid.clone(), review_oid.clone()),
+        };
+        if selection.is_active() {
+            self.commit = Some((selection, Changes::default()));
+        }
+        self.start(ctx, request);
+    }
+
+    fn switch_view(&mut self, tab: Tab, ctx: &egui::Context) {
+        if self.selected.is_none() && !self.list.is_empty() {
+            self.select_pull(0);
+            self.start(ctx, self.details_request(0));
+        }
+        let from_commit = self.commit.is_some();
+        self.reset_page();
+        self.tab = tab;
+        self.anchor = None;
+        if let Some(n) = self.number() {
+            if tab == Tab::Commits {
+                self.expanded.insert(n);
+            }
+            if from_commit && let Some(i) = self.selected {
+                self.start(ctx, self.details_request(i));
+            }
+        }
+    }
+
+    fn blocked(&self, event: &Event) -> bool {
+        self.pending_review.is_some()
+            && !matches!(
+                event,
+                Event::TrustAuthor
+                    | Event::ReviewOnce
+                    | Event::Open(_)
+                    | Event::OpenTab(_)
+                    | Event::Commit(..)
+                    | Event::Close
+                    | Event::Refresh
+                    | Event::Expand(_)
+            )
+    }
+
+    fn refresh_list(&mut self, ctx: &egui::Context, root: &Path) {
+        self.save_draft();
+        *self = Self {
+            viewer: self
+                .viewer
+                .get_mut()
+                .for_refresh(|n| {
+                    self.list
+                        .iter()
+                        .find(|p| p.number == n && p.trusted)?
+                        .identity
+                        .clone()
+                })
+                .into(),
+            drafts: std::mem::take(&mut self.drafts),
+            draft_repo: std::mem::take(&mut self.draft_repo),
+            generation: self.generation,
+            repositories: self.repositories.clone(),
+            ..Self::default()
+        };
+        self.start(ctx, Request::List(root.to_owned()));
+    }
+
+    pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
+        if self.writing {
+            return;
+        }
+        if self.blocked(&event) {
+            return;
+        }
+        match event {
+            Event::TrustAuthor | Event::ReviewOnce => {
+                if let Some(request) = self.pending_review.take() {
+                    self.approved_once = !self.current().is_some_and(|p| p.trusted);
+                    self.start(ctx, request);
+                }
+            }
+            Event::RetryTree => self.context = context::Context::default(),
+            Event::Browse(file, _) => self.browse(file),
+            Event::Refresh => self.refresh_list(ctx, root),
+            Event::Expand(n) => {
+                if !self.expanded.insert(n) {
+                    self.expanded.remove(&n);
+                }
+            }
+            Event::Open(i) | Event::OpenTab(i) => {
+                if i >= self.list.len() {
+                    return;
+                }
+                self.end_visit();
+                self.reset_page();
+                self.select_pull(i);
+                self.anchor = None;
+                self.tab = Tab::Overview;
+                self.start(ctx, self.details_request(i));
+            }
+            Event::Commit(index, i, click) => {
+                if let Some(selection) = self.pick(index, i, click) {
+                    self.load_commit(index, selection.clone(), ctx);
+                    self.select_commit_row(index, i, &selection);
+                }
+            }
+            Event::Cursor(i) => self.cursor = i,
+            Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
+            Event::Layout => {
+                let viewer = self.viewer.get_mut();
+                viewer.split = !viewer.split;
+                viewer.reveal = true;
+            }
+            Event::File(i) | Event::FileTab(i) => self.select_file(i),
+            Event::Step(key) => self.step(key),
+            Event::Hunk(index) => {
+                self.hunk = Some(index);
+                self.viewer.get_mut().reveal = true;
+            }
+            Event::Tab(tab) => self.switch_view(tab, ctx),
+            Event::Confirm => self.confirm = true,
+            Event::Cancel => self.confirm = false,
+            Event::Merge if self.confirm => {
+                self.confirm = false;
+                if let Some(p) = self.current()
+                    && !p.draft
+                    && self.details.as_ref().is_some_and(|d| !d.conflict)
+                {
+                    self.start(ctx, Request::Merge(self.repo.clone(), p.into()));
+                }
+            }
+            Event::LeaveReview | Event::Merge | Event::Connect | Event::Back | Event::Settings => {}
+            Event::Edit(body) => self.draft = body,
+            Event::Comment => {
+                if let Some(p) = self.current()
+                    && !self.draft.trim().is_empty()
+                {
+                    self.start(
+                        ctx,
+                        Request::Comment(self.repo.clone(), p.number, self.draft.clone()),
+                    );
+                }
+            }
+            Event::Close => {
+                self.context = context::Context::default();
+                self.save_draft();
+                self.worker = None;
+                self.park_commit();
+                self.park_details();
+                self.selected = None;
+                self.tab = Tab::Overview;
+                self.anchor = None;
+                self.reset_page();
+                self.details = None;
+                self.pictures.stop();
+            }
+        }
+    }
+}
+
+#[cfg(any(test, feature = "storybook"))]
+impl State {
+    #[cfg(feature = "storybook")]
+    pub(super) fn missing_access() -> Self {
+        Self {
+            error: Some(Failure::Access("acme/reviewable".into())),
+            ..Self::default()
+        }
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn needs_access(&self) -> bool {
+        matches!(self.error, Some(Failure::Access(_)))
+    }
+
+    #[cfg(feature = "storybook")]
+    pub(super) fn preview(&mut self, event: Event, ctx: &egui::Context) {
+        match event {
+            Event::Refresh | Event::TrustAuthor | Event::ReviewOnce => *self = Self::sample(),
+            Event::Open(_) | Event::OpenTab(_) => {
+                self.reset_page();
+                self.tab = Tab::Overview;
+            }
+            Event::Tab(tab) => {
+                self.reset_page();
+                self.tab = tab;
+                self.anchor = None;
+            }
+            Event::Commit(index, i, click) => {
+                let Some(selection) = self.pick(index, i, click) else {
+                    return;
+                };
+                self.reset_page();
+                self.select_commit_row(index, i, &selection);
+                if !selection.is_active() {
+                    return;
+                }
+                let Some(details) = Self::sample().details else {
+                    return;
+                };
+                self.commit = Some((
+                    selection,
+                    Arc::into_inner(details.changes).unwrap_or_default(),
+                ));
+                self.select_file(0);
+            }
+            Event::Merge | Event::Comment => {
+                self.confirm = false;
+                self.error = Some(Failure::Message(
+                    "Preview only. No changes were sent to GitHub.".into(),
+                ));
+            }
+            other => self.handle(other, ctx, Path::new(".")),
+        }
+    }
+
+    pub(super) fn sample() -> Self {
+        let mut changes = Changes::default();
+        for path in ["src/nav.rs", "src/diff.rs"] {
+            changes.files.push(ChangedFile {
+                hunk_count: 0,
+                path: path.into(),
+                status: "M".into(),
+                old_path: None,
+                stat: crate::git::FileStat::Lines {
+                    added: 2,
+                    removed: 1,
+                },
+            });
+            changes.add_patch("@@ -1,2 +1,3 @@\n-old\n+new\n context\n+next");
+        }
+        Self {
+            repo: "acme/reviewable".into(),
+            list: vec![Pull {
+                number: 248,
+                title: "Add keyboard shortcuts for diff navigation".into(),
+                author: "Maya Chen".into(),
+                trusted: true,
+                base: "main".into(),
+                branch: "diff-shortcuts".into(),
+                commits: vec![
+                    ("f0f0abc".into(), "Bind navigation keys".into()),
+                    ("2a042aa".into(), "Continue across files".into()),
+                    ("807a981".into(), "Highlight the active hunk".into()),
+                ],
+                ..Pull::default()
+            }],
+            selected: Some(0),
+            details: Some(Box::new(Details {
+                body: Markdown::parse(
+                    "## Summary\nMove between changes without leaving the keyboard. The new shortcuts follow the same file order as the changed files pane.\n\n### What changed\n- Use `J` and `K` to move between hunks.\n- Continue into the next file at the last hunk.\n- Keep the active hunk visible in the minimap.\n\n### Testing\n- [x] Unit tests pass locally\n- [x] Checked unified and split diffs",
+                ),
+                created: "2h ago".into(),
+                labels: vec!["enhancement".into(), "navigation".into()],
+                mergeable: true,
+                merge_state: "CLEAN".into(),
+                checks: ["Unit tests", "Formatting", "Clippy", "Documentation"]
+                    .into_iter()
+                    .map(|name| (name.into(), "SUCCESS".into()))
+                    .collect(),
+                reviews: vec![("Leo Park".into(), "APPROVED".into())],
+                comments: vec![(
+                    "Leo Park".into(),
+                    "1h ago".into(),
+                    Markdown::parse(
+                        "The new highlight makes it much easier to follow the jump. Tested both directions across files.",
+                    ),
+                )],
+                changes: Arc::new(changes),
+                ..Details::default()
+            })),
+            ..Self::default()
+        }
+    }
+    pub(super) fn pending_sample() -> Self {
+        let mut s = Self::sample();
+        s.list[0].identity = Some(crate::settings::PrAuthor {
+            platform: "github.com".into(),
+            repository: s.repo.clone(),
+            repository_id: "R_1".into(),
+            handle: "maya".into(),
+            account_id: "U_1".into(),
+        });
+        s.list[0].author = "maya".into();
+        s.list[0].trusted = false;
+        s.details = None;
+        s.handle(Event::Open(0), &egui::Context::default(), Path::new("."));
+        s
+    }
+
+    pub(super) fn signed_out() -> Self {
+        Self {
+            error: Some(Failure::SignIn),
+            ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Event, NavKey, State, Tab};
+    use std::path::Path;
+    #[test]
+    fn pr_ranges_keep_the_older_base_in_both_directions() {
+        use super::{CommitClick, CommitSelection};
+        let ctx = egui::Context::default();
+        for (a, b) in [(0, 2), (2, 0)] {
+            let mut s = State::sample();
+            s.handle(
+                Event::Commit(0, a, CommitClick::Single),
+                &ctx,
+                Path::new("."),
+            );
+            let expected = CommitSelection::Pair {
+                anchor_oid: s.list[0].commits[a].0.clone(),
+                base_oid: "f0f0abc".into(),
+                review_oid: "807a981".into(),
+            };
+            assert_eq!(
+                s.pick(0, b, CommitClick::RangeCompare),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                s.pick(0, b, CommitClick::ToggleCompare),
+                Some(expected.clone())
+            );
+            s.handle(
+                Event::Commit(0, b, CommitClick::RangeCompare),
+                &ctx,
+                Path::new("."),
+            );
+            assert_eq!(s.commit.as_ref().map(|(pick, _)| pick), Some(&expected));
+            assert_eq!(
+                s.pick(0, 2, CommitClick::ToggleCompare),
+                Some(CommitSelection::One {
+                    oid: "f0f0abc".into()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn returning_to_commit_rows_preserves_the_range_endpoint() {
+        use super::{CommitClick, CommitSelection};
+        let mut s = State::sample();
+        let ctx = egui::Context::default();
+        let mut act = |event| s.handle(event, &ctx, Path::new("."));
+        act(Event::Commit(0, 1, CommitClick::Single));
+        act(Event::Tab(Tab::Commits));
+        act(Event::Commit(0, 2, CommitClick::RangeCompare));
+        assert!(
+            matches!(&s.commit, Some((CommitSelection::Pair {base_oid, ..}, _)) if base_oid == "2a042aa")
+        );
+        s.handle(
+            Event::Commit(0, 2, CommitClick::ToggleCompare),
+            &ctx,
+            Path::new("."),
+        );
+        assert_eq!(s.cursor, 1);
+    }
+
+    #[test]
+    fn zen_map_places_previous_commit_immediately_above_current() {
+        let mut s = State::sample();
+        s.tab = super::Tab::Commits;
+        s.cursor = 2;
+        let map = s.map(egui::Rect::ZERO, 1.).unwrap();
+        assert!(
+            map.siblings_above
+                .last()
+                .unwrap()
+                .title
+                .contains("Continue across files")
+        );
+    }
+
+    #[test]
+    fn pr_refresh_replaces_stale_metadata_and_invalidates_old_hunks() {
+        let ctx = egui::Context::default();
+        let mut state = State::sample();
+        state.select_file(1);
+        state.remember(5);
+        let mut new = State::sample();
+        let mut changed = new.list.remove(0);
+        changed.title = "New title".into();
+        changed.head = "new head".into();
+        let mut details = new.details.unwrap();
+        details.comments.clear();
+        state.install_details(&ctx, changed, details);
+        assert_eq!(state.current().unwrap().title, "New title");
+        assert_eq!(state.details.unwrap().comments.len(), 0);
+        assert_eq!(state.hunk, None);
+        assert!(state.visit.changed);
+    }
+
+    #[test]
+    fn pr_zen_uses_the_real_keyboard_route_and_commit_range() {
+        use crate::ui::{Cmd, NavMode, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.nav_mode = NavMode::Zen;
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::PullRequest(248),
+            crate::ui::tabs::TabTarget::Current,
+        ));
+        let press = |app: &mut ReviewApp, key| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.paint_ui(ui))
+                .drop_without_applying_deltas();
+        };
+        press(&mut app, egui::Key::Tab);
+        assert_eq!(app.pulls.tab, Tab::Commits);
+        assert!(app.pulls.expanded.contains(&248));
+        assert_eq!(
+            app.pulls
+                .map(egui::Rect::EVERYTHING, 1.)
+                .unwrap()
+                .view_stack
+                .unwrap()
+                .current,
+            "Commits"
+        );
+        press(&mut app, egui::Key::Tab);
+        assert_eq!(app.pulls.tab, Tab::Overview);
+        press(&mut app, egui::Key::Tab);
+        press(&mut app, egui::Key::V);
+        press(&mut app, egui::Key::J);
+        press(&mut app, egui::Key::L);
+        assert!(
+            matches!(app.pulls.commit,Some((super::CommitSelection::Pair{ref base_oid,ref review_oid,..},_)) if base_oid=="f0f0abc" && review_oid=="2a042aa")
+        );
+    }
+    #[test]
+    fn pr_author_grant_requires_the_same_platform_repository_and_account() {
+        let mut s = State::pending_sample();
+        let key = s.pending_author().unwrap().clone();
+        for wrong in [
+            crate::settings::PrAuthor {
+                platform: "gitlab.com".into(),
+                ..key.clone()
+            },
+            crate::settings::PrAuthor {
+                repository_id: "R_other".into(),
+                ..key.clone()
+            },
+            crate::settings::PrAuthor {
+                account_id: "U_other".into(),
+                ..key.clone()
+            },
+            crate::settings::PrAuthor {
+                handle: "other".into(),
+                ..key
+            },
+        ] {
+            s.sync_trust(&[wrong]);
+            assert!(!s.list[0].trusted);
+        }
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.pulls = s;
+        app.apply(crate::ui::Cmd::PullRequest(Event::TrustAuthor));
+        assert!(app.pulls.list[0].trusted);
+        let ctx = egui::Context::default();
+        app.pulls.handle(Event::TrustAuthor, &ctx, Path::new("."));
+        app.pulls.draft = "unsent".into();
+        app.apply(crate::ui::Cmd::Settings(
+            crate::ui::settings::SettingsEvent::RevokeAuthor(0),
+        ));
+        assert!(!app.pulls.list[0].trusted);
+        assert!(app.pulls.worker.is_none());
+        app.pulls.handle(Event::Open(0), &ctx, Path::new("."));
+        assert_eq!(app.pulls.draft, "unsent");
+        assert!(app.pulls.pending_review.is_some());
+    }
+
+    #[test]
+    fn pr_author_prompt_gates_commits_and_restored_pages_before_download() {
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        let mut s = State::pending_sample();
+        assert!(s.worker.is_none() && s.pending_review.is_some());
+        s.handle(Event::Commit(0, 1, super::CommitClick::Single), &ctx, root);
+        assert!(s.worker.is_none() && s.changes().is_none());
+        let visit = s.snapshot().unwrap();
+        s.remember(2);
+        s.handle(Event::ReviewOnce, &ctx, root);
+        assert!(s.worker.is_some() && s.pending_review.is_none());
+        s.handle(Event::OpenTab(0), &ctx, root);
+        assert!(s.worker.is_none() && s.pending_review.is_some());
+        s.handle(Event::Close, &ctx, root);
+        s.restore(2, 248, &visit, &ctx, root);
+        assert!(s.worker.is_none() && s.pending_review.is_some());
+        assert!(s.zen(NavKey::L).is_none());
+        assert_eq!(s.zen(NavKey::Escape), Some(Event::Back));
+    }
+
+    #[test]
+    fn pr_default_sidebar() {
+        assert_eq!(
+            crate::ui::ReviewApp::new(None).side_tab,
+            crate::ui::SideTab::Pulls
+        );
+    }
+
+    #[test]
+    fn pr_zen_tab_cycles_modes() {
+        let state = State::sample();
+        assert_eq!(state.zen(NavKey::Tab), Some(Event::Tab(Tab::Commits)));
+    }
+
+    #[test]
+    fn pr_reopen_keeps_cached_details_during_refresh() {
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        state.handle(Event::Close, &ctx, root);
+        state.handle(Event::Open(0), &ctx, root);
+        assert_eq!(state.details.as_ref().map(|d| d.comments.len()), Some(1));
+        assert!(state.worker.is_some());
+    }
+    #[test]
+    fn restored_file_keeps_its_address_during_one_time_approval() {
+        let mut s = State::sample();
+        s.select_file(1);
+        let view = s.snapshot().unwrap();
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        let mut pending = State::pending_sample();
+        pending.restore(8, 248, &view, &ctx, root);
+        pending.handle(Event::ReviewOnce, &ctx, root);
+        assert_eq!(pending.snapshot().unwrap().path, "src/diff.rs");
+        pending.worker = None;
+        pending.details = State::sample().details;
+        pending.restore_file();
+        assert_eq!(pending.snapshot().unwrap().address, view.address);
+    }
+
+    #[test]
+    fn pr_file_visits_have_distinct_addresses_and_real_history() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(Event::Open(0)));
+        app.pulls.worker = None;
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        let first = app.tabs.active().view.clone();
+        // History inside a one-time review keeps the approval until we leave it.
+        app.pulls.list[0].trusted = false;
+        app.pulls.approved_once = true;
+        assert_eq!(first.path, "src/nav.rs");
+        assert!(first.address.contains("/pull/248/files/src/nav.rs"));
+        assert_eq!(crate::shell::tab_label(&first), "nav.rs diff");
+        app.apply(Cmd::PullRequest(Event::File(1)));
+        assert_ne!(app.tabs.active().view.address, first.address);
+        for (cmd, file) in [
+            (Cmd::Back, Some(0)),
+            (Cmd::Back, None),
+            (Cmd::Forward, Some(0)),
+            (Cmd::Forward, Some(1)),
+        ] {
+            app.apply(cmd);
+            app.poll_background(&ctx);
+            app.pulls.worker = None;
+            assert_eq!(app.pulls.file, file);
+            assert!(app.pulls.pending_review.is_none());
+        }
+    }
+
+    #[test]
+    fn pr_file_shows_explain_column() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(Event::File(1)));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| app.paint_ui(ui),
+        )
+        .textures_delta
+        .clear();
+        assert!(app.explain_handle_x.is_some());
+    }
+
+    #[test]
+    fn two_tabs_for_one_pull_restore_independent_files_and_hunks() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(Event::File(1)));
+        app.apply(Cmd::PullRequest(Event::Step(NavKey::J)));
+        assert_eq!(app.pulls.hunk, Some(3));
+        app.apply(Cmd::PullRequest(Event::OpenTab(0)));
+        // Supply the same remote response without making a GitHub request.
+        app.pulls.worker = None;
+        app.pulls.details = State::sample().details;
+        app.apply(Cmd::PullRequest(Event::File(0)));
+        app.select_tab(0);
+        app.poll_background(&ctx);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(1), Some(3)));
+        // Restoring a cached tab starts a second refresh. The offline fixture
+        // has no account, so discard its sign-out reply before the next poll.
+        app.pulls.worker = None;
+        app.select_tab(1);
+        app.poll_background(&ctx);
+        assert_eq!((app.pulls.file, app.pulls.hunk), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn switching_pull_tabs_preserves_each_unsent_comment() {
+        let mut state = State::sample();
+        state.list.push(super::Pull {
+            number: 249,
+            trusted: true,
+            ..super::Pull::default()
+        });
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        state.handle(Event::Edit("First draft".into()), &ctx, root);
+        state.handle(Event::OpenTab(1), &ctx, root);
+        assert_eq!(state.draft, "");
+        state.handle(Event::Edit("Second draft".into()), &ctx, root);
+        state.restore(
+            1,
+            248,
+            &crate::shell::InternalPage::PullRequest(248).snapshot(),
+            &ctx,
+            root,
+        );
+        assert_eq!(state.draft, "First draft");
+        state.restore(
+            2,
+            249,
+            &crate::shell::InternalPage::PullRequest(249).snapshot(),
+            &ctx,
+            root,
+        );
+        assert_eq!(state.draft, "Second draft");
+    }
+
+    #[test]
+    fn steps_over_file_boundaries_and_stops_at_edges() {
+        let mut state = State::sample();
+        assert_eq!(state.zen(NavKey::L), Some(Event::Step(NavKey::J)));
+        for expected in [0, 0, 1, 1, 1] {
+            state.step(NavKey::J);
+            assert_eq!(state.file, Some(expected));
+        }
+        for expected in [1, 0, 0, 0] {
+            state.step(NavKey::K);
+            assert_eq!(state.file, Some(expected));
+        }
+        assert_eq!(state.hunk, Some(0));
+        assert_eq!(state.zen(NavKey::H), Some(Event::Tab(Tab::Overview)));
+    }
+
+    #[test]
+    fn expand_does_not_open_a_different_page_or_merge_without_confirmation() {
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        assert!(state.expanded.is_empty());
+        state.handle(Event::Expand(248), &ctx, root);
+        assert!(state.expanded.contains(&248));
+        state.handle(Event::Merge, &ctx, root);
+        assert!(state.worker.is_none());
+        state.handle(Event::Confirm, &ctx, root);
+        state.handle(Event::Tab(Tab::Commits), &ctx, root);
+        assert!(!state.confirm);
+        assert_eq!(state.selected, Some(0));
+        assert_eq!(State::signed_out().zen(NavKey::Enter), Some(Event::Connect));
+    }
+
+    #[test]
+    fn closing_drops_pending_result_and_cancels_worker() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, mpsc};
+        let mut state = State::sample();
+        let flag = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        state.worker = Some(super::Worker::fixture(Arc::clone(&flag), rx));
+        state.handle(Event::Close, &egui::Context::default(), Path::new("."));
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(tx.send(Ok(super::Response::Merged)).is_err());
+        assert!(!state.visible());
+    }
+}

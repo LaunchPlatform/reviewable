@@ -1109,7 +1109,7 @@ fn rail_accent(
     RailAccent { up, down, below }
 }
 
-fn commit_click_mode(ui: &egui::Ui) -> CommitClick {
+pub(in crate::ui) fn commit_click_mode(ui: &egui::Ui) -> CommitClick {
     if super::text_view::ctrl_or_cmd(ui) {
         CommitClick::ToggleCompare
     } else if ui.input(|input| input.modifiers.shift) {

@@ -98,6 +98,8 @@ pub(in crate::ui) fn hover_toolbar(
             name: hover.name.clone(),
             file: hover.file.clone(),
             line: hover.line,
+            column: hover.column,
+            role: hover.role,
             explain: hover.explain,
         }),
         Some(HoverToolbarEvent::References) => cmds.push(Cmd::References {
@@ -244,6 +246,8 @@ pub(in crate::ui) fn sidebar(
     let session = app.session.as_ref();
     let search = &app.global_search;
     let props = SidebarProps {
+        pulls: &app.pulls,
+        review: app.in_review(),
         tab: app.side_tab,
         git_split_ratio: app.git_split_ratio,
         repo: session.map(|session| SidebarRepo {
@@ -315,9 +319,18 @@ pub(in crate::ui) fn sidebar(
     }
 }
 
+pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
+    match crate::ui::pulls::page(ui, state) {
+        Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
+        Some(event) => cmds.push(Cmd::PullRequest(event)),
+        None => {}
+    }
+}
+
 fn sidebar_event_to_cmd(event: SidebarEvent) -> Cmd {
     match event {
         SidebarEvent::StepHunk(key) => Cmd::StepHunk(key),
+        SidebarEvent::PullRequest(event) => Cmd::PullRequest(event),
         SidebarEvent::Tab(tab) => Cmd::SideTab(tab),
         SidebarEvent::Change { path, command } => {
             let modifiers = if command {
@@ -595,7 +608,15 @@ pub(in crate::ui) fn nav_map(
     let Some(model) = nav.model(ctx, now, anchor, notice) else {
         return NavHover::Away;
     };
-    let report = crate::ui::nav::show(ui, &model);
+    show_nav_map(ui, &model, cmds)
+}
+
+pub(super) fn show_nav_map(
+    ui: &mut egui::Ui,
+    model: &crate::ui::nav::NavMapModel<'_>,
+    cmds: &mut Vec<Cmd>,
+) -> NavHover {
+    let report = crate::ui::nav::show(ui, model);
     for event in report.events {
         match event {
             NavMapEvent::Key(key) => cmds.push(Cmd::NavKey(key)),
@@ -796,6 +817,19 @@ pub(super) fn internal_page(
     match page {
         crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
         crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
+        crate::shell::InternalPage::PullRequest(n) => {
+            if app.pulls.number() == Some(n) {
+                pull_page(ui, &app.pulls, cmds);
+            } else if app.pulls.loading_list() || app.pulls.writing() {
+                if app.pulls.progress_visible() {
+                    ui.spinner();
+                }
+            } else {
+                ui.label(format!(
+                    "Pull request #{n} is unavailable. Refresh the PRs list."
+                ));
+            }
+        }
         crate::shell::InternalPage::GitHub => {
             if let Some(event) = crate::ui::github::show(ui, &app.github.view) {
                 cmds.push(Cmd::Github(event));

@@ -28,6 +28,7 @@ mod nav;
 mod notes;
 mod page_icon;
 mod progress;
+mod pulls;
 mod references;
 mod settings;
 mod shortcut;
@@ -61,6 +62,7 @@ pub struct ReviewApp {
     path_input: String,
     session: Option<Session>,
     error: Option<String>,
+    pulls: pulls::State,
     side_tab: SideTab,
     diff_mode: DiffMode,
     explain_ui: explain::ExplainUiState,
@@ -445,6 +447,7 @@ struct ActiveSearchHit {
 
 #[derive(Default)]
 struct GlobalSearchState {
+    scope: Option<(Option<u64>, String, bool)>,
     debounce: Option<std::time::Instant>,
     wait: Option<SearchWait>,
     generation: u64,
@@ -1115,6 +1118,7 @@ impl FileCache {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiffOrigin {
+    GitHub,
     Gitoxide,
     GitBinary,
 }
@@ -1311,6 +1315,8 @@ enum MenuPick {
         name: String,
         file: String,
         line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
         explain: Option<explain::ExplainPane>,
     },
     References {
@@ -1651,6 +1657,8 @@ enum Cmd {
         name: String,
         file: String,
         line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
         /// Diff side. Absent on a plain file, which fills the current pane.
         explain: Option<explain::ExplainPane>,
     },
@@ -1706,6 +1714,7 @@ enum Cmd {
     SelectLater(usize),
     SelectTab(usize),
     CloseTab(usize),
+    PullRequest(pulls::Event),
     StepHunk(nav::NavKey),
     SideTab(SideTab),
     ClickCommit {

@@ -63,6 +63,7 @@ impl crate::ui::ReviewApp {
             Cmd::CloseAbout => self.about = crate::ui::AboutState::Closed,
             Cmd::Cli(action) => self.apply_cli(action),
             Cmd::StepHunk(key) => self.step_changed_hunk(key),
+            Cmd::PullRequest(event) => self.apply_pull_request(event),
             Cmd::SideTab(tab) => self.select_side_tab(tab),
             Cmd::ClickCommit { oid, click } => self.apply_click_commit(&oid, click),
             Cmd::SwapCommitSelection => self.swap_commit_selection(),
@@ -184,8 +185,10 @@ impl crate::ui::ReviewApp {
                 name,
                 file,
                 line,
+                column,
+                role,
                 explain,
-            } => self.store_call_path(&name, &file, line, explain),
+            } => self.store_call_path(&name, &file, line, column, role, explain),
             Cmd::References {
                 name,
                 file,
@@ -218,6 +221,73 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    fn apply_pull_request(&mut self, event: crate::ui::pulls::Event) {
+        use crate::ui::pulls::Event;
+        if self.pulls.writing() {
+            return;
+        }
+        if matches!(event, Event::LeaveReview) {
+            let local = self.capture();
+            self.navigate(&local, TabTarget::Current);
+            return;
+        }
+        if matches!(event, Event::Back) {
+            if self.tabs.can_back() {
+                self.go_back_tab();
+            } else if self.tabs.tabs().len() > 1 {
+                self.close_tab(self.tabs.active_index());
+            } else {
+                self.navigate(&crate::shell::ViewSnapshot::blank(), TabTarget::Current);
+            }
+            return;
+        }
+        if matches!(event, Event::Connect) {
+            self.navigate(
+                &crate::shell::InternalPage::GitHub.snapshot(),
+                TabTarget::Current,
+            );
+            return;
+        }
+        if matches!(event, Event::TrustAuthor)
+            && let Some(author) = self.pulls.pending_author()
+        {
+            self.preferences.trust_author(author.clone());
+            self.pulls
+                .sync_trust(&self.preferences.settings().trusted_pr_authors);
+        }
+        let target = match event {
+            Event::Browse(_, true) | Event::OpenTab(_) | Event::FileTab(_) => {
+                Some(TabTarget::NewTab)
+            }
+            Event::Browse(_, false)
+            | Event::Open(_)
+            | Event::Tab(_)
+            | Event::Commit(..)
+            | Event::Step(_)
+            | Event::File(_) => Some(TabTarget::Current),
+            _ => None,
+        };
+        if let (Some(ctx), Some(session)) = (self.repaint_ctx.get(), &self.session) {
+            self.pulls.handle(event, ctx, &session.root);
+            let Some(dest) = self.pulls.snapshot() else {
+                return;
+            };
+            if let Some(target) = target
+                && (!self.tabs.active().view.same_place(&dest)
+                    || matches!(target, TabTarget::NewTab))
+            {
+                self.navigate(&dest, target);
+            }
+            if matches!(
+                self.internal_page(),
+                Some(crate::shell::InternalPage::PullRequest(_))
+            ) {
+                self.tabs.active_mut().view = dest;
+                self.pulls.remember(self.tabs.active().id);
+            }
+        }
+    }
+
     fn select_side_tab(&mut self, tab: crate::ui::sidebar::SideTab) {
         self.side_tab = tab;
         if tab == crate::ui::sidebar::SideTab::Search {
@@ -240,6 +310,30 @@ impl crate::ui::ReviewApp {
     }
 
     fn open_from_sidebar(&mut self, path: &str, source: JumpSource, target: TabTarget) {
+        if self.in_review() {
+            use crate::ui::pulls::Event;
+            let new_tab = matches!(target, TabTarget::NewTab);
+            match source {
+                JumpSource::File => self.apply_pull_request(Event::Browse(
+                    crate::shell::PullFile {
+                        path: path.into(),
+                        line: 0,
+                        span: None,
+                    },
+                    new_tab,
+                )),
+                JumpSource::Diff => {
+                    if let Some(i) = self.pulls.change_index(path) {
+                        self.apply_pull_request(if new_tab {
+                            Event::FileTab(i)
+                        } else {
+                            Event::File(i)
+                        });
+                    }
+                }
+            }
+            return;
+        }
         self.open_nav_target(path, source, target);
         self.nav_sync_file(None);
     }

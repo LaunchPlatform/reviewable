@@ -1110,7 +1110,7 @@ impl crate::ui::ReviewApp {
             return;
         }
 
-        if self.internal_page().is_some() {
+        if self.internal_page().is_some() && !self.pull_navigation() {
             if ctx.input_mut(|input| {
                 input.modifiers.is_none() && input.consume_key(egui::Modifiers::NONE, egui::Key::F)
             }) {
@@ -1127,7 +1127,7 @@ impl crate::ui::ReviewApp {
 
         let now = ctx.input(|input| input.time);
         let shortcut_ctx = ZenShortcutContext {
-            hud_active: self.nav.opacity(now) > 0.01,
+            hud_active: self.pull_navigation() || self.nav.opacity(now) > 0.01,
             in_list: self.nav.level() != NavLevel::Project,
             in_selection: self.nav.level() == NavLevel::Selection,
             has_visual: self.nav.visual_line_range().is_some()
@@ -1160,7 +1160,24 @@ impl crate::ui::ReviewApp {
             });
             found
         });
-        cmds.extend(captured);
+        if self.pull_navigation() {
+            cmds.extend(
+                captured
+                    .into_iter()
+                    .filter(|cmd| matches!(cmd, Cmd::NavKey(_) | Cmd::ToggleZenFullscreen)),
+            );
+        } else {
+            cmds.extend(captured);
+        }
+    }
+
+    fn pull_navigation(&self) -> bool {
+        matches!(
+            self.internal_page(),
+            Some(crate::shell::InternalPage::PullRequest(_))
+        ) || (self.internal_page().is_none()
+            && self.side_tab == crate::ui::SideTab::Pulls
+            && self.pulls.has_pulls())
     }
 
     /// Starts a compare or a file open for the selected row.
@@ -1245,6 +1262,13 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn apply_nav_key(&mut self, key: NavKey, now: f64) {
+        if self.pull_navigation() {
+            self.nav.reveal_at(now);
+            if let Some(event) = self.pulls.zen(key) {
+                self.apply(Cmd::PullRequest(event));
+            }
+            return;
+        }
         let Some(snap) = OwnedNavSnapshot::from_app(self) else {
             return;
         };
@@ -1344,12 +1368,22 @@ impl crate::ui::ReviewApp {
         anchor: egui::Rect,
         cmds: &mut Vec<Cmd>,
     ) {
-        if self.internal_page().is_some()
+        if (self.internal_page().is_some() && !self.pull_navigation())
             || !zen_map_allowed(self.nav_mode, self.preferences.zen_hud())
         {
             return;
         }
         let now = ui.ctx().input(|input| input.time);
+        if self.pull_navigation() {
+            if let Some(model) = self.pulls.map(anchor, self.nav.opacity(now)) {
+                let hovered = super::events::show_nav_map(ui, &model, cmds);
+                self.nav.set_hover(hovered, now);
+            }
+            if self.nav.needs_repaint(now) {
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         if let Some((_, shown_at)) = &self.nav_notice
             && now - *shown_at > NOTICE_SECS
         {

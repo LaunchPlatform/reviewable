@@ -78,9 +78,22 @@ pub(crate) struct LoadedFace {
     pub(crate) bytes: Arc<dyn AsRef<[u8]> + Send + Sync>,
 }
 
+/// Server-issued IDs prevent a renamed or recreated account or repository
+/// from silently inheriting an earlier approval.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct PrAuthor {
+    pub platform: String,
+    pub repository: String,
+    pub repository_id: String,
+    pub handle: String,
+    pub account_id: String,
+}
+
 /// Preferences written to `settings.json`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UserSettings {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) trusted_pr_authors: Vec<PrAuthor>,
     #[serde(default)]
     pub(crate) theme: ThemeChoice,
     #[serde(default = "default_interface_size")]
@@ -114,6 +127,7 @@ fn default_code_font() -> String {
 impl Default for UserSettings {
     fn default() -> Self {
         Self {
+            trusted_pr_authors: Vec::new(),
             theme: ThemeChoice::Dark,
             interface_size: DEFAULT_INTERFACE_SIZE,
             code_size: DEFAULT_CODE_SIZE,
@@ -237,6 +251,9 @@ pub(crate) fn write_settings(path: &Path, settings: &UserSettings) -> Result<(),
     let mut bytes = serde_json::to_vec_pretty(settings)
         .map_err(|err| format!("could not encode settings: {err}"))?;
     bytes.push(b'\n');
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_SETTINGS_BYTES {
+        return Err("Settings exceed the file size limit.".into());
+    }
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, &bytes)
         .map_err(|err| format!("could not write {}: {err}", tmp.display()))?;

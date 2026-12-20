@@ -15,16 +15,34 @@ Makes code review so enjoyable, you'll beg for more.
 - **Zen fullscreen.** F fills the screen and keeps the explain column. Tab opens the two panes, and they stay until you switch back.
 - **Back and forward.** Each tab keeps its own history.
 - **Highlight a name.** Hover lights one binding. Pin a color and it stays on that symbol while you scroll.
-- **Hunk navigation.** Use **Prev hunk** and **Next hunk** above changed files to move across file boundaries.
 - **Minimap.** On a long file the change is a small mark. Click it to jump there.
 - **User Settings.** Choose a theme, adjust interface and code fonts, and show or hide the Zen navigation map. Open Settings from the toolbar or press Ctrl+, (Cmd+, on macOS). Ctrl/Cmd-click or middle-click Settings to open it in a new tab.
 - **GitHub.** [Connect your GitHub account](docs/github.md) and see which repositories you have granted access to. Local review works without signing in.
+- **PRs.** Review GitHub pull requests, commits, changed files, checks and discussion. Use **Prev hunk** and **Next hunk** to cross file boundaries in either PRs or Git.
+
+**PRs** opens by default. Choose **Connect GitHub** in **PRs** and follow the [GitHub App sign-in steps](docs/github.md). If the repository is missing, choose **Manage repository selection**. Reviewable checks the GitHub.com remote (preferring `origin`) against the connected repositories and lists up to 100 open PRs. Select **Git** for local review without signing in.
+
+Select a PR or expand its commits, then choose a changed file. Before downloading a patch, Reviewable asks whether to review once or trust the PR author for this repository on GitHub. Revoke access in **Settings → Trusted PR authors**. This choice leaves local project trust unchanged.
+
+Opening a changed file loads the full source at the reviewed revisions. **Unified** shows the complete review file with additions in green and deletion markers. **Split** shows both versions. Ctrl/Cmd-click or middle-click a file to open it in a new tab. Back and Forward revisit files within a PR, commit or range. Hover over a symbol to see its definition in **Explain** or choose **Call path to here** or **References**. Right-click a variable to keep its uses highlighted. The reviewed side supports cross-file navigation once its syntax index is ready. The original side supports inspection within the open file.
+
+While a PR tab is active, **Git** shows the PR commits and changed files. Choose a commit or range to review its changes, or click the branch comparison to return to the whole PR. **Files**, **Search**, and Ctrl/Cmd+P use the selected commit, the range’s head, or the PR head. The sidebar shows the PR number and revision. Choose **Working tree** to return to local files. No checkout is performed.
+
+Reviewable builds a read-only snapshot in memory using GitHub’s tree and matching Git objects. It downloads missing sources in the background. The snapshot skips symlinks, submodules, common build directories and files larger than 1 MB. Search and indexing use text files. If the tree is incomplete or exceeds 20,000 eligible files or 64 MiB, the sidebar reports the limit and keeps local results out of the review.
+
+Click or drag line numbers to open **Ask question** or leave a note. PR notes and drafts stay in memory for the current comparison. They are cleared when you close the app, sign out or revoke trust. For **Review once**, they last only for that visit.
+
+Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates. Reviewable preloads nearby files and keeps recent files and commit comparisons in memory.
+
+In Zen, Tab switches between PRs and the selected PR’s commits. J/K move through either list. In commits, press V to anchor a range, move to the other endpoint, then press L to open the comparison. In a diff, J/K move between highlighted hunks, Tab switches layouts and H returns to the list.
+
+**Comment on GitHub** posts to the PR. **Merge pull request** asks for confirmation and checks the reviewed head SHA.
 
 ## Coming soon
 
 - **Explain code.** Deeper help for a selection. Coming soon.
 - **A language model for Ask question, Wait what, and custom skills.** The composer tabs are in the app. They store a note on this machine. Calling a model is coming soon.
-- **GitHub pull requests, GitLab, and Amendable.** Pull request reviews and merges are planned.
+- **GitLab and Amendable.** Support for additional forges is planned.
 
 This build does not call a language model. Call path and go to definition match identifier names. They are not typechecked. Notes stay on this machine.
 
@@ -100,8 +118,6 @@ cargo run --features storybook --bin storybook -- --component "Pull requests"
 cargo run --features storybook --bin storybook -- --story "Two commits compared"
 cargo run --features storybook --bin storybook -- --component "Pull requests" --story "Overview and changed files"
 ```
-
-The **Pull requests** component is an offline Storybook preview. It uses sample data and is separate from the desktop app. Git remains the default review view.
 
 Use the sidebar labels, ignoring capitalization. A component alone opens its first story. If several components share a story name, specify both flags. **Fit** follows the window width and **Fixed** lets you test a narrow sidebar.
 

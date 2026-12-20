@@ -631,6 +631,8 @@ fn target() {}
             name: "target".to_owned(),
             file: field.path.clone(),
             line: Some(3),
+            column: None,
+            role: crate::symbols::NameRole::Value,
             explain: None,
         });
         let panes = &app.session.as_ref().unwrap().explain;

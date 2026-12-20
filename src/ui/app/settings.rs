@@ -64,7 +64,13 @@ impl Preferences {
         }
     }
 
-    #[cfg(test)]
+    pub(super) fn trust_author(&mut self, author: crate::settings::PrAuthor) {
+        if !self.settings.trusted_pr_authors.contains(&author) {
+            self.settings.trusted_pr_authors.push(author);
+            self.commit();
+        }
+    }
+
     pub(super) fn settings(&self) -> &UserSettings {
         &self.settings
     }
@@ -86,6 +92,9 @@ impl Preferences {
             SettingsEvent::InterfaceFont(id) => self.settings.interface_font = id,
             SettingsEvent::CodeFont(id) => self.settings.code_font = id,
             SettingsEvent::ZenHud(hud) => self.settings.zen_hud = hud,
+            SettingsEvent::RevokeAuthor(index) => {
+                self.settings.trusted_pr_authors.remove(index);
+            }
             SettingsEvent::RestoreDefaults => self.settings = UserSettings::default(),
         }
         self.commit();
@@ -320,7 +329,15 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn apply_settings_event(&mut self, event: SettingsEvent) {
+        let revoked = matches!(
+            event,
+            SettingsEvent::RevokeAuthor(_) | SettingsEvent::RestoreDefaults
+        );
         self.preferences.apply_event(event);
+        if revoked {
+            self.pulls
+                .sync_trust(&self.preferences.settings.trusted_pr_authors);
+        }
         if let Some(ctx) = self.repaint_ctx.get() {
             ctx.request_repaint();
         }
@@ -412,6 +429,29 @@ mod tests {
         paint(&ctx, &mut app);
         assert!((app.preferences.settings().code_size - 16.2).abs() < 0.01);
         assert!((app.preferences.settings().interface_size - 14.2).abs() < 0.01);
+    }
+
+    #[test]
+    fn remembered_authors_persist_until_revoked() {
+        let mut app = ReviewApp::new(None);
+        let author = crate::settings::PrAuthor {
+            platform: "github.com".into(),
+            repository: "org/repo".into(),
+            repository_id: "repo1".into(),
+            account_id: "user1".into(),
+            handle: "maya".into(),
+        };
+        app.preferences.trust_author(author.clone());
+        app.preferences.trust_author(author.clone());
+        let reload = |app: &ReviewApp| {
+            let json = serde_json::to_string(app.preferences.settings()).unwrap();
+            crate::settings::parse_settings(&json)
+                .unwrap()
+                .trusted_pr_authors
+        };
+        assert_eq!(reload(&app), [author]);
+        app.apply_settings_event(crate::ui::settings::SettingsEvent::RevokeAuthor(0));
+        assert_eq!(reload(&app), []);
     }
 
     #[test]

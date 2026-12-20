@@ -20,6 +20,7 @@ enum Message {
 #[derive(Default)]
 pub(in crate::ui) struct Connection {
     pub view: View,
+    pub(super) repositories: Option<Arc<crate::github::Repositories>>,
     account: Arc<Mutex<Account>>,
     channel: Option<Channel>,
     generation: u64,
@@ -126,6 +127,10 @@ impl Connection {
         std::thread::spawn(move || send(Message::Browser(webbrowser::open(&url).map_err(|_| url))));
     }
 
+    pub(super) fn checking_access(&self) -> bool {
+        self.repositories.is_none() && (self.channel.is_none() || self.view.busy.is_some())
+    }
+
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
         if self.channel.is_none() {
             self.start(Job::Restore, ctx);
@@ -213,8 +218,12 @@ impl Connection {
                 self.view.persistence = storage;
                 self.refresh_at = Instant::now().checked_add(delay);
             }
-            Message::Update(Update::Access(access)) => self.view.access = Some(access),
+            Message::Update(Update::Access(access, repos)) => {
+                self.repositories = Some(repos);
+                self.view.access = Some(access);
+            }
             Message::Update(Update::SignedOut) => {
+                self.repositories = None;
                 let busy = self.view.busy;
                 self.refresh_at = None;
                 self.returning = false;
@@ -233,6 +242,7 @@ impl Connection {
                 if let Err(error) = result {
                     self.view.error = Some(error);
                     self.view.access = None;
+                    self.repositories = None;
                     if error == Error::Storage && self.view.login.is_none() {
                         self.view.persistence = Persistence::Unavailable;
                     }

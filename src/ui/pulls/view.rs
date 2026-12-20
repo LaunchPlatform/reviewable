@@ -1,9 +1,20 @@
-use super::{Details, Event, Failure, LineKind, Pull, State, Tab};
-use crate::ui::sidebar;
+use super::{CommitSelection, Details, Event, Failure, Pull, State, Tab};
+use crate::ui::sidebar::{self, SideTab, SidebarEvent};
 use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
 
-fn prompt(ui: &mut Ui, s: &State) -> Option<Event> {
+fn loading(ui: &mut Ui, state: &State) {
+    let size = ui.text_style_height(&egui::TextStyle::Body);
+    ui.add_space(((ui.available_height() - size) * 0.5).max(0.));
+    ui.vertical_centered(|ui| {
+        ui.weak("Checking GitHub access…");
+        if state.progress_visible() {
+            crate::ui::progress::paint_spinner(ui, size);
+        }
+    });
+}
+
+fn prompt(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
     let height = ui.available_height();
     ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -12,7 +23,7 @@ fn prompt(ui: &mut Ui, s: &State) -> Option<Event> {
             // would also replay input handling in the adjacent diff viewer.
             let content = |ui: &mut Ui| {
                 ui.set_max_width((ui.available_width() - 32.).clamp(120., 360.));
-                prompt_body(ui, s)
+                prompt_body(ui, error)
             };
             let mut measure =
                 ui.new_child(egui::UiBuilder::new().id_salt("measure-prompt").invisible());
@@ -23,7 +34,7 @@ fn prompt(ui: &mut Ui, s: &State) -> Option<Event> {
         .inner
 }
 
-fn prompt_heading(ui: &mut Ui, s: &State) {
+fn prompt_heading(ui: &mut Ui, error: &Failure) {
     // Seti's circular GitHub mark occupies about 62% of its em square.
     let family = egui::FontFamily::Name(crate::ui::file_icons::SETI_FAMILY.into());
     ui.label(
@@ -33,18 +44,18 @@ fn prompt_heading(ui: &mut Ui, s: &State) {
             .color(ui.visuals().strong_text_color()),
     );
     ui.add_space(9.);
-    let title = match &s.error {
-        Some(Failure::SignIn) => "Connect GitHub",
-        Some(Failure::Access(_)) => "Select this repository",
-        _ => "Pull requests",
+    let title = match error {
+        Failure::SignIn => "Connect GitHub",
+        Failure::Access(_) => "Select this repository",
+        _ => "PRs",
     };
     ui.label(RichText::new(title).heading().strong());
     ui.add_space(8.);
 }
 
-fn prompt_body(ui: &mut Ui, s: &State) -> Option<Event> {
+fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
     let mut event = None;
-    let sign_in = matches!(s.error, Some(Failure::SignIn));
+    let sign_in = matches!(error, Failure::SignIn);
     let line_height = egui::TextStyle::Body.resolve(ui.style()).size * 1.5;
     let border = ui.visuals().widgets.noninteractive.bg_stroke;
     let muted = ui
@@ -53,9 +64,12 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<Event> {
         .lerp_to_gamma(ui.visuals().strong_text_color(), 0.4);
     ui.spacing_mut().item_spacing.y = 5.;
     ui.spacing_mut().button_padding = egui::vec2(8., 6.);
-    prompt_heading(ui, s);
-    match &s.error {
-        Some(Failure::SignIn) => {
+    prompt_heading(ui, error);
+    match error {
+        Failure::NoRemote => {
+            ui.label("No GitHub remote found. Add a github.com remote and refresh.");
+        }
+        Failure::SignIn => {
             ui.label(RichText::new("Connect your account to review pull requests, checks and comments in Reviewable.").color(muted).line_height(Some(line_height)));
             ui.add_space(14.);
             if ui
@@ -67,23 +81,25 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<Event> {
                 )
                 .clicked()
             {
-                event = Some(Event::Connect);
+                event = Some(SidebarEvent::PullRequest(Event::Connect));
             }
         }
-        Some(Failure::Access(name)) => {
+        Failure::Access(name) => {
             ui.colored_label(
                 muted,
                 format!("Select {name} in your GitHub App installation to review pull requests."),
             );
             ui.add_space(14.);
             if ui.button("Manage repository selection").clicked() {
-                event = Some(Event::Connect);
+                event = Some(SidebarEvent::PullRequest(Event::Connect));
             }
         }
-        None => {}
+        Failure::Message(msg) => {
+            ui.label(msg);
+        }
     }
     if !sign_in && ui.button("Refresh").clicked() {
-        event = Some(Event::Refresh);
+        event = Some(SidebarEvent::PullRequest(Event::Refresh));
     }
     ui.add_space(18.);
     ui.separator();
@@ -104,7 +120,7 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<Event> {
         )
         .clicked()
     {
-        event = Some(Event::Git);
+        event = Some(SidebarEvent::Tab(SideTab::Git));
     }
     event
 }
@@ -123,23 +139,113 @@ fn icon_label(ui: &Ui, icon: &str, text: &str) -> egui::text::LayoutJob {
     job
 }
 
-fn commit_rows(ui: &mut Ui, p: &Pull, index: usize) -> Option<Event> {
+fn commit_rows(ui: &mut Ui, s: &State, p: &Pull, index: usize) -> Option<Event> {
     let mut event = None;
+    if p.commit_total > p.commits.len() {
+        ui.weak(format!(
+            "Showing the first {} of {} commits",
+            p.commits.len(),
+            p.commit_total
+        ));
+    }
+    let active = s.selected == Some(index);
+    let selection = s.commit.as_ref().filter(|_| active).map(|(pick, _)| pick);
+    let range = match selection {
+        Some(CommitSelection::Pair {
+            base_oid,
+            review_oid,
+            ..
+        }) => {
+            let locate = |id: &str| p.commits.iter().position(|(oid, _)| oid == id);
+            locate(base_oid).zip(locate(review_oid))
+        }
+        _ if active => s.anchor.map(|a| (a.min(s.cursor), a.max(s.cursor))),
+        _ => None,
+    };
     for (i, (oid, subject)) in p.commits.iter().enumerate() {
-        let label = format!("{}  {subject}", crate::git::short_oid(oid));
-        if ui
+        let cursor = active && s.tab == Tab::Commits && s.cursor == i;
+        let selected = cursor || range.is_some_and(|(a, b)| (a..=b).contains(&i));
+        let prefix = match range {
+            Some((a, _)) if a == i => "Base · ",
+            Some((_, b)) if b == i => "Head · ",
+            _ => "",
+        };
+        let label = format!("{prefix}{}  {subject}", crate::git::short_oid(oid));
+        let response = ui
             .add(
-                egui::Button::new(icon_label(ui, "git-commit", &label))
-                    .truncate()
-                    .frame(false),
+                egui::Button::selectable(
+                    selected,
+                    (icon_label(ui, "git-commit", &label), egui::Atom::grow()),
+                )
+                .truncate()
+                .min_size(egui::vec2(ui.available_width(), 22.)),
             )
-            .on_hover_text(subject)
-            .clicked()
+            .on_hover_text(format!(
+                "{subject}\nShift-click to compare · Ctrl/Cmd-click to toggle"
+            ))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if cursor
+            && ui.data_mut(|d| {
+                d.get_temp::<(usize, u64)>(ui.scope_id().with("cursor")) != Some((i, s.generation))
+            })
         {
-            event = Some(Event::Commit(index, i));
+            ui.data_mut(|d| d.insert_temp(ui.scope_id().with("cursor"), (i, s.generation)));
+            response.scroll_to_me(None);
+        }
+        if response.clicked() {
+            event = Some(Event::Commit(index, i, commits::commit_click_mode(ui)));
         }
     }
     event
+}
+
+fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
+    let p = &s.list[i];
+    let mut label = egui::text::LayoutJob::default();
+    let selected = s.selected == Some(i);
+    let status = if selected {
+        ui.visuals().selection.stroke.color
+    } else if p.draft {
+        ui.visuals().weak_text_color()
+    } else {
+        sidebar::added_count_color(ui)
+    };
+    if let Some((icon, font)) = kit::phosphor_icon("git-pull-request") {
+        label.append(
+            &format!("{icon}  "),
+            0.,
+            egui::TextFormat {
+                font_id: font,
+                color: status,
+                ..Default::default()
+            },
+        );
+    }
+    RichText::new(&p.title).strong().append_to(
+        &mut label,
+        ui.style(),
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    let meta = RichText::new(format!(
+        "\n#{} · {}{}",
+        p.number,
+        p.author,
+        if p.draft { " · Draft" } else { "" }
+    ))
+    .small();
+    let meta = if selected {
+        meta.color(ui.visuals().selection.stroke.color)
+    } else {
+        meta.weak()
+    };
+    meta.append_to(
+        &mut label,
+        ui.style(),
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    label
 }
 
 fn list(ui: &mut Ui, s: &State) -> Option<Event> {
@@ -171,46 +277,10 @@ fn list(ui: &mut Ui, s: &State) -> Option<Event> {
                 {
                     event = Some(Event::Expand(p.number));
                 }
-                let mut label = egui::text::LayoutJob::default();
-                let status = if p.draft {
-                    ui.visuals().weak_text_color()
-                } else {
-                    sidebar::added_count_color(ui)
-                };
-                if let Some((icon, font)) = kit::phosphor_icon("git-pull-request") {
-                    label.append(
-                        &format!("{icon}  "),
-                        0.,
-                        egui::TextFormat {
-                            font_id: font,
-                            color: status,
-                            ..Default::default()
-                        },
-                    );
-                }
-                RichText::new(&p.title).strong().append_to(
-                    &mut label,
-                    ui.style(),
-                    egui::FontSelection::Default,
-                    egui::Align::Center,
-                );
-                RichText::new(format!(
-                    "\n#{} · {}{}",
-                    p.number,
-                    p.author,
-                    if p.draft { " · Draft" } else { "" }
-                ))
-                .small()
-                .weak()
-                .append_to(
-                    &mut label,
-                    ui.style(),
-                    egui::FontSelection::Default,
-                    egui::Align::Center,
-                );
                 let selected = s.selected == Some(i);
+                let label = pull_label(ui, s, i);
                 let response = ui.add(
-                    egui::Button::selectable(selected, label)
+                    egui::Button::selectable(selected, (label, egui::Atom::grow()))
                         .wrap()
                         .min_size(egui::vec2(ui.available_width(), 42.)),
                 );
@@ -230,7 +300,7 @@ fn list(ui: &mut Ui, s: &State) -> Option<Event> {
             });
             if expanded {
                 ui.indent(p.number, |ui| {
-                    if let Some(action) = commit_rows(ui, p, i) {
+                    if let Some(action) = commit_rows(ui, s, p, i) {
                         event = Some(action);
                     }
                 });
@@ -249,13 +319,28 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 22.));
     commits::paint_changes_heading(ui, rect, &c.files, &font);
-    if let Some(idx) = s.commit.as_ref()
-        && let Some(p) = s.current()
-    {
-        ui.weak(format!(
-            "Commit {}",
-            crate::git::short_oid(&p.commits[*idx].0)
-        ));
+    if let Some((selection, _)) = &s.commit {
+        use crate::git::short_oid;
+        match selection {
+            CommitSelection::One { oid } => {
+                ui.weak(format!("Commit {}", short_oid(oid)));
+            }
+            CommitSelection::Pair {
+                base_oid,
+                review_oid,
+                ..
+            } => {
+                ui.weak(format!(
+                    "{} → {}",
+                    short_oid(base_oid),
+                    short_oid(review_oid)
+                ));
+            }
+            CommitSelection::None => {}
+        }
+        if c.compare_limit {
+            ui.weak("GitHub shows at most 300 files per comparison.");
+        }
     }
     // A binary or rename-only file sits between hunks. Stepping back
     // should still reach the last hunk of the preceding file.
@@ -274,93 +359,130 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     }
     ScrollArea::vertical().id_salt("pull-files").show(ui, |ui| {
         let selected = s.file.and_then(|i| c.files.get(i)).map(|f| f.path.as_str());
-        if let Some((path, _)) = sidebar::show_change_rows(ui, "pull", &c.files, selected)
+        if let Some((path, new_tab)) = sidebar::show_change_rows(ui, "pull", &c.files, selected)
             && let Some(i) = c.files.iter().position(|f| f.path == path)
         {
-            action = Some(Event::File(i));
+            action = Some(if new_tab {
+                Event::FileTab(i)
+            } else {
+                Event::File(i)
+            });
         }
-        if c.files.is_empty() {
+        if c.files.is_empty() && s.worker.is_none() {
             ui.weak("No changed files.");
         }
     });
     action
 }
 
-pub(super) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Event> {
-    if s.unavailable() {
-        return prompt(ui, s);
-    }
+pub(in crate::ui) fn context_header(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+    let p = s.current()?;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(format!("PR #{}", p.number))
+            .on_hover_text(&p.title);
+        if let Some(id) = s.reviewed_oid() {
+            ui.monospace(crate::git::short_oid(id)).on_hover_text(id);
+        }
+        ui.small_button("Working tree")
+            .on_hover_text("Leave this review and return to local files")
+            .clicked()
+            .then_some(SidebarEvent::PullRequest(Event::LeaveReview))
+    })
+    .inner
+}
+
+pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
+    let p = s.current()?;
     let area = ui.available_rect_before_wrap();
     let [upper, divider, lower] = commits::split_rects(area, ratio);
     let mut event = None;
-    kit::column_ui(ui, upper, "pull-upper", |ui| {
-        event = list(ui, s);
+    kit::column_ui(ui, upper, "review-commits", |ui| {
+        if ui
+            .selectable_label(s.commit.is_none(), format!("{} → {}", p.branch, p.base))
+            .on_hover_text("Show all PR changes")
+            .clicked()
+        {
+            event = Some(SidebarEvent::PullRequest(Event::Tab(Tab::Overview)));
+        }
+        ScrollArea::vertical().id_salt("review-log").show(ui, |ui| {
+            if let Some(i) = s.selected
+                && let Some(action) = commit_rows(ui, s, p, i)
+            {
+                event = Some(SidebarEvent::PullRequest(action));
+            }
+        });
     });
     if let Some(ratio) = commits::split_handle(ui, area, divider, ratio) {
-        event = Some(Event::Split(ratio));
+        event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
-    kit::column_ui(ui, lower, "pull-lower", |ui| {
+    kit::column_ui(ui, lower, "review-changes", |ui| {
         if let Some(action) = changed(ui, s) {
-            event = Some(action);
+            event = Some(SidebarEvent::PullRequest(action));
         }
     });
     ui.advance_cursor_after_rect(area);
     event
 }
 
-fn patch(ui: &mut Ui, s: &State, i: usize) {
-    let Some(c) = s.changes() else {
-        return;
-    };
-    ui.strong(&c.files[i].path);
-    let lines = &c.patches[i];
-    if lines.is_empty() {
-        ui.weak("GitHub provided no text patch for this file.");
-        return;
+pub(in crate::ui) fn review_files(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+    if s.pending_review.is_some() {
+        ui.weak("Approve this review to browse the repository.");
+        return None;
     }
-    let height = ui.text_style_height(&egui::TextStyle::Monospace);
-    let pitch = height + ui.spacing().item_spacing.y;
-    let mut scroll = ScrollArea::both().id_salt(("pull-patch", s.generation, i));
-    if let Some(row) = s.scroll.take() {
-        scroll = scroll.vertical_scroll_offset(
-            pitch
-                * crate::ui::kit::narrow_f32(f64::from(
-                    u32::try_from(row.saturating_sub(4)).unwrap_or(u32::MAX),
-                )),
-        );
+    if let Some(error) = s.context.error {
+        ui.weak(error);
+        return ui
+            .button("Retry")
+            .clicked()
+            .then_some(SidebarEvent::PullRequest(Event::RetryTree));
     }
-    let active = s.hunk.and_then(|h| c.hunks.get(h)).map(|&(_, row)| row);
-    scroll.show_rows(ui, height, lines.len(), |ui, range| {
-        for row in range {
-            let l = &lines[row];
-            let (mark, bg) = match l.kind {
-                LineKind::Added => ("+", Color32::from_rgba_unmultiplied(30, 180, 80, 45)),
-                LineKind::Removed => ("-", Color32::from_rgba_unmultiplied(230, 65, 80, 45)),
-                LineKind::Hunk => ("@", ui.visuals().faint_bg_color),
-                LineKind::Context => (" ", Color32::TRANSPARENT),
-            };
-            let number = l
-                .new_no
-                .or(l.old_no)
-                .map(|n| n.to_string())
-                .unwrap_or_default();
-            let text = RichText::new(format!("{number:>6} {mark} {}", l.text))
-                .monospace()
-                .background_color(bg);
-            let response = ui.add(egui::Label::new(text).extend());
-            if active == Some(row) {
-                ui.painter().hline(
-                    ui.clip_rect().x_range(),
-                    response.rect.top(),
-                    ui.visuals().selection.stroke,
-                );
-            }
-        }
-    });
+    if s.reviewed_tree().is_none()
+        && s.context
+            .started
+            .is_some_and(|t| t.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY)
+    {
+        ui.horizontal(|ui| {
+            crate::ui::progress::paint_spinner(ui, 14.);
+            ui.weak("Reading reviewed files…");
+        });
+    }
+    None
 }
 
-fn profile(ui: &mut Ui, login: &str) {
-    avatar(ui, login);
+pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
+    if s.unavailable() {
+        if let Some(error) = &s.error
+            && !s.loading_list()
+        {
+            return prompt(ui, error);
+        }
+        loading(ui, s);
+        return None;
+    }
+    let area = ui.available_rect_before_wrap();
+    let [upper, divider, lower] = commits::split_rects(area, ratio);
+    let mut event = None;
+    kit::column_ui(ui, upper, "pull-upper", |ui| {
+        event = list(ui, s).map(SidebarEvent::PullRequest);
+    });
+    if let Some(ratio) = commits::split_handle(ui, area, divider, ratio) {
+        event = Some(SidebarEvent::GitSplitRatio(ratio));
+    }
+    kit::column_ui(ui, lower, "pull-lower", |ui| {
+        if let Some(action) = changed(ui, s) {
+            event = Some(SidebarEvent::PullRequest(action));
+        }
+    });
+    ui.advance_cursor_after_rect(area);
+    event
+}
+
+fn profile(ui: &mut Ui, s: &State, login: &str) {
+    avatar(ui, s, login);
+    profile_link(ui, login);
+}
+
+fn profile_link(ui: &mut Ui, login: &str) {
     // Live data uses GitHub logins. Offline stories may only have a display name.
     if login.is_empty() {
         ui.weak("Unknown user");
@@ -375,8 +497,14 @@ fn profile(ui: &mut Ui, login: &str) {
     }
 }
 
-fn avatar(ui: &mut Ui, user: &str) {
+fn avatar(ui: &mut Ui, s: &State, user: &str) {
     let size = egui::Vec2::splat(23.);
+    if let Some(url) = s.details.as_ref().and_then(|d| d.avatars.get(user))
+        && let Some(texture) = s.pictures.textures.get(url)
+    {
+        ui.add(egui::Image::new((texture.id(), size)).corner_radius(12.));
+        return;
+    }
     // A small landscape keeps the offline story and missing profiles recognizable.
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let [sky, hills, valley] = if user.bytes().next().is_some_and(|b| b % 2 == 1) {
@@ -440,7 +568,14 @@ fn card(ui: &Ui) -> Frame {
         .corner_radius(8.)
 }
 
-fn message_card(ui: &mut Ui, user: &str, when: &str, role: Option<&str>, body: &super::Markdown) {
+fn message_card(
+    ui: &mut Ui,
+    s: &State,
+    user: &str,
+    when: &str,
+    role: Option<&str>,
+    body: &super::Markdown,
+) {
     card(ui).show(ui, |ui| {
         let fill = ui.visuals().code_bg_color;
         Frame::NONE
@@ -455,7 +590,7 @@ fn message_card(ui: &mut Ui, user: &str, when: &str, role: Option<&str>, body: &
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    profile(ui, user);
+                    profile(ui, s, user);
                     ui.weak(when);
                     if let Some(role) = role {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -478,7 +613,7 @@ fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
         badge(ui, &d.comments.len().to_string(), ui.visuals().text_color());
     });
     for (user, when, text) in &d.comments {
-        message_card(ui, user, when, None, text);
+        message_card(ui, s, user, when, None, text);
     }
     ui.add_space(6.);
     let mut draft = s.draft.clone();
@@ -527,10 +662,31 @@ fn status_icon(ui: &mut Ui, status: Status) {
     }
 }
 
+fn check_status(value: &str) -> Status {
+    match value {
+        "SUCCESS" => Status::Passed,
+        "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+        | "STALE" => Status::Failed,
+        _ => Status::Pending,
+    }
+}
+
+fn check_row(ui: &mut Ui, name: &str, status: &str) {
+    ui.horizontal_top(|ui| {
+        status_icon(ui, check_status(status));
+        ui.label(format!("{name} · {status}"));
+    });
+}
+
 fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     let passed = d.checks.iter().filter(|(_, v)| v == "SUCCESS").count();
     let total = d.checks.len();
+    let partial = d.check_total > total;
     let summary = match (passed, total) {
+        _ if partial => format!(
+            "Checks {} · showing {total} of {}",
+            d.check_state, d.check_total
+        ),
         (_, 0) => "No checks reported".to_owned(),
         (1, 1) => "1 check passed".to_owned(),
         (n, t) if n == t => format!("All {t} checks passed"),
@@ -541,12 +697,12 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     let row = ui.horizontal(|ui| {
         status_icon(
             ui,
-            if total > 0 && passed == total {
+            if total > 0 && passed == total && !partial {
                 Status::Passed
-            } else if d
-                .checks
-                .iter()
-                .any(|(_, status)| matches!(status.as_str(), "FAILURE" | "ERROR" | "TIMED_OUT"))
+            } else if d.check_state == "FAILURE"
+                || d.checks
+                    .iter()
+                    .any(|(_, status)| matches!(check_status(status), Status::Failed))
             {
                 Status::Failed
             } else {
@@ -579,7 +735,7 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     }
     if expanded {
         for (name, status) in &d.checks {
-            ui.label(format!("{name} · {status}"));
+            check_row(ui, name, status);
         }
     }
 }
@@ -673,10 +829,10 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
             }
         }
     });
-    reviewers(ui, d);
+    reviewers(ui, s, d);
 }
 
-fn reviewers(ui: &mut Ui, d: &Details) {
+fn reviewers(ui: &mut Ui, s: &State, d: &Details) {
     ui.add_space(10.);
     ui.label(RichText::new("Reviewers").strong().size(15.));
     if d.reviews.is_empty() {
@@ -684,7 +840,7 @@ fn reviewers(ui: &mut Ui, d: &Details) {
     }
     for (name, state) in &d.reviews {
         ui.horizontal_wrapped(|ui| {
-            profile(ui, name);
+            profile(ui, s, name);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.scope(|ui| {
                     status_icon(
@@ -725,7 +881,7 @@ fn reviewers(ui: &mut Ui, d: &Details) {
 
 fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event>) {
     let description =
-        |ui: &mut Ui| message_card(ui, &p.author, &d.created, Some("Author"), &d.body);
+        |ui: &mut Ui| message_card(ui, s, &p.author, &d.created, Some("Author"), &d.body);
     let width = ui.available_width();
     if width >= 590. {
         ui.horizontal_top(|ui| {
@@ -773,7 +929,7 @@ fn page_frame(ui: &mut Ui) -> Frame {
     }
 }
 
-fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+fn title_row(ui: &mut Ui, s: &State, p: &Pull) {
     let mut title = egui::text::LayoutJob::default();
     let font = egui::FontId::proportional(if ui.available_width() > 500. {
         23.
@@ -790,7 +946,33 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
         0.,
         egui::TextFormat::simple(font, ui.visuals().weak_text_color()),
     );
-    ui.add(egui::Label::new(title).wrap());
+    let link = |ui: &mut Ui| {
+        ui.hyperlink_to(
+            icon_label(ui, "arrow-square-out", "View on GitHub"),
+            format!("https://github.com/{}/pull/{}", s.repo, p.number),
+        );
+        if s.progress_visible() {
+            crate::ui::progress::paint_spinner(ui, 14.);
+        }
+    };
+    if ui.available_width() < 360. {
+        ui.add(egui::Label::new(title).wrap());
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), link);
+        });
+    } else {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            link(ui);
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(title).wrap());
+            });
+        });
+    }
+}
+
+fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
+    title_row(ui, s, p);
     ui.horizontal_wrapped(|ui| {
         let color = if p.draft {
             ui.visuals().weak_text_color()
@@ -812,13 +994,16 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
                 }
                 ui.label(label);
             });
-        profile(ui, &p.author);
-        let commits = if p.commits.len() == 1 {
+        profile(ui, s, &p.author);
+        let commits = if p.commit_total.max(p.commits.len()) == 1 {
             "commit"
         } else {
             "commits"
         };
-        ui.label(format!("wants to merge {} {commits} into", p.commits.len()));
+        ui.label(format!(
+            "wants to merge {} {commits} into",
+            p.commit_total.max(p.commits.len())
+        ));
         badge(ui, &p.base, ui.visuals().hyperlink_color);
         ui.label("from");
         badge(ui, &p.branch, ui.visuals().hyperlink_color);
@@ -831,7 +1016,7 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
             (
                 Tab::Commits,
                 "git-commit",
-                format!("Commits  {}", p.commits.len()),
+                format!("Commits  {}", p.commit_total.max(p.commits.len())),
             ),
         ] {
             let selected = s.tab == tab;
@@ -869,47 +1054,163 @@ fn header(ui: &mut Ui, s: &State, p: &Pull, event: &mut Option<Event>) {
     ui.add_space(10.);
 }
 
-pub(super) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
-    let p = s.current()?;
+fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
     let mut event = None;
-    ui.scope(|ui| {
-        ui.horizontal(|ui| {
-            let mut label = icon_label(ui, "git-pull-request", &format!("#{} Overview", p.number));
-            label.sections[0].format.color = sidebar::added_count_color(ui);
-            let fill = if ui.visuals().dark_mode {
-                Color32::from_rgb(15, 18, 23)
-            } else {
-                Color32::from_rgb(248, 250, 252)
-            };
-            let tab = ui
-                .add(
-                    egui::Button::new(label)
-                        .fill(fill)
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(0.)
-                        .min_size(egui::vec2(0., 36.)),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if s.file.is_none() {
-                ui.painter().hline(
-                    tab.rect.x_range(),
-                    tab.rect.top() + 1.,
-                    egui::Stroke::new(2., ui.visuals().hyperlink_color),
-                );
-            }
-            if tab.clicked() {
-                event = Some(Event::Tab(Tab::Overview));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_enabled(false, egui::Link::new("View on GitHub"));
-            });
-        });
-        if let Some(message) = s.notice {
-            ui.weak(message);
+    let width = ui.available_width().min(500.);
+    ui.vertical_centered(|ui| {
+        ui.add_space(32.);
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                let size = egui::TextStyle::Body.resolve(ui.style()).size;
+                let question = if s.pending_author().is_some() {
+                    "Trust this PR author?"
+                } else {
+                    "Review this PR once?"
+                };
+                ui.heading(RichText::new(question).strong().size((size * 2.).max(24.)));
+                ui.add_space(8.);
+                let repo_url = format!("https://github.com/{}", s.repo);
+                ui.horizontal_wrapped(|ui| {
+                    profile_link(ui, &p.author);
+                    ui.label("opened");
+                    ui.hyperlink_to(format!("PR #{}", p.number), format!("{repo_url}/pull/{}", p.number));
+                    ui.label("in");
+                    ui.hyperlink_to(&s.repo, repo_url);
+                });
+                ui.add_space(12.);
+                ui.label("Other contributors may have added code to this PR. Reviewable reads the patch without running it. Your local project trust stays unchanged.");
+                ui.add_space(16.);
+                ui.spacing_mut().button_padding = egui::vec2(10., 7.);
+                ui.spacing_mut().item_spacing.y = 8.;
+                if let Some(author) = s.pending_author() {
+                    let label = format!("Trust PRs from @{} in this repository", author.handle);
+                    if ui.add(egui::Button::new(icon_label(ui, "shield-check", &label)).wrap()).clicked() {
+                        event = Some(Event::TrustAuthor);
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(icon_label(ui, "eye", "Review once")).clicked() {
+                        event = Some(Event::ReviewOnce);
+                    }
+                    if ui.button(icon_label(ui, "arrow-left", "Back")).clicked() {
+                        event = Some(Event::Back);
+                    }
+                });
+                ui.add_space(10.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Revoke trust in Settings →");
+                    if ui.link("Trusted PR authors").clicked() {
+                        event = Some(Event::Settings);
+                    }
+                });
+            },
+        );
+    });
+    event
+}
+
+fn pending_file(ui: &mut Ui, path: &str, started: Option<std::time::Instant>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.monospace(path);
+        ui.label("diff");
+        if started.is_some_and(|t| t.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY) {
+            crate::ui::progress::paint_spinner(ui, 14.);
         }
-        if let Some(i) = s.file {
-            patch(ui, s, i);
-            return;
+    });
+}
+
+fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
+    let mut event = None;
+    if let Some(changes) = s.changes()
+        && let Some(center) = changes.patches.get(i)
+    {
+        if matches!(center, super::Center::None) {
+            pending_file(ui, &changes.files[i].path, s.document.started_for(i));
+            if let Some(message) = &s.document.error {
+                ui.weak(message);
+                if ui.button("Retry").clicked() {
+                    event = Some(Event::File(i));
+                }
+            }
+            return event;
+        }
+        let local = s
+            .hunk
+            .and_then(|h| changes.hunks.get(h))
+            .map(|&(_, index)| index);
+        let mut viewer = s.viewer.borrow_mut();
+        viewer.pull = s.number().unwrap_or_default();
+        viewer.diff_mode();
+        viewer.deleted = changes.files[i].status == "D";
+        viewer.project.clone_from(&s.context.index);
+        if let Some(target) = viewer.show(
+            ui,
+            center,
+            local,
+            changes.files[i].old_path.as_deref(),
+            &changes.revisions.base,
+            &changes.revisions.head,
+        ) {
+            let start = changes.hunks.partition_point(|&(file, _)| file < i);
+            event = Some(Event::Hunk(start + target));
+        }
+    }
+    event
+}
+
+pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
+    let p = s.current()?;
+    if s.pending_review.is_some() {
+        return ScrollArea::vertical()
+            .show(ui, |ui| review_prompt(ui, s, p))
+            .inner;
+    }
+    if let Some(target) = &s.browser.target {
+        if let Some(center) = &s.browser.center
+            && let Some(oid) = s.reviewed_oid()
+        {
+            let mut viewer = s.viewer.borrow_mut();
+            viewer.pull = p.number;
+            viewer.file_mode();
+            viewer.project.clone_from(&s.context.index);
+            viewer.show(ui, center, None, None, oid, oid);
+        } else {
+            ui.monospace(&target.path);
+            if let Some(error) = s.browser.error.or(s.context.error) {
+                ui.weak(error);
+            }
+        }
+        return None;
+    }
+    if let Some(view) = &s.visit.pending {
+        pending_file(ui, &view.path, s.started.filter(|_| s.worker.is_some()));
+        if let Some(Failure::Message(msg)) = &s.error {
+            ui.weak(msg);
+        }
+        return None;
+    }
+    if let Some(i) = s.file {
+        return file_page(ui, s, i);
+    }
+    if s.commit.is_some() {
+        let back = ui.button("Back to commits").clicked();
+        if let Some(Failure::Message(msg)) = &s.error {
+            ui.colored_label(ui.visuals().error_fg_color, msg);
+        } else if s.worker.is_some() {
+            if s.progress_visible() {
+                crate::ui::progress::paint_spinner(ui, 14.);
+            }
+        } else {
+            ui.weak("No changed files.");
+        }
+        return back.then_some(Event::Tab(Tab::Commits));
+    }
+    let mut event = None;
+    ui.add_enabled_ui(!s.writing, |ui| {
+        if let Some(Failure::Message(message)) = &s.error {
+            ui.colored_label(ui.visuals().error_fg_color, message);
         }
         ScrollArea::vertical()
             .id_salt(("pull-page", s.generation))
@@ -918,7 +1219,8 @@ pub(super) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                     ui.set_min_width(ui.available_width());
                     header(ui, s, p, &mut event);
                     if s.tab == Tab::Commits {
-                        event = commit_rows(ui, p, s.selected.unwrap_or_default()).or(event.take());
+                        event =
+                            commit_rows(ui, s, p, s.selected.unwrap_or_default()).or(event.take());
                         return;
                     }
                     let Some(d) = s.details.as_ref() else {
@@ -934,6 +1236,214 @@ pub(super) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::{State, column, page};
+    #[test]
+    fn review_git_shows_branch_comparison_commits_and_exit() {
+        let s = State::sample();
+        let rows = labels(560., |ui| {
+            super::context_header(ui, &s);
+            super::review_git(ui, &s, 0.5);
+        });
+        for text in [
+            "PR #248",
+            "Working tree",
+            "diff-shortcuts → main",
+            "Bind navigation keys",
+        ] {
+            assert!(
+                rows.iter().any(|s| s.contains(text)),
+                "{text} missing from {rows:?}"
+            );
+        }
+    }
+    #[test]
+    fn trust_prompt_emphasizes_the_question_and_fits_narrow_pages() {
+        let state = State::pending_sample();
+        let rows = shapes(|ui| {
+            page(ui, &state);
+        });
+        assert!(
+            rows.iter()
+                .any(|row| matches!(&row.shape, egui::Shape::Text(text)
+            if text.galley.text().contains("Trust this PR author?")
+                && text.galley.job.sections.iter().any(|part| part.format.font_id.size >= 24.)))
+        );
+        for width in [260., 820.] {
+            let texts = labels(width, |ui| {
+                page(ui, &state);
+            });
+            for label in ["@maya", "acme/reviewable", "PR #248", "Trusted PR authors"] {
+                assert!(
+                    texts.iter().any(|s| s == label),
+                    "{label} missing in {texts:?}"
+                );
+            }
+            for icon in ["shield-check", "eye", "arrow-left"] {
+                let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0;
+                assert!(texts.iter().any(|s| s.contains(glyph)), "missing {icon}");
+            }
+        }
+    }
+
+    #[test]
+    fn pr_commit_wait_does_not_paint_the_pr_header() {
+        let mut state = State::sample();
+        state.handle(
+            super::Event::Commit(0, 0, crate::ui::commits::CommitClick::Single),
+            &egui::Context::default(),
+            std::path::Path::new("."),
+        );
+        let rows = labels(700., |ui| {
+            page(ui, &state);
+        });
+        assert!(!rows.iter().any(|s| s.contains("Add keyboard shortcuts")));
+        assert!(!rows.iter().any(|s| s.contains("Loading commit")));
+    }
+
+    #[test]
+    fn pr_startup_shows_access_check() {
+        let rows = labels(320., |ui| {
+            column(ui, &State::default(), 0.5);
+        });
+        assert!(rows.iter().any(|s| s.contains("Checking GitHub access")));
+        assert_eq!(rows, ["Checking GitHub access…"]);
+    }
+
+    #[test]
+    fn pr_check_rows_show_each_status_icon() {
+        for (status, icon) in [
+            ("SUCCESS", "check-circle"),
+            ("FAILURE", "x-circle"),
+            ("PENDING", "minus-circle"),
+        ] {
+            let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0;
+            let rows = labels(320., |ui| super::check_row(ui, "CI", status));
+            assert!(rows.iter().any(|s| s.contains(glyph)), "{status}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn pr_commit_range_marks_its_endpoints() {
+        use crate::ui::commits::CommitClick;
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        for (i, click) in [(0, CommitClick::Single), (2, CommitClick::RangeCompare)] {
+            state.handle(
+                super::Event::Commit(0, i, click),
+                &ctx,
+                std::path::Path::new("."),
+            );
+        }
+        let rows = labels(650., |ui| {
+            super::commit_rows(ui, &state, &state.list[0], 0);
+        });
+        assert!(rows.iter().any(|s| s.contains("Base · f0f0abc")));
+        assert!(rows.iter().any(|s| s.contains("Head · 807a981")));
+    }
+    fn shapes(paint: impl Fn(&mut egui::Ui)) -> Vec<egui::epaint::ClippedShape> {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(345., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| paint(ui),
+        );
+        let result = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        result
+    }
+
+    #[test]
+    fn pr_list_aligns_short_and_wrapped_titles() {
+        let mut s = State::sample();
+        s.list[0].title = "Restore #110 — View-only review and isolated Rust analysis".into();
+        s.list.push(super::Pull {
+            number: 107,
+            title: "Provide inline code annotations and follow-up conversations in Storybook"
+                .into(),
+            ..Default::default()
+        });
+        s.list.push(super::Pull {
+            number: 51,
+            title: "Release".into(),
+            ..Default::default()
+        });
+        let rows = shapes(|ui| {
+            super::list(ui, &s);
+        });
+        let starts: Vec<_> = rows
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t)
+                    if ["Restore", "Provide", "Release"]
+                        .iter()
+                        .any(|title| t.galley.text().contains(title)) =>
+                {
+                    Some(t.pos.x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts.len(), 3);
+        assert!(
+            starts.iter().all(|x| (x - starts[0]).abs() < 1.),
+            "{starts:?}"
+        );
+    }
+
+    #[test]
+    fn pr_next_hunk_draws_git_focus_border() {
+        let mut s = State::sample();
+        s.step(crate::ui::nav::NavKey::J);
+        for split in [false, true] {
+            s.viewer.get_mut().split = split;
+            let rows = shapes(|ui| {
+                page(ui, &s);
+            });
+            assert!(rows.iter().any(|shape| matches!(&shape.shape,egui::Shape::Rect(r)
+                if r.stroke.color == egui::Color32::from_rgba_unmultiplied(72,148,232,176) && r.rect.width()>200.)), "missing hunk border, split={split}");
+        }
+    }
+    #[test]
+    fn pr_changes_use_the_standard_diff_controls() {
+        let mut state = State::sample();
+        state.step(crate::ui::nav::NavKey::J);
+        let texts = labels(800., |ui| {
+            page(ui, &state);
+        });
+        for label in ["src/nav.rs", "Unified", "Split", "new"] {
+            assert!(
+                texts.iter().any(|s| s == label),
+                "{label} missing: {texts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn split_patch_paints_both_sides_with_shared_note_controls() {
+        let mut state = State::sample();
+        state.select_file(0);
+        state.viewer.get_mut().split = true;
+        let texts = labels(800., |ui| {
+            page(ui, &state);
+        });
+        assert!(
+            !texts
+                .iter()
+                .any(|s| matches!(s.as_str(), "Previous hunk" | "Next hunk"))
+        );
+        for label in ["old", "new"] {
+            assert!(
+                texts.iter().any(|s| s == label),
+                "{label} missing: {texts:?}"
+            );
+        }
+        assert!(texts.iter().any(|s| s.contains("Note on this file")));
+    }
 
     fn labels(width: f32, paint: impl Fn(&mut egui::Ui)) -> Vec<String> {
         let ctx = egui::Context::default();
@@ -957,7 +1467,7 @@ mod tests {
                 if t.galley.text().contains("Prev hunk") {
                     prev = Some(t.pos.y);
                 }
-                if t.galley.text().contains("Next hunk") {
+                if t.galley.text().contains("Next hunk") && prev.is_some() {
                     assert_eq!(prev, Some(t.pos.y));
                     assert!(right > width - 20.);
                 }
@@ -971,6 +1481,41 @@ mod tests {
         }
         output.drop_without_applying_deltas();
         labels
+    }
+
+    #[test]
+    fn partial_check_results_do_not_claim_all_passed() {
+        let mut state = State::sample();
+        let d = state.details.as_mut().unwrap();
+        d.check_total = 101;
+        d.check_state = "FAILURE".into();
+        let texts = labels(960., |ui| {
+            page(ui, &state);
+        });
+        assert!(
+            texts
+                .iter()
+                .any(|s| s.contains("FAILURE") && s.contains("4 of 101"))
+        );
+        assert!(!texts.iter().any(|s| s.contains("All 4 checks passed")));
+    }
+
+    #[test]
+    fn overview_has_one_title_and_an_external_link() {
+        let state = State::sample();
+        let (icon, _) = crate::ui::kit::phosphor_icon("arrow-square-out").unwrap();
+        for width in [330., 960.] {
+            let texts = labels(width, |ui| {
+                page(ui, &state);
+            });
+            assert!(!texts.iter().any(|s| s.contains("#248 Overview")));
+            assert!(
+                texts
+                    .iter()
+                    .any(|s| s.contains(icon) && s.contains("View on GitHub"))
+            );
+            assert_eq!(texts.iter().filter(|s| s.contains("#248")).count(), 1);
+        }
     }
 
     #[test]

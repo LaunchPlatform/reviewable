@@ -1,4 +1,4 @@
-//! GitHub.com account for this desktop profile. No repository content is transferred.
+//! GitHub.com account for this desktop profile.
 mod auth;
 pub(crate) mod avatar;
 mod client;
@@ -7,11 +7,14 @@ mod installations;
 
 use auth::Tokens;
 use client::Transport;
+pub(crate) use client::{Operation, Repositories};
 use credentials::Store;
 pub(crate) use installations::Access;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+pub(crate) const API_ORIGIN: &str = "https://api.github.com";
 
 const CLIENT_ID: &str = match option_env!("REVIEWABLE_GITHUB_CLIENT_ID") {
     Some(id) => id,
@@ -84,7 +87,7 @@ pub(crate) enum Update {
     Code(String),
     Authorized(Session),
     Profile(String, Option<String>, Persistence, Duration),
-    Access(Vec<Access>),
+    Access(Vec<Access>, std::sync::Arc<Repositories>),
     SignedOut,
 }
 
@@ -193,7 +196,9 @@ impl Account {
             self.persistence,
             session.tokens.refresh_in(),
         ));
-        send(Update::Access(installations::list(api, token, cancel)?));
+        let access = installations::list(api, token, cancel)?;
+        let repos = Repositories::new(session.user.id, token, &access);
+        send(Update::Access(access, std::sync::Arc::new(repos)));
         Ok(())
     }
 }

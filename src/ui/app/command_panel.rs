@@ -55,26 +55,7 @@ impl crate::ui::ReviewApp {
             if let Some(session) = &self.session
                 && effective != PanelMode::Commands
             {
-                let active = self.tabs.active_index();
-                let recent = std::iter::once(self.tabs.active())
-                    .chain(
-                        self.tabs
-                            .tabs()
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(i, t)| (i != active).then_some(t)),
-                    )
-                    .map(|t| &t.view.path)
-                    .filter(|p| !p.is_empty())
-                    .cloned()
-                    .collect();
-                let input = Input {
-                    paths: Arc::clone(&session.catalog),
-                    changes: Arc::clone(&session.changes),
-                    query: query.clone(),
-                    mode: effective,
-                    recent,
-                };
+                let input = self.panel_input(session, query.clone(), effective);
                 if let Err(err) = self.ranking.update(ui.ctx(), input, &mut panel.queued) {
                     self.ranking.started = None;
                     self.ranking.results = Results::default();
@@ -142,6 +123,56 @@ impl crate::ui::ReviewApp {
         self.command_panel = panel;
     }
 
+    fn panel_input(
+        &self,
+        session: &crate::ui::Session,
+        query: String,
+        effective: PanelMode,
+    ) -> Input {
+        let active = self.tabs.active_index();
+        let recent = std::iter::once(self.tabs.active())
+            .chain(
+                self.tabs
+                    .tabs()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, t)| (i != active).then_some(t)),
+            )
+            .filter(|t| {
+                if self.in_review() {
+                    t.view.pull.is_some()
+                        && t.view.review == self.tabs.active().view.review
+                        && self
+                            .pulls
+                            .reviewed_tree()
+                            .is_some_and(|tree| tree.sources.contains_key(&t.view.path))
+                } else {
+                    t.view.pull.is_none()
+                }
+            })
+            .map(|t| &t.view.path)
+            .filter(|p| !p.is_empty())
+            .cloned()
+            .collect();
+        Input {
+            paths: if self.in_review() {
+                self.pulls
+                    .reviewed_tree()
+                    .map(|t| Arc::clone(&t.paths))
+                    .unwrap_or_default()
+            } else {
+                Arc::clone(&session.catalog)
+            },
+            changes: if self.in_review() {
+                self.pulls.review_catalog()
+            } else {
+                Arc::clone(&session.changes)
+            },
+            query,
+            mode: effective,
+            recent,
+        }
+    }
     fn open_command_panel(&mut self, mode: PanelMode) {
         self.find.on_event(&crate::ui::find::FindEvent::Close, 0);
         self.command_panel.open(mode);

@@ -19,6 +19,7 @@ pub(in crate::ui) use state::FileLanding;
 pub(in crate::ui) use state::FileView;
 pub(in crate::ui) use state::HunkItem;
 pub(in crate::ui) use state::KeyFlashView;
+pub(in crate::ui) use state::MapOverflow;
 pub(in crate::ui) use state::NavContext;
 pub(in crate::ui) use state::NavEffect;
 pub(in crate::ui) use state::NavHover;

@@ -23,6 +23,7 @@ const SEARCH_TAB_ICON: &str = "magnifying-glass";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum SideTab {
+    Pulls,
     Git,
     Files,
     Search,
@@ -31,6 +32,7 @@ pub(in crate::ui) enum SideTab {
 impl SideTab {
     const fn icon_name(self) -> &'static str {
         match self {
+            Self::Pulls => "git-pull-request",
             Self::Git => GIT_TAB_ICON,
             Self::Files => FILES_TAB_ICON,
             Self::Search => SEARCH_TAB_ICON,
@@ -39,6 +41,7 @@ impl SideTab {
 
     const fn title(self) -> &'static str {
         match self {
+            Self::Pulls => "PRs",
             Self::Git => "Git",
             Self::Files => "Files",
             Self::Search => "Search",
@@ -47,6 +50,8 @@ impl SideTab {
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
+    pub review: bool,
+    pub pulls: &'a super::pulls::State,
     pub tab: SideTab,
     /// Upper-pane share for the Git commits/changed-files split (`0.5` by default).
     pub git_split_ratio: f32,
@@ -79,6 +84,7 @@ pub(in crate::ui) struct SidebarRepo<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::ui) enum SidebarEvent {
     StepHunk(super::nav::NavKey),
+    PullRequest(super::pulls::Event),
     Tab(SideTab),
     Change { path: String, command: bool },
     File { path: String, command: bool },
@@ -110,19 +116,46 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
             bottom: 2,
         })
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
-                for candidate in [SideTab::Git, SideTab::Files, SideTab::Search] {
-                    let label = side_tab_label(ui, candidate);
-                    ui.selectable_value(&mut tab, candidate, label)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                }
-            });
+            ui.horizontal(|ui| show_tabs(ui, &mut tab));
         });
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
     let mut search = GlobalSearchReport::default();
+    let pulls = props.pulls;
+    if props.review && !pulls.visible() && tab != SideTab::Pulls {
+        ui.weak("Review unavailable. Check the PRs list.");
+        if ui.button("Working tree").clicked() {
+            event = Some(SidebarEvent::PullRequest(super::pulls::Event::LeaveReview));
+        }
+        return SidebarReport { event, search };
+    }
+    if props.review && tab != SideTab::Pulls {
+        event = super::pulls::context_header(ui, pulls).or(event);
+        if tab != SideTab::Git {
+            event = super::pulls::review_files(ui, pulls).or(event);
+        }
+    }
     match tab {
+        SideTab::Git if props.review => {
+            event = super::pulls::review_git(ui, pulls, props.git_split_ratio).or(event);
+        }
+        SideTab::Files if props.review => {
+            if let Some(tree) = pulls.reviewed_tree() {
+                egui::ScrollArea::both()
+                    .id_salt("review-files")
+                    .show(ui, |ui| {
+                        show_tree(ui, &tree.root, 0, pulls.browsed_path(), &mut event);
+                    });
+            }
+        }
+        SideTab::Pulls => {
+            if props.repo.is_none() {
+                ui.label("Open a repository to view pull requests.");
+            } else if let Some(action) =
+                super::pulls::column(ui, props.pulls, props.git_split_ratio)
+            {
+                event = Some(action);
+            }
+        }
         SideTab::Git => {
             show_git(ui, props.repo.as_ref(), props.git_split_ratio, &mut event);
         }
@@ -137,6 +170,58 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
         }
     }
     SidebarReport { event, search }
+}
+
+fn show_tabs(ui: &mut egui::Ui, tab: &mut SideTab) {
+    let tabs = [
+        SideTab::Pulls,
+        SideTab::Git,
+        SideTab::Files,
+        SideTab::Search,
+    ];
+    ui.spacing_mut().item_spacing.x = 4.;
+    ui.spacing_mut().button_padding = egui::vec2(5., 2.);
+    let labels = tabs.map(|candidate| side_tab_label(ui, candidate));
+    let available = ui.available_width()
+        - 3. * ui.spacing().item_spacing.x
+        - 8. * ui.spacing().button_padding.x;
+    let width =
+        |job: &egui::text::LayoutJob| ui.fonts_mut(|f| f.layout_job(job.clone()).size().x.ceil());
+    let compact = labels.iter().map(width).sum::<f32>() > available;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let minimal = compact
+        && tabs
+            .iter()
+            .map(|t| {
+                ui.painter()
+                    .layout_no_wrap(t.title().into(), font.clone(), egui::Color32::PLACEHOLDER)
+                    .size()
+                    .x
+                    .ceil()
+            })
+            .sum::<f32>()
+            > available;
+    if minimal {
+        ui.spacing_mut().button_padding.x = 2.;
+    }
+    for (candidate, label) in tabs.into_iter().zip(labels) {
+        let text: egui::WidgetText = if !compact {
+            label.into()
+        } else if minimal
+            && candidate != SideTab::Pulls
+            && let Some((icon, mut icon_font)) = super::kit::phosphor_icon(candidate.icon_name())
+        {
+            icon_font.size = font.size;
+            egui::RichText::new(icon.to_string()).font(icon_font).into()
+        } else {
+            egui::RichText::new(candidate.title())
+                .font(font.clone())
+                .into()
+        };
+        ui.selectable_value(tab, candidate, text)
+            .on_hover_text(candidate.title())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
 }
 
 fn side_tab_label(ui: &egui::Ui, tab: SideTab) -> egui::text::LayoutJob {
@@ -260,8 +345,11 @@ pub(in crate::ui) fn show_change_rows(
         if shortened {
             response = response.on_hover_text(full_change_path(file));
         }
-        if response.clicked() {
-            picked = Some((file.path.clone(), super::text_view::ctrl_or_cmd(ui)));
+        if response.clicked() || response.middle_clicked() {
+            picked = Some((
+                file.path.clone(),
+                response.middle_clicked() || super::text_view::ctrl_or_cmd(ui),
+            ));
         }
     }
     picked
@@ -1254,6 +1342,8 @@ mod tests {
         let branches = vec!["feature/narrow".to_owned(), "master".to_owned()];
         let selection = super::CommitSelection::None;
         let props = super::SidebarProps {
+            review: false,
+            pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
             git_split_ratio: 0.5,
             repo: Some(super::SidebarRepo {
@@ -1343,6 +1433,7 @@ mod tests {
         crate::ui::kit::install_fonts(&ctx);
 
         let expected: Vec<(super::SideTab, char, &str)> = [
+            super::SideTab::Pulls,
             super::SideTab::Git,
             super::SideTab::Files,
             super::SideTab::Search,
@@ -1356,6 +1447,8 @@ mod tests {
         .collect();
 
         let props = super::SidebarProps {
+            review: false,
+            pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
             git_split_ratio: 0.5,
             repo: None,
@@ -1403,6 +1496,13 @@ mod tests {
             clicked,
             Some(super::SidebarEvent::Tab(super::SideTab::Search))
         );
+
+        ctx.global_style_mut(|style| {
+            for font in style.text_styles.values_mut() {
+                font.size = 22.;
+            }
+        });
+        paint_sidebar_tabs_at_width(&ctx, &props, &expected, 180.);
     }
 
     fn paint_sidebar_tabs_at_width(
@@ -1429,7 +1529,11 @@ mod tests {
             if let egui::Shape::Text(text) = &clipped.shape {
                 let rendered = text.galley.text();
                 for &(tab, glyph, title) in expected {
-                    if rendered.ends_with(title) && rendered.starts_with(glyph) {
+                    if (width < 200.
+                        && (rendered == title
+                            || (tab != super::SideTab::Pulls && rendered == glyph.to_string())))
+                        || (rendered.ends_with(title) && rendered.starts_with(glyph))
+                    {
                         let rect = text.galley.rect.translate(text.pos.to_vec2());
                         assert_eq!(text.galley.rows.len(), 1, "tab {title} wrapped at {width}");
                         assert!(
@@ -1449,11 +1553,14 @@ mod tests {
         }
         assert_eq!(
             found.len(),
-            3,
-            "all three sidebar tabs should paint with icons before labels at {width}, found {found:?}"
+            expected.len(),
+            "all sidebar tabs should paint at {width}, found {found:?}"
         );
         assert!(
-            found[0].1.right() < found[1].1.left() && found[1].1.right() < found[2].1.left(),
+            found
+                .windows(2)
+                .all(|pair| pair[0].1.right() < pair[1].1.left()
+                    && (pair[0].1.center().y - pair[1].1.center().y).abs() < 2.),
             "tabs should sit side by side without overlapping at {width}: {found:?}"
         );
         found
@@ -1482,4 +1589,10 @@ mod tests {
         };
         (hi + 0.05) / (lo + 0.05)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pull_requests_use_compact_sidebar_label() {
+    assert_eq!(SideTab::Pulls.title(), "PRs");
 }

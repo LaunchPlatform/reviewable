@@ -28,6 +28,8 @@ pub(crate) use snapshot::revision_sources;
 /// the whole file, with additions and deletions highlighted in place.
 pub(crate) const FULL_FILE_CONTEXT: u32 = 2_000_000_000;
 
+pub(crate) use unified::full_file_diff;
+
 /// Git's empty tree object id (SHA-1). Used as the virtual base when diffing a root commit.
 pub(crate) const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 

@@ -364,6 +364,26 @@ pub(crate) struct Resolved<'a> {
 }
 
 impl SymbolIndex {
+    pub(crate) fn reviewed_tree(
+        sources: &std::collections::BTreeMap<String, String>,
+        oid: &str,
+        cancel: &AtomicBool,
+    ) -> Self {
+        let mut index = Self::default();
+        if let Some(snapshot) = index_files::review_tree(sources, cancel) {
+            index.project_cancellable(Some(oid), snapshot, cancel, &mut |_| {});
+        }
+        index
+    }
+
+    pub(crate) fn reviewed_file(path: &str, source: &str, oid: &str, cancel: &AtomicBool) -> Self {
+        let mut index = Self::default();
+        if let Some(snapshot) = index_files::single_file(path, source, cancel) {
+            index.project_cancellable(Some(oid), snapshot, cancel, &mut |_| {});
+        }
+        index
+    }
+
     fn indices_fresh(&self) -> bool {
         self.indexed_symbols_len == self.symbols.len()
     }

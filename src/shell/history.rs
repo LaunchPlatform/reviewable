@@ -5,29 +5,32 @@ pub(crate) enum InternalPage {
     Cli,
     Settings,
     GitHub,
+    PullRequest(u64),
 }
 
 impl InternalPage {
-    pub(crate) fn address(self) -> &'static str {
+    pub(crate) fn address(self) -> String {
         match self {
-            Self::Cli => "reviewable://cli",
-            Self::Settings => "reviewable://settings",
-            Self::GitHub => "reviewable://settings/github",
+            Self::Cli => "reviewable://cli".into(),
+            Self::Settings => "reviewable://settings".into(),
+            Self::GitHub => "reviewable://settings/github".into(),
+            Self::PullRequest(n) => format!("reviewable://pull/{n}"),
         }
     }
 
-    pub(crate) fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> String {
         match self {
-            Self::Cli => "Shell command (revw)",
-            Self::Settings => "User Settings",
-            Self::GitHub => "GitHub connection",
+            Self::Cli => "Shell command (revw)".into(),
+            Self::Settings => "User Settings".into(),
+            Self::GitHub => "GitHub connection".into(),
+            Self::PullRequest(n) => format!("Pull request #{n}"),
         }
     }
 
     pub(crate) fn snapshot(self) -> ViewSnapshot {
         ViewSnapshot {
             kind: ViewKind::Internal(self),
-            address: self.address().to_owned(),
+            address: self.address(),
             ..ViewSnapshot::blank()
         }
     }
@@ -36,6 +39,8 @@ impl InternalPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ViewKind {
     Internal(InternalPage),
+    PullDiff(u64),
+    PullCommits(u64),
     None,
     Diff,
     File,
@@ -45,6 +50,31 @@ pub(crate) enum ViewKind {
 pub(crate) enum ReferenceSource {
     Commit(String),
     Worktree(String),
+}
+
+impl ViewKind {
+    /// Routes remote visits to the PR workspace without opening a local Git path.
+    pub(crate) fn workspace(self) -> Option<InternalPage> {
+        match self {
+            Self::Internal(page) => Some(page),
+            Self::PullDiff(n) | Self::PullCommits(n) => Some(InternalPage::PullRequest(n)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PullFile {
+    pub path: String,
+    pub line: u32,
+    pub span: Option<(usize, usize)>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PullVisit {
+    pub file: Option<PullFile>,
+    pub repository: String,
+    pub cursor: usize,
+    pub anchor_oid: Option<String>,
 }
 
 /// The indexed source and exact occurrence kept by a reference visit.
@@ -67,6 +97,7 @@ pub(crate) struct DiffEndpoints {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ViewSnapshot {
+    pub(crate) pull: Option<PullVisit>,
     pub(crate) endpoints: Option<DiffEndpoints>,
     pub(crate) reference: Option<ReferenceTarget>,
     pub(crate) path: String,
@@ -88,6 +119,7 @@ pub(crate) struct ViewSnapshot {
 impl ViewSnapshot {
     pub(crate) fn blank() -> Self {
         Self {
+            pull: None,
             endpoints: None,
             reference: None,
             path: String::new(),
@@ -157,8 +189,27 @@ impl TabHistory {
 
 /// Label for one history row: the symbol when the snapshot has one, then the file and line.
 pub(crate) fn history_label(view: &ViewSnapshot) -> String {
+    if let ViewKind::PullCommits(n) = view.kind {
+        return format!("PR #{n} commits");
+    }
+    if let ViewKind::PullDiff(n) = view.kind {
+        let scope = if view.compare == crate::git::CompareKind::Commits {
+            if view.base.is_empty() {
+                format!(" · {}", crate::git::short_oid(&view.review))
+            } else {
+                format!(
+                    " · {}…{}",
+                    crate::git::short_oid(&view.base),
+                    crate::git::short_oid(&view.review)
+                )
+            }
+        } else {
+            String::new()
+        };
+        return format!("{} · PR #{n}{scope}", view.path);
+    }
     if let ViewKind::Internal(page) = view.kind {
-        return page.title().to_owned();
+        return page.title();
     }
     if view.kind == ViewKind::None || view.path.is_empty() {
         return "New tab".to_owned();
@@ -359,8 +410,15 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("New tab");
     match view.kind {
-        ViewKind::Internal(page) => page.title().to_owned(),
-        ViewKind::Diff => format!("{name} diff"),
+        ViewKind::Internal(page) => page.title(),
+        ViewKind::PullCommits(n) => format!("PR #{n} commits"),
+        ViewKind::PullDiff(_) if view.path.is_empty() => {
+            format!("Commit {}", crate::git::short_oid(&view.review))
+        }
+        ViewKind::PullDiff(_) if view.pull.as_ref().is_some_and(|p| p.file.is_some()) => {
+            name.to_owned()
+        }
+        ViewKind::Diff | ViewKind::PullDiff(_) => format!("{name} diff"),
         ViewKind::File => name.to_owned(),
         ViewKind::None => "New tab".to_owned(),
     }

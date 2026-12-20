@@ -1,0 +1,843 @@
+//! Isolated input state for a diff that has no local checkout.
+mod composer;
+mod inspection;
+use super::{
+    Center, CenterChrome, CenterPaint, Cmd, CodeState, DiffMode, LineWrap, SplitDividerState,
+    paint_document,
+};
+use crate::symbols::SymbolIndex;
+use crate::ui::{
+    CursorInfo,
+    explain::{self, ExplainEvent, ExplainPane},
+};
+use crate::ui::{FileHighlights, ScrollPolicy, ScrollRequest, worker::Worker};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Default)]
+pub(super) struct Reviewed {
+    pub(super) current: Arc<SymbolIndex>,
+    pub(super) before: SymbolIndex,
+    pub(super) old_path: String,
+}
+
+struct Jump {
+    pane: ExplainPane,
+    line: u32,
+    span: Option<(usize, usize)>,
+}
+impl Jump {
+    #[cfg(test)]
+    fn definition(pane: ExplainPane, line: u32) -> Self {
+        Self {
+            pane,
+            line,
+            span: None,
+        }
+    }
+}
+
+struct CachedReview {
+    pull: u64,
+    id: u64,
+    colors: FileHighlights,
+    reviewed: Reviewed,
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct PatchState {
+    pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
+    chrome: CenterChrome,
+    pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
+    pub(in crate::ui) destination: Option<crate::shell::PullFile>,
+    code: CodeState,
+    gutter: Option<crate::ui::GutterDrag>,
+    pub(in crate::ui) pull: u64,
+    pub(in crate::ui) deleted: bool,
+    books: std::collections::HashMap<(u64, String, String), composer::Book>,
+    document: Option<u64>,
+    recent: std::collections::VecDeque<CachedReview>,
+    job: Option<Worker<(FileHighlights, Reviewed)>>,
+    reviewed: Reviewed,
+    panes: explain::ExplainPanes,
+    interactions: inspection::Interactions,
+    jump: Option<Jump>,
+    colors: Option<FileHighlights>,
+    pub(in crate::ui) split: bool,
+    pub(in crate::ui) reveal: bool,
+    pub(in crate::ui) ratio: Option<f32>,
+    deletion: Option<usize>,
+    popup: Option<egui::Rect>,
+    pub(in crate::ui) wrap: LineWrap,
+}
+
+impl PatchState {
+    fn park_review(&mut self) {
+        if let (Some(id), Some(colors)) = (self.document.take(), self.colors.take()) {
+            self.recent.push_front(CachedReview {
+                pull: self.pull,
+                id,
+                colors,
+                reviewed: std::mem::take(&mut self.reviewed),
+            });
+            self.recent.truncate(3);
+        }
+    }
+
+    pub(in crate::ui) fn clear_document(&mut self) {
+        self.park_review();
+        *self = Self {
+            recent: std::mem::take(&mut self.recent),
+            books: std::mem::take(&mut self.books),
+            split: self.split,
+            ratio: self.ratio,
+            wrap: self.wrap,
+            ..Self::default()
+        };
+    }
+
+    pub(in crate::ui) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        center: &Center,
+        index: Option<usize>,
+        old_path: Option<&str>,
+        base: &str,
+        head: &str,
+    ) -> Option<usize> {
+        let Center::Diff {
+            id,
+            parsed,
+            cache,
+            path,
+            ..
+        } = center
+        else {
+            return None;
+        };
+        if parsed.lines.is_empty() {
+            self.clear_document();
+            ui.monospace(path);
+            ui.weak(crate::diff::empty_diff_message(parsed).unwrap_or_default());
+            return None;
+        }
+        let source = composer::Source {
+            deleted: self.deleted,
+            path,
+            before: old_path.unwrap_or(path),
+            base,
+            head,
+        };
+        self.sync_document(ui.ctx(), *id, &source, parsed);
+        self.apply_context();
+        let jump = self.jump_scroll(center, parsed, cache);
+        let mode = self.mode();
+        let mut next_mode = mode;
+        let mark = index.and_then(|i| cache.hunk_marks.get(i));
+        let scroll = self.hunk_scroll(mark);
+        let mut cmds = Vec::new();
+        let mut divider = None;
+        let mut track = None;
+        let drag = self.pointer(ui);
+        let chrome = self.chrome;
+        let book = self
+            .books
+            .entry((self.pull, base.to_owned(), head.to_owned()))
+            .or_default();
+        book.select(drag, &source, mode);
+        let marks = self.interactions.marks(&self.reviewed);
+        let washes = crate::ui::app::pin_washes(&self.interactions.pins, path, |pane| {
+            Some(self.reviewed.source(pane, path))
+        });
+        let hit = paint_document(
+            ui,
+            center,
+            self.colors.as_ref(),
+            Some(&self.reviewed),
+            CenterPaint {
+                session: None,
+                mode: &mut next_mode,
+                scroll: jump.or(scroll),
+                pulse: 0.,
+                nav_line_pulse: None,
+                nav_split_focus: None,
+                zen_level: None,
+                code: &mut self.code,
+                split_ratio: self.ratio.unwrap_or(0.5),
+                divider_drag: SplitDividerState::Idle,
+                divider: &mut divider,
+                track: &mut track,
+                cmds: &mut cmds,
+                tab_id: *id,
+                occurrence: self.interactions.occurrence.as_deref(),
+                mark_pane: self.interactions.hover.as_ref().and_then(|h| h.explain),
+                symbol_marks: &marks,
+                pin_washes: &washes,
+                pins: &self.interactions.pins,
+                gutter_span: book.span(path, self.gutter.as_ref(), mode),
+                hunk_at: mark.map_or(0, |m| m.line),
+                hunk_index: index,
+                note_count: book.count(),
+                find_hits: &[],
+                find_active: None,
+                find_frame: &mut None,
+                open_deletion: &mut self.deletion,
+                deletion_popup: &mut self.popup,
+                notes: book.ui(),
+                hover_bar: self.interactions.hover.as_ref().and_then(|h| h.bar),
+                find_bar: None,
+                minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
+                hunk_flash: 0.,
+                minimap_flash_line: 0,
+                chrome,
+                line_wrap: self.wrap,
+            },
+        );
+        book.finish(ui, &source, &cmds);
+        self.interact(ui, center, path, hit, &mut cmds);
+        self.finish(ui, center, mode, divider, track);
+        self.finish_mode(next_mode);
+        if mode != next_mode {
+            ui.ctx().request_repaint();
+            return index;
+        }
+        cmds.into_iter().find_map(|cmd| match cmd {
+            Cmd::RevealHunk { index, .. } => index,
+            _ => None,
+        })
+    }
+
+    fn apply_context(&mut self) {
+        if let Some(project) = &self.project {
+            self.reviewed.current = Arc::clone(project);
+        }
+        if let Some((line, span)) = self.initial_line.take()
+            && line > 0
+        {
+            self.jump = Some(Jump {
+                pane: ExplainPane::Current,
+                line,
+                span,
+            });
+        }
+    }
+    fn inspect(&mut self, ui: &egui::Ui, path: &str, hit: Option<crate::ui::IdentHit>) {
+        if let Some(hit) = hit
+            && self.job.is_none()
+        {
+            let pane = hit.explain.unwrap_or(ExplainPane::Current);
+            let (symbols, file) = match pane {
+                ExplainPane::Current => (self.reviewed.current.as_ref(), path),
+                ExplainPane::Before => (&self.reviewed.before, self.reviewed.old_path.as_str()),
+            };
+            let info =
+                CursorInfo::resolve(symbols, &hit.name, file, hit.line, hit.column, hit.role);
+            if hit.jump
+                && let Some(symbol) = &info.best
+            {
+                self.go_to(path, pane, &symbol.path, symbol.start_line, None);
+                ui.ctx().request_repaint();
+            }
+            explain::place_explain_click(&mut self.panes, pane, info);
+        }
+    }
+
+    pub(in crate::ui) fn file_mode(&mut self) {
+        self.chrome = CenterChrome::ReviewFile;
+    }
+    pub(in crate::ui) fn diff_mode(&mut self) {
+        self.chrome = CenterChrome::Patch;
+    }
+    fn finish_mode(&mut self, mode: DiffMode) {
+        if self.chrome != CenterChrome::ReviewFile {
+            self.split = mode == DiffMode::Split;
+        }
+    }
+    fn mode(&self) -> DiffMode {
+        if self.split && self.chrome != CenterChrome::ReviewFile {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        }
+    }
+
+    fn hunk_scroll(&mut self, mark: Option<&crate::diff::HunkMark>) -> Option<ScrollRequest> {
+        let reveal = std::mem::take(&mut self.reveal);
+        let mark = mark.filter(|_| reveal)?;
+        let layout = if self.split {
+            crate::diff::DiffLayout::Split
+        } else {
+            crate::diff::DiffLayout::Unified
+        };
+        Some(ScrollRequest::range(
+            crate::diff::hunk_scroll_row(mark, layout),
+            crate::diff::hunk_scroll_end_row(mark, layout),
+            ScrollPolicy::Center,
+        ))
+    }
+
+    fn jump_scroll(
+        &mut self,
+        center: &Center,
+        parsed: &crate::diff::ParsedDiff,
+        cache: &crate::ui::DiffCache,
+    ) -> Option<ScrollRequest> {
+        let Jump { pane, line, span } = self.jump.take()?;
+        let side = Some(u8::from(pane == ExplainPane::Current));
+        let find = |mode| super::diff_row_for_side_line(parsed, &cache.unified, line, mode, side);
+        let row = if self.mode() == DiffMode::Unified
+            && let Some(row) = find(DiffMode::Unified)
+        {
+            row
+        } else {
+            // A removed definition has no row in the unified file.
+            let row = find(DiffMode::Split)?;
+            self.split = true;
+            row
+        };
+        let key = super::document_key(center, self.mode());
+        super::reset_code_for_view(&mut self.code, key, &mut self.deletion);
+        self.code.selection = span.map(|range| {
+            super::selection::jump_caret(
+                parsed,
+                &cache.unified,
+                self.mode(),
+                crate::idx(row - 1),
+                "",
+                Some(range),
+                side,
+            )
+        });
+        Some(ScrollRequest::range(row, row, ScrollPolicy::Center))
+    }
+
+    pub(in crate::ui) fn explain(
+        &mut self,
+        ui: &mut egui::Ui,
+        center: &Center,
+        state: &mut explain::ExplainUiState,
+    ) {
+        let Center::Diff { path, parsed, .. } = center else {
+            return;
+        };
+        let props = explain::ExplainProps {
+            repo: Some(explain::ExplainRepo {
+                panes: &self.panes,
+                index: &self.reviewed.current,
+                index_ready: self.job.is_none(),
+                before_index: Some(&self.reviewed.before),
+                indexing: self.job.is_some(),
+                diff: (self.chrome != CenterChrome::ReviewFile).then_some((path, &parsed.lines)),
+            }),
+            editor_symbol: self.interactions.editor_symbol.as_deref(),
+        };
+        let report = explain::show(ui, *state, &props);
+        self.interactions.occurrence = report
+            .node_hover
+            .as_deref()
+            .map(crate::shell::symbol_name_from_node)
+            .map(str::to_owned);
+        for event in report.events {
+            if self.follow_link(&event, state, path) {
+                ui.ctx().request_repaint();
+                continue;
+            }
+            if !state.on_event(&event)
+                && let ExplainEvent::OpenSymbol {
+                    pane,
+                    line,
+                    address,
+                    ..
+                } = event
+            {
+                let index = match pane {
+                    ExplainPane::Before => &self.reviewed.before,
+                    ExplainPane::Current => &self.reviewed.current,
+                };
+                if let Some(symbol) = index.symbol_by_address(&address) {
+                    explain::activate_explain_link(
+                        &mut state.expanded,
+                        &mut self.panes,
+                        pane,
+                        CursorInfo {
+                            query: symbol.name.clone(),
+                            from_file: symbol.path.clone(),
+                            best: Some(symbol.clone()),
+                            alternatives: Vec::new(),
+                            enclosing: None,
+                            pending_index: false,
+                        },
+                    );
+                    let target = symbol.path.clone();
+                    self.go_to(path, pane, &target, line, None);
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+    }
+
+    fn sync_document(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        source: &composer::Source<'_>,
+        parsed: &Arc<crate::diff::ParsedDiff>,
+    ) {
+        if self.document != Some(id) {
+            self.park_review();
+            self.gutter = None;
+            self.code.geoms.clear();
+            self.code.deletion_marks.clear();
+            self.document = Some(id);
+            self.colors = None;
+            self.reviewed = Reviewed::default();
+            self.panes = explain::ExplainPanes::default();
+            self.interactions = inspection::Interactions::default();
+            self.jump = None;
+            self.job = None;
+            let (path, old_path) = (source.path, source.before);
+            if let Some(i) = self
+                .recent
+                .iter()
+                .position(|e| e.id == id && e.pull == self.pull)
+                && let Some(entry) = self.recent.remove(i)
+            {
+                self.reviewed = entry.reviewed;
+                self.colors = Some(entry.colors);
+            } else if crate::highlight::can_highlight(path)
+                || crate::highlight::can_highlight(old_path)
+            {
+                let (base, head) = (source.base.to_owned(), source.head.to_owned());
+                let old_path = old_path.to_owned();
+                let parsed = Arc::clone(parsed);
+                let path = path.to_owned();
+                self.job = Worker::start("review-document", ctx.clone(), move |cancel| {
+                    review_document(path, old_path, &base, &head, &parsed, cancel)
+                })
+                .ok();
+            }
+        }
+        if let Some(Ok((colors, reviewed))) = Worker::poll(&mut self.job) {
+            self.colors = Some(colors);
+            self.reviewed = reviewed;
+        }
+    }
+
+    fn finish(
+        &mut self,
+        ui: &mut egui::Ui,
+        center: &Center,
+        mode: DiffMode,
+        divider: Option<egui::Rect>,
+        track: Option<egui::Rect>,
+    ) {
+        if let (Some(rect), Some(track)) = (divider, track) {
+            let response = ui
+                .interact(
+                    rect,
+                    ui.scope_id().with("patch-divider"),
+                    egui::Sense::click_and_drag(),
+                )
+                .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+            if response.double_clicked() {
+                self.ratio = None;
+            } else if response.dragged()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                self.ratio = Some(super::dragged_split_ratio(
+                    track.left(),
+                    track.width(),
+                    pos.x,
+                ));
+            }
+        }
+        if (std::mem::take(&mut self.code.copy_menu)
+            || !ui.ctx().egui_wants_keyboard_input()
+                && ui.input(|i| i.events.contains(&egui::Event::Copy)))
+            && let Some(sel) = self.code.selection
+        {
+            let lines = super::selection::center_lines(center, mode, sel.side);
+            let refs = lines.iter().map(String::as_str).collect::<Vec<_>>();
+            ui.ctx()
+                .copy_text(super::selection::range_text(&refs, sel.anchor, sel.head));
+        }
+    }
+}
+
+// Use only the supplied fragments. Padding up to a remote hunk's line number
+// could allocate an entire file for a two-line patch.
+fn review_document(
+    path: String,
+    old_path: String,
+    base: &str,
+    head: &str,
+    parsed: &crate::diff::ParsedDiff,
+    cancel: &AtomicBool,
+) -> (FileHighlights, Reviewed) {
+    let side = |old: bool, path: &str, index: &mut SymbolIndex| {
+        let mut source = String::new();
+        let mut numbers: Vec<u32> = Vec::new();
+        let mut lines = Vec::new();
+        // A missing region may close a comment or string opened in an earlier hunk.
+        let flush = |source: &mut String, lines: &mut Vec<_>| {
+            let fragment = crate::highlight::highlight_source(path, source)?;
+            lines.extend(fragment.lines);
+            source.clear();
+            Some(())
+        };
+        for line in &parsed.lines {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            if let Some(number) = if old { line.old_no } else { line.new_no } {
+                if numbers
+                    .last()
+                    .is_some_and(|n| n.checked_add(1) != Some(number))
+                {
+                    flush(&mut source, &mut lines)?;
+                }
+                numbers.push(number);
+                source.push_str(&line.text);
+                source.push('\n');
+            }
+        }
+        if source.is_empty() || cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Only a full, contiguous side has source coordinates suitable for Explain.
+        if numbers.first() == Some(&1) && lines.is_empty() {
+            *index =
+                SymbolIndex::reviewed_file(path, &source, if old { base } else { head }, cancel);
+        }
+        flush(&mut source, &mut lines)?;
+        Some(Arc::new(crate::highlight::Highlighted {
+            lines,
+            source_lines: Some(numbers),
+        }))
+    };
+    let mut reviewed = Reviewed {
+        old_path,
+        ..Default::default()
+    };
+    let colors = FileHighlights {
+        new_side: side(false, &path, Arc::make_mut(&mut reviewed.current)),
+        old_side: side(true, &reviewed.old_path, &mut reviewed.before),
+        path,
+    };
+    (colors, reviewed)
+}
+
+#[test]
+fn remote_patch_colors_use_original_numbers_on_both_sides() {
+    let parsed =
+        crate::diff::parse_unified("@@ -200000,1 +300000,1 @@\n-fn before() {}\n+fn after() {}");
+    let (colors, _) = review_document(
+        "code.rs".into(),
+        "code.rs".into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    for (side, n) in [(colors.old_side, 200_000), (colors.new_side, 300_000)] {
+        assert_eq!(side.as_ref().unwrap().lines.len(), 1);
+        assert!(
+            super::line_tokens(side.as_deref(), Some(n))
+                .iter()
+                .any(|t| t.kind == crate::highlight::TokenKind::Keyword)
+        );
+        assert_eq!(super::line_tokens(side.as_deref(), Some(1)), []);
+    }
+}
+
+#[test]
+fn pr_explain_inspects_both_sides_of_a_renamed_file() {
+    let ctx = egui::Context::default();
+    let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-fn earlier() {}\n+fn later() {}");
+    let (colors, reviewed) = review_document(
+        "current.rs".into(),
+        "original.rs".into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    let center = Center::diff("current.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        split: true,
+        document: Some(center.id()),
+        reviewed,
+        colors: Some(colors),
+        ..Default::default()
+    };
+    let frame = |viewer: &mut PatchState, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                viewer.show(ui, &center, Some(0), Some("original.rs"), "abc", "def");
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    frame(&mut viewer, vec![]);
+    for side in [0, 1] {
+        let row = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.side == side && g.line_no == Some(1))
+            .unwrap();
+        let pos = row.origin + egui::vec2(36., 6.);
+        frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+    }
+    viewer.split = false;
+    viewer.jump = Some(Jump::definition(ExplainPane::Before, 1));
+    frame(&mut viewer, vec![]);
+    assert!(viewer.split, "a deleted line requires the before pane");
+    let before = viewer.panes.before.as_ref().unwrap().best.as_ref().unwrap();
+    let current = viewer
+        .panes
+        .current
+        .as_ref()
+        .unwrap()
+        .best
+        .as_ref()
+        .unwrap();
+    assert_eq!((&*before.name, &*before.path), ("earlier", "original.rs"));
+    assert_eq!((&*current.name, &*current.path), ("later", "current.rs"));
+}
+
+#[test]
+fn pr_hover_offers_call_paths_and_references() {
+    let ctx = egui::Context::default();
+    let parsed = crate::diff::parse_unified(
+        "@@ -0,0 +1,2 @@\n+fn helper(value: i32) -> i32 { value }\n+fn caller() { helper(1); }",
+    );
+    let (colors, reviewed) = review_document(
+        "lib.rs".into(),
+        "lib.rs".into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        document: Some(center.id()),
+        reviewed,
+        colors: Some(colors),
+        ..Default::default()
+    };
+    let frame = |viewer: &mut PatchState, events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                viewer.show(ui, &center, Some(0), None, "abc", "def");
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.text().to_owned(),
+                    t.visual_bounding_rect().center(),
+                )),
+                _ => None,
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+    };
+    frame(&mut viewer, vec![]);
+    let row = viewer
+        .code
+        .geoms
+        .iter()
+        .find(|g| g.line_no == Some(1))
+        .unwrap();
+    let pos = row.origin + egui::vec2(36., 6.);
+    let value = row.origin
+        + row
+            .galley
+            .pos_from_cursor(egui::text::CCursor::new(12))
+            .center()
+            .to_vec2();
+    frame(&mut viewer, vec![egui::Event::PointerMoved(value)]);
+    let variable = frame(&mut viewer, vec![]);
+    assert!(variable.contains_key("References"));
+    assert!(!variable.contains_key("Call path to here"));
+    assert_eq!(viewer.interactions.marks(&viewer.reviewed).len(), 2);
+    frame(&mut viewer, vec![egui::Event::PointerGone]);
+    frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+    let labels = frame(&mut viewer, vec![]);
+    assert!(labels.contains_key("Call path to here"), "{labels:?}");
+    assert!(labels.contains_key("References"));
+    let click = |viewer: &mut PatchState, pos, button| {
+        for pressed in [true, false] {
+            frame(
+                viewer,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+    };
+    for label in ["Call path to here", "References"] {
+        click(&mut viewer, labels[label], egui::PointerButton::Primary);
+        if label == "References" {
+            assert!(viewer.panes.current_refs.is_some());
+        } else {
+            assert!(viewer.panes.current_path.is_some());
+        }
+    }
+    frame(&mut viewer, vec![egui::Event::PointerGone]);
+    click(&mut viewer, value, egui::PointerButton::Secondary);
+    let menu = frame(&mut viewer, vec![]);
+    assert!(menu.contains_key("Keep highlight"), "{menu:?}");
+}
+
+#[test]
+fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
+    let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-fn f() { go(); go(); }\n+fn f() {}");
+    let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        document: Some(center.id()),
+        ..Default::default()
+    };
+    let event = ExplainEvent::OpenReference {
+        pane: ExplainPane::Before,
+        path: "lib.rs".into(),
+        line: 1,
+        name: "go".into(),
+        start: 15,
+        end: 17,
+    };
+    assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default(), "lib.rs"));
+    egui::Context::default()
+        .run_ui(egui::RawInput::default(), |ui| {
+            viewer.show(ui, &center, None, None, "abc", "def");
+        })
+        .textures_delta
+        .clear();
+    assert!(viewer.split);
+    let selected = viewer.code.selection.unwrap();
+    assert_eq!(
+        (selected.side, selected.anchor.col, selected.head.col),
+        (0, 15, 17)
+    );
+}
+
+#[test]
+fn pr_gutter_opens_the_shared_review_composer() {
+    let parsed = crate::diff::parse_unified("@@ -1,2 +1,2 @@\n-one\n-two\n+three\n+four");
+    let center = Center::diff("new.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let ctx = egui::Context::default();
+    let mut viewer = PatchState {
+        split: true,
+        ..Default::default()
+    };
+    let frame = |viewer: &mut PatchState, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1100., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                viewer.show(ui, &center, Some(0), Some("old.rs"), "abc", "def");
+            },
+        );
+        out.textures_delta.clear();
+        out.shapes.iter().any(
+            |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Ask question")),
+        )
+    };
+    frame(&mut viewer, vec![]);
+    let point = |line| {
+        let g = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.side == 0 && g.line_no == Some(line))
+            .unwrap();
+        egui::pos2(g.rect.left() + 12., g.rect.center().y)
+    };
+    let (start, end) = (point(1), point(2));
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut viewer, vec![egui::Event::PointerMoved(start)]);
+    frame(&mut viewer, vec![press(start, true)]);
+    frame(&mut viewer, vec![egui::Event::PointerMoved(end)]);
+    frame(&mut viewer, vec![press(end, false)]);
+    assert!(
+        frame(&mut viewer, vec![]),
+        "the PR gutter should open Ask question"
+    );
+    let draft = viewer
+        .books
+        .values()
+        .next()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap();
+    assert_eq!((draft.start_line, draft.end_line), (1, 2));
+    assert_eq!(
+        draft.address,
+        crate::symbols::line_note_address(Some("abc"), "old.rs", 1, 2)
+    );
+    viewer.clear_document();
+    assert!(frame(&mut viewer, vec![]));
+}
+
+#[test]
+fn review_file_preserves_split_preference_and_routes_external_references() {
+    let mut viewer = PatchState {
+        split: true,
+        ..Default::default()
+    };
+    viewer.file_mode();
+    assert_eq!(viewer.mode(), DiffMode::Unified);
+    let event = ExplainEvent::OpenReference {
+        pane: ExplainPane::Current,
+        path: "other.rs".into(),
+        line: 7,
+        name: "test".into(),
+        start: 3,
+        end: 7,
+    };
+    assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default(), "main.rs"));
+    assert_eq!(viewer.destination.as_ref().unwrap().path, "other.rs");
+    viewer.diff_mode();
+    assert_eq!(viewer.mode(), DiffMode::Split);
+}

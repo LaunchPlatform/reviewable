@@ -1,4 +1,4 @@
-//! Render sample Markdown without loading external resources.
+//! Parse on the request worker. Remote HTML and images never load external resources.
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 #[derive(Default)]

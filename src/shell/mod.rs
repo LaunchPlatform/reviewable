@@ -15,6 +15,7 @@ pub(crate) use history::ViewKind;
 pub(crate) use history::ViewSnapshot;
 pub(crate) use history::history_label;
 pub(crate) use history::tab_label;
+pub(crate) use history::{PullFile, PullVisit};
 pub(crate) use notes::ComposerMode;
 pub(crate) use notes::DraftSource;
 pub(crate) use notes::LineOrigin;
@@ -148,6 +149,7 @@ mod tests {
 
     fn place(path: &str, line: u32) -> ViewSnapshot {
         ViewSnapshot {
+            pull: None,
             endpoints: None,
             reference: None,
             path: path.to_owned(),

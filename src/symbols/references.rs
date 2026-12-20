@@ -284,8 +284,10 @@ impl SymbolIndex {
             if self.highlights.contains_key(&file.path) {
                 continue;
             }
-            let painted = highlight_source(&file.path, &file.source)
-                .unwrap_or(Highlighted { lines: Vec::new() });
+            let painted = highlight_source(&file.path, &file.source).unwrap_or(Highlighted {
+                lines: Vec::new(),
+                source_lines: None,
+            });
             fresh.push((file.path.clone(), painted));
         }
         for (path, painted) in fresh {

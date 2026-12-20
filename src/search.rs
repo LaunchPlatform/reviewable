@@ -1,4 +1,4 @@
-//! Project-wide text search over the working tree on disk.
+//! Project search over the working tree or an immutable review snapshot.
 //!
 //! Walks the repository root (skipping VCS and common build directories,
 //! symlinks, binary files, and oversized files), supports case sensitivity,
@@ -218,6 +218,53 @@ where
     }
 
     candidates.sort_by(|left, right| left.rel.cmp(&right.rel));
+    let mut outcome = scan(
+        candidates.iter().map(|c| (c.rel.as_str(), c.abs.as_path())),
+        query,
+        cancel,
+        report,
+        read_searchable_text,
+    );
+    if let SearchOutcome::Ready(results) = &mut outcome {
+        results.truncated |= truncated;
+    }
+    outcome
+}
+
+pub(crate) fn search_review(
+    sources: &std::collections::BTreeMap<String, String>,
+    query: &SearchQuery,
+    cancel: &AtomicBool,
+    report: impl FnMut(SearchProgress),
+) -> SearchOutcome {
+    if query.text.is_empty() {
+        return SearchOutcome::Ready(ProjectSearchResults::default());
+    }
+    let filters = PathFilters::parse(&query.include, &query.exclude);
+    let mut candidates = Vec::new();
+    for (path, source) in sources {
+        if cancel.load(Ordering::Relaxed) {
+            return SearchOutcome::Cancelled;
+        }
+        if filters.matches_file(path)
+            && !path
+                .match_indices('/')
+                .any(|(i, _)| filters.excludes_dir(&path[..i]))
+        {
+            candidates.push((path.as_str(), source.as_str()));
+        }
+    }
+    scan(candidates.into_iter(), query, cancel, report, Some)
+}
+
+fn scan<'a, T, S: AsRef<str>>(
+    candidates: impl ExactSizeIterator<Item = (&'a str, T)>,
+    query: &SearchQuery,
+    cancel: &AtomicBool,
+    mut report: impl FnMut(SearchProgress),
+    read: impl Fn(T) -> Option<S>,
+) -> SearchOutcome {
+    let mut truncated = false;
     let total = candidates.len();
     let matcher = LineMatcher::new(&query.text, query.case, query.word);
 
@@ -233,19 +280,19 @@ where
     let mut files_scanned = 0usize;
     let mut last_report = Instant::now();
 
-    for candidate in &candidates {
+    for (path, candidate) in candidates {
         if cancel.load(Ordering::Relaxed) {
             return SearchOutcome::Cancelled;
         }
         files_scanned += 1;
 
-        if let Some(text) = read_searchable_text(&candidate.abs) {
+        if let Some(text) = read(candidate) {
             let remaining = MAX_MATCHES.saturating_sub(total_matches);
-            let (file_matches, hit_cap) = matcher.search_text(&text, remaining);
+            let (file_matches, hit_cap) = matcher.search_text(text.as_ref(), remaining);
             if !file_matches.is_empty() {
                 total_matches += file_matches.len();
                 files.push(FileSearchResults {
-                    path: candidate.rel.clone(),
+                    path: path.to_owned(),
                     matches: file_matches,
                 });
             }

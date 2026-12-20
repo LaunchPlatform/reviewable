@@ -120,9 +120,10 @@ fn restore_target_for(
     let scroll_to = (force_scroll && view.line > 0).then_some(view.line);
     let highlight_only = (scroll_to.is_none() && view.line > 0).then_some(view.line);
     match view.kind {
-        crate::shell::ViewKind::None | crate::shell::ViewKind::Internal(_) => {
-            super::app::RestoreTarget::None
-        }
+        crate::shell::ViewKind::None
+        | crate::shell::ViewKind::Internal(_)
+        | crate::shell::ViewKind::PullDiff(_)
+        | crate::shell::ViewKind::PullCommits(_) => super::app::RestoreTarget::None,
         crate::shell::ViewKind::Diff => {
             if let Some(line) = scroll_to {
                 match jump_load(JumpSource::Diff, &view.path, line, &view.name) {
@@ -205,6 +206,7 @@ impl super::ReviewApp {
             )
         };
         crate::shell::ViewSnapshot {
+            pull: None,
             endpoints,
             reference,
             path,
@@ -228,10 +230,7 @@ impl super::ReviewApp {
     }
 
     pub(super) fn internal_page(&self) -> Option<crate::shell::InternalPage> {
-        match self.tabs.active().view.kind {
-            crate::shell::ViewKind::Internal(page) => Some(page),
-            _ => None,
-        }
+        self.tabs.active().view.kind.workspace()
     }
 
     pub(super) fn sync_tab(&mut self) {
@@ -448,9 +447,7 @@ impl super::ReviewApp {
         target: TabTarget,
         jump_span: Option<(usize, usize)>,
     ) {
-        if matches!(dest.kind, crate::shell::ViewKind::Internal(_))
-            && self.pending_tabs_rollback.is_some()
-        {
+        if dest.kind.workspace().is_some() && self.pending_tabs_rollback.is_some() {
             self.cancel_view_load();
         }
         self.sync_tab();
@@ -505,7 +502,8 @@ impl super::ReviewApp {
             hunk_index: view.hunk_index,
             selection,
         };
-        if let crate::shell::ViewKind::Internal(page) = view.kind {
+        if let Some(page) = view.kind.workspace() {
+            self.pulls.detach();
             if page == crate::shell::InternalPage::Cli {
                 self.restore_cli_page();
             }
@@ -1129,6 +1127,28 @@ mod tests {
         assert_eq!(app.tabs.tabs().len(), 2);
         app.close_tab(app.tabs.active_index());
         assert_eq!(app.internal_page(), Some(GitHub));
+    }
+
+    #[test]
+    fn pull_request_pages_restore_by_number_and_close_without_a_checkout() {
+        use super::TabTarget;
+        use crate::shell::InternalPage::PullRequest;
+        use crate::ui::Cmd;
+        let mut app = crate::ui::ReviewApp::new(None);
+        app.apply(Cmd::OpenPage(PullRequest(11), TabTarget::Current));
+        app.apply(Cmd::OpenPage(PullRequest(21), TabTarget::Current));
+        app.apply(Cmd::Back);
+        assert_eq!(app.internal_page(), Some(PullRequest(11)));
+        assert_eq!(app.tabs.active().view.address, "reviewable://pull/11");
+        app.apply(Cmd::Forward);
+        assert_eq!(
+            crate::shell::tab_label(&app.tabs.active().view),
+            "Pull request #21"
+        );
+        app.apply(Cmd::OpenPage(PullRequest(22), TabTarget::NewTab));
+        assert_eq!(app.tabs.tabs().len(), 2);
+        app.close_tab(1);
+        assert_eq!(app.internal_page(), Some(PullRequest(21)));
     }
 
     #[test]
