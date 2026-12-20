@@ -13,6 +13,7 @@ use super::nav::NavKey;
 use super::worker::Worker;
 use super::{Center, DiffOrigin};
 use crate::git::ChangedFile;
+use crate::github::MergeMethod;
 use github::{Details, Failure, Request, Response};
 use markdown::Markdown;
 use std::collections::{HashMap, HashSet};
@@ -116,6 +117,8 @@ pub(super) enum Event {
     Step(NavKey),
     Hunk(usize),
     Tab(Tab),
+    ChooseMethod(MergeMethod),
+    AutoDelete(bool),
     Confirm,
     Cancel,
     Merge,
@@ -123,6 +126,18 @@ pub(super) enum Event {
     Edit(String),
     Comment,
     Close,
+}
+
+#[derive(Default)]
+struct MergeChoice {
+    method: Option<MergeMethod>,
+    delete: Option<bool>,
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct MergeDefaults {
+    delete: bool,
+    local: bool,
 }
 
 #[derive(Default)]
@@ -153,6 +168,8 @@ pub(super) struct State {
     error: Option<Failure>,
     writing: bool,
     confirm: bool,
+    defaults: MergeDefaults,
+    choices: HashMap<u64, MergeChoice>,
     repositories: Option<Arc<crate::github::Repositories>>,
     draft: String,
     drafts: HashMap<u64, String>,
@@ -509,13 +526,17 @@ impl State {
                         .into(),
                 ));
             }
-            Ok(Response::Merged) => {
+            Ok(Response::Merged(warning)) => {
                 if let Some(i) = self.selected {
                     self.list[i].status = PullStatus::Merged;
                     self.start(ctx, self.details_request(i));
+                    if let Some(msg) = warning {
+                        self.error = Some(Failure::Message(msg.into()));
+                    }
                 }
             }
-            Ok(Response::BranchDeleted) => {
+            Ok(Response::BranchDeleted(warning)) => {
+                self.error = warning.map(|msg| Failure::Message(msg.into()));
                 if let Some(details) = &mut self.details {
                     details.deletable = None;
                 }
@@ -535,7 +556,14 @@ impl State {
         if prior.number != pull.number {
             return;
         }
-        if prior.status != pull.status || prior.branch != pull.branch {
+        if prior.status != pull.status
+            || prior.branch != pull.branch
+            || self.details.as_ref().is_some_and(|old| {
+                old.methods != details.methods
+                    || old.source != details.source
+                    || old.deletable != details.deletable
+            })
+        {
             self.confirm = false;
         }
         if prior.head != pull.head || prior.base_oid != pull.base_oid || prior.base != pull.base {
@@ -803,14 +831,65 @@ impl State {
         self.start(ctx, Request::List(root.to_owned()));
     }
 
-    fn delete_branch(&mut self, ctx: &egui::Context) {
+    pub(super) fn sync_merge_settings(&mut self, settings: &crate::settings::UserSettings) {
+        let defaults = MergeDefaults {
+            delete: settings.delete_branch_after_merge,
+            local: settings.delete_local_branch,
+        };
+        if self.defaults != defaults {
+            self.confirm = false;
+            self.defaults = defaults;
+        }
+    }
+
+    fn merge_method(&self, p: &Pull, d: &Details) -> Option<MergeMethod> {
+        self.choices
+            .get(&p.number)
+            .and_then(|choice| choice.method)
+            .filter(|method| d.methods.contains(method))
+            .or_else(|| d.methods.first().copied())
+    }
+
+    fn auto_delete(&self, p: &Pull, d: &Details) -> bool {
+        d.source.is_some()
+            && self
+                .choices
+                .get(&p.number)
+                .and_then(|choice| choice.delete)
+                .unwrap_or(self.defaults.delete)
+    }
+
+    fn cleanup(&self, branch: github::Branch, root: &Path) -> github::Cleanup {
+        github::Cleanup {
+            branch,
+            local: self.defaults.local.then(|| root.to_owned()),
+        }
+    }
+
+    fn merge(&mut self, ctx: &egui::Context, root: &Path) {
+        if std::mem::take(&mut self.confirm)
+            && let Some(p) = self.current().filter(|p| p.status == PullStatus::Open)
+            && let Some(d) = self.details.as_ref().filter(|d| !d.conflict)
+            && let Some(method) = self.merge_method(p, d)
+        {
+            let cleanup = d
+                .source
+                .as_ref()
+                .filter(|_| self.auto_delete(p, d))
+                .map(|branch| self.cleanup(branch.clone(), root));
+            let revision = github::Revision::new(p, method, cleanup);
+            self.start(ctx, Request::Merge(self.repo.clone(), revision));
+        }
+    }
+
+    fn delete_branch(&mut self, ctx: &egui::Context, root: &Path) {
         if std::mem::take(&mut self.confirm)
             && let Some(p) = self.current().filter(|p| p.status == PullStatus::Merged)
             && let Some(branch) = self.details.as_ref().and_then(|d| d.deletable.clone())
         {
             self.start(
                 ctx,
-                Request::DeleteBranch(self.repo.clone(), p.number, branch),
+                Request::DeleteBranch(self.repo.clone(), p.number, self.cleanup(branch, root)),
             );
         }
     }
@@ -870,17 +949,21 @@ impl State {
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = true,
             Event::Cancel => self.confirm = false,
-            Event::DeleteBranch => self.delete_branch(ctx),
-            Event::Merge if self.confirm => {
-                self.confirm = false;
-                if let Some(p) = self.current()
-                    && p.status == PullStatus::Open
-                    && self.details.as_ref().is_some_and(|d| !d.conflict)
-                {
-                    self.start(ctx, Request::Merge(self.repo.clone(), p.into()));
+            Event::DeleteBranch => self.delete_branch(ctx, root),
+            Event::ChooseMethod(method) => {
+                if let Some(n) = self.number() {
+                    self.confirm = false;
+                    self.choices.entry(n).or_default().method = Some(method);
                 }
             }
-            Event::LeaveReview | Event::Merge | Event::Connect | Event::Back | Event::Settings => {}
+            Event::AutoDelete(delete) => {
+                if let Some(n) = self.number() {
+                    self.confirm = false;
+                    self.choices.entry(n).or_default().delete = Some(delete);
+                }
+            }
+            Event::Merge => self.merge(ctx, root),
+            Event::LeaveReview | Event::Connect | Event::Back | Event::Settings => {}
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
@@ -1012,6 +1095,12 @@ impl State {
             }],
             selected: Some(0),
             details: Some(Box::new(Details {
+                methods: vec![MergeMethod::Merge, MergeMethod::Squash, MergeMethod::Rebase],
+                source: Some(github::Branch {
+                    repository_id: "fixture".into(),
+                    name: "diff-shortcuts".into(),
+                    head: "807a981".into(),
+                }),
                 body: Markdown::parse(
                     "## Summary\nMove between changes without leaving the keyboard. The new shortcuts follow the same file order as the changed files pane.\n\n### What changed\n- Use `J` and `K` to move between hunks.\n- Continue into the next file at the last hunk.\n- Keep the active hunk visible in the minimap.\n\n### Testing\n- [x] Unit tests pass locally\n- [x] Checked unified and split diffs",
                 ),
@@ -1503,7 +1592,7 @@ mod tests {
             std::sync::Arc::default(),
             rx,
         ));
-        assert!(tx.send(Ok(super::Response::Merged)).is_ok());
+        assert!(tx.send(Ok(super::Response::Merged(None))).is_ok());
         state.poll(&ctx, &[]);
         assert_eq!(state.number(), Some(248));
         assert!(state.current().unwrap().status == super::PullStatus::Merged);
@@ -1546,7 +1635,7 @@ mod tests {
         state.worker = Some(super::Worker::fixture(Arc::clone(&flag), rx));
         state.handle(Event::Close, &egui::Context::default(), Path::new("."));
         assert!(flag.load(Ordering::Relaxed));
-        assert!(tx.send(Ok(super::Response::Merged)).is_err());
+        assert!(tx.send(Ok(super::Response::Merged(None))).is_err());
         assert!(!state.visible());
     }
 }

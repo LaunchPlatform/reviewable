@@ -36,7 +36,9 @@ Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a
 
 In Zen, Tab switches between PRs and the selected PR’s commits. J/K move through either list. In commits, press V to anchor a range, move to the other endpoint, then press L to open the comparison. In a diff, J/K move between highlighted hunks, Tab switches layouts and H returns to the list.
 
-**Comment on GitHub** posts to the PR. **Merge pull request** asks for confirmation and checks the reviewed head SHA. After merging, the review stays open and the PR disappears from the open list. **Delete branch** asks for confirmation before removing the source branch on GitHub. It is available for unchanged branches in the same repository when you have write access, excluding the base branch, default branch and branches with open PRs.
+**Comment on GitHub** posts to the PR. Use the arrow beside **Merge pull request** to choose among the repository’s allowed merge methods. Reviewable asks for confirmation and checks the reviewed head SHA. Select **Delete source branch after merge** to request cleanup as part of that confirmation. After merging, the review stays open and the PR disappears from the open list. **Delete branch** asks for confirmation before removing the source branch on GitHub. It is available for unchanged branches in the same repository when you have write access, excluding the base branch, default branch and branches with open PRs.
+
+Under **Settings → Pull requests**, you can check the cleanup box by default and separately opt into deleting the matching local branch. Both settings start off. Local cleanup requires a confirmed remote deletion, a merged PR, and an unchanged local branch that is not checked out in any worktree.
 
 ## Coming soon
 

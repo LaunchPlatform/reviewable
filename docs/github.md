@@ -46,7 +46,11 @@ Repeat on Windows, macOS, and Linux with a test account. Start signed out, cance
 
 Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting conversation comments requires **Pull requests** write access. Confirmed merges and branch deletions require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
 
-After a merge, **Delete branch** removes only the remote source branch. Reviewable checks that it belongs to this repository, is neither the base nor the default branch, and has no open PRs using it as a source or target. After confirmation it repeats these checks and asks GitHub to delete the branch only if it still points to the merged head SHA.
+The merge menu lists the methods enabled by the repository (merge commit, squash, or rebase). The confirmation shows the method and any requested cleanup. **Delete source branch after merge** applies to this merge in Reviewable. Use **Settings → Pull requests** to select it by default.
+
+After a merge, **Delete branch** also lets you request cleanup manually. Reviewable checks that it belongs to this repository, is neither the base nor the default branch, and has no open PRs using it as a source or target. After confirmation it repeats these checks and asks GitHub to delete the branch only if it still points to the merged head SHA.
+
+The separate local deletion preference applies to both automatic and manual cleanup. Both preferences default to off. After GitHub accepts the deletion, Reviewable queries the exact remote ref and verifies the merged PR again. It only removes a same-named local branch at the reviewed SHA in the matching repository. Branches checked out in any worktree are kept. A cleanup failure leaves the merge in place.
 
 The list shows up to 100 open PRs and 100 commits per PR. Merging removes the PR from the list and keeps its review page open for branch cleanup. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts. GitHub returns at most 300 files for a commit comparison.
 

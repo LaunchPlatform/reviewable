@@ -92,6 +92,10 @@ pub(crate) struct PrAuthor {
 /// Preferences written to `settings.json`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct UserSettings {
+    #[serde(default)]
+    pub(crate) delete_branch_after_merge: bool,
+    #[serde(default)]
+    pub(crate) delete_local_branch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) trusted_pr_authors: Vec<PrAuthor>,
     #[serde(default)]
@@ -128,6 +132,8 @@ impl Default for UserSettings {
     fn default() -> Self {
         Self {
             trusted_pr_authors: Vec::new(),
+            delete_branch_after_merge: false,
+            delete_local_branch: false,
             theme: ThemeChoice::Dark,
             interface_size: DEFAULT_INTERFACE_SIZE,
             code_size: DEFAULT_CODE_SIZE,
@@ -616,6 +622,7 @@ mod tests {
         let settings = parse_settings(r#"{"theme":"light","zen_hud":"hidden"}"#).expect("partial");
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.zen_hud, ZenHud::Hidden);
+        assert!(!settings.delete_branch_after_merge && !settings.delete_local_branch);
         assert_eq!(
             settings.interface_size,
             UserSettings::default().interface_size
@@ -674,6 +681,8 @@ mod tests {
             code_size: 16.5,
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
+            delete_branch_after_merge: true,
+            delete_local_branch: true,
             ..UserSettings::default()
         };
         settings.normalize();

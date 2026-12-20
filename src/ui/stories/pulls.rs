@@ -27,6 +27,23 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Squash with branch cleanup",
+            make: || {
+                let mut state = State::sample();
+                state.sync_merge_settings(&crate::settings::UserSettings {
+                    delete_branch_after_merge: true,
+                    delete_local_branch: true,
+                    ..Default::default()
+                });
+                state.preview(
+                    Event::ChooseMethod(crate::github::MergeMethod::Squash),
+                    &egui::Context::default(),
+                );
+                Box::new(Fixture(state, Layout::Page))
+            },
+        },
+        Story {
+            group: "Pull requests",
             name: "Merged pull request",
             make: || Box::new(Fixture(State::merged_sample(), Layout::Workspace)),
         },

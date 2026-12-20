@@ -20,6 +20,8 @@ pub(in crate::ui) enum SettingsEvent {
     InterfaceFont(String),
     CodeFont(String),
     ZenHud(ZenHud),
+    DeleteBranchAfterMerge(bool),
+    DeleteLocalBranch(bool),
     RevokeAuthor(usize),
     RestoreDefaults,
 }
@@ -111,6 +113,34 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
         egui::RichText::new("J, K, and the other Zen keys keep working when the map is hidden.")
             .weak(),
     );
+    ui.separator();
+    section(
+        ui,
+        "git-merge",
+        "Pull requests",
+        "You can change this choice before each merge.",
+    );
+    let mut delete = props.settings.delete_branch_after_merge;
+    if ui
+        .checkbox(
+            &mut delete,
+            "Delete the source branch after merging by default",
+        )
+        .changed()
+    {
+        events.push(SettingsEvent::DeleteBranchAfterMerge(delete));
+    }
+    let mut local = props.settings.delete_local_branch;
+    if ui
+        .checkbox(
+            &mut local,
+            "Also delete the local branch after GitHub confirms deletion",
+        )
+        .changed()
+    {
+        events.push(SettingsEvent::DeleteLocalBranch(local));
+    }
+    ui.weak("Applies to automatic and manual deletion. Changed branches and branches checked out in any worktree are kept.");
     ui.separator();
     section(
         ui,
