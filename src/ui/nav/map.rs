@@ -75,8 +75,30 @@ struct Palette {
 }
 
 impl Palette {
-    fn new(opacity: f32) -> Self {
+    fn new(ui: &egui::Ui, opacity: f32) -> Self {
         let a = opacity.clamp(0.0, 1.0);
+        if !ui.visuals().dark_mode {
+            return Self {
+                opacity: a,
+                node_bg: rgba(244, 248, 255, 251. * a),
+                node_border: rgba(134, 154, 185, 235. * a),
+                wheel_bg: rgba(255, 255, 255, 253. * a),
+                wheel_border: rgba(42, 95, 176, 240. * a),
+                reticle_bg: rgba(197, 222, 255, 180. * a),
+                reticle_line: rgba(59, 116, 194, 200. * a),
+                stack_bg: rgba(228, 237, 250, 249. * a),
+                stack_border: rgba(95, 126, 168, 230. * a),
+                accent: rgba(16, 76, 158, 255. * a),
+                text_strong: rgba(19, 34, 56, 255. * a),
+                text_muted: rgba(61, 78, 103, 255. * a),
+                keycap_bg: rgba(225, 236, 253, 255. * a),
+                keycap_border: rgba(119, 146, 183, 235. * a),
+                visual_bg: rgba(255, 240, 200, 250. * a),
+                visual_border: rgba(165, 98, 11, 235. * a),
+                connector: rgba(77, 103, 142, 200. * a),
+                shadow: rgba(23, 47, 81, 48. * a),
+            };
+        }
         Self {
             opacity: a,
             node_bg: rgba(20, 25, 34, 232.0 * a),
@@ -99,14 +121,19 @@ impl Palette {
         }
     }
 
+    // Recessed light cards need an opaque enough backing to hide the code below.
+    fn backing(ui: &egui::Ui, color: egui::Color32, fade: f32) -> egui::Color32 {
+        let amount = if ui.visuals().dark_mode {
+            fade
+        } else {
+            1. - (1. - fade.clamp(0., 1.)).powi(4)
+        };
+        Self::faded(color, amount)
+    }
+
     fn faded(color: egui::Color32, factor: f32) -> egui::Color32 {
-        let scale = factor.clamp(0.0, 1.0);
-        egui::Color32::from_rgba_unmultiplied(
-            color.r(),
-            color.g(),
-            color.b(),
-            clamped_u8(f32::from(color.a()) * scale),
-        )
+        // Color32 already stores premultiplied channels.
+        color.gamma_multiply(factor.clamp(0., 1.))
     }
 }
 
@@ -117,7 +144,7 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, model: &NavMapModel<'_>) -> NavMapR
     if model.opacity <= 0.001 {
         return report;
     }
-    let palette = Palette::new(model.opacity);
+    let palette = Palette::new(ui, model.opacity);
     let area_id = ui.make_persistent_id("floating-nav-map");
     let hud_width = (model.anchor.width() - 24.0).clamp(MIN_HUD_WIDTH, MAX_HUD_WIDTH);
     let origin = egui::pos2(
@@ -301,7 +328,7 @@ fn paint_outside_k_j_keys(
     layout: &SpatialLayout,
     events: &mut Vec<NavMapEvent>,
 ) {
-    let key_palette = Palette::new(palette.opacity * level_crossfade(model.transition));
+    let key_palette = Palette::new(ui, palette.opacity * level_crossfade(model.transition));
     let cx = layout.animated_center.center().x;
     let stack_top_y = layout.animated_center.top() - layout.stack_extra;
 
@@ -372,7 +399,7 @@ fn paint_floating_axis_key(
         Palette::faded(palette.shadow, fade * 0.7),
     );
     let fill = lerp_color(
-        Palette::faded(palette.node_bg, fade),
+        Palette::backing(ui, palette.node_bg, fade),
         palette.accent,
         flash * 0.75,
     );
@@ -391,7 +418,7 @@ fn paint_floating_axis_key(
 
     let text_color = lerp_color(
         Palette::faded(palette.text_strong, fade),
-        rgba(12, 18, 28, 255.0 * palette.opacity),
+        palette.wheel_bg,
         flash,
     );
     painter.text(
@@ -553,7 +580,7 @@ fn paint_center_wheel_card(
     let z_motion = view_stack_motion(model.transition);
     let base_rect = layout.animated_center;
     let level_fade = level_crossfade(model.transition);
-    let z_palette = Palette::new(palette.opacity * level_fade);
+    let z_palette = Palette::new(ui, palette.opacity * level_fade);
     if let Some(stack) = &model.view_stack {
         paint_recessed_z_tabs(
             ui,
@@ -567,7 +594,7 @@ fn paint_center_wheel_card(
     }
 
     let (rect, front_alpha) = animated_front_card_frame(base_rect, z_motion);
-    let card_palette = Palette::new(palette.opacity * front_alpha);
+    let card_palette = Palette::new(ui, palette.opacity * front_alpha);
 
     let tab_flash = flash_strength(model.key_flash, NavKey::Tab)
         .max(flash_strength(model.key_flash, NavKey::ShiftTab));
@@ -949,12 +976,7 @@ fn paint_wheel_lip_fade(
         painter.rect_filled(
             top_strip,
             0.0,
-            rgba(
-                bg.r(),
-                bg.g(),
-                bg.b(),
-                top_peak * ratio * ratio * palette.opacity,
-            ),
+            Palette::faded(bg, top_peak * ratio * ratio / 255.),
         );
 
         let bottom_strip = egui::Rect::from_min_max(
@@ -967,12 +989,7 @@ fn paint_wheel_lip_fade(
         painter.rect_filled(
             bottom_strip,
             0.0,
-            rgba(
-                bg.r(),
-                bg.g(),
-                bg.b(),
-                bottom_peak * ratio * ratio * palette.opacity,
-            ),
+            Palette::faded(bg, bottom_peak * ratio * ratio / 255.),
         );
     }
 }
@@ -1161,7 +1178,7 @@ fn paint_z_tab_card(
     events: &mut Vec<NavMapEvent>,
 ) {
     let fill = lerp_color(
-        Palette::faded(palette.stack_bg, depth_fade),
+        Palette::backing(ui, palette.stack_bg, depth_fade),
         palette.wheel_bg,
         flash * 0.65,
     );
@@ -1322,7 +1339,7 @@ fn paint_right_child(
         );
         let (hint_rect, motion_alpha) =
             animated_right_child_rect(rest_hint, layout.center_rect, layout.level_anim);
-        let hint_palette = Palette::new(palette.opacity * motion_alpha);
+        let hint_palette = Palette::new(ui, palette.opacity * motion_alpha);
         if layout.animated_center.right() + 2.0 < hint_rect.left() {
             ui.painter().line_segment(
                 [
@@ -1484,7 +1501,7 @@ fn paint_node_pill<Id: std::hash::Hash + std::fmt::Debug>(
     props: &NodePillProps<'_, Id>,
 ) -> bool {
     let fill = lerp_color(
-        Palette::faded(props.palette.node_bg, props.fade),
+        Palette::backing(ui, props.palette.node_bg, props.fade),
         props.palette.wheel_bg,
         props.flash * 0.65,
     );
@@ -1588,7 +1605,7 @@ fn paint_keycap(
 ) -> f32 {
     let text_color = lerp_color(
         Palette::faded(palette.text_strong, fade),
-        rgba(12, 20, 32, 255.0 * palette.opacity),
+        palette.wheel_bg,
         flash,
     );
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::monospace(10.5), text_color);
@@ -1691,7 +1708,7 @@ fn rgba(r: u8, g: u8, b: u8, alpha: f32) -> egui::Color32 {
 fn lerp_color(from: egui::Color32, to: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |a: u8, b: u8| clamped_u8(f32::from(a) + (f32::from(b) - f32::from(a)) * t);
-    egui::Color32::from_rgba_unmultiplied(
+    egui::Color32::from_rgba_premultiplied(
         mix(from.r(), to.r()),
         mix(from.g(), to.g()),
         mix(from.b(), to.b()),

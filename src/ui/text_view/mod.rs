@@ -80,9 +80,14 @@ pub(super) use wrap::CodeWrap;
 pub(in crate::ui) use wrap::LineWrap;
 pub(in crate::ui) use wrap::wrap_scroll_offset;
 
-pub(super) const ROW_H: f32 = 18.0;
-pub(super) const GUTTER_W: f32 = 68.0;
-pub(super) const CODE_SIZE: f32 = 13.0;
+/// Default row height. Tests compare painted rows with this. The window uses
+/// [`crate::settings::UserSettings::row_height`].
+#[cfg(test)]
+pub(super) const CODE_SIZE: f32 = crate::settings::DEFAULT_CODE_SIZE;
+pub(super) const ROW_H: f32 = crate::settings::DEFAULT_ROW_HEIGHT;
+/// Default gutter width. Tests place text against this. The window uses
+/// [`crate::settings::UserSettings::gutter_width`].
+pub(super) const GUTTER_W: f32 = crate::settings::DEFAULT_GUTTER_WIDTH;
 pub(super) const SPLIT_GAP: f32 = 6.0;
 /// Gutter marks (`+`, `-`, the line number) start this far from the pane edge.
 const GUTTER_MARK_X: f32 = 4.0;
@@ -182,6 +187,7 @@ pub(super) struct PaintEnv<'a> {
     chrome: CenterChrome,
     line_wrap: LineWrap,
     wrap: wrap::WrapPlan,
+    metrics: crate::ui::appearance::CodeMetrics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -522,6 +528,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         chrome,
         line_wrap,
         wrap: wrap::WrapPlan::scroll(),
+        metrics: crate::ui::appearance::code_metrics(ui.ctx()),
     };
     paint_center_body(ui, session, paint_mode, hunk_at, hunk_index, cmds, &mut env)
 }

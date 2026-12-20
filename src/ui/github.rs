@@ -1,4 +1,5 @@
 //! Account page. Only display data reaches widgets.
+use super::kit::{icon, section_size};
 use crate::github::{Access, Error, Persistence};
 
 #[derive(Default)]
@@ -30,45 +31,10 @@ pub(super) enum Event {
 
 pub(super) fn show(ui: &mut egui::Ui, state: &View) -> Option<Event> {
     let mut event = None;
-    egui::ScrollArea::vertical()
-        .id_salt("account-page")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.add_space(36.);
-            ui.vertical_centered(|ui| {
-                let width = (ui.available_width() - 24.).clamp(1., 680.);
-                let layout = egui::Layout::top_down(egui::Align::Min);
-                ui.allocate_ui_with_layout(egui::vec2(width, 0.), layout, |ui| {
-                    ui.set_width(width);
-                    page_style(ui);
-                    header(ui);
-                    egui::Frame::group(ui.style())
-                        .inner_margin(if width < 420. { 14. } else { 26. })
-                        .corner_radius(10.)
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            account(ui, state, &mut event);
-                        });
-
-                    ui.add_space(20.);
-                });
-            });
-        });
+    super::kit::internal_page(ui, crate::shell::InternalPage::GitHub, |ui| {
+        account(ui, state, &mut event);
+    });
     event
-}
-
-fn page_style(ui: &mut egui::Ui) {
-    use egui::{FontId, TextStyle};
-    let style = ui.style_mut();
-    style.text_styles.extend([
-        (TextStyle::Body, FontId::proportional(17.)),
-        (TextStyle::Button, FontId::proportional(18.)),
-        (TextStyle::Heading, FontId::proportional(32.)),
-        (TextStyle::Monospace, FontId::monospace(17.)),
-    ]);
-    style.spacing.item_spacing = egui::vec2(12., 16.);
-    style.spacing.button_padding = egui::vec2(16., 10.);
-    style.spacing.interact_size.y = 44.;
 }
 
 #[derive(Clone, Copy)]
@@ -82,15 +48,20 @@ enum Identity {
     Owner,
 }
 fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> egui::Response {
-    let mut button = egui::Button::new(label);
-    if let Some((glyph, mut font)) = super::kit::phosphor_icon(symbol) {
-        font.size = 20.;
-        button = button.left_text(egui::RichText::new(glyph.to_string()).font(font));
+    let foreground = |text: egui::RichText| match style {
+        ActionStyle::Primary => text.color(egui::Color32::WHITE),
+        ActionStyle::Secondary => text,
+    };
+    let mut button = egui::Button::new(foreground(egui::RichText::new(label)));
+    if let Some((glyph, font)) = super::kit::phosphor_icon(symbol) {
+        button = button.left_text(foreground(
+            egui::RichText::new(glyph.to_string()).font(font),
+        ));
     }
     if matches!(style, ActionStyle::Primary) {
         button = button
-            .min_size(egui::vec2(ui.available_width().min(268.), 52.))
-            .corner_radius(9.)
+            .min_size(egui::vec2(ui.available_width().min(196.), 38.))
+            .corner_radius(6.)
             .fill(egui::Color32::from_rgb(91, 73, 190));
     }
     ui.add(button.wrap())
@@ -98,7 +69,7 @@ fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> e
 
 fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, kind: Identity) {
     let personal = matches!(kind, Identity::Account);
-    let size = if personal { 42. } else { 32. };
+    let size = if personal { 32. } else { 24. };
     if let Some(texture) = url.and_then(|key| state.avatars.get(key)) {
         ui.add(egui::Image::new((texture.id(), egui::Vec2::splat(size))).corner_radius(size / 2.));
     } else {
@@ -110,25 +81,13 @@ fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, 
         login.to_owned()
     };
     ui.hyperlink_to(
-        egui::RichText::new(label)
-            .strong()
-            .size(if personal { 22. } else { 18. }),
+        egui::RichText::new(label).strong().size(if personal {
+            section_size(ui)
+        } else {
+            section_size(ui) - 2.
+        }),
         format!("https://github.com/{login}"),
     );
-}
-
-fn header(ui: &mut egui::Ui) {
-    ui.horizontal_wrapped(|ui| {
-        icon(ui, "github-logo", 34.);
-        ui.heading(crate::shell::InternalPage::GitHub.title());
-    });
-}
-
-fn icon(ui: &mut egui::Ui, name: &str, size: f32) {
-    if let Some((glyph, mut font)) = super::kit::phosphor_icon(name) {
-        font.size = size;
-        ui.label(egui::RichText::new(glyph.to_string()).font(font));
-    }
 }
 
 fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
@@ -146,8 +105,8 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
         } else {
             "plugs"
         };
-        icon(ui, symbol, 24.);
-        ui.strong(egui::RichText::new(status).size(22.));
+        icon(ui, symbol, 18.);
+        ui.strong(egui::RichText::new(status).size(section_size(ui)));
     });
     if let Some(login) = &state.login {
         ui.horizontal_wrapped(|ui| {
@@ -169,7 +128,7 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
     }
     if let Some(code) = &state.code {
         ui.label("Enter this code only at github.com/login/device. Never share it.");
-        ui.label(egui::RichText::new(code).monospace().size(30.));
+        ui.label(egui::RichText::new(code).monospace().size(22.));
         if button(
             ui,
             "copy",
@@ -216,8 +175,8 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
 fn repositories(ui: &mut egui::Ui, state: &View, access: &[Access]) {
     ui.separator();
     ui.horizontal_wrapped(|ui| {
-        icon(ui, "git-branch", 22.);
-        ui.strong(egui::RichText::new("Repository access").size(20.));
+        icon(ui, "git-branch", 18.);
+        ui.strong(egui::RichText::new("Repository access").size(section_size(ui)));
     });
     if access.iter().all(|a| a.repos.is_empty()) {
         ui.label("No repositories available. Select repositories on GitHub or ask your organization owner to approve access, then refresh.");
@@ -331,6 +290,33 @@ mod tests {
     use crate::github::Access;
 
     #[test]
+    fn page_actions_fit_standard_desktop_rows() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        crate::ui::appearance::apply_style(&ctx, &crate::settings::UserSettings::default(), &[]);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ui::kit::internal_page(ui, crate::shell::InternalPage::GitHub, |ui| {
+                let primary = super::button(
+                    ui,
+                    "github-logo",
+                    "Continue with GitHub",
+                    super::ActionStyle::Primary,
+                )
+                .rect;
+                let secondary =
+                    super::button(ui, "gear", "Manage access", super::ActionStyle::Secondary).rect;
+                assert!(
+                    (36.0..=40.0).contains(&primary.height()) && primary.width() <= 220.,
+                    "{primary:?}"
+                );
+                assert!((30.0..=34.0).contains(&secondary.height()), "{secondary:?}");
+                assert!((8.0..=12.0).contains(&(secondary.top() - primary.bottom())));
+            });
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
     fn repositories_fit_above_actions_in_a_short_window() {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
@@ -402,6 +388,11 @@ mod tests {
             ] {
                 let ctx = egui::Context::default();
                 crate::ui::kit::install_fonts(&ctx);
+                crate::ui::appearance::apply_style(
+                    &ctx,
+                    &crate::settings::UserSettings::default(),
+                    &[],
+                );
                 let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -444,9 +435,13 @@ mod tests {
                             "{label} overflows {width}: {bounds:?}"
                         );
                         match label {
-                            "GitHub connection" => title = bounds.height() >= 28.,
+                            "GitHub connection" => {
+                                title = (21.0..=23.0)
+                                    .contains(&text.galley.job.sections[0].format.font_id.size);
+                            }
                             "Continue with GitHub" | "Select repositories" | "Cancel sign-in" => {
-                                button = bounds.height() >= 18.0;
+                                button = (12.0..=14.0)
+                                    .contains(&text.galley.job.sections[0].format.font_id.size);
                             }
                             _ => {}
                         }
@@ -454,7 +449,7 @@ mod tests {
                 }
                 assert!(
                     title && button && has_logo && has_action_icon,
-                    "expected a large title and readable action at {width}"
+                    "expected a compact title and standard interface text at {width}"
                 );
             }
         }

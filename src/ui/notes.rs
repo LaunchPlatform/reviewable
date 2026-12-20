@@ -121,11 +121,21 @@ pub(super) fn paint_inline_block(
     let mut used = 0.0;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let (fill, stroke) = match crate::ui::appearance::Shade::current(ui) {
+            crate::ui::appearance::Shade::Dark => (
+                egui::Color32::from_rgb(22, 32, 48),
+                egui::Color32::from_rgb(72, 120, 184),
+            ),
+            crate::ui::appearance::Shade::Light => (
+                egui::Color32::from_rgb(236, 242, 252),
+                egui::Color32::from_rgb(120, 156, 204),
+            ),
+        };
         let mut frame = egui::Frame::NONE;
         frame.inner_margin = egui::Margin::same(8);
         if key != DRAFT_KEY {
-            frame.fill = egui::Color32::from_rgb(22, 32, 48);
-            frame.stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(72, 120, 184));
+            frame.fill = fill;
+            frame.stroke = egui::Stroke::new(1., stroke);
             frame.corner_radius = egui::CornerRadius::same(4);
         }
         let response = frame.show(ui, |ui| {
@@ -153,7 +163,7 @@ fn paint_draft(ui: &mut egui::Ui, state: &mut NoteUi<'_>) {
             ui.allocate_exact_size(egui::vec2(width, field_h), egui::Sense::hover());
         let (tab_rect, _) =
             ui.allocate_exact_size(egui::vec2(width, COMPOSER_TABS_H), egui::Sense::hover());
-        paint_input_chrome(ui.painter(), input_rect);
+        paint_input_chrome(ui, input_rect);
         let hint = if draft.file_level {
             draft.mode.file_hint()
         } else {
@@ -227,7 +237,33 @@ const TAB_INACTIVE_TEXT: egui::Color32 = egui::Color32::from_rgb(170, 184, 206);
 
 const FIELD_RADIUS: u8 = 8;
 
-fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect) {
+fn field_colors(ui: &egui::Ui) -> (egui::Color32, egui::Color32, egui::Color32) {
+    if ui.visuals().dark_mode {
+        (INPUT_FILL, INPUT_STROKE, TAB_ACTIVE_TEXT)
+    } else {
+        (
+            egui::Color32::from_rgb(247, 250, 255),
+            ui.visuals().hyperlink_color,
+            ui.visuals().strong_text_color(),
+        )
+    }
+}
+
+fn inactive_colors(ui: &egui::Ui) -> (egui::Color32, egui::Color32, egui::Color32) {
+    if ui.visuals().dark_mode {
+        (TAB_INACTIVE_FILL, TAB_INACTIVE_STROKE, TAB_INACTIVE_TEXT)
+    } else {
+        (
+            egui::Color32::from_rgb(231, 238, 248),
+            egui::Color32::from_rgb(162, 181, 207),
+            ui.visuals().text_color(),
+        )
+    }
+}
+
+fn paint_input_chrome(ui: &egui::Ui, rect: egui::Rect) {
+    let painter = ui.painter();
+    let (fill, stroke, _) = field_colors(ui);
     // The leftmost tab is always flush with this edge, so that corner lives on the tab.
     let radius = egui::CornerRadius {
         nw: FIELD_RADIUS,
@@ -238,8 +274,8 @@ fn paint_input_chrome(painter: &egui::Painter, rect: egui::Rect) {
     painter.rect(
         rect,
         radius,
-        INPUT_FILL,
-        egui::Stroke::new(1.0, INPUT_STROKE),
+        fill,
+        egui::Stroke::new(1.0, stroke),
         egui::StrokeKind::Inside,
     );
 }
@@ -324,9 +360,9 @@ fn paint_mode_tabs(
             ui.memory_mut(|mem| mem.surrender_focus(response.id));
         }
         let (fill, stroke, text) = if active {
-            (INPUT_FILL, INPUT_STROKE, TAB_ACTIVE_TEXT)
+            field_colors(ui)
         } else {
-            (TAB_INACTIVE_FILL, TAB_INACTIVE_STROKE, TAB_INACTIVE_TEXT)
+            inactive_colors(ui)
         };
         let radius = egui::CornerRadius {
             nw: 0,
@@ -350,7 +386,7 @@ fn paint_mode_tabs(
                 egui::vec2((rect.right() - 1.0 - seam_left).max(1.0), 2.0),
             );
             ui.painter()
-                .rect_filled(seam, egui::CornerRadius::ZERO, INPUT_FILL);
+                .rect_filled(seam, egui::CornerRadius::ZERO, fill);
         }
         let galley = ui
             .ctx()
@@ -370,12 +406,12 @@ fn paint_submit(ui: &mut egui::Ui, rect: egui::Rect, body: &str) -> bool {
     let fill = if ready {
         egui::Color32::from_rgb(46, 102, 176)
     } else {
-        TAB_INACTIVE_FILL
+        inactive_colors(ui).0
     };
     let color = if ready {
         TAB_ACTIVE_TEXT
     } else {
-        TAB_INACTIVE_TEXT
+        inactive_colors(ui).2
     };
     let response = ui.interact(
         rect,
@@ -441,6 +477,24 @@ fn place_label(note: &Note) -> String {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn light_theme_composer_has_a_light_writing_surface() {
+    let ctx = egui::Context::default();
+    ctx.set_theme(egui::ThemePreference::Light);
+    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        paint_input_chrome(
+            ui,
+            egui::Rect::from_min_size(egui::pos2(10., 10.), egui::vec2(400., 60.)),
+        );
+    });
+    out.textures_delta.clear();
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Rect(r) if r.fill.r()>220 && r.fill.a()==255))
+    );
+}
 #[cfg(test)]
 mod tests {
     use super::NoteUi;

@@ -1,7 +1,5 @@
 //! Painting one code row: gutter, colors, find hits, and underlines.
 
-use super::CODE_SIZE;
-use super::GUTTER_W;
 use super::PaintEnv;
 use super::Span;
 use super::document::note_line_band;
@@ -295,7 +293,8 @@ fn paint_span_visuals(
     galley: &Arc<egui::Galley>,
     env: &PaintEnv<'_>,
 ) {
-    let (bg, fg) = line_colors(span.kind);
+    let shade = crate::ui::appearance::Shade::current(ui);
+    let (bg, fg) = line_colors(span.kind, shade);
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
@@ -320,7 +319,14 @@ fn paint_span_visuals(
         span_column(spans.len(), usize::from(ctx.side)),
         env.gutter_extra,
     );
-    paint_gutter_label(painter, ctx.span_rect, span_extra, span);
+    paint_gutter_label(
+        painter,
+        ctx.span_rect,
+        span_extra,
+        span,
+        &env.metrics.font,
+        gutter_color(shade),
+    );
     if let Some(name) = env.occurrence {
         paint_occurrences(painter, ctx.galley, ctx.text_pos, span.text, name);
     }
@@ -349,6 +355,7 @@ fn paint_span_visuals(
             selection: env.code.selection,
             focused: env.code.focused,
         },
+        shade,
     );
 }
 
@@ -645,35 +652,44 @@ fn layout_row_spans(
     ui: &egui::Ui,
     spans: &[Span<'_>],
     available: f32,
-    gutter_extra: f32,
-    split_ratio: f32,
-    reveal: f32,
-    wrap: super::wrap::WrapPlan,
+    env: &PaintEnv<'_>,
 ) -> (Vec<Arc<egui::Galley>>, Vec<f32>, f32, f32) {
+    let metrics = &env.metrics;
+    let gutter_extra = env.gutter_extra;
+    let wrap = env.wrap;
     let split = spans.len() > 1;
+    let shade = crate::ui::appearance::Shade::current(ui);
     let galleys: Vec<_> = spans
         .iter()
         .enumerate()
         .map(|(index, span)| {
-            let (_bg, fg) = line_colors(span.kind);
+            let (_bg, fg) = line_colors(span.kind, shade);
             let column = if split {
                 super::wrap::WrapSpan::Side(index)
             } else {
                 super::wrap::WrapSpan::Full
             };
-            ui.painter()
-                .layout_job(code_job(span.text, span.tokens, fg, wrap.span_wrap(column)))
+            ui.painter().layout_job(code_job(
+                span.text,
+                span.tokens,
+                fg,
+                wrap.span_wrap(column),
+                &metrics.font,
+                shade,
+            ))
         })
         .collect();
     let (widths, gap) = if split {
-        let columns = split_columns(available, split_ratio, reveal);
+        let columns = split_columns(available, env.split_ratio, env.split_reveal);
         (vec![columns.left, columns.right], columns.gap)
     } else if wrap.is_wrap() {
         (vec![available], 0.0)
     } else {
         let widths = galleys
             .iter()
-            .map(|galley| (GUTTER_W + gutter_extra + galley.rect.width() + 16.0).max(available))
+            .map(|galley| {
+                (metrics.gutter_w + gutter_extra + galley.rect.width() + 16.0).max(available)
+            })
             .collect();
         (widths, 0.0)
     };
@@ -696,15 +712,8 @@ pub(super) fn paint_row(
     let available = env.wrap.row_width(ui.available_width());
     let split = spans.len() > 1;
     let gutter_extra = env.gutter_extra;
-    let (galleys, widths, total, gap) = layout_row_spans(
-        ui,
-        spans,
-        available,
-        gutter_extra,
-        env.split_ratio,
-        env.split_reveal,
-        env.wrap,
-    );
+
+    let (galleys, widths, total, gap) = layout_row_spans(ui, spans, available, env);
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(total, height), egui::Sense::click_and_drag());
     let row_owns = response_owns_pointer(&response);
@@ -754,7 +763,7 @@ pub(super) fn paint_row(
         } else {
             span_rect.top() + 1.0
         };
-        let text_pos = egui::pos2(span_rect.left() + GUTTER_W + span_extra, text_y);
+        let text_pos = egui::pos2(span_rect.left() + env.metrics.gutter_w + span_extra, text_y);
         if let Some(pos) = pointer {
             hover_code_cursor(ui, pos, span_rect, text_pos.x, span.no);
         }
@@ -955,6 +964,8 @@ pub(in crate::ui) fn code_job(
     tokens: &[TokenSpan],
     fallback: egui::Color32,
     wrap: super::wrap::CodeWrap,
+    font: &egui::FontId,
+    shade: crate::ui::appearance::Shade,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     let pitch = match wrap {
@@ -969,7 +980,7 @@ pub(in crate::ui) fn code_job(
         }
     };
     let format = |color| {
-        let mut format = egui::TextFormat::simple(egui::FontId::monospace(CODE_SIZE), color);
+        let mut format = egui::TextFormat::simple(font.clone(), color);
         format.line_height = pitch;
         format
     };
@@ -995,7 +1006,11 @@ pub(in crate::ui) fn code_job(
         if start > cursor {
             job.append(&text[cursor..start], 0.0, format(fallback));
         }
-        job.append(&text[start..end], 0.0, format(token_color(token.kind)));
+        job.append(
+            &text[start..end],
+            0.0,
+            format(token_color(token.kind, shade)),
+        );
         cursor = end;
     }
     if cursor < text.len() && text.is_char_boundary(cursor) {
@@ -1004,7 +1019,17 @@ pub(in crate::ui) fn code_job(
     job
 }
 
-pub(in crate::ui) fn token_color(kind: TokenKind) -> egui::Color32 {
+pub(in crate::ui) fn token_color(
+    kind: TokenKind,
+    shade: crate::ui::appearance::Shade,
+) -> egui::Color32 {
+    match shade {
+        crate::ui::appearance::Shade::Dark => dark_token_color(kind),
+        crate::ui::appearance::Shade::Light => light_token_color(kind),
+    }
+}
+
+fn dark_token_color(kind: TokenKind) -> egui::Color32 {
     match kind {
         TokenKind::Keyword => egui::Color32::from_rgb(198, 160, 246),
         TokenKind::Function => egui::Color32::from_rgb(130, 190, 255),
@@ -1015,6 +1040,21 @@ pub(in crate::ui) fn token_color(kind: TokenKind) -> egui::Color32 {
         TokenKind::Property => egui::Color32::from_rgb(160, 200, 255),
         TokenKind::Punct => egui::Color32::from_rgb(176, 184, 196),
         TokenKind::Variable => egui::Color32::from_rgb(226, 230, 236),
+    }
+}
+
+/// Same hue roles as [`dark_token_color`], darkened so they read on white.
+fn light_token_color(kind: TokenKind) -> egui::Color32 {
+    match kind {
+        TokenKind::Keyword => egui::Color32::from_rgb(121, 80, 190),
+        TokenKind::Function => egui::Color32::from_rgb(0, 99, 177),
+        TokenKind::Type => egui::Color32::from_rgb(0, 122, 110),
+        TokenKind::String => egui::Color32::from_rgb(152, 96, 16),
+        TokenKind::Number | TokenKind::Constant => egui::Color32::from_rgb(168, 78, 12),
+        TokenKind::Comment => egui::Color32::from_rgb(106, 115, 125),
+        TokenKind::Property => egui::Color32::from_rgb(0, 102, 168),
+        TokenKind::Punct => egui::Color32::from_rgb(80, 88, 100),
+        TokenKind::Variable => egui::Color32::from_rgb(36, 41, 46),
     }
 }
 
@@ -1413,7 +1453,17 @@ pub(super) fn token_rect(
         .unwrap_or(egui::Rect::from_min_size(origin, egui::Vec2::ZERO))
 }
 
-pub(super) fn line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
+pub(super) fn line_colors(
+    kind: Option<LineKind>,
+    shade: crate::ui::appearance::Shade,
+) -> (egui::Color32, egui::Color32) {
+    match shade {
+        crate::ui::appearance::Shade::Dark => dark_line_colors(kind),
+        crate::ui::appearance::Shade::Light => light_line_colors(kind),
+    }
+}
+
+fn dark_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
     match kind {
         Some(LineKind::Added) => (
             egui::Color32::from_rgb(22, 72, 44),
@@ -1431,6 +1481,34 @@ pub(super) fn line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color
     }
 }
 
+fn light_line_colors(kind: Option<LineKind>) -> (egui::Color32, egui::Color32) {
+    match kind {
+        Some(LineKind::Added) => (
+            egui::Color32::from_rgb(220, 248, 228),
+            egui::Color32::from_rgb(20, 72, 40),
+        ),
+        Some(LineKind::Removed) => (
+            egui::Color32::from_rgb(255, 232, 230),
+            egui::Color32::from_rgb(122, 32, 40),
+        ),
+        Some(LineKind::Hunk) => (
+            egui::Color32::from_rgb(226, 236, 252),
+            egui::Color32::from_rgb(36, 56, 104),
+        ),
+        _ => (
+            egui::Color32::TRANSPARENT,
+            egui::Color32::from_rgb(36, 41, 46),
+        ),
+    }
+}
+
+fn gutter_color(shade: crate::ui::appearance::Shade) -> egui::Color32 {
+    match shade {
+        crate::ui::appearance::Shade::Dark => egui::Color32::from_gray(145),
+        crate::ui::appearance::Shade::Light => egui::Color32::from_gray(108),
+    }
+}
+
 /// Paints the gutter number only when the whole label fits in the pane.
 ///
 /// The pane clip shears glyphs. While a split pane is closing, "28" cut down
@@ -1441,13 +1519,14 @@ fn paint_gutter_label(
     span_rect: egui::Rect,
     gutter_extra: f32,
     span: &Span<'_>,
+    font: &egui::FontId,
+    color: egui::Color32,
 ) {
     let label = gutter_label(span.kind, span.no);
     if label.is_empty() {
         return;
     }
-    let color = egui::Color32::from_gray(145);
-    let galley = painter.layout_no_wrap(label, egui::FontId::monospace(CODE_SIZE), color);
+    let galley = painter.layout_no_wrap(label, font.clone(), color);
     let origin = egui::pos2(
         span_rect.left() + gutter_extra + super::GUTTER_MARK_X,
         span_rect.top() + 1.0,

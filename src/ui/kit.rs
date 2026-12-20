@@ -9,8 +9,8 @@ use iconflow::Style;
 use iconflow::fonts;
 use iconflow::try_icon;
 
-/// Installs the Phosphor icon fonts and the file-type icon font on `ctx`.
-pub fn install_fonts(ctx: &egui::Context) {
+/// Phosphor and file-type fonts, before any machine faces are added.
+pub(in crate::ui) fn base_font_definitions() -> egui::FontDefinitions {
     let mut definitions = egui::FontDefinitions::default();
     let fallback_fonts: Vec<String> = definitions.font_data.keys().cloned().collect();
     for font in fonts() {
@@ -30,7 +30,12 @@ pub fn install_fonts(ctx: &egui::Context) {
         }
     }
     super::file_icons::install_file_icon_font(&mut definitions);
-    ctx.set_fonts(definitions);
+    definitions
+}
+
+/// Installs the Phosphor icon fonts and the file-type icon font on `ctx`.
+pub fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(base_font_definitions());
 }
 
 /// A Phosphor glyph and its 16 pt font. `None` when the pack has no such icon.
@@ -131,11 +136,117 @@ pub(in crate::ui) fn narrow_f32(value: f64) -> f32 {
     value as f32
 }
 
+pub(super) fn page_icon(page: crate::shell::InternalPage) -> &'static str {
+    use crate::shell::InternalPage;
+    match page {
+        InternalPage::Settings => "gear",
+        InternalPage::GitHub => "github-logo",
+    }
+}
+
+/// Shared heading and scrollable card for internal pages.
+pub(super) fn internal_page(
+    ui: &mut egui::Ui,
+    page: crate::shell::InternalPage,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    egui::ScrollArea::vertical()
+        .id_salt(page.address())
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Split the page gutter between the outside of the card and its contents.
+            let (outer, inner) = match ui.available_width() {
+                width if width < 460. => (12, 14),
+                width if width < 1000. => (16, 15),
+                _ => (20, 19),
+            };
+            egui::Frame::NONE.inner_margin(outer).show(ui, |ui| {
+                page_style(ui);
+                ui.horizontal_wrapped(|ui| {
+                    icon(ui, page_icon(page), 24.);
+                    ui.heading(page.title());
+                });
+                egui::Frame::group(ui.style())
+                    .inner_margin(inner)
+                    .corner_radius(8.)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        body(ui);
+                    });
+            });
+        });
+}
+
+pub(super) fn section_size(ui: &egui::Ui) -> f32 {
+    egui::TextStyle::Body.resolve(ui.style()).size + 3.
+}
+
+fn page_style(ui: &mut egui::Ui) {
+    let mut heading = egui::TextStyle::Body.resolve(ui.style());
+    heading.size += 9.;
+    let style = ui.style_mut();
+    style.text_styles.insert(egui::TextStyle::Heading, heading);
+    style.spacing.item_spacing = egui::vec2(8., 10.);
+    style.spacing.button_padding = egui::vec2(12., 6.);
+    style.spacing.interact_size.y = 32.;
+}
+
+pub(super) fn icon(ui: &mut egui::Ui, name: &str, size: f32) {
+    if let Some((glyph, mut font)) = phosphor_icon(name) {
+        font.size = size;
+        ui.label(egui::RichText::new(glyph.to_string()).font(font));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::clamped_u8;
     use super::floor_u32;
     use super::narrow_f32;
+
+    #[test]
+    fn internal_pages_use_the_tab_width_with_responsive_margins() {
+        use crate::shell::InternalPage;
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        for page in [InternalPage::Settings, InternalPage::GitHub] {
+            for width in [300., 900., 1600.] {
+                let mut margins = (0., 0.);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 800.),
+                    )),
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    let tab = ui.available_rect_before_wrap();
+                    let fonts = |ui: &egui::Ui| {
+                        [egui::TextStyle::Body, egui::TextStyle::Button]
+                            .map(|style| style.resolve(ui.style()))
+                    };
+                    let inherited = fonts(ui);
+                    super::internal_page(ui, page, |ui| {
+                        assert_eq!(fonts(ui), inherited);
+                        let body = ui.available_rect_before_wrap();
+                        margins = (body.left() - tab.left(), tab.right() - body.right());
+                    });
+                });
+                output.drop_without_applying_deltas();
+                let (left, right) = margins;
+                assert!(
+                    (left - right).abs() < 2.,
+                    "{page:?} unbalanced at {width}: {margins:?}"
+                );
+                let range = if width < 420. {
+                    20.0..=30.0
+                } else {
+                    32.0..=49.0
+                };
+                assert!(range.contains(&left), "{page:?} at {width}: {margins:?}");
+            }
+        }
+    }
 
     #[test]
     fn clamped_u8_bounds_and_rounds_channels() {

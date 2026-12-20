@@ -1098,6 +1098,37 @@ mod tests {
     }
 
     #[test]
+    fn settings_and_github_share_navigation_without_a_checkout() {
+        use super::TabTarget;
+        use crate::shell::InternalPage::{GitHub, Settings};
+        use crate::ui::Cmd;
+        let mut app = crate::ui::ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        run_frame(
+            &ctx,
+            &mut app,
+            vec![key(egui::Key::Comma, egui::Modifiers::COMMAND)],
+            0.,
+        );
+        assert_eq!(app.internal_page(), Some(Settings));
+        run_frame(&ctx, &mut app, vec![], 0.1);
+        assert_eq!(
+            crate::shell::tab_label(&app.tabs.active().view),
+            "User Settings"
+        );
+        assert_eq!(app.tabs.active().view.address, "reviewable://settings");
+        app.apply(Cmd::OpenPage(GitHub, TabTarget::Current));
+        app.apply(Cmd::Back);
+        assert_eq!(app.internal_page(), Some(Settings));
+        app.apply(Cmd::Forward);
+        assert_eq!(app.internal_page(), Some(GitHub));
+        app.apply(Cmd::OpenPage(Settings, TabTarget::NewTab));
+        assert_eq!(app.tabs.tabs().len(), 2);
+        app.close_tab(app.tabs.active_index());
+        assert_eq!(app.internal_page(), Some(GitHub));
+    }
+
+    #[test]
     fn github_page_uses_real_history_and_tabs_without_a_checkout() {
         use super::TabTarget;
         use crate::shell::InternalPage;

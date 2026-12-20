@@ -378,6 +378,12 @@ pub(in crate::ui) fn commands_for(gates: CommandGates, key: CommandKey) -> Vec<C
         "",
     ));
     commands.push(spec(
+        CommandId::Page(crate::shell::InternalPage::Settings),
+        "User Settings",
+        "Theme, fonts and Zen navigation",
+        key.settings(),
+    ));
+    commands.push(spec(
         CommandId::Page(crate::shell::InternalPage::GitHub),
         "Connect GitHub",
         "Manage your account and repository access",

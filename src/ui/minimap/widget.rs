@@ -1,6 +1,5 @@
 //! Mini-map widget: renders one bar (unified/file) or two bars (split) with clickable hunks.
 
-use super::model::BG_SURFACE;
 use super::model::HunkColorKind;
 use super::model::LaidOutHunk;
 use super::model::MIN_HUNK_HEIGHT;
@@ -12,6 +11,8 @@ use super::model::fraction_for_y;
 use super::model::layout_hunk_rects;
 use super::model::layout_split_bars;
 use super::model::minimap_content_height;
+use super::model::rail_border;
+use super::model::rail_ground;
 use super::model::row_for_y;
 use super::model::viewport_band;
 
@@ -37,7 +38,6 @@ const COLOR_DELETE: egui::Color32 = egui::Color32::from_rgb(224, 78, 86);
 const COLOR_DELETE_HOVER: egui::Color32 = egui::Color32::from_rgb(252, 118, 124);
 const COLOR_CONTEXT_HUNK: egui::Color32 = egui::Color32::from_rgb(104, 134, 186);
 const COLOR_CONTEXT_HUNK_HOVER: egui::Color32 = egui::Color32::from_rgb(144, 178, 232);
-const COLOR_RAIL_BORDER: egui::Color32 = egui::Color32::from_rgb(44, 48, 58);
 /// Corner radius of a hunk band. The deletion mark uses the same radius.
 const HUNK_CORNER_RADIUS: f32 = 1.5;
 /// Glanceable unified deletion mark, drawn beside the green bar rather than on it.
@@ -231,12 +231,13 @@ pub(in crate::ui) fn show(
     let width = rail_width(props.reveal).min(available.width());
     let rail_rect =
         egui::Rect::from_min_size(available.left_top(), egui::vec2(width, available.height()));
+    let shade = crate::ui::appearance::Shade::current(ui);
     let painter = ui.painter_at(rail_rect);
-    painter.rect_filled(rail_rect, 0.0, BG_SURFACE);
+    painter.rect_filled(rail_rect, 0.0, rail_ground(shade));
     painter.vline(
         rail_rect.left(),
         rail_rect.y_range(),
-        egui::Stroke::new(1.0, COLOR_RAIL_BORDER),
+        egui::Stroke::new(1.0, rail_border(shade)),
     );
 
     let mut event = None;
@@ -297,7 +298,7 @@ fn paint_minimap_content(
         painter.vline(
             divider_x,
             content_rect.y_range(),
-            egui::Stroke::new(1.0, COLOR_RAIL_BORDER),
+            egui::Stroke::new(1.0, rail_border(crate::ui::appearance::Shade::current(ui))),
         );
     }
 

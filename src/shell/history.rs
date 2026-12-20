@@ -2,18 +2,21 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InternalPage {
+    Settings,
     GitHub,
 }
 
 impl InternalPage {
     pub(crate) fn address(self) -> &'static str {
         match self {
+            Self::Settings => "reviewable://settings",
             Self::GitHub => "reviewable://settings/github",
         }
     }
 
     pub(crate) fn title(self) -> &'static str {
         match self {
+            Self::Settings => "User Settings",
             Self::GitHub => "GitHub connection",
         }
     }

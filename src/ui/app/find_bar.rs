@@ -174,6 +174,9 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn take_find_shortcut(&mut self, ctx: &egui::Context) {
+        if self.internal_page().is_some() {
+            return;
+        }
         let pressed = ctx.input_mut(|input| {
             input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
                 || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)

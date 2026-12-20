@@ -16,6 +16,7 @@ use crate::diff::hunk_scroll_row;
 use crate::diff::unified_model_cancellable;
 use crate::highlight::Highlighted;
 use crate::highlight::TokenSpan;
+use crate::ui::appearance::Shade;
 use crate::ui::kit::narrow_f32;
 use crate::ui::text_view::token_color;
 
@@ -55,6 +56,24 @@ const FG_CONTEXT: egui::Color32 = egui::Color32::from_rgb(142, 150, 164);
 const FG_ADDED: egui::Color32 = egui::Color32::from_rgb(156, 214, 170);
 const FG_REMOVED: egui::Color32 = egui::Color32::from_rgb(224, 156, 160);
 const FG_HUNK_HEADER: egui::Color32 = egui::Color32::from_rgb(142, 164, 198);
+
+pub(super) fn rail_ground(shade: Shade) -> egui::Color32 {
+    bitmap_ground(shade)
+}
+
+pub(super) fn rail_border(shade: Shade) -> egui::Color32 {
+    match shade {
+        Shade::Dark => egui::Color32::from_rgb(44, 48, 58),
+        Shade::Light => egui::Color32::from_rgb(214, 218, 224),
+    }
+}
+
+fn bitmap_ground(shade: Shade) -> egui::Color32 {
+    match shade {
+        Shade::Dark => BG_SURFACE,
+        Shade::Light => egui::Color32::from_rgb(244, 246, 248),
+    }
+}
 
 /// Number of vertical bars painted by the mini-map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,7 +198,7 @@ pub(in crate::ui) fn build_minimap(
     input: &MinimapInput,
     cancel: &AtomicBool,
 ) -> Option<MinimapData> {
-    build_minimap_with_tick(revision, input, cancel, &mut || {})
+    build_minimap_with_tick(revision, input, cancel, &mut || {}, Shade::Dark)
 }
 
 /// Builds a [`MinimapData`] off the UI thread, invoking `on_tick` periodically so the
@@ -189,6 +208,7 @@ pub(in crate::ui) fn build_minimap_with_tick<T>(
     input: &MinimapInput,
     cancel: &AtomicBool,
     on_tick: &mut T,
+    shade: Shade,
 ) -> Option<MinimapData>
 where
     T: FnMut(),
@@ -203,7 +223,14 @@ where
             layout: DiffLayout::Unified,
             new_side,
             ..
-        } => build_unified(revision, parsed, new_side.as_deref(), cancel, on_tick),
+        } => build_unified(
+            revision,
+            parsed,
+            new_side.as_deref(),
+            shade,
+            cancel,
+            on_tick,
+        ),
         MinimapInput::Diff {
             parsed,
             layout: DiffLayout::Split,
@@ -214,11 +241,12 @@ where
             parsed,
             new_side.as_deref(),
             old_side.as_deref(),
+            shade,
             cancel,
             on_tick,
         ),
         MinimapInput::File { lines, colored } => {
-            build_file(revision, lines, colored.as_deref(), cancel, on_tick)
+            build_file(revision, lines, colored.as_deref(), shade, cancel, on_tick)
         }
     }
 }
@@ -231,6 +259,7 @@ fn build_unified<T: FnMut()>(
     revision: u64,
     parsed: &ParsedDiff,
     new_side: Option<&Highlighted>,
+    shade: Shade,
     cancel: &AtomicBool,
     on_tick: &mut T,
 ) -> Option<MinimapData> {
@@ -240,6 +269,7 @@ fn build_unified<T: FnMut()>(
     let image = rasterize_rows(
         model.rows.len(),
         SINGLE_TEX_WIDTH,
+        shade,
         cancel,
         on_tick,
         |row_idx| {
@@ -272,6 +302,7 @@ fn build_split<T: FnMut()>(
     parsed: &ParsedDiff,
     new_side: Option<&Highlighted>,
     old_side: Option<&Highlighted>,
+    shade: Shade,
     cancel: &AtomicBool,
     on_tick: &mut T,
 ) -> Option<MinimapData> {
@@ -280,6 +311,7 @@ fn build_split<T: FnMut()>(
     let left_image = rasterize_rows(
         parsed.rows.len(),
         SPLIT_TEX_WIDTH,
+        shade,
         cancel,
         on_tick,
         |row_idx| {
@@ -299,6 +331,7 @@ fn build_split<T: FnMut()>(
     let right_image = rasterize_rows(
         parsed.rows.len(),
         SPLIT_TEX_WIDTH,
+        shade,
         cancel,
         on_tick,
         |row_idx| {
@@ -345,12 +378,14 @@ fn build_file<T: FnMut()>(
     revision: u64,
     lines: &[String],
     colored: Option<&Highlighted>,
+    shade: Shade,
     cancel: &AtomicBool,
     on_tick: &mut T,
 ) -> Option<MinimapData> {
     let image = rasterize_rows(
         lines.len(),
         SINGLE_TEX_WIDTH,
+        shade,
         cancel,
         on_tick,
         |row_idx| {
@@ -492,6 +527,7 @@ struct RowVisual<'a> {
 fn rasterize_rows<'a, F, C, T>(
     total_rows: usize,
     width: usize,
+    shade: Shade,
     cancel: &AtomicBool,
     on_tick: &mut T,
     row_at: F,
@@ -502,14 +538,15 @@ where
     C: Fn(usize) -> bool,
     T: FnMut(),
 {
+    let ground = bitmap_ground(shade);
     if total_rows == 0 || width == 0 {
-        return Some(egui::ColorImage::new([1, 1], vec![BG_SURFACE]));
+        return Some(egui::ColorImage::new([1, 1], vec![ground]));
     }
     let chars_per_col = if width >= SINGLE_TEX_WIDTH { 2 } else { 3 };
     if total_rows <= MAX_TEX_ROWS {
         let double = total_rows <= DOUBLE_HEIGHT_ROW_LIMIT;
         let tex_height = if double { total_rows * 2 } else { total_rows };
-        let mut pixels = vec![BG_SURFACE; width * tex_height];
+        let mut pixels = vec![ground; width * tex_height];
         for row_idx in 0..total_rows {
             if row_idx % CANCEL_STRIDE == 0 {
                 if is_cancelled(cancel) {
@@ -520,9 +557,14 @@ where
             let visual = row_at(row_idx);
             let y = if double { row_idx * 2 } else { row_idx };
             let offset = y * width;
-            paint_pixel_row(&mut pixels[offset..offset + width], &visual, chars_per_col);
+            paint_pixel_row(
+                &mut pixels[offset..offset + width],
+                &visual,
+                chars_per_col,
+                shade,
+            );
             if double {
-                let gap_bg = gap_row_color(visual.kind);
+                let gap_bg = gap_row_color(visual.kind, shade);
                 let gap_offset = (y + 1) * width;
                 pixels[gap_offset..gap_offset + width].fill(gap_bg);
             }
@@ -531,7 +573,7 @@ where
     }
 
     // Downsample large files into MAX_TEX_ROWS vertical buckets, preserving changed rows.
-    let mut pixels = vec![BG_SURFACE; width * MAX_TEX_ROWS];
+    let mut pixels = vec![ground; width * MAX_TEX_ROWS];
     for py in 0..MAX_TEX_ROWS {
         if py % CANCEL_STRIDE == 0 {
             if is_cancelled(cancel) {
@@ -546,7 +588,12 @@ where
         let chosen = pick_bucket_row(start, end, &row_at, &is_changed, cancel, on_tick)?;
         let visual = row_at(chosen);
         let offset = py * width;
-        paint_pixel_row(&mut pixels[offset..offset + width], &visual, chars_per_col);
+        paint_pixel_row(
+            &mut pixels[offset..offset + width],
+            &visual,
+            chars_per_col,
+            shade,
+        );
     }
     Some(egui::ColorImage::new([width, MAX_TEX_ROWS], pixels))
 }
@@ -582,10 +629,15 @@ where
     Some(first_non_empty.unwrap_or(start))
 }
 
-fn paint_pixel_row(dest: &mut [egui::Color32], visual: &RowVisual<'_>, chars_per_col: usize) {
+fn paint_pixel_row(
+    dest: &mut [egui::Color32],
+    visual: &RowVisual<'_>,
+    chars_per_col: usize,
+    shade: Shade,
+) {
     let width = dest.len();
-    let bg = row_bg_color(visual.kind);
-    let fallback_fg = row_fallback_fg(visual.kind);
+    let bg = row_bg_color(visual.kind, shade);
+    let fallback_fg = row_fallback_fg(visual.kind, shade);
     dest.fill(bg);
 
     let max_visual_col = width.saturating_mul(chars_per_col);
@@ -610,7 +662,7 @@ fn paint_pixel_row(dest: &mut [egui::Color32], visual: &RowVisual<'_>, chars_per
                 && tok.start <= byte_u32
                 && byte_u32 < tok.end
             {
-                token_color(tok.kind)
+                token_color(tok.kind, shade)
             } else {
                 fallback_fg
             };
@@ -623,27 +675,44 @@ fn paint_pixel_row(dest: &mut [egui::Color32], visual: &RowVisual<'_>, chars_per
     }
 }
 
-fn row_bg_color(kind: Option<LineKind>) -> egui::Color32 {
-    match kind {
-        Some(LineKind::Added) => BG_ADDED,
-        Some(LineKind::Removed) => BG_REMOVED,
-        Some(LineKind::Hunk) => BG_HUNK_HEADER,
-        Some(LineKind::Context) => BG_SURFACE,
-        None => BG_SPLIT_PAD,
+fn row_bg_color(kind: Option<LineKind>, shade: Shade) -> egui::Color32 {
+    match shade {
+        Shade::Dark => match kind {
+            Some(LineKind::Added) => BG_ADDED,
+            Some(LineKind::Removed) => BG_REMOVED,
+            Some(LineKind::Hunk) => BG_HUNK_HEADER,
+            Some(LineKind::Context) => BG_SURFACE,
+            None => BG_SPLIT_PAD,
+        },
+        Shade::Light => match kind {
+            Some(LineKind::Added) => egui::Color32::from_rgb(220, 248, 228),
+            Some(LineKind::Removed) => egui::Color32::from_rgb(255, 232, 230),
+            Some(LineKind::Hunk) => egui::Color32::from_rgb(226, 236, 252),
+            Some(LineKind::Context) => bitmap_ground(shade),
+            None => egui::Color32::from_rgb(236, 238, 242),
+        },
     }
 }
 
-fn gap_row_color(kind: Option<LineKind>) -> egui::Color32 {
-    let base = row_bg_color(kind);
-    blend_color(BG_SURFACE, base, GAP_DIM_ALPHA)
+fn gap_row_color(kind: Option<LineKind>, shade: Shade) -> egui::Color32 {
+    let base = row_bg_color(kind, shade);
+    blend_color(bitmap_ground(shade), base, GAP_DIM_ALPHA)
 }
 
-fn row_fallback_fg(kind: Option<LineKind>) -> egui::Color32 {
-    match kind {
-        Some(LineKind::Added) => FG_ADDED,
-        Some(LineKind::Removed) => FG_REMOVED,
-        Some(LineKind::Hunk) => FG_HUNK_HEADER,
-        Some(LineKind::Context) | None => FG_CONTEXT,
+fn row_fallback_fg(kind: Option<LineKind>, shade: Shade) -> egui::Color32 {
+    match shade {
+        Shade::Dark => match kind {
+            Some(LineKind::Added) => FG_ADDED,
+            Some(LineKind::Removed) => FG_REMOVED,
+            Some(LineKind::Hunk) => FG_HUNK_HEADER,
+            Some(LineKind::Context) | None => FG_CONTEXT,
+        },
+        Shade::Light => match kind {
+            Some(LineKind::Added) => egui::Color32::from_rgb(20, 90, 48),
+            Some(LineKind::Removed) => egui::Color32::from_rgb(140, 40, 48),
+            Some(LineKind::Hunk) => egui::Color32::from_rgb(40, 64, 120),
+            Some(LineKind::Context) | None => egui::Color32::from_rgb(36, 41, 46),
+        },
     }
 }
 
@@ -1378,6 +1447,52 @@ mod tests {
         // Row 0 is context: trailing pixel is surface, leading keyword pixel is colored.
         assert_eq!(left_img.pixels[w - 1], BG_SURFACE);
         assert_ne!(left_img.pixels[0], BG_SURFACE);
+    }
+
+    #[test]
+    fn light_shade_paints_light_diff_backgrounds() {
+        let diff = "\
+@@ -1,3 +1,3 @@
+ fn keep() {}
+-let old = 1;
++let new = 2;
+";
+        let parsed = Arc::new(parse_unified(diff));
+        let cancel = AtomicBool::new(false);
+        let data = super::build_minimap_with_tick(
+            3,
+            &MinimapInput::Diff {
+                parsed,
+                layout: DiffLayout::Split,
+                new_side: None,
+                old_side: None,
+            },
+            &cancel,
+            &mut || {},
+            crate::ui::appearance::Shade::Light,
+        )
+        .expect("split minimap builds");
+        let left_img = &data.bars[0].image;
+        let right_img = &data.bars[1].image;
+        let w = left_img.size[0];
+        let removed = left_img.pixels[2 * w + (w - 1)];
+        let added = right_img.pixels[2 * w + (w - 1)];
+        let context = left_img.pixels[w - 1];
+        assert_ne!(removed, BG_REMOVED);
+        assert_ne!(added, BG_ADDED);
+        assert_ne!(context, BG_SURFACE);
+        assert!(
+            removed.r() > 200 && removed.g() > 180,
+            "removed ground should be light red, got {removed:?}"
+        );
+        assert!(
+            added.g() > added.r() && added.g() > 200,
+            "added ground should be light green, got {added:?}"
+        );
+        assert!(
+            context.r() > 200 && context.g() > 200 && context.b() > 200,
+            "context ground should be light, got {context:?}"
+        );
     }
 
     #[test]

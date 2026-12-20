@@ -9,7 +9,6 @@ use crate::diff::LineKind;
 use crate::diff::SplitRow;
 use crate::diff::UnifiedRow;
 
-use super::CODE_SIZE;
 use super::GUTTER_W;
 use super::ROW_H;
 
@@ -89,6 +88,7 @@ pub(super) enum PaneKind {
 pub(super) struct WrapPlan {
     mode: LineWrap,
     pitch: f32,
+    gutter: f32,
     pane: f32,
     full_cols: u32,
     left_cols: u32,
@@ -115,6 +115,7 @@ impl WrapPlan {
         Self {
             mode: LineWrap::Scroll,
             pitch: ROW_H,
+            gutter: GUTTER_W,
             pane: 0.0,
             full_cols: 0,
             left_cols: 0,
@@ -160,7 +161,7 @@ impl WrapPlan {
             return self.pane;
         }
         if self.overflow {
-            return self.full_width + GUTTER_W + TEXT_PAD;
+            return self.full_width + self.gutter + TEXT_PAD;
         }
         available.max(1.0)
     }
@@ -206,7 +207,7 @@ impl WrapPlan {
 
     pub(super) fn row_height(self, lines: WrapLines<'_>, row: usize) -> f32 {
         if !self.is_wrap() {
-            return ROW_H;
+            return self.pitch;
         }
         let visual = match lines {
             WrapLines::None => 1,
@@ -230,19 +231,25 @@ impl WrapPlan {
 
 /// Measure the monospace cell and the columns that fit in `pane`.
 pub(super) fn measure(ui: &egui::Ui, mode: LineWrap, pane: f32, kind: PaneKind) -> WrapPlan {
+    let metrics = crate::ui::appearance::code_metrics(ui.ctx());
+    let scroll = WrapPlan {
+        pitch: metrics.row_h,
+        gutter: metrics.gutter_w,
+        ..WrapPlan::scroll()
+    };
     if mode == LineWrap::Scroll {
-        return WrapPlan::scroll();
+        return scroll;
     }
-    let font = egui::FontId::monospace(CODE_SIZE);
+    let font = metrics.font;
     let (glyph, natural) = ui
         .ctx()
         .fonts_mut(|fonts| (fonts.glyph_width(&font, '0'), fonts.row_height(&font)));
     if !glyph.is_finite() || glyph <= 0.0 {
-        return WrapPlan::scroll();
+        return scroll;
     }
     let pane = (pane - BAR_RESERVE).max(1.0);
-    let pitch = round_px(natural.max(ROW_H), ui.ctx().pixels_per_point());
-    let (full_budget, left_budget, right_budget) = budgets(pane, kind);
+    let pitch = round_px(natural.max(metrics.row_h), ui.ctx().pixels_per_point());
+    let (full_budget, left_budget, right_budget) = budgets(pane, kind, metrics.gutter_w);
     let full = columns_for(full_budget, glyph);
     let left = columns_for(left_budget, glyph);
     let right = columns_for(right_budget, glyph);
@@ -253,6 +260,7 @@ pub(super) fn measure(ui: &egui::Ui, mode: LineWrap, pane: f32, kind: PaneKind) 
     WrapPlan {
         mode: LineWrap::Wrap,
         pitch,
+        gutter: metrics.gutter_w,
         pane,
         full_cols: full.columns,
         left_cols: left.columns,
@@ -264,10 +272,10 @@ pub(super) fn measure(ui: &egui::Ui, mode: LineWrap, pane: f32, kind: PaneKind) 
     }
 }
 
-fn budgets(pane: f32, kind: PaneKind) -> (f32, f32, f32) {
+fn budgets(pane: f32, kind: PaneKind, gutter: f32) -> (f32, f32, f32) {
     match kind {
         PaneKind::Single { gutter_extra } => {
-            let full = column_budget(pane, gutter_extra);
+            let full = column_budget(gutter, pane, gutter_extra);
             (full, full, 0.0)
         }
         PaneKind::Split {
@@ -277,16 +285,16 @@ fn budgets(pane: f32, kind: PaneKind) -> (f32, f32, f32) {
         } => {
             let columns = super::split_columns(pane, ratio, reveal);
             (
-                column_budget(pane, gutter_extra),
-                column_budget(columns.left, 0.0),
-                column_budget(columns.right, gutter_extra),
+                column_budget(gutter, pane, gutter_extra),
+                column_budget(gutter, columns.left, 0.0),
+                column_budget(gutter, columns.right, gutter_extra),
             )
         }
     }
 }
 
-fn column_budget(width: f32, gutter_extra: f32) -> f32 {
-    (width - GUTTER_W - gutter_extra - TEXT_PAD).max(1.0)
+fn column_budget(gutter: f32, width: f32, gutter_extra: f32) -> f32 {
+    (width - gutter - gutter_extra - TEXT_PAD).max(1.0)
 }
 
 struct ColumnFit {

@@ -4,6 +4,7 @@
 
 mod about;
 mod app;
+mod appearance;
 mod branch_mark;
 mod branch_picker;
 mod call_path;
@@ -28,6 +29,7 @@ mod nav;
 mod notes;
 mod progress;
 mod references;
+mod settings;
 mod shortcut;
 mod sidebar;
 mod sticky_scope;
@@ -90,7 +92,12 @@ pub struct ReviewApp {
     minimap_generation: u64,
     minimap_source: Option<MinimapSourceKey>,
     minimap_cancelled_doc: Option<MinimapSourceKey>,
-    styled: bool,
+    /// Column palette for this frame. Dark until the first paint, so a minimap
+    /// built from a test stays on the dark colors.
+    column_shade: appearance::Shade,
+    preferences: app::Preferences,
+    #[cfg(test)]
+    zen_map_frames: u32,
     sidebar_width: f32,
     git_split_ratio: f32,
     explain_width: f32,
@@ -749,10 +756,12 @@ enum MinimapSourceKey {
         layout: crate::diff::DiffLayout,
         new_side: Option<std::sync::Arc<Highlighted>>,
         old_side: Option<std::sync::Arc<Highlighted>>,
+        shade: appearance::Shade,
     },
     File {
         lines: std::sync::Arc<[String]>,
         colored: Option<std::sync::Arc<Highlighted>>,
+        shade: appearance::Shade,
     },
 }
 
@@ -765,6 +774,12 @@ impl MinimapSourceKey {
         }
     }
 
+    fn shade(&self) -> appearance::Shade {
+        match self {
+            Self::Diff { shade, .. } | Self::File { shade, .. } => *shade,
+        }
+    }
+
     fn same_source(&self, other: &Self) -> bool {
         match (self, other) {
             (
@@ -773,29 +788,38 @@ impl MinimapSourceKey {
                     layout: l1,
                     new_side: n1,
                     old_side: o1,
+                    shade: s1,
                 },
                 Self::Diff {
                     parsed: p2,
                     layout: l2,
                     new_side: n2,
                     old_side: o2,
+                    shade: s2,
                 },
             ) => {
                 std::sync::Arc::ptr_eq(p1, p2)
                     && l1 == l2
                     && Self::opt_ptr_eq(n1.as_ref(), n2.as_ref())
                     && Self::opt_ptr_eq(o1.as_ref(), o2.as_ref())
+                    && s1 == s2
             }
             (
                 Self::File {
                     lines: l1,
                     colored: c1,
+                    shade: s1,
                 },
                 Self::File {
                     lines: l2,
                     colored: c2,
+                    shade: s2,
                 },
-            ) => std::sync::Arc::ptr_eq(l1, l2) && Self::opt_ptr_eq(c1.as_ref(), c2.as_ref()),
+            ) => {
+                std::sync::Arc::ptr_eq(l1, l2)
+                    && Self::opt_ptr_eq(c1.as_ref(), c2.as_ref())
+                    && s1 == s2
+            }
             _ => false,
         }
     }
@@ -807,12 +831,30 @@ impl MinimapSourceKey {
     /// painting it while the other layout is built.
     fn same_body(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Diff { parsed: left, .. }, Self::Diff { parsed: right, .. }) => {
-                std::sync::Arc::ptr_eq(left, right)
-            }
-            (Self::File { lines: left, .. }, Self::File { lines: right, .. }) => {
-                std::sync::Arc::ptr_eq(left, right)
-            }
+            (
+                Self::Diff {
+                    parsed: left,
+                    shade: left_shade,
+                    ..
+                },
+                Self::Diff {
+                    parsed: right,
+                    shade: right_shade,
+                    ..
+                },
+            ) => std::sync::Arc::ptr_eq(left, right) && left_shade == right_shade,
+            (
+                Self::File {
+                    lines: left,
+                    shade: left_shade,
+                    ..
+                },
+                Self::File {
+                    lines: right,
+                    shade: right_shade,
+                    ..
+                },
+            ) => std::sync::Arc::ptr_eq(left, right) && left_shade == right_shade,
             _ => false,
         }
     }
@@ -823,17 +865,28 @@ impl MinimapSourceKey {
                 Self::Diff {
                     parsed: p1,
                     layout: l1,
+                    shade: s1,
                     ..
                 },
                 Self::Diff {
                     parsed: p2,
                     layout: l2,
+                    shade: s2,
                     ..
                 },
-            ) => std::sync::Arc::ptr_eq(p1, p2) && l1 == l2,
-            (Self::File { lines: l1, .. }, Self::File { lines: l2, .. }) => {
-                std::sync::Arc::ptr_eq(l1, l2)
-            }
+            ) => std::sync::Arc::ptr_eq(p1, p2) && l1 == l2 && s1 == s2,
+            (
+                Self::File {
+                    lines: l1,
+                    shade: s1,
+                    ..
+                },
+                Self::File {
+                    lines: l2,
+                    shade: s2,
+                    ..
+                },
+            ) => std::sync::Arc::ptr_eq(l1, l2) && s1 == s2,
             _ => false,
         }
     }
@@ -1703,6 +1756,8 @@ enum Cmd {
     NavG,
     /// A row chosen in the command panel.
     Palette(command_panel::CommandId),
+    OpenSettings,
+    Settings(settings::SettingsEvent),
 }
 
 enum JumpLoad {

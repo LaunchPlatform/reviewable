@@ -210,6 +210,17 @@ pub(in crate::ui) fn about_window(ui: &egui::Ui, cmds: &mut Vec<Cmd>) {
     }
 }
 
+/// Draws the settings page in the editor tab and turns each change into a command.
+pub(in crate::ui) fn settings_page(
+    ui: &mut egui::Ui,
+    preferences: &super::Preferences,
+    cmds: &mut Vec<Cmd>,
+) {
+    for event in preferences.page(ui) {
+        cmds.push(Cmd::Settings(event));
+    }
+}
+
 /// Draws the optional `revw` CLI command installer window.
 pub(in crate::ui) fn cli_install(
     ui: &egui::Ui,
@@ -774,6 +785,27 @@ pub(super) fn github_badge(ui: &mut egui::Ui, state: &crate::ui::github::View) -
     Some(page_command(crate::shell::InternalPage::GitHub, placement))
 }
 
+pub(super) fn settings_button(ui: &mut egui::Ui) -> Option<Cmd> {
+    let mut button = egui::Button::new("Settings");
+    if let Some((glyph, font)) = crate::ui::kit::phosphor_icon("gear") {
+        button = button.left_text(egui::RichText::new(glyph.to_string()).font(font));
+    }
+    let response = ui
+        .add(button)
+        .on_hover_text(crate::ui::shortcut::CommandKey::current(ui.ctx()).settings());
+    let placement = if response.middle_clicked() {
+        crate::ui::command_panel::TabPlacement::NewTab
+    } else if response.clicked() {
+        crate::ui::command_panel::pointer_placement(ui)
+    } else {
+        return None;
+    };
+    Some(page_command(
+        crate::shell::InternalPage::Settings,
+        placement,
+    ))
+}
+
 fn page_command(
     page: crate::shell::InternalPage,
     placement: crate::ui::command_panel::TabPlacement,
@@ -793,9 +825,11 @@ pub(super) fn internal_page(
     ui: &mut egui::Ui,
     page: crate::shell::InternalPage,
     state: &crate::ui::github::View,
+    preferences: &super::Preferences,
     cmds: &mut Vec<Cmd>,
 ) {
     match page {
+        crate::shell::InternalPage::Settings => settings_page(ui, preferences, cmds),
         crate::shell::InternalPage::GitHub => {
             if let Some(event) = crate::ui::github::show(ui, state) {
                 cmds.push(Cmd::Github(event));

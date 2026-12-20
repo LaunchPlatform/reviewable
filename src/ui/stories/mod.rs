@@ -22,6 +22,7 @@ mod nav;
 mod notes;
 mod progress;
 mod references;
+mod settings;
 mod sidebar;
 mod sticky_scope;
 mod tab_bar;
@@ -77,6 +78,7 @@ pub fn all() -> Vec<Story> {
         cli_install::stories(),
         about::stories(),
         github::stories(),
+        settings::stories(),
         trust::stories(),
     ]
     .concat()

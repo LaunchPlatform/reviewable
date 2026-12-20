@@ -99,6 +99,11 @@ impl crate::ui::ReviewApp {
             Cmd::NavKey(key) => self.apply_nav_key(key, self.frame_time),
             Cmd::NavG => self.apply_nav_g(self.frame_time),
             Cmd::Palette(id) => self.apply_palette(id),
+            Cmd::OpenSettings => self.navigate(
+                &crate::shell::InternalPage::Settings.snapshot(),
+                TabTarget::Current,
+            ),
+            Cmd::Settings(event) => self.apply_settings_event(event),
         }
     }
 
