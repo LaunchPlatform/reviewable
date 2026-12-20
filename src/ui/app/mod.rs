@@ -1240,7 +1240,6 @@ impl super::ReviewApp {
         let hunk_at = self.hunk_at;
         let hunk_index = self.hunk_index;
         let note_count = self.notes.len();
-        let mut editor_symbol = None;
         self.show_find_bar(ui);
         let (find_active, find_scroll) = self.prepare_find_scroll();
         let scroll = scroll.or_else(|| find_scroll.map(|anchor| self.scroll_to_find(anchor)));
@@ -1256,6 +1255,7 @@ impl super::ReviewApp {
             .map_or(&[][..], |cached| cached.matches.hits.as_slice());
         let minimap_load_state = self.minimap_load_state();
         let chrome = self.center_chrome();
+        let scroll_input = self.zen_scroll_input(ui);
         column_ui(ui, rect, "col-center", |ui| {
             if chrome == super::text_view::CenterChrome::Full {
                 events::tab_bar(ui, &self.tabs, cmds);
@@ -1308,17 +1308,25 @@ impl super::ReviewApp {
                     line_wrap: self.line_wrap,
                 },
             );
-            editor_symbol = hit.as_ref().and_then(|hit| {
-                let session = self.session.as_ref()?;
-                let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
-                super::explain::call_path_in(&session.explain, pane)?;
-                let index = session.index_for(pane)?;
-                let file = session.source_path(pane, &hit.file);
-                index.symbol_address(file, hit.line?, hit.column?, &hit.name)
-            });
         });
+        if scroll.is_none()
+            && mode == self.diff_mode
+            && let Some(input) = scroll_input
+        {
+            self.sync_zen_scroll(ui, input);
+        }
         self.keep_split_layout(mode, divider, track);
+        let editor_symbol = hit.as_ref().and_then(|hit| self.editor_symbol(hit));
         (hit, editor_symbol)
+    }
+
+    fn editor_symbol(&self, hit: &super::IdentHit) -> Option<String> {
+        let session = self.session.as_ref()?;
+        let pane = hit.explain.unwrap_or(super::explain::ExplainPane::Current);
+        super::explain::call_path_in(&session.explain, pane)?;
+        let index = session.index_for(pane)?;
+        let file = session.source_path(pane, &hit.file);
+        index.symbol_address(file, hit.line?, hit.column?, &hit.name)
     }
 
     fn keep_split_layout(

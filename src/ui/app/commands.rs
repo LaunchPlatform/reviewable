@@ -84,7 +84,10 @@ impl crate::ui::ReviewApp {
                 side,
                 index,
             } => self.apply_hunk_click(line, row, end_row, nav, side, index),
-            Cmd::ScrollToRow(row) => self.apply_scroll_to_row(row),
+            Cmd::ScrollToRow(row) => {
+                self.apply_scroll_to_row(row);
+                self.sync_zen_position(Some(crate::idx(row.saturating_sub(1))));
+            }
             Cmd::RevealScope { row, line, side } => self.apply_reveal_scope(row, line, side),
             Cmd::ScrubMinimap(fraction) => self.apply_scrub_minimap(fraction),
             Cmd::CancelMinimap => self.cancel_minimap_by_user(),
