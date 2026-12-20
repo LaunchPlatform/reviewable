@@ -549,8 +549,10 @@ fn show_split(
             .max_height(320.0)
             .show(ui, |ui| {
                 for (index, view) in views.iter().enumerate() {
+                    let (row, label) = history_row(ui, view);
                     if ui
-                        .button(history_row(ui, view))
+                        .button(row)
+                        .accessible_name(label)
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
@@ -564,13 +566,14 @@ fn show_split(
     });
 }
 
-fn history_row(ui: &egui::Ui, view: &ViewSnapshot) -> egui::WidgetText {
+fn history_row(ui: &egui::Ui, view: &ViewSnapshot) -> (egui::WidgetText, String) {
     let label = crate::shell::history_label(view);
-    if matches!(view.kind, ViewKind::File | ViewKind::Diff) && !view.path.is_empty() {
+    let row = if matches!(view.kind, ViewKind::File | ViewKind::Diff) && !view.path.is_empty() {
         icon_label(ui, file_icon(&view.path, EntryKind::File), &label).into()
     } else {
-        label.into()
-    }
+        label.as_str().into()
+    };
+    (row, label)
 }
 
 #[derive(Clone, Copy)]
@@ -875,18 +878,17 @@ mod tests {
                 ),
             ] {
                 let (glyph, _) = icon_glyph_and_color(ui, icon);
-                assert_eq!(
-                    super::history_row(ui, &snapshot).text(),
-                    format!("{glyph}{label}")
-                );
+                let (row, accessible_name) = super::history_row(ui, &snapshot);
+                assert_eq!(row.text(), format!("{glyph}{label}"));
+                assert_eq!(accessible_name, label);
             }
             assert_eq!(
-                super::history_row(ui, &ViewSnapshot::blank()).text(),
+                super::history_row(ui, &ViewSnapshot::blank()).0.text(),
                 "New tab"
             );
             let page = InternalPage::GitHub;
             assert_eq!(
-                super::history_row(ui, &page.snapshot()).text(),
+                super::history_row(ui, &page.snapshot()).0.text(),
                 page.title()
             );
         });
