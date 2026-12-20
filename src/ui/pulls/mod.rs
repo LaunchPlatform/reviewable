@@ -471,6 +471,11 @@ impl State {
     }
 
     fn apply_cleanup(&mut self, report: Option<github::CleanupReport>) {
+        if let Some(n) = self.number()
+            && let Some(choice) = self.choices.get_mut(&n)
+        {
+            choice.local_retry = None;
+        }
         match report {
             Some(github::CleanupReport::Warning(msg)) => {
                 if let Some(n) = self.number() {
@@ -483,12 +488,11 @@ impl State {
                 self.error = Some(Failure::Message(msg.into()));
             }
             Some(github::CleanupReport::Refreshed(catalog)) => {
-                if let Some(n) = self.number()
-                    && let Some(choice) = self.choices.get_mut(&n)
-                {
-                    choice.local_retry = None;
-                }
                 self.refreshed_branches = Some(catalog);
+            }
+            Some(github::CleanupReport::RemovedWithWarning(catalog, msg)) => {
+                self.refreshed_branches = catalog;
+                self.error = Some(Failure::Message(msg));
             }
             None => {}
         }
@@ -512,6 +516,7 @@ impl State {
             Err(error) => self.error = Some(error),
             Ok(Response::List(repo, list)) => {
                 if !self.draft_repo.eq_ignore_ascii_case(&repo) {
+                    self.choices.clear();
                     self.drafts.clear();
                     self.draft_repo.clone_from(&repo);
                 }
@@ -849,6 +854,7 @@ impl State {
                 textures: std::mem::take(&mut self.pictures.textures),
                 ..Pictures::default()
             },
+            choices: std::mem::take(&mut self.choices),
             drafts: std::mem::take(&mut self.drafts),
             draft_repo: std::mem::take(&mut self.draft_repo),
             generation: self.generation,
@@ -1629,6 +1635,17 @@ mod tests {
         }
         assert_eq!(state.hunk, Some(0));
         assert_eq!(state.zen(NavKey::H), Some(Event::Tab(Tab::Overview)));
+    }
+
+    #[test]
+    fn completed_deletion_clears_retry_even_if_catalog_refresh_failed() {
+        let mut state = State::merged_sample();
+        state.defaults.local = true;
+        state.details.as_mut().unwrap().deletable = None;
+        state.apply_cleanup(Some(super::github::CleanupReport::Warning("locked".into())));
+        assert!(state.local_retry().is_some());
+        state.apply_cleanup(None);
+        assert!(state.local_retry().is_none());
     }
 
     #[test]

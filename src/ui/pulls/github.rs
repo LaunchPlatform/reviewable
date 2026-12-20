@@ -485,6 +485,7 @@ pub(super) enum CleanupReport {
     Skipped(&'static str),
     Warning(String),
     Refreshed(crate::git::BranchCatalog),
+    RemovedWithWarning(Option<crate::git::BranchCatalog>, String),
 }
 
 pub(super) struct Cleanup {
@@ -515,8 +516,8 @@ fn delete_branch(
             if cleanup.local.is_some()
                 && !matches!(check(), Ok(BranchState::Gone(b)) if &b == branch)
             {
-                return Ok(Some(CleanupReport::Skipped(
-                    "Kept the local branch because GitHub did not verify the merge and remote branch removal.",
+                return Ok(Some(CleanupReport::Warning(
+                    "Kept the local branch because GitHub did not verify the merge and remote branch removal.".into(),
                 )));
             }
         }
@@ -540,15 +541,22 @@ fn local_cleanup(
     branch: &Branch,
     cancel: &AtomicBool,
 ) -> Option<CleanupReport> {
-    if let Err(reason) = delete_local(root, repo, branch, cancel) {
-        return Some(CleanupReport::Warning(format!(
+    match delete_local(root, repo, branch, cancel) {
+        Err(reason) => Some(CleanupReport::Warning(format!(
             "Remote branch removed. Local branch {} {reason}",
             branch.name
-        )));
+        ))),
+        Ok(LocalRemoval::ConfigLeft) => Some(CleanupReport::RemovedWithWarning(
+            crate::git::branch_catalog(root).ok(),
+            format!(
+                "Local and remote branches {} removed. Git could not remove the local branch configuration.",
+                branch.name
+            ),
+        )),
+        Ok(LocalRemoval::Complete) => crate::git::branch_catalog(root)
+            .ok()
+            .map(CleanupReport::Refreshed),
     }
-    crate::git::branch_catalog(root)
-        .ok()
-        .map(CleanupReport::Refreshed)
 }
 
 fn remote_gone(repository: &Value, branch: &Branch) -> bool {
@@ -560,12 +568,18 @@ fn remote_gone(repository: &Value, branch: &Branch) -> bool {
         && pr["headRefOid"] == branch.head
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum LocalRemoval {
+    Complete,
+    ConfigLeft,
+}
+
 fn delete_local(
     root: &std::path::Path,
     expected: &str,
     branch: &Branch,
     cancel: &AtomicBool,
-) -> Result<(), String> {
+) -> Result<LocalRemoval, String> {
     use gix::repository::branch::delete::{CheckedOutError, CleanupError};
     let check = || {
         if cancel.load(Ordering::Relaxed) {
@@ -635,31 +649,34 @@ fn delete_local(
         break;
     }
     if !found {
-        return Ok(());
+        return Ok(LocalRemoval::Complete);
     }
     check()?;
     // gitoxide checks all worktrees and locks the ref against concurrent commits.
-    repo.delete_local_branches_if_unchanged([(
+    let result = repo.delete_local_branches_if_unchanged([(
         name.try_into().map_err(|_| "has an invalid ref name.")?,
         gix::refs::Target::Object(oid),
-    )])
-    .map_err(|err| {
-        if let Some(busy) = err.downcast_any_ref::<CheckedOutError>() {
-            let paths = busy
-                .worktree_dirs
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            return format!(
-                "is checked out or in use at {paths}. Switch branches there before retrying."
-            );
+    )]);
+    match result {
+        Ok(()) => Ok(LocalRemoval::Complete),
+        Err(err) if err.downcast_any_ref::<CleanupError>().is_some() => {
+            Ok(LocalRemoval::ConfigLeft)
         }
-        if err.downcast_any_ref::<CleanupError>().is_some() {
-            return "was deleted, but Git could not remove its local configuration.".to_owned();
+        Err(err) => {
+            if let Some(busy) = err.downcast_any_ref::<CheckedOutError>() {
+                let paths = busy
+                    .worktree_dirs
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "is checked out or in use at {paths}. Switch branches there before retrying."
+                ));
+            }
+            Err(format!("could not be deleted. {err:#}"))
         }
-        format!("could not be deleted. {err}")
-    })
+    }
 }
 
 fn merge_methods(repo: &Value) -> Vec<MergeMethod> {
@@ -1079,7 +1096,7 @@ mod tests {
                 remote_still_present
             );
             if remote_still_present {
-                assert!(matches!(report, Some(super::CleanupReport::Skipped(_))));
+                assert!(matches!(report, Some(super::CleanupReport::Warning(_))));
             } else {
                 assert!(
                     matches!(report, Some(super::CleanupReport::Refreshed(c)) if c.names == ["main"])
@@ -1196,12 +1213,13 @@ mod tests {
         git(&root, &["checkout", "master"]);
         git(&root, &["commit", "--allow-empty", "-m", "rebased"]);
         git(&root, &["pack-refs", "--all"]);
-        let _ = super::delete_local(
+        let result = super::delete_local(
             &root,
             "LaunchPlatform/reviewable",
             &branch,
             &super::AtomicBool::default(),
         );
+        assert_eq!(result, Ok(super::LocalRemoval::Complete));
         assert!(
             gix::open(&*root)
                 .unwrap()
