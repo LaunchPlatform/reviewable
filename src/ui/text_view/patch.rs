@@ -547,19 +547,25 @@ impl PatchState {
             find(DiffMode::Split)?;
             self.split = true;
         }
-        let row = find(self.painted_mode())?;
+        let mode = self.painted_mode();
+        let row = find(mode)?;
+        // Unified context rows show the review number even for a Before jump.
+        let display_line = match mode {
+            DiffMode::Unified => cache.unified.rows.get(crate::idx(row - 1))?.new_no?,
+            DiffMode::Split => line,
+        };
         self.pulse = Some(crate::ui::NavLinePulse::new(
             side,
-            line,
+            display_line,
             ui.input(|i| i.time),
         ));
-        let key = super::document_key(center, self.painted_mode());
+        let key = super::document_key(center, mode);
         super::reset_code_for_view(&mut self.code, key, &mut self.deletion);
         self.code.selection = span.map(|range| {
             super::selection::jump_caret(
                 parsed,
                 &cache.unified,
-                self.painted_mode(),
+                mode,
                 crate::idx(row - 1),
                 "",
                 Some(range),
@@ -909,6 +915,57 @@ fn hover_frame(
             _ => None,
         })
         .collect::<std::collections::HashMap<_, _>>()
+}
+
+#[test]
+fn pr_definition_jump_flashes_only_the_definition_with_a_hunk_selected() {
+    for (pane, line, split) in [
+        (ExplainPane::Current, 2, false),
+        (ExplainPane::Before, 1, false),
+        (ExplainPane::Current, 2, true),
+        (ExplainPane::Before, 1, true),
+    ] {
+        let ctx = egui::Context::default();
+        let parsed = crate::diff::parse_unified(
+            "@@ -1,2 +1,3 @@\n+// added\n fn functions() {}\n-fn old() { functions(); }\n+fn caller() { functions(); }",
+        );
+        let center = Center::diff("lib.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+        let mut viewer = PatchState {
+            split,
+            document: Some(center.id()),
+            jump: Some(Jump::definition(pane, line)),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            viewer.show(ui, &center, Some(0), None, "abc", "def");
+        });
+        let flashed: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| {
+                let egui::Shape::Rect(rect) = &shape.shape else {
+                    return None;
+                };
+                (rect.stroke.color == egui::Color32::from_rgb(132, 208, 255)).then_some(rect.rect)
+            })
+            .collect();
+        let expected_side = u8::from(split && pane == ExplainPane::Current);
+        let expected_line = if split { line } else { 2 };
+        let definition = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.side == expected_side && g.line_no == Some(expected_line))
+            .unwrap();
+        let border = egui::Color32::from_rgba_unmultiplied(72, 148, 232, 176);
+        let hunk_visible = output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(r)
+                if r.stroke.color == border && r.rect.width() > 200.0)
+        });
+        output.drop_without_applying_deltas();
+        assert!(hunk_visible, "{pane:?}, split={split}");
+        assert_eq!(flashed, [definition.rect], "{pane:?}, split={split}");
+    }
 }
 
 #[test]

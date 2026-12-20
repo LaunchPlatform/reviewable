@@ -298,10 +298,13 @@ fn paint_span_visuals(
     if bg != egui::Color32::TRANSPARENT {
         painter.rect_filled(ctx.span_rect, 0.0, bg);
     }
-    if env.nav_hunk.is_none() {
-        if let LineHighlight::Active { pulse } = span_line_highlight(ctx, span, env) {
-            paint_active_line_border(painter, ctx.span_rect, pulse);
-        }
+    if env.nav_hunk.is_none()
+        && let LineHighlight::Active { pulse } = span_line_highlight(ctx, span, env)
+    {
+        paint_active_line_border(painter, ctx.span_rect, pulse);
+    }
+    // PR jumps keep the hunk selected while flashing the destination line.
+    if env.nav_hunk.is_none() || env.chrome == super::CenterChrome::Patch {
         paint_nav_line_pulse(painter, ctx, span.no, env.nav_line_pulse);
     }
     if let Some((marked_side, start, end)) = env.gutter_span
