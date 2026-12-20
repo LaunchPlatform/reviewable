@@ -178,7 +178,7 @@ pub(super) fn show_deletion_frame(
     frame.stroke = egui::Stroke::new(1.0, paint.frame_stroke);
     let margin = frame.total_margin();
     let left = anchor.gutter_left - margin.left;
-    let width = (screen.right() - left - margin.sum().x).clamp(160.0, 680.0);
+    let width = (ctx.content_rect().right() - left - margin.sum().x).clamp(1.0, 680.0);
     let room_below = screen.bottom() - anchor.rect.bottom();
     let (pos, pivot) = if room_below > 80.0 {
         (
@@ -202,10 +202,11 @@ pub(super) fn show_deletion_frame(
             .constrain(true)
             .show(ctx, |ui| {
                 frame.show(ui, |ui| {
-                    ui.set_min_width(160.0);
+                    ui.set_min_width(width.min(160.0));
                     ui.set_max_width(width);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     egui::ScrollArea::both()
+                        .min_scrolled_width(1.0)
                         .max_height(240.0)
                         .auto_shrink([true, true])
                         .show(ui, |ui| {
@@ -284,6 +285,9 @@ fn paint_deleted_line(
             format!("{label}  {}", span.text),
         )
     });
+    if !ui.is_rect_visible(rect) {
+        return response;
+    }
     super::row::paint_gutter_label(ui.painter(), rect, 0.0, &span, &metrics.font, color);
     ui.painter()
         .galley(rect.min + egui::vec2(metrics.gutter_w, 1.0), galley, color);

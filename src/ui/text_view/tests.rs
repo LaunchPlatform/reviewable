@@ -3734,3 +3734,52 @@ fn deletion_frame_aligns_with_added_row_and_colors_old_source() {
         output.drop_without_applying_deltas();
     }
 }
+
+#[test]
+fn deletion_frame_keeps_a_narrow_gutter_aligned_and_skips_offscreen_lines() {
+    let ctx = egui::Context::default();
+    let anchor = crate::ui::DeletionGeom {
+        id: egui::Id::NULL,
+        index: 0,
+        rect: egui::Rect::from_min_size(egui::pos2(240.0, 10.0), egui::vec2(36.0, 18.0)),
+        gutter_left: 280.0,
+    };
+    let mark = crate::diff::DeletionMark {
+        row: 0,
+        anchor: Some(1),
+        lines: (1..=40)
+            .map(|number| crate::diff::DeletedLine {
+                old_no: Some(number),
+                text: format!("let value = {number};"),
+            })
+            .collect(),
+    };
+    let paint = || {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                super::show_deletion_frame(ui, &anchor, &mark, 0, "lib.rs", None);
+            },
+        )
+    };
+    paint().drop_without_applying_deltas();
+    let output = paint();
+    let painted_x = |label: &str| {
+        output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.x),
+            _ => None,
+        })
+    };
+    assert_eq!(painted_x("let value = 40;"), None);
+    assert_eq!(
+        painted_x("-   1"),
+        Some(anchor.gutter_left + super::GUTTER_MARK_X)
+    );
+    output.drop_without_applying_deltas();
+}
