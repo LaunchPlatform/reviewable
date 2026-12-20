@@ -1953,6 +1953,34 @@ mod tests {
     }
 
     #[test]
+    fn cli_page_supersedes_a_pending_file_and_restores_the_previous_diff() {
+        use crate::shell::InternalPage;
+        use crate::ui::tabs::TabTarget;
+        let dir = repo_with_branches_and_commits();
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::open_sync_for_test(dir.display().to_string());
+        app.sync_tab();
+        let diff = app.tabs.active().view.clone();
+        assert_eq!(diff.kind, crate::shell::ViewKind::Diff);
+        app.apply(Cmd::File {
+            path: "app.rs".into(),
+            new_tab: false,
+        });
+        let cancel = Arc::clone(&app.view_wait.as_ref().expect("file load").cancel);
+        app.apply(Cmd::OpenPage(InternalPage::Cli, TabTarget::Current));
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(app.view_wait.is_none());
+        assert!(app.pending_tabs_rollback.is_none());
+        assert_eq!(app.internal_page(), Some(InternalPage::Cli));
+        app.apply(Cmd::Back);
+        wait_for_view(&mut app, &ctx);
+        app.sync_tab();
+        assert_eq!(app.tabs.active().view, diff);
+        app.apply(Cmd::Forward);
+        assert_eq!(app.internal_page(), Some(InternalPage::Cli));
+    }
+
+    #[test]
     fn github_history_round_trip_restores_the_diff_without_scanning_settings() {
         use crate::shell::InternalPage;
         use crate::ui::tabs::TabTarget;

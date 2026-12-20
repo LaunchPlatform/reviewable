@@ -24,7 +24,7 @@ src/ui/notes.rs            notes window, inline note blocks
 src/ui/folder_picker.rs    the "Open folder" window
 src/ui/drop_overlay.rs     the OS drag-and-drop folder overlay
 src/ui/progress.rs         non-reflowing status-bar, floating overlay, and modal progress widgets
-src/ui/cli_install.rs      the optional `revw` CLI command installer window
+src/ui/cli_install.rs      the optional `revw` CLI command installer page
 src/ui/about.rs            the bottom-bar version button and "About Reviewable" dialog
 src/ui/settings.rs         settings editor tab: theme, fonts, sizes, and the Zen navigation map
 src/ui/app/events.rs       every component event to Cmd, in one place
@@ -69,7 +69,7 @@ Widget ids are salted from the `Ui` the host passes (`ui.make_persistent_id`, `i
 | Folder picker (`folder_picker::show`) | `FolderPickerProps { folder, pending_label, loading }` | `FolderPickerEvent::{Up, Enter, Choose, Cancel, Close}` | Home folder; Empty folder; Unreadable folder; Long listing; Loading folder |
 | Drop overlay (`drop_overlay::show`) | `DropOverlayProps { rect, preview }` | none (overlay only) | Folder; Unknown path; Not a folder; Multiple items |
 | Progress (`progress::show_status`, `progress::show_overlay`, `progress::show`) | `ProgressProps { title, detail, fraction, cancel_label }` | `ProgressEvent::Cancel` | Status bar (with cancel); Status bar (quiet, no cancel); Floating overlay (Zen mode); Modal banner (determinate); Modal banner (indeterminate) |
-| CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint, busy: Option<CliProgressView> }` | `CliInstallEvent::{Install, Uninstall, Refresh, Cancel, Close}` | Not installed; Installing; Installed; Not on PATH; Outdated target; Conflict on PATH |
+| CLI installer (`cli_install::show`) | `CliInstallProps { status, feedback, path_hint, busy: Option<CliProgressView> }` | `CliInstallEvent::{Install, Uninstall, Refresh, Cancel}` | Not installed; Installing; Installed; Not on PATH; Outdated target; Conflict on PATH |
 | About (`about::show`, `about::show_version_button`) | `AboutProps` | `AboutEvent::Close`, `VersionBadgeEvent::Clicked` | About dialog; Status bar version |
 | Settings (`settings::show`) | `SettingsProps` | `SettingsEvent::{Theme, InterfaceSize, CodeSize, InterfaceFont, CodeFont, ZenHud, RestoreDefaults}` | Defaults; Large code, map hidden |
 

@@ -10,8 +10,6 @@ use crate::diff::ScanScope;
 use crate::diff::UnifiedModel;
 use crate::shell::file_click_opens_new_tab;
 use crate::ui::Center;
-use crate::ui::CliDialog;
-use crate::ui::CliWait;
 use crate::ui::Cmd;
 use crate::ui::GlobalSearchCmd;
 use crate::ui::GlobalSearchState;
@@ -221,17 +219,9 @@ pub(in crate::ui) fn settings_page(
     }
 }
 
-/// Draws the optional `revw` CLI command installer window.
-pub(in crate::ui) fn cli_install(
-    ui: &egui::Ui,
-    dialog: Option<&CliDialog>,
-    wait: Option<&CliWait>,
-    cmds: &mut Vec<Cmd>,
-) {
-    let Some(dialog) = dialog else {
-        return;
-    };
-    let path_hint = dialog
+fn cli_install(ui: &mut egui::Ui, app: &crate::ui::ReviewApp, cmds: &mut Vec<Cmd>) {
+    let path_hint = app
+        .cli
         .status
         .as_ref()
         .and_then(|res| res.as_ref().ok())
@@ -244,10 +234,11 @@ pub(in crate::ui) fn cli_install(
             _ => None,
         });
     let props = CliInstallProps {
-        status: dialog.status.as_ref(),
-        feedback: dialog.feedback.as_ref(),
+        status: app.cli.status.as_ref(),
+        feedback: app.cli.feedback.as_ref(),
         path_hint: path_hint.as_deref(),
-        busy: wait.map(|active| CliProgressView {
+        busy: app.cli_wait.as_ref().map(|active| CliProgressView {
+            visible: active.progress_visible(app.progress_show_delay()),
             title: active.title,
             detail: active.detail,
             fraction: active.fraction,
@@ -261,7 +252,6 @@ pub(in crate::ui) fn cli_install(
         CliInstallEvent::Uninstall => crate::ui::CliAction::Uninstall,
         CliInstallEvent::Refresh => crate::ui::CliAction::Refresh,
         CliInstallEvent::Cancel => crate::ui::CliAction::Cancel,
-        CliInstallEvent::Close => crate::ui::CliAction::Close,
     }));
 }
 
@@ -775,14 +765,15 @@ pub(super) fn github_badge(ui: &mut egui::Ui, state: &crate::ui::github::View) -
     let response = ui
         .add(badge)
         .on_hover_text("GitHub connection · Ctrl/Cmd-click or middle-click for a new tab");
-    let placement = if response.middle_clicked() {
-        crate::ui::command_panel::TabPlacement::NewTab
-    } else if response.clicked() {
-        crate::ui::command_panel::pointer_placement(ui)
-    } else {
-        return None;
-    };
-    Some(page_command(crate::shell::InternalPage::GitHub, placement))
+    page_click(ui, &response, crate::shell::InternalPage::GitHub)
+}
+
+pub(super) fn cli_button(ui: &mut egui::Ui) -> Option<Cmd> {
+    let response = ui.button("CLI").on_hover_text(format!(
+        "Manage the '{}' shell command · Ctrl/Cmd-click or middle-click for a new tab",
+        crate::cli::COMMAND_NAME
+    ));
+    page_click(ui, &response, crate::shell::InternalPage::Cli)
 }
 
 pub(super) fn settings_button(ui: &mut egui::Ui) -> Option<Cmd> {
@@ -793,6 +784,14 @@ pub(super) fn settings_button(ui: &mut egui::Ui) -> Option<Cmd> {
     let response = ui
         .add(button)
         .on_hover_text(crate::ui::shortcut::CommandKey::current(ui.ctx()).settings());
+    page_click(ui, &response, crate::shell::InternalPage::Settings)
+}
+
+fn page_click(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    page: crate::shell::InternalPage,
+) -> Option<Cmd> {
     let placement = if response.middle_clicked() {
         crate::ui::command_panel::TabPlacement::NewTab
     } else if response.clicked() {
@@ -800,10 +799,7 @@ pub(super) fn settings_button(ui: &mut egui::Ui) -> Option<Cmd> {
     } else {
         return None;
     };
-    Some(page_command(
-        crate::shell::InternalPage::Settings,
-        placement,
-    ))
+    Some(page_command(page, placement))
 }
 
 fn page_command(
@@ -824,14 +820,14 @@ fn page_command(
 pub(super) fn internal_page(
     ui: &mut egui::Ui,
     page: crate::shell::InternalPage,
-    state: &crate::ui::github::View,
-    preferences: &super::Preferences,
+    app: &crate::ui::ReviewApp,
     cmds: &mut Vec<Cmd>,
 ) {
     match page {
-        crate::shell::InternalPage::Settings => settings_page(ui, preferences, cmds),
+        crate::shell::InternalPage::Cli => cli_install(ui, app, cmds),
+        crate::shell::InternalPage::Settings => settings_page(ui, &app.preferences, cmds),
         crate::shell::InternalPage::GitHub => {
-            if let Some(event) = crate::ui::github::show(ui, state) {
+            if let Some(event) = crate::ui::github::show(ui, &app.github.view) {
                 cmds.push(Cmd::Github(event));
             }
         }

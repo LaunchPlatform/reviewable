@@ -134,6 +134,7 @@ impl StoryState for Fixture {
             feedback: self.feedback.as_ref(),
             path_hint: self.path_hint.as_deref(),
             busy: self.busy.map(|(title, detail, fraction)| CliProgressView {
+                visible: true,
                 title,
                 detail,
                 fraction,
@@ -165,7 +166,7 @@ impl StoryState for Fixture {
             CliInstallEvent::Cancel => {
                 self.busy = None;
             }
-            CliInstallEvent::Refresh | CliInstallEvent::Close => {}
+            CliInstallEvent::Refresh => {}
         }
     }
 }

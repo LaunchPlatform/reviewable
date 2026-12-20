@@ -131,7 +131,6 @@ impl crate::ui::ReviewApp {
             CommandId::CloseTabsToTheRight => self.close_tabs_to_the_right(),
             CommandId::About => self.toggle_about(),
             CommandId::Page(page) => self.navigate(&page.snapshot(), TabTarget::Current),
-            CommandId::InstallCli => self.apply_cli(crate::ui::CliAction::Open),
             // The frame loop closes the window. This arm has no egui context.
             CommandId::Exit => {}
         }
@@ -334,29 +333,11 @@ impl crate::ui::ReviewApp {
 
     fn apply_cli(&mut self, action: crate::ui::CliAction) {
         match action {
-            crate::ui::CliAction::Open => {
-                if self.cli_dialog.is_none() {
-                    self.cli_dialog = Some(crate::ui::CliDialog {
-                        status: None,
-                        feedback: None,
-                    });
-                }
-                if self.cli_wait.is_none() {
-                    self.start_cli_job(super::jobs::CliOp::Inspect);
-                }
-            }
             crate::ui::CliAction::Install => self.start_cli_job(super::jobs::CliOp::Install),
             crate::ui::CliAction::Uninstall => self.start_cli_job(super::jobs::CliOp::Uninstall),
             crate::ui::CliAction::Refresh => self.start_cli_job(super::jobs::CliOp::Inspect),
             crate::ui::CliAction::Cancel => self.cancel_cli_job(),
-            crate::ui::CliAction::Close => self.close_cli_install(),
         }
-    }
-
-    fn close_cli_install(&mut self) {
-        // Keep `cli_wait` running so re-opening the dialog cannot spawn a second
-        // concurrent install/uninstall worker racing on files or User PATH.
-        self.cli_dialog = None;
     }
 
     fn refresh_if_open(&mut self) {

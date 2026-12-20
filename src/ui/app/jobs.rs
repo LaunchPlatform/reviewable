@@ -1523,10 +1523,8 @@ impl crate::ui::ReviewApp {
                                 self.cli_added_path_dir = None;
                             }
                         }
-                        if let Some(dialog) = &mut self.cli_dialog {
-                            dialog.status = Some(done.status);
-                            dialog.feedback = done.feedback;
-                        }
+                        self.cli.status = Some(done.status);
+                        self.cli.feedback = done.feedback;
                     }
                     ctx.request_repaint();
                     return;
@@ -1541,10 +1539,8 @@ impl crate::ui::ReviewApp {
 
         if disconnected {
             self.cli_wait = None;
-            if generation == self.cli_generation
-                && let Some(dialog) = &mut self.cli_dialog
-            {
-                dialog.feedback = Some(crate::ui::cli_install::CliFeedback::Error(
+            if generation == self.cli_generation {
+                self.cli.feedback = Some(crate::ui::cli_install::CliFeedback::Error(
                     "CLI installer worker stopped unexpectedly.".to_owned(),
                 ));
             }
@@ -1557,6 +1553,10 @@ impl crate::ui::ReviewApp {
         }
     }
 
+    pub(in crate::ui) fn inspect_cli(&mut self) {
+        self.start_cli_job(CliOp::Inspect);
+    }
+
     pub(super) fn start_cli_job(&mut self, op: CliOp) {
         if self.cli_wait.is_some() {
             return;
@@ -1566,12 +1566,8 @@ impl crate::ui::ReviewApp {
         let title = op.title();
         let detail = op.initial_detail();
         let known_dir = self.cli_added_path_dir.clone();
-        let dialog = self.cli_dialog.get_or_insert(crate::ui::CliDialog {
-            status: None,
-            feedback: None,
-        });
         if matches!(op, CliOp::Inspect) {
-            dialog.feedback = None;
+            self.cli.feedback = None;
         }
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
@@ -1608,11 +1604,9 @@ impl crate::ui::ReviewApp {
                 self.schedule_initial_progress_reveal();
             }
             Err(err) => {
-                if let Some(dialog) = &mut self.cli_dialog {
-                    dialog.feedback = Some(crate::ui::cli_install::CliFeedback::Error(format!(
-                        "Could not start CLI installer thread: {err}"
-                    )));
-                }
+                self.cli.feedback = Some(crate::ui::cli_install::CliFeedback::Error(format!(
+                    "Could not start CLI installer thread: {err}"
+                )));
             }
         }
     }
@@ -1976,9 +1970,9 @@ mod tests {
 
         use crate::cli::CliStatus;
         use crate::cli::PathMembership;
-        use crate::ui::CliDialog;
         use crate::ui::CliJobDone;
         use crate::ui::CliPathDirUpdate;
+        use crate::ui::CliState;
         use crate::ui::CliUpdate;
         use crate::ui::CliWait;
         use crate::ui::ReviewApp;
@@ -1991,10 +1985,10 @@ mod tests {
             path_membership: PathMembership::OnPath,
         };
         let original_feedback = CliFeedback::Success("Previous message".to_owned());
-        app.cli_dialog = Some(CliDialog {
+        app.cli = CliState {
             status: Some(Ok(original_status.clone())),
             feedback: Some(original_feedback.clone()),
-        });
+        };
         app.cli_added_path_dir = Some(PathBuf::from("/keep/me"));
 
         // Stale CLI generation is dropped.
@@ -2018,9 +2012,8 @@ mod tests {
         app.poll_cli(&ctx);
         assert!(app.cli_wait.is_none());
         assert_eq!(app.cli_added_path_dir, Some(PathBuf::from("/keep/me")));
-        let dialog = app.cli_dialog.as_ref().expect("dialog");
-        assert_eq!(dialog.status, Some(Ok(original_status.clone())));
-        assert_eq!(dialog.feedback, Some(original_feedback.clone()));
+        assert_eq!(app.cli.status, Some(Ok(original_status.clone())));
+        assert_eq!(app.cli.feedback, Some(original_feedback.clone()));
 
         // Cancelling sets cancel flag, clears cli_wait, bumps generation, and keeps prior state.
         let (_tx2, rx2) = mpsc::channel();
@@ -2040,9 +2033,8 @@ mod tests {
         assert!(app.cli_wait.is_none());
         assert!(app.cli_generation > before_gen);
         assert_eq!(app.cli_added_path_dir, Some(PathBuf::from("/keep/me")));
-        let dialog = app.cli_dialog.as_ref().expect("dialog");
-        assert_eq!(dialog.status, Some(Ok(original_status)));
-        assert_eq!(dialog.feedback, Some(original_feedback));
+        assert_eq!(app.cli.status, Some(Ok(original_status)));
+        assert_eq!(app.cli.feedback, Some(original_feedback));
     }
 
     #[test]

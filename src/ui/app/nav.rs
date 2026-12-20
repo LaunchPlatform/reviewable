@@ -928,7 +928,6 @@ impl crate::ui::ReviewApp {
     pub(super) fn take_nav_shortcuts(&self, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         if self.session.is_none()
             || self.picker.is_some()
-            || self.cli_dialog.is_some()
             || self.note_flags.open
             || self.command_panel.is_open()
             || ctx.any_popup_open()

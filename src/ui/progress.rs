@@ -4,7 +4,7 @@
 //! - [`show_status`] — compact single-line indicator inside the fixed-height bottom status bar.
 //! - [`show_overlay`] — non-reflowing floating corner pill (`egui::Area`) when the status bar is
 //!   hidden (such as Zen Fullscreen).
-//! - [`show`] — framed banner for dedicated modal dialogs (folder picker, CLI installer).
+//! - [`show`] — framed banner for the folder picker and CLI page.
 
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ pub(in crate::ui) struct ProgressProps<'a> {
     pub cancel_label: Option<&'a str>,
 }
 
-/// Paints a framed progress banner for modal dialogs (such as the folder picker or CLI installer)
+/// Paints a framed progress banner for the folder picker and CLI page
 /// and returns [`ProgressEvent::Cancel`] if Cancel was clicked.
 pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &ProgressProps<'_>) -> Option<ProgressEvent> {
     let mut event = None;
