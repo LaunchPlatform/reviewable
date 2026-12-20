@@ -410,6 +410,13 @@ impl State {
         }
     }
 
+    fn predict_file(&mut self, i: usize, ctx: &egui::Context) {
+        if self.file != Some(i) && self.changes().is_some_and(|c| i < c.files.len()) {
+            self.predicted = Some(i);
+            ctx.request_repaint();
+        }
+    }
+
     fn select_file(&mut self, i: usize) {
         self.browser = context::Browser::default();
         self.visit.requested_hunk = None;
@@ -1347,12 +1354,7 @@ impl State {
             }
             Event::Cursor(i) => self.cursor = i,
             Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
-            Event::Predict(i) => {
-                if self.file != Some(i) && self.changes().is_some_and(|c| i < c.files.len()) {
-                    self.predicted = Some(i);
-                    ctx.request_repaint();
-                }
-            }
+            Event::Predict(i) => self.predict_file(i, ctx),
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
             Event::Step(key) => self.step(key),
             Event::Hunk { from, to } => {
