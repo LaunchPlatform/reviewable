@@ -3449,6 +3449,51 @@ fn rust_conditional_pair_pins_only_its_pattern_and_body() {
 }
 
 #[test]
+fn grouped_import_starts_in_its_own_module() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod a { pub enum Event { Stop(u8) } }
+mod nested {
+    mod a { pub enum Event { Stop(u32) } }
+    use a::{Event};
+    fn f() { let _ = Event::Stop(12345u32); }
+}
+",
+    );
+    let index = index_repo(&temp);
+    let target = index.symbol_address(path, 3, 29, "Stop").unwrap();
+    let list = index.references_for_address(&target).unwrap();
+    assert_eq!(
+        list.sites.iter().map(|site| site.line).collect::<Vec<_>>(),
+        [5]
+    );
+}
+
+#[test]
+fn grouped_self_alias_shadows_an_outer_enum() {
+    let temp = temp_dir();
+    let path = "src/lib.rs";
+    temp.write(
+        path,
+        "\
+mod a { pub enum Event { Stop(u8) } }
+mod b { pub enum Event { Stop(u32) } }
+use a::{Event as E};
+fn f() {
+    use crate::b::Event::{self as E, Stop};
+    let _ = E::Stop(12345u32);
+}
+",
+    );
+    let index = index_repo(&temp);
+    let target = index.symbol_address(path, 2, 25, "Stop").unwrap();
+    assert_eq!(index.symbol_address(path, 6, 15, "Stop"), Some(target));
+}
+
+#[test]
 fn grouped_import_links_tuple_variant_constructor_and_pattern() {
     let temp = temp_dir();
     temp.write("src/lib.rs", "mod pulls; enum Event { CancelChanges(u64) }");

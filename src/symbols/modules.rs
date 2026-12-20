@@ -692,7 +692,7 @@ fn build_modules(
             let owner = module_at(&mods, file, import.at);
             import
                 .tree
-                .bind_types(&mods, owner, ImportBase::Root, import, &mut info.bindings);
+                .bind_types(&mods, owner, None, import, &mut info.bindings);
         }
         for raw in &info.paths {
             if let Some(pair) = enums.resolve(raw, &mods, info) {
@@ -754,18 +754,13 @@ struct Import {
     tree: Export,
 }
 
-#[derive(Clone, Copy)]
-enum ImportBase {
-    Root,
-    Relative,
-}
-
 struct Export {
     prefix: Vec<Seg>,
     item: ExportItem,
 }
 
 enum ExportItem {
+    SelfImport(Option<String>),
     Group(Vec<Export>),
     Name { original: String, exposed: String },
 }
@@ -779,51 +774,43 @@ impl Export {
         &self,
         mods: &[Mod],
         start: Option<usize>,
-        base: ImportBase,
+        parent: Option<(Option<usize>, &str)>,
         import: &Import,
         bindings: &mut HashMap<String, Vec<TypeBinding>>,
     ) {
-        let module = start.and_then(|start| {
-            // A leading name in a Rust 2018 use path starts at the crate root,
-            // even inside unprefixed braces such as `use {a::E, b::F}`.
-            let start = if matches!(base, ImportBase::Root)
-                && matches!(
-                    self.prefix.first().map(|seg| &seg.kind),
-                    Some(SegKind::Name) | None
-                ) {
-                crate_of(mods, start)
-            } else {
-                start
-            };
-            self.prefix
-                .iter()
-                .try_fold(start, |cursor, seg| step_module(mods, cursor, seg))
-        });
-        match &self.item {
+        let mut parent = parent;
+        let mut module = start;
+        for seg in &self.prefix {
+            // For `a::Event::{self as E, Stop}`, E binds Event in a even
+            // though Event is a type and cannot be walked as a module.
+            parent = Some((module, &seg.name));
+            module = module.and_then(|cursor| step_module(mods, cursor, seg));
+        }
+        let (module, original, exposed) = match &self.item {
             ExportItem::Group(children) => {
                 for child in children {
-                    if matches!(base, ImportBase::Root) && self.prefix.is_empty() {
-                        child.bind_types(mods, start, ImportBase::Root, import, bindings);
-                    } else {
-                        child.bind_types(mods, module, ImportBase::Relative, import, bindings);
-                    }
+                    child.bind_types(mods, module, parent, import, bindings);
                 }
+                return;
             }
-            ExportItem::Name { original, exposed } => {
-                bindings
-                    .entry(exposed.clone())
-                    .or_default()
-                    .push(TypeBinding {
-                        shadows_module: true,
-                        at: import.at,
-                        scope: import.scope.clone(),
-                        target: TypeTarget::Import {
-                            module,
-                            original: original.clone(),
-                        },
-                    });
+            ExportItem::SelfImport(alias) => {
+                let Some((owner, name)) = parent else { return };
+                (owner, name, alias.as_deref().unwrap_or(name))
             }
-        }
+            ExportItem::Name { original, exposed } => (module, original.as_str(), exposed.as_str()),
+        };
+        bindings
+            .entry(exposed.to_owned())
+            .or_default()
+            .push(TypeBinding {
+                shadows_module: true,
+                at: import.at,
+                scope: import.scope.clone(),
+                target: TypeTarget::Import {
+                    module,
+                    original: original.to_owned(),
+                },
+            });
     }
 
     fn register<'a>(&'a self, mods: &[Mod], owner: usize, start: usize, exports: &mut Exports<'a>) {
@@ -835,6 +822,7 @@ impl Export {
             return;
         };
         match &self.item {
+            ExportItem::SelfImport(_) => {}
             ExportItem::Group(children) => {
                 for child in children {
                     child.register(mods, owner, module, exports);
@@ -1284,6 +1272,13 @@ fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
     } else {
         node
     };
+    if path.kind() == "self" {
+        let alias = alias.map(|name| node_text(src, name).to_owned());
+        return (alias.as_deref() != Some("_")).then_some(Export {
+            prefix: Vec::new(),
+            item: ExportItem::SelfImport(alias),
+        });
+    }
     let mut prefix = segments_of(path, src)?;
     let original = prefix.pop()?;
     if !matches!(original.kind, SegKind::Name) {
