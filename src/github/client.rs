@@ -126,6 +126,10 @@ impl Repositories {
                 });
                 graphql().send_json(payload)
             }
+            Operation::Tree(oid) => agent
+                .get(format!("{base}/git/trees/{oid}?recursive=1"))
+                .header("Authorization", auth)
+                .call(),
             Operation::Files(path, page) => agent
                 .get(format!("{base}/{path}?per_page=100&page={page}"))
                 .header("Authorization", auth)
@@ -170,6 +174,7 @@ impl Repositories {
 pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
     Sources(Option<&'a str>, Option<&'a str>),
+    Tree(&'a str),
     Files(&'a str, u32),
     Merge(u64, &'a str),
     Comment(u64, &'a str),

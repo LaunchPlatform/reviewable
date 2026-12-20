@@ -18,7 +18,7 @@ use std::sync::{
 
 #[derive(Default)]
 pub(super) struct Reviewed {
-    pub(super) current: SymbolIndex,
+    pub(super) current: Arc<SymbolIndex>,
     pub(super) before: SymbolIndex,
     pub(super) old_path: String,
 }
@@ -29,6 +29,7 @@ struct Jump {
     span: Option<(usize, usize)>,
 }
 impl Jump {
+    #[cfg(test)]
     fn definition(pane: ExplainPane, line: u32) -> Self {
         Self {
             pane,
@@ -47,6 +48,10 @@ struct CachedReview {
 
 #[derive(Default)]
 pub(in crate::ui) struct PatchState {
+    pub(in crate::ui) initial_line: Option<(u32, Option<(usize, usize)>)>,
+    chrome: CenterChrome,
+    pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
+    pub(in crate::ui) destination: Option<crate::shell::PullFile>,
     code: CodeState,
     gutter: Option<crate::ui::GutterDrag>,
     pub(in crate::ui) pull: u64,
@@ -126,6 +131,7 @@ impl PatchState {
             head,
         };
         self.sync_document(ui.ctx(), *id, &source, parsed);
+        self.apply_context();
         let jump = self.jump_scroll(center, parsed, cache);
         let mode = self.mode();
         let mut next_mode = mode;
@@ -135,6 +141,7 @@ impl PatchState {
         let mut divider = None;
         let mut track = None;
         let drag = self.pointer(ui);
+        let chrome = self.chrome;
         let book = self
             .books
             .entry((self.pull, base.to_owned(), head.to_owned()))
@@ -184,14 +191,14 @@ impl PatchState {
                 minimap_load_state: crate::ui::minimap::MinimapLoadState::Idle,
                 hunk_flash: 0.,
                 minimap_flash_line: 0,
-                chrome: CenterChrome::Patch,
+                chrome,
                 line_wrap: self.wrap,
             },
         );
         book.finish(ui, &source, &cmds);
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode, divider, track);
-        self.split = next_mode == DiffMode::Split;
+        self.finish_mode(next_mode);
         if mode != next_mode {
             ui.ctx().request_repaint();
             return index;
@@ -202,13 +209,27 @@ impl PatchState {
         })
     }
 
+    fn apply_context(&mut self) {
+        if let Some(project) = &self.project {
+            self.reviewed.current = Arc::clone(project);
+        }
+        if let Some((line, span)) = self.initial_line.take()
+            && line > 0
+        {
+            self.jump = Some(Jump {
+                pane: ExplainPane::Current,
+                line,
+                span,
+            });
+        }
+    }
     fn inspect(&mut self, ui: &egui::Ui, path: &str, hit: Option<crate::ui::IdentHit>) {
         if let Some(hit) = hit
             && self.job.is_none()
         {
             let pane = hit.explain.unwrap_or(ExplainPane::Current);
             let (symbols, file) = match pane {
-                ExplainPane::Current => (&self.reviewed.current, path),
+                ExplainPane::Current => (self.reviewed.current.as_ref(), path),
                 ExplainPane::Before => (&self.reviewed.before, self.reviewed.old_path.as_str()),
             };
             let info =
@@ -216,15 +237,26 @@ impl PatchState {
             if hit.jump
                 && let Some(symbol) = &info.best
             {
-                self.jump = Some(Jump::definition(pane, symbol.start_line));
+                self.go_to(path, pane, &symbol.path, symbol.start_line, None);
                 ui.ctx().request_repaint();
             }
             explain::place_explain_click(&mut self.panes, pane, info);
         }
     }
 
+    pub(in crate::ui) fn file_mode(&mut self) {
+        self.chrome = CenterChrome::ReviewFile;
+    }
+    pub(in crate::ui) fn diff_mode(&mut self) {
+        self.chrome = CenterChrome::Patch;
+    }
+    fn finish_mode(&mut self, mode: DiffMode) {
+        if self.chrome != CenterChrome::ReviewFile {
+            self.split = mode == DiffMode::Split;
+        }
+    }
     fn mode(&self) -> DiffMode {
-        if self.split {
+        if self.split && self.chrome != CenterChrome::ReviewFile {
             DiffMode::Split
         } else {
             DiffMode::Unified
@@ -255,7 +287,7 @@ impl PatchState {
         let Jump { pane, line, span } = self.jump.take()?;
         let side = Some(u8::from(pane == ExplainPane::Current));
         let find = |mode| super::diff_row_for_side_line(parsed, &cache.unified, line, mode, side);
-        let row = if !self.split
+        let row = if self.mode() == DiffMode::Unified
             && let Some(row) = find(DiffMode::Unified)
         {
             row
@@ -297,7 +329,7 @@ impl PatchState {
                 index_ready: self.job.is_none(),
                 before_index: Some(&self.reviewed.before),
                 indexing: self.job.is_some(),
-                diff: Some((path, &parsed.lines)),
+                diff: (self.chrome != CenterChrome::ReviewFile).then_some((path, &parsed.lines)),
             }),
             editor_symbol: self.interactions.editor_symbol.as_deref(),
         };
@@ -308,7 +340,7 @@ impl PatchState {
             .map(crate::shell::symbol_name_from_node)
             .map(str::to_owned);
         for event in report.events {
-            if self.follow_link(&event, state) {
+            if self.follow_link(&event, state, path) {
                 ui.ctx().request_repaint();
                 continue;
             }
@@ -338,7 +370,8 @@ impl PatchState {
                             pending_index: false,
                         },
                     );
-                    self.jump = Some(Jump::definition(pane, line));
+                    let target = symbol.path.clone();
+                    self.go_to(path, pane, &target, line, None);
                     ui.ctx().request_repaint();
                 }
             }
@@ -489,7 +522,7 @@ fn review_document(
         ..Default::default()
     };
     let colors = FileHighlights {
-        new_side: side(false, &path, &mut reviewed.current),
+        new_side: side(false, &path, Arc::make_mut(&mut reviewed.current)),
         old_side: side(true, &reviewed.old_path, &mut reviewed.before),
         path,
     };
@@ -702,7 +735,7 @@ fn pr_reference_selects_the_exact_occurrence_in_the_before_pane() {
         start: 15,
         end: 17,
     };
-    assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default()));
+    assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default(), "lib.rs"));
     egui::Context::default()
         .run_ui(egui::RawInput::default(), |ui| {
             viewer.show(ui, &center, None, None, "abc", "def");
@@ -785,4 +818,26 @@ fn pr_gutter_opens_the_shared_review_composer() {
     );
     viewer.clear_document();
     assert!(frame(&mut viewer, vec![]));
+}
+
+#[test]
+fn review_file_preserves_split_preference_and_routes_external_references() {
+    let mut viewer = PatchState {
+        split: true,
+        ..Default::default()
+    };
+    viewer.file_mode();
+    assert_eq!(viewer.mode(), DiffMode::Unified);
+    let event = ExplainEvent::OpenReference {
+        pane: ExplainPane::Current,
+        path: "other.rs".into(),
+        line: 7,
+        name: "test".into(),
+        start: 3,
+        end: 7,
+    };
+    assert!(viewer.follow_link(&event, &mut explain::ExplainUiState::default(), "main.rs"));
+    assert_eq!(viewer.destination.as_ref().unwrap().path, "other.rs");
+    viewer.diff_mode();
+    assert_eq!(viewer.mode(), DiffMode::Split);
 }

@@ -20,6 +20,9 @@ impl State {
                 _ => move_index(key, self.selected, self.list.len()).map(Event::Open),
             };
         }
+        if self.browser.target.is_some() {
+            return matches!(key, H | Escape).then_some(Event::Back);
+        }
         if self.commit.is_some() && self.file.is_none() {
             return matches!(key, H | Escape).then_some(Event::Tab(Tab::Commits));
         }
@@ -76,6 +79,25 @@ impl State {
         }
         let p = self.list.get(self.selected.unwrap_or(0))?;
         let pr = || format!("#{} {}", p.number, p.title);
+        if let Some(file) = &self.browser.target {
+            return Some(NavMapModel {
+                anchor,
+                opacity,
+                ancestors: vec![node(pr(), Some(NavKey::H))],
+                current: node(file.path.clone(), None),
+                siblings_above: vec![],
+                siblings_below: vec![],
+                child: None,
+                view_stack: None,
+                extra_hint: None,
+                visual_banner: None,
+                wheel_boundaries: vec![],
+                overflow: crate::ui::nav::MapOverflow::default(),
+                notice: None,
+                transition: None,
+                key_flash: None,
+            });
+        }
         let in_diff = self.file.is_some();
         let commits = self.tab == Tab::Commits;
         let (title, other, index, count) = if in_diff {

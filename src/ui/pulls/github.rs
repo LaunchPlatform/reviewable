@@ -179,6 +179,7 @@ fn pull(p: &Value) -> Option<Pull> {
         author: string(&p["author"]["login"]),
         identity: author_identity(p),
         trusted: false,
+        unavailable: false,
         base: string(&p["baseRefName"]),
         base_oid: string(&p["baseRefOid"]),
         branch: string(&p["headRefName"]),
@@ -441,9 +442,7 @@ fn details(
         .filter(|p| p.number == n)
         .ok_or_else(|| message("Invalid pull request response."))?;
     if current.identity.as_ref() != author {
-        return Err(message(
-            "PR author or repository changed. Refresh the PRs list.",
-        ));
+        return Ok(Response::Closed);
     }
     if v["state"] != "OPEN" {
         return Ok(Response::Closed);

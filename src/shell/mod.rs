@@ -8,7 +8,6 @@ mod notes;
 
 pub(crate) use history::DiffEndpoints;
 pub(crate) use history::InternalPage;
-pub(crate) use history::PullVisit;
 pub(crate) use history::ReferenceSource;
 pub(crate) use history::ReferenceTarget;
 pub(crate) use history::TabStrip;
@@ -16,6 +15,7 @@ pub(crate) use history::ViewKind;
 pub(crate) use history::ViewSnapshot;
 pub(crate) use history::history_label;
 pub(crate) use history::tab_label;
+pub(crate) use history::{PullFile, PullVisit};
 pub(crate) use notes::ComposerMode;
 pub(crate) use notes::DraftSource;
 pub(crate) use notes::LineOrigin;

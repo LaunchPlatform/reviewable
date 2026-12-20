@@ -199,14 +199,22 @@ pub(super) enum SplitDividerState {
 }
 
 /// Chrome above the code rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum CenterChrome {
     /// Path, view buttons, and notes.
     Full,
     /// Remote changes have their own revision state and no local mini-map.
+    #[default]
     Patch,
+    ReviewFile,
     /// Diff or file rows alone. Zen Fullscreen uses this.
     Code,
+}
+
+impl CenterChrome {
+    fn remote(self) -> bool {
+        matches!(self, Self::Patch | Self::ReviewFile)
+    }
 }
 
 pub(super) struct CenterPaint<'a> {
@@ -269,10 +277,18 @@ fn paint_center_header(
     ui: &mut egui::Ui,
     center: &Center,
     mode: &mut DiffMode,
+    chrome: CenterChrome,
     note_count: usize,
     cmds: &mut Vec<Cmd>,
 ) {
     ui.horizontal_wrapped(|ui| match center {
+        Center::Diff { path, .. } if chrome == CenterChrome::ReviewFile => {
+            ui.monospace(path);
+            ui.label("Read only");
+            if ui.button("Note on this file").clicked() {
+                cmds.push(Cmd::FileNote);
+            }
+        }
         Center::Diff { path, fallback, .. } => {
             ui.monospace(path);
             ui.label("diff");
@@ -458,7 +474,7 @@ fn paint_document(
     // left pane, or close it, while the scroll lands on the same row.
     let (paint_mode, reveal) = painted_split(*view.mode, code.split_reveal);
     if chrome != CenterChrome::Code {
-        paint_center_header(ui, center, view.mode, view.note_count, cmds);
+        paint_center_header(ui, center, view.mode, chrome, view.note_count, cmds);
     }
     reset_code_for_view(code, document_key(center, paint_mode), open_deletion);
     let mut env = PaintEnv {
@@ -469,7 +485,7 @@ fn paint_document(
         line_side: session.and_then(|s| s.highlight_side),
         index: session
             .and_then(|s| s.index_for(super::explain::ExplainPane::Current))
-            .or_else(|| reviewed.map(|r| &r.current)),
+            .or_else(|| reviewed.map(|r| r.current.as_ref())),
         before_index: session
             .and_then(|s| s.index_for(super::explain::ExplainPane::Before))
             .or_else(|| reviewed.map(|r| &r.before)),
@@ -893,18 +909,19 @@ fn diff_code_rects<'a>(
     wrap::WrapLines<'a>,
 ) {
     let available = ui.available_rect_before_wrap();
-    let (full_rect, code_rect, map_rect, pane) = if env.chrome == CenterChrome::Patch {
-        (available, available, None, available.width())
-    } else {
-        let (full, code, map) =
-            split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
-        (
-            full,
-            code,
-            map,
-            wrap_pane_width(available, layout, code.width()),
-        )
-    };
+    let (full_rect, code_rect, map_rect, pane) =
+        if matches!(env.chrome, CenterChrome::Patch | CenterChrome::ReviewFile) {
+            (available, available, None, available.width())
+        } else {
+            let (full, code, map) =
+                split_code_and_minimap(available, super::minimap::rail_width(env.split_reveal));
+            (
+                full,
+                code,
+                map,
+                wrap_pane_width(available, layout, code.width()),
+            )
+        };
     let lines = diff_wrap_lines(ui, env, layout, parsed, cache, pane);
     env.wrap = env.wrap.paint_in(code_rect.width());
     (full_rect, code_rect, map_rect, lines)

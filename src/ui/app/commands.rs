@@ -226,6 +226,11 @@ impl crate::ui::ReviewApp {
         if self.pulls.writing() {
             return;
         }
+        if matches!(event, Event::LeaveReview) {
+            let local = self.capture();
+            self.navigate(&local, TabTarget::Current);
+            return;
+        }
         if matches!(event, Event::Back) {
             if self.tabs.can_back() {
                 self.go_back_tab();
@@ -251,8 +256,11 @@ impl crate::ui::ReviewApp {
                 .sync_trust(&self.preferences.settings().trusted_pr_authors);
         }
         let target = match event {
-            Event::OpenTab(_) | Event::FileTab(_) => Some(TabTarget::NewTab),
-            Event::Open(_)
+            Event::Browse(_, true) | Event::OpenTab(_) | Event::FileTab(_) => {
+                Some(TabTarget::NewTab)
+            }
+            Event::Browse(_, false)
+            | Event::Open(_)
             | Event::Tab(_)
             | Event::Commit(..)
             | Event::Step(_)
@@ -302,6 +310,30 @@ impl crate::ui::ReviewApp {
     }
 
     fn open_from_sidebar(&mut self, path: &str, source: JumpSource, target: TabTarget) {
+        if self.in_review() {
+            use crate::ui::pulls::Event;
+            let new_tab = matches!(target, TabTarget::NewTab);
+            match source {
+                JumpSource::File => self.apply_pull_request(Event::Browse(
+                    crate::shell::PullFile {
+                        path: path.into(),
+                        line: 0,
+                        span: None,
+                    },
+                    new_tab,
+                )),
+                JumpSource::Diff => {
+                    if let Some(i) = self.pulls.change_index(path) {
+                        self.apply_pull_request(if new_tab {
+                            Event::FileTab(i)
+                        } else {
+                            Event::File(i)
+                        });
+                    }
+                }
+            }
+            return;
+        }
         self.open_nav_target(path, source, target);
         self.nav_sync_file(None);
     }

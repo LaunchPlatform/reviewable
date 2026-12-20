@@ -120,6 +120,26 @@ where
 }
 
 /// Build a syntax snapshot from a reviewed blob without accessing a checkout.
+pub(super) fn review_tree(
+    sources: &BTreeMap<String, String>,
+    cancel: &AtomicBool,
+) -> Option<SnapshotIndex> {
+    let paths = sources
+        .keys()
+        .filter(|p| indexable(Path::new(p)))
+        .cloned()
+        .collect();
+    index_files(
+        paths,
+        |p| sources.get(p).cloned(),
+        ObjectHash::Sha1,
+        None,
+        &mut SharedFiles::new(),
+        cancel,
+        &mut |_| {},
+    )
+}
+
 pub(super) fn single_file(path: &str, source: &str, cancel: &AtomicBool) -> Option<SnapshotIndex> {
     if u64::try_from(source.len()).ok()? > MAX_FILE_BYTES || for_path(Path::new(path)).is_none() {
         return None;

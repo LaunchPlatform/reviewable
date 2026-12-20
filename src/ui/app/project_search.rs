@@ -114,6 +114,13 @@ impl crate::ui::GlobalSearchState {
 }
 
 impl crate::ui::ReviewApp {
+    pub(super) fn in_review(&self) -> bool {
+        matches!(
+            self.internal_page(),
+            Some(crate::shell::InternalPage::PullRequest(_))
+        )
+    }
+
     pub(super) fn apply_global_search(&mut self, action: crate::ui::GlobalSearchCmd) {
         match action {
             crate::ui::GlobalSearchCmd::QueryChanged(query) => {
@@ -191,6 +198,19 @@ impl crate::ui::ReviewApp {
                     line,
                     start,
                 });
+                if self.in_review() {
+                    self.apply(crate::ui::Cmd::PullRequest(
+                        crate::ui::pulls::Event::Browse(
+                            crate::shell::PullFile {
+                                path,
+                                line,
+                                span: Some((start, end)),
+                            },
+                            new_tab,
+                        ),
+                    ));
+                    return;
+                }
                 let dest = self.jumped_view(&path, line, "", JumpSource::File);
                 let span = Some((start, end));
                 if new_tab {
@@ -229,6 +249,15 @@ impl crate::ui::ReviewApp {
         let Some(root) = self.session.as_ref().map(|session| session.root.clone()) else {
             return;
         };
+        let tree = if self.in_review() {
+            let Some(tree) = self.pulls.reviewed_tree() else {
+                self.global_search.clear_results();
+                return;
+            };
+            Some(Arc::clone(tree))
+        } else {
+            None
+        };
         let query = self.global_search.search_query();
         if query.text.is_empty() {
             self.global_search.clear_results();
@@ -245,15 +274,20 @@ impl crate::ui::ReviewApp {
             .spawn(move || {
                 let progress_tx = tx.clone();
                 let progress_notify = Arc::clone(&notify);
-                let outcome = crate::search::search_project_with_progress(
-                    &root,
-                    &query,
-                    &worker_cancel,
-                    |progress| {
-                        let _ = progress_tx.send(crate::ui::SearchUpdate::Progress(progress));
-                        wake_ui(&progress_notify);
-                    },
-                );
+                let report = |progress| {
+                    let _ = progress_tx.send(crate::ui::SearchUpdate::Progress(progress));
+                    wake_ui(&progress_notify);
+                };
+                let outcome = if let Some(tree) = tree {
+                    crate::search::search_review(&tree.sources, &query, &worker_cancel, report)
+                } else {
+                    crate::search::search_project_with_progress(
+                        &root,
+                        &query,
+                        &worker_cancel,
+                        report,
+                    )
+                };
                 let final_msg = match outcome {
                     crate::search::SearchOutcome::Ready(results) => crate::ui::SearchUpdate::Done {
                         query: query_text,
@@ -282,6 +316,18 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn poll_search(&mut self, ctx: &egui::Context) {
+        let scope = self.in_review().then(|| {
+            (
+                self.pulls.number(),
+                self.pulls.reviewed_oid().unwrap_or_default().to_owned(),
+                self.pulls.reviewed_tree().is_some(),
+            )
+        });
+        if self.global_search.scope != scope {
+            self.global_search.scope = scope;
+            self.global_search.clear_results();
+            self.schedule_global_search();
+        }
         if let Some(deadline) = self.global_search.debounce {
             let now = std::time::Instant::now();
             if now >= deadline {

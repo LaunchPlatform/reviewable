@@ -44,6 +44,25 @@ impl Interactions {
 }
 
 impl PatchState {
+    pub(super) fn go_to(
+        &mut self,
+        current: &str,
+        pane: ExplainPane,
+        path: &str,
+        line: u32,
+        span: Option<(usize, usize)>,
+    ) {
+        if pane == ExplainPane::Current && current != path {
+            self.destination = Some(crate::shell::PullFile {
+                path: path.into(),
+                line,
+                span,
+            });
+        } else {
+            self.jump = Some(super::Jump { pane, line, span });
+        }
+    }
+
     pub(in crate::ui) fn take_explain_request(&mut self) -> bool {
         std::mem::take(&mut self.interactions.reveal_panel)
     }
@@ -142,7 +161,7 @@ impl PatchState {
             } => {
                 let info = CursorInfo::resolve(index, name, file, *line, *column, *role);
                 if let Some(symbol) = &info.best {
-                    self.jump = Some(super::Jump::definition(pane, symbol.start_line));
+                    self.go_to(path, pane, &symbol.path, symbol.start_line, None);
                 }
                 explain::place_explain_click(&mut self.panes, pane, info);
                 return true;
@@ -153,15 +172,21 @@ impl PatchState {
         true
     }
 
-    pub(super) fn follow_link(&mut self, event: &ExplainEvent, state: &mut ExplainUiState) -> bool {
-        let (pane, line, span) = match event {
+    pub(super) fn follow_link(
+        &mut self,
+        event: &ExplainEvent,
+        state: &mut ExplainUiState,
+        current: &str,
+    ) -> bool {
+        let (pane, path, line, span) = match event {
             ExplainEvent::OpenReference {
+                path,
                 pane,
                 line,
                 start,
                 end,
                 ..
-            } => (*pane, *line, (*start, *end)),
+            } => (*pane, path.clone(), *line, (*start, *end)),
             ExplainEvent::CycleEdge { pane, from, to } => {
                 let (index, _) = self.reviewed.source(*pane, "");
                 let sites = crate::symbols::sites_for_edge(index, from, to);
@@ -170,15 +195,16 @@ impl PatchState {
                 let Some(site) = call_path::advance_edge(cursor, from, to, &sites) else {
                     return false;
                 };
-                (*pane, site.line, (site.start_col, site.end_col))
+                (
+                    *pane,
+                    site.path.clone(),
+                    site.line,
+                    (site.start_col, site.end_col),
+                )
             }
             _ => return false,
         };
-        self.jump = Some(super::Jump {
-            pane,
-            line,
-            span: Some(span),
-        });
+        self.go_to(current, pane, &path, line, Some(span));
         state.expanded = false;
         true
     }

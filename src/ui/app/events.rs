@@ -247,6 +247,7 @@ pub(in crate::ui) fn sidebar(
     let search = &app.global_search;
     let props = SidebarProps {
         pulls: &app.pulls,
+        review: app.in_review(),
         tab: app.side_tab,
         git_split_ratio: app.git_split_ratio,
         repo: session.map(|session| SidebarRepo {

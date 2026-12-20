@@ -64,7 +64,14 @@ impl ViewKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PullFile {
+    pub path: String,
+    pub line: u32,
+    pub span: Option<(usize, usize)>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PullVisit {
+    pub file: Option<PullFile>,
     pub repository: String,
     pub cursor: usize,
     pub anchor_oid: Option<String>,
@@ -407,6 +414,9 @@ pub(crate) fn tab_label(view: &ViewSnapshot) -> String {
         ViewKind::PullCommits(n) => format!("PR #{n} commits"),
         ViewKind::PullDiff(_) if view.path.is_empty() => {
             format!("Commit {}", crate::git::short_oid(&view.review))
+        }
+        ViewKind::PullDiff(_) if view.pull.as_ref().is_some_and(|p| p.file.is_some()) => {
+            name.to_owned()
         }
         ViewKind::Diff | ViewKind::PullDiff(_) => format!("{name} diff"),
         ViewKind::File => name.to_owned(),

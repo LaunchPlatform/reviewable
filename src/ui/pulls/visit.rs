@@ -35,6 +35,7 @@ impl State {
         let n = p.number;
         let mut view = InternalPage::PullRequest(n).snapshot();
         let mut visit = PullVisit {
+            file: self.browser.target.clone(),
             repository: self.repo.clone(),
             cursor: self.cursor,
             anchor_oid: None,
@@ -88,6 +89,17 @@ impl State {
         } else if self.tab == Tab::Commits {
             view.kind = ViewKind::PullCommits(n);
             view.address = format!("{root}/commits");
+        }
+        if let Some(file) = &visit.file {
+            view.kind = ViewKind::PullDiff(n);
+            view.path.clone_from(&file.path);
+            view.line = file.line;
+            view.address = format!(
+                "{root}/tree/{}/{}#L{}",
+                view.review,
+                encode_path(&file.path),
+                file.line
+            );
         }
         view.pull = Some(visit);
         Some(view)
@@ -160,7 +172,9 @@ impl State {
         let viewer = self.viewer.get_mut();
         viewer.split = view.split;
         viewer.ratio = Some(view.split_ratio);
-        if !view.path.is_empty() {
+        if let Some(file) = view.pull.as_ref().and_then(|v| v.file.clone()) {
+            self.browse(file);
+        } else if !view.path.is_empty() {
             self.visit.pending = Some(view.clone());
             self.restore_file();
         }

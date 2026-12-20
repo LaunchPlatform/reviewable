@@ -375,6 +375,80 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     action
 }
 
+pub(in crate::ui) fn context_header(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+    let p = s.current()?;
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(format!("PR #{}", p.number))
+            .on_hover_text(&p.title);
+        if let Some(id) = s.reviewed_oid() {
+            ui.monospace(crate::git::short_oid(id)).on_hover_text(id);
+        }
+        ui.small_button("Working tree")
+            .on_hover_text("Leave this review and return to local files")
+            .clicked()
+            .then_some(SidebarEvent::PullRequest(Event::LeaveReview))
+    })
+    .inner
+}
+
+pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
+    let p = s.current()?;
+    let area = ui.available_rect_before_wrap();
+    let [upper, divider, lower] = commits::split_rects(area, ratio);
+    let mut event = None;
+    kit::column_ui(ui, upper, "review-commits", |ui| {
+        if ui
+            .selectable_label(s.commit.is_none(), format!("{} → {}", p.branch, p.base))
+            .on_hover_text("Show all PR changes")
+            .clicked()
+        {
+            event = Some(SidebarEvent::PullRequest(Event::Tab(Tab::Overview)));
+        }
+        ScrollArea::vertical().id_salt("review-log").show(ui, |ui| {
+            if let Some(i) = s.selected
+                && let Some(action) = commit_rows(ui, s, p, i)
+            {
+                event = Some(SidebarEvent::PullRequest(action));
+            }
+        });
+    });
+    if let Some(ratio) = commits::split_handle(ui, area, divider, ratio) {
+        event = Some(SidebarEvent::GitSplitRatio(ratio));
+    }
+    kit::column_ui(ui, lower, "review-changes", |ui| {
+        if let Some(action) = changed(ui, s) {
+            event = Some(SidebarEvent::PullRequest(action));
+        }
+    });
+    ui.advance_cursor_after_rect(area);
+    event
+}
+
+pub(in crate::ui) fn review_files(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+    if s.pending_review.is_some() {
+        ui.weak("Approve this review to browse the repository.");
+        return None;
+    }
+    if let Some(error) = s.context.error {
+        ui.weak(error);
+        return ui
+            .button("Retry")
+            .clicked()
+            .then_some(SidebarEvent::PullRequest(Event::RetryTree));
+    }
+    if s.reviewed_tree().is_none()
+        && s.context
+            .started
+            .is_some_and(|t| t.elapsed() >= crate::ui::app::PROGRESS_SHOW_DELAY)
+    {
+        ui.horizontal(|ui| {
+            crate::ui::progress::paint_spinner(ui, 14.);
+            ui.weak("Reading reviewed files…");
+        });
+    }
+    None
+}
+
 pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
     if s.unavailable() {
         if let Some(error) = &s.error
@@ -1068,7 +1142,9 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             .map(|&(_, index)| index);
         let mut viewer = s.viewer.borrow_mut();
         viewer.pull = s.number().unwrap_or_default();
+        viewer.diff_mode();
         viewer.deleted = changes.files[i].status == "D";
+        viewer.project.clone_from(&s.context.index);
         if let Some(target) = viewer.show(
             ui,
             center,
@@ -1090,6 +1166,23 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
         return ScrollArea::vertical()
             .show(ui, |ui| review_prompt(ui, s, p))
             .inner;
+    }
+    if let Some(target) = &s.browser.target {
+        if let Some(center) = &s.browser.center
+            && let Some(oid) = s.reviewed_oid()
+        {
+            let mut viewer = s.viewer.borrow_mut();
+            viewer.pull = p.number;
+            viewer.file_mode();
+            viewer.project.clone_from(&s.context.index);
+            viewer.show(ui, center, None, None, oid, oid);
+        } else {
+            ui.monospace(&target.path);
+            if let Some(error) = s.browser.error.or(s.context.error) {
+                ui.weak(error);
+            }
+        }
+        return None;
     }
     if let Some(view) = &s.visit.pending {
         pending_file(ui, &view.path, s.started.filter(|_| s.worker.is_some()));
@@ -1143,6 +1236,25 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::{State, column, page};
+    #[test]
+    fn review_git_shows_branch_comparison_commits_and_exit() {
+        let s = State::sample();
+        let rows = labels(560., |ui| {
+            super::context_header(ui, &s);
+            super::review_git(ui, &s, 0.5);
+        });
+        for text in [
+            "PR #248",
+            "Working tree",
+            "diff-shortcuts → main",
+            "Bind navigation keys",
+        ] {
+            assert!(
+                rows.iter().any(|s| s.contains(text)),
+                "{text} missing from {rows:?}"
+            );
+        }
+    }
     #[test]
     fn trust_prompt_emphasizes_the_question_and_fits_narrow_pages() {
         let state = State::pending_sample();

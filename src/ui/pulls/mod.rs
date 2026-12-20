@@ -1,8 +1,10 @@
 //! Pull request workspace. Its remote patches never replace the local Git session.
+mod context;
 mod document;
 mod github;
 mod markdown;
 mod navigation;
+mod tree;
 mod view;
 mod visit;
 
@@ -16,7 +18,7 @@ use markdown::Markdown;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-pub(super) use view::{column, page};
+pub(super) use view::{column, context_header, page, review_files, review_git};
 
 #[derive(Default)]
 struct Pull {
@@ -29,6 +31,7 @@ struct Pull {
     base_oid: String,
     branch: String,
     head: String,
+    unavailable: bool,
     draft: bool,
     commit_total: usize,
     commits: Vec<(String, String)>,
@@ -90,6 +93,9 @@ pub(super) enum Event {
     Cursor(usize),
     Anchor,
     Layout,
+    LeaveReview,
+    RetryTree,
+    Browse(crate::shell::PullFile, bool),
     File(usize),
     FileTab(usize),
     Step(NavKey),
@@ -105,6 +111,8 @@ pub(super) enum Event {
 
 #[derive(Default)]
 pub(super) struct State {
+    context: context::Context,
+    browser: context::Browser,
     document: document::Load,
     pending_review: Option<Request>,
     approved_once: bool,
@@ -265,6 +273,7 @@ impl State {
                 && self.file != Some(file)
                 && matches!(changes.patches.get(file), Some(Center::None)))
             .then_some(usize::MAX);
+            self.browser = context::Browser::default();
             self.document.select(file);
             self.file = Some(file);
             self.hunk = Some(i);
@@ -275,6 +284,9 @@ impl State {
     pub(super) fn review_document(&self) -> Option<&Center> {
         if self.visit.pending.is_some() {
             return None;
+        }
+        if self.browser.target.is_some() {
+            return self.browser.center.as_ref();
         }
         self.changes()?
             .patches
@@ -293,6 +305,7 @@ impl State {
     }
 
     fn select_file(&mut self, i: usize) {
+        self.browser = context::Browser::default();
         self.visit.requested_hunk = None;
         self.document.select(i);
         self.hunk = self
@@ -324,6 +337,7 @@ impl State {
             && !self.approved_once
             && self.pending_review.is_none()
         {
+            self.context = context::Context::default();
             self.save_draft();
             if !self.writing {
                 self.worker = None;
@@ -337,6 +351,9 @@ impl State {
     }
 
     fn start(&mut self, ctx: &egui::Context, request: Request) {
+        if !matches!(request, Request::List(_)) && self.current().is_some_and(|p| p.unavailable) {
+            return;
+        }
         let api = self.repositories.clone();
         self.error = None;
         self.generation += 1;
@@ -440,7 +457,7 @@ impl State {
             Ok(Response::Commit(changes)) => {
                 if let Some((_, c)) = &mut self.commit {
                     *c = changes;
-                    if !c.files.is_empty() {
+                    if !c.files.is_empty() && self.browser.target.is_none() {
                         self.select_file(0);
                     }
                     self.restore_file();
@@ -448,10 +465,19 @@ impl State {
                 }
             }
             Ok(Response::Closed) => {
+                self.context = context::Context::default();
+                if let Some(i) = self.selected {
+                    self.list[i].unavailable = true;
+                    let n = self.list[i].number;
+                    self.viewer.get_mut().forget_notes(n);
+                    self.commit_cache.retain(|(num, _, _)| *num != n);
+                    self.commit = None;
+                }
                 self.reset_page();
                 self.details = None;
                 self.error = Some(Failure::Message(
-                    "This pull request is no longer open. Refresh the PRs list.".into(),
+                    "This pull request closed or its identity changed. Refresh the PRs list."
+                        .into(),
                 ));
             }
             Ok(Response::Merged) => self.handle(Event::Refresh, ctx, root),
@@ -504,6 +530,7 @@ impl State {
 
     fn end_visit(&mut self) {
         if self.approved_once {
+            self.context = context::Context::default();
             if let Some(n) = self.number() {
                 self.viewer.get_mut().forget_notes(n);
             }
@@ -575,6 +602,8 @@ impl State {
     }
 
     fn reset_page(&mut self) {
+        self.browser = context::Browser::default();
+        self.context.catalog = Arc::default();
         self.document = document::Load::default();
         self.visit.pending = None;
         self.visit.requested_hunk = None;
@@ -739,6 +768,8 @@ impl State {
                     self.start(ctx, request);
                 }
             }
+            Event::RetryTree => self.context = context::Context::default(),
+            Event::Browse(file, _) => self.browse(file),
             Event::Refresh => self.refresh_list(ctx, root),
             Event::Expand(n) => {
                 if !self.expanded.insert(n) {
@@ -787,7 +818,7 @@ impl State {
                     self.start(ctx, Request::Merge(self.repo.clone(), p.into()));
                 }
             }
-            Event::Merge | Event::Connect | Event::Back | Event::Settings => {}
+            Event::LeaveReview | Event::Merge | Event::Connect | Event::Back | Event::Settings => {}
             Event::Edit(body) => self.draft = body,
             Event::Comment => {
                 if let Some(p) = self.current()
@@ -800,6 +831,7 @@ impl State {
                 }
             }
             Event::Close => {
+                self.context = context::Context::default();
                 self.save_draft();
                 self.worker = None;
                 self.park_commit();

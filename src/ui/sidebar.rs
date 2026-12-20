@@ -50,6 +50,7 @@ impl SideTab {
 }
 
 pub(in crate::ui) struct SidebarProps<'a> {
+    pub review: bool,
     pub pulls: &'a super::pulls::State,
     pub tab: SideTab,
     /// Upper-pane share for the Git commits/changed-files split (`0.5` by default).
@@ -119,7 +120,33 @@ pub(in crate::ui) fn show(ui: &mut egui::Ui, props: &SidebarProps<'_>) -> Sideba
         });
     let mut event = (tab != props.tab).then_some(SidebarEvent::Tab(tab));
     let mut search = GlobalSearchReport::default();
+    let pulls = props.pulls;
+    if props.review && !pulls.visible() && tab != SideTab::Pulls {
+        ui.weak("Review unavailable. Check the PRs list.");
+        if ui.button("Working tree").clicked() {
+            event = Some(SidebarEvent::PullRequest(super::pulls::Event::LeaveReview));
+        }
+        return SidebarReport { event, search };
+    }
+    if props.review && tab != SideTab::Pulls {
+        event = super::pulls::context_header(ui, pulls).or(event);
+        if tab != SideTab::Git {
+            event = super::pulls::review_files(ui, pulls).or(event);
+        }
+    }
     match tab {
+        SideTab::Git if props.review => {
+            event = super::pulls::review_git(ui, pulls, props.git_split_ratio).or(event);
+        }
+        SideTab::Files if props.review => {
+            if let Some(tree) = pulls.reviewed_tree() {
+                egui::ScrollArea::both()
+                    .id_salt("review-files")
+                    .show(ui, |ui| {
+                        show_tree(ui, &tree.root, 0, pulls.browsed_path(), &mut event);
+                    });
+            }
+        }
         SideTab::Pulls => {
             if props.repo.is_none() {
                 ui.label("Open a repository to view pull requests.");
@@ -1315,6 +1342,7 @@ mod tests {
         let branches = vec!["feature/narrow".to_owned(), "master".to_owned()];
         let selection = super::CommitSelection::None;
         let props = super::SidebarProps {
+            review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
             git_split_ratio: 0.5,
@@ -1419,6 +1447,7 @@ mod tests {
         .collect();
 
         let props = super::SidebarProps {
+            review: false,
             pulls: &crate::ui::pulls::State::default(),
             tab: super::SideTab::Git,
             git_split_ratio: 0.5,

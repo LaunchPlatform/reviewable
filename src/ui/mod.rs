@@ -447,6 +447,7 @@ struct ActiveSearchHit {
 
 #[derive(Default)]
 struct GlobalSearchState {
+    scope: Option<(Option<u64>, String, bool)>,
     debounce: Option<std::time::Instant>,
     wait: Option<SearchWait>,
     generation: u64,

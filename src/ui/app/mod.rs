@@ -1703,11 +1703,17 @@ impl super::ReviewApp {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
                 self.pulls.update_visit(tab.id, &mut tab.view);
+                self.pulls.poll_context(ctx, &session.root);
             } else if self.pulls.visible() {
                 // Preserve tab positions, but never route Zen keys to a hidden patch.
                 self.pulls
                     .handle(super::pulls::Event::Close, ctx, &session.root);
             }
+        }
+        if self.in_review()
+            && let Some(file) = self.pulls.take_destination()
+        {
+            self.apply(Cmd::PullRequest(super::pulls::Event::Browse(file, false)));
         }
         self.poll_picker(ctx);
         self.poll_trust(ctx);
@@ -3322,6 +3328,20 @@ mod global_search_tests {
             app.poll_background(ctx);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn pending_pull_search_never_reads_the_checkout() {
+        let repo = make_repo("pending-pull-search");
+        let mut app = ReviewApp::open_sync_for_test(repo.display().to_string());
+        app.pulls = crate::ui::pulls::State::pending_sample();
+        app.tabs.active_mut().view = app.pulls.snapshot().unwrap();
+        app.global_search.query = "checkout".into();
+        app.start_global_search();
+        assert!(
+            app.global_search.wait.is_none(),
+            "unapproved PR started a worktree search"
+        );
     }
 
     #[test]
