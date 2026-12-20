@@ -60,7 +60,7 @@ pub(super) enum Request {
     Compare(String, String, String),
     Merge(String, Revision),
     DeleteBranch(String, u64, Cleanup),
-    RetryLocal(String, u64, Branch, std::path::PathBuf),
+    RetryLocal(String, u64, Branch, std::path::PathBuf, Retry),
     Comment(String, u64, String),
 }
 
@@ -71,6 +71,7 @@ pub(super) enum Response {
     Commit(Changes),
     Merged(Option<CleanupReport>),
     BranchDeleted(Option<CleanupReport>),
+    Switched(super::Checkout, Option<CleanupReport>),
     Closed,
     Commented(String, Markdown),
 }
@@ -406,16 +407,8 @@ pub(super) fn execute(
         Request::DeleteBranch(repo, number, cleanup) => {
             delete_branch(api, &repo, number, &cleanup, cancel).map(Response::BranchDeleted)
         }
-        Request::RetryLocal(repo, number, branch, root) => {
-            let current = check_branch(api, &repo, number, &branch.name, cancel)?;
-            if !matches!(current, BranchState::Gone(b) if b == branch) {
-                return Err(message(
-                    "Local branch kept. GitHub could not verify the same merged PR and absent remote branch.",
-                ));
-            }
-            Ok(Response::BranchDeleted(local_cleanup(
-                &root, &repo, &branch, cancel,
-            )))
+        Request::RetryLocal(repo, number, branch, root, retry) => {
+            retry_local(api, &repo, number, branch, &root, retry, cancel)
         }
         Request::Merge(repo, revision) => {
             // The merge endpoint checks the head SHA, but cannot pin the target branch.
@@ -476,12 +469,20 @@ fn date(value: &Value) -> String {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Branch {
+    pub default: String,
     pub repository_id: String,
     pub name: String,
     pub head: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Retry {
+    Local,
+    Switch,
+}
+
 pub(super) enum CleanupReport {
+    CheckedOut(String),
     Skipped(&'static str),
     Warning(String),
     Refreshed(crate::git::BranchCatalog),
@@ -546,6 +547,10 @@ fn local_cleanup(
             "Remote branch removed. Local branch {} {reason}",
             branch.name
         ))),
+        Ok(LocalRemoval::CheckedOut) => Some(CleanupReport::CheckedOut(format!(
+            "Remote branch removed. Local branch {} is checked out here.",
+            branch.name
+        ))),
         Ok(LocalRemoval::ConfigLeft) => Some(CleanupReport::RemovedWithWarning(
             crate::git::branch_catalog(root).ok(),
             format!(
@@ -570,17 +575,95 @@ fn remote_gone(repository: &Value, branch: &Branch) -> bool {
 
 #[derive(Debug, PartialEq, Eq)]
 enum LocalRemoval {
+    CheckedOut,
     Complete,
     ConfigLeft,
 }
 
-fn delete_local(
+fn retry_local(
+    api: &Repositories,
+    repo: &str,
+    number: u64,
+    branch: Branch,
+    root: &std::path::Path,
+    retry: Retry,
+    cancel: &AtomicBool,
+) -> Result<Response, Failure> {
+    let current = match check_branch(api, repo, number, &branch.name, cancel) {
+        Ok(current) => current,
+        Err(Failure::Message(msg)) => {
+            return Ok(Response::BranchDeleted(Some(CleanupReport::Warning(msg))));
+        }
+        Err(other) => return Err(other),
+    };
+    if !matches!(current, BranchState::Gone(b) if b == branch) {
+        let reason = "Local branch kept. GitHub could not verify the merged PR, default branch and remote removal.";
+        return Ok(Response::BranchDeleted(Some(CleanupReport::Warning(
+            reason.into(),
+        ))));
+    }
+    if retry == Retry::Switch {
+        if let Err(report) = switch_default(root, repo, &branch, cancel) {
+            return Ok(Response::BranchDeleted(Some(report)));
+        }
+        let report = local_cleanup(root, repo, &branch, cancel);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(message("Cleanup cancelled."));
+        }
+        let (tree, truncated) = crate::worktree::working_tree(root);
+        return Ok(Response::Switched(
+            super::Checkout {
+                branch: branch.default,
+                tree,
+                truncated,
+            },
+            report,
+        ));
+    }
+    Ok(Response::BranchDeleted(local_cleanup(
+        root, repo, &branch, cancel,
+    )))
+}
+
+fn switch_default(
     root: &std::path::Path,
     expected: &str,
     branch: &Branch,
     cancel: &AtomicBool,
-) -> Result<LocalRemoval, String> {
-    use gix::repository::branch::delete::{CheckedOutError, CleanupError};
+) -> Result<(), CleanupReport> {
+    let (repo, _) = verified_local(root, expected, branch, cancel)
+        .map_err(|reason| CleanupReport::Warning(format!("Local branch {} {reason}", branch.name)))?
+        .ok_or_else(|| CleanupReport::Warning("Local branch no longer exists.".into()))?;
+    if repo
+        .head_name()
+        .ok()
+        .flatten()
+        .is_none_or(|head| head.as_bstr() != format!("refs/heads/{}", branch.name).as_bytes())
+    {
+        return Err(CleanupReport::Warning(
+            "The checkout changed. Check the current branch and retry local cleanup.".into(),
+        ));
+    }
+    let target = format!("refs/heads/{}", branch.default);
+    let available = repo
+        .find_reference(target.as_str())
+        .is_ok_and(|r| r.name().as_bstr() == target.as_bytes() && r.try_id().is_some());
+    if !available {
+        return Err(CleanupReport::Warning(format!(
+            "Default branch {} is unavailable locally. Switch manually and retry local cleanup.",
+            branch.default
+        )));
+    }
+    crate::git::switch_clean(root, &branch.name, &branch.head, &branch.default, cancel)
+        .map_err(CleanupReport::CheckedOut)
+}
+
+fn verified_local(
+    root: &std::path::Path,
+    expected: &str,
+    branch: &Branch,
+    cancel: &AtomicBool,
+) -> Result<Option<(gix::Repository, gix::ObjectId)>, String> {
     let check = || {
         if cancel.load(Ordering::Relaxed) {
             Err("cleanup was cancelled.")
@@ -595,7 +678,7 @@ fn delete_local(
     {
         return Err("was kept because the checkout points to another repository.".into());
     }
-    let mut repo = gix::open(root)
+    let repo = gix::open(root)
         .map_err(|_| "could not be checked. Could not open the local repository.")?;
     let name = format!("refs/heads/{}", branch.name);
     let oid = gix::ObjectId::from_hex(branch.head.as_bytes())
@@ -648,10 +731,21 @@ fn delete_local(
         found = true;
         break;
     }
-    if !found {
-        return Ok(LocalRemoval::Complete);
-    }
     check()?;
+    Ok(found.then_some((repo, oid)))
+}
+
+fn delete_local(
+    root: &std::path::Path,
+    expected: &str,
+    branch: &Branch,
+    cancel: &AtomicBool,
+) -> Result<LocalRemoval, String> {
+    use gix::repository::branch::delete::{CheckedOutError, CleanupError};
+    let Some((mut repo, oid)) = verified_local(root, expected, branch, cancel)? else {
+        return Ok(LocalRemoval::Complete);
+    };
+    let name = format!("refs/heads/{}", branch.name);
     // gitoxide checks all worktrees and locks the ref against concurrent commits.
     let result = repo.delete_local_branches_if_unchanged([(
         name.try_into().map_err(|_| "has an invalid ref name.")?,
@@ -664,6 +758,16 @@ fn delete_local(
         }
         Err(err) => {
             if let Some(busy) = err.downcast_any_ref::<CheckedOutError>() {
+                if let [path] = busy.worktree_dirs.as_slice()
+                    && path
+                        .canonicalize()
+                        .is_ok_and(|p| root.canonicalize().is_ok_and(|r| r == p))
+                    && repo.head_name().ok().flatten().is_some_and(|head| {
+                        head.as_bstr() == format!("refs/heads/{}", branch.name).as_bytes()
+                    })
+                {
+                    return Ok(LocalRemoval::CheckedOut);
+                }
                 let paths = busy
                     .worktree_dirs
                     .iter()
@@ -703,6 +807,7 @@ fn source(pr: &Value) -> Option<Branch> {
         && repo["defaultBranchRef"]["name"].as_str()? != name
         && pr["baseRefName"].as_str()? != name)
         .then(|| Branch {
+            default: string(&repo["defaultBranchRef"]["name"]),
             repository_id: id.into(),
             name: name.into(),
             head: head.into(),
@@ -1105,8 +1210,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn checked_out_source_explains_why_local_cleanup_stopped() {
+    fn checked_out_source() -> (
+        crate::test_support::TempDir,
+        super::Repositories,
+        super::Cleanup,
+    ) {
         use crate::test_support::{TempDir, git};
         let root = TempDir::new("checked-out-source");
         git(&root, &["init", "-b", "main"]);
@@ -1115,6 +1223,7 @@ mod tests {
             &["remote", "add", "origin", "https://github.com/org/main.git"],
         );
         git(&root, &["commit", "--allow-empty", "-m", "initial"]);
+        git(&root, &["branch", "master"]);
         git(&root, &["checkout", "-b", "topic/work"]);
         git(&root, &["config", "branch.topic/work.remote", "origin"]);
         git(
@@ -1141,7 +1250,7 @@ mod tests {
             &super::AtomicBool::default(),
         )
         .unwrap();
-        let Some(super::CleanupReport::Warning(msg)) = report else {
+        let Some(super::CleanupReport::CheckedOut(msg)) = report else {
             panic!("expected a local cleanup warning")
         };
         assert!(
@@ -1149,13 +1258,22 @@ mod tests {
             "{msg}"
         );
         assert!(repo.find_reference("refs/heads/topic/work").is_ok());
-        git(&root, &["checkout", "main"]);
+
+        (root, api, cleanup)
+    }
+
+    #[test]
+    fn switch_retry_requires_verified_removal_and_a_clean_unchanged_checkout() {
+        use crate::test_support::git;
+        let (root, api, cleanup) = checked_out_source();
+        let repo = gix::open(&*root).unwrap();
         let retry = || {
             super::Request::RetryLocal(
                 "org/main".into(),
                 121,
                 cleanup.branch.clone(),
                 root.to_path_buf(),
+                super::Retry::Switch,
             )
         };
         let recreated = super::Repositories::fixture(CleanupGitHub {
@@ -1164,14 +1282,76 @@ mod tests {
             remote_still_present: true,
         });
         let cancel = super::AtomicBool::default();
-        assert!(super::execute(Some(&recreated), retry(), &cancel).is_err());
+        assert!(matches!(
+            super::execute(Some(&recreated), retry(), &cancel),
+            Ok(super::Response::BranchDeleted(Some(
+                super::CleanupReport::Warning(_)
+            )))
+        ));
         assert!(repo.find_reference("refs/heads/topic/work").is_ok());
+        git(&root, &["checkout", "main"]);
         assert!(matches!(
             super::execute(Some(&api), retry(), &cancel),
+            Ok(super::Response::BranchDeleted(Some(
+                super::CleanupReport::Warning(_)
+            )))
+        ));
+        assert_eq!(
+            repo.head_name().unwrap().unwrap().as_bstr(),
+            "refs/heads/main"
+        );
+        git(&root, &["checkout", "topic/work"]);
+        let dirty = root.join("untracked");
+        std::fs::write(&dirty, "keep").unwrap();
+        assert!(matches!(
+            super::execute(Some(&api), retry(), &cancel),
+            Ok(super::Response::BranchDeleted(Some(
+                super::CleanupReport::CheckedOut(_)
+            )))
+        ));
+        assert_eq!(
+            repo.head_name().unwrap().unwrap().as_bstr(),
+            "refs/heads/topic/work"
+        );
+        std::fs::remove_file(dirty).unwrap();
+        assert!(matches!(
+            super::execute(Some(&api), retry(), &cancel),
+            Ok(super::Response::Switched(
+                _,
+                Some(super::CleanupReport::Refreshed(_))
+            ))
+        ));
+        assert_eq!(
+            repo.head_name().unwrap().unwrap().as_bstr(),
+            "refs/heads/master"
+        );
+        assert!(repo.find_reference("refs/heads/topic/work").is_err());
+    }
+
+    #[test]
+    fn retry_after_manual_switch_leaves_the_users_branch_alone() {
+        use crate::test_support::git;
+        let (root, api, cleanup) = checked_out_source();
+        let repo = gix::open(&*root).unwrap();
+        let cancel = super::AtomicBool::default();
+        git(&root, &["checkout", "main"]);
+        let request = super::Request::RetryLocal(
+            "org/main".into(),
+            121,
+            cleanup.branch,
+            root.to_path_buf(),
+            super::Retry::Local,
+        );
+        assert!(matches!(
+            super::execute(Some(&api), request, &cancel),
             Ok(super::Response::BranchDeleted(Some(
                 super::CleanupReport::Refreshed(_)
             )))
         ));
+        assert_eq!(
+            repo.head_name().unwrap().unwrap().as_bstr(),
+            "refs/heads/main"
+        );
         assert!(repo.find_reference("refs/heads/topic/work").is_err());
     }
 
@@ -1206,6 +1386,7 @@ mod tests {
         );
         let repo = gix::open(&*root).unwrap();
         let branch = super::Branch {
+            default: "master".into(),
             repository_id: "repo".into(),
             name: "codex/pr-merge-options".into(),
             head: repo.head_id().unwrap().to_string(),

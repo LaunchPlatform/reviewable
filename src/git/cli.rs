@@ -41,6 +41,8 @@ fn run(root: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map_err(|err| GitError::Spawn(err.to_string()))?;
@@ -798,6 +800,8 @@ pub(super) fn run_cancellable(
         .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "Never")
         .stdin(Stdio::null())
@@ -897,4 +901,65 @@ fn drain_pipe(pipe: Option<impl Read>, cap: PipeCap) -> Result<Vec<u8>, String> 
             Err(err) => return Err(err.to_string()),
         }
     }
+}
+
+// gitoxide cannot switch an existing checkout with Git's worktree protections.
+pub(crate) fn switch_clean(
+    root: &Path,
+    source: &str,
+    head: &str,
+    default: &str,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let status = run_cancellable(
+        root,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+        ],
+        cancel,
+    )
+    .map_err(|_| "Could not check for local changes. Switch manually and retry local cleanup.")?;
+    let status = String::from_utf8_lossy(&status);
+    if !status
+        .lines()
+        .any(|line| line.strip_prefix("# branch.head ") == Some(source))
+        || !status
+            .lines()
+            .any(|line| line.strip_prefix("# branch.oid ") == Some(head))
+    {
+        return Err(
+            "The checkout changed. Check the current branch and retry local cleanup.".into(),
+        );
+    }
+    if status.lines().any(|line| !line.starts_with("# ")) {
+        return Err(
+            "Local changes prevent switching. Commit or stash your changes and retry.".into(),
+        );
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Branch switch cancelled.".into());
+    }
+    run(
+        root,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "switch",
+            "--no-guess",
+            "--no-overwrite-ignore",
+            "--no-recurse-submodules",
+            "--",
+            default,
+        ],
+    )
+    .map(|_| ())
+    .map_err(|err| format!("Could not switch to {default}. {err}"))
 }

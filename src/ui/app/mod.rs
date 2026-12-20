@@ -414,7 +414,11 @@ impl super::ReviewApp {
                 } else if let Some(crate::shell::InternalPage::PullRequest(n)) =
                     self.internal_page()
                 {
-                    Self::comparison_label(ui, &self.pulls.status_label(n));
+                    if self.pulls.has_cleanup_notice(n) {
+                        cmd = events::cleanup_status(ui, &self.pulls, n);
+                    } else {
+                        Self::comparison_label(ui, &self.pulls.status_label(n));
+                    }
                 } else if let Some(session) = &self.session {
                     if let Some(status) = &self.git_status {
                         ui.label(status);
@@ -1712,6 +1716,13 @@ impl super::ReviewApp {
                     .handle(super::pulls::Event::Close, ctx, &session.root);
             }
         }
+        if let Some(checkout) = self.pulls.checkout.take()
+            && let Some(session) = &mut self.session
+        {
+            session.checked_out_branch = Some(checkout.branch);
+            session.tree = checkout.tree;
+            session.tree_truncated = checkout.truncated;
+        }
         if let Some(catalog) = self.pulls.refreshed_branches.take()
             && let Some(session) = &mut self.session
         {
@@ -1841,6 +1852,11 @@ impl super::ReviewApp {
             if let Some(progress) = self.active_background_progress() {
                 let above = Self::anchor_above_chip(anchor, chip);
                 events::overlay_progress(ui, above, &progress, &mut cmds);
+            } else if let Some(crate::shell::InternalPage::PullRequest(n)) = self.internal_page()
+                && self.pulls.has_cleanup_notice(n)
+            {
+                let above = Self::anchor_above_chip(anchor, chip);
+                events::overlay_cleanup(ui, above, &self.pulls, n, &mut cmds);
             }
         }
         self.mirror_composer_mode_to_nav();
@@ -2533,6 +2549,38 @@ mod status_bar_about_tests {
         let texts = run_frame(&egui::Context::default(), &mut app, 0., Vec::new());
         assert!(!texts.iter().any(|(s, _)| s == "Local branch"));
         assert!(texts.iter().any(|(s, _)| s.contains("PR #248")));
+    }
+
+    #[test]
+    fn cleanup_action_and_error_share_the_bottom_status_bar() {
+        let mut app = ReviewApp::new(None);
+        let ctx = egui::Context::default();
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(crate::ui::fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "",
+        ));
+        app.pulls = crate::ui::pulls::State::cleanup_sample();
+        app.tabs.active_mut().view = app.pulls.snapshot().unwrap();
+        let texts = run_frame(&ctx, &mut app, 0., Vec::new());
+        let action = texts
+            .iter()
+            .find(|(s, _)| s.contains("Switch to default"))
+            .unwrap()
+            .1;
+        let message = texts
+            .iter()
+            .find(|(s, _)| s.contains("checked out here"))
+            .unwrap()
+            .1;
+        assert!(
+            action.top() >= HEIGHT - super::STATUS_BAR_HEIGHT && action.right() <= message.left()
+        );
+        assert!((action.center().y - message.center().y).abs() < 5.);
+        click_at(&ctx, &mut app, action.center(), 0.1);
+        assert!(app.pulls.writing());
     }
 
     #[test]

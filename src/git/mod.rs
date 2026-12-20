@@ -19,6 +19,7 @@ use crate::worktree::TreeNode;
 use crate::worktree::safe_rel;
 use crate::worktree::working_tree;
 
+pub(crate) use cli::switch_clean;
 pub(crate) use read::fetch_remotes;
 pub(crate) use read::pull_upstream;
 pub(crate) use snapshot::provider_sources;

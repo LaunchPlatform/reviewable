@@ -44,6 +44,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Checked out branch cleanup",
+            make: || Box::new(Fixture(State::cleanup_sample(), Layout::Page)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Merged pull request",
             make: || Box::new(Fixture(State::merged_sample(), Layout::Workspace)),
         },
@@ -111,7 +116,21 @@ impl StoryState for Fixture {
             return;
         }
         if matches!(self.1, Layout::Page) {
-            event = pulls::page(ui, &self.0).map(SidebarEvent::PullRequest);
+            if let Some(n) = self.0.number()
+                && self.0.has_cleanup_notice(n)
+            {
+                egui::Panel::bottom("cleanup")
+                    .exact_size(28.)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            event = pulls::cleanup_status(ui, &self.0, n)
+                                .map(SidebarEvent::PullRequest);
+                        });
+                    });
+            }
+            event = pulls::page(ui, &self.0)
+                .map(SidebarEvent::PullRequest)
+                .or(event);
         } else {
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(

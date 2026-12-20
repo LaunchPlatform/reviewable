@@ -784,6 +784,37 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     }
 }
 
+pub(in crate::ui) fn cleanup_status(ui: &mut Ui, state: &State, number: u64) -> Option<Event> {
+    let notice = state.cleanup_notice(number)?;
+    let mut event = None;
+    if notice.switch
+        && let Some(branch) = state.local_retry()
+    {
+        let label = if ui.available_width() < 350. {
+            "Switch & retry"
+        } else {
+            "Switch to default branch and retry"
+        };
+        if ui
+            .add_enabled(!state.writing, egui::Button::new(label).small().truncate())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!(
+                "Switch this checkout to {} and retry deleting local branch {}.",
+                branch.default, branch.name
+            ))
+            .clicked()
+        {
+            event = Some(Event::SwitchAndRetry(number));
+        }
+    }
+    ui.add(
+        egui::Label::new(RichText::new(&notice.message).color(ui.visuals().error_fg_color))
+            .truncate(),
+    )
+    .on_hover_text(&notice.message);
+    event
+}
+
 fn branch_cleanup(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
     let retry = s.local_retry();
     if let Some(branch) = d.deletable.as_ref().or(retry) {
@@ -2030,6 +2061,35 @@ mod tests {
     }
 
     #[test]
+    fn checked_out_cleanup_uses_the_status_bar_only_for_the_matching_review() {
+        let mut state = State::cleanup_sample();
+        let status = |s: &State, number, width| {
+            labels(width, |ui| {
+                ui.horizontal(|ui| {
+                    super::cleanup_status(ui, s, number);
+                });
+            })
+            .join(" ")
+        };
+        assert_eq!(status(&state, 249, 900.), "");
+        let text = status(&state, 248, 900.);
+        assert!(
+            text.contains("Switch to default branch and retry")
+                && text.contains("checked out here")
+        );
+        assert!(status(&state, 248, 300.).contains("Switch & retry"));
+        state
+            .details
+            .as_mut()
+            .unwrap()
+            .source
+            .as_mut()
+            .unwrap()
+            .head = "changed".into();
+        assert_eq!(status(&state, 248, 900.), "");
+    }
+
+    #[test]
     fn local_retry_confirms_only_the_original_local_branch() {
         let mut state = State::merged_sample();
         state.defaults.local = true;
@@ -2043,6 +2103,7 @@ mod tests {
             })
             .join(" ")
         };
+        assert!(!render(&state).contains("Local branch kept."));
         assert!(render(&state).contains("Retry local cleanup"));
         state.confirm = true;
         let text = render(&state);
