@@ -1,5 +1,5 @@
 //! Account page. Only display data reaches widgets.
-use super::kit::icon;
+use super::kit::{icon, section_size};
 use crate::github::{Access, Error, Persistence};
 
 #[derive(Default)]
@@ -54,7 +54,7 @@ fn button(ui: &mut egui::Ui, symbol: &str, label: &str, style: ActionStyle) -> e
     };
     let mut button = egui::Button::new(foreground(egui::RichText::new(label)));
     if let Some((glyph, mut font)) = super::kit::phosphor_icon(symbol) {
-        font.size = 20.;
+        font.size = 17.;
         button = button.left_text(foreground(
             egui::RichText::new(glyph.to_string()).font(font),
         ));
@@ -82,9 +82,11 @@ fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, 
         login.to_owned()
     };
     ui.hyperlink_to(
-        egui::RichText::new(label)
-            .strong()
-            .size(if personal { 20. } else { 17. }),
+        egui::RichText::new(label).strong().size(if personal {
+            section_size(ui)
+        } else {
+            section_size(ui) - 2.
+        }),
         format!("https://github.com/{login}"),
     );
 }
@@ -104,8 +106,8 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
         } else {
             "plugs"
         };
-        icon(ui, symbol, 24.);
-        ui.strong(egui::RichText::new(status).size(20.));
+        icon(ui, symbol, 20.);
+        ui.strong(egui::RichText::new(status).size(section_size(ui)));
     });
     if let Some(login) = &state.login {
         ui.horizontal_wrapped(|ui| {
@@ -127,7 +129,7 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
     }
     if let Some(code) = &state.code {
         ui.label("Enter this code only at github.com/login/device. Never share it.");
-        ui.label(egui::RichText::new(code).monospace().size(28.));
+        ui.label(egui::RichText::new(code).monospace().size(22.));
         if button(
             ui,
             "copy",
@@ -174,8 +176,8 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
 fn repositories(ui: &mut egui::Ui, state: &View, access: &[Access]) {
     ui.separator();
     ui.horizontal_wrapped(|ui| {
-        icon(ui, "git-branch", 22.);
-        ui.strong(egui::RichText::new("Repository access").size(18.));
+        icon(ui, "git-branch", 20.);
+        ui.strong(egui::RichText::new("Repository access").size(section_size(ui)));
     });
     if access.iter().all(|a| a.repos.is_empty()) {
         ui.label("No repositories available. Select repositories on GitHub or ask your organization owner to approve access, then refresh.");
@@ -360,6 +362,11 @@ mod tests {
             ] {
                 let ctx = egui::Context::default();
                 crate::ui::kit::install_fonts(&ctx);
+                crate::ui::appearance::apply_style(
+                    &ctx,
+                    &crate::settings::UserSettings::default(),
+                    &[],
+                );
                 let mut output = ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -402,9 +409,13 @@ mod tests {
                             "{label} overflows {width}: {bounds:?}"
                         );
                         match label {
-                            "GitHub connection" => title = bounds.height() >= 28.,
+                            "GitHub connection" => {
+                                title = (21.0..=23.0)
+                                    .contains(&text.galley.job.sections[0].format.font_id.size);
+                            }
                             "Continue with GitHub" | "Select repositories" | "Cancel sign-in" => {
-                                button = bounds.height() >= 18.0;
+                                button = (12.0..=14.0)
+                                    .contains(&text.galley.job.sections[0].format.font_id.size);
                             }
                             _ => {}
                         }
@@ -412,7 +423,7 @@ mod tests {
                 }
                 assert!(
                     title && button && has_logo && has_action_icon,
-                    "expected a large title and readable action at {width}"
+                    "expected a compact title and standard interface text at {width}"
                 );
             }
         }

@@ -163,7 +163,7 @@ pub(super) fn internal_page(
             egui::Frame::NONE.inner_margin(outer).show(ui, |ui| {
                 page_style(ui);
                 ui.horizontal_wrapped(|ui| {
-                    icon(ui, page_icon(page), 34.);
+                    icon(ui, page_icon(page), 26.);
                     ui.heading(page.title());
                 });
                 egui::Frame::group(ui.style())
@@ -177,21 +177,15 @@ pub(super) fn internal_page(
         });
 }
 
+pub(super) fn section_size(ui: &egui::Ui) -> f32 {
+    egui::TextStyle::Body.resolve(ui.style()).size + 3.
+}
+
 fn page_style(ui: &mut egui::Ui) {
-    use egui::{FontId, TextStyle};
-    let mut face = egui::TextStyle::Body.resolve(ui.style());
-    let scale = (face.size / crate::settings::DEFAULT_INTERFACE_SIZE).max(1.);
-    let mut font = |size| {
-        face.size = size * scale;
-        face.clone()
-    };
+    let mut heading = egui::TextStyle::Body.resolve(ui.style());
+    heading.size += 9.;
     let style = ui.style_mut();
-    style.text_styles.extend([
-        (TextStyle::Body, font(16.)),
-        (TextStyle::Button, font(17.)),
-        (TextStyle::Heading, font(29.)),
-        (TextStyle::Monospace, FontId::monospace(16.)),
-    ]);
+    style.text_styles.insert(egui::TextStyle::Heading, heading);
     style.spacing.item_spacing = egui::vec2(12., 16.);
     style.spacing.button_padding = egui::vec2(16., 10.);
     style.spacing.interact_size.y = 44.;
@@ -227,7 +221,13 @@ mod tests {
                 };
                 let output = ctx.run_ui(input, |ui| {
                     let tab = ui.available_rect_before_wrap();
+                    let fonts = |ui: &egui::Ui| {
+                        [egui::TextStyle::Body, egui::TextStyle::Button]
+                            .map(|style| style.resolve(ui.style()))
+                    };
+                    let inherited = fonts(ui);
                     super::internal_page(ui, page, |ui| {
+                        assert_eq!(fonts(ui), inherited);
                         let body = ui.available_rect_before_wrap();
                         margins = (body.left() - tab.left(), tab.right() - body.right());
                     });
