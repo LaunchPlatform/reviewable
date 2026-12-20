@@ -115,7 +115,7 @@ pub(super) enum Event {
     File(usize),
     FileTab(usize),
     Step(NavKey),
-    Hunk(usize),
+    Hunk { from: Option<usize>, to: usize },
     Tab(Tab),
     ChooseMethod(MergeMethod),
     AutoDelete(bool),
@@ -997,9 +997,16 @@ impl State {
             }
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
             Event::Step(key) => self.step(key),
-            Event::Hunk(index) => {
-                self.hunk = Some(index);
-                self.viewer.get_mut().reveal = true;
+            Event::Hunk { from, to } => {
+                // A key queued before this paint may already have changed files.
+                if self.hunk == from
+                    && self
+                        .changes()
+                        .and_then(|c| c.hunks.get(to))
+                        .is_some_and(|&(file, _)| self.file == Some(file))
+                {
+                    self.hunk = Some(to);
+                }
             }
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = true,

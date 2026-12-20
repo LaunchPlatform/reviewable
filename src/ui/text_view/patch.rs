@@ -53,6 +53,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) destination: Option<crate::shell::PullFile>,
     code: CodeState,
+    last_reveal: Option<f64>,
     gutter: Option<crate::ui::GutterDrag>,
     pub(in crate::ui) pull: u64,
     pub(in crate::ui) deleted: bool,
@@ -136,7 +137,8 @@ impl PatchState {
         let mode = self.mode();
         let mut next_mode = mode;
         let mark = index.and_then(|i| cache.hunk_marks.get(i));
-        let scroll = self.hunk_scroll(mark);
+        let scroll = jump.or(self.hunk_scroll(mark));
+        let input = self.patch_scroll_input(ui, scroll);
         let mut cmds = Vec::new();
         let mut divider = None;
         let mut track = None;
@@ -159,7 +161,7 @@ impl PatchState {
             CenterPaint {
                 session: None,
                 mode: &mut next_mode,
-                scroll: jump.or(scroll),
+                scroll,
                 pulse: 0.,
                 nav_line_pulse: None,
                 nav_split_focus: None,
@@ -201,12 +203,51 @@ impl PatchState {
         self.finish_mode(next_mode);
         if mode != next_mode {
             ui.ctx().request_repaint();
+            self.reveal = index.is_some();
             return index;
         }
-        cmds.into_iter().find_map(|cmd| match cmd {
+        self.hunk_after_paint(ui, cache, index, input, cmds)
+    }
+
+    fn patch_scroll_input(
+        &mut self,
+        ui: &egui::Ui,
+        scroll: Option<ScrollRequest>,
+    ) -> Option<super::ScrollInput> {
+        if self.chrome != CenterChrome::Patch {
+            return None;
+        }
+        if scroll.is_some() {
+            self.last_reveal = Some(ui.input(|input| input.time));
+        }
+        // Discard residual wheel motion even on the frame that starts a reveal.
+        self.code
+            .scroll_input(ui, self.last_reveal)
+            .filter(|_| scroll.is_none())
+    }
+
+    fn hunk_after_paint(
+        &mut self,
+        ui: &egui::Ui,
+        cache: &crate::ui::DiffCache,
+        index: Option<usize>,
+        input: Option<super::ScrollInput>,
+        cmds: Vec<Cmd>,
+    ) -> Option<usize> {
+        let target = cmds.into_iter().find_map(|cmd| match cmd {
             Cmd::RevealHunk { index, .. } => index,
             _ => None,
-        })
+        });
+        if target.is_some() {
+            self.reveal = true;
+            return target;
+        }
+        if !input?.moved(ui, &self.code) {
+            return None;
+        }
+        self.code
+            .visible_hunk(&cache.hunk_marks, self.mode(), None)
+            .filter(|&i| Some(i) != index)
     }
 
     fn apply_context(&mut self) {

@@ -64,12 +64,6 @@ pub(in crate::ui) enum DeferredNavLoad {
     },
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct ZenScrollInput {
-    previous_y: f32,
-    wheel: bool,
-}
-
 struct OwnedNavSnapshot {
     project_name: String,
     branches: Vec<(String, FileStat)>,
@@ -95,27 +89,6 @@ fn placed_rows(app: &crate::ui::ReviewApp) -> Option<(&crate::ui::viewer::Viewer
             app.code.scroll_offset.map_or(0.0, |offset| offset.y),
         )
     })
-}
-
-/// Hunk spans are ordered in display space, even when edits share a source line.
-fn hunk_near_row(marks: &[crate::diff::HunkMark], view: FileView, row: usize) -> Option<usize> {
-    let span = |mark: &crate::diff::HunkMark| {
-        if view.is_split() {
-            (mark.split_row, mark.split_end_row)
-        } else {
-            (mark.unified_row, mark.unified_end_row)
-        }
-    };
-    let next = marks.partition_point(|mark| span(mark).1 < row);
-    match (next.checked_sub(1), marks.get(next)) {
-        (Some(prev), Some(mark))
-            if row - span(&marks[prev]).1 < span(mark).0.saturating_sub(row) =>
-        {
-            Some(prev)
-        }
-        (_, Some(_)) => Some(next),
-        (prev, None) => prev,
-    }
 }
 
 impl OwnedNavSnapshot {
@@ -730,7 +703,7 @@ impl crate::ui::ReviewApp {
         }
     }
 
-    fn follows_code_scroll(&self) -> bool {
+    fn follows_zen_line(&self) -> bool {
         self.nav_mode == NavMode::Zen
             && self.nav.visual_line_range().is_none()
             && matches!(
@@ -739,71 +712,44 @@ impl crate::ui::ReviewApp {
             )
     }
 
-    /// Animated jumps change the offset too. Only follow a minimap scrub,
-    /// a vertical scrollbar drag, or a wheel event consumed in the code view.
-    pub(super) fn zen_scroll_input(&self, ui: &egui::Ui) -> Option<ZenScrollInput> {
-        if !self.follows_code_scroll() {
+    pub(super) fn code_scroll_input(
+        &self,
+        ui: &egui::Ui,
+    ) -> Option<crate::ui::text_view::ScrollInput> {
+        let local_diff = self.nav_mode == NavMode::Off
+            && matches!(self.session.as_ref()?.center, Center::Diff { .. });
+        if !local_diff && !self.follows_zen_line() {
             return None;
         }
-        let previous_y = self.code.scroll_offset?.y;
-        let viewport = self.code.viewport?;
-        let scrub = matches!(
-            self.code.pending_minimap_scroll,
-            Some(crate::ui::PendingMinimapScroll::Fraction(_))
-        );
-        let bar_width = ui.spacing().scroll.bar_width;
-        ui.input_mut(|input| {
-            // egui smooths a wheel notch over several frames. Once a key takes
-            // over, discard that tail only inside the code viewport.
-            if input.smooth_scroll_delta.y != 0.0
-                && input
-                    .pointer
-                    .hover_pos()
-                    .is_some_and(|pos| viewport.contains(pos))
-                && self.nav.last_key_at().is_some_and(|key| {
-                    input.time - f64::from(input.time_since_last_scroll()) <= key
-                })
-            {
-                input.smooth_scroll_delta.y = 0.0;
-            }
-            let dragging = input.pointer.primary_down()
-                && input.pointer.press_origin().is_some_and(|pos| {
-                    viewport.contains(pos) && pos.x >= viewport.right() - bar_width
-                });
-            let wheel = !scrub && !dragging;
-            (!wheel || input.smooth_scroll_delta.y != 0.0)
-                .then_some(ZenScrollInput { previous_y, wheel })
-        })
+        self.code.scroll_input(ui, self.nav.last_key_at())
     }
 
-    pub(super) fn sync_zen_scroll(&mut self, ui: &egui::Ui, input: ZenScrollInput) {
-        if self
-            .code
-            .scroll_offset
-            .is_some_and(|offset| (offset.y - input.previous_y).abs() > f32::EPSILON)
-            && (!input.wheel || ui.input(|i| i.smooth_scroll_delta.y == 0.0))
-        {
-            self.sync_zen_position(None);
-        }
-    }
-
-    /// Follow the clicked minimap row or the middle of the viewport without
-    /// issuing another scroll. Use placed rows so wraps and notes count.
-    pub(super) fn sync_zen_position(&mut self, clicked: Option<usize>) {
-        if !self.follows_code_scroll() {
+    /// Update progress without revealing the hunk or changing normal-mode selection.
+    pub(super) fn sync_code_position(&mut self, clicked: Option<usize>) {
+        let follow_line = self.follows_zen_line();
+        if !follow_line && self.nav_mode != NavMode::Off {
             return;
         }
-        let (Some(viewport), Some(offset), Some(cached), Some(session)) = (
-            self.code.viewport,
-            self.code.scroll_offset,
-            &self.code.viewer_layout,
-            &mut self.session,
-        ) else {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if let Center::Diff { cache, .. } = &session.center
+            && let Some(index) = self
+                .code
+                .visible_hunk(&cache.hunk_marks, self.diff_mode, clicked)
+        {
+            self.hunk_index = Some(index);
+            self.hunk_at = cache.hunk_marks[index].line;
+        }
+        if !follow_line {
+            return;
+        }
+        let Some(cached) = &self.code.viewer_layout else {
             return;
         };
         let view = self.nav.file_view();
-        let (mapped, marks, side) = match &session.center {
-            Center::File { cache, .. } => (&cache.mapped, &[][..], None),
+        let (mapped, side) = match &session.center {
+            Center::File { cache, .. } => (&cache.mapped, None),
             Center::Diff { cache, .. }
                 if view.is_split() == (cached.key.kind == crate::ui::LayoutKind::Split) =>
             {
@@ -812,7 +758,7 @@ impl crate::ui::ReviewApp {
                 } else {
                     &cache.mapped_unified
                 };
-                (mapped, cache.hunk_marks.as_slice(), view.pulse_side())
+                (mapped, view.pulse_side())
             }
             _ => return,
         };
@@ -824,35 +770,15 @@ impl crate::ui::ReviewApp {
                 code.side0
             }
         };
-        let (row, line) = if let Some(row) = clicked {
-            (row, source_line(row))
+        let line = if let Some(row) = clicked {
+            source_line(row)
         } else {
-            let strips = &cached.layout.strips;
-            let first = strips.partition_point(|strip| strip.y + strip.height <= offset.y);
-            let middle = offset.y + viewport.height() * 0.5;
-            let visible = strips[first..]
-                .iter()
-                .take_while(|strip| strip.y < offset.y + viewport.height())
-                .filter_map(|strip| {
-                    let crate::ui::viewer::Strip::Code { row, .. } = strip.strip else {
-                        return None;
-                    };
-                    let distance = (middle - middle.clamp(strip.y, strip.y + strip.height)).abs();
-                    Some((distance, row, source_line(row)))
-                });
-            let Some((_, row, _)) = visible.clone().min_by(|a, b| a.0.total_cmp(&b.0)) else {
-                return;
-            };
-            let line = visible
-                .filter_map(|(distance, _, line)| Some((distance, line?)))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, line)| line);
-            (row, line)
+            self.code.visible_rows().and_then(|rows| {
+                rows.filter_map(|(distance, row)| Some((distance, source_line(row)?)))
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, line)| line)
+            })
         };
-        if let Some(index) = hunk_near_row(marks, view, row) {
-            self.hunk_index = Some(index);
-            self.hunk_at = marks[index].line;
-        }
         // An entire screen of additions may be blank on the focused side.
         let Some(line) = line else { return };
         self.nav.set_line_cursor(line);
@@ -2833,6 +2759,32 @@ mod tests {
         assert_eq!(app.session.as_ref().unwrap().highlight_line, Some(line));
         app.apply_nav_key(NavKey::J, 3.0);
         assert_eq!(app.session.as_ref().unwrap().scroll_line, Some(line + 1));
+    }
+
+    #[test]
+    fn changed_files_scroll_tracks_the_visible_hunk_without_moving_the_cursor() {
+        let context = " kept\n".repeat(54);
+        let diff = format!(
+            "@@ -1,111 +1,111 @@\n-old\n+first\n{context}-old\n+middle\n{context}-old\n+last\n"
+        );
+        for mode in [DiffMode::Unified, DiffMode::Split] {
+            let ctx = egui::Context::default();
+            let mut app = diff_test_app(&diff);
+            app.toggle_zen_without_ctx();
+            app.preserve_position_after_mode_button(mode);
+            app.split_reveal.advance(0.1, 1.0);
+            run_sized_frame(&ctx, &mut app, 720., Vec::new(), 1.0);
+            let cursor = app.nav.line_cursor();
+            let highlight = app.session.as_ref().unwrap().highlight_line;
+            wheel_down(&ctx, &mut app);
+            assert!(app.code.scroll_offset.unwrap().y > 200.);
+            assert_eq!(app.hunk_index, Some(1), "{mode:?}");
+            assert_eq!(app.hunk_at, 56);
+            assert_eq!(app.nav.line_cursor(), cursor);
+            assert_eq!(app.session.as_ref().unwrap().highlight_line, highlight);
+            app.step_changed_hunk(NavKey::J);
+            assert_eq!(app.hunk_index, Some(2));
+        }
     }
 
     #[test]
