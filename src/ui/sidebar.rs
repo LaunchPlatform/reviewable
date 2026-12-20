@@ -76,6 +76,7 @@ pub(in crate::ui) struct SidebarRepo<'a> {
     pub commit_selection: &'a CommitSelection,
     /// Path open in the center pane, highlighted in both lists.
     pub selected: Option<&'a str>,
+    pub hunks: Option<(usize, usize)>,
 }
 
 /// `command` is Ctrl or Cmd held on the click. The host decides what it means.
@@ -221,6 +222,7 @@ fn show_git(
         selection: repo.commit_selection,
         changes: repo.changes,
         selected_path: repo.selected,
+        hunks: repo.hunks,
         split_ratio,
     };
     if let Some(commits_event) = super::commits::show(ui, &commits_props) {
@@ -262,7 +264,7 @@ pub(in crate::ui) fn show_change_rows(
     });
     let row_width = ui.available_width().max(0.0);
     let text_budget = (row_width - 2.0 * ui.spacing().button_padding.x).max(0.0);
-    let metrics = ChangeRowMetrics::new(ui);
+    let metrics = ChangeRowMetrics::new(ui, changes);
     for (index, file) in changes.iter().enumerate() {
         let state = if selected == Some(file.path.as_str()) {
             RowState::Selected
@@ -396,10 +398,11 @@ struct ChangeRowMetrics {
     icon_glyph: String,
     icon_width: f32,
     row_height: f32,
+    removed_width: f32,
 }
 
 impl ChangeRowMetrics {
-    fn new(ui: &egui::Ui) -> Self {
+    fn new(ui: &egui::Ui, changes: &[ChangedFile]) -> Self {
         let size = egui::TextStyle::Body.resolve(ui.style()).size;
         let text_font = egui::FontId::new(size, egui::FontFamily::Monospace);
         let (icon_char, icon_font) = match super::kit::phosphor_icon(SHORTHAND_ICON_NAME) {
@@ -415,7 +418,22 @@ impl ChangeRowMetrics {
                 fonts.glyph_width(&icon_font, icon_char),
             )
         });
+        let max_removed = changes
+            .iter()
+            .filter_map(|file| match file.stat {
+                crate::git::FileStat::Lines { removed, .. } => Some(removed),
+                _ => None,
+            })
+            .max()
+            .unwrap_or_default();
+        let removed_width = ui.ctx().fonts_mut(|fonts| {
+            format!(" −{max_removed}")
+                .chars()
+                .map(|ch| fonts.glyph_width(&text_font, ch))
+                .sum()
+        });
         Self {
+            removed_width,
             text_font,
             icon_font,
             icon_glyph: icon_char.to_string(),
@@ -861,7 +879,7 @@ fn change_job(
     state: RowState,
     metrics: &ChangeRowMetrics,
 ) -> (egui::text::LayoutJob, bool) {
-    let fitted = ui.ctx().fonts_mut(|fonts| {
+    let (mut fitted, gap, removed_pad) = ui.ctx().fonts_mut(|fonts| {
         let mut measure = Measure {
             text: |text: &str| {
                 text.chars()
@@ -870,7 +888,17 @@ fn change_job(
             },
             icon_width: metrics.icon_width,
         };
-        fit_change_parts(file, max_width, &mut measure)
+        let (stat_width, removed_pad) = match file.stat.list_mark() {
+            Some(FileListMark::Counts { added, removed }) => (
+                (measure.text)(&format!("  {added}")) + metrics.removed_width,
+                metrics.removed_width - (measure.text)(&format!(" {removed}")),
+            ),
+            Some(FileListMark::Marker(marker)) => ((measure.text)(&format!("  {marker}")), 0.),
+            None => (0., 0.),
+        };
+        let fitted = fit_change_parts(file, max_width - removed_pad, &mut measure);
+        let used = (measure.text)("M  ") + parts_width(&fitted.parts, &mut measure) + stat_width;
+        (fitted, (max_width - used).max(0.), removed_pad)
     });
 
     let mut job = egui::text::LayoutJob::default();
@@ -890,34 +918,48 @@ fn change_job(
     };
 
     let mark = file.status.chars().next().unwrap_or('?');
-    job.append(
-        &format!("{mark}  "),
-        0.0,
-        text_format(egui::Color32::PLACEHOLDER),
-    );
+    let status = match mark {
+        'A' => added_count_color(ui),
+        'D' => removed_count_color(ui),
+        'M' => ui.visuals().warn_fg_color,
+        _ => egui::Color32::PLACEHOLDER,
+    };
+    job.append(&format!("{mark}  "), 0., text_format(status));
+    // Preserve rename arrows. For ordinary paths, keep the filename at a
+    // fixed left edge and move the compacted directory behind it.
+    let mut color = egui::Color32::PLACEHOLDER;
+    if file.old_path.is_none()
+        && let Some(PathPart::Text(last)) = fitted.parts.last_mut()
+        && let Some((dir, name)) = last.rsplit_once('/')
+    {
+        job.append(name, 0., text_format(color));
+        job.append(" ", 0., text_format(color));
+        last.truncate(dir.len());
+        color = shorthand_icon_color(ui, state);
+    }
     for part in &fitted.parts {
         match part {
-            PathPart::Text(text) => job.append(text, 0.0, text_format(egui::Color32::PLACEHOLDER)),
-            PathPart::Shorthand => job.append(&metrics.icon_glyph, 0.0, icon_format.clone()),
+            PathPart::Text(text) => job.append(text, 0., text_format(color)),
+            PathPart::Shorthand => job.append(&metrics.icon_glyph, 0., icon_format.clone()),
         }
     }
     match file.stat.list_mark() {
         Some(FileListMark::Counts { added, removed }) => {
             job.append(
                 &format!("  {added}"),
-                0.0,
+                gap,
                 text_format(added_count_color(ui)),
             );
             job.append(
                 &format!(" {removed}"),
-                0.0,
+                removed_pad,
                 text_format(removed_count_color(ui)),
             );
         }
         Some(FileListMark::Marker(marker)) => {
             job.append(
                 &format!("  {marker}"),
-                0.0,
+                gap,
                 text_format(ui.visuals().weak_text_color()),
             );
         }
@@ -1180,7 +1222,7 @@ mod tests {
                 egui::Visuals::light()
             });
             let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let metrics = ChangeRowMetrics::new(ui);
+                let metrics = ChangeRowMetrics::new(ui, &files);
                 assert!(metrics.icon_width > 0.0);
                 // Verify shorthand icon color clears both normal and selected row backgrounds.
                 let idle_icon = shorthand_icon_color(ui, RowState::Idle);
@@ -1194,6 +1236,9 @@ mod tests {
                     let budget = width - 2.0 * ui.spacing().button_padding.x;
                     for file in &files {
                         let (job, _) = change_job(ui, file, budget, RowState::Idle, &metrics);
+                        if width > 350. && file.path.starts_with("beanhub/") {
+                            assert!(job.text.starts_with("M  access_token.py"));
+                        }
                         let galley = egui::WidgetText::from(job).into_galley(
                             ui,
                             Some(egui::TextWrapMode::Extend),
@@ -1246,6 +1291,7 @@ mod tests {
                 branch_diff_range: None,
                 commits_tail: super::HistoryTail::Complete,
                 commit_selection: &selection,
+                hunks: None,
                 selected: None,
             }),
             search: super::GlobalSearchProps { repo: None },

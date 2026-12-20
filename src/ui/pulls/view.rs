@@ -185,10 +185,15 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
             crate::git::short_oid(&p.commits[*idx].0)
         ));
     }
-    let count = if s.file.is_some() && s.hunk.is_none() {
-        None
-    } else {
-        Some((s.hunk.map_or(0, |h| h + 1), c.hunks.len()))
+    // A binary or rename-only file sits between hunks. Stepping back
+    // should still reach the last hunk of the preceding file.
+    let before = s
+        .file
+        .map_or(0, |file| c.hunks.partition_point(|&(i, _)| i < file));
+    let count = commits::Progress::Pull {
+        current: s.hunk.map_or(before, |i| i + 1),
+        total: c.hunks.len(),
+        previous: s.hunk.unwrap_or(before) > 0,
     };
     if let Some(key) = commits::hunk_buttons(ui, &c.files, count) {
         action = Some(Event::Step(key));
@@ -280,12 +285,41 @@ fn patch(ui: &mut Ui, s: &State, i: usize) {
     });
 }
 
+fn author(ui: &mut Ui, user: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(24.), egui::Sense::hover());
+        let colors = [
+            Color32::from_rgb(36, 99, 151),
+            Color32::from_rgb(119, 72, 154),
+            Color32::from_rgb(19, 117, 98),
+            Color32::from_rgb(157, 73, 54),
+        ];
+        let initial = user.chars().next().unwrap_or('?').to_ascii_uppercase();
+        ui.painter().circle_filled(
+            rect.center(),
+            12.,
+            colors[usize::from(user.bytes().next().unwrap_or_default()) % colors.len()],
+        );
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            initial,
+            egui::FontId::proportional(14.),
+            Color32::WHITE,
+        );
+        ui.strong(user);
+    });
+}
+
 fn discussion(ui: &mut Ui, s: &State, d: &Details, event: &mut Option<Event>) {
-    ui.heading(format!("Discussion ({})", d.comments.len()));
+    ui.horizontal(|ui| {
+        kit::icon(ui, "chat-circle", 18.);
+        ui.heading(format!("Discussion ({})", d.comments.len()));
+    });
     for (user, text) in &d.comments {
         Frame::group(ui.style()).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong(user);
+            author(ui, user);
             ui.separator();
             text.show(ui);
         });
@@ -321,8 +355,16 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
         } else {
             format!("Checks   {passed}/{} passed", d.checks.len())
         };
-        if ui.button(summary).clicked() {
-            *event = Some(Event::Tab(Tab::Checks));
+        if d.checks.is_empty() {
+            ui.weak(summary);
+        } else {
+            egui::CollapsingHeader::new(summary)
+                .id_salt(("checks", p.number))
+                .show(ui, |ui| {
+                    for (name, status) in &d.checks {
+                        ui.label(format!("{name} · {status}"));
+                    }
+                });
         }
         ui.separator();
         ui.strong("Reviewers");
@@ -349,7 +391,8 @@ fn merge(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Event
                 *event = Some(Event::Cancel);
             }
         } else if ui
-            .add(
+            .add_sized(
+                egui::vec2(ui.available_width(), 30.),
                 egui::Button::new(RichText::new("Merge pull request").color(Color32::WHITE))
                     .fill(Color32::from_rgb(31, 125, 79)),
             )
@@ -364,7 +407,7 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
     let description = |ui: &mut Ui| {
         Frame::group(ui.style()).inner_margin(14).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong(&p.author);
+            author(ui, &p.author);
             ui.separator();
             d.body.show(ui);
         });
@@ -374,16 +417,20 @@ fn overview(ui: &mut Ui, s: &State, p: &Pull, d: &Details, event: &mut Option<Ev
             ui.allocate_ui_with_layout(
                 egui::vec2(ui.available_width() - 225., 0.),
                 egui::Layout::top_down(egui::Align::Min),
-                description,
+                |ui| {
+                    description(ui);
+                    ui.add_space(12.);
+                    discussion(ui, s, d, event);
+                },
             );
             ui.vertical(|ui| merge(ui, s, p, d, event));
         });
     } else {
         description(ui);
         merge(ui, s, p, d, event);
+        ui.add_space(12.);
+        discussion(ui, s, d, event);
     }
-    ui.add_space(12.);
-    discussion(ui, s, d, event);
 }
 
 pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
@@ -426,19 +473,20 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                         } else {
                             ui.colored_label(sidebar::added_count_color(ui), "Open");
                         }
-                        ui.label(format!("{} · {} commits into", p.author, p.commits.len()));
+                        let commits = if p.commits.len() == 1 {
+                            "commit"
+                        } else {
+                            "commits"
+                        };
+                        ui.label(format!("{} · {} {commits} into", p.author, p.commits.len()));
                         ui.code(&p.base);
                         ui.label("from");
                         ui.code(&p.branch);
                     });
                     ui.add_space(10.);
                     ui.horizontal_wrapped(|ui| {
-                        for (tab, label) in [
-                            (Tab::Overview, "Overview"),
-                            (Tab::Commits, "Commits"),
-                            (Tab::Checks, "Checks"),
-                            (Tab::Discussion, "Discussion"),
-                        ] {
+                        for (tab, label) in [(Tab::Overview, "Overview"), (Tab::Commits, "Commits")]
+                        {
                             if ui.selectable_label(s.tab == tab, label).clicked() {
                                 event = Some(Event::Tab(tab));
                             }
@@ -452,22 +500,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                     let Some(d) = s.details.as_ref() else {
                         return;
                     };
-                    match s.tab {
-                        Tab::Overview => overview(ui, s, p, d, &mut event),
-                        Tab::Checks => {
-                            if d.checks.is_empty() {
-                                ui.weak("No checks reported.");
-                            }
-                            for (name, status) in &d.checks {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.strong(name);
-                                    ui.label(status);
-                                });
-                            }
-                        }
-                        Tab::Discussion => discussion(ui, s, d, &mut event),
-                        Tab::Commits => {}
-                    }
+                    overview(ui, s, p, d, &mut event);
                 });
             });
     });
@@ -481,7 +514,7 @@ mod tests {
     fn labels(width: f32, paint: impl Fn(&mut egui::Ui)) -> Vec<String> {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        let output = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -491,10 +524,19 @@ mod tests {
             },
             |ui| paint(ui),
         );
+        output.textures_delta.clear();
         let mut labels = Vec::new();
+        let mut prev = None;
         for shape in &output.shapes {
             if let egui::Shape::Text(t) = &shape.shape {
                 let right = t.pos.x + t.galley.size().x;
+                if t.galley.text().contains("Prev hunk") {
+                    prev = Some(t.pos.y);
+                }
+                if t.galley.text().contains("Next hunk") {
+                    assert_eq!(prev, Some(t.pos.y));
+                    assert!(right > width - 20.);
+                }
                 assert!(
                     right <= width + 1.,
                     "{} overflows {width} at {right}",
@@ -514,12 +556,13 @@ mod tests {
             let texts = labels(width, |ui| {
                 page(ui, &state);
             });
-            for label in ["Summary", "Merge pull request", "Discussion"] {
+            for label in ["Summary", "Merge pull request", "Discussion (1)", "Leo"] {
                 assert!(
                     texts.iter().any(|s| s == label),
                     "{label} missing at {width}: {texts:?}"
                 );
             }
+            assert!(!texts.iter().any(|s| s == "Discussion" || s == "Checks"));
             assert!(texts.iter().any(|s| s.contains("Move between changes")));
         }
     }

@@ -163,6 +163,7 @@ impl StoryState for Fixture {
                     .then(|| (self.commits[2].oid.as_str(), self.commits[0].oid.as_str())),
                 commits_tail: HistoryTail::Complete,
                 commit_selection: &self.commit_selection,
+                hunks: None,
                 selected: self.selected.as_deref(),
             }),
             search: GlobalSearchProps {

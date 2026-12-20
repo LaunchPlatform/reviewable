@@ -1144,15 +1144,7 @@ impl super::ReviewApp {
         self.global_search.input_focused = false;
         if !zen_fullscreen {
             column_ui(ui, rects.left, "col-files", |ui| {
-                let focus = events::sidebar(
-                    ui,
-                    self.side_tab,
-                    self.git_split_ratio,
-                    &self.pulls,
-                    self.session.as_ref(),
-                    &self.global_search,
-                    cmds,
-                );
+                let focus = events::sidebar(ui, self, cmds);
                 if focus.took_search_focus {
                     self.global_search.focus = super::global_search::FocusRequest::None;
                 }

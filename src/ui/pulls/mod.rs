@@ -52,8 +52,6 @@ pub(super) enum Tab {
     #[default]
     Overview,
     Commits,
-    Checks,
-    Discussion,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -426,7 +424,7 @@ mod tests {
         state.handle(Event::Merge, &ctx, root);
         assert!(state.worker.is_none());
         state.handle(Event::Confirm, &ctx, root);
-        state.handle(Event::Tab(Tab::Checks), &ctx, root);
+        state.handle(Event::Tab(Tab::Commits), &ctx, root);
         assert!(!state.confirm);
         assert_eq!(state.selected, Some(0));
         assert_eq!(State::signed_out().zen(NavKey::Enter), Some(Event::Connect));

@@ -228,6 +228,8 @@ pub(in crate::ui) struct CommitsProps<'a> {
     pub selection: &'a CommitSelection,
     pub changes: &'a [ChangedFile],
     pub selected_path: Option<&'a str>,
+    /// Current (one-based) hunk and total for the loaded diff.
+    pub hunks: Option<(usize, usize)>,
     /// Share of the Git sidebar height given to the upper commits pane (`0.5` by default).
     pub split_ratio: f32,
 }
@@ -513,34 +515,109 @@ fn show_hint_line(ui: &mut egui::Ui) {
     );
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Progress {
+    Pull {
+        current: usize,
+        total: usize,
+        previous: bool,
+    },
+    Git {
+        file: usize,
+        hunks: Option<(usize, usize)>,
+    },
+}
+
+fn count(n: usize) -> f32 {
+    f32::from(u16::try_from(n).unwrap_or(u16::MAX))
+}
+
 pub(super) fn hunk_buttons(
     ui: &mut egui::Ui,
     changes: &[ChangedFile],
-    counter: Option<(usize, usize)>,
+    progress: Progress,
 ) -> Option<super::nav::NavKey> {
     use super::nav::NavKey;
     let mut step = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.;
-        ui.spacing_mut().button_padding.x = 4.;
-        let enabled = !changes.is_empty();
-        if ui
-            .add_enabled(
-                enabled && counter.is_none_or(|(n, _)| n > 1),
-                egui::Button::new("↑ Prev hunk"),
+    let (fraction, tip, prev, next) = match progress {
+        Progress::Pull {
+            current: n,
+            total,
+            previous,
+        } => (
+            count(n) / count(total.max(1)),
+            format!("Hunk {n} of {total}"),
+            previous,
+            n < total,
+        ),
+        Progress::Git { file, hunks } => {
+            // Local Git loads one patch at a time. Give each file an equal
+            // segment and advance within it using the loaded hunk count.
+            let mut tip = format!("File {file} of {}", changes.len());
+            let filled = if let Some((n, total)) = hunks.filter(|&(_, total)| file > 0 && total > 0)
+            {
+                tip = format!("{tip} · Hunk {n} of {total}");
+                count(file.saturating_sub(1)) + count(n) / count(total)
+            } else {
+                count(file)
+            };
+            (
+                filled / count(changes.len().max(1)),
+                tip,
+                !changes.is_empty(),
+                !changes.is_empty(),
             )
+        }
+    };
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
+        ui.spacing_mut().button_padding.x = 2.;
+        let width = ui.available_width();
+        let button = (width * 0.39).min(94.);
+        let mut font = egui::TextStyle::Button.resolve(ui.style());
+        font.size = font.size.min(if button < 80. { 11. } else { 13. });
+        let make = |label: &str, icon: &str, side: egui::Align| {
+            let mut job = egui::text::LayoutJob::default();
+            let format = |font| egui::TextFormat::simple(font, egui::Color32::PLACEHOLDER);
+            let arrow = super::kit::phosphor_icon(icon).filter(|_| button >= 80.);
+            if side == egui::Align::Min
+                && let Some((glyph, mut face)) = arrow.clone()
+            {
+                face.size = font.size;
+                job.append(&glyph.to_string(), 0., format(face));
+            }
+            job.append(
+                label,
+                if job.text.is_empty() { 0. } else { 4. },
+                format(font.clone()),
+            );
+            if side == egui::Align::Max
+                && let Some((glyph, mut face)) = arrow
+            {
+                face.size = font.size;
+                job.append(&glyph.to_string(), 4., format(face));
+            }
+            egui::Button::new(job)
+                .min_size(egui::vec2(button, 26.))
+                .truncate()
+        };
+        if ui
+            .add_enabled(prev, make("Prev hunk", "caret-up", egui::Align::Min))
             .clicked()
         {
             step = Some(NavKey::K);
         }
-        if let Some((n, total)) = counter {
-            ui.weak(format!("{n}/{total}"));
-        }
+        ui.visuals_mut().extreme_bg_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+        ui.add(
+            egui::ProgressBar::new(fraction)
+                .fill(ui.visuals().hyperlink_color)
+                .corner_radius(if fraction > 0. { 3 } else { 0 })
+                .desired_width((width - 2. * button - 12.).max(1.))
+                .desired_height(6.),
+        )
+        .on_hover_text(tip);
         if ui
-            .add_enabled(
-                enabled && counter.is_none_or(|(n, total)| n < total),
-                egui::Button::new("Next hunk ↓"),
-            )
+            .add_enabled(next, make("Next hunk", "caret-down", egui::Align::Max))
             .clicked()
         {
             step = Some(NavKey::J);
@@ -575,7 +652,7 @@ fn show_changes_pane(
             right_w += 22.0;
         }
         let left_budget = (ui.available_width() - right_w - 4.0).max(0.0);
-        let font = egui::TextStyle::Small.resolve(ui.style());
+        let font = egui::TextStyle::Button.resolve(ui.style());
         let row_h = ui
             .ctx()
             .fonts_mut(|fonts| fonts.row_height(&font))
@@ -596,7 +673,18 @@ fn show_changes_pane(
     });
 
     paint_single_line_weak(ui, &subtitle);
-    if let Some(key) = hunk_buttons(ui, props.changes, None) {
+    if let Some(key) = hunk_buttons(
+        ui,
+        props.changes,
+        Progress::Git {
+            file: props
+                .changes
+                .iter()
+                .position(|f| Some(f.path.as_str()) == props.selected_path)
+                .map_or(0, |i| i + 1),
+            hunks: props.hunks,
+        },
+    ) {
         *event = Some(CommitsEvent::StepHunk(key));
     }
     ui.add_space(2.0);
@@ -706,7 +794,13 @@ pub(super) fn paint_changes_heading(
         );
     }
     if let Some(mark) = &mark {
+        let gap = (label_budget
+            - ui.painter().layout_job(job.clone()).size().x
+            - ui.spacing().button_padding.x)
+            .max(0.);
+        let first_stat = job.sections.len();
         append_changes_stat(&mut job, mark, font, ui);
+        job.sections[first_stat].leading_space = gap;
     }
     let galley = ui.painter().layout_job(job);
     let clip = rect.intersect(ui.clip_rect());
@@ -1909,6 +2003,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &[],
+            hunks: None,
             selected_path: None,
             split_ratio: 0.5,
         };
@@ -1999,6 +2094,7 @@ mod tests {
                 tail: HistoryTail::Complete,
                 selection: &selection,
                 changes: &changes,
+                hunks: None,
                 selected_path: None,
                 split_ratio: ratio,
             };
@@ -2046,6 +2142,7 @@ mod tests {
             tail: HistoryTail::HasMore,
             selection: &selection,
             changes: &changes,
+            hunks: None,
             selected_path: Some("src/ui/sidebar.rs"),
             split_ratio: 0.5,
         };
@@ -2111,6 +2208,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            hunks: None,
             selected_path: None,
             split_ratio: 0.5,
         };
@@ -2213,6 +2311,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            hunks: None,
             selected_path: None,
             split_ratio: 0.5,
         };
@@ -2298,6 +2397,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &changes,
+            hunks: None,
             selected_path: None,
             split_ratio: 0.45,
         };
@@ -2491,6 +2591,7 @@ mod tests {
             tail: HistoryTail::Complete,
             selection: &selection,
             changes: &[],
+            hunks: None,
             selected_path: None,
             split_ratio: 0.62,
         };

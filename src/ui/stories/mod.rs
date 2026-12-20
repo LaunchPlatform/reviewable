@@ -214,6 +214,25 @@ impl Browser {
 
 impl eframe::App for Browser {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::Panel::top("storybook-theme")
+            .exact_size(36.)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.heading("Storybook");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        use egui::ThemePreference::{Dark, Light, System};
+                        let current = ui.ctx().options(|o| o.theme_preference);
+                        for (theme, label) in [(Dark, "Dark"), (Light, "Light"), (System, "System")]
+                        {
+                            if ui.selectable_label(current == theme, label).clicked() {
+                                ui.ctx().set_theme(theme);
+                            }
+                        }
+                        ui.weak("Theme");
+                    });
+                });
+            });
         let mut picked = None;
         egui::Panel::left("storybook-components")
             .exact_size(240.0)
@@ -253,52 +272,74 @@ impl eframe::App for Browser {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn every_story_allows_switching_back_with_one_click() {
+    fn click(ctx: &egui::Context, browser: &mut super::Browser, label: &str) {
         use eframe::App as _;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut pos = egui::Pos2::ZERO;
+        for step in 0..6 {
+            let events = match step {
+                3 => vec![egui::Event::PointerMoved(pos)],
+                4 | 5 => vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: step == 4,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![],
+            };
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960., 780.),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| browser.ui(ui, &mut frame));
+            if step == 2 {
+                pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t)
+                            if t.galley.text() == label && (t.pos.x < 240. || t.pos.y < 36.) =>
+                        {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .expect("visible Storybook control");
+            }
+            output.drop_without_applying_deltas();
+        }
+    }
+
+    #[test]
+    fn theme_controls_keep_the_selected_story() {
+        use egui::ThemePreference::{Dark, Light, System};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut browser = super::Browser::default();
-        let mut frame = eframe::Frame::_new_kittest();
+        browser
+            .select_story(None, Some("Overview and changed files"))
+            .unwrap();
+        let index = browser.selected;
+        for (label, theme) in [("Light", Light), ("Dark", Dark), ("System", System)] {
+            click(&ctx, &mut browser, label);
+            assert_eq!(ctx.options(|o| o.theme_preference), theme);
+            assert_eq!(browser.selected, index);
+        }
+    }
+
+    #[test]
+    fn every_story_allows_switching_back_with_one_click() {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut browser = super::Browser::default();
         for index in 1..browser.stories.len() {
             browser.select(index);
-            let mut pos = egui::Pos2::ZERO;
-            for step in 0..6 {
-                let events = match step {
-                    3 => vec![egui::Event::PointerMoved(pos)],
-                    4 | 5 => vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: step == 4,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                    _ => vec![],
-                };
-                let input = egui::RawInput {
-                    events,
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(960., 780.),
-                    )),
-                    ..Default::default()
-                };
-                let output = ctx.run_ui(input, |ui| browser.ui(ui, &mut frame));
-                if step == 2 {
-                    pos = output
-                        .shapes
-                        .iter()
-                        .find_map(|s| match &s.shape {
-                            egui::Shape::Text(t)
-                                if t.galley.text() == browser.stories[0].name && t.pos.x < 240. =>
-                            {
-                                Some(t.pos + t.galley.size() * 0.5)
-                            }
-                            _ => None,
-                        })
-                        .expect("visible first component");
-                }
-                output.drop_without_applying_deltas();
-            }
+            let label = browser.stories[0].name;
+            click(&ctx, &mut browser, label);
             let story = browser.stories[index];
             assert_eq!(
                 browser.selected, 0,

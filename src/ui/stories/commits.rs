@@ -205,6 +205,7 @@ impl StoryState for Fixture {
             selection: &self.selection,
             changes: &self.changes,
             selected_path: self.selected_path.as_deref(),
+            hunks: None,
             split_ratio: self.split_ratio,
         };
         let event = ui
@@ -221,10 +222,23 @@ impl StoryState for Fixture {
                 self.current_branch = branch;
                 self.selection = CommitSelection::None;
             }
-            CommitsEvent::StepHunk(_)
-            | CommitsEvent::Refresh
-            | CommitsEvent::Pull
-            | CommitsEvent::Fetch => {}
+            CommitsEvent::StepHunk(key) => {
+                // Each changed file in this fixture represents one hunk.
+                use crate::ui::nav::NavKey;
+                let current = self
+                    .changes
+                    .iter()
+                    .position(|f| Some(&f.path) == self.selected_path.as_ref());
+                let next = match key {
+                    NavKey::J => Some(current.map_or(0, |i| i + 1)),
+                    NavKey::K => current.and_then(|i| i.checked_sub(1)),
+                    _ => None,
+                };
+                if let Some(file) = next.and_then(|i| self.changes.get(i)) {
+                    self.selected_path = Some(file.path.clone());
+                }
+            }
+            CommitsEvent::Refresh | CommitsEvent::Pull | CommitsEvent::Fetch => {}
             CommitsEvent::ClickCommit { oid, click } => {
                 self.selection =
                     std::mem::take(&mut self.selection).select(&oid, click, &self.commits, None);
