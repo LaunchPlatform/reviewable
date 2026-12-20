@@ -540,7 +540,6 @@ struct RawPath {
     segments: Vec<Seg>,
 }
 
-#[derive(Clone)]
 struct Seg {
     kind: SegKind,
     start: u32,
@@ -548,7 +547,6 @@ struct Seg {
     name: String,
 }
 
-#[derive(Clone)]
 enum SegKind {
     Crate,
     SelfKw,
@@ -571,7 +569,7 @@ enum TypeTarget {
 
 #[derive(Default)]
 struct FileInfo {
-    exports: Vec<Export>,
+    exports: Vec<(u32, Export)>,
     bindings: HashMap<String, Vec<TypeBinding>>,
     source_len: u32,
     mods: Vec<Decl>,
@@ -718,73 +716,89 @@ fn build_modules(
     }
 }
 
+// Preserve grouped paths as a tree so a long shared prefix is stored and
+// walked only once, even when it introduces thousands of names.
 struct Export {
-    name: String,
-    path: Vec<Seg>,
+    prefix: Vec<Seg>,
+    item: ExportItem,
+}
+
+enum ExportItem {
+    Group(Vec<Export>),
+    Name { original: String, exposed: String },
 }
 
 type FunctionKey<'a> = (usize, &'a str);
+type Exports<'a> = HashMap<FunctionKey<'a>, Vec<FunctionKey<'a>>>;
 
-#[derive(Clone, Copy)]
-enum FunctionBinding<'a> {
-    Definition(usize),
-    Export(FunctionKey<'a>),
-    Unresolved,
+impl Export {
+    fn register<'a>(&'a self, mods: &[Mod], owner: usize, start: usize, exports: &mut Exports<'a>) {
+        let Some(module) = self
+            .prefix
+            .iter()
+            .try_fold(start, |cursor, seg| step_module(mods, cursor, seg))
+        else {
+            return;
+        };
+        match &self.item {
+            ExportItem::Group(children) => {
+                for child in children {
+                    child.register(mods, owner, module, exports);
+                }
+            }
+            ExportItem::Name { original, exposed } => {
+                exports
+                    .entry((module, original))
+                    .or_default()
+                    .push((owner, exposed));
+            }
+        }
+    }
 }
 
 fn add_exports<'a>(
-    functions: &mut HashMap<FunctionKey<'a>, FunctionBinding<'a>>,
+    functions: &mut HashMap<FunctionKey<'a>, Option<usize>>,
     mods: &[Mod],
     infos: &'a BTreeMap<String, FileInfo>,
     cancel: &AtomicBool,
 ) {
+    let mut exports = Exports::new();
     for (file, info) in infos {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        for export in &info.exports {
-            let Some((name, prefix)) = export.path.split_last() else {
-                continue;
-            };
-            let Some(owner) = module_at(mods, file, name.start) else {
-                continue;
-            };
-            let target = prefix
-                .iter()
-                .try_fold(owner, |cursor, seg| step_module(mods, cursor, seg));
-            let binding = target.map_or(FunctionBinding::Unresolved, |module| {
-                FunctionBinding::Export((module, &name.name))
-            });
-            functions
-                .entry((owner, &export.name))
-                .and_modify(|entry| *entry = FunctionBinding::Unresolved)
-                .or_insert(binding);
-        }
-    }
-}
-
-// Mark each hop unresolved while following it so a cycle terminates. Cache
-// the result for all aliases in the chain, independent of declaration order.
-fn function_target<'a>(
-    functions: &mut HashMap<FunctionKey<'a>, FunctionBinding<'a>>,
-    mut key: FunctionKey<'a>,
-) -> Option<usize> {
-    let mut chain = Vec::new();
-    let target = loop {
-        match functions.get(&key).copied() {
-            Some(FunctionBinding::Definition(slot)) => break slot,
-            Some(FunctionBinding::Export(next)) => {
-                functions.insert(key, FunctionBinding::Unresolved);
-                chain.push(key);
-                key = next;
+        for (at, export) in &info.exports {
+            if let Some(owner) = module_at(mods, file, *at) {
+                export.register(mods, owner, owner, &mut exports);
             }
-            _ => return None,
         }
-    };
-    for alias in chain {
-        functions.insert(alias, FunctionBinding::Definition(target));
     }
-    Some(target)
+    // Only propagate from actual functions. Types can legally be exported
+    // under the same name. Each binding can become unique, then ambiguous
+    // at most once, so even cyclic re-exports terminate.
+    let mut pending: Vec<_> = exports
+        .keys()
+        .filter(|key| functions.contains_key(*key))
+        .copied()
+        .collect();
+    while let Some(key) = pending.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(aliases) = exports.get(&key) else {
+            continue;
+        };
+        let target = functions[&key];
+        for &alias in aliases {
+            let next = match functions.get(&alias) {
+                None => target,
+                Some(Some(old)) if Some(*old) != target => None,
+                _ => continue,
+            };
+            functions.insert(alias, next);
+            pending.push(alias);
+        }
+    }
 }
 
 /// A scoped call can appear to be a local call in a single blob. Once
@@ -811,8 +825,8 @@ fn module_calls(
         if let Some(module) = module_at(mods, &file.path, symbol.name_byte) {
             functions
                 .entry((module, index.symbols[slot].name.as_str()))
-                .and_modify(|target| *target = FunctionBinding::Unresolved)
-                .or_insert(FunctionBinding::Definition(slot));
+                .and_modify(|target| *target = None)
+                .or_insert(Some(slot));
         }
     }
     add_exports(&mut functions, mods, infos, cancel);
@@ -843,13 +857,31 @@ fn module_calls(
             let Some(start) = module_at(mods, &raw.file, raw.at) else {
                 continue;
             };
-            if let Some(module) = prefix
+            let Some(module) = prefix
                 .iter()
                 .try_fold(start, |cursor, seg| step_module(mods, cursor, seg))
+            else {
+                continue;
+            };
+            // A block-local import can hide a child module of the same name.
+            if let Some(first) = prefix.first()
+                && matches!(first.kind, SegKind::Name)
+                && info.bindings.get(&first.name).is_some_and(|bindings| {
+                    bindings.iter().any(|binding| {
+                        matches!(binding.target, TypeTarget::Import(_))
+                            && binding.scope.contains(&raw.at)
+                            && module_at(mods, &raw.file, binding.at) == Some(start)
+                    })
+                })
             {
-                let target = function_target(&mut functions, (module, &name.name));
-                bindings.push((slot, target));
+                bindings.push((slot, None));
+                continue;
             }
+            let target = functions
+                .get(&(module, name.name.as_str()))
+                .copied()
+                .flatten();
+            bindings.push((slot, target));
         }
     }
     bindings
@@ -1124,40 +1156,62 @@ fn type_binding(node: Node<'_>, src: &str) -> Option<(String, TypeBinding)> {
     ))
 }
 
-fn collect_exports(node: Node<'_>, src: &str, prefix: &[Seg], out: &mut Vec<Export>) {
-    if node.kind() == "use_list" {
-        let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            collect_exports(child, src, prefix, out);
+fn module_item(mut node: Node<'_>) -> bool {
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "source_file" => return true,
+            "declaration_list" | "mod_item" => node = parent,
+            _ => return false,
         }
-        return;
     }
-    let path = node
-        .child_by_field_name("path")
-        .filter(|_| matches!(node.kind(), "scoped_use_list" | "use_as_clause"))
-        .unwrap_or(node);
-    if node_text(src, path).starts_with("::") {
-        return;
+    false
+}
+
+fn named_export(node: Node<'_>, src: &str) -> Option<Export> {
+    if node_text(src, node).starts_with("::") {
+        return None;
     }
-    let Some(segments) = segments_of(path, src) else {
-        return;
+    if matches!(node.kind(), "scoped_use_list" | "use_list") {
+        let (prefix, list) = if node.kind() == "use_list" {
+            (Vec::new(), node)
+        } else {
+            (
+                segments_of(node.child_by_field_name("path")?, src)?,
+                node.child_by_field_name("list")?,
+            )
+        };
+        let mut cursor = list.walk();
+        let children = list
+            .named_children(&mut cursor)
+            .filter_map(|child| named_export(child, src))
+            .collect();
+        return Some(Export {
+            prefix,
+            item: ExportItem::Group(children),
+        });
+    }
+    let alias = node.child_by_field_name("alias");
+    let path = if alias.is_some() {
+        node.child_by_field_name("path")?
+    } else {
+        node
     };
-    let mut full = prefix.to_vec();
-    full.extend(segments);
-    if let Some(list) = node.child_by_field_name("list") {
-        collect_exports(list, src, &full, out);
-    } else if let Some(last) = full.last()
-        && matches!(last.kind, SegKind::Name)
-        && full.len() > 1
-    {
-        let name = node.child_by_field_name("alias").map_or_else(
-            || last.name.clone(),
-            |alias| node_text(src, alias).to_owned(),
-        );
-        if name != "_" {
-            out.push(Export { name, path: full });
-        }
+    let mut prefix = segments_of(path, src)?;
+    let original = prefix.pop()?;
+    if !matches!(original.kind, SegKind::Name) {
+        return None;
     }
+    let exposed = alias.map_or_else(
+        || original.name.clone(),
+        |name| node_text(src, name).to_owned(),
+    );
+    (exposed != "_").then_some(Export {
+        prefix,
+        item: ExportItem::Name {
+            original: original.name,
+            exposed,
+        },
+    })
 }
 
 fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
@@ -1187,15 +1241,14 @@ fn harvest(node: Node<'_>, src: &str, file: &str, info: &mut FileInfo) {
     }
     if node.kind() == "use_declaration" {
         collect_use_idents(node, src, file, &mut info.uses);
-        if matches!(
-            node.parent().map(|p| p.kind()),
-            Some("source_file" | "declaration_list")
-        ) && node
-            .named_child(0)
-            .is_some_and(|child| child.kind() == "visibility_modifier")
+        if module_item(node)
+            && node
+                .named_child(0)
+                .is_some_and(|child| child.kind() == "visibility_modifier")
             && let Some(arg) = node.child_by_field_name("argument")
+            && let Some(export) = named_export(arg, src)
         {
-            collect_exports(arg, src, &[], &mut info.exports);
+            info.exports.push((node_start(node), export));
         }
     }
     if node.kind() == "field_identifier"

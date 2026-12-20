@@ -1201,3 +1201,58 @@ fn unresolved() { api::loop_a(); api::choose(); api::hidden(); }
     let unresolved = functions(&index, "unresolved")[0];
     assert_callees(&index.call_path_for(&unresolved.address), &[]);
 }
+
+#[test]
+fn rust_type_exports_do_not_shadow_functions() {
+    let dir = write_tree(
+        "export-namespaces",
+        &[(
+            "src/lib.rs",
+            "
+mod api {
+    mod types { pub enum State {} }
+    mod view { pub fn render() {} }
+    pub use types::State as status;
+    pub fn status() {}
+    pub use types::State as show;
+    pub use view::render as show;
+}
+fn caller() { api::status(); api::show(); }
+",
+        )],
+    );
+    let index = index_repo(&dir);
+    let caller = functions(&index, "caller")[0];
+    let status = functions(&index, "status")[0];
+    let render = functions(&index, "render")[0];
+    assert_callees(&index.call_path_for(&caller.address), &[status, render]);
+}
+
+#[test]
+fn rust_local_modules_and_aliases_do_not_leak_reexports() {
+    let dir = write_tree(
+        "export-scopes",
+        &[(
+            "src/lib.rs",
+            "
+mod api {
+    mod view { pub fn status() {} }
+    pub use view::status;
+}
+mod other { pub fn status() {} }
+fn helper() { mod local { pub use crate::other::status as hidden; } }
+fn caller() { use crate::other as api; api::status(); }
+fn missing() { crate::hidden(); }
+fn direct() { api::status(); }
+",
+        )],
+    );
+    let index = index_repo(&dir);
+    let view = index.symbol_at("src/lib.rs", 3, "status").unwrap();
+    assert_callers(
+        &index.call_path_for(&view.address),
+        &functions(&index, "direct"),
+    );
+    let missing = functions(&index, "missing")[0];
+    assert_callees(&index.call_path_for(&missing.address), &[]);
+}
