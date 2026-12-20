@@ -409,6 +409,40 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     action
 }
 
+pub(in crate::ui) fn status(ui: &mut Ui, s: &State, n: u64) -> Option<Event> {
+    if s.has_cleanup_notice(n) {
+        return cleanup_status(ui, s, n);
+    }
+    let mut event = None;
+    let active = s.number() == Some(n);
+    ui.label("Context:");
+    if ui
+        .add_enabled(
+            active && !s.writing,
+            egui::Button::new(format!("PR #{n}")).small(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Return to the pull request overview")
+        .clicked()
+    {
+        event = Some(Event::Tab(Tab::Overview));
+    }
+    if ui
+        .add_enabled(!s.writing, egui::Button::new("Worktree").small())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Leave this review and return to local files")
+        .clicked()
+    {
+        event = Some(Event::LeaveReview);
+    }
+    if active && let Some(oid) = s.reviewed_oid().filter(|id| !id.is_empty()) {
+        let (mode, detail) = s.analysis_status();
+        ui.add(egui::Label::new(format!("{} · {mode}", crate::git::short_oid(oid))).truncate())
+            .on_hover_text(format!("{oid}\n{detail}"));
+    }
+    event
+}
+
 pub(in crate::ui) fn context_header(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
     let p = s.current()?;
     ui.horizontal_wrapped(|ui| {
@@ -1315,7 +1349,7 @@ fn review_prompt(ui: &mut Ui, s: &State, p: &Pull) -> Option<Event> {
                     ui.hyperlink_to(&s.repo, repo_url);
                 });
                 ui.add_space(12.);
-                ui.label("Other contributors may have added code to this PR. Reviewable reads the patch without running it. Your local project trust stays unchanged.");
+                ui.label("Other contributors may have added code. Review once uses syntax only. Trusting this author enables language servers for their PRs when you also trust the local project.");
                 ui.add_space(16.);
                 ui.spacing_mut().button_padding = egui::vec2(10., 7.);
                 ui.spacing_mut().item_spacing.y = 8.;
@@ -1379,7 +1413,7 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
         viewer.pull = s.number().unwrap_or_default();
         viewer.diff_mode();
         viewer.deleted = changes.files[i].status == "D";
-        viewer.project.clone_from(&s.context.index);
+        viewer.project = s.project_index();
         if let Some(target) = viewer.show(
             ui,
             center,
@@ -1440,7 +1474,7 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             let mut viewer = s.viewer.borrow_mut();
             viewer.pull = p.number;
             viewer.file_mode();
-            viewer.project.clone_from(&s.context.index);
+            viewer.project = s.project_index();
             viewer.show(ui, center, None, None, oid, oid);
         } else {
             ui.monospace(&target.path);

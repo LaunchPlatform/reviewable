@@ -1633,6 +1633,7 @@ enum Cmd {
     Drop(drop_overlay::DropOutcome),
     CancelOpen,
     CancelAnalysis,
+    CancelReviewAnalysis,
     CancelViewLoad,
     Browse,
     Refresh,

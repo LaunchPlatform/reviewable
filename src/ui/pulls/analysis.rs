@@ -1,0 +1,348 @@
+//! PR analysis belongs to one review context. Its syntax index stays available
+//! during analysis and is restored immediately on cancellation or loss of trust.
+use super::{State, Worker, tree};
+use crate::analysis::{
+    AnalysisOutcome, AnalyzerKind, TrustChoice,
+    providers::{Provider, SwiftBuildDescription},
+};
+use crate::symbols::SymbolIndex;
+use std::{
+    io::{self, Write},
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+type ResultIndex = Result<Arc<SymbolIndex>, String>;
+
+#[derive(Default)]
+pub(super) struct Analysis {
+    eligible: bool,
+    worker: Option<Worker<ResultIndex>>,
+    started: Option<Instant>,
+    result: Option<ResultIndex>,
+}
+
+impl State {
+    fn can_analyze(&self, trust: TrustChoice) -> bool {
+        trust == TrustChoice::Trusted
+            && !self.approved_once
+            && self.current().is_some_and(|p| {
+                p.trusted
+                    && p.identity
+                        .as_ref()
+                        .is_some_and(|author| author.repository.eq_ignore_ascii_case(&self.repo))
+                    && self.reviewed_oid().is_some_and(|oid| {
+                        oid == p.head || p.commits.iter().any(|(id, _)| id == oid)
+                    })
+            })
+    }
+
+    pub(super) fn poll_review_analysis(
+        &mut self,
+        ctx: &egui::Context,
+        root: &Path,
+        trust: TrustChoice,
+    ) {
+        if !self.can_analyze(trust) {
+            self.context.analysis = Analysis::default();
+            return;
+        }
+        let analysis = &mut self.context.analysis;
+        analysis.eligible = true;
+        if let Some(done) = Worker::poll(&mut analysis.worker) {
+            analysis.result = Some(done.unwrap_or_else(|_| Err("PR analysis stopped.".into())));
+        }
+        if analysis.worker.is_some() || analysis.result.is_some() {
+            return;
+        }
+        let Some(index) = self.context.index.clone() else {
+            return;
+        };
+        if !index.has_rust_sources() && !index.has_swift_sources() {
+            analysis.result = Some(Err("No supported language server for this revision.".into()));
+            return;
+        }
+        let Some(tree) = self.reviewed_tree().cloned() else {
+            return;
+        };
+        let oid = self.reviewed_oid().unwrap_or_default().to_owned();
+        let root = root.to_owned();
+        let analysis = &mut self.context.analysis;
+        match Worker::start("review-analysis", ctx.clone(), move |cancel| {
+            analyze(index, &tree.sources, &root, &oid, cancel)
+        }) {
+            Ok(worker) => {
+                analysis.worker = Some(worker);
+                analysis.started = Some(Instant::now());
+                ctx.request_repaint_after(crate::ui::app::PROGRESS_SHOW_DELAY);
+            }
+            Err(err) => analysis.result = Some(Err(err.to_string())),
+        }
+    }
+
+    pub(super) fn project_index(&self) -> Option<Arc<SymbolIndex>> {
+        self.reviewed_tree()?;
+        match &self.context.analysis.result {
+            Some(Ok(index)) => Some(Arc::clone(index)),
+            _ => self.context.index.clone(),
+        }
+    }
+
+    pub(super) fn analysis_status(&self) -> (&'static str, &str) {
+        match &self.context.analysis.result {
+            Some(Ok(_)) => ("Analyzed", "Language server results for this PR revision"),
+            Some(Err(message)) => ("Syntax only", message),
+            None if self.context.analysis.eligible && self.context.error.is_none() => {
+                ("Trusted", "Resolving names for this PR revision")
+            }
+            None => (
+                "Syntax only",
+                "Analysis requires a trusted project, a trusted PR author and supported sources.",
+            ),
+        }
+    }
+
+    pub(in crate::ui) fn analysis_visible(&self, delay: Duration) -> bool {
+        let analysis = &self.context.analysis;
+        analysis.worker.is_some() && analysis.started.is_some_and(|t| t.elapsed() >= delay)
+    }
+
+    pub(in crate::ui) fn cancel_review_analysis(&mut self) {
+        let analysis = &mut self.context.analysis;
+        if analysis.worker.take().is_some() {
+            analysis.result = Some(Err("PR analysis cancelled.".into()));
+        }
+    }
+}
+
+fn analyze(
+    mut index: Arc<SymbolIndex>,
+    sources: &tree::Sources,
+    root: &Path,
+    oid: &str,
+    cancel: &AtomicBool,
+) -> ResultIndex {
+    let mut failure = None;
+    let mut resolved = false;
+    let swift_build = if index.has_swift_sources()
+        && crate::sourcekit::checkout_build(root, cancel) != crate::sourcekit::SwiftBuild::Absent
+    {
+        SwiftBuildDescription::Present
+    } else {
+        SwiftBuildDescription::Absent
+    };
+    for provider in Provider::available(&index, swift_build) {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let outcome = match provider.kind {
+            AnalyzerKind::Rust => match rust_snapshot(sources, cancel) {
+                Ok(dir) => provider.run(dir.path(), None, cancel, |_| {}),
+                Err(err) => {
+                    AnalysisOutcome::Failed(format!("Could not prepare the PR sources. {err}"))
+                }
+            },
+            // Swift package evaluation can run plugins. Use only the trusted local
+            // project and retain the provider's revision and checkout checks.
+            AnalyzerKind::Swift => provider.run(root, Some(oid), cancel, |_| {}),
+        };
+        match outcome {
+            AnalysisOutcome::Cancelled => break,
+            AnalysisOutcome::Failed(message) => failure = Some(message),
+            AnalysisOutcome::Ready(links) if !links.is_empty() => {
+                Arc::make_mut(&mut index).replace_semantic_cancellable(
+                    provider.kind,
+                    links,
+                    cancel,
+                );
+                resolved = true;
+            }
+            AnalysisOutcome::Ready(_) => {}
+        }
+    }
+    if resolved {
+        Ok(index)
+    } else {
+        Err(failure.unwrap_or_else(|| "No names resolved for this PR revision.".into()))
+    }
+}
+
+// Only materialize regular Rust sources and Cargo manifests. Do not inherit
+// PR toolchain overrides, Cargo configuration, symlinks or build products.
+fn rust_snapshot(sources: &tree::Sources, cancel: &AtomicBool) -> io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.prefix("reviewable-pr-").tempdir()?;
+    for (path, text) in sources {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if !Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+            && !matches!(name, "Cargo.toml" | "Cargo.lock")
+        {
+            continue;
+        }
+        if !crate::worktree::safe_rel(path)
+            || path.contains(['\\', ':'])
+            || path
+                .split('/')
+                .any(|part| matches!(part, "" | "." | "..") || part.eq_ignore_ascii_case(".git"))
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let file = dir.path().join(path);
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::File::create_new(file)?.write_all(text.as_bytes())?;
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn trusted() -> State {
+        let mut s = State::sample();
+        let author = crate::settings::PrAuthor {
+            platform: "github.com".into(),
+            repository: s.repo.clone(),
+            repository_id: "R1".into(),
+            account_id: "U1".into(),
+            handle: "maya".into(),
+        };
+        s.list[0].identity = Some(author.clone());
+        s.list[0].head = "a".repeat(40);
+        s.sync_trust(&[author]);
+        s
+    }
+
+    #[test]
+    fn both_grants_and_a_known_revision_are_required() {
+        let mut s = trusted();
+        assert!(s.can_analyze(TrustChoice::Trusted));
+        for choice in [TrustChoice::Ask, TrustChoice::Syntax] {
+            assert!(!s.can_analyze(choice));
+        }
+        s.commit = Some((
+            super::super::CommitSelection::One {
+                oid: "unrelated".into(),
+            },
+            super::super::Changes::default(),
+        ));
+        assert!(!s.can_analyze(TrustChoice::Trusted));
+        s.commit = Some((
+            super::super::CommitSelection::One {
+                oid: s.list[0].commits[0].0.clone(),
+            },
+            super::super::Changes::default(),
+        ));
+        assert!(s.can_analyze(TrustChoice::Trusted));
+        s.commit = None;
+        s.approved_once = true;
+        s.sync_trust(&[]);
+        assert!(s.reviewed_oid().is_some());
+        assert!(!s.can_analyze(TrustChoice::Trusted));
+    }
+
+    #[test]
+    fn demoting_either_grant_or_cancelling_drops_even_a_queued_result() {
+        for action in ["project", "author", "cancel"] {
+            let mut s = trusted();
+            let flag = Arc::new(AtomicBool::default());
+            let (tx, rx) = std::sync::mpsc::channel();
+            s.context.analysis.worker = Some(Worker::fixture(Arc::clone(&flag), rx));
+            tx.send(Ok(Arc::new(SymbolIndex::default()))).ok().unwrap();
+            match action {
+                "project" => s.poll_review_analysis(
+                    &egui::Context::default(),
+                    Path::new("."),
+                    TrustChoice::Syntax,
+                ),
+                "author" => s.sync_trust(&[]),
+                _ => s.cancel_review_analysis(),
+            }
+            assert!(flag.load(Ordering::Relaxed));
+            assert_eq!(s.analysis_status().0, "Syntax only");
+        }
+    }
+
+    fn sources() -> tree::Sources {
+        [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"review_example\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            ),
+            (
+                "src/lib.rs",
+                "mod other;\npub fn caller() { other::make().helper(); }\n",
+            ),
+            ("src/other.rs", "pub struct Review;\nimpl Review { pub fn helper(&self) {} }\npub fn make() -> Review { Review }\n"),
+            (".cargo/config.toml", "ignored"),
+            ("rust-toolchain.toml", "ignored"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
+    }
+
+    #[test]
+    fn rust_sources_are_temporary_and_exclude_tool_overrides() {
+        let cancel = AtomicBool::default();
+        let mut files = sources();
+        let dir = rust_snapshot(&files, &cancel).unwrap();
+        let root = dir.path().to_owned();
+        assert_eq!(
+            std::fs::read_to_string(root.join("src/lib.rs")).unwrap(),
+            files["src/lib.rs"]
+        );
+        assert!(root.join("Cargo.toml").is_file());
+        assert!(!root.join(".cargo").exists());
+        assert!(!root.join("rust-toolchain.toml").exists());
+        drop(dir);
+        assert!(!root.exists());
+        files.insert("../escape.rs".into(), String::new());
+        assert!(rust_snapshot(&files, &cancel).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            rust_snapshot(&files, &cancel).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a local rust-analyzer component"]
+    fn rust_analyzer_resolves_the_pr_without_a_matching_checkout() {
+        let files = sources();
+        let cancel = AtomicBool::default();
+        let oid = "a".repeat(40);
+        let index = Arc::new(SymbolIndex::reviewed_tree(&files, &oid, &cancel));
+        assert!(index.semantic_queries().iter().any(|q| q.name == "helper"));
+        let local = tempfile::tempdir().unwrap();
+        let resolved = analyze(Arc::clone(&index), &files, local.path(), &oid, &cancel).unwrap();
+        assert!(resolved.has_semantic(AnalyzerKind::Rust));
+        let helper = resolved.symbol_at("src/other.rs", 2, "helper").unwrap();
+        assert!(helper.address.contains(&oid));
+        let path = resolved.call_path_for(&helper.address);
+        assert!(
+            path.chains
+                .iter()
+                .flatten()
+                .any(|site| site.name == "caller" && site.path == "src/lib.rs")
+        );
+        assert!(!index.has_semantic(AnalyzerKind::Rust));
+        assert!(local.path().read_dir().unwrap().next().is_none());
+    }
+}

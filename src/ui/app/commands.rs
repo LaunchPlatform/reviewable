@@ -23,6 +23,7 @@ impl crate::ui::ReviewApp {
             Cmd::Drop(outcome) => self.apply_drop(outcome),
             Cmd::CancelOpen => self.cancel_open_repo(),
             Cmd::CancelAnalysis => self.cancel_analysis(),
+            Cmd::CancelReviewAnalysis => self.pulls.cancel_review_analysis(),
             Cmd::CancelViewLoad => self.cancel_view_load(),
             Cmd::Browse => self.open_picker(),
             Cmd::Refresh => self.refresh_if_open(),

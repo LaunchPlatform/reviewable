@@ -352,6 +352,14 @@ pub(super) fn overlay_cleanup(
         });
 }
 
+pub(super) fn pull_status(
+    ui: &mut egui::Ui,
+    state: &crate::ui::pulls::State,
+    n: u64,
+) -> Option<Cmd> {
+    crate::ui::pulls::status(ui, state, n).map(Cmd::PullRequest)
+}
+
 pub(super) fn pull_page(ui: &mut egui::Ui, state: &crate::ui::pulls::State, cmds: &mut Vec<Cmd>) {
     match crate::ui::pulls::page(ui, state) {
         Some(crate::ui::pulls::Event::Settings) => cmds.push(Cmd::OpenSettings),
@@ -522,6 +530,7 @@ pub(in crate::ui) enum ProgressCancel {
     View,
     /// Abort in-flight `rust-analyzer` name resolution without demoting trust.
     Analysis,
+    ReviewAnalysis,
     /// Abort an in-flight `revw` CLI installer operation.
     Cli,
     /// Abort an in-flight fetch or upstream read and keep the previous reading.
@@ -532,7 +541,12 @@ impl ProgressCancel {
     fn label(self) -> Option<&'static str> {
         match self {
             Self::None => None,
-            Self::Open | Self::View | Self::Analysis | Self::Cli | Self::Git => Some("Cancel"),
+            Self::Open
+            | Self::View
+            | Self::Analysis
+            | Self::ReviewAnalysis
+            | Self::Cli
+            | Self::Git => Some("Cancel"),
         }
     }
 
@@ -542,6 +556,7 @@ impl ProgressCancel {
             Self::Open => Some(Cmd::CancelOpen),
             Self::View => Some(Cmd::CancelViewLoad),
             Self::Analysis => Some(Cmd::CancelAnalysis),
+            Self::ReviewAnalysis => Some(Cmd::CancelReviewAnalysis),
             Self::Cli => Some(Cmd::Cli(crate::ui::CliAction::Cancel)),
             Self::Git => Some(Cmd::CancelGitRead),
         }

@@ -119,7 +119,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
         ui,
         "git-pull-request",
         "Trusted PR authors",
-        "Trust applies only to the listed platform and repository. Revoking it asks again on the next review.",
+        "Trust applies only to the listed repository. If you also trust the local project, Reviewable runs language servers for these PRs. Revoke to ask again on the next review.",
     );
     if props.settings.trusted_pr_authors.is_empty() {
         ui.weak("No trusted PR authors.");
