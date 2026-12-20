@@ -27,6 +27,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Checking before merge",
+            make: || Box::new(Fixture(State::merging_sample(), Layout::Page)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Squash with branch cleanup",
             make: || {
                 let mut state = State::sample();

@@ -223,6 +223,12 @@ impl crate::ui::ReviewApp {
 
     fn apply_pull_request(&mut self, event: crate::ui::pulls::Event) {
         use crate::ui::pulls::Event;
+        // The active tab may still be waiting to restore a different view of this PR.
+        // Cancellation must not replace its snapshot with the merging overview.
+        if event == Event::CancelMerge {
+            self.pulls.cancel_merge();
+            return;
+        }
         if self.pulls.writing() {
             return;
         }

@@ -121,6 +121,7 @@ pub(super) enum Event {
     AutoDelete(bool),
     Confirm,
     Cancel,
+    CancelMerge,
     Merge,
     DeleteBranch,
     SwitchAndRetry(u64),
@@ -181,6 +182,7 @@ pub(super) struct State {
     pictures: Pictures,
     error: Option<Failure>,
     writing: bool,
+    merge_gate: Option<github::MergeGate>,
     confirm: bool,
     defaults: MergeDefaults,
     pub(super) checkout: Option<Checkout>,
@@ -265,10 +267,12 @@ impl State {
         self.viewer.get_mut().wrap = wrap;
     }
     pub(super) fn progress_visible(&self) -> bool {
-        self.worker.is_some()
-            && self
-                .started
-                .is_some_and(|start| start.elapsed() >= super::app::PROGRESS_SHOW_DELAY)
+        self.worker.is_some() && self.progress_due()
+    }
+
+    fn progress_due(&self) -> bool {
+        self.started
+            .is_some_and(|start| start.elapsed() >= super::app::PROGRESS_SHOW_DELAY)
     }
 
     pub(super) fn number(&self) -> Option<u64> {
@@ -432,6 +436,10 @@ impl State {
         }
         self.started = Some(std::time::Instant::now());
         ctx.request_repaint_after(super::app::PROGRESS_SHOW_DELAY);
+        self.merge_gate = match &request {
+            Request::Merge(_, revision) => Some(revision.gate.clone()),
+            _ => None,
+        };
         self.writing = matches!(
             request,
             Request::Merge(..)
@@ -445,6 +453,7 @@ impl State {
         }) {
             Ok(worker) => Some(worker),
             Err(err) => {
+                self.merge_gate = None;
                 self.writing = false;
                 self.error = Some(Failure::Message(err.to_string()));
                 None
@@ -529,6 +538,7 @@ impl State {
         let Some(reply) = Worker::poll(&mut self.worker) else {
             return;
         };
+        self.merge_gate = None;
         self.writing = false;
         match reply.unwrap_or_else(|_| Err(Failure::Message("GitHub worker stopped.".into()))) {
             Err(Failure::SignIn) => {
@@ -998,8 +1008,21 @@ impl State {
         }
     }
 
+    pub(super) fn cancel_merge(&mut self) {
+        if self
+            .merge_gate
+            .as_ref()
+            .is_some_and(github::MergeGate::claim)
+        {
+            self.worker = None;
+            self.merge_gate = None;
+            self.writing = false;
+            self.started = None;
+        }
+    }
+
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
-        if self.writing || self.blocked(&event) {
+        if (self.writing && event != Event::CancelMerge) || self.blocked(&event) {
             return;
         }
         match event {
@@ -1057,6 +1080,7 @@ impl State {
             Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = true,
             Event::Cancel => self.confirm = false,
+            Event::CancelMerge => self.cancel_merge(),
             Event::DeleteBranch => self.delete_branch(ctx, root),
             Event::SwitchAndRetry(n) => self.switch_and_retry(n, ctx, root),
             Event::ChooseMethod(method) => {
@@ -1154,6 +1178,15 @@ impl State {
                 ));
             }
             other => self.handle(other, ctx, Path::new(".")),
+        }
+    }
+
+    pub(super) fn merging_sample() -> Self {
+        Self {
+            writing: true,
+            merge_gate: Some(github::MergeGate::default()),
+            started: std::time::Instant::now().checked_sub(super::app::PROGRESS_SHOW_DELAY),
+            ..Self::sample()
         }
     }
 
@@ -1719,8 +1752,49 @@ mod tests {
     }
 
     #[test]
+    fn cancelling_merge_from_another_tab_preserves_its_file_destination() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(egui::Context::default());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "",
+        ));
+        let mut file = State::sample();
+        file.select_file(1);
+        app.tabs.active_mut().view = file.snapshot().unwrap();
+        // Restoring this tab is deferred while the overview is merging the same PR.
+        app.pulls = State::merging_sample();
+        app.apply(Cmd::PullRequest(Event::CancelMerge));
+        assert!(!app.pulls.writing());
+        assert_eq!(app.tabs.active().view.path, "src/diff.rs");
+    }
+
+    #[test]
+    fn cancel_before_submission_keeps_review_and_drops_worker() {
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        state.draft = "Keep this".into();
+        state.handle(Event::Confirm, &ctx, root);
+        state.handle(Event::Merge, &ctx, root);
+        let gate = state.merge_gate.clone().unwrap();
+        assert!(state.writing && state.worker.is_some());
+        state.handle(Event::CancelMerge, &ctx, root);
+        assert!(!gate.claim(), "worker cannot submit after cancellation");
+        assert!(!state.writing && !state.confirm);
+        assert!(state.worker.is_none() && state.merge_gate.is_none());
+        assert_eq!(state.draft, "Keep this");
+        assert_eq!(state.number(), Some(248));
+        assert!(state.current().unwrap().status == super::PullStatus::Open);
+        assert!(state.details.is_some());
+    }
+
+    #[test]
     fn successful_merge_preserves_review_and_blocks_unconfirmed_deletion() {
-        let mut state = super::State::sample();
+        let mut state = State::merging_sample();
         let ctx = egui::Context::default();
         let root = std::path::Path::new(".");
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1728,8 +1802,15 @@ mod tests {
             std::sync::Arc::default(),
             rx,
         ));
+        assert!(state.merge_gate.as_ref().unwrap().claim());
+        state.handle(Event::CancelMerge, &ctx, root);
+        assert!(
+            state.writing,
+            "late cancellation must keep the result channel"
+        );
         assert!(tx.send(Ok(super::Response::Merged(None))).is_ok());
         state.poll(&ctx, &[]);
+        assert!(!state.writing && state.merge_gate.is_none());
         assert_eq!(state.number(), Some(248));
         assert!(state.current().unwrap().status == super::PullStatus::Merged);
         assert!(state.details.is_some());

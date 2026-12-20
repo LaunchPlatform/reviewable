@@ -6,7 +6,23 @@ use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Cancel and submission compete for the same single-use permission.
+/// Dropping the worker alone could hide a merge already sent to GitHub.
+#[derive(Clone, Default)]
+pub(super) struct MergeGate(Arc<AtomicBool>);
+
+impl MergeGate {
+    pub(super) fn available(&self) -> bool {
+        !self.0.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn claim(&self) -> bool {
+        !self.0.swap(true, Ordering::Relaxed)
+    }
+}
+
 pub(super) struct Revision {
+    pub(super) gate: MergeGate,
     number: u64,
     base: String,
     head: String,
@@ -18,6 +34,7 @@ pub(super) struct Revision {
 impl Revision {
     pub(super) fn new(p: &Pull, method: MergeMethod, cleanup: Option<Cleanup>) -> Self {
         Self {
+            gate: MergeGate::default(),
             number: p.number,
             base: p.base.clone(),
             head: p.head.clone(),
@@ -419,6 +436,9 @@ pub(super) fn execute(
             let n = revision.number;
             let page = api.request(&repo, Operation::Graph(query, Some(n)), cancel)?;
             revision.verify(&page.data["data"]["repository"]["pullRequest"])?;
+            if !revision.gate.claim() {
+                return Err(message("Merge cancelled."));
+            }
             let reply = api.request(
                 &repo,
                 Operation::Merge(n, &revision.head, revision.method),
@@ -1008,6 +1028,7 @@ mod tests {
 
     fn revision() -> super::Revision {
         super::Revision {
+            gate: super::MergeGate::default(),
             number: 7,
             base: "main".into(),
             head: "abc".into(),
@@ -1638,6 +1659,19 @@ mod tests {
         response
             .body(ureq::Body::builder().data(reply.to_string()))
             .unwrap()
+    }
+
+    #[test]
+    fn cancelled_merge_stops_after_revision_check() {
+        let api = super::Repositories::fixture(OfflineGitHub);
+        let revision = revision();
+        assert!(revision.gate.claim());
+        let result = super::execute(
+            Some(&api),
+            super::Request::Merge("org/main".into(), revision),
+            &super::AtomicBool::default(),
+        );
+        assert!(matches!(result, Err(super::Failure::Message(msg)) if msg == "Merge cancelled."));
     }
 
     #[test]
