@@ -133,6 +133,7 @@ pub(super) enum Event {
     RetryRanges,
     CancelChanges(u64),
     Browse(crate::shell::PullFile, bool),
+    Predict(usize),
     File(usize),
     FileTab(usize),
     Step(NavKey),
@@ -189,6 +190,7 @@ pub(super) struct State {
     git_root: std::path::PathBuf,
     context: context::Context,
     browser: context::Browser,
+    predicted: Option<usize>,
     document: document::Load,
     preview: preview::Preview,
     pending_review: Option<Request>,
@@ -424,6 +426,7 @@ impl State {
             }
         }
         self.viewer.get_mut().start_timing();
+        self.predicted = None;
         self.document.select(i);
         self.hunk = self
             .changes()
@@ -943,6 +946,7 @@ impl State {
         self.preview = preview::Preview::default();
         self.browser = context::Browser::default();
         self.context.catalog = Arc::default();
+        self.predicted = None;
         self.document = document::Load::default();
         self.visit.pending = None;
         self.visit.requested_hunk = None;
@@ -1343,6 +1347,12 @@ impl State {
             }
             Event::Cursor(i) => self.cursor = i,
             Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
+            Event::Predict(i) => {
+                if self.file != Some(i) && self.changes().is_some_and(|c| i < c.files.len()) {
+                    self.predicted = Some(i);
+                    ctx.request_repaint();
+                }
+            }
             Event::File(i) | Event::FileTab(i) => self.select_file(i),
             Event::Step(key) => self.step(key),
             Event::Hunk { from, to } => {

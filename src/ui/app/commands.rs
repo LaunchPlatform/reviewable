@@ -257,6 +257,10 @@ impl crate::ui::ReviewApp {
             _ => None,
         };
         if let (Some(ctx), Some(session)) = (self.repaint_ctx.get(), &self.session) {
+            if matches!(event, Event::Predict(_)) {
+                self.pulls.handle(event, ctx, &session.root);
+                return;
+            }
             self.pulls.handle(event, ctx, &session.root);
             let Some(dest) = self.pulls.snapshot() else {
                 return;
