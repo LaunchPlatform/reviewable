@@ -1728,6 +1728,8 @@ impl super::ReviewApp {
             self.close_tab(self.tabs.active_index());
         }
         if self.command_panel.is_open() {
+            // A PR page handles Find later, when its document paints.
+            find_bar::DocumentFind::consume_shortcut(ui.ctx());
             // Tab switches lists inside the panel. Do not let it walk toolbar focus.
             ui.ctx().memory_mut(|mem| {
                 mem.move_focus(egui::FocusDirection::None);

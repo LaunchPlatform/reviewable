@@ -161,14 +161,16 @@ impl DocumentFind {
         center: Option<&Center>,
         code: &mut crate::ui::CodeState,
     ) {
-        let pressed = ctx.input_mut(|input| {
+        if Self::consume_shortcut(ctx) {
+            self.open(mode, center, code);
+        }
+    }
+
+    pub(super) fn consume_shortcut(ctx: &egui::Context) -> bool {
+        ctx.input_mut(|input| {
             input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)
                 || input.consume_key(egui::Modifiers::CTRL, egui::Key::F)
-        });
-        if !pressed {
-            return;
-        }
-        self.open(mode, center, code);
+        })
     }
 
     fn open(&mut self, mode: DiffMode, center: Option<&Center>, code: &mut crate::ui::CodeState) {
