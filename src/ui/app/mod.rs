@@ -1838,7 +1838,7 @@ mod occurrence_hover_tests {
 
         let ctx = egui::Context::default();
         let _ = paint_washes(&mut app, &ctx, 0.1, None, &[]);
-        let pointer = parameter_point(&app, param_line, "        name: &str,");
+        let pointer = identifier_point(&app, param_line, "        name: &str,", "name");
         let (hit, _) = paint_washes(&mut app, &ctx, 0.2, Some(pointer), &[]);
         let hit = hit.expect("the pointer is on the parameter in the diff");
         assert_eq!(hit.name, "name");
@@ -2016,6 +2016,37 @@ mod occurrence_hover_tests {
         );
     }
 
+    #[test]
+    fn rust_match_arm_hover_offers_references_in_a_diff() {
+        let lines = [
+            "fn draw(input: MinimapInput) {",
+            "    match input {",
+            "        MinimapInput::Diff {",
+            "            layout,",
+            "            new_side,",
+            "            old_side,",
+            "        } => render(layout, new_side, old_side),",
+            "        _ => (),",
+            "    }",
+            "}",
+        ];
+        let (mut app, source, _dir) = open_diff(&lines, 3, "            layout: mode,");
+        let ctx = egui::Context::default();
+        let _ = paint_washes(&mut app, &ctx, 0.1, None, &[]);
+        for (row, name) in [(3, "layout"), (4, "new_side"), (5, "old_side")] {
+            let line = line_no(&source, lines[row]);
+            let pointer = identifier_point(&app, line, lines[row], name);
+            let (hit, _) = paint_washes(&mut app, &ctx, 0.2, Some(pointer), &[]);
+            let hit = hit.expect("pointer on match binding");
+            assert_eq!(hit.name, name);
+            let hover = app.hover_hit_for(&hit);
+            assert!(
+                hover.toolbar_ok && hover.references && !hover.calls,
+                "{name}"
+            );
+        }
+    }
+
     fn open_name_diff() -> (crate::ui::ReviewApp, String, crate::test_support::TempDir) {
         let lines = [
             "impl Index {",
@@ -2034,16 +2065,24 @@ mod occurrence_hover_tests {
             "    }",
             "}",
         ];
-        let source = format!("{}\n", lines.join("\n"));
         let changed = lines
             .iter()
             .position(|line| line.contains("toolbar_symbol"))
             .expect("changed body line");
-        let diff = unified_diff(
+        open_diff(
             &lines,
             changed,
             "            .is_some_and(|resolved| resolved.unique)",
-        );
+        )
+    }
+
+    fn open_diff(
+        lines: &[&str],
+        changed: usize,
+        old_line: &str,
+    ) -> (crate::ui::ReviewApp, String, crate::test_support::TempDir) {
+        let source = format!("{}\n", lines.join("\n"));
+        let diff = unified_diff(lines, changed, old_line);
         let dir = crate::test_support::TempDir::with_files("occ-pin", &[(PATH, source.as_str())]);
         let index = crate::symbols::index_repo(&dir);
         let mut app = crate::ui::ReviewApp::new(None);
@@ -2106,15 +2145,20 @@ mod occurrence_hover_tests {
         );
     }
 
-    fn parameter_point(app: &crate::ui::ReviewApp, line: u32, text: &str) -> egui::Pos2 {
+    fn identifier_point(
+        app: &crate::ui::ReviewApp,
+        line: u32,
+        text: &str,
+        name: &str,
+    ) -> egui::Pos2 {
         let geom = app
             .code
             .geoms
             .iter()
             .find(|geom| geom.line_no == Some(line))
-            .expect("the parameter row is on screen");
-        let start = text.find("name").expect("the parameter name");
-        let end = start + "name".len();
+            .expect("the identifier row is on screen");
+        let start = text.find(name).expect("identifier");
+        let end = start + name.len();
         let start_pos = geom.galley.pos_from_cursor(egui::text::CCursor::new(start));
         let end_pos = geom.galley.pos_from_cursor(egui::text::CCursor::new(end));
         egui::pos2(
