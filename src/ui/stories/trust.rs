@@ -24,8 +24,16 @@ struct Fixture {
 
 impl StoryState for Fixture {
     fn ui(&mut self, ui: &mut egui::Ui) {
-        match trust::show(ui, trust::SwiftPackage::Absent) {
-            trust::TrustBannerEvent::Trust => trust::TRUST_PROJECT.clone_into(&mut self.choice),
+        match trust::show(
+            ui,
+            trust::SwiftPackage::Present,
+            &[
+                crate::analysis::TrustChoice::IsolatedRust,
+                crate::analysis::TrustChoice::HostRust,
+                crate::analysis::TrustChoice::HostSwift,
+            ],
+        ) {
+            trust::TrustBannerEvent::Select(choice) => self.choice = format!("{choice:?}"),
             trust::TrustBannerEvent::Syntax => trust::SYNTAX_ONLY.clone_into(&mut self.choice),
             trust::TrustBannerEvent::None => {}
         }

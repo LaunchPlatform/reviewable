@@ -91,7 +91,7 @@ impl crate::ui::ReviewApp {
             Cmd::ToggleNotes => self.note_flags.open = !self.note_flags.open,
             Cmd::CloseNotes => self.note_flags.open = false,
             Cmd::MarkSubmitted(index) => self.mark_note_submitted(index),
-            Cmd::TrustProject => self.choose_trust(crate::analysis::TrustChoice::Trusted),
+            Cmd::ChooseAnalysis(choice) => self.choose_trust(choice),
             Cmd::SyntaxOnly => self.choose_trust(crate::analysis::TrustChoice::Syntax),
             Cmd::GlobalSearch(action) => self.apply_global_search(action),
             Cmd::ToggleZen => self.toggle_zen_without_ctx(),
