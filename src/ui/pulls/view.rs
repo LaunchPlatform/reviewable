@@ -376,6 +376,15 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
             None
         };
     }
+    if s.needs_changes() && matches!(s.error, Some(Failure::Message(_))) {
+        let area = ui.available_rect_before_wrap();
+        let rect =
+            egui::Rect::from_center_size(area.center(), egui::vec2(area.width().min(160.), 24.));
+        return ui
+            .put(rect, egui::Button::new("Retry loading files"))
+            .clicked()
+            .then_some(Event::RetryReview);
+    }
     let c = s.changes()?;
     let mut action = None;
     let font = egui::TextStyle::Button.resolve(ui.style());
@@ -1691,6 +1700,12 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
             viewer.show(ui, center, None, None, (oid, oid), &|_| None);
         } else {
             ui.monospace(&target.path);
+            if s.needs_changes()
+                && let Some(Failure::Message(msg)) = &s.error
+            {
+                ui.weak(msg);
+                return ui.button("Retry").clicked().then_some(Event::RetryReview);
+            }
             if let Some(error) = s.browser.error.or(s.context.error) {
                 ui.weak(error);
             }
@@ -1946,6 +1961,42 @@ mod tests {
         state.handle(super::Event::RetryReview, &ctx, root);
         state.handle(cancel, &ctx, root);
         assert!(state.worker.is_some() && state.error.is_none());
+    }
+
+    #[test]
+    fn cancelled_comparison_retries_with_restored_browser_target() {
+        let ctx = egui::Context::default();
+        let root = std::path::Path::new(".");
+        let mut state = State::sample();
+        state.load_commit(
+            0,
+            super::CommitSelection::One {
+                oid: "f0f0abc".into(),
+            },
+            &ctx,
+        );
+        let file = crate::shell::PullFile {
+            path: "README.md".into(),
+            line: 4,
+            span: None,
+        };
+        state.browse(file.clone());
+        state.handle(super::Event::CancelChanges(state.generation), &ctx, root);
+        assert!(
+            labels(640., |ui| {
+                page(ui, &state);
+            })
+            .iter()
+            .any(|s| s == "Retry")
+        );
+        let rows = labels(200., |ui| {
+            super::changed(ui, &state);
+        });
+        assert!(rows.iter().any(|s| s == "Retry loading files"));
+        assert!(!rows.iter().any(|s| s == "No changed files."));
+        state.handle(super::Event::RetryReview, &ctx, root);
+        assert_eq!(state.browser.target.as_ref(), Some(&file));
+        assert!(state.loading_changes());
     }
 
     #[test]

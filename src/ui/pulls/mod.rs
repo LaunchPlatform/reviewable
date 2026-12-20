@@ -952,7 +952,15 @@ impl State {
             self.visit.changed = true;
             return;
         }
-        let request = match &selection {
+        let request = self.review_request(index, &selection);
+        if selection.is_active() {
+            self.commit = Some((selection, Changes::default()));
+        }
+        self.start(ctx, request);
+    }
+
+    fn review_request(&self, index: usize, selection: &CommitSelection) -> Request {
+        match selection {
             CommitSelection::None => self.details_request(index),
             CommitSelection::One { oid } => Request::Commit(self.repo.clone(), oid.clone()),
             CommitSelection::Pair {
@@ -960,11 +968,7 @@ impl State {
                 review_oid,
                 ..
             } => Request::Compare(self.repo.clone(), base_oid.clone(), review_oid.clone()),
-        };
-        if selection.is_active() {
-            self.commit = Some((selection, Changes::default()));
         }
-        self.start(ctx, request);
     }
 
     fn switch_view(&mut self, tab: Tab, ctx: &egui::Context) {
@@ -1154,14 +1158,18 @@ impl State {
         }
     }
 
-    fn loading_changes(&self) -> bool {
+    fn needs_changes(&self) -> bool {
         self.current().is_some()
-            && self.worker.is_some()
+            && self.pending_review.is_none()
             && !self.loading_list()
             && !self.writing
             && self
                 .changes()
                 .is_none_or(|c| self.commit.is_some() && c.files.is_empty())
+    }
+
+    fn loading_changes(&self) -> bool {
+        self.worker.is_some() && self.needs_changes()
     }
 
     fn cancel_changes(&mut self, generation: u64) {
@@ -1178,11 +1186,12 @@ impl State {
 
     fn retry_review(&mut self, ctx: &egui::Context) {
         if let Some(i) = self.selected {
-            if let Some((selection, _)) = &self.commit {
-                self.load_commit(i, selection.clone(), ctx);
-            } else {
-                self.start(ctx, self.details_request(i));
-            }
+            // Resume in place so a restored file or browser target survives retry.
+            let selection = self
+                .commit
+                .as_ref()
+                .map_or(&CommitSelection::None, |(sel, _)| sel);
+            self.start(ctx, self.review_request(i, selection));
         }
     }
 
