@@ -5,6 +5,7 @@ use crate::ui::kit;
 use egui::{Align, Align2, Color32, FontId, Frame, Layout, RichText, Stroke, Ui, vec2};
 
 mod diagrams;
+mod review;
 
 fn accent(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -66,6 +67,33 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: GROUP,
+            name: "Pending review",
+            make: || {
+                let mut story = Example::new(Format::Upstream);
+                story.review = review::Review::pending_example();
+                Box::new(story)
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Collapsed annotation",
+            make: || {
+                let mut story = Example::new(Format::Article);
+                story.conversations.entry(REVIEW).or_default().collapsed = true;
+                Box::new(story)
+            },
+        },
+        Story {
+            group: GROUP,
+            name: "Mermaid source",
+            make: || {
+                let mut story = Example::new(Format::Sequence);
+                story.diagrams = diagrams::Views::source_example();
+                Box::new(story)
+            },
+        },
+        Story {
+            group: GROUP,
             name: "Single-line explanation",
             make: || Box::new(Example::new(Format::Brief)),
         },
@@ -82,7 +110,7 @@ pub(super) fn stories() -> Vec<Story> {
                 let conversation = example.conversations.entry(REVIEW).or_default();
                 conversation.model = MODELS[1];
                 conversation.draft = "What if the file changes?".into();
-                conversation.apply(Action::Ask, REVIEW);
+                conversation.ask(REVIEW);
                 Box::new(example)
             },
         },
@@ -111,9 +139,7 @@ struct Example {
     diagrams: diagrams::Views,
     target: Target,
     conversations: std::collections::HashMap<Target, Conversation>,
-    original: Thread,
-    github: Thread,
-    gitlab: Thread,
+    review: review::Review,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -143,15 +169,10 @@ const REVIEW: Target = Target {
 };
 
 struct Conversation {
+    collapsed: bool,
     model: &'static str,
     turns: Vec<Turn>,
     draft: String,
-}
-
-#[derive(Clone, Copy)]
-enum Action {
-    Rephrase,
-    Ask,
 }
 
 impl Example {
@@ -163,9 +184,7 @@ impl Example {
             diagrams: diagrams::Views::default(),
             target: REVIEW,
             conversations: std::collections::HashMap::new(),
-            original: Thread::default(),
-            github: Thread::default(),
-            gitlab: Thread::default(),
+            review: review::Review::default(),
         }
     }
 }
@@ -173,6 +192,7 @@ impl Example {
 impl Default for Conversation {
     fn default() -> Self {
         Self {
+            collapsed: false,
             model: MODELS[0],
             turns: Vec::new(),
             draft: String::new(),
@@ -181,33 +201,16 @@ impl Default for Conversation {
 }
 
 impl Conversation {
-    fn apply(&mut self, action: Action, target: Target) {
-        match action {
-            Action::Rephrase => self.turns.push(Turn {
-                question: "Explain it another way.".into(),
-                model: self.model,
-                answer: match target.side {
-                    Side::Deleted => "It’s like taking the only copy of a book off a shelf. The next reader will find the shelf empty.",
-                    Side::Added => "Imagine a folder of solved problems. If you find this problem, photocopy the solution and leave the original in place. Otherwise, solve it and file a copy for next time.",
-                },
-            }),
-            Action::Ask => self.turns.push(Turn {
-                question: std::mem::take(&mut self.draft),
-                model: self.model,
-                answer: match target.side {
-                    Side::Deleted => "The original removes the entry even if the file stays the same. A second lookup has to parse it again.",
-                    Side::Added => "The key is a blob ID. Editing the file changes its ID, so the old entry won’t match. Reverting the edit can reuse the original entry.",
-                },
-            }),
-        }
+    fn ask(&mut self, target: Target) {
+        self.turns.push(Turn {
+            question: std::mem::take(&mut self.draft),
+            model: self.model,
+            answer: match target.side {
+                Side::Deleted => "The original removes the entry even if the file stays the same. A second lookup has to parse it again.",
+                Side::Added => "The key is a blob ID. Editing the file changes its ID, so the old entry won’t match. Reverting the edit can reuse the original entry.",
+            },
+        });
     }
-}
-
-#[derive(Default)]
-struct Thread {
-    draft: String,
-    replies: Vec<String>,
-    resolved: bool,
 }
 
 fn icon_label(ui: &Ui, name: &str, label: &str, color: Color32) -> egui::WidgetText {
@@ -222,63 +225,6 @@ fn icon_label(ui: &Ui, name: &str, label: &str, color: Color32) -> egui::WidgetT
     }
 }
 
-impl Thread {
-    fn show(&mut self, ui: &mut Ui, author: &str, anchor: &str, comment: &str) {
-        ui.push_id(author, |ui| {
-            card(ui).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 7.;
-                ui.horizontal(|ui| {
-                    let logo = if author.starts_with("GitHub") {
-                        "github-logo"
-                    } else {
-                        "gitlab-logo"
-                    };
-                    ui.label(icon_label(
-                        ui,
-                        logo,
-                        author,
-                        ui.visuals().strong_text_color(),
-                    ));
-                    ui.label(anchor);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (icon, label) = if self.resolved {
-                            ("arrow-counter-clockwise", "Reopen")
-                        } else {
-                            ("check-circle", "Resolve")
-                        };
-                        if ui
-                            .button(icon_label(
-                                ui,
-                                icon,
-                                label,
-                                ui.visuals().strong_text_color(),
-                            ))
-                            .clicked()
-                        {
-                            self.resolved = !self.resolved;
-                        }
-                        if self.resolved {
-                            ui.colored_label(green(ui), "Resolved");
-                        }
-                    });
-                });
-                if self.resolved {
-                    return;
-                }
-                ui.label(comment);
-                for reply in &self.replies {
-                    ui.separator();
-                    ui.colored_label(accent(ui), "You · Local reply");
-                    ui.label(reply);
-                }
-                if composer(ui, &mut self.draft, "Reply to reviewer…") {
-                    self.replies.push(std::mem::take(&mut self.draft));
-                }
-            });
-        });
-    }
-}
-
 fn card(ui: &Ui) -> Frame {
     Frame::new()
         .fill(ui.visuals().window_fill())
@@ -287,34 +233,59 @@ fn card(ui: &Ui) -> Frame {
         .inner_margin(10)
 }
 
-fn composer(ui: &mut Ui, draft: &mut String, hint: &str) -> bool {
-    ui.horizontal(|ui| {
-        let edit = ui.add(
-            egui::TextEdit::singleline(draft)
-                .hint_text(hint)
-                .margin(7)
-                .desired_width((ui.available_width() - 100.).max(60.)),
-        );
-        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let ready = !draft.trim().is_empty();
-        let button = egui::Button::new(icon_label(
-            ui,
-            "paper-plane-tilt",
-            "Submit",
-            ui.visuals().extreme_bg_color,
-        ))
-        .min_size(vec2(92., 30.))
+fn collapse_button(ui: &mut Ui, collapsed: &mut bool) {
+    let (icon, tip) = if *collapsed {
+        ("caret-right", "Expand thread")
+    } else {
+        ("caret-down", "Collapse thread")
+    };
+    if kit::icon_button(ui, icon, tip).clicked() {
+        *collapsed = !*collapsed;
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Readiness {
+    Empty,
+    Ready,
+}
+
+fn primary(ui: &mut Ui, icon: &str, label: &str, ready: Readiness) -> bool {
+    let button = egui::Button::new(icon_label(ui, icon, label, ui.visuals().extreme_bg_color))
+        .min_size(vec2(84., 26.))
         .fill(accent(ui));
-        let click = ui
-            .add(button)
-            .on_hover_text("Submit locally in Storybook")
-            .clicked();
-        if click && !ready {
-            edit.request_focus();
-        }
-        ready && (click || enter)
-    })
-    .inner
+    ui.add_enabled(matches!(ready, Readiness::Ready), button)
+        .clicked()
+}
+
+// Keep the model and actions inside the same border as the editable text.
+fn composer<R>(
+    ui: &mut Ui,
+    draft: &mut String,
+    hint: &str,
+    actions: impl FnOnce(&mut Ui, Readiness) -> R,
+) -> R {
+    Frame::new()
+        .fill(ui.visuals().text_edit_bg_color())
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .corner_radius(6)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(draft)
+                    .hint_text(hint)
+                    .frame(Frame::NONE)
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(2),
+            );
+            let ready = if draft.trim().is_empty() {
+                Readiness::Empty
+            } else {
+                Readiness::Ready
+            };
+            ui.horizontal(|ui| actions(ui, ready)).inner
+        })
+        .inner
 }
 
 impl StoryState for Example {
@@ -341,12 +312,12 @@ impl StoryState for Example {
                     } else {
                         ui.label("Local preview");
                     }
-                    if self.dismissed && ui.button("Restore annotation").clicked() {
-                        self.dismissed = false;
-                    }
                 });
                 ui.separator();
                 let upstream = matches!(self.format, Format::Upstream);
+                if upstream {
+                    self.review.toolbar(ui);
+                }
                 if self.split {
                     ui.columns(2, |cols| {
                         cols[0].colored_label(red(&cols[0]), "− Original · Deleted");
@@ -368,7 +339,17 @@ impl StoryState for Example {
                         } else {
                             active
                         };
-                        code_line(ui, number, code, highlight.then(|| accent(ui)));
+                        let row = code_line(ui, number, code, highlight.then(|| accent(ui)));
+                        if upstream {
+                            self.review.line(
+                                ui,
+                                row,
+                                Target {
+                                    side: Side::Added,
+                                    line: number,
+                                },
+                            );
+                        }
                     }
                     self.show_threads(ui, number, start);
                 }
@@ -392,6 +373,9 @@ impl Example {
                 let target = Target { side, line: number };
                 let color = side.color(col);
                 let row = code_line(col, number, text, (before != code).then_some(color));
+                if matches!(self.format, Format::Upstream) {
+                    self.review.line(col, row, target);
+                }
                 if explainable {
                     let response = col
                         .interact(row, col.scope_id().with(target), egui::Sense::click())
@@ -418,30 +402,28 @@ impl Example {
     }
 
     fn show_threads(&mut self, ui: &mut Ui, number: u8, start: u8) {
-        let upstream = matches!(self.format, Format::Upstream);
-        if upstream && self.split && number == 42 {
-            self.original.show(ui, "GitHub · @mina", "Original · Line 42", "Does removing the entry mean every second lookup has to parse the same file again?");
+        if matches!(self.format, Format::Upstream) {
+            if self.split {
+                self.review.show_line(
+                    ui,
+                    Target {
+                        side: Side::Deleted,
+                        line: number,
+                    },
+                );
+            }
+            self.review.show_line(
+                ui,
+                Target {
+                    side: Side::Added,
+                    line: number,
+                },
+            );
+            return;
         }
         let target = if self.split { self.target } else { REVIEW };
         if number == target.line && !self.dismissed {
-            if upstream {
-                self.github.show(
-                    ui,
-                    "GitHub · @lee",
-                    "Review · Line 43",
-                    "Is this a deep copy? Please check what Tree::clone costs on large files.",
-                );
-            } else {
-                ui.push_id(target, |ui| self.annotation(ui, target, start));
-            }
-        }
-        if upstream && number == 46 {
-            self.gitlab.show(
-                ui,
-                "GitLab · @sam",
-                "Review · Line 46",
-                "Could we share the parsed tree instead of cloning it again on insert?",
-            );
+            ui.push_id(target, |ui| self.annotation(ui, target, start));
         }
     }
 }
@@ -511,6 +493,7 @@ impl Example {
         frame.show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
             ui.horizontal(|ui| {
+                collapse_button(ui, &mut conversation.collapsed);
                 let anchor = if self.split {
                     let side = match target.side {
                         Side::Deleted => "− Deleted",
@@ -531,6 +514,7 @@ impl Example {
                     }
                 });
             });
+            if conversation.collapsed { return; }
             match (target.side, target.line) {
                 (Side::Deleted, 42) => {
                     ui.label("remove takes the tree out of the cache. A second lookup for this ID will miss even if the file hasn’t changed.");
@@ -556,34 +540,29 @@ impl Conversation {
             ui.colored_label(green(ui), turn.model);
             ui.label(turn.answer);
         }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("reply-model")
-                .selected_text(self.model)
-                .width(136.0)
-                .show_ui(ui, |ui| {
-                    for model in MODELS {
-                        ui.selectable_value(&mut self.model, model, model);
-                    }
+        let send = composer(
+            ui,
+            &mut self.draft,
+            "Ask a follow-up about this code…",
+            |ui, ready| {
+                egui::ComboBox::from_id_salt("reply-model")
+                    .selected_text(self.model)
+                    .width(136.0)
+                    .show_ui(ui, |ui| {
+                        for model in MODELS {
+                            ui.selectable_value(&mut self.model, model, model);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Model for the next reply");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    primary(ui, "paper-plane-tilt", "Submit", ready)
                 })
-                .response
-                .on_hover_text("Model for the next reply");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .button(icon_label(
-                        ui,
-                        "arrows-clockwise",
-                        "Explain another way",
-                        ui.visuals().strong_text_color(),
-                    ))
-                    .clicked()
-                {
-                    self.apply(Action::Rephrase, target);
-                }
-            });
-        });
-        if composer(ui, &mut self.draft, "Ask a follow-up about this code…") {
-            self.apply(Action::Ask, target);
+                .inner
+            },
+        );
+        if send {
+            self.ask(target);
         }
     }
 }
@@ -642,52 +621,71 @@ fn explanation(ui: &mut Ui, format: &Format, views: &mut diagrams::Views) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Example, Format, MODELS, REVIEW};
+    use super::{Example, Format, MODELS, REVIEW};
+
+    pub(super) fn click(story: &mut Example, text: &str) {
+        use super::StoryState;
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut pos = egui::Pos2::ZERO;
+        for step in 0..5 {
+            let events = match step {
+                2 => vec![egui::Event::PointerMoved(pos)],
+                3 | 4 => vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: step == 3,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                _ => vec![],
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(680., 740.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| story.ui(ui));
+            out.textures_delta.clear();
+            if step == 1 {
+                pos = out
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text().trim().ends_with(text) => {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .expect("visible control or code line");
+            }
+        }
+    }
+
+    #[test]
+    fn collapse_keeps_draft_and_model() {
+        let mut story = Example::new(Format::Brief);
+        let chat = story.conversations.entry(REVIEW).or_default();
+        chat.draft = "First line\nSecond line".into();
+        chat.model = MODELS[2];
+        let icon = |name| super::kit::phosphor_icon(name).unwrap().0.to_string();
+        click(&mut story, &icon("caret-down"));
+        assert!(story.conversations[&REVIEW].collapsed, "header collapses");
+        assert!(!story.dismissed, "collapse keeps the header");
+        click(&mut story, &icon("caret-right"));
+        let chat = &story.conversations[&REVIEW];
+        assert!(!chat.collapsed, "header expands");
+        assert_eq!(chat.draft, "First line\nSecond line");
+        assert_eq!(chat.model, MODELS[2]);
+    }
 
     #[test]
     fn split_line_clicks_keep_drafts_on_their_own_side() {
-        use super::{Side, StoryState, Target};
-        let ctx = egui::Context::default();
-        crate::ui::kit::install_fonts(&ctx);
+        use super::{Side, Target};
         let mut story = Example::new(Format::Brief);
         story.split = true;
-        let click = |story: &mut Example, text: &str| {
-            let mut pos = egui::Pos2::ZERO;
-            for step in 0..5 {
-                let events = match step {
-                    2 => vec![egui::Event::PointerMoved(pos)],
-                    3 | 4 => vec![egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: step == 3,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
-                    _ => vec![],
-                };
-                let input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(680., 740.),
-                    )),
-                    events,
-                    ..Default::default()
-                };
-                let mut out = ctx.run_ui(input, |ui| story.ui(ui));
-                out.textures_delta.clear();
-                if step == 1 {
-                    pos = out
-                        .shapes
-                        .iter()
-                        .find_map(|shape| match &shape.shape {
-                            egui::Shape::Text(t) if t.galley.text().trim() == text => {
-                                Some(t.pos + t.galley.size() * 0.5)
-                            }
-                            _ => None,
-                        })
-                        .expect("visible changed line");
-                }
-            }
-        };
         story.conversations.entry(REVIEW).or_default().draft = "How expensive is clone?".into();
         click(&mut story, "return t;");
         let deleted = Target {
@@ -730,9 +728,10 @@ mod tests {
             model: MODELS[1],
             ..Default::default()
         };
-        example.apply(Action::Ask, REVIEW);
+        example.ask(REVIEW);
         example.model = MODELS[2];
-        example.apply(Action::Rephrase, REVIEW);
+        example.draft = "What about reverting?".into();
+        example.ask(REVIEW);
         assert_eq!(example.turns[0].model, MODELS[1]);
         assert_eq!(example.turns[1].model, MODELS[2]);
         assert_eq!(example.turns[0].question, "What if the file changes?");
