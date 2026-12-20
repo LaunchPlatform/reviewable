@@ -257,9 +257,11 @@ fn conditional_bindings<'a>(node: Node<'a>, src: &str) -> Option<Definition<'a>>
         _ => return None,
     };
     let mut names = Vec::new();
-    collect_pattern_names(node.child_by_field_name("pattern")?, src, &mut names, 0);
+    let pattern = node.child_by_field_name("pattern")?;
+    collect_pattern_names(pattern, src, &mut names, 0);
     Some(Definition::Binding(super::Binding::Conditional {
         names,
+        pattern,
         body,
     }))
 }

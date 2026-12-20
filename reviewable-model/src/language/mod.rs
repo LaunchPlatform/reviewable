@@ -105,6 +105,8 @@ pub enum Binding<'a> {
     Conditional {
         /// Names introduced by the pattern.
         names: Vec<Node<'a>>,
+        /// Whole pattern, including any alternatives that repeat the names.
+        pattern: Node<'a>,
         /// Last syntax node covered by this condition.
         body: Node<'a>,
     },

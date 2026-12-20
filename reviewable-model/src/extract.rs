@@ -422,14 +422,19 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
             walk_children(node, ctx);
             true
         }
-        Binding::Conditional { names, body } => {
+        Binding::Conditional {
+            names,
+            pattern,
+            body,
+        } => {
             for name in names {
                 emit_binding(
                     ctx,
                     name,
                     KIND_VAR,
                     ROLE_LOCAL,
-                    end_byte(node)..end_byte(body),
+                    end_byte(body),
+                    Some(end_byte(pattern)..end_byte(node)),
                 );
             }
             walk_children(node, ctx);
@@ -450,7 +455,7 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
                 ctx.scope_end.max(end_byte(node))
             };
             for name_node in names {
-                emit_binding(ctx, name_node, kind, role, start_byte(name_node)..span_end);
+                emit_binding(ctx, name_node, kind, role, span_end, None);
             }
             walk_children(node, ctx);
             true
@@ -468,13 +473,7 @@ fn apply_binding(node: Node<'_>, ctx: &mut Ctx<'_>, binding: Binding<'_>) -> boo
                         scope_end,
                     } => {
                         for name_node in names {
-                            emit_binding(
-                                ctx,
-                                name_node,
-                                kind,
-                                role,
-                                start_byte(name_node)..scope_end,
-                            );
+                            emit_binding(ctx, name_node, kind, role, scope_end, None);
                             saw = true;
                         }
                         walk_children(node, ctx);
@@ -528,13 +527,7 @@ fn emit_sole_parameter(node: Node<'_>, ctx: &mut Ctx<'_>) {
     let Some(param) = ctx.lang.sole_parameter(node) else {
         return;
     };
-    emit_binding(
-        ctx,
-        param,
-        KIND_VAR,
-        ROLE_PARAM,
-        start_byte(param)..ctx.scope_end,
-    );
+    emit_binding(ctx, param, KIND_VAR, ROLE_PARAM, ctx.scope_end, None);
 }
 
 fn emit_binding(
@@ -542,7 +535,8 @@ fn emit_binding(
     name_node: Node<'_>,
     sym_kind: u8,
     role: u8,
-    scope: std::ops::Range<u32>,
+    scope_end: u32,
+    initializer: Option<std::ops::Range<u32>>,
 ) {
     if !ctx.lang.is_ident(name_node.kind()) {
         return;
@@ -565,8 +559,13 @@ fn emit_binding(
         end_byte(name_node),
     );
     if let Some(symbol) = ctx.symbols.get_mut(idx(id)) {
-        symbol.scope_start = scope.start;
-        symbol.scope_end = scope.end.max(symbol.span_end);
+        if let Some(gap) = initializer {
+            // All alternatives declare the same names. Cover the remaining
+            // pattern so repeated declarations resolve to the first one.
+            symbol.span_end = gap.start;
+            symbol.scope_start = gap.end;
+        }
+        symbol.scope_end = scope_end.max(symbol.span_end);
     }
     ctx.def_bytes.insert(start_byte(name_node));
 }
@@ -1154,6 +1153,24 @@ mod tests {
             ("consume(", 2),
             ("after(", 0),
         ] {
+            let byte = u32::try_from(src.find(site).unwrap() + site.len()).unwrap();
+            assert_eq!(
+                resolve_name(&file, pairs[0].name, byte),
+                Some(symbol_id(&file, pairs[binding])),
+                "{site}"
+            );
+        }
+    }
+
+    #[test]
+    fn rust_conditional_alternatives_share_a_binding_but_exclude_the_initializer() {
+        let src = "fn run(pair: Result<u8, u8>) {
+    if let Ok(pair) | Err(pair) = pair { consume(pair); }
+}";
+        let file = parse("rust", src);
+        let pairs = named(&file, "pair");
+        assert_eq!(pairs.len(), 2);
+        for (site, binding) in [("Ok(", 1), ("Err(", 1), ("= ", 0), ("consume(", 1)] {
             let byte = u32::try_from(src.find(site).unwrap() + site.len()).unwrap();
             assert_eq!(
                 resolve_name(&file, pairs[0].name, byte),
