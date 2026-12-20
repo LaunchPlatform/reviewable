@@ -32,6 +32,13 @@ fn machine_path(reply: &[u8]) -> Option<&str> {
     .then_some(path)
 }
 
+pub(super) fn ssh_command(runtime: &Runtime, command: &str) -> Option<std::process::Command> {
+    let user = runtime.machine_user.as_deref()?;
+    let mut cmd = runtime.base_command();
+    cmd.args(["machine", "ssh", "--username", user, MACHINE, command]);
+    Some(cmd)
+}
+
 fn machine(
     runtime: &Runtime,
     command: &str,
@@ -39,9 +46,7 @@ fn machine(
     log: &dyn Fn(&str),
 ) -> Option<Vec<u8>> {
     exchange(
-        runtime
-            .base_command()
-            .args(["machine", "ssh", MACHINE, command]),
+        &mut ssh_command(runtime, command)?,
         input,
         256,
         15,
@@ -84,6 +89,34 @@ pub(super) fn with_profile<T>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn machine_ssh_never_uses_the_default_user() {
+        let mut runtime = Runtime {
+            engine: super::super::Engine::Podman,
+            binary: std::env::current_exe().unwrap(),
+            endpoint: MACHINE.into(),
+            machine_user: None,
+        };
+        assert!(ssh_command(&runtime, INSTALL).is_none());
+        runtime.machine_user = Some("dev-user".into());
+        let cmd = ssh_command(&runtime, INSTALL).unwrap();
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["machine", "ssh", "--username", "dev-user", MACHINE, INSTALL]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn machine_refuses_root_even_with_an_explicit_user() {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("id() {{ echo 0; }}\n{INSTALL}")])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+    }
+
     #[cfg(unix)]
     #[test]
     fn machine_stages_the_exact_policy_and_cleans_up_on_worker_error() {
@@ -93,19 +126,28 @@ mod tests {
         std::fs::write(
             &binary,
             r#"#!/bin/sh
-test "$1 $2 $3" = 'machine ssh podman-machine-default' || exit 2
+if test "$1 $2 $3" = 'system connection list'; then
+    echo '[{"Name":"podman-machine-default","IsMachine":true,"URI":"ssh://review_user@127.0.0.1:53298/run/user/1000/podman/podman.sock"}]'
+    exit 0
+fi
+# The machine defaults to root even though the named connection is rootless.
+test "$1 $2 $3 $4 $5" = 'machine ssh --username review_user podman-machine-default' || exit 255
 # Simulate the non-root VM user on CI runners that run tests as root.
 exec /bin/sh -c 'id() { echo 1000; }
-'"$4"
+'"$6"
 "#,
         )
         .unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let runtime = Runtime {
+        let mut runtime = Runtime {
             engine: super::super::Engine::Podman,
             binary,
             endpoint: MACHINE.into(),
+            machine_user: None,
         };
+        runtime.machine_user =
+            super::super::runtime::machine_user(&runtime, &AtomicBool::new(false), &|_| {});
+        assert_eq!(runtime.machine_user.as_deref(), Some("review_user"));
         let mut staged = None;
         let result = with_profile(&runtime, &|_| {}, |path| {
             assert_eq!(std::fs::read(path).unwrap(), POLICY);
@@ -127,6 +169,7 @@ exec /bin/sh -c 'id() { echo 1000; }
             engine: super::super::Engine::Podman,
             binary: dir.path().join("missing"),
             endpoint: MACHINE.into(),
+            machine_user: Some("review_user".into()),
         };
         let result = with_profile::<()>(&runtime, &|_| {}, |_| panic!("must not launch"));
         assert_eq!(result, Ok(None));

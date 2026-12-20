@@ -80,6 +80,8 @@ struct Runtime {
     engine: Engine,
     binary: PathBuf,
     endpoint: String,
+    // Machine SSH can default to root even when the selected socket is rootless.
+    machine_user: Option<String>,
 }
 
 impl Runtime {
@@ -102,6 +104,8 @@ impl Runtime {
             "USER",
             "XDG_RUNTIME_DIR",
             "SystemRoot",
+            #[cfg(windows)]
+            "ProgramData",
             "USERPROFILE",
             "TEMP",
             "TMP",
@@ -648,6 +652,7 @@ mod tests {
         let runtime = Runtime {
             engine: Engine::Docker,
             binary: std::env::current_exe().unwrap(),
+            machine_user: None,
             endpoint: "npipe:////./pipe/dockerDesktopLinuxEngine".into(),
         };
         let dir = tempfile::Builder::new()
@@ -669,11 +674,34 @@ mod tests {
         assert_eq!(std::fs::read(opened).unwrap(), b"trusted profile");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_machine_ssh_preserves_program_data_in_the_clean_environment() {
+        let runtime = Runtime {
+            engine: Engine::Podman,
+            binary: std::env::current_exe().unwrap(),
+            machine_user: Some("user".into()),
+            endpoint: runtime::MACHINE.into(),
+        };
+        let expected = std::env::var_os("ProgramData").expect("Windows ProgramData");
+        let cmd = profile::ssh_command(&runtime, "id -u").unwrap();
+        assert!(
+            cmd.get_envs()
+                .any(|(key, value)| key.eq_ignore_ascii_case("ProgramData")
+                    && value == Some(expected.as_os_str()))
+        );
+        assert!(
+            !cmd.get_envs()
+                .any(|(key, _)| key.eq_ignore_ascii_case("DOCKER_HOST"))
+        );
+    }
+
     #[test]
     fn windows_podman_uses_a_machine_connection() {
         let runtime = Runtime {
             engine: Engine::Podman,
             binary: std::env::current_exe().unwrap(),
+            machine_user: None,
             endpoint: "podman-machine-default".into(),
         };
         let cmd = runtime.command();
@@ -758,6 +786,7 @@ mod tests {
         let docker = Runtime {
             engine: Engine::Docker,
             binary: std::env::current_exe().unwrap(),
+            machine_user: None,
             endpoint: "unix:///var/run/docker.sock".into(),
         };
         let id = "a".repeat(64);

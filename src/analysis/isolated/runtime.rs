@@ -42,40 +42,37 @@ use windows_endpoints as endpoints;
 
 // Only use a Podman-managed loopback connection to a non-root user socket.
 // Never accept the CLI's arbitrary default connection or a remote SSH host.
-fn local_machine(bytes: &[u8]) -> bool {
-    let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else {
-        return false;
-    };
+fn local_machine_user(bytes: &[u8]) -> Option<String> {
+    let entries = serde_json::from_slice::<Vec<serde_json::Value>>(bytes).ok()?;
     let mut named = entries.iter().filter(|entry| entry["Name"] == MACHINE);
-    let Some(entry) = named.next() else {
-        return false;
-    };
+    let entry = named.next()?;
     if named.next().is_some() || entry["IsMachine"] != true {
-        return false;
+        return None;
     }
-    let Some((user, rest)) = entry["URI"]
-        .as_str()
-        .and_then(|uri| uri.strip_prefix("ssh://"))
-        .and_then(|uri| uri.split_once("@127.0.0.1:"))
-    else {
-        return false;
-    };
-    let Some((port, uid)) = rest
-        .strip_suffix("/podman/podman.sock")
-        .and_then(|addr| addr.split_once("/run/user/"))
-    else {
-        return false;
-    };
-    !user.is_empty()
-        && user != "root"
+    let (user, rest) = entry["URI"]
+        .as_str()?
+        .strip_prefix("ssh://")?
+        .split_once("@127.0.0.1:")?;
+    let (port, uid) = rest
+        .strip_suffix("/podman/podman.sock")?
+        .split_once("/run/user/")?;
+    (!user.is_empty()
+        && !user.starts_with('-')
+        && !user.eq_ignore_ascii_case("root")
+        && user != "0"
         && user
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         && matches!(port.parse::<u16>(), Ok(1..))
-        && matches!(uid.parse::<u32>(), Ok(1..))
+        && matches!(uid.parse::<u32>(), Ok(1..)))
+    .then(|| user.to_owned())
 }
 
-fn machine_available(runtime: &Runtime, cancel: &AtomicBool, log: &dyn Fn(&str)) -> bool {
+pub(super) fn machine_user(
+    runtime: &Runtime,
+    cancel: &AtomicBool,
+    log: &dyn Fn(&str),
+) -> Option<String> {
     exchange(
         runtime
             .base_command()
@@ -86,7 +83,7 @@ fn machine_available(runtime: &Runtime, cancel: &AtomicBool, log: &dyn Fn(&str))
         cancel,
         log,
     )
-    .is_some_and(|data| local_machine(&data))
+    .and_then(|data| local_machine_user(&data))
 }
 
 #[cfg(not(windows))]
@@ -177,16 +174,20 @@ pub(super) fn discover(
         for binary in paths.iter().map(PathBuf::from).filter(|p| p.is_file()) {
             installed = true;
             for endpoint in endpoints(engine) {
-                let runtime = Runtime {
+                let mut runtime = Runtime {
+                    machine_user: None,
                     binary: binary.clone(),
                     endpoint,
                     engine,
                 };
-                if runtime.endpoint == MACHINE && !machine_available(&runtime, cancel, log) {
-                    log(
-                        "No verified local rootless Podman machine connection. Check podman machine list.",
-                    );
-                    continue;
+                if runtime.endpoint == MACHINE {
+                    let Some(user) = machine_user(&runtime, cancel, log) else {
+                        log(
+                            "No verified local rootless Podman machine connection. Check podman machine list.",
+                        );
+                        continue;
+                    };
+                    runtime.machine_user = Some(user);
                 }
                 if runtime.endpoint.starts_with("npipe:") {
                     log(&format!("Checking Docker endpoint {}", runtime.endpoint));
@@ -237,15 +238,24 @@ mod tests {
             "npipe:////./pipe/dockerDesktopLinuxEngine"
         );
         let entries = r#"[{"Name":"podman-machine-default","IsMachine":true,"URI":"ssh://user@127.0.0.1:53298/run/user/1000/podman/podman.sock"}]"#;
-        assert!(local_machine(entries.as_bytes()));
+        assert_eq!(
+            local_machine_user(entries.as_bytes()).as_deref(),
+            Some("user")
+        );
+        let duplicate = format!("[{0},{0}]", &entries[1..entries.len() - 1]);
+        assert!(local_machine_user(duplicate.as_bytes()).is_none());
         for (from, to) in [
             ("127.0.0.1", "example.com"),
             ("user@", "root@"),
+            ("user@", "0@"),
+            ("user@", "--help@"),
+            ("user@", "user name@"),
+            ("user@", "@"),
             ("/1000/", "/0/"),
             ("true", "false"),
             ("53298", "53298@other:22"),
         ] {
-            assert!(!local_machine(entries.replace(from, to).as_bytes()));
+            assert!(local_machine_user(entries.replace(from, to).as_bytes()).is_none());
         }
     }
 
@@ -259,6 +269,7 @@ mod tests {
         );
         let cmd = Runtime {
             binary: PODMAN[0].into(),
+            machine_user: None,
             endpoint: String::new(),
             engine: Engine::Podman,
         }
