@@ -206,8 +206,13 @@ impl SymbolIndex {
         }
         if let Some(file_index) = self.file_at.get(from_file).copied() {
             let packed = &self.files[file_index].model;
+            let byte = byte_for(packed, line, column);
+            if column.is_some()
+                && let Some(site) = self.type_site_at(file_index, byte, name)
+            {
+                return self.resolve_type(name, site.target);
+            }
             if let Some(name_id) = string_id(packed, name) {
-                let byte = byte_for(packed, line, column);
                 let kept = resolve_kept(packed, name_id, byte, |symbol| kept_kind(symbol, role));
                 if let Some(resolved) = self.finish_same_file(name, role, file_index, kept) {
                     return Some(resolved);
@@ -314,6 +319,28 @@ impl SymbolIndex {
             best,
             alternatives,
             unique,
+        })
+    }
+
+    fn resolve_type<'a>(&'a self, name: &str, target: Option<usize>) -> Option<Resolved<'a>> {
+        if let Some(index) = target {
+            return Some(Resolved {
+                best: self.symbols.get(index)?,
+                alternatives: Vec::new(),
+                unique: true,
+            });
+        }
+        // An unresolved annotation can still offer type candidates in Explain.
+        let mut candidates = self
+            .by_name
+            .get(name)?
+            .iter()
+            .filter_map(|&index| self.symbols.get(index))
+            .filter(|symbol| super::references::is_type_symbol(symbol));
+        Some(Resolved {
+            best: candidates.next()?,
+            alternatives: candidates.take(8).collect(),
+            unique: false,
         })
     }
 

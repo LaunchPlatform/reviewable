@@ -3339,3 +3339,79 @@ fn review_tree(
         assert_eq!(index.marks_for_address(path, &address), expected);
     }
 }
+
+#[test]
+fn a_type_annotation_does_not_highlight_a_same_named_function() {
+    let dir = temp_dir();
+    dir.write(
+        "src/lib.rs",
+        "mod review;\nfn Retention() {}\nfn check(_: review::Retention) { Retention(); }\n",
+    );
+    dir.write("src/review.rs", "pub enum Retention { Persistent }");
+    let index = index_repo(&dir);
+    let path = "src/lib.rs";
+    let line = index.line_text(path, 3).unwrap();
+    let start = line.find("Retention").unwrap();
+    let column = u32::try_from(start).unwrap();
+    assert_eq!(
+        index.occurrence_marks(path, 3, column, "Retention"),
+        [super::SymbolMark {
+            line: 3,
+            start,
+            end: start + "Retention".len()
+        }]
+    );
+    assert_eq!(
+        index
+            .resolve_at_byte("Retention", path, 3, column)
+            .unwrap()
+            .best
+            .path,
+        "src/review.rs"
+    );
+}
+
+#[test]
+fn a_variant_does_not_highlight_a_same_named_constant() {
+    let dir = temp_dir();
+    dir.write("src/lib.rs", "mod defs; mod jobs;");
+    dir.write("src/defs.rs", "pub const LIMIT: u8 = 1;");
+    let path = "src/jobs.rs";
+    let line = "fn f() { let x = Value::LIMIT; let _ = crate::defs::LIMIT; }";
+    dir.write(path, &format!("enum Value {{ LIMIT }}\n{line}"));
+    let index = index_repo(&dir);
+    let start = line.rfind("LIMIT").unwrap();
+    let column = u32::try_from(start).unwrap();
+    assert_eq!(
+        index.occurrence_marks(path, 2, column, "LIMIT"),
+        [super::SymbolMark {
+            line: 2,
+            start,
+            end: start + "LIMIT".len()
+        }]
+    );
+    let variant = u32::try_from(line.find("LIMIT").unwrap()).unwrap();
+    assert_eq!(
+        index
+            .occurrence_marks(path, 2, variant, "LIMIT")
+            .iter()
+            .map(|m| (m.line, m.start))
+            .collect::<Vec<_>>(),
+        [(1, 13), (2, 24)]
+    );
+}
+
+#[test]
+fn ambiguous_type_mentions_keep_type_candidates_only() {
+    let dir = temp_dir();
+    dir.write("a.rs", "pub enum Mode { A }");
+    dir.write("b.rs", "pub enum Mode { B }");
+    dir.write("c.rs", "fn Mode() {}\nfn f(_: Mode) {}");
+    let index = index_repo(&dir);
+    let hit = index.resolve_at_byte("Mode", "c.rs", 2, 8).unwrap();
+    assert!(!hit.unique);
+    assert_eq!(hit.best.kind, "enum");
+    assert_eq!(hit.alternatives.len(), 1);
+    assert_eq!(hit.alternatives[0].kind, "enum");
+    assert_eq!(index.occurrence_marks("c.rs", 2, 8, "Mode"), Vec::new());
+}

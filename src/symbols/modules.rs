@@ -350,7 +350,7 @@ impl super::SymbolIndex {
         self.revision = self.revision.saturating_add(1);
     }
 
-    pub(super) fn enum_qualifiers(&self) -> HashMap<(&str, u32), usize> {
+    pub(super) fn enum_path_targets(&self) -> HashMap<(&str, u32), usize> {
         self.modules
             .module_spans
             .iter()
@@ -666,8 +666,8 @@ fn build_modules(
             return empty_built();
         }
         for raw in &info.paths {
-            if let Some(span) = enums.resolve(raw, &mods, info) {
-                spans.push(span);
+            if let Some(pair) = enums.resolve(raw, &mods, info) {
+                spans.extend(pair);
             }
             if matches!(
                 raw.segments.first().map(|seg| &seg.kind),
@@ -1393,7 +1393,7 @@ fn collect_use_idents(node: Node<'_>, src: &str, file: &str, out: &mut Vec<Analy
 #[derive(Default)]
 struct EnumPaths<'a> {
     definitions: HashMap<(&'a str, Option<usize>, &'a str), Option<usize>>,
-    variants: HashSet<(usize, &'a str)>,
+    variants: HashMap<(usize, &'a str), Option<usize>>,
     declarations: HashMap<(&'a str, u32), usize>,
     names: HashSet<&'a str>,
 }
@@ -1431,13 +1431,17 @@ impl<'a> EnumPaths<'a> {
             } else if symbol.role == ROLE_VARIANT
                 && let Some(parent) = index.symbol_position(file_id, symbol.parent)
             {
-                paths.variants.insert((parent, name));
+                paths
+                    .variants
+                    .entry((parent, name))
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(slot));
             }
         }
         paths
     }
 
-    fn resolve(&self, raw: &RawPath, mods: &[Mod], info: &FileInfo) -> Option<SpanHit> {
+    fn resolve(&self, raw: &RawPath, mods: &[Mod], info: &FileInfo) -> Option<[SpanHit; 2]> {
         let [prefix @ .., qualifier, variant] = raw.segments.as_slice() else {
             return None;
         };
@@ -1480,14 +1484,16 @@ impl<'a> EnumPaths<'a> {
             let module = module_at(mods, &raw.file, raw.at)?;
             self.definition(module, prefix, &qualifier.name, mods)?
         };
-        self.variants
-            .contains(&(target, variant.name.as_str()))
-            .then(|| SpanHit {
+        // Bind both tokens so the variant cannot fall through to a same-named constant.
+        let variant_target = (*self.variants.get(&(target, variant.name.as_str()))?)?;
+        Some(
+            [(qualifier, target), (variant, variant_target)].map(|(segment, index)| SpanHit {
                 file: raw.file.clone(),
-                start: qualifier.start,
-                end: qualifier.end,
-                target: SpanTarget::Indexed(target),
-            })
+                start: segment.start,
+                end: segment.end,
+                target: SpanTarget::Indexed(index),
+            }),
+        )
     }
 
     fn definition(

@@ -104,6 +104,14 @@ pub(super) struct StoredRef {
     colors: Vec<TokenSpan>,
 }
 
+/// A type position must never fall through to a value lookup, even if unresolved.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TypeSite {
+    start: u32,
+    end: u32,
+    pub(super) target: Option<usize>,
+}
+
 /// The symbol and the uses that point at it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReferenceList {
@@ -153,6 +161,7 @@ impl SymbolIndex {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
+        let mut type_sites = vec![Vec::new(); self.files.len()];
         let refs = {
             let locators = locator_index(&self.symbols);
             let fields = sole_names(&self.symbols, Symbol::is_field);
@@ -169,7 +178,7 @@ impl SymbolIndex {
                 types: &types,
                 named: &named,
                 calls: &calls,
-                qualifiers: self.enum_qualifiers(),
+                enum_targets: self.enum_path_targets(),
             };
             let mut refs = vec![Vec::new(); self.symbols.len()];
             for (file_index, file) in self.files.iter().enumerate() {
@@ -182,8 +191,15 @@ impl SymbolIndex {
                 let spans = semantic.get(file.path.as_str()).map(Vec::as_slice);
                 let painted = self.highlights.get(file.path.as_str());
                 for (site_index, site) in file.model.sites.iter().enumerate() {
-                    let Some(target) = site_target(self, file_id, &file.path, site, spans, &maps)
-                    else {
+                    let target = site_target(self, file_id, &file.path, site, spans, &maps);
+                    if site.ref_kind == REF_TYPE {
+                        type_sites[file_index].push(TypeSite {
+                            start: site.start,
+                            end: site.end,
+                            target,
+                        });
+                    }
+                    let Some(target) = target else {
                         continue;
                     };
                     let Some(bucket) = refs.get_mut(target) else {
@@ -198,10 +214,25 @@ impl SymbolIndex {
                         colors: site_colors(file, painted, site.start),
                     });
                 }
+                type_sites[file_index].sort_unstable_by_key(|site| site.start);
             }
             refs
         };
+        self.type_sites = type_sites.into();
         self.ref_sites = refs.into();
+    }
+
+    pub(super) fn type_site_at(
+        &self,
+        file_index: usize,
+        byte: u32,
+        name: &str,
+    ) -> Option<TypeSite> {
+        let sites = self.type_sites.get(file_index)?;
+        let at = sites.partition_point(|site| site.start <= byte);
+        let site = *sites.get(at.checked_sub(1)?)?;
+        let range = crate::idx(site.start)..crate::idx(site.end);
+        (byte < site.end && self.files[file_index].source.get(range) == Some(name)).then_some(site)
     }
 
     /// The hover toolbar can list references for this name.
@@ -388,14 +419,13 @@ impl SymbolIndex {
             SourceAt::String | SourceAt::PlainComment => return Some(Pick::Missing),
             SourceAt::Code | SourceAt::OuterDoc { .. } | SourceAt::InnerDoc => {}
         }
-        let hovered = self.hovered_symbol(path, line, byte_col, name);
-        if type_mention(&file.model, absolute, name) {
-            if hovered.is_some_and(|index| self.symbols.get(index).is_some_and(is_type_symbol)) {
-                return hovered.map(Pick::One);
-            }
-            return Some(self.sole_symbol(name, is_type_symbol));
+        if let Some(site) = self.type_site_at(file_index, absolute, name) {
+            return Some(
+                site.target
+                    .map_or_else(|| self.sole_symbol(name, is_type_symbol), Pick::One),
+            );
         }
-        if let Some(index) = hovered {
+        if let Some(index) = self.hovered_symbol(path, line, byte_col, name) {
             return Some(Pick::One(index));
         }
         if role == NameRole::Field || span_hit(&file.model.field_spans, absolute) {
@@ -450,7 +480,7 @@ impl SymbolIndex {
 }
 
 struct TargetMaps<'a> {
-    qualifiers: HashMap<(&'a str, u32), usize>,
+    enum_targets: HashMap<(&'a str, u32), usize>,
     fields: &'a HashMap<&'a str, usize>,
     consts: &'a HashMap<&'a str, usize>,
     types: &'a HashMap<&'a str, usize>,
@@ -473,7 +503,7 @@ fn site_target(
             None => {}
         }
     }
-    if let Some(target) = maps.qualifiers.get(&(path, site.start)) {
+    if let Some(target) = maps.enum_targets.get(&(path, site.start)) {
         return Some(*target);
     }
     if matches!(site.ref_kind, REF_CALL | REF_VALUE) {
@@ -513,23 +543,11 @@ fn is_const_symbol(symbol: &Symbol) -> bool {
     symbol.kind == "const"
 }
 
-fn is_type_symbol(symbol: &Symbol) -> bool {
+pub(super) fn is_type_symbol(symbol: &Symbol) -> bool {
     matches!(
         symbol.kind.as_str(),
         "struct" | "enum" | "union" | "trait" | "type" | "class" | "interface" | "iface"
     )
-}
-
-fn type_mention(file: &reviewable_model::model::PackedFile, byte: u32, name: &str) -> bool {
-    file.sites.iter().any(|site| {
-        site.ref_kind == REF_TYPE
-            && site.start <= byte
-            && byte < site.end
-            && file
-                .strings
-                .get(crate::idx(site.name))
-                .is_some_and(|text| text == name)
-    })
 }
 
 fn cover(spans: &[&SpanHit], byte: u32) -> Option<Cover> {
