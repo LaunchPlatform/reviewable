@@ -64,7 +64,7 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             if ui
                 .add_sized(
                     [ui.available_width(), 34.],
-                    egui::Button::new(RichText::new("Connect GitHub").strong())
+                    egui::Button::new(icon_label(ui, "github-logo", "Connect GitHub"))
                         .stroke(border)
                         .corner_radius(6.),
                 )
@@ -1104,7 +1104,8 @@ mod tests {
         }
         assert!(rows[0].0.contains(pull));
         assert_eq!(rows[1].0, "Connect GitHub");
-        assert_eq!(rows[3].0, "Connect GitHub");
+        let github = crate::ui::kit::phosphor_icon("github-logo").unwrap().0;
+        assert_eq!(rows[3].0, format!("{github}Connect GitHub"));
         assert!(rows[4].0.contains("Local Git"));
         let last = rows.last().unwrap();
         assert!(last.0.contains(branch) && last.0.contains("Switch to Git view"));
