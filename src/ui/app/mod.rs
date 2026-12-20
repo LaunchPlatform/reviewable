@@ -1117,7 +1117,11 @@ impl super::ReviewApp {
         cmds: &mut Vec<Cmd>,
     ) -> Option<super::IdentHit> {
         let page = self.internal_page();
-        let explain = if page.is_some() {
+        let reviewing_file = matches!(
+            self.tabs.active().view.kind,
+            crate::shell::ViewKind::PullDiff(n) if self.pulls.number() == Some(n)
+        ) && self.pulls.review_document().is_some();
+        let explain = if page.is_some() && !reviewing_file {
             layout::ExplainColumn::Collapsed
         } else {
             self.explain_column()
@@ -1154,20 +1158,22 @@ impl super::ReviewApp {
                 self.global_search.input_focused = focus.search_input_focused;
             });
         }
-        if let Some(page) = page {
-            self.explain_handle_x = None;
+        let (hit, editor_symbol) = if let Some(page) = page {
             let mut content = rects.center;
-            content.set_right(area.right());
-            if !zen_fullscreen {
-                ui.painter().vline(
-                    rects.left.right(),
-                    area.y_range(),
-                    ui.visuals().widgets.noninteractive.bg_stroke,
-                );
-                if let Some(x) =
-                    column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
-                {
-                    self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+            if !reviewing_file {
+                self.explain_handle_x = None;
+                content.set_right(area.right());
+                if !zen_fullscreen {
+                    ui.painter().vline(
+                        rects.left.right(),
+                        area.y_range(),
+                        ui.visuals().widgets.noninteractive.bg_stroke,
+                    );
+                    if let Some(x) =
+                        column_drag(ui, "handle-left", handle_rect(rects.left.right(), area))
+                    {
+                        self.sidebar_width = (x - area.left()).clamp(LEFT_MIN, LEFT_MAX);
+                    }
                 }
             }
             column_ui(ui, content, "col-center", |ui| {
@@ -1176,14 +1182,19 @@ impl super::ReviewApp {
                     events::internal_page(ui, page, self, cmds);
                 });
             });
-            ui.advance_cursor_after_rect(area);
-            return None;
-        }
-        let (hit, editor_symbol) =
-            self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds);
+            if !reviewing_file {
+                ui.advance_cursor_after_rect(area);
+                return None;
+            }
+            (None, None)
+        } else {
+            self.paint_center_column(ui, rects.center, scroll, pulse, open_path, cmds)
+        };
         let mut node_hover = None;
         column_ui(ui, rects.right, "col-explain", |ui| {
-            if self.explain_ui.open {
+            if self.explain_ui.open && reviewing_file {
+                self.pulls.explain(ui, &mut self.explain_ui);
+            } else if self.explain_ui.open {
                 node_hover = events::explain(
                     ui,
                     &mut self.explain_ui,

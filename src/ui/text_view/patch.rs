@@ -1,7 +1,12 @@
-//! Isolated input state for a diff that has no local checkout or symbol index.
+//! Isolated input state for a diff that has no local checkout.
 use super::{
     Center, CenterChrome, CenterPaint, Cmd, CodeState, DiffMode, LineWrap, SplitDividerState,
     paint_document,
+};
+use crate::symbols::SymbolIndex;
+use crate::ui::{
+    CursorInfo,
+    explain::{self, ExplainEvent, ExplainPane},
 };
 use crate::ui::{FileHighlights, ScrollPolicy, ScrollRequest, worker::Worker};
 use std::sync::{
@@ -10,10 +15,20 @@ use std::sync::{
 };
 
 #[derive(Default)]
+pub(super) struct Reviewed {
+    pub(super) current: SymbolIndex,
+    pub(super) before: SymbolIndex,
+    pub(super) old_path: String,
+}
+
+#[derive(Default)]
 pub(in crate::ui) struct PatchState {
     code: CodeState,
     document: Option<u64>,
-    job: Option<Worker<FileHighlights>>,
+    job: Option<Worker<(FileHighlights, Reviewed)>>,
+    reviewed: Reviewed,
+    panes: explain::ExplainPanes,
+    jump: Option<(ExplainPane, u32)>,
     colors: Option<FileHighlights>,
     pub(in crate::ui) split: bool,
     pub(in crate::ui) reveal: bool,
@@ -38,6 +53,9 @@ impl PatchState {
         ui: &mut egui::Ui,
         center: &Center,
         index: Option<usize>,
+        old_path: Option<&str>,
+        base: &str,
+        head: &str,
     ) -> Option<usize> {
         let Center::Diff {
             id,
@@ -55,34 +73,36 @@ impl PatchState {
             ui.weak(crate::diff::empty_diff_message(parsed).unwrap_or_default());
             return None;
         }
-        self.sync_colors(ui.ctx(), *id, path, parsed);
-        let (mode, layout) = if self.split {
-            (DiffMode::Split, crate::diff::DiffLayout::Split)
+        self.sync_document(
+            ui.ctx(),
+            *id,
+            path,
+            old_path.unwrap_or(path),
+            parsed,
+            (base, head),
+        );
+        let jump = self.jump_scroll(parsed, cache);
+        let mode = if self.split {
+            DiffMode::Split
         } else {
-            (DiffMode::Unified, crate::diff::DiffLayout::Unified)
+            DiffMode::Unified
         };
         let mut next_mode = mode;
         let mark = index.and_then(|i| cache.hunk_marks.get(i));
-        let reveal = std::mem::take(&mut self.reveal);
-        let scroll = mark.filter(|_| reveal).map(|m| {
-            ScrollRequest::range(
-                crate::diff::hunk_scroll_row(m, layout),
-                crate::diff::hunk_scroll_end_row(m, layout),
-                ScrollPolicy::Center,
-            )
-        });
+        let scroll = self.hunk_scroll(mark);
         let mut cmds = Vec::new();
         let mut divider = None;
         let mut track = None;
         self.pointer(ui);
-        paint_document(
+        let hit = paint_document(
             ui,
             center,
             self.colors.as_ref(),
+            Some(&self.reviewed),
             CenterPaint {
                 session: None,
                 mode: &mut next_mode,
-                scroll,
+                scroll: jump.or(scroll),
                 pulse: 0.,
                 nav_line_pulse: None,
                 nav_split_focus: None,
@@ -125,6 +145,7 @@ impl PatchState {
                 line_wrap: self.wrap,
             },
         );
+        self.inspect(ui, path, hit);
         self.finish(ui, center, mode, divider, track);
         self.split = next_mode == DiffMode::Split;
         if mode != next_mode {
@@ -137,28 +158,147 @@ impl PatchState {
         })
     }
 
-    fn sync_colors(
+    fn inspect(&mut self, ui: &egui::Ui, path: &str, hit: Option<crate::ui::IdentHit>) {
+        if let Some(hit) = hit
+            && self.job.is_none()
+        {
+            let pane = hit.explain.unwrap_or(ExplainPane::Current);
+            let (symbols, file) = match pane {
+                ExplainPane::Current => (&self.reviewed.current, path),
+                ExplainPane::Before => (&self.reviewed.before, self.reviewed.old_path.as_str()),
+            };
+            let info =
+                CursorInfo::resolve(symbols, &hit.name, file, hit.line, hit.column, hit.role);
+            if hit.jump
+                && let Some(symbol) = &info.best
+            {
+                self.jump = Some((pane, symbol.start_line));
+                ui.ctx().request_repaint();
+            }
+            explain::place_explain_click(&mut self.panes, pane, info);
+        }
+    }
+
+    fn hunk_scroll(&mut self, mark: Option<&crate::diff::HunkMark>) -> Option<ScrollRequest> {
+        let reveal = std::mem::take(&mut self.reveal);
+        let mark = mark.filter(|_| reveal)?;
+        let layout = if self.split {
+            crate::diff::DiffLayout::Split
+        } else {
+            crate::diff::DiffLayout::Unified
+        };
+        Some(ScrollRequest::range(
+            crate::diff::hunk_scroll_row(mark, layout),
+            crate::diff::hunk_scroll_end_row(mark, layout),
+            ScrollPolicy::Center,
+        ))
+    }
+
+    fn jump_scroll(
+        &mut self,
+        parsed: &crate::diff::ParsedDiff,
+        cache: &crate::ui::DiffCache,
+    ) -> Option<ScrollRequest> {
+        let (pane, line) = self.jump.take()?;
+        let side = Some(u8::from(pane == ExplainPane::Current));
+        let find = |mode| super::diff_row_for_side_line(parsed, &cache.unified, line, mode, side);
+        let row = if !self.split
+            && let Some(row) = find(DiffMode::Unified)
+        {
+            row
+        } else {
+            // A removed definition has no row in the unified file.
+            let row = find(DiffMode::Split)?;
+            self.split = true;
+            row
+        };
+        Some(ScrollRequest::range(row, row, ScrollPolicy::Center))
+    }
+
+    pub(in crate::ui) fn explain(
+        &mut self,
+        ui: &mut egui::Ui,
+        center: &Center,
+        state: &mut explain::ExplainUiState,
+    ) {
+        let Center::Diff { path, parsed, .. } = center else {
+            return;
+        };
+        let props = explain::ExplainProps {
+            repo: Some(explain::ExplainRepo {
+                panes: &self.panes,
+                index: &self.reviewed.current,
+                index_ready: self.job.is_none(),
+                before_index: Some(&self.reviewed.before),
+                indexing: self.job.is_some(),
+                diff: Some((path, &parsed.lines)),
+            }),
+            editor_symbol: None,
+        };
+        for event in explain::show(ui, *state, &props).events {
+            if !state.on_event(&event)
+                && let ExplainEvent::OpenSymbol {
+                    pane,
+                    line,
+                    address,
+                    ..
+                } = event
+            {
+                let index = match pane {
+                    ExplainPane::Before => &self.reviewed.before,
+                    ExplainPane::Current => &self.reviewed.current,
+                };
+                if let Some(symbol) = index.symbol_by_address(&address) {
+                    explain::activate_explain_link(
+                        &mut state.expanded,
+                        &mut self.panes,
+                        pane,
+                        CursorInfo {
+                            query: symbol.name.clone(),
+                            from_file: symbol.path.clone(),
+                            best: Some(symbol.clone()),
+                            alternatives: Vec::new(),
+                            enclosing: None,
+                            pending_index: false,
+                        },
+                    );
+                    self.jump = Some((pane, line));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+    }
+
+    fn sync_document(
         &mut self,
         ctx: &egui::Context,
         id: u64,
         path: &str,
+        old_path: &str,
         parsed: &Arc<crate::diff::ParsedDiff>,
+        revisions: (&str, &str),
     ) {
         if self.document != Some(id) {
             self.document = Some(id);
             self.colors = None;
+            self.reviewed = Reviewed::default();
+            self.panes = explain::ExplainPanes::default();
+            self.jump = None;
             self.job = None;
-            if crate::highlight::can_highlight(path) {
+            if crate::highlight::can_highlight(path) || crate::highlight::can_highlight(old_path) {
+                let (base, head) = (revisions.0.to_owned(), revisions.1.to_owned());
+                let old_path = old_path.to_owned();
                 let parsed = Arc::clone(parsed);
                 let path = path.to_owned();
-                self.job = Worker::start("patch-colors", ctx.clone(), move |cancel| {
-                    patch_colors(path, &parsed, cancel)
+                self.job = Worker::start("review-document", ctx.clone(), move |cancel| {
+                    review_document(path, old_path, &base, &head, &parsed, cancel)
                 })
                 .ok();
             }
         }
-        if let Some(Ok(colors)) = Worker::poll(&mut self.job) {
+        if let Some(Ok((colors, reviewed))) = Worker::poll(&mut self.job) {
             self.colors = Some(colors);
+            self.reviewed = reviewed;
         }
     }
 
@@ -230,18 +370,21 @@ impl PatchState {
 
 // Use only the supplied fragments. Padding up to a remote hunk's line number
 // could allocate an entire file for a two-line patch.
-fn patch_colors(
+fn review_document(
     path: String,
+    old_path: String,
+    base: &str,
+    head: &str,
     parsed: &crate::diff::ParsedDiff,
     cancel: &AtomicBool,
-) -> FileHighlights {
-    let side = |old: bool| {
+) -> (FileHighlights, Reviewed) {
+    let side = |old: bool, path: &str, index: &mut SymbolIndex| {
         let mut source = String::new();
         let mut numbers: Vec<u32> = Vec::new();
         let mut lines = Vec::new();
         // A missing region may close a comment or string opened in an earlier hunk.
-        let mut flush = |source: &mut String| {
-            let fragment = crate::highlight::highlight_source(&path, source)?;
+        let flush = |source: &mut String, lines: &mut Vec<_>| {
+            let fragment = crate::highlight::highlight_source(path, source)?;
             lines.extend(fragment.lines);
             source.clear();
             Some(())
@@ -255,7 +398,7 @@ fn patch_colors(
                     .last()
                     .is_some_and(|n| n.checked_add(1) != Some(number))
                 {
-                    flush(&mut source)?;
+                    flush(&mut source, &mut lines)?;
                 }
                 numbers.push(number);
                 source.push_str(&line.text);
@@ -265,24 +408,41 @@ fn patch_colors(
         if source.is_empty() || cancel.load(Ordering::Relaxed) {
             return None;
         }
-        flush(&mut source)?;
+        // Only a full, contiguous side has source coordinates suitable for Explain.
+        if numbers.first() == Some(&1) && lines.is_empty() {
+            *index =
+                SymbolIndex::reviewed_file(path, &source, if old { base } else { head }, cancel);
+        }
+        flush(&mut source, &mut lines)?;
         Some(Arc::new(crate::highlight::Highlighted {
             lines,
             source_lines: Some(numbers),
         }))
     };
-    FileHighlights {
-        new_side: side(false),
-        old_side: side(true),
+    let mut reviewed = Reviewed {
+        old_path,
+        ..Default::default()
+    };
+    let colors = FileHighlights {
+        new_side: side(false, &path, &mut reviewed.current),
+        old_side: side(true, &reviewed.old_path, &mut reviewed.before),
         path,
-    }
+    };
+    (colors, reviewed)
 }
 
 #[test]
 fn remote_patch_colors_use_original_numbers_on_both_sides() {
     let parsed =
         crate::diff::parse_unified("@@ -200000,1 +300000,1 @@\n-fn before() {}\n+fn after() {}");
-    let colors = patch_colors("code.rs".into(), &parsed, &AtomicBool::new(false));
+    let (colors, _) = review_document(
+        "code.rs".into(),
+        "code.rs".into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
     for (side, n) in [(colors.old_side, 200_000), (colors.new_side, 300_000)] {
         assert_eq!(side.as_ref().unwrap().lines.len(), 1);
         assert!(
@@ -292,4 +452,69 @@ fn remote_patch_colors_use_original_numbers_on_both_sides() {
         );
         assert_eq!(super::line_tokens(side.as_deref(), Some(1)), []);
     }
+}
+
+#[test]
+fn pr_explain_inspects_both_sides_of_a_renamed_file() {
+    let ctx = egui::Context::default();
+    let parsed = crate::diff::parse_unified("@@ -1 +1 @@\n-fn earlier() {}\n+fn later() {}");
+    let (colors, reviewed) = review_document(
+        "current.rs".into(),
+        "original.rs".into(),
+        "abc",
+        "def",
+        &parsed,
+        &AtomicBool::new(false),
+    );
+    let center = Center::diff("current.rs".into(), parsed, crate::ui::DiffOrigin::GitHub);
+    let mut viewer = PatchState {
+        split: true,
+        document: Some(center.id()),
+        reviewed,
+        colors: Some(colors),
+        ..Default::default()
+    };
+    let frame = |viewer: &mut PatchState, events| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 600.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                viewer.show(ui, &center, Some(0), Some("original.rs"), "abc", "def");
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    frame(&mut viewer, vec![]);
+    for side in [0, 1] {
+        let row = viewer
+            .code
+            .geoms
+            .iter()
+            .find(|g| g.side == side && g.line_no == Some(1))
+            .unwrap();
+        let pos = row.origin + egui::vec2(36., 6.);
+        frame(&mut viewer, vec![egui::Event::PointerMoved(pos)]);
+    }
+    viewer.split = false;
+    viewer.jump = Some((ExplainPane::Before, 1));
+    frame(&mut viewer, vec![]);
+    assert!(viewer.split, "a deleted line requires the before pane");
+    let before = viewer.panes.before.as_ref().unwrap().best.as_ref().unwrap();
+    let current = viewer
+        .panes
+        .current
+        .as_ref()
+        .unwrap()
+        .best
+        .as_ref()
+        .unwrap();
+    assert_eq!((&*before.name, &*before.path), ("earlier", "original.rs"));
+    assert_eq!((&*current.name, &*current.path), ("later", "current.rs"));
 }

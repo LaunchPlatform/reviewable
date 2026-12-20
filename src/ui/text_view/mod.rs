@@ -425,7 +425,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
         clear_closed_center(ui, view.code);
         return None;
     };
-    paint_document(ui, &session.center, session.highlights.as_ref(), view)
+    paint_document(ui, &session.center, session.highlights.as_ref(), None, view)
 }
 
 // A remote patch has a normal diff document, but no local indexes or notes.
@@ -433,6 +433,7 @@ fn paint_document(
     ui: &mut egui::Ui,
     center: &Center,
     highlights: Option<&FileHighlights>,
+    reviewed: Option<&patch::Reviewed>,
     view: CenterPaint<'_>,
 ) -> Option<IdentHit> {
     let nav_hunk = view.focused_hunk(center);
@@ -474,9 +475,15 @@ fn paint_document(
         pointer: pointer_frame(ui.ctx()),
         line: session.and_then(|s| s.highlight_line),
         line_side: session.and_then(|s| s.highlight_side),
-        index: session.and_then(|s| s.index_for(super::explain::ExplainPane::Current)),
-        before_index: session.and_then(|s| s.index_for(super::explain::ExplainPane::Before)),
-        before_path: session.and_then(before_path),
+        index: session
+            .and_then(|s| s.index_for(super::explain::ExplainPane::Current))
+            .or_else(|| reviewed.map(|r| &r.current)),
+        before_index: session
+            .and_then(|s| s.index_for(super::explain::ExplainPane::Before))
+            .or_else(|| reviewed.map(|r| &r.before)),
+        before_path: session
+            .and_then(before_path)
+            .or_else(|| reviewed.map(|r| r.old_path.as_str())),
         pulse: view.pulse,
         nav_line_pulse: view.nav_line_pulse,
         nav_split_focus: view.nav_split_focus,

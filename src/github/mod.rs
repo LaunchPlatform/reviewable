@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+pub(crate) const API_ORIGIN: &str = "https://api.github.com";
+
 const CLIENT_ID: &str = match option_env!("REVIEWABLE_GITHUB_CLIENT_ID") {
     Some(id) => id,
     None => "Iv23lij7TgUth01kCtr0",

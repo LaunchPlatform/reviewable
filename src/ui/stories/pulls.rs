@@ -12,6 +12,11 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Checking GitHub access",
+            make: || Box::new(Fixture(State::default(), Layout::Workspace)),
+        },
+        Story {
+            group: "Pull requests",
             name: "Select repository",
             make: || Box::new(Fixture(State::missing_access(), Layout::Workspace)),
         },

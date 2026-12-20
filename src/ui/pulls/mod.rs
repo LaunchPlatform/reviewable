@@ -270,6 +270,22 @@ impl State {
         }
     }
 
+    pub(super) fn review_document(&self) -> Option<&Center> {
+        if self.visit.pending.is_some() {
+            return None;
+        }
+        self.changes()?
+            .patches
+            .get(self.file?)
+            .filter(|c| matches!(c, Center::Diff { .. }))
+    }
+
+    pub(super) fn explain(&self, ui: &mut egui::Ui, state: &mut super::explain::ExplainUiState) {
+        if let Some(center) = self.review_document() {
+            self.viewer.borrow_mut().explain(ui, center, state);
+        }
+    }
+
     fn select_file(&mut self, i: usize) {
         self.visit.requested_hunk = None;
         self.document = document::Load::default();
@@ -1178,6 +1194,36 @@ mod tests {
             assert_eq!(app.pulls.file, file);
             assert!(app.pulls.pending_review.is_none());
         }
+    }
+
+    #[test]
+    fn pr_file_shows_explain_column() {
+        use crate::ui::{Cmd, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.pulls.generation = 1;
+        app.apply(Cmd::PullRequest(Event::File(1)));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| app.paint_ui(ui),
+        )
+        .textures_delta
+        .clear();
+        assert!(app.explain_handle_x.is_some());
     }
 
     #[test]

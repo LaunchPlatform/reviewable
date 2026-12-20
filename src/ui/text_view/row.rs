@@ -447,9 +447,6 @@ fn inspect_span_ident(
     env: &mut PaintEnv<'_>,
     saw_secondary_ident: &mut bool,
 ) -> Option<IdentHit> {
-    if env.chrome == super::CenterChrome::Patch {
-        return None;
-    }
     let pos = pointer?;
     if !ctx.span_rect.contains(pos) || pos.x < ctx.text_pos.x {
         return None;
@@ -512,7 +509,7 @@ fn inspect_span_ident(
     };
     let activation = span_activation(env.pointer, definition);
     let column = span.nav_line.map(|_| byte);
-    if response.secondary_clicked() {
+    if response.secondary_clicked() && env.chrome != super::CenterChrome::Patch {
         env.code.menu_ident = Some(MenuIdent {
             view_key: env.code.view_key.clone(),
             name: name.clone(),

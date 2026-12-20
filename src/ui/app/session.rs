@@ -1747,28 +1747,7 @@ impl crate::ui::ReviewApp {
             return empty_cursor(name, file, IndexStatus::Pending);
         };
         let file = session.source_path(pane, file);
-        let resolved = index.resolve_at_column(name, file, line, column, role);
-        let (best, alternatives) = match resolved {
-            Some(item) if item.unique => (
-                Some(item.best.clone()),
-                item.alternatives.into_iter().cloned().collect(),
-            ),
-            Some(item) => {
-                let mut all = vec![item.best.clone()];
-                all.extend(item.alternatives.into_iter().cloned());
-                (None, all)
-            }
-            None => (None, Vec::new()),
-        };
-        let enclosing = line.and_then(|line| index.enclosing_function(file, line).cloned());
-        CursorInfo {
-            query: name.to_owned(),
-            best,
-            alternatives,
-            enclosing,
-            from_file: file.to_owned(),
-            pending_index: false,
-        }
+        CursorInfo::resolve(index, name, file, line, column, role)
     }
 
     pub(super) fn cursor_pinned(
@@ -1802,6 +1781,39 @@ impl crate::ui::ReviewApp {
     }
 }
 
+impl CursorInfo {
+    pub(in crate::ui) fn resolve(
+        index: &crate::symbols::SymbolIndex,
+        name: &str,
+        file: &str,
+        line: Option<u32>,
+        column: Option<u32>,
+        role: NameRole,
+    ) -> Self {
+        let resolved = index.resolve_at_column(name, file, line, column, role);
+        let (best, alternatives) = match resolved {
+            Some(item) if item.unique => (
+                Some(item.best.clone()),
+                item.alternatives.into_iter().cloned().collect(),
+            ),
+            Some(item) => {
+                let mut all = vec![item.best.clone()];
+                all.extend(item.alternatives.into_iter().cloned());
+                (None, all)
+            }
+            None => (None, Vec::new()),
+        };
+        let enclosing = line.and_then(|line| index.enclosing_function(file, line).cloned());
+        Self {
+            query: name.to_owned(),
+            best,
+            alternatives,
+            enclosing,
+            from_file: file.to_owned(),
+            pending_index: false,
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use std::fs;

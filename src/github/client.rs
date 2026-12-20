@@ -1,5 +1,5 @@
 //! Only these two GitHub hosts receive credentials. Never follow redirects.
-use super::{Error, Result};
+use super::{API_ORIGIN, Error, Result};
 use serde::de::DeserializeOwned;
 use std::time::Duration;
 
@@ -49,7 +49,7 @@ impl Transport for Client {
     fn get<T: DeserializeOwned>(&self, path: &str, token: &str) -> Result<T> {
         decode(
             self.0
-                .get(format!("https://api.github.com{path}"))
+                .get(format!("{API_ORIGIN}{path}"))
                 .header("Accept", "application/vnd.github+json")
                 .header("Authorization", format!("Bearer {token}"))
                 .call(),
@@ -96,7 +96,12 @@ impl Repositories {
         }
         let auth = format!("Bearer {}", self.token);
         let agent = &self.client.0;
-        let base = format!("https://api.github.com/repos/{repo}");
+        let base = format!("{API_ORIGIN}/repos/{repo}");
+        let graphql = || {
+            agent
+                .post(format!("{API_ORIGIN}/graphql"))
+                .header("Authorization", &auth)
+        };
         let response = match operation {
             Operation::Sources(before, after) => {
                 let (owner, name) = repo.split_once('/').ok_or(Error::Invalid)?;
@@ -106,15 +111,12 @@ impl Repositories {
                         after:object(expression:$after) @include(if:$new) { ... on Blob { text isBinary isTruncated } }
                     }
                 }";
-                agent
-                    .post("https://api.github.com/graphql")
-                    .header("Authorization", auth)
-                    .send_json(serde_json::json!({
-                        "query": query,
-                        "variables": {"owner":owner,"name":name,
-                            "before":before.unwrap_or_default(),"after":after.unwrap_or_default(),
-                            "old":before.is_some(),"new":after.is_some()}
-                    }))
+                graphql().send_json(serde_json::json!({
+                    "query": query,
+                    "variables": {"owner":owner,"name":name,
+                        "before":before.unwrap_or_default(),"after":after.unwrap_or_default(),
+                        "old":before.is_some(),"new":after.is_some()}
+                }))
             }
             Operation::Graph(query, number) => {
                 let (owner, name) = repo.split_once('/').ok_or(Error::Invalid)?;
@@ -122,10 +124,7 @@ impl Repositories {
                     "query": query,
                     "variables": {"owner":owner,"name":name,"number":number}
                 });
-                agent
-                    .post("https://api.github.com/graphql")
-                    .header("Authorization", auth)
-                    .send_json(payload)
+                graphql().send_json(payload)
             }
             Operation::Files(path, page) => agent
                 .get(format!("{base}/{path}?per_page=100&page={page}"))

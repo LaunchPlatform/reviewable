@@ -557,7 +557,14 @@ mod tests {
         req: ureq::http::Request<ureq::SendBody<'_>>,
     ) -> ureq::http::Response<ureq::Body> {
         use serde_json::{Value, json};
-        assert_eq!(req.uri().host(), Some("api.github.com"));
+        assert_eq!(
+            format!(
+                "{}://{}",
+                req.uri().scheme_str().unwrap(),
+                req.uri().authority().unwrap()
+            ),
+            crate::github::API_ORIGIN
+        );
         assert_eq!(req.headers()["Authorization"], "Bearer fixture");
         let (parts, body) = req.into_parts();
         let mut response = ureq::http::Response::builder();
@@ -601,13 +608,18 @@ mod tests {
             }
             ("GET", "/repos/org/main/compare/abc...def") => {
                 assert_eq!(parts.uri.query(), Some("per_page=100&page=1"));
-                response = response.header("Link", "<https://api.github.com/next>; rel=\"next\"");
+                response = response.header(
+                    "Link",
+                    format!("<{}/next>; rel=\"next\"", crate::github::API_ORIGIN),
+                );
                 json!({"merge_base_commit":{"sha":"merge"},"files":[{"filename":"changed.rs","previous_filename":"old.rs","status":"renamed","patch":"@@ -3 +3 @@\n-before\n+after"}]})
             }
             ("GET", "/repos/org/main/pulls/7/files") => {
                 if parts.uri.query() == Some("per_page=100&page=1") {
-                    response =
-                        response.header("Link", "<https://api.github.com/next>; rel=\"next\"");
+                    response = response.header(
+                        "Link",
+                        format!("<{}/next>; rel=\"next\"", crate::github::API_ORIGIN),
+                    );
                     json!([{"filename":"one"}])
                 } else {
                     assert_eq!(parts.uri.query(), Some("per_page=100&page=2"));

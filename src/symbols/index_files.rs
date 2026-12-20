@@ -119,6 +119,22 @@ where
     )
 }
 
+/// Build a syntax snapshot from a reviewed blob without accessing a checkout.
+pub(super) fn single_file(path: &str, source: &str, cancel: &AtomicBool) -> Option<SnapshotIndex> {
+    if u64::try_from(source.len()).ok()? > MAX_FILE_BYTES || for_path(Path::new(path)).is_none() {
+        return None;
+    }
+    index_files(
+        vec![path.to_owned()],
+        |_| Some(source.to_owned()),
+        ObjectHash::Sha1,
+        None,
+        &mut SharedFiles::new(),
+        cancel,
+        &mut |_| {},
+    )
+}
+
 fn index_files(
     paths: Vec<String>,
     read: impl Fn(&str) -> Option<String>,

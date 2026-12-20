@@ -3,7 +3,18 @@ use crate::ui::sidebar::{self, SideTab, SidebarEvent};
 use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
 
-fn prompt(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+fn loading(ui: &mut Ui, state: &State) {
+    let size = ui.text_style_height(&egui::TextStyle::Body);
+    ui.add_space(((ui.available_height() - size) * 0.5).max(0.));
+    ui.vertical_centered(|ui| {
+        ui.weak("Checking GitHub access…");
+        if state.progress_visible() {
+            crate::ui::progress::paint_spinner(ui, size);
+        }
+    });
+}
+
+fn prompt(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
     let height = ui.available_height();
     ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -12,7 +23,7 @@ fn prompt(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
             // would also replay input handling in the adjacent diff viewer.
             let content = |ui: &mut Ui| {
                 ui.set_max_width((ui.available_width() - 32.).clamp(120., 360.));
-                prompt_body(ui, s)
+                prompt_body(ui, error)
             };
             let mut measure =
                 ui.new_child(egui::UiBuilder::new().id_salt("measure-prompt").invisible());
@@ -23,7 +34,7 @@ fn prompt(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
         .inner
 }
 
-fn prompt_heading(ui: &mut Ui, s: &State) {
+fn prompt_heading(ui: &mut Ui, error: &Failure) {
     // Seti's circular GitHub mark occupies about 62% of its em square.
     let family = egui::FontFamily::Name(crate::ui::file_icons::SETI_FAMILY.into());
     ui.label(
@@ -33,18 +44,18 @@ fn prompt_heading(ui: &mut Ui, s: &State) {
             .color(ui.visuals().strong_text_color()),
     );
     ui.add_space(9.);
-    let title = match &s.error {
-        Some(Failure::SignIn) => "Connect GitHub",
-        Some(Failure::Access(_)) => "Select this repository",
+    let title = match error {
+        Failure::SignIn => "Connect GitHub",
+        Failure::Access(_) => "Select this repository",
         _ => "PRs",
     };
     ui.label(RichText::new(title).heading().strong());
     ui.add_space(8.);
 }
 
-fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
+fn prompt_body(ui: &mut Ui, error: &Failure) -> Option<SidebarEvent> {
     let mut event = None;
-    let sign_in = matches!(s.error, Some(Failure::SignIn));
+    let sign_in = matches!(error, Failure::SignIn);
     let line_height = egui::TextStyle::Body.resolve(ui.style()).size * 1.5;
     let border = ui.visuals().widgets.noninteractive.bg_stroke;
     let muted = ui
@@ -53,12 +64,12 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
         .lerp_to_gamma(ui.visuals().strong_text_color(), 0.4);
     ui.spacing_mut().item_spacing.y = 5.;
     ui.spacing_mut().button_padding = egui::vec2(8., 6.);
-    prompt_heading(ui, s);
-    match &s.error {
-        Some(Failure::NoRemote) => {
+    prompt_heading(ui, error);
+    match error {
+        Failure::NoRemote => {
             ui.label("No GitHub remote found. Add a github.com remote and refresh.");
         }
-        Some(Failure::SignIn) => {
+        Failure::SignIn => {
             ui.label(RichText::new("Connect your account to review pull requests, checks and comments in Reviewable.").color(muted).line_height(Some(line_height)));
             ui.add_space(14.);
             if ui
@@ -73,7 +84,7 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
                 event = Some(SidebarEvent::PullRequest(Event::Connect));
             }
         }
-        Some(Failure::Access(name)) => {
+        Failure::Access(name) => {
             ui.colored_label(
                 muted,
                 format!("Select {name} in your GitHub App installation to review pull requests."),
@@ -83,14 +94,11 @@ fn prompt_body(ui: &mut Ui, s: &State) -> Option<SidebarEvent> {
                 event = Some(SidebarEvent::PullRequest(Event::Connect));
             }
         }
-        Some(Failure::Message(msg)) => {
+        Failure::Message(msg) => {
             ui.label(msg);
         }
-        None => {
-            ui.weak("Checking GitHub access…");
-        }
     }
-    if s.error.is_some() && !sign_in && s.worker.is_none() && ui.button("Refresh").clicked() {
+    if !sign_in && ui.button("Refresh").clicked() {
         event = Some(SidebarEvent::PullRequest(Event::Refresh));
     }
     ui.add_space(18.);
@@ -369,7 +377,13 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
 
 pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<SidebarEvent> {
     if s.unavailable() {
-        return prompt(ui, s);
+        if let Some(error) = &s.error
+            && !s.loading_list()
+        {
+            return prompt(ui, error);
+        }
+        loading(ui, s);
+        return None;
     }
     let area = ui.available_rect_before_wrap();
     let [upper, divider, lower] = commits::split_rects(area, ratio);
@@ -1017,7 +1031,14 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             .hunk
             .and_then(|h| changes.hunks.get(h))
             .map(|&(_, index)| index);
-        if let Some(target) = s.viewer.borrow_mut().show(ui, center, local) {
+        if let Some(target) = s.viewer.borrow_mut().show(
+            ui,
+            center,
+            local,
+            changes.files[i].old_path.as_deref(),
+            &changes.revisions.base,
+            &changes.revisions.head,
+        ) {
             let start = changes.hunks.partition_point(|&(file, _)| file < i);
             event = Some(Event::Hunk(start + target));
         }
@@ -1168,7 +1189,7 @@ mod tests {
             column(ui, &State::default(), 0.5);
         });
         assert!(rows.iter().any(|s| s.contains("Checking GitHub access")));
-        assert!(!rows.iter().any(|s| s.contains("Connect GitHub")));
+        assert_eq!(rows, ["Checking GitHub access…"]);
     }
 
     #[test]
