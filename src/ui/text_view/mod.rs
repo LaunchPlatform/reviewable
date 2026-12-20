@@ -406,12 +406,14 @@ fn clear_row_geometry(code: &mut CodeState) {
     code.viewport = None;
 }
 
-impl<'a> CenterPaint<'a> {
-    fn focused_hunk(&self) -> Option<&'a crate::diff::HunkMark> {
-        if self.zen_level != Some(super::nav::NavLevel::Hunk) {
+impl CenterPaint<'_> {
+    fn focused_hunk<'a>(&self, center: &'a Center) -> Option<&'a crate::diff::HunkMark> {
+        if self.zen_level != Some(super::nav::NavLevel::Hunk)
+            && !(self.chrome == CenterChrome::Patch && self.hunk_index.is_some())
+        {
             return None;
         }
-        let Center::Diff { cache, .. } = &self.session?.center else {
+        let Center::Diff { cache, .. } = center else {
             return None;
         };
         let index = cache.active_hunk_index(self.hunk_index, self.hunk_at)?;
@@ -429,7 +431,7 @@ pub(super) fn paint_center(ui: &mut egui::Ui, view: CenterPaint<'_>) -> Option<I
 
 // A remote patch has a normal diff document, but no local indexes, notes or highlights.
 fn paint_document(ui: &mut egui::Ui, center: &Center, view: CenterPaint<'_>) -> Option<IdentHit> {
-    let nav_hunk = view.focused_hunk();
+    let nav_hunk = view.focused_hunk(center);
     let CenterPaint {
         session,
         code,

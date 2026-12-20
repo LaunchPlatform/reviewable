@@ -195,7 +195,7 @@ impl Account {
             session.tokens.refresh_in(),
         ));
         let access = installations::list(api, token, cancel)?;
-        let repos = Repositories::new(token, &access);
+        let repos = Repositories::new(session.user.id, token, &access);
         send(Update::Access(access, std::sync::Arc::new(repos)));
         Ok(())
     }

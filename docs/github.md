@@ -46,4 +46,6 @@ Repeat on Windows, macOS, and Linux with a test account. Start signed out, cance
 
 Existing installations must approve increased permissions. Reading PRs and individual commits requires **Pull requests** and **Contents** read access. The overview uses **Checks** and **Commit statuses** to display results. Posting conversation comments requires **Pull requests** write access. Confirmed merges require **Contents** write access and remain subject to the user's permissions and repository rules. Reviewable rechecks the target branch, draft status and head SHA before requesting a merge. It submits the reviewed head SHA so GitHub can reject a merge if the branch has advanced. See [GitHub App permissions](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps).
 
-The list shows up to 100 open PRs and 100 commits per PR. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts.
+The list shows up to 100 open PRs and 100 commits per PR. The overview loads up to 100 entries each for comments, latest reviews, labels and check contexts. GitHub returns at most 300 files for a commit comparison.
+
+Reviewable keeps the active PR and up to six recently viewed PRs in memory. Reopening a PR refreshes its details in the background and reuses the patch when both base and head revisions match. Refreshing the PR list clears the cache.

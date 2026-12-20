@@ -22,6 +22,19 @@ pub(super) fn stories() -> Vec<Story> {
         },
         Story {
             group: "Pull requests",
+            name: "Commit range",
+            make: || {
+                use crate::ui::commits::CommitClick;
+                let mut state = State::sample();
+                let ctx = egui::Context::default();
+                state.preview(Event::Expand(248), &ctx);
+                state.preview(Event::Commit(0, 0, CommitClick::Single), &ctx);
+                state.preview(Event::Commit(0, 2, CommitClick::RangeCompare), &ctx);
+                Box::new(Fixture(state, Layout::Workspace))
+            },
+        },
+        Story {
+            group: "Pull requests",
             name: "Changed file diff",
             make: || {
                 let mut state = State::sample();

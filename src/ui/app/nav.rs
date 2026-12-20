@@ -1161,17 +1161,11 @@ impl crate::ui::ReviewApp {
             found
         });
         if self.pull_navigation() {
-            for cmd in captured {
-                match cmd {
-                    Cmd::NavKey(key) => {
-                        if let Some(event) = self.pulls.zen(key) {
-                            cmds.push(Cmd::PullRequest(event));
-                        }
-                    }
-                    Cmd::ToggleZenFullscreen => cmds.push(Cmd::ToggleZenFullscreen),
-                    _ => {}
-                }
-            }
+            cmds.extend(
+                captured
+                    .into_iter()
+                    .filter(|cmd| matches!(cmd, Cmd::NavKey(_) | Cmd::ToggleZenFullscreen)),
+            );
         } else {
             cmds.extend(captured);
         }
@@ -1268,6 +1262,13 @@ impl crate::ui::ReviewApp {
     }
 
     pub(super) fn apply_nav_key(&mut self, key: NavKey, now: f64) {
+        if self.pull_navigation() {
+            self.nav.reveal_at(now);
+            if let Some(event) = self.pulls.zen(key) {
+                self.apply(Cmd::PullRequest(event));
+            }
+            return;
+        }
         let Some(snap) = OwnedNavSnapshot::from_app(self) else {
             return;
         };
@@ -1367,15 +1368,22 @@ impl crate::ui::ReviewApp {
         anchor: egui::Rect,
         cmds: &mut Vec<Cmd>,
     ) {
-        if self.internal_page().is_some()
+        if (self.internal_page().is_some() && !self.pull_navigation())
             || !zen_map_allowed(self.nav_mode, self.preferences.zen_hud())
         {
             return;
         }
+        let now = ui.ctx().input(|input| input.time);
         if self.pull_navigation() {
+            if let Some(model) = self.pulls.map(anchor, self.nav.opacity(now)) {
+                let hovered = super::events::show_nav_map(ui, &model, cmds);
+                self.nav.set_hover(hovered, now);
+            }
+            if self.nav.needs_repaint(now) {
+                ui.ctx().request_repaint();
+            }
             return;
         }
-        let now = ui.ctx().input(|input| input.time);
         if let Some((_, shown_at)) = &self.nav_notice
             && now - *shown_at > NOTICE_SECS
         {

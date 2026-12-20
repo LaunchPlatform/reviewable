@@ -1631,16 +1631,8 @@ impl super::ReviewApp {
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {
                 self.pulls
                     .restore(self.tabs.active().id, n, ctx, &session.root);
-            } else if self.pulls.visible()
-                && !self.tabs.tabs().iter().any(|tab| {
-                    matches!(
-                        tab.view.kind,
-                        crate::shell::ViewKind::Internal(crate::shell::InternalPage::PullRequest(
-                            _
-                        ))
-                    )
-                })
-            {
+            } else if self.pulls.visible() {
+                // Preserve tab positions, but never route Zen keys to a hidden patch.
                 self.pulls
                     .handle(super::pulls::Event::Close, ctx, &session.root);
             }
@@ -1770,9 +1762,7 @@ impl super::ReviewApp {
         {
             self.nav.clear_visual_lines();
         }
-        if self.internal_page().is_none() {
-            self.paint_nav_map(ui, area, &mut cmds);
-        }
+        self.paint_nav_map(ui, area, &mut cmds);
         self.paint_command_panel(ui, &mut cmds);
         self.apply_frame_commands(ui, cmds);
         self.schedule_pending_progress_repaints(ui.ctx());

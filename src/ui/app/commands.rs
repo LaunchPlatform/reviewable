@@ -233,9 +233,11 @@ impl crate::ui::ReviewApp {
         }
         let target = match event {
             Event::OpenTab(_) => Some(TabTarget::NewTab),
-            Event::Open(_) | Event::Commit(..) | Event::Step(_) | Event::File(_) => {
-                Some(TabTarget::Current)
-            }
+            Event::Open(_)
+            | Event::Tab(_)
+            | Event::Commit(..)
+            | Event::Step(_)
+            | Event::File(_) => Some(TabTarget::Current),
             _ => None,
         };
         if let (Some(ctx), Some(session)) = (self.repaint_ctx.get(), &self.session) {

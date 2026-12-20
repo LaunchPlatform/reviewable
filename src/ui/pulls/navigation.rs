@@ -1,0 +1,167 @@
+//! The PR and commit lists share a Zen level. Opening either leads to its changes.
+use super::{CommitClick, Event, Failure, NavKey, State, Tab};
+use crate::ui::nav::{NavMapModel, NavNodeLabel, StackedViewTab, ViewStack};
+
+impl State {
+    pub(in crate::ui) fn zen(&self, key: NavKey) -> Option<Event> {
+        use NavKey::{Bottom, Enter, Escape, H, J, K, L, ShiftTab, Top, V};
+        if self.unavailable() {
+            return (key == Enter).then_some(
+                if matches!(self.error, Some(Failure::SignIn | Failure::Access(_))) {
+                    Event::Connect
+                } else {
+                    Event::Refresh
+                },
+            );
+        }
+        if self.file.is_some() {
+            return match key {
+                J | K => Some(Event::Step(key)),
+                H | Escape => Some(Event::Tab(self.tab)),
+                NavKey::Tab | ShiftTab => Some(Event::Layout),
+                _ => None,
+            };
+        }
+        if matches!(key, NavKey::Tab | ShiftTab) && !self.list.is_empty() {
+            return Some(Event::Tab(if self.tab == Tab::Overview {
+                Tab::Commits
+            } else {
+                Tab::Overview
+            }));
+        }
+        if self.tab == Tab::Commits && self.visible() {
+            let len = self.current()?.commits.len();
+            return match key {
+                H | Escape if self.anchor.is_some() => Some(Event::Anchor),
+                H | Escape => Some(Event::Tab(Tab::Overview)),
+                V if len > 0 => Some(Event::Anchor),
+                L | Enter if self.cursor < len => Some(Event::Commit(
+                    self.selected?,
+                    self.cursor,
+                    if self.anchor.is_some() {
+                        CommitClick::RangeCompare
+                    } else {
+                        CommitClick::Single
+                    },
+                )),
+                _ => move_index(key, Some(self.cursor), len).map(Event::Cursor),
+            };
+        }
+        match key {
+            L | Enter if self.visible() => Some(Event::Step(J)),
+            L | Enter if !self.list.is_empty() => Some(Event::Open(0)),
+            J | K | Top | Bottom => {
+                move_index(key, self.selected, self.list.len()).map(Event::Open)
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::ui) fn map(
+        &self,
+        anchor: egui::Rect,
+        opacity: f32,
+    ) -> Option<NavMapModel<'static>> {
+        if opacity <= 0. || self.list.is_empty() {
+            return None;
+        }
+        let p = self.list.get(self.selected.unwrap_or(0))?;
+        let pr = || format!("#{} {}", p.number, p.title);
+        let in_diff = self.file.is_some();
+        let commits = self.tab == Tab::Commits;
+        let (title, other, index, count) = if in_diff {
+            let split = self.viewer.borrow().split;
+            (
+                if split {
+                    "Hunks · Split"
+                } else {
+                    "Hunks · Unified"
+                },
+                if split { "Unified" } else { "Split" },
+                self.hunk.unwrap_or(0),
+                self.changes()?.hunks.len(),
+            )
+        } else if commits {
+            ("Commits", "PRs", self.cursor, p.commits.len())
+        } else {
+            (
+                "PRs",
+                "Commits",
+                self.selected.unwrap_or(0),
+                self.list.len(),
+            )
+        };
+        let row = |i: usize, key| {
+            let text = if in_diff {
+                let changes = self.changes()?;
+                let &(file, h) = changes.hunks.get(i)?;
+                format!("{} · hunk {}", changes.files[file].path, h + 1)
+            } else if commits {
+                let (id, subject) = p.commits.get(i)?;
+                format!("{}  {subject}", crate::git::short_oid(id))
+            } else {
+                let item = self.list.get(i)?;
+                format!("#{} {}", item.number, item.title)
+            };
+            Some(node(text, key))
+        };
+        let above = (1..=3)
+            .rev()
+            .filter_map(|n| row(index.checked_sub(n)?, Some(NavKey::K)))
+            .collect();
+        let below = (1..=3)
+            .filter_map(|n| row(index + n, Some(NavKey::J)))
+            .collect();
+        Some(NavMapModel {
+            anchor,
+            opacity,
+            ancestors: if in_diff || commits {
+                vec![node(pr(), Some(NavKey::H))]
+            } else {
+                vec![]
+            },
+            siblings_above: above,
+            siblings_below: below,
+            current: row(index, None).unwrap_or_else(|| node(format!("No {title}"), None)),
+            child: (!in_diff && count > 0).then(|| node("Changes".into(), Some(NavKey::L))),
+            view_stack: Some(ViewStack {
+                current: title.into(),
+                context: Some(self.repo.clone()),
+                behind: vec![StackedViewTab {
+                    label: other.into(),
+                    key: NavKey::Tab,
+                }],
+            }),
+            extra_hint: (commits && !in_diff).then(|| (NavKey::V, "Range".into())),
+            visual_banner: self
+                .anchor
+                .and_then(|i| p.commits.get(i))
+                .map(|(oid, _)| format!("Range from {}", crate::git::short_oid(oid))),
+            wheel_boundaries: vec![],
+            overflow: crate::ui::nav::MapOverflow::default(),
+            notice: None,
+            transition: None,
+            key_flash: None,
+        })
+    }
+}
+
+fn node(title: String, key_hint: Option<NavKey>) -> NavNodeLabel {
+    NavNodeLabel {
+        title,
+        detail: None,
+        stat: None,
+        key_hint,
+    }
+}
+
+fn move_index(key: NavKey, current: Option<usize>, len: usize) -> Option<usize> {
+    let index = match key {
+        NavKey::J => current.map_or(0, |i| i + 1),
+        NavKey::K => current?.checked_sub(1)?,
+        NavKey::Top => 0,
+        NavKey::Bottom => len.checked_sub(1)?,
+        _ => return None,
+    };
+    (index < len).then_some(index)
+}

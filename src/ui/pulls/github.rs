@@ -3,6 +3,7 @@ use super::{Changes, Markdown, Pull};
 use crate::git::{ChangedFile, FileStat};
 use crate::github::{Error, Operation, Repositories};
 use serde_json::Value;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct Revision {
@@ -37,19 +38,27 @@ impl Revision {
     }
 }
 
+pub(super) struct CachedDiff {
+    pub head: String,
+    pub base: String,
+    pub changes: Arc<Changes>,
+}
+
 pub(super) enum Request {
     List(std::path::PathBuf),
-    Details(String, Revision),
+    Details(String, u64, Option<CachedDiff>),
     Commit(String, String),
+    Compare(String, String, String),
     Merge(String, Revision),
     Comment(String, u64, String),
 }
 
 pub(super) enum Response {
     List(String, Vec<Pull>),
-    Details(Box<Details>),
+    Details(Box<Pull>, Box<Details>),
     Commit(Changes),
     Merged,
+    Closed,
     Commented(String, Markdown),
 }
 
@@ -65,7 +74,7 @@ pub(super) struct Details {
     pub check_state: String,
     pub checks: Vec<(String, String)>,
     pub reviews: Vec<(String, String)>,
-    pub changes: Changes,
+    pub changes: Arc<Changes>,
     pub conflict: bool,
 }
 
@@ -143,24 +152,25 @@ fn count(connection: &Value) -> usize {
 }
 
 fn list(v: &Value) -> Vec<Pull> {
-    items(v)
-        .filter_map(|p| {
-            Some(Pull {
-                number: p["number"].as_u64()?,
-                title: string(&p["title"]),
-                author: string(&p["author"]["login"]),
-                base: string(&p["baseRefName"]),
-                branch: string(&p["headRefName"]),
-                head: p["headRefOid"].as_str()?.to_owned(),
-                draft: p["isDraft"].as_bool().unwrap_or_default(),
-                commit_total: count(&p["commits"]),
-                commits: items(&p["commits"]["nodes"])
-                    .map(|c| &c["commit"])
-                    .map(|c| (string(&c["oid"]), string(&c["messageHeadline"])))
-                    .collect(),
-            })
-        })
-        .collect()
+    items(v).filter_map(pull).collect()
+}
+
+fn pull(p: &Value) -> Option<Pull> {
+    Some(Pull {
+        number: p["number"].as_u64()?,
+        title: string(&p["title"]),
+        author: string(&p["author"]["login"]),
+        base: string(&p["baseRefName"]),
+        base_oid: string(&p["baseRefOid"]),
+        branch: string(&p["headRefName"]),
+        head: p["headRefOid"].as_str()?.to_owned(),
+        draft: p["isDraft"].as_bool().unwrap_or_default(),
+        commit_total: count(&p["commits"]),
+        commits: items(&p["commits"]["nodes"])
+            .map(|c| &c["commit"])
+            .map(|c| (string(&c["oid"]), string(&c["messageHeadline"])))
+            .collect(),
+    })
 }
 
 fn changes(
@@ -201,6 +211,11 @@ fn changes(
             });
             out.add_patch(f["patch"].as_str().unwrap_or_default());
         }
+        // Compare paginates commits, with up to 300 changed files on page one only.
+        if path.starts_with("compare/") {
+            out.compare_limit = out.files.len() == 300;
+            break;
+        }
         if !page.more {
             break;
         }
@@ -211,7 +226,7 @@ fn changes(
 const LIST: &str = "query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     pullRequests(first:100,states:[OPEN],orderBy:{field:CREATED_AT,direction:DESC}){
-      nodes{number title author{login} isDraft baseRefName headRefName headRefOid
+      nodes{number title author{login} isDraft baseRefName baseRefOid headRefName headRefOid
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}}
     }
   }
@@ -236,7 +251,13 @@ pub(super) fn execute(
             }
             Ok(Response::List(repo, list(nodes)))
         }
-        Request::Details(repo, revision) => details(api, &repo, &revision, cancel),
+        Request::Details(repo, n, cached) => details(api, &repo, n, cached, cancel),
+        Request::Compare(repo, base, head) => Ok(Response::Commit(changes(
+            api,
+            &repo,
+            &format!("compare/{base}...{head}"),
+            cancel,
+        )?)),
         Request::Commit(repo, sha) => Ok(Response::Commit(changes(
             api,
             &repo,
@@ -327,17 +348,19 @@ fn date(value: &Value) -> String {
 fn details(
     api: &Repositories,
     repo: &str,
-    revision: &Revision,
+    n: u64,
+    cached: Option<CachedDiff>,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
-    let n = revision.number;
     let query = "query($owner:String!,$name:String!,$number:Int!){
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        body createdAt mergeable mergeStateStatus headRefOid baseRefName isDraft
+        body createdAt mergeable mergeStateStatus number title author{login}
+        headRefOid headRefName baseRefName baseRefOid isDraft state
+        commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
         labels(first:100){nodes{name}}
         comments(first:100){nodes{author{login} createdAt body}}
         latestReviews(first:100){nodes{author{login} state}}
-        commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
+        latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
           ... on StatusContext{context state}
         }}}}}}
@@ -347,8 +370,13 @@ fn details(
     if !v.is_object() {
         return Err(message("Pull request unavailable."));
     }
-    revision.verify(v)?;
-    let rollup = &v["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
+    let current = pull(v)
+        .filter(|p| p.number == n)
+        .ok_or_else(|| message("Invalid pull request response."))?;
+    if v["state"] != "OPEN" {
+        return Ok(Response::Closed);
+    }
+    let rollup = &v["latest"]["nodes"][0]["commit"]["statusCheckRollup"];
     let details = Details {
         body: Markdown::parse(&string(&v["body"])),
         created: date(&v["createdAt"]),
@@ -386,9 +414,38 @@ fn details(
             .map(|r| (string(&r["author"]["login"]), string(&r["state"])))
             .collect(),
         conflict: v["mergeable"] == "CONFLICTING",
-        changes: changes(api, repo, &format!("pulls/{n}/files"), cancel)?,
+        changes: match cached {
+            Some(diff)
+                if diff.head == current.head
+                    && diff.base == current.base_oid
+                    && !diff.base.is_empty() =>
+            {
+                diff.changes
+            }
+            _ => {
+                let files = changes(api, repo, &format!("pulls/{n}/files"), cancel)?;
+                // REST paginates by mutable PR number. Never cache pages across a push.
+                let verify = "query($owner:String!,$name:String!,$number:Int!){
+                    repository(owner:$owner,name:$name){pullRequest(number:$number){
+                        state headRefOid baseRefOid
+                    }}}";
+                let latest = api.request(repo, Operation::Graph(verify, Some(n)), cancel)?;
+                let revision = &latest.data["data"]["repository"]["pullRequest"];
+                if revision["state"] != "OPEN" {
+                    return Ok(Response::Closed);
+                }
+                if revision["headRefOid"] != current.head
+                    || revision["baseRefOid"] != current.base_oid
+                {
+                    return Err(message(
+                        "The PR changed while downloading files. Reopen it to refresh.",
+                    ));
+                }
+                Arc::new(files)
+            }
+        },
     };
-    Ok(Response::Details(Box::new(details)))
+    Ok(Response::Details(Box::new(current), Box::new(details)))
 }
 
 #[cfg(test)]
@@ -434,8 +491,13 @@ mod tests {
                     json!({"data":{"repository":{"pullRequests":{"nodes":[{"number":7,"headRefOid":"abc","baseRefName":"main","isDraft":false}]}}}})
                 } else {
                     assert_eq!(payload["variables"]["number"], 7);
-                    json!({"data":{"repository":{"pullRequest":{"headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
+                    json!({"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN","title":"Updated","baseRefOid":"base","headRefOid":"abc","baseRefName":"main","isDraft":false,"mergeable":"MERGEABLE","comments":{"nodes":[{"author":{"login":"maya"},"body":"ok"}]},"latest":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"CI","conclusion":"SUCCESS"}]}}}}]}}}}})
                 }
+            }
+            ("GET", "/repos/org/main/compare/abc...def") => {
+                assert_eq!(parts.uri.query(), Some("per_page=100&page=1"));
+                response = response.header("Link", "<https://api.github.com/next>; rel=\"next\"");
+                json!({"files":[{"filename":"changed.rs","patch":"@@ -1 +1 @@\n-before\n+after"}]})
             }
             ("GET", "/repos/org/main/pulls/7/files") => {
                 if parts.uri.query() == Some("per_page=100&page=1") {
@@ -488,17 +550,13 @@ mod tests {
             base: "release".into(),
             ..revision()
         };
-        for request in [
-            super::Request::Details("org/main".into(), changed()),
-            super::Request::Merge("org/main".into(), changed()),
-        ] {
-            let result = super::execute(
-                Some(&api),
-                request,
-                &std::sync::atomic::AtomicBool::default(),
-            );
-            assert!(matches!(result, Err(super::Failure::Message(_))));
-        }
+        let request = super::Request::Merge("org/main".into(), changed());
+        let result = super::execute(
+            Some(&api),
+            request,
+            &std::sync::atomic::AtomicBool::default(),
+        );
+        assert!(matches!(result, Err(super::Failure::Message(_))));
     }
 
     #[test]
@@ -533,13 +591,44 @@ mod tests {
         assert!(api.allows("Org/Main"));
         let run = |req| execute(Some(&api), req, &cancel);
         assert!(matches!(run(list()), Ok(Response::List(_, pulls)) if pulls[0].number==7));
-        let Ok(Response::Details(details)) = run(Request::Details("org/main".into(), revision()))
+        let Ok(Response::Details(pull, details)) =
+            run(Request::Details("org/main".into(), 7, None))
         else {
             panic!("expected details")
         };
+        assert_eq!(pull.title, "Updated");
         assert_eq!(details.comments[0].0, "maya");
         assert_eq!(details.checks[0].1, "SUCCESS");
         assert_eq!(details.changes.files[1].path, "two");
+        for (head, base, reuse) in [
+            ("abc", "base", true),
+            ("old", "base", false),
+            ("abc", "old", false),
+        ] {
+            let cached = super::CachedDiff {
+                head: head.into(),
+                base: base.into(),
+                changes: std::sync::Arc::clone(&details.changes),
+            };
+            let Ok(Response::Details(_, refreshed)) =
+                run(Request::Details("org/main".into(), 7, Some(cached)))
+            else {
+                panic!("expected refreshed details")
+            };
+            assert_eq!(
+                std::sync::Arc::ptr_eq(&details.changes, &refreshed.changes),
+                reuse
+            );
+        }
+        let Ok(Response::Commit(range)) = run(Request::Compare(
+            "org/main".into(),
+            "abc".into(),
+            "def".into(),
+        )) else {
+            panic!("expected compare")
+        };
+        assert_eq!(range.files[0].path, "changed.rs");
+        assert_eq!(range.hunks.len(), 1);
         assert!(
             matches!(run(Request::Comment("org/main".into(),7,"Hello".into())),Ok(Response::Commented(login,_)) if login=="maya")
         );

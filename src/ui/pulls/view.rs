@@ -1,4 +1,4 @@
-use super::{Details, Event, Failure, Pull, State, Tab};
+use super::{CommitSelection, Details, Event, Failure, Pull, State, Tab};
 use crate::ui::sidebar::{self, SideTab, SidebarEvent};
 use crate::ui::{commits, kit};
 use egui::{Color32, Frame, RichText, ScrollArea, Ui};
@@ -133,7 +133,7 @@ fn icon_label(ui: &Ui, icon: &str, text: &str) -> egui::text::LayoutJob {
     job
 }
 
-fn commit_rows(ui: &mut Ui, p: &Pull, index: usize) -> Option<Event> {
+fn commit_rows(ui: &mut Ui, s: &State, p: &Pull, index: usize) -> Option<Event> {
     let mut event = None;
     if p.commit_total > p.commits.len() {
         ui.weak(format!(
@@ -142,21 +142,104 @@ fn commit_rows(ui: &mut Ui, p: &Pull, index: usize) -> Option<Event> {
             p.commit_total
         ));
     }
+    let active = s.selected == Some(index);
+    let selection = s.commit.as_ref().filter(|_| active).map(|(pick, _)| pick);
+    let range = match selection {
+        Some(CommitSelection::Pair {
+            base_oid,
+            review_oid,
+            ..
+        }) => {
+            let locate = |id: &str| p.commits.iter().position(|(oid, _)| oid == id);
+            locate(base_oid).zip(locate(review_oid))
+        }
+        _ if active => s.anchor.map(|a| (a.min(s.cursor), a.max(s.cursor))),
+        _ => None,
+    };
     for (i, (oid, subject)) in p.commits.iter().enumerate() {
-        let label = format!("{}  {subject}", crate::git::short_oid(oid));
-        if ui
+        let cursor = active && s.tab == Tab::Commits && s.cursor == i;
+        let selected = cursor || range.is_some_and(|(a, b)| (a..=b).contains(&i));
+        let prefix = match range {
+            Some((a, _)) if a == i => "Base · ",
+            Some((_, b)) if b == i => "Head · ",
+            _ => "",
+        };
+        let label = format!("{prefix}{}  {subject}", crate::git::short_oid(oid));
+        let response = ui
             .add(
-                egui::Button::new(icon_label(ui, "git-commit", &label))
-                    .truncate()
-                    .frame(false),
+                egui::Button::selectable(
+                    selected,
+                    (icon_label(ui, "git-commit", &label), egui::Atom::grow()),
+                )
+                .truncate()
+                .min_size(egui::vec2(ui.available_width(), 22.)),
             )
-            .on_hover_text(subject)
-            .clicked()
+            .on_hover_text(format!(
+                "{subject}\nShift-click to compare · Ctrl/Cmd-click to toggle"
+            ))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if cursor
+            && ui.data_mut(|d| {
+                d.get_temp::<(usize, u64)>(ui.scope_id().with("cursor")) != Some((i, s.generation))
+            })
         {
-            event = Some(Event::Commit(index, i));
+            ui.data_mut(|d| d.insert_temp(ui.scope_id().with("cursor"), (i, s.generation)));
+            response.scroll_to_me(None);
+        }
+        if response.clicked() {
+            event = Some(Event::Commit(index, i, commits::commit_click_mode(ui)));
         }
     }
     event
+}
+
+fn pull_label(ui: &Ui, s: &State, i: usize) -> egui::text::LayoutJob {
+    let p = &s.list[i];
+    let mut label = egui::text::LayoutJob::default();
+    let selected = s.selected == Some(i);
+    let status = if selected {
+        ui.visuals().selection.stroke.color
+    } else if p.draft {
+        ui.visuals().weak_text_color()
+    } else {
+        sidebar::added_count_color(ui)
+    };
+    if let Some((icon, font)) = kit::phosphor_icon("git-pull-request") {
+        label.append(
+            &format!("{icon}  "),
+            0.,
+            egui::TextFormat {
+                font_id: font,
+                color: status,
+                ..Default::default()
+            },
+        );
+    }
+    RichText::new(&p.title).strong().append_to(
+        &mut label,
+        ui.style(),
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    let meta = RichText::new(format!(
+        "\n#{} · {}{}",
+        p.number,
+        p.author,
+        if p.draft { " · Draft" } else { "" }
+    ))
+    .small();
+    let meta = if selected {
+        meta.color(ui.visuals().selection.stroke.color)
+    } else {
+        meta.weak()
+    };
+    meta.append_to(
+        &mut label,
+        ui.style(),
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    label
 }
 
 fn list(ui: &mut Ui, s: &State) -> Option<Event> {
@@ -188,46 +271,10 @@ fn list(ui: &mut Ui, s: &State) -> Option<Event> {
                 {
                     event = Some(Event::Expand(p.number));
                 }
-                let mut label = egui::text::LayoutJob::default();
-                let status = if p.draft {
-                    ui.visuals().weak_text_color()
-                } else {
-                    sidebar::added_count_color(ui)
-                };
-                if let Some((icon, font)) = kit::phosphor_icon("git-pull-request") {
-                    label.append(
-                        &format!("{icon}  "),
-                        0.,
-                        egui::TextFormat {
-                            font_id: font,
-                            color: status,
-                            ..Default::default()
-                        },
-                    );
-                }
-                RichText::new(&p.title).strong().append_to(
-                    &mut label,
-                    ui.style(),
-                    egui::FontSelection::Default,
-                    egui::Align::Center,
-                );
-                RichText::new(format!(
-                    "\n#{} · {}{}",
-                    p.number,
-                    p.author,
-                    if p.draft { " · Draft" } else { "" }
-                ))
-                .small()
-                .weak()
-                .append_to(
-                    &mut label,
-                    ui.style(),
-                    egui::FontSelection::Default,
-                    egui::Align::Center,
-                );
                 let selected = s.selected == Some(i);
+                let label = pull_label(ui, s, i);
                 let response = ui.add(
-                    egui::Button::selectable(selected, label)
+                    egui::Button::selectable(selected, (label, egui::Atom::grow()))
                         .wrap()
                         .min_size(egui::vec2(ui.available_width(), 42.)),
                 );
@@ -247,7 +294,7 @@ fn list(ui: &mut Ui, s: &State) -> Option<Event> {
             });
             if expanded {
                 ui.indent(p.number, |ui| {
-                    if let Some(action) = commit_rows(ui, p, i) {
+                    if let Some(action) = commit_rows(ui, s, p, i) {
                         event = Some(action);
                     }
                 });
@@ -266,13 +313,28 @@ fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
     let font = egui::TextStyle::Button.resolve(ui.style());
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), 22.));
     commits::paint_changes_heading(ui, rect, &c.files, &font);
-    if let Some((idx, _)) = s.commit.as_ref()
-        && let Some(p) = s.current()
-    {
-        ui.weak(format!(
-            "Commit {}",
-            crate::git::short_oid(&p.commits[*idx].0)
-        ));
+    if let Some((selection, _)) = &s.commit {
+        use crate::git::short_oid;
+        match selection {
+            CommitSelection::One { oid } => {
+                ui.weak(format!("Commit {}", short_oid(oid)));
+            }
+            CommitSelection::Pair {
+                base_oid,
+                review_oid,
+                ..
+            } => {
+                ui.weak(format!(
+                    "{} → {}",
+                    short_oid(base_oid),
+                    short_oid(review_oid)
+                ));
+            }
+            CommitSelection::None => {}
+        }
+        if c.compare_limit {
+            ui.weak("GitHub shows at most 300 files per comparison.");
+        }
     }
     // A binary or rename-only file sits between hunks. Stepping back
     // should still reach the last hunk of the preceding file.
@@ -504,6 +566,22 @@ fn status_icon(ui: &mut Ui, status: Status) {
     }
 }
 
+fn check_status(value: &str) -> Status {
+    match value {
+        "SUCCESS" => Status::Passed,
+        "FAILURE" | "ERROR" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+        | "STALE" => Status::Failed,
+        _ => Status::Pending,
+    }
+}
+
+fn check_row(ui: &mut Ui, name: &str, status: &str) {
+    ui.horizontal_top(|ui| {
+        status_icon(ui, check_status(status));
+        ui.label(format!("{name} · {status}"));
+    });
+}
+
 fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     let passed = d.checks.iter().filter(|(_, v)| v == "SUCCESS").count();
     let total = d.checks.len();
@@ -528,7 +606,7 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
             } else if d.check_state == "FAILURE"
                 || d.checks
                     .iter()
-                    .any(|(_, status)| matches!(status.as_str(), "FAILURE" | "ERROR" | "TIMED_OUT"))
+                    .any(|(_, status)| matches!(check_status(status), Status::Failed))
             {
                 Status::Failed
             } else {
@@ -561,7 +639,7 @@ fn checks(ui: &mut Ui, p: &Pull, d: &Details) {
     }
     if expanded {
         for (name, status) in &d.checks {
-            ui.label(format!("{name} · {status}"));
+            check_row(ui, name, status);
         }
     }
 }
@@ -920,7 +998,8 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
                     ui.set_min_width(ui.available_width());
                     header(ui, s, p, &mut event);
                     if s.tab == Tab::Commits {
-                        event = commit_rows(ui, p, s.selected.unwrap_or_default()).or(event.take());
+                        event =
+                            commit_rows(ui, s, p, s.selected.unwrap_or_default()).or(event.take());
                         return;
                     }
                     let Some(d) = s.details.as_ref() else {
@@ -936,6 +1015,106 @@ pub(in crate::ui) fn page(ui: &mut Ui, s: &State) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::{State, column, page};
+    #[test]
+    fn pr_check_rows_show_each_status_icon() {
+        for (status, icon) in [
+            ("SUCCESS", "check-circle"),
+            ("FAILURE", "x-circle"),
+            ("PENDING", "minus-circle"),
+        ] {
+            let glyph = crate::ui::kit::phosphor_icon(icon).unwrap().0;
+            let rows = labels(320., |ui| super::check_row(ui, "CI", status));
+            assert!(rows.iter().any(|s| s.contains(glyph)), "{status}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn pr_commit_range_marks_its_endpoints() {
+        use crate::ui::commits::CommitClick;
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        for (i, click) in [(0, CommitClick::Single), (2, CommitClick::RangeCompare)] {
+            state.handle(
+                super::Event::Commit(0, i, click),
+                &ctx,
+                std::path::Path::new("."),
+            );
+        }
+        let rows = labels(650., |ui| {
+            super::commit_rows(ui, &state, &state.list[0], 0);
+        });
+        assert!(rows.iter().any(|s| s.contains("Base · f0f0abc")));
+        assert!(rows.iter().any(|s| s.contains("Head · 807a981")));
+    }
+    fn shapes(paint: impl Fn(&mut egui::Ui)) -> Vec<egui::epaint::ClippedShape> {
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(345., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| paint(ui),
+        );
+        let result = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        result
+    }
+
+    #[test]
+    fn pr_list_aligns_short_and_wrapped_titles() {
+        let mut s = State::sample();
+        s.list[0].title = "Restore #110 — View-only review and isolated Rust analysis".into();
+        s.list.push(super::Pull {
+            number: 107,
+            title: "Provide inline code annotations and follow-up conversations in Storybook"
+                .into(),
+            ..Default::default()
+        });
+        s.list.push(super::Pull {
+            number: 51,
+            title: "Release".into(),
+            ..Default::default()
+        });
+        let rows = shapes(|ui| {
+            super::list(ui, &s);
+        });
+        let starts: Vec<_> = rows
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t)
+                    if ["Restore", "Provide", "Release"]
+                        .iter()
+                        .any(|title| t.galley.text().contains(title)) =>
+                {
+                    Some(t.pos.x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts.len(), 3);
+        assert!(
+            starts.iter().all(|x| (x - starts[0]).abs() < 1.),
+            "{starts:?}"
+        );
+    }
+
+    #[test]
+    fn pr_next_hunk_draws_git_focus_border() {
+        let mut s = State::sample();
+        s.step(crate::ui::nav::NavKey::J);
+        for split in [false, true] {
+            s.viewer.get_mut().split = split;
+            let rows = shapes(|ui| {
+                page(ui, &s);
+            });
+            assert!(rows.iter().any(|shape| matches!(&shape.shape,egui::Shape::Rect(r)
+                if r.stroke.color == egui::Color32::from_rgba_unmultiplied(72,148,232,176) && r.rect.width()>200.)), "missing hunk border, split={split}");
+        }
+    }
     #[test]
     fn pr_changes_use_the_standard_diff_controls() {
         let mut state = State::sample();

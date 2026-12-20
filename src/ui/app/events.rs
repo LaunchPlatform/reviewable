@@ -603,7 +603,15 @@ pub(in crate::ui) fn nav_map(
     let Some(model) = nav.model(ctx, now, anchor, notice) else {
         return NavHover::Away;
     };
-    let report = crate::ui::nav::show(ui, &model);
+    show_nav_map(ui, &model, cmds)
+}
+
+pub(super) fn show_nav_map(
+    ui: &mut egui::Ui,
+    model: &crate::ui::nav::NavMapModel<'_>,
+    cmds: &mut Vec<Cmd>,
+) -> NavHover {
+    let report = crate::ui::nav::show(ui, model);
     for event in report.events {
         match event {
             NavMapEvent::Key(key) => cmds.push(Cmd::NavKey(key)),

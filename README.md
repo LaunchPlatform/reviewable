@@ -24,7 +24,11 @@ Git opens by default. Choose **Connect GitHub** in **PRs** and follow the [GitHu
 
 Select a PR or expand its commits, then choose a changed file. The same **Unified** and **Split** views used for Git display the patch supplied by GitHub. Local notes, symbol navigation and the minimap stay with the local checkout.
 
-In Zen, J/K move between pull requests. L enters the changes, J/K move between hunks and H returns to the overview. **Comment on GitHub** posts to the PR. **Merge pull request** asks for confirmation and checks the reviewed head SHA.
+Click a commit and Shift-click another to compare them. Ctrl/Cmd-click toggles a comparison endpoint. Reopening a PR shows its cached content while Reviewable checks GitHub for updates.
+
+In Zen, Tab switches between PRs and the selected PR’s commits. J/K move through either list. In commits, press V to anchor a range, move to the other endpoint, then press L to open the comparison. In a diff, J/K move between highlighted hunks, Tab switches layouts and H returns to the list.
+
+**Comment on GitHub** posts to the PR. **Merge pull request** asks for confirmation and checks the reviewed head SHA.
 
 ## Coming soon
 

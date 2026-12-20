@@ -1,8 +1,10 @@
 //! Pull request workspace. Its remote patches never replace the local Git session.
 mod github;
 mod markdown;
+mod navigation;
 mod view;
 
+use super::commits::{CommitClick, CommitSelection};
 use super::nav::NavKey;
 use super::worker::Worker;
 use super::{Center, DiffOrigin};
@@ -20,6 +22,7 @@ struct Pull {
     title: String,
     author: String,
     base: String,
+    base_oid: String,
     branch: String,
     head: String,
     draft: bool,
@@ -29,6 +32,7 @@ struct Pull {
 
 #[derive(Default)]
 struct Changes {
+    compare_limit: bool,
     files: Vec<ChangedFile>,
     patches: Vec<Center>,
     hunks: Vec<(usize, usize)>,
@@ -64,7 +68,10 @@ pub(super) enum Event {
     Expand(u64),
     Open(usize),
     OpenTab(usize),
-    Commit(usize, usize),
+    Commit(usize, usize, CommitClick),
+    Cursor(usize),
+    Anchor,
+    Layout,
     File(usize),
     Step(NavKey),
     Hunk(usize),
@@ -78,10 +85,11 @@ pub(super) enum Event {
 }
 
 // Indices are valid only within one list generation. Refresh drops positions.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Position {
     tab: Tab,
-    commit: Option<usize>,
+    commit: Option<CommitSelection>,
+    cursor: usize,
     file: Option<usize>,
     hunk: Option<usize>,
     split: bool,
@@ -98,7 +106,10 @@ pub(super) struct State {
     expanded: HashSet<u64>,
     selected: Option<usize>,
     details: Option<Box<Details>>,
-    commit: Option<(usize, Changes)>,
+    cache: std::collections::VecDeque<(u64, Box<Details>)>,
+    commit: Option<(CommitSelection, Changes)>,
+    cursor: usize,
+    anchor: Option<usize>,
     file: Option<usize>,
     hunk: Option<usize>,
     viewer: std::cell::RefCell<super::text_view::PatchState>,
@@ -171,24 +182,6 @@ impl State {
                 .is_some_and(|start| start.elapsed() >= super::app::PROGRESS_SHOW_DELAY)
     }
 
-    pub(super) fn zen(&self, key: NavKey) -> Option<Event> {
-        match key {
-            NavKey::Enter if self.unavailable() => Some(
-                if matches!(self.error, Some(Failure::SignIn | Failure::Access(_))) {
-                    Event::Connect
-                } else {
-                    Event::Refresh
-                },
-            ),
-            NavKey::J | NavKey::K if self.file.is_some() => Some(Event::Step(key)),
-            NavKey::H | NavKey::Escape if self.file.is_some() => Some(Event::Tab(Tab::Overview)),
-            NavKey::L | NavKey::Enter if self.visible() => Some(Event::Step(NavKey::J)),
-            NavKey::J => Some(Event::Open(self.selected.map_or(0, |i| i + 1))),
-            NavKey::K => self.selected?.checked_sub(1).map(Event::Open),
-            _ => None,
-        }
-    }
-
     pub(super) fn number(&self) -> Option<u64> {
         Some(self.current()?.number)
     }
@@ -200,7 +193,8 @@ impl State {
             (tab_id, number),
             Position {
                 tab: self.tab,
-                commit: self.commit.as_ref().map(|(i, _)| *i),
+                commit: self.commit.as_ref().map(|(selection, _)| selection.clone()),
+                cursor: self.cursor,
                 file: self.file,
                 hunk: self.hunk,
                 split: viewer.split,
@@ -219,14 +213,14 @@ impl State {
         let pos = self
             .positions
             .get(&(tab_id, n))
-            .copied()
+            .cloned()
             .unwrap_or_default();
-        if self.number() != Some(n) || self.commit.as_ref().map(|(i, _)| *i) != pos.commit {
-            let event = pos
-                .commit
-                .map_or(Event::Open(i), |commit| Event::Commit(i, commit));
-            self.handle(event, ctx, root);
+        if let Some(selection) = &pos.commit {
+            self.load_commit(i, selection.clone(), ctx);
+        } else {
+            self.handle(Event::Open(i), ctx, root);
         }
+        self.cursor = pos.cursor;
         self.active_tab = Some(tab_id);
         self.confirm = false;
         self.tab = pos.tab;
@@ -238,13 +232,12 @@ impl State {
     }
 
     fn restore_file(&mut self) {
-        let Some(pos) = self.pending_position else {
-            return;
-        };
-        if self.worker.is_some() || self.changes().is_none() {
+        if self.changes().is_none() || (self.commit.is_some() && self.worker.is_some()) {
             return;
         }
-        self.pending_position = None;
+        let Some(pos) = self.pending_position.take() else {
+            return;
+        };
         if pos.commit.is_some() && pos.file.is_none() {
             return;
         }
@@ -344,7 +337,10 @@ impl State {
             _ => {}
         }
         // Token rotation for an unchanged installation should preserve the review.
-        if !self.repo.is_empty() && api.is_some_and(|a| a.allows(&self.repo)) {
+        if let (Some(old), Some(new)) = (&self.repositories, api)
+            && old.account_id == new.account_id
+            && new.allows(&self.repo)
+        {
             self.repositories = api.cloned();
             return;
         }
@@ -380,13 +376,7 @@ impl State {
                 self.repo = repo;
                 self.list = list;
             }
-            Ok(Response::Details(details)) => {
-                self.details = Some(details);
-                self.restore_file();
-                if let (Some(number), Some(api)) = (self.number(), self.repositories.clone()) {
-                    self.pictures.start(ctx, self.repo.clone(), number, api);
-                }
-            }
+            Ok(Response::Details(pull, details)) => self.install_details(ctx, *pull, details),
             Ok(Response::Commit(changes)) => {
                 if let Some((_, c)) = &mut self.commit {
                     *c = changes;
@@ -396,6 +386,13 @@ impl State {
                     self.restore_file();
                 }
             }
+            Ok(Response::Closed) => {
+                self.reset_page();
+                self.details = None;
+                self.error = Some(Failure::Message(
+                    "This pull request is no longer open. Refresh the PRs list.".into(),
+                ));
+            }
             Ok(Response::Merged) => self.handle(Event::Refresh, ctx, root),
             Ok(Response::Commented(login, body)) => {
                 self.draft.clear();
@@ -403,6 +400,45 @@ impl State {
                     details.comments.push((login, "Just now".into(), body));
                 }
             }
+        }
+    }
+
+    fn install_details(&mut self, ctx: &egui::Context, pull: Pull, details: Box<Details>) {
+        let Some(index) = self.selected else { return };
+        let prior = &self.list[index];
+        if prior.number != pull.number {
+            return;
+        }
+        if prior.head != pull.head || prior.base_oid != pull.base_oid || prior.base != pull.base {
+            // A force-push or retarget can reorder files, hunks and commit rows.
+            self.positions.retain(|(_, n), _| *n != pull.number);
+            self.reset_page();
+            self.cursor = 0;
+            self.anchor = None;
+        }
+        let n = pull.number;
+        self.list[index] = pull;
+        self.details = Some(details);
+        self.restore_file();
+        if let Some(api) = self.repositories.clone() {
+            self.pictures.start(ctx, self.repo.clone(), n, api);
+        }
+    }
+
+    fn details_request(&self, index: usize) -> Request {
+        let pull = &self.list[index];
+        let cached = self.details.as_ref().map(|details| github::CachedDiff {
+            head: pull.head.clone(),
+            base: pull.base_oid.clone(),
+            changes: Arc::clone(&details.changes),
+        });
+        Request::Details(self.repo.clone(), pull.number, cached)
+    }
+
+    fn park_details(&mut self) {
+        if let (Some(n), Some(details)) = (self.number(), self.details.take()) {
+            self.cache.push_front((n, details));
+            self.cache.truncate(6);
         }
     }
 
@@ -425,7 +461,18 @@ impl State {
     fn select_pull(&mut self, index: usize) {
         if self.selected != Some(index) {
             self.save_draft();
+            self.park_details();
             self.selected = Some(index);
+            self.cursor = 0;
+            self.anchor = None;
+            self.pictures = Pictures::default();
+            let n = self.list[index].number;
+            self.details = self
+                .cache
+                .iter()
+                .position(|(number, _)| *number == n)
+                .and_then(|slot| self.cache.remove(slot))
+                .map(|(_, details)| details);
             self.draft = self
                 .drafts
                 .remove(&self.list[index].number)
@@ -442,22 +489,90 @@ impl State {
         self.viewer.get_mut().reveal = false;
     }
 
-    fn open_commit(&mut self, index: usize, i: usize, ctx: &egui::Context) {
-        if self.selected != Some(index) {
-            if index >= self.list.len() {
-                return;
-            }
-            self.select_pull(index);
-            self.details = None;
-            self.pictures = Pictures::default();
-        }
-        let Some((sha, _)) = self.current().and_then(|p| p.commits.get(i)) else {
-            return;
+    fn pick(&self, index: usize, i: usize, click: CommitClick) -> Option<CommitSelection> {
+        let commits = &self.list.get(index)?.commits;
+        let (oid, _) = commits.get(i)?;
+        let previous = if self.selected == Some(index) {
+            self.anchor
+                .and_then(|a| commits.get(a))
+                .map(|(oid, _)| CommitSelection::One { oid: oid.clone() })
+                .or_else(|| self.commit.as_ref().map(|(selection, _)| selection.clone()))
+                .or_else(|| {
+                    // After returning from a diff the highlighted row is still the endpoint.
+                    (self.tab == Tab::Commits)
+                        .then(|| commits.get(self.cursor))
+                        .flatten()
+                        .map(|(oid, _)| CommitSelection::One { oid: oid.clone() })
+                })
+                .unwrap_or_default()
+        } else {
+            CommitSelection::None
         };
-        let req = Request::Commit(self.repo.clone(), sha.clone());
+        // GitHub returns oldest first. Git's selection model indexes newest first.
+        let order = commits
+            .iter()
+            .rev()
+            .enumerate()
+            .map(|(i, (id, _))| (id.clone(), i))
+            .collect();
+        Some(previous.select(oid, click, &[], Some(&order)))
+    }
+
+    fn select_commit_row(&mut self, index: usize, clicked: usize, selection: &CommitSelection) {
+        self.tab = if selection.is_active() {
+            Tab::Commits
+        } else {
+            Tab::Overview
+        };
+        self.cursor = match selection {
+            CommitSelection::One { oid } => self.list[index]
+                .commits
+                .iter()
+                .position(|(id, _)| id == oid)
+                .unwrap_or(clicked),
+            _ => clicked,
+        };
+    }
+
+    fn load_commit(&mut self, index: usize, selection: CommitSelection, ctx: &egui::Context) {
+        self.select_pull(index);
+        let n = self.list[index].number;
+        self.expanded.insert(n);
         self.reset_page();
-        self.commit = Some((i, Changes::default()));
-        self.start(ctx, req);
+        self.tab = Tab::Commits;
+        self.anchor = None;
+        let request = match &selection {
+            CommitSelection::None => self.details_request(index),
+            CommitSelection::One { oid } => Request::Commit(self.repo.clone(), oid.clone()),
+            CommitSelection::Pair {
+                base_oid,
+                review_oid,
+                ..
+            } => Request::Compare(self.repo.clone(), base_oid.clone(), review_oid.clone()),
+        };
+        if selection.is_active() {
+            self.commit = Some((selection, Changes::default()));
+        }
+        self.start(ctx, request);
+    }
+
+    fn switch_view(&mut self, tab: Tab, ctx: &egui::Context) {
+        if self.selected.is_none() && !self.list.is_empty() {
+            self.select_pull(0);
+            self.start(ctx, self.details_request(0));
+        }
+        let from_commit = self.commit.is_some();
+        self.reset_page();
+        self.tab = tab;
+        self.anchor = None;
+        if let Some(n) = self.number() {
+            if tab == Tab::Commits {
+                self.expanded.insert(n);
+            }
+            if from_commit && let Some(i) = self.selected {
+                self.start(ctx, self.details_request(i));
+            }
+        }
     }
 
     pub(super) fn handle(&mut self, event: Event, ctx: &egui::Context, root: &Path) {
@@ -482,37 +597,35 @@ impl State {
                 }
             }
             Event::Open(i) | Event::OpenTab(i) => {
-                let Some(p) = self.list.get(i) else {
+                if i >= self.list.len() {
                     return;
-                };
-                let revision = p.into();
+                }
                 self.reset_page();
                 self.select_pull(i);
-                self.details = None;
-                self.pictures = Pictures::default();
+                self.anchor = None;
                 self.tab = Tab::Overview;
-                self.start(ctx, Request::Details(self.repo.clone(), revision));
+                self.start(ctx, self.details_request(i));
             }
-            Event::Commit(index, i) => self.open_commit(index, i, ctx),
+            Event::Commit(index, i, click) => {
+                if let Some(selection) = self.pick(index, i, click) {
+                    self.load_commit(index, selection.clone(), ctx);
+                    self.select_commit_row(index, i, &selection);
+                }
+            }
+            Event::Cursor(i) => self.cursor = i,
+            Event::Anchor => self.anchor = self.anchor.is_none().then_some(self.cursor),
+            Event::Layout => {
+                let viewer = self.viewer.get_mut();
+                viewer.split = !viewer.split;
+                viewer.reveal = true;
+            }
             Event::File(i) => self.select_file(i),
             Event::Step(key) => self.step(key),
             Event::Hunk(index) => {
                 self.hunk = Some(index);
                 self.viewer.get_mut().reveal = true;
             }
-            Event::Tab(tab) => {
-                if self.commit.is_some() {
-                    self.worker = None;
-                    self.error = None;
-                    if self.details.is_none()
-                        && let Some(p) = self.current()
-                    {
-                        self.start(ctx, Request::Details(self.repo.clone(), p.into()));
-                    }
-                }
-                self.reset_page();
-                self.tab = tab;
-            }
+            Event::Tab(tab) => self.switch_view(tab, ctx),
             Event::Confirm => self.confirm = true,
             Event::Cancel => self.confirm = false,
             Event::Merge if self.confirm => {
@@ -539,7 +652,10 @@ impl State {
             Event::Close => {
                 self.save_draft();
                 self.worker = None;
+                self.park_details();
                 self.selected = None;
+                self.tab = Tab::Overview;
+                self.anchor = None;
                 self.reset_page();
                 self.details = None;
                 self.pictures = Pictures::default();
@@ -571,12 +687,27 @@ impl State {
                 self.reset_page();
                 self.tab = Tab::Overview;
             }
-            Event::Commit(_, i) => {
+            Event::Tab(tab) => {
                 self.reset_page();
+                self.tab = tab;
+                self.anchor = None;
+            }
+            Event::Commit(index, i, click) => {
+                let Some(selection) = self.pick(index, i, click) else {
+                    return;
+                };
+                self.reset_page();
+                self.select_commit_row(index, i, &selection);
+                if !selection.is_active() {
+                    return;
+                }
                 let Some(details) = Self::sample().details else {
                     return;
                 };
-                self.commit = Some((i, details.changes));
+                self.commit = Some((
+                    selection,
+                    Arc::into_inner(details.changes).unwrap_or_default(),
+                ));
                 self.select_file(0);
             }
             Event::Merge | Event::Comment => {
@@ -640,7 +771,7 @@ impl State {
                         "The new highlight makes it much easier to follow the jump. Tested both directions across files.",
                     ),
                 )],
-                changes,
+                changes: Arc::new(changes),
                 ..Details::default()
             })),
             ..Self::default()
@@ -658,6 +789,174 @@ impl State {
 mod tests {
     use super::{Event, NavKey, State, Tab};
     use std::path::Path;
+    #[test]
+    fn pr_ranges_keep_the_older_base_in_both_directions() {
+        use super::{CommitClick, CommitSelection};
+        let ctx = egui::Context::default();
+        for (a, b) in [(0, 2), (2, 0)] {
+            let mut s = State::sample();
+            s.handle(
+                Event::Commit(0, a, CommitClick::Single),
+                &ctx,
+                Path::new("."),
+            );
+            let expected = CommitSelection::Pair {
+                anchor_oid: s.list[0].commits[a].0.clone(),
+                base_oid: "f0f0abc".into(),
+                review_oid: "807a981".into(),
+            };
+            assert_eq!(
+                s.pick(0, b, CommitClick::RangeCompare),
+                Some(expected.clone())
+            );
+            assert_eq!(
+                s.pick(0, b, CommitClick::ToggleCompare),
+                Some(expected.clone())
+            );
+            s.handle(
+                Event::Commit(0, b, CommitClick::RangeCompare),
+                &ctx,
+                Path::new("."),
+            );
+            assert_eq!(s.commit.as_ref().map(|(pick, _)| pick), Some(&expected));
+            assert_eq!(
+                s.pick(0, 2, CommitClick::ToggleCompare),
+                Some(CommitSelection::One {
+                    oid: "f0f0abc".into()
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn returning_to_commit_rows_preserves_the_range_endpoint() {
+        use super::{CommitClick, CommitSelection};
+        let mut s = State::sample();
+        let ctx = egui::Context::default();
+        let mut act = |event| s.handle(event, &ctx, Path::new("."));
+        act(Event::Commit(0, 1, CommitClick::Single));
+        act(Event::Tab(Tab::Commits));
+        act(Event::Commit(0, 2, CommitClick::RangeCompare));
+        assert!(
+            matches!(&s.commit, Some((CommitSelection::Pair {base_oid, ..}, _)) if base_oid == "2a042aa")
+        );
+        s.handle(
+            Event::Commit(0, 2, CommitClick::ToggleCompare),
+            &ctx,
+            Path::new("."),
+        );
+        assert_eq!(s.cursor, 1);
+    }
+
+    #[test]
+    fn zen_map_places_previous_commit_immediately_above_current() {
+        let mut s = State::sample();
+        s.tab = super::Tab::Commits;
+        s.cursor = 2;
+        let map = s.map(egui::Rect::ZERO, 1.).unwrap();
+        assert!(
+            map.siblings_above
+                .last()
+                .unwrap()
+                .title
+                .contains("Continue across files")
+        );
+    }
+
+    #[test]
+    fn pr_refresh_replaces_stale_metadata_and_invalidates_old_hunks() {
+        let ctx = egui::Context::default();
+        let mut state = State::sample();
+        state.select_file(1);
+        state.remember(5);
+        let mut new = State::sample();
+        let mut changed = new.list.remove(0);
+        changed.title = "New title".into();
+        changed.head = "new head".into();
+        let mut details = new.details.unwrap();
+        details.comments.clear();
+        state.install_details(&ctx, changed, details);
+        assert_eq!(state.current().unwrap().title, "New title");
+        assert_eq!(state.details.unwrap().comments.len(), 0);
+        assert_eq!(state.hunk, None);
+        assert!(!state.positions.contains_key(&(5, 248)));
+    }
+
+    #[test]
+    fn pr_zen_uses_the_real_keyboard_route_and_commit_range() {
+        use crate::ui::{Cmd, NavMode, ReviewApp, fixtures};
+        let ctx = egui::Context::default();
+        crate::ui::kit::install_fonts(&ctx);
+        let mut app = ReviewApp::new(None);
+        let _ = app.repaint_ctx.set(ctx.clone());
+        app.session = Some(fixtures::file_session(
+            ".".into(),
+            crate::symbols::SymbolIndex::default(),
+            "local.rs",
+            "local",
+        ));
+        app.pulls = State::sample();
+        app.nav_mode = NavMode::Zen;
+        app.apply(Cmd::OpenPage(
+            crate::shell::InternalPage::PullRequest(248),
+            crate::ui::tabs::TabTarget::Current,
+        ));
+        let press = |app: &mut ReviewApp, key| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.paint_ui(ui))
+                .drop_without_applying_deltas();
+        };
+        press(&mut app, egui::Key::Tab);
+        assert_eq!(app.pulls.tab, Tab::Commits);
+        assert!(app.pulls.expanded.contains(&248));
+        assert_eq!(
+            app.pulls
+                .map(egui::Rect::EVERYTHING, 1.)
+                .unwrap()
+                .view_stack
+                .unwrap()
+                .current,
+            "Commits"
+        );
+        press(&mut app, egui::Key::Tab);
+        assert_eq!(app.pulls.tab, Tab::Overview);
+        press(&mut app, egui::Key::Tab);
+        press(&mut app, egui::Key::V);
+        press(&mut app, egui::Key::J);
+        press(&mut app, egui::Key::L);
+        assert!(
+            matches!(app.pulls.commit,Some((super::CommitSelection::Pair{ref base_oid,ref review_oid,..},_)) if base_oid=="f0f0abc" && review_oid=="2a042aa")
+        );
+    }
+    #[test]
+    fn pr_zen_tab_cycles_modes() {
+        let state = State::sample();
+        assert_eq!(state.zen(NavKey::Tab), Some(Event::Tab(Tab::Commits)));
+    }
+
+    #[test]
+    fn pr_reopen_keeps_cached_details_during_refresh() {
+        let mut state = State::sample();
+        let ctx = egui::Context::default();
+        let root = Path::new(".");
+        state.handle(Event::Close, &ctx, root);
+        state.handle(Event::Open(0), &ctx, root);
+        assert_eq!(state.details.as_ref().map(|d| d.comments.len()), Some(1));
+        assert!(state.worker.is_some());
+    }
     #[test]
     fn two_tabs_for_one_pull_restore_independent_files_and_hunks() {
         use crate::ui::{Cmd, ReviewApp, fixtures};

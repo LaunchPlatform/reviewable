@@ -60,14 +60,16 @@ impl Transport for Client {
 /// Built by the account worker after verifying the installation list.
 /// Credentials stay private to the GitHub client.
 pub(crate) struct Repositories {
+    pub(crate) account_id: u64,
     client: Client,
     token: String,
     allowed: std::collections::HashSet<String>,
 }
 
 impl Repositories {
-    pub(super) fn new(token: &str, access: &[super::Access]) -> Self {
+    pub(super) fn new(account_id: u64, token: &str, access: &[super::Access]) -> Self {
         Self {
+            account_id,
             client: Client::new(),
             token: token.to_owned(),
             allowed: access
@@ -164,6 +166,7 @@ pub(crate) struct Page {
 impl Repositories {
     pub(crate) fn fixture(middleware: impl ureq::middleware::Middleware) -> Self {
         Self {
+            account_id: 1,
             client: Client(
                 ureq::Agent::config_builder()
                     .middleware(middleware)
