@@ -84,7 +84,7 @@ pub(super) fn compare(
         .prepare_objects(url, &[&before, head], cancel, progress)
         .map_err(error)?;
     let _changes = progress.enter(Phase::Changes);
-    let entry = cache::Entry::open(store.retention(), &before, head);
+    let entry = cache::Entry::open(root, store.retention(), &before, head);
     let files = if let Some(files) = entry.as_ref().and_then(cache::Entry::read) {
         files
     } else {
@@ -92,8 +92,9 @@ pub(super) fn compare(
             .map_err(|e| error(&e.to_string()))?;
         if let Some(entry) = entry
             && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+            && entry.write(&files).is_ok()
         {
-            let _ = entry.write(&files);
+            cache::schedule_eviction();
         }
         files
     };
@@ -179,4 +180,37 @@ fn local_target_prepares_and_paints_with_no_api_or_checkout_reads() {
         assert_eq!(after.retention, retention);
         assert!(after.colors("lib.rs").is_some());
     }
+}
+
+#[test]
+fn local_replacements_bypass_cached_comparisons() {
+    use crate::test_support::{TempDir, git};
+    let dir = TempDir::with_files("pr-replacements", &[("file.rs", "base")]);
+    git(&dir, &["init"]);
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-m", "initial"]);
+    let base = git::commit_id(&dir, "HEAD").unwrap();
+    dir.write("file.rs", "head");
+    git(&dir, &["commit", "-am", "head"]);
+    let head = git::commit_id(&dir, "HEAD").unwrap();
+    let run = || {
+        let store = Store::open(&dir, git::review::Retention::Persistent).unwrap();
+        compare(
+            Arc::new(store),
+            "offline",
+            Some(&base),
+            &head,
+            &AtomicBool::default(),
+            &Progress::default(),
+        )
+        .unwrap()
+        .files
+    };
+    assert_eq!(run().len(), 1);
+    git(&dir, &["replace", "HEAD^{tree}", "HEAD~1^{tree}"]);
+    assert!(cache::Entry::open(&dir, git::review::Retention::Persistent, &base, &head).is_none());
+    assert_eq!(
+        run(),
+        git::review::changed_files(&dir, &base, &head, &AtomicBool::default()).unwrap()
+    );
 }

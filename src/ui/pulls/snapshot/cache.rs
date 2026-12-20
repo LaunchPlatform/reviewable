@@ -17,8 +17,22 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub(super) fn open(retention: Retention, base: &str, head: &str) -> Option<Self> {
-        if retention != Retention::Persistent {
+    pub(super) fn open(
+        root: &std::path::Path,
+        retention: Retention,
+        base: &str,
+        head: &str,
+    ) -> Option<Self> {
+        if retention != Retention::Persistent
+            || budget() == Some(0)
+            || gix::open(root)
+                .ok()?
+                .objects
+                .store_ref()
+                .replacements()
+                .next()
+                .is_some()
+        {
             return None;
         }
         Self::at(&Cache::project()?, base, head)
@@ -75,6 +89,32 @@ impl Entry {
     }
 }
 
+fn budget() -> Option<u64> {
+    std::env::var("REVIEWABLE_CACHE_BYTES").ok()?.parse().ok()
+}
+
+// Coalesce budget checks and keep directory scans off the review path.
+pub(super) fn schedule_eviction() {
+    use std::sync::{OnceLock, mpsc};
+    static EVICT: OnceLock<Option<mpsc::SyncSender<()>>> = OnceLock::new();
+    let Some(limit) = budget() else { return };
+    if let Some(tx) = EVICT.get_or_init(|| {
+        let cache = Cache::project()?.with_budget(limit);
+        let (tx, rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("comparison-evict".into())
+            .spawn(move || {
+                for () in rx {
+                    let _ = cache.evict(&[]);
+                }
+            })
+            .ok()?;
+        Some(tx)
+    }) {
+        let _ = tx.try_send(());
+    }
+}
+
 fn valid(files: &[ChangedFile]) -> bool {
     let mut remaining = MAX_HUNKS;
     let path = |s: &str| !s.is_empty() && !s.contains('\0') && crate::worktree::safe_rel(s);
@@ -115,7 +155,7 @@ fn restart_preserves_renames_but_rejects_wrong_revisions_and_damaged_entries() {
         hunk_count: usize::MAX,
         ..file
     }]));
-    assert!(Entry::open(Retention::Session, &a, &b).is_none());
+    assert!(Entry::open(dir.path(), Retention::Session, &a, &b).is_none());
     assert!(Entry::at(&cache, "../other", &b).is_none());
     cache.with_budget(0).evict(&[]).unwrap();
     assert!(!first.path.exists());
