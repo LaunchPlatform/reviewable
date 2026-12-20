@@ -56,6 +56,11 @@ impl Changes {
             let end = window
                 .iter()
                 .position(|&j| j == Some(i))
+                .or_else(|| {
+                    window
+                        .iter()
+                        .position(|j| j.is_none_or(|n| n >= self.files.len()))
+                })
                 .unwrap_or(FILE_LIMIT - 1);
             window[first..=end].rotate_right(1);
             window[first] = Some(i);
@@ -458,4 +463,13 @@ fn prediction_respects_visible_work_and_four_document_limit() {
     state.select_file(9);
     assert!(state.predicted.is_none());
     assert!(state.review_document().is_some());
+}
+
+#[test]
+fn predictions_fill_unused_slots_at_list_edges() {
+    let mut changes = State::sample().changes().unwrap().clone();
+    changes.files.resize(10, changes.files[0].clone());
+    assert!(changes.targets(Some(9), Some(3)).contains(&Some(8)));
+    changes.direction = -1;
+    assert!(changes.targets(Some(0), Some(3)).contains(&Some(1)));
 }

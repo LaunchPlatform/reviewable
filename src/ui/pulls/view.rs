@@ -380,29 +380,30 @@ fn loading_changes(ui: &mut Ui, s: &State) -> Option<Event> {
 }
 
 fn predict_row(ui: &Ui, s: &State, hovered: Option<usize>) -> Option<Event> {
+    type Dwell = (usize, Option<f64>);
     const DWELL: f64 = 0.080;
     let id = ui.make_persistent_id(("predict-file", s.generation));
     let now = ui.input(|i| i.time);
+    let Some(row) = hovered else {
+        ui.data_mut(|data| data.remove::<Dwell>(id));
+        return None;
+    };
     let since = ui.data_mut(|data| {
-        let previous = data.get_temp::<(usize, f64)>(id);
-        let Some(row) = hovered else {
-            data.remove::<(usize, f64)>(id);
-            return now;
-        };
-        if let Some((_, start)) = previous.filter(|&(i, _)| i == row) {
+        if let Some((_, start)) = data.get_temp::<Dwell>(id).filter(|&(i, _)| i == row) {
             return start;
         }
-        data.insert_temp(id, (row, now));
-        now
-    });
-    let row = hovered.filter(|&i| Some(i) != s.predicted)?;
+        data.insert_temp(id, (row, Some(now)));
+        Some(now)
+    })?;
     let remaining = DWELL - (now - since);
     if remaining > 0.0 {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
         return None;
     }
-    Some(Event::Predict(row))
+    // Fire once per dwell so keyboard navigation can reclaim the window.
+    ui.data_mut(|data| data.insert_temp(id, (row, None::<f64>)));
+    (s.predicted != Some(row)).then_some(Event::Predict(row))
 }
 
 fn changed(ui: &mut Ui, s: &State) -> Option<Event> {
@@ -563,7 +564,9 @@ pub(in crate::ui) fn review_git(ui: &mut Ui, s: &State, ratio: f32) -> Option<Si
         event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
     kit::column_ui(ui, changes_rect(lower), "review-changes", |ui| {
-        if let Some(action) = changed(ui, s) {
+        if let Some(action) = changed(ui, s)
+            && (event.is_none() || !matches!(action, Event::Predict(_)))
+        {
             event = Some(SidebarEvent::PullRequest(action));
         }
     });
@@ -616,7 +619,9 @@ pub(in crate::ui) fn column(ui: &mut Ui, s: &State, ratio: f32) -> Option<Sideba
         event = Some(SidebarEvent::GitSplitRatio(ratio));
     }
     kit::column_ui(ui, changes_rect(lower), "pull-lower", |ui| {
-        if let Some(action) = changed(ui, s) {
+        if let Some(action) = changed(ui, s)
+            && (event.is_none() || !matches!(action, Event::Predict(_)))
+        {
             event = Some(SidebarEvent::PullRequest(action));
         }
     });
@@ -2900,6 +2905,7 @@ fn only_a_settled_row_predicts_a_file() {
     assert_eq!(frame(0.06, Some(1)), None);
     assert_eq!(frame(0.10, Some(1)), None);
     assert_eq!(frame(0.15, Some(1)), Some(Event::Predict(1)));
+    assert_eq!(frame(0.16, Some(1)), None);
     assert_eq!(frame(0.17, None), None);
     assert_eq!(frame(0.25, Some(1)), None);
 }
