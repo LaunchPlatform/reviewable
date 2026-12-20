@@ -1,0 +1,60 @@
+# Troubleshooting Reviewable
+
+## Reproduce and collect
+
+1. Open **Settings → Diagnostics**. Use **Copy diagnostic info** to capture the version, build revision, debug or release profile, platform, effective level, storage availability and dropped count. The copy contains no log entries or local path. A source archive without Git metadata may show `unknown`. Packagers can supply a full Git object ID through `REVIEWABLE_REVISION` at build time.
+2. Choose **Enable debug until exit**, record the time and reproduce once. **Restore startup level** ends the override early. No preference file changes. For a developer launch use `RUST_LOG=reviewable=debug` or a single level such as `RUST_LOG=trace`. The supported levels are ERROR, WARN, INFO (default), DEBUG and TRACE. Other directives fall back to INFO. TRACE adds worker flow and uses the same privacy rules.
+3. Choose **Open logs folder**. Read `reviewable-0.jsonl` first. Files 1 through 3 are progressively older. Each holds up to 1 MiB. Rotation depends on size, with no time expiry. **Clear logs…** requires confirmation and removes all four files across launches. Wait for confirmation that the logs were cleared. If the queue is busy or storage is unavailable, Settings reports failure and you can retry. New events can immediately start another file.
+4. Locate the failure by time and component. Within a launch, group by `pid` and `operation`, then match `github.request` to its response and each `api_error`. IDs are process-local. Check the nearest `startup` record if a PID was reused. Timestamps are Unix milliseconds in UTC. `elapsed_ms` measures time since the enclosing job began and `github.request_ms` measures the individual request. A later independent refresh can have a new operation ID. Match the PR number and timing.
+5. Review the selected lines locally before sharing. Even sanitized metadata can reveal work times, PR numbers, revision prefixes and GitHub request IDs. Share the minimum needed with the intended recipient. Avoid attaching the whole folder, settings, terminal output, screenshots of a private review, or raw HTTP traffic. There is no automatic upload.
+
+| Platform | Log directory |
+| --- | --- |
+| Linux | `$XDG_STATE_HOME/reviewable/logs`, normally `~/.local/state/reviewable/logs` |
+| macOS | `~/Library/Logs/Reviewable` |
+| Windows | `%LOCALAPPDATA%\Amendable\reviewable\logs` |
+
+With [jq](https://jqlang.org/) installed, run these commands from the log folder. Substitute the PID and operation number from the first command. Include older files as needed, oldest first. The second command exports a local file that you manage separately from log retention.
+
+```sh
+jq -c 'select(.level == "ERROR" or .event == "submitted") | [.unix_ms,.pid,.operation,.component,.event,.github.status]' reviewable-0.jsonl
+jq -c 'select(.pid == 1234 and .operation == 17)' reviewable-0.jsonl > operation.jsonl
+```
+
+## Interpret failures
+
+| Signal | Next check |
+| --- | --- |
+| REST 422, `validation` | Read every `api_error` with the same request number. Inspect resource, field, code and normalized message. |
+| HTTP 200, `graphql_error` | Check `validation.error_type` and `validation.path`. `UNPROCESSABLE` indicates rejection even though the transport succeeded. |
+| HTTP 200, `missing_mutation_result` | The mutation object was absent or null. Verify remote state before retrying. |
+| `cancelled_after_response` | Cancellation raced a server response. Check GitHub before repeating a write, even if the status was 201. |
+| `submitted` or `merged` followed by another failure | The write succeeded. Inspect the next request, including refresh or cleanup. Avoid duplicate publication. |
+| `authorization`, `access_restricted`, `FORBIDDEN` | Check sign-in, installation scope, SSO and permissions. A 403 can also indicate throttling. Check `rate_limited` for HTTP 429. |
+| `network` without HTTP status | Check connectivity and timeouts. An interrupted write can have an unknown outcome. |
+| `invalid_response`, `http_error` | Check status and GitHub request ID, if available. A 404 can hide a private resource. |
+| Local `failed`, `panic`, `unexpected_exit` | Inspect preceding events for the same job. Check Git availability, trust and installed language servers as appropriate. A gitoxide fallback warning can be followed by successful CLI completion. |
+| `cancelled` or `stale` | Check whether newer work superseded the job. |
+
+### PR #122 offline examples
+
+These are abbreviated, synthetic projections of two error records. Both have the same HTTP status. In the first, the end line exceeds the original patch hunk. In the second, the range fits but a pending review blocks direct delivery.
+
+```jsonl
+{"event":"api_error","github":{"endpoint":"pulls.comments.create","pr":122,"status":422,"comment":{"delivery":"direct","start_line":12,"start_side":"RIGHT","line":19,"side":"RIGHT","inside_hunk":false,"pending_review":false},"validation":{"field":"line","message":"line outside diff hunk"}}}
+{"event":"api_error","github":{"endpoint":"pulls.comments.create","pr":122,"status":422,"comment":{"delivery":"direct","start_line":12,"start_side":"RIGHT","line":14,"side":"RIGHT","inside_hunk":true,"pending_review":true},"validation":{"message":"pending review already exists"}}}
+```
+
+The review worker records the submitted side and line numbers after coordinate translation. A selection outside the original patch may be delivered as a linked file thread. Replies and conversation comments have no new range. The pending flag reflects the preflight check. A later 422 can indicate that a review started after that check. A `pending_review_conflict` event means preflight prevented the write. Offline tests exercise both 422 causes, successful submissions, null mutation results and refresh failures without posting to GitHub.
+
+## Design and limits
+
+Reviewable already depends indirectly on `tracing`. Spans and subscriber filters would support general instrumentation, but a global subscriber would need a restrictive custom layer to exclude dependency output and arbitrary formatting. `tracing-appender` provides a bounded nonblocking writer and time-based rolling files. A strict byte ceiling and coordinated clearing still need storage logic. The application instead uses a small typed event boundary, thread-local operation scopes, existing Serde and directories crates, and a 512-entry standard-library queue. No new dependencies or console are required.
+
+Only static labels and selected metadata enter the writer. Server messages are mapped to known categories. Unknown strings become `redacted`. The classifier keeps up to 32 GraphQL path segments and reads at most 256 KiB for non-success response bodies. It omits arbitrary values and raw payloads. Never add formatted errors, request URLs, query text, headers, panic payloads or source snippets to event fields.
+
+The writer handles serialization, directory creation, locking, rotation and clearing away from egui. A busy file lock, full queue or storage error can drop events. Check the dropped count, disk space and directory permissions. After the event loop closes, shutdown waits up to 250 ms for the writer. A slow filesystem or abrupt termination may lose the final events. Run `cargo test --locked --lib diagnostics` for offline checks.
+
+## Follow-up
+
+Consider a built-in operation export if manual extraction proves cumbersome.

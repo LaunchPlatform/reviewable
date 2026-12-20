@@ -78,7 +78,7 @@ pub(super) enum Request {
     Merge(String, Revision),
     DeleteBranch(String, u64, Cleanup),
     RetryLocal(String, u64, Branch, std::path::PathBuf, Retry),
-    Comment(String, u64, String),
+    Comment(String, u64, String, String),
     Review(Box<super::reviews::Write>),
 }
 
@@ -280,6 +280,38 @@ pub(super) fn execute_with(
     checkout: &Checkout,
     cancel: &AtomicBool,
 ) -> Result<Response, Failure> {
+    use crate::diagnostics::{Level, event, scope};
+    let _scope = scope("pulls", "execute");
+    let name = match &req {
+        Request::List(_) => "list",
+        Request::Lookup(..) => "lookup",
+        Request::Details(..) => "details",
+        Request::Compare(..) => "compare",
+        Request::Commit(..) => "commit",
+        Request::DeleteBranch(..) => "delete_branch",
+        Request::RetryLocal(..) => "retry_local",
+        Request::Merge(..) => "merge",
+        Request::Comment(..) => "comment",
+        Request::Review(_) => "review",
+    };
+    event(Level::Info, "pulls", name);
+    let result = execute_request(api, req, checkout, cancel);
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        event(Level::Debug, "pulls", "cancelled");
+    } else if result.is_err() {
+        event(Level::Error, "pulls", "failed");
+    } else {
+        event(Level::Info, "pulls", "complete");
+    }
+    result
+}
+
+fn execute_request(
+    api: Option<&Arc<Repositories>>,
+    req: Request,
+    checkout: &Checkout,
+    cancel: &AtomicBool,
+) -> Result<Response, Failure> {
     let api = api.ok_or(Failure::SignIn)?;
     match req {
         Request::List(root) => {
@@ -370,8 +402,8 @@ pub(super) fn execute_with(
             write.send(api, cancel)?;
             Ok(Response::Reviewed)
         }
-        Request::Comment(repo, n, body) => {
-            let reply = api.request(&repo, Operation::Comment(n, &body), cancel)?;
+        Request::Comment(repo, n, head, body) => {
+            let reply = api.request(&repo, Operation::Comment(n, &head, &body), cancel)?;
             Ok(Response::Commented(
                 string(&reply.data["user"]["login"]),
                 Markdown::parse(&body),
@@ -439,14 +471,12 @@ fn delete_branch(
     match check()? {
         BranchState::Present(current) if &current == branch => {
             let operation = Operation::DeleteBranch {
+                number,
                 repository_id: &branch.repository_id,
                 branch: &branch.name,
                 head: &branch.head,
             };
-            let reply = api.request(repo, operation, cancel)?;
-            if !reply.data["data"]["updateRefs"].is_object() {
-                return Err(message("GitHub did not confirm branch deletion."));
-            }
+            api.request(repo, operation, cancel)?;
             if cleanup.local.is_some()
                 && !matches!(check(), Ok(BranchState::Gone(b)) if &b == branch)
             {
@@ -1699,7 +1729,7 @@ mod tests {
             ("POST", "/repos/org/main/issues/7/comments") => {
                 assert_eq!(body(), json!({"body":"Hello"}));
                 response = response.status(201);
-                json!({"user":{"login":"maya"}})
+                json!({"id":1,"user":{"login":"maya"}})
             }
             _ => unreachable!("unexpected GitHub request"),
         };
@@ -2129,7 +2159,7 @@ mod tests {
             }
         }
         assert!(
-            matches!(run(Request::Comment("org/main".into(),7,"Hello".into())),Ok(Response::Commented(login,_)) if login=="maya")
+            matches!(run(Request::Comment("org/main".into(),7,"abc".into(),"Hello".into())),Ok(Response::Commented(login,_)) if login=="maya")
         );
         assert!(matches!(
             run(Request::Merge("org/main".into(), revision())),

@@ -1323,7 +1323,12 @@ impl State {
                 {
                     self.start(
                         ctx,
-                        Request::Comment(self.repo.clone(), p.number, self.draft.clone()),
+                        Request::Comment(
+                            self.repo.clone(),
+                            p.number,
+                            p.head.clone(),
+                            self.draft.clone(),
+                        ),
                     );
                 }
             }

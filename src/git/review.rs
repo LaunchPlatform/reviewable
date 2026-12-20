@@ -122,7 +122,11 @@ impl Store {
         {
             drop(check);
             let _timer = progress.enter(Phase::Fetch);
+            let _scope = crate::diagnostics::scope("git", "fetch_pr");
             if shallow || fetch_native(repo, url, &specs, cancel).is_err() {
+                if !shallow && !cancel.load(Ordering::Relaxed) {
+                    super::fallback();
+                }
                 let mut args = vec![
                     "fetch",
                     "--no-tags",
@@ -233,7 +237,10 @@ pub(crate) fn changed_files(
     match super::oxide::name_status_with(root, before, head, range, Some(cancel)) {
         Ok((_, files)) => Ok(files),
         Err(_) if cancel.load(Ordering::Relaxed) => Err(super::GitError::Cancelled),
-        Err(_) => super::cli::name_status(root, before, head, range).map(|(_, files)| files),
+        Err(_) => {
+            super::fallback();
+            super::cli::name_status(root, before, head, range).map(|(_, files)| files)
+        }
     }
 }
 fn fetch_native(

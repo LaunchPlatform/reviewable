@@ -847,3 +847,50 @@ fn failed_file_thread_reuses_the_pending_review_on_retry() {
     assert_eq!(input["body"], calls[2].1["variables"]["input"]["body"]);
     assert!(input["body"].as_str().unwrap().contains("#L4)"));
 }
+
+#[test]
+fn review_diagnostics_keep_coordinates_and_omit_draft_text() {
+    use crate::diagnostics::CAPTURE;
+    let (api, _) = fixture(vec![
+        snapshot(&[]),
+        json!({"status":"422","errors":[{"field":"pull_request_review_thread.line","message":"could not be resolved"}]}),
+        snapshot(&[]),
+        json!({"data":{"result":null}}),
+        snapshot(&[pending()]),
+    ]);
+    CAPTURE.set(Some(Vec::new()));
+    for delivery in [Delivery::Publish, Delivery::Queue, Delivery::Publish] {
+        assert!(write(delivery).send(&api, &AtomicBool::default()).is_err());
+    }
+    let lines = CAPTURE.take().unwrap();
+    assert!(
+        lines
+            .iter()
+            .all(|s| !s.contains("Why?") && !s.contains("lib.rs") && !s.contains("org/main"))
+    );
+    let records: Vec<Value> = lines
+        .iter()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let find = |name: &str| {
+        &records
+            .iter()
+            .find(|r| r["event"] == name)
+            .expect("diagnostic")["github"]
+    };
+    let rejected = find("api_error");
+    assert_eq!(rejected["pr"], 248);
+    assert_eq!(rejected["comment"]["start_line"], 3);
+    assert_eq!(rejected["comment"]["line"], 8);
+    assert_eq!(rejected["comment"]["side"], "LEFT");
+    assert_eq!(rejected["comment"]["inside_hunk"], true);
+    assert_eq!(rejected["validation"]["message"], "unresolvable line");
+    assert_eq!(
+        find("missing_mutation_result")["endpoint"],
+        "addPullRequestReview"
+    );
+    assert_eq!(
+        find("pending_review_conflict")["comment"]["pending_review"],
+        true
+    );
+}

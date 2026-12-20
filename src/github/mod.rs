@@ -118,6 +118,22 @@ impl Account {
         cancel: &AtomicBool,
         send: impl Fn(Update),
     ) -> Result<()> {
+        use crate::diagnostics::{
+            Level::{Debug, Info, Warn},
+            event, scope,
+        };
+        let _scope = scope("auth", "job");
+        event(
+            Info,
+            "auth",
+            match &job {
+                Job::Restore => "restore",
+                Job::SignIn => "sign_in",
+                Job::Commit(_) => "authorized",
+                Job::Refresh => "refresh",
+                Job::Disconnect => "disconnect",
+            },
+        );
         self.execute(
             job,
             cancel,
@@ -125,6 +141,12 @@ impl Account {
             &client::Client::new(),
             &credentials::Keychain,
         )
+        .inspect(|()| event(Debug, "auth", "complete"))
+        .inspect_err(|err| match err {
+            Error::Cancelled => event(Debug, "auth", "cancelled"),
+            Error::Expired => event(Warn, "auth", "expired"),
+            _ => event(crate::diagnostics::Level::Error, "auth", "failed"),
+        })
     }
 
     fn save(&mut self, store: &impl Store, session: Session) {

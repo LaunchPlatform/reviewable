@@ -10,6 +10,7 @@
 
 pub(crate) mod providers;
 
+use crate::diagnostics::{Level, event, scope};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::BufRead;
@@ -488,6 +489,7 @@ where
     if cancel.load(Ordering::Relaxed) {
         return Err(DriveError::Cancelled);
     }
+    let _scope = scope("rust-analyzer", "start");
     let stderr_log = Arc::new(Mutex::new(String::new()));
     let mut child = Command::new(bin)
         .stdin(Stdio::piped())
@@ -497,6 +499,7 @@ where
         .env_remove("RUSTUP_TOOLCHAIN")
         .current_dir(root)
         .spawn()
+        .inspect_err(|_| event(Level::Error, "rust-analyzer", "spawn_failed"))
         .map_err(|err| DriveError::Failed(format!("Could not start rust-analyzer: {err}")))?;
     let stdin = child
         .stdin
@@ -523,6 +526,17 @@ where
         stderr: stderr_log,
     };
     let result = drive_conn(&mut conn, root, files, queries, cancel, report);
+    if matches!(&result, Err(DriveError::Failed(_))) {
+        event(
+            Level::Error,
+            "rust-analyzer",
+            if matches!(conn.child.try_wait(), Ok(Some(_))) {
+                "unexpected_exit"
+            } else {
+                "failed"
+            },
+        );
+    }
     let _ = conn.child.kill();
     let _ = conn.child.wait();
     result

@@ -56,6 +56,7 @@ fn parse_viewport(raw: &str) -> Option<[f32; 2]> {
 }
 
 fn run_gui(path: Option<String>) -> ExitCode {
+    let diagnostics = reviewable::diagnostics::start();
     let demo = demo_viewport();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Reviewable")
@@ -83,7 +84,14 @@ fn run_gui(path: Option<String>) -> ExitCode {
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            write_stderr(&format!("Reviewable failed to start: {err}"));
+            diagnostics.startup_failed();
+            write_stderr(match err {
+                eframe::Error::Winit(_) | eframe::Error::WinitEventLoop(_) => {
+                    "Reviewable could not open a window. Check the display configuration."
+                }
+                eframe::Error::AppCreation(_) => "Reviewable could not initialize the application.",
+                eframe::Error::Wgpu(_) => "Reviewable could not initialize the graphics backend.",
+            });
             ExitCode::FAILURE
         }
     }

@@ -24,6 +24,9 @@ pub(in crate::ui) enum SettingsEvent {
     DeleteBranchAfterMerge(bool),
     DeleteLocalBranch(bool),
     RevokeAuthor(usize),
+    ToggleDiagnostics,
+    OpenLogs,
+    ClearLogs,
     RestoreDefaults,
 }
 
@@ -34,6 +37,8 @@ pub(in crate::ui) struct SettingsProps<'a> {
     pub(in crate::ui) code_fonts: &'a [Face],
     pub(in crate::ui) interface_font: egui::FontId,
     pub(in crate::ui) code_font: egui::FontId,
+    pub(in crate::ui) pending_action: Option<crate::diagnostics::Action>,
+    pub(in crate::ui) diagnostic_status: Option<&'static str>,
     pub(in crate::ui) notice: Option<&'a str>,
 }
 
@@ -135,6 +140,8 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
         });
     }
     ui.separator();
+    diagnostics(ui, events, props.pending_action, props.diagnostic_status);
+    ui.separator();
     let mut restore = egui::Button::new("Restore defaults");
     if let Some((glyph, font)) = super::kit::phosphor_icon("arrow-counter-clockwise") {
         restore = restore.left_text(egui::RichText::new(glyph.to_string()).font(font));
@@ -145,6 +152,66 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
         .clicked()
     {
         events.push(SettingsEvent::RestoreDefaults);
+    }
+}
+
+pub(in crate::ui) fn diagnostics(
+    ui: &mut egui::Ui,
+    events: &mut Vec<SettingsEvent>,
+    pending: Option<crate::diagnostics::Action>,
+    status: Option<&str>,
+) {
+    use crate::diagnostics;
+    section(
+        ui,
+        "pulse",
+        "Diagnostics",
+        "Local operation timing, version, and sanitized error details. Up to four 1 MiB files, replaced as they fill. No code, comments, or credentials.",
+    );
+    let summary = diagnostics::summary();
+    ui.label(&summary);
+    let id = ui.make_persistent_id("confirm-clear-logs");
+    let confirming = ui.data(|d| d.get_temp::<bool>(id).unwrap_or_default());
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button(if diagnostics::verbose() {
+                "Restore startup level"
+            } else {
+                "Enable debug until exit"
+            })
+            .clicked()
+        {
+            events.push(SettingsEvent::ToggleDiagnostics);
+        }
+        if ui
+            .add_enabled(pending.is_none(), egui::Button::new("Open logs folder"))
+            .clicked()
+        {
+            events.push(SettingsEvent::OpenLogs);
+        }
+        if ui.button("Copy diagnostic info").clicked() {
+            ui.ctx().copy_text(summary);
+        }
+        if confirming {
+            if ui
+                .add_enabled(pending.is_none(), egui::Button::new("Delete all logs now"))
+                .clicked()
+            {
+                events.push(SettingsEvent::ClearLogs);
+                ui.data_mut(|d| d.remove::<bool>(id));
+            }
+            if ui.button("Cancel").clicked() {
+                ui.data_mut(|d| d.remove::<bool>(id));
+            }
+        } else if ui
+            .add_enabled(pending.is_none(), egui::Button::new("Clear logs…"))
+            .clicked()
+        {
+            ui.data_mut(|d| d.insert_temp(id, true));
+        }
+    });
+    if let Some(status) = status {
+        ui.label(status);
     }
 }
 

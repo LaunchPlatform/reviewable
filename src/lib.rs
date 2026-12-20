@@ -2,6 +2,7 @@
 
 mod analysis;
 pub mod cli;
+pub mod diagnostics;
 mod diff;
 mod git;
 mod github;

@@ -1,7 +1,20 @@
 //! One outstanding result per slot. Dropping a slot stops the producer.
+use crate::diagnostics::{Level, event, scope};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+
+fn run_job<T>(flag: &AtomicBool, sender: &mpsc::Sender<T>, work: impl FnOnce(&AtomicBool) -> T) {
+    let _scope = scope("worker", "start");
+    let result = work(flag);
+    if flag.load(Ordering::Relaxed) {
+        event(Level::Debug, "worker", "cancelled");
+    } else if sender.send(result).is_err() {
+        event(Level::Debug, "worker", "stale");
+    } else {
+        event(Level::Trace, "worker", "delivered");
+    }
+}
 
 pub(super) struct Worker<T> {
     cancel: Arc<AtomicBool>,
@@ -31,11 +44,9 @@ impl<T: Send + 'static> Worker<T> {
                 // Drop the channel before waking on unwind as well as success.
                 let _wake = WakeOnDrop(Some(wake));
                 let sender = tx;
-                let result = work(&flag);
-                if !flag.load(Ordering::Relaxed) {
-                    let _ = sender.send(result);
-                }
-            })?;
+                run_job(&flag, &sender, work);
+            })
+            .inspect_err(|_| event(Level::Error, "worker", "spawn_failed"))?;
         Ok(Self { cancel, rx })
     }
 
@@ -148,10 +159,7 @@ impl<T: Send + 'static> Worker<T> {
             run: Box::new(move || {
                 let _wake = WakeOnDrop(Some(move || ctx.request_repaint()));
                 let sender = tx;
-                let value = work(&flag);
-                if !flag.load(Ordering::Relaxed) {
-                    let _ = sender.send(value);
-                }
+                run_job(&flag, &sender, work);
             }),
         };
         let mut tasks = QUEUE

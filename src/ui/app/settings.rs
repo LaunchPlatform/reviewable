@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use crate::diagnostics::Action;
 use crate::settings::LoadedFace;
 use crate::settings::StartupSettings;
 use crate::settings::UserSettings;
@@ -34,6 +35,9 @@ pub(in crate::ui) struct Preferences {
     fonts_ready: bool,
     writer: SettingsWriter,
     probe: FontProbe,
+    notify: Arc<std::sync::OnceLock<egui::Context>>,
+    pending: Option<(Action, mpsc::Receiver<bool>)>,
+    diagnostic_status: Option<&'static str>,
 }
 
 impl Preferences {
@@ -56,6 +60,9 @@ impl Preferences {
             } else {
                 SettingsWriter::spawn(Arc::clone(&notify))
             },
+            pending: None,
+            diagnostic_status: None,
+            notify: Arc::clone(&notify),
             probe: if cfg!(test) {
                 FontProbe::idle()
             } else {
@@ -86,6 +93,9 @@ impl Preferences {
 
     pub(super) fn apply_event(&mut self, event: SettingsEvent) {
         match event {
+            SettingsEvent::ToggleDiagnostics => return crate::diagnostics::toggle(),
+            SettingsEvent::OpenLogs => return self.manage(Action::Open),
+            SettingsEvent::ClearLogs => return self.manage(Action::Clear),
             SettingsEvent::Theme(theme) => self.settings.theme = theme,
             SettingsEvent::InterfaceSize(size) => self.settings.interface_size = size,
             SettingsEvent::CodeSize(size) => self.settings.code_size = size,
@@ -105,6 +115,44 @@ impl Preferences {
         self.commit();
     }
 
+    fn manage(&mut self, action: Action) {
+        if self.pending.is_some() {
+            return;
+        }
+        self.pending = action
+            .submit(self.notify.get().cloned())
+            .map(|rx| (action, rx));
+        if self.pending.is_some() {
+            self.diagnostic_status = Some(match action {
+                Action::Clear => "Clearing logs…",
+                Action::Open => "Opening logs folder…",
+            });
+        } else {
+            self.diagnostic_status = Some(action.failure());
+        }
+    }
+
+    fn poll_diagnostics(&mut self, ctx: &egui::Context) {
+        let Some((action, rx)) = &self.pending else {
+            return;
+        };
+        self.diagnostic_status = Some(match rx.try_recv() {
+            Ok(true) => match action {
+                Action::Open if cfg!(windows) => {
+                    r"Asked Explorer to open %LOCALAPPDATA%\Amendable\reviewable\logs"
+                }
+                Action::Open => "Logs folder opened.",
+                Action::Clear => "Logs cleared. New events will still be recorded.",
+            },
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(200));
+                return;
+            }
+            _ => action.failure(),
+        });
+        self.pending = None;
+    }
+
     fn commit(&mut self) {
         self.settings.normalize();
         self.save_generation = self.save_generation.saturating_add(1);
@@ -117,6 +165,7 @@ impl Preferences {
 
     /// Theme, fonts, and code metrics for this frame. Font files are read on a worker.
     pub(super) fn sync(&mut self, ctx: &egui::Context) {
+        self.poll_diagnostics(ctx);
         self.probe.poll();
         if let Some(failure) = self.writer.poll_failure()
             && failure.generation == self.save_generation
@@ -146,6 +195,8 @@ impl Preferences {
             code_font: appearance::CodeMetrics::from_settings(&self.settings, self.probe.faces())
                 .font,
             notice: self.notice.as_deref(),
+            pending_action: self.pending.as_ref().map(|(action, _)| *action),
+            diagnostic_status: self.diagnostic_status,
         };
         crate::ui::settings::show(ui, &props)
     }
@@ -228,6 +279,7 @@ fn save_loop(
         let Some(message) = message else {
             continue;
         };
+        crate::diagnostics::event(crate::diagnostics::Level::Warn, "settings", "save_failed");
         let _ = failures.send(SaveFailure {
             generation: latest.generation,
             message,
@@ -366,6 +418,16 @@ mod tests {
         };
         let mut output = ctx.run_ui(input, |ui| app.paint_ui(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn unavailable_diagnostics_writer_reports_clear_failure() {
+        let mut prefs = Preferences::new(std::sync::Arc::default());
+        prefs.apply_event(crate::ui::settings::SettingsEvent::ClearLogs);
+        assert_eq!(
+            prefs.diagnostic_status,
+            Some("Could not clear logs. Check storage and try again.")
+        );
     }
 
     #[test]
