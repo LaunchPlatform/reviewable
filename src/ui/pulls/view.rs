@@ -995,16 +995,12 @@ fn branch_badge(ui: &mut Ui, name: &str) {
     label.wrap = egui::text::TextWrapping::truncate_at_width(available.max(1.));
     let galley = ui.painter().layout_job(label);
     let size = egui::vec2(galley.size().x + 2. * padding + button, button);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let mut badge = rect;
     badge.max.x -= button;
     ui.painter()
         .rect_filled(badge, 6., color.gamma_multiply(0.13));
-    if galley.elided {
-        response.on_hover_text(name);
-    }
-    ui.painter()
-        .galley(badge.center() - galley.size() / 2., galley, color);
+    ui.place(badge, egui::Label::new(galley));
     if ui.rect_contains_pointer(rect)
         && let Some((glyph, font)) = kit::phosphor_icon("copy")
     {
@@ -1556,10 +1552,15 @@ mod tests {
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
         let mut state = State::sample();
-        state.list[0].branch = "feature/diff-shortcuts".into();
+        let long = format!("feature/{}", "diff-shortcuts-".repeat(6));
+        state.list[0].branch.clone_from(&long);
         let frame = |events| {
             let mut out = ctx.run_ui(
                 RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(360., 1000.),
+                    )),
                     events,
                     ..Default::default()
                 },
@@ -1579,10 +1580,13 @@ mod tests {
             })
         };
         let icon = crate::ui::kit::phosphor_icon("copy").unwrap().0.to_string();
-        for name in ["main", "feature/diff-shortcuts"] {
+        for name in ["main", long.as_str()] {
             let idle = frame(vec![Event::PointerMoved(egui::Pos2::ZERO)]);
             assert!(position(&idle, &icon).is_none());
             let branch = position(&idle, name).unwrap();
+            if name == long {
+                assert!(idle.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == name && t.galley.elided)));
+            }
             let hovered = frame(vec![Event::PointerMoved(branch)]);
             let pos = position(&hovered, &icon).expect("copy beside branch");
             assert!(pos.x > branch.x);

@@ -172,12 +172,16 @@ fn author_identity(p: &Value) -> Option<crate::settings::PrAuthor> {
     })
 }
 
+fn avatar_url(author: &Value) -> Option<String> {
+    crate::github::avatar::thumbnail(author["avatarUrl"].as_str()?)
+}
+
 fn pull(p: &Value) -> Option<Pull> {
     Some(Pull {
         number: p["number"].as_u64()?,
         title: string(&p["title"]),
         author: string(&p["author"]["login"]),
-        avatar_url: p["author"]["avatarUrl"].as_str().map(str::to_owned),
+        avatar_url: avatar_url(&p["author"]),
         identity: author_identity(p),
         trusted: false,
         unavailable: false,
@@ -396,10 +400,7 @@ fn avatars(pr: &Value) -> std::collections::HashMap<String, String> {
         .chain(items(&pr["comments"]["nodes"]))
         .filter_map(|item| {
             let author = &item["author"];
-            Some((
-                author["login"].as_str()?.to_owned(),
-                author["avatarUrl"].as_str()?.to_owned(),
-            ))
+            Some((author["login"].as_str()?.to_owned(), avatar_url(author)?))
         })
         .collect()
 }
@@ -932,12 +933,13 @@ mod tests {
         use super::super::{State, page};
         let ctx = egui::Context::default();
         crate::ui::kit::install_fonts(&ctx);
-        let url = "https://avatars.githubusercontent.com/u/42?v=4";
-        let author = serde_json::json!({"login":"fangpenlin","avatarUrl":url});
+        let author = serde_json::json!({"login":"fangpenlin","avatarUrl":"https://avatars.githubusercontent.com/u/42?v=4"});
+        let first = serde_json::json!({"number":112,"headRefOid":"abc","author":author});
+        let urls = super::avatars(&first);
         let mut state = State {
             list: list(&serde_json::json!([
-                {"number":112,"headRefOid":"abc","author":author},
-                {"number":113,"headRefOid":"ee8a461","author":author},
+                first,
+                {"number":113,"headRefOid":"ee8a461","author":{"login":"fangpenlin","avatarUrl":"https://avatars.githubusercontent.com/u/42?s=96"}},
                 {"number":114,"headRefOid":"def","author":{"login":"another"}}
             ])),
             ..State::default()
@@ -949,7 +951,10 @@ mod tests {
             egui::TextureOptions::LINEAR,
         );
         let id = texture.id();
-        state.pictures.textures.insert(url.into(), texture);
+        state
+            .pictures
+            .textures
+            .insert(urls["fangpenlin"].clone(), texture);
         for (index, expected) in [(1, true), (2, false)] {
             state.select_pull(index);
             assert!(state.details.is_none());

@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn thumbnail(url: &str) -> Option<String> {
+pub(crate) fn thumbnail(url: &str) -> Option<String> {
     let path = url.strip_prefix("https://avatars.githubusercontent.com/u/")?;
     let id = path.split('?').next()?.parse::<u64>().ok()?;
     Some(format!("https://avatars.githubusercontent.com/u/{id}?s=96"))
