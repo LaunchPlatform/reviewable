@@ -1,4 +1,5 @@
 //! Pull request workspace. Its remote patches never replace the local Git session.
+mod analysis;
 mod context;
 mod diff_nav;
 mod document;
@@ -20,7 +21,9 @@ use markdown::Markdown;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
-pub(super) use view::{cleanup_status, column, context_header, page, review_files, review_git};
+pub(super) use view::{
+    cleanup_status, column, context_header, page, review_files, review_git, status,
+};
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum PullStatus {

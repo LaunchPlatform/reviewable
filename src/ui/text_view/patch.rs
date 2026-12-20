@@ -54,6 +54,7 @@ pub(in crate::ui) struct PatchState {
     pub(in crate::ui) definition_tab: Option<(ExplainPane, crate::shell::PullFile)>,
     chrome: CenterChrome,
     pub(in crate::ui) project: Option<Arc<SymbolIndex>>,
+    file_index: Option<Arc<SymbolIndex>>,
     pub(in crate::ui) destination: Option<crate::shell::PullFile>,
     code: CodeState,
     pub(in crate::ui) search: crate::ui::app::find_bar::DocumentFind,
@@ -147,6 +148,10 @@ impl PatchState {
     }
 
     fn park_review(&mut self) {
+        // The document cache outlives a PR visit and its analysis permissions.
+        if let Some(file) = self.file_index.take() {
+            self.reviewed.current = file;
+        }
         if let (Some(id), Some(colors)) = (self.document.take(), self.colors.take()) {
             self.recent.push_front(CachedReview {
                 pull: self.pull,
@@ -415,7 +420,11 @@ impl PatchState {
 
     fn apply_context(&mut self) {
         if let Some(project) = &self.project {
+            self.file_index
+                .get_or_insert_with(|| Arc::clone(&self.reviewed.current));
             self.reviewed.current = Arc::clone(project);
+        } else if let Some(file) = self.file_index.take() {
+            self.reviewed.current = file;
         }
         if let Some((line, span)) = self.initial_line.take()
             && line > 0
@@ -667,6 +676,7 @@ impl PatchState {
         }
         if let Some(Ok((colors, reviewed))) = Worker::poll(&mut self.job) {
             self.colors = Some(colors);
+            self.file_index = None;
             self.reviewed = reviewed;
         }
     }
@@ -1344,3 +1354,14 @@ fn github_sticky_scopes_use_contiguous_source_on_each_side() {
 
 #[cfg(test)]
 mod transitions;
+
+#[test]
+fn a_cached_document_does_not_keep_the_previous_project_index() {
+    let mut patch = PatchState::default();
+    let file = Arc::clone(&patch.reviewed.current);
+    patch.project = Some(Arc::new(SymbolIndex::default()));
+    patch.apply_context();
+    assert!(!Arc::ptr_eq(&patch.reviewed.current, &file));
+    patch.park_review();
+    assert!(Arc::ptr_eq(&patch.reviewed.current, &file));
+}

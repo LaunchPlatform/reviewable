@@ -122,15 +122,12 @@ impl StoryState for Fixture {
             return;
         }
         if matches!(self.1, Layout::Page) {
-            if let Some(n) = self.0.number()
-                && self.0.has_cleanup_notice(n)
-            {
-                egui::Panel::bottom("cleanup")
+            if let Some(n) = self.0.number() {
+                egui::Panel::bottom("review_status")
                     .exact_size(28.)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            event = pulls::cleanup_status(ui, &self.0, n)
-                                .map(SidebarEvent::PullRequest);
+                            event = pulls::status(ui, &self.0, n).map(SidebarEvent::PullRequest);
                         });
                     });
             }
@@ -163,7 +160,9 @@ impl StoryState for Fixture {
             });
         }
         match event {
-            Some(SidebarEvent::Tab(_)) => self.1 = Layout::Git(super::commits::default_branch()),
+            Some(SidebarEvent::Tab(_) | SidebarEvent::PullRequest(Event::LeaveReview)) => {
+                self.1 = Layout::Git(super::commits::default_branch());
+            }
             Some(SidebarEvent::PullRequest(Event::Connect)) => self.1 = Layout::Connection,
             Some(SidebarEvent::PullRequest(action)) => self.0.preview(action, ui.ctx()),
             _ => {}

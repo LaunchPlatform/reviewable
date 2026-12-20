@@ -10,6 +10,7 @@ pub(super) struct Context {
     loader: Option<Worker<Result<tree::Tree, &'static str>>>,
     tree: Option<Arc<tree::Tree>>,
     indexing: Option<Worker<Arc<SymbolIndex>>>,
+    pub analysis: super::analysis::Analysis,
     pub index: Option<Arc<SymbolIndex>>,
     pub error: Option<&'static str>,
     pub started: Option<std::time::Instant>,
@@ -25,15 +26,6 @@ pub(super) struct Browser {
 }
 
 impl State {
-    pub(in crate::ui) fn status_label(&self, n: u64) -> String {
-        match self.reviewed_oid() {
-            Some(oid) if !oid.is_empty() && self.number() == Some(n) => {
-                format!("PR #{n} · {} · Syntax only", crate::git::short_oid(oid))
-            }
-            _ => format!("PR #{n}"),
-        }
-    }
-
     pub(in crate::ui) fn take_destination(&mut self) -> Option<crate::shell::PullFile> {
         self.viewer.get_mut().destination.take()
     }
@@ -77,7 +69,12 @@ impl State {
         self.changes()?.files.iter().position(|f| f.path == path)
     }
 
-    pub(in crate::ui) fn poll_context(&mut self, ctx: &egui::Context, root: &std::path::Path) {
+    pub(in crate::ui) fn poll_context(
+        &mut self,
+        ctx: &egui::Context,
+        root: &std::path::Path,
+        trust: crate::analysis::TrustChoice,
+    ) {
         let Some((n, id)) = self.number().zip(self.reviewed_oid()) else {
             self.context = Context::default();
             return;
@@ -130,6 +127,7 @@ impl State {
         if let Some(Ok(index)) = Worker::poll(&mut self.context.indexing) {
             self.context.index = Some(index);
         }
+        self.poll_review_analysis(ctx, root, trust);
         self.poll_browser(ctx);
     }
 
@@ -239,7 +237,11 @@ mod tests {
         state.repositories = Some(Arc::new(crate::github::Repositories::fixture(Review)));
         let ctx = egui::Context::default();
         for _ in 0..400 {
-            state.poll_context(&ctx, std::path::Path::new("."));
+            state.poll_context(
+                &ctx,
+                std::path::Path::new("."),
+                crate::analysis::TrustChoice::Syntax,
+            );
             if state.context.index.is_some() {
                 return state;
             }
@@ -344,7 +346,7 @@ mod tests {
         state.detach();
         state.restore(3, 248, &visit, &ctx, root);
         for _ in 0..200 {
-            state.poll_context(&ctx, root);
+            state.poll_context(&ctx, root, crate::analysis::TrustChoice::Syntax);
             if state.review_document().is_some() {
                 break;
             }

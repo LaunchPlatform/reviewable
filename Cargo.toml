@@ -106,6 +106,7 @@ gix = { version = "0.90.0", default-features = false, features = ["basic", "sha1
 # egui-phosphor 0.14 depends on egui ^0.36 and does not build with egui 0.37.
 iconflow = { version = "2.1.0", default-features = false, features = ["pack-phosphor"] }
 directories = "6"
+tempfile = "3"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

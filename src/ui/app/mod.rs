@@ -323,6 +323,14 @@ impl super::ReviewApp {
                 cancel: events::ProgressCancel::Cli,
             });
         }
+        if self.in_review() && self.pulls.analysis_visible(delay) {
+            return Some(events::BackgroundProgress {
+                title: "Resolving PR names",
+                detail: "Analyzing the reviewed revision",
+                fraction: None,
+                cancel: events::ProgressCancel::ReviewAnalysis,
+            });
+        }
         if let Some(wait) = &self.analysis_wait
             && wait.progress_visible(delay)
         {
@@ -395,17 +403,11 @@ impl super::ReviewApp {
             ui,
             |ui| {
                 let mut cmd = None;
-                if let Some(error) = &self.error {
-                    ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
-                } else if let Some(crate::shell::InternalPage::PullRequest(n)) =
-                    self.internal_page()
+                if let Some(crate::shell::InternalPage::PullRequest(n)) = self.internal_page() {
+                    cmd = events::pull_status(ui, &self.pulls, n);
+                } else if self.error.is_none()
+                    && let Some(session) = &self.session
                 {
-                    if self.pulls.has_cleanup_notice(n) {
-                        cmd = events::cleanup_status(ui, &self.pulls, n);
-                    } else {
-                        Self::comparison_label(ui, &self.pulls.status_label(n));
-                    }
-                } else if let Some(session) = &self.session {
                     if let Some(status) = &self.git_status {
                         ui.label(status);
                     }
@@ -465,8 +467,11 @@ impl super::ReviewApp {
                             }
                         }
                     }
-                } else if !opening {
+                } else if !opening && self.error.is_none() {
                     ui.label("No repository open.");
+                }
+                if let Some(error) = &self.error {
+                    ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color));
                 }
                 cmd
             },
@@ -1597,7 +1602,7 @@ impl super::ReviewApp {
                 let tab = self.tabs.active_mut();
                 self.pulls.restore(tab.id, n, &tab.view, ctx, &session.root);
                 self.pulls.update_visit(tab.id, &mut tab.view);
-                self.pulls.poll_context(ctx, &session.root);
+                self.pulls.poll_context(ctx, &session.root, session.trust);
             } else if self.pulls.visible() {
                 // Preserve tab positions, but never route Zen keys to a hidden patch.
                 self.pulls
@@ -2431,10 +2436,28 @@ mod status_bar_about_tests {
         session.compare_note = "Local branch".into();
         app.session = Some(session);
         app.pulls = crate::ui::pulls::State::sample();
+        let ctx = egui::Context::default();
+        app.repaint_ctx.set(ctx.clone()).ok();
         app.tabs.active_mut().view = app.pulls.snapshot().unwrap();
-        let texts = run_frame(&egui::Context::default(), &mut app, 0., Vec::new());
+        app.apply(crate::ui::Cmd::PullRequest(crate::ui::pulls::Event::File(
+            0,
+        )));
+        let file = app.tabs.active().view.clone();
+        assert_ne!(file.path, "");
+        let texts = run_frame(&ctx, &mut app, 0., Vec::new());
         assert!(!texts.iter().any(|(s, _)| s == "Local branch"));
-        assert!(texts.iter().any(|(s, _)| s.contains("PR #248")));
+        let rect = |label: &str| texts.iter().find(|(s, _)| s == label).expect(label).1;
+        assert!(rect("Context:").left() < rect("PR #248").left());
+        assert!(rect("PR #248").right() < rect("Worktree").left());
+        click_at(&ctx, &mut app, rect("PR #248").center(), 0.1);
+        let overview = app.tabs.active().view.clone();
+        assert!(overview.address.ends_with("/pull/248"));
+        click_at(&ctx, &mut app, rect("Worktree").center(), 0.3);
+        assert!(app.tabs.active().view.pull.is_none());
+        app.apply(crate::ui::Cmd::Back);
+        assert!(app.tabs.active().view.same_place(&overview));
+        app.apply(crate::ui::Cmd::Back);
+        assert!(app.tabs.active().view.same_place(&file));
     }
 
     #[test]
