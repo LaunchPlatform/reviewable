@@ -25,6 +25,7 @@ struct Pull {
     number: u64,
     title: String,
     author: String,
+    avatar_url: Option<String>,
     identity: Option<crate::settings::PrAuthor>,
     trusted: bool,
     base: String,
@@ -159,11 +160,6 @@ impl Pictures {
 
     fn start(&mut self, ctx: &egui::Context, author: &str, urls: &HashMap<String, String>) {
         self.stop();
-        // The current author, reviewers and commenters fit within 201 slots.
-        if self.textures.len() + urls.len() > 256 {
-            let visible: HashSet<_> = urls.values().collect();
-            self.textures.retain(|url, _| visible.contains(url));
-        }
         let mut missing: HashSet<_> = urls
             .values()
             .filter(|url| !self.textures.contains_key(*url))
@@ -171,6 +167,11 @@ impl Pictures {
             .collect();
         if missing.is_empty() {
             return;
+        }
+        // The current author, reviewers and commenters fit within 201 slots.
+        if self.textures.len() + missing.len() > 256 {
+            let visible: HashSet<_> = urls.values().collect();
+            self.textures.retain(|url, _| visible.contains(url));
         }
         let first = urls.get(author).and_then(|url| missing.take(url));
         let (send, receive) = std::sync::mpsc::channel();
@@ -745,6 +746,10 @@ impl State {
                         .clone()
                 })
                 .into(),
+            pictures: Pictures {
+                textures: std::mem::take(&mut self.pictures.textures),
+                ..Pictures::default()
+            },
             drafts: std::mem::take(&mut self.drafts),
             draft_repo: std::mem::take(&mut self.draft_repo),
             generation: self.generation,
@@ -989,6 +994,27 @@ impl State {
 mod tests {
     use super::{Event, NavKey, State, Tab};
     use std::path::Path;
+    #[test]
+    fn cached_reviewers_do_not_evict_other_pr_authors() {
+        let ctx = egui::Context::default();
+        let mut pictures = super::Pictures::default();
+        let texture = ctx.load_texture(
+            "cached",
+            egui::ColorImage::filled([2, 2], egui::Color32::RED),
+            egui::TextureOptions::LINEAR,
+        );
+        let mut urls = super::HashMap::new();
+        for id in 0..130 {
+            let url = format!("https://avatars.githubusercontent.com/u/{id}");
+            urls.insert(format!("reviewer{id}"), url.clone());
+            pictures.textures.insert(url, texture.clone());
+        }
+        pictures.textures.insert("other".into(), texture);
+        pictures.start(&ctx, "reviewer0", &urls);
+        assert!(pictures.textures.contains_key("other"));
+        assert!(pictures.worker.is_none());
+    }
+
     #[test]
     fn pr_ranges_keep_the_older_base_in_both_directions() {
         use super::{CommitClick, CommitSelection};
