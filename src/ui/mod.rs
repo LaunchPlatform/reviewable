@@ -1286,6 +1286,7 @@ struct RowGeom {
 }
 
 struct DeletionGeom {
+    gutter_left: f32,
     id: egui::Id,
     index: usize,
     rect: egui::Rect,

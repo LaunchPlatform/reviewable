@@ -1,10 +1,12 @@
 //! Deletion marks in the unified gutter and the floating frame they open.
 
 use super::PaintEnv;
+use crate::diff::DeletedLine;
 use crate::diff::DeletionClick;
 use crate::diff::DeletionMark;
 use crate::diff::LineKind;
 use crate::diff::UnifiedModel;
+use crate::highlight::Highlighted;
 use crate::symbols::NameRole;
 use crate::ui::IdentHit;
 
@@ -102,9 +104,12 @@ pub(super) fn paint_deletion_marks(
     if row_marks.is_empty() {
         return;
     }
-    let Some(row_rect) = env.code.geoms.last().map(|geom| geom.rect) else {
+    let Some(row) = env.code.geoms.last() else {
         return;
     };
+    let row_rect = row.rect;
+    // All chips on this row share the same gutter, regardless of chip width.
+    let gutter_left = row.origin.x - env.metrics.gutter_w;
     let paint = deletion_paint(ui);
     let mut x = row_rect.left() + 2.0;
     for &index in row_marks {
@@ -146,6 +151,7 @@ pub(super) fn paint_deletion_marks(
             paint.chip_text,
         );
         env.code.deletion_marks.push(crate::ui::DeletionGeom {
+            gutter_left,
             id: response.id,
             index,
             rect,
@@ -157,29 +163,37 @@ pub(super) fn paint_deletion_marks(
 /// The floating frame of deleted lines. Its id is salted from `ui`, the diff that owns the mark.
 pub(super) fn show_deletion_frame(
     ui: &egui::Ui,
-    anchor: egui::Rect,
+    anchor: &crate::ui::DeletionGeom,
     mark: &DeletionMark,
     tab_id: u64,
-    mark_index: usize,
     file: &str,
+    old_side: Option<&Highlighted>,
 ) -> (egui::Rect, Option<IdentHit>) {
     let ctx = ui.ctx();
     let screen = ctx.viewport_rect();
-    let room_below = screen.bottom() - anchor.bottom();
+    let metrics = active_metrics(ui);
+    let paint = deletion_paint(ui);
+    let mut frame = egui::Frame::popup(ui.style());
+    frame.fill = paint.frame_fill;
+    frame.stroke = egui::Stroke::new(1.0, paint.frame_stroke);
+    let margin = frame.total_margin();
+    let left = anchor.gutter_left - margin.left;
+    let width = (screen.right() - left - margin.sum().x).clamp(160.0, 680.0);
+    let room_below = screen.bottom() - anchor.rect.bottom();
     let (pos, pivot) = if room_below > 80.0 {
         (
-            anchor.left_bottom() + egui::vec2(0.0, 2.0),
+            egui::pos2(left, anchor.rect.bottom() + 2.0),
             egui::Align2::LEFT_TOP,
         )
     } else {
         (
-            anchor.left_top() + egui::vec2(0.0, -2.0),
+            egui::pos2(left, anchor.rect.top() - 2.0),
             egui::Align2::LEFT_BOTTOM,
         )
     };
     let mut picked = None;
     let shown =
-        egui::Area::new(ui.make_persistent_id(("unified-deletion-frame", tab_id, mark_index)))
+        egui::Area::new(ui.make_persistent_id(("unified-deletion-frame", tab_id, anchor.index)))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .pivot(pivot)
@@ -187,13 +201,9 @@ pub(super) fn show_deletion_frame(
             .interactable(true)
             .constrain(true)
             .show(ctx, |ui| {
-                let paint = deletion_paint(ui);
-                let mut frame = egui::Frame::popup(ui.style());
-                frame.fill = paint.frame_fill;
-                frame.stroke = egui::Stroke::new(1.0, paint.frame_stroke);
                 frame.show(ui, |ui| {
                     ui.set_min_width(160.0);
-                    ui.set_max_width(680.0);
+                    ui.set_max_width(width);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     egui::ScrollArea::both()
                         .max_height(240.0)
@@ -201,18 +211,12 @@ pub(super) fn show_deletion_frame(
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for line in &mark.lines {
-                                let body = match line.old_no {
-                                    Some(number) => format!("\u{2212}{number:>4}  {}", line.text),
-                                    None => format!("\u{2212}      {}", line.text),
-                                };
-                                let response = ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(body)
-                                            .font(active_metrics(ui).font)
-                                            .color(paint.frame_text),
-                                    )
-                                    .sense(egui::Sense::click())
-                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                let response = paint_deleted_line(
+                                    ui,
+                                    line,
+                                    old_side,
+                                    &metrics,
+                                    paint.frame_text,
                                 );
                                 if response.clicked()
                                     && let Some(name) =
@@ -246,6 +250,44 @@ pub(super) fn show_deletion_frame(
                 });
             });
     (shown.response.rect, picked)
+}
+
+fn paint_deleted_line(
+    ui: &mut egui::Ui,
+    line: &DeletedLine,
+    old_side: Option<&Highlighted>,
+    metrics: &crate::ui::appearance::CodeMetrics,
+    color: egui::Color32,
+) -> egui::Response {
+    let span = super::Span {
+        kind: Some(LineKind::Removed),
+        no: line.old_no,
+        text: &line.text,
+        nav_line: None,
+        tokens: super::line_tokens(old_side, line.old_no),
+    };
+    let galley = ui.painter().layout_job(super::row::code_job(
+        span.text,
+        span.tokens,
+        color,
+        super::wrap::CodeWrap::Scroll,
+        &metrics.font,
+        crate::ui::appearance::Shade::current(ui),
+    ));
+    let size = egui::vec2(metrics.gutter_w + galley.size().x, metrics.row_h);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        let label = super::row::gutter_label(span.kind, span.no);
+        egui::WidgetInfo::labeled(
+            egui::Role::Label,
+            ui.is_enabled(),
+            format!("{label}  {}", span.text),
+        )
+    });
+    super::row::paint_gutter_label(ui.painter(), rect, 0.0, &span, &metrics.font, color);
+    ui.painter()
+        .galley(rect.min + egui::vec2(metrics.gutter_w, 1.0), galley, color);
+    response
 }
 
 pub(super) fn deletion_target(

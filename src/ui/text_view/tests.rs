@@ -530,6 +530,7 @@ fn drag_maps_to_source_range() {
 #[test]
 fn deletion_press_hits_the_mark_then_the_frame_then_outside() {
     let marks = [crate::ui::DeletionGeom {
+        gutter_left: 42.0,
         id: egui::Id::NULL,
         index: 0,
         rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(40.0, 38.0)),
@@ -3677,4 +3678,59 @@ fn wrap_holds_still_while_split_and_unified_panes_move() {
         closed, unified,
         "unified wrap returns after the close finishes, got {closed:?}"
     );
+}
+
+#[test]
+fn deletion_frame_aligns_with_added_row_and_colors_old_source() {
+    let mut app = open_file_app();
+    let session = app.session.as_mut().expect("session");
+    let old = "    let (center, session, highlights) = source;";
+    let new = "    let (center, scopes, highlights) = source;";
+    let diff = format!("@@ -332 +333 @@\n-{old}\n+{new}\n");
+    session.center = crate::ui::Center::diff(
+        "lib.rs".to_owned(),
+        crate::diff::parse_unified(&diff),
+        crate::ui::DiffOrigin::Gitoxide,
+    );
+    app.diff_mode = crate::ui::DiffMode::Unified;
+    let ctx = egui::Context::default();
+    let paint = |app: &mut crate::ui::ReviewApp| {
+        ctx.run_ui(egui::RawInput::default(), |ui| paint_open_file(app, ui))
+    };
+    paint(&mut app).drop_without_applying_deltas();
+    app.open_deletion = Some(0);
+    paint(&mut app).drop_without_applying_deltas();
+    for colored in [false, true] {
+        if colored {
+            let source = format!("{}{old}\n", "\n".repeat(331));
+            app.session.as_mut().expect("session").highlights = Some(crate::ui::FileHighlights {
+                path: "lib.rs".to_owned(),
+                old_side: crate::highlight::highlight_source("lib.rs", &source)
+                    .map(std::sync::Arc::new),
+                new_side: None,
+            });
+        }
+        let output = paint(&mut app);
+        let text = |label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => Some(t),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing painted text {label:?}"))
+        };
+        assert!((text("- 332").pos.x - text("+ 333").pos.x).abs() < 0.5);
+        let removed = text(old);
+        assert!((removed.pos.x - text(new).pos.x).abs() < 0.5);
+        let sections = &removed.galley.job.sections;
+        assert_eq!(
+            sections
+                .iter()
+                .any(|s| s.format.color != sections[0].format.color),
+            colored
+        );
+        output.drop_without_applying_deltas();
+    }
 }
