@@ -732,7 +732,14 @@ mod tests {
                     .iter()
                     .find_map(|shape| match &shape.shape {
                         egui::Shape::Text(t) if t.galley.text().trim().ends_with(text) => {
-                            Some(t.pos + t.galley.size() * 0.5)
+                            // Wrapped rows include the space occupied by preceding widgets.
+                            Some(
+                                t.pos
+                                    + t.galley.rows[0]
+                                        .rect_without_leading_space()
+                                        .center()
+                                        .to_vec2(),
+                            )
                         }
                         _ => None,
                     })
