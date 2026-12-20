@@ -298,7 +298,7 @@ impl SelectionInput<'_> {
         if !plain_press {
             return;
         }
-        let Some(pos) = input.pos else {
+        let Some(pos) = input.press_origin.or(input.pos) else {
             return;
         };
         let Some(target) = deletion_target(

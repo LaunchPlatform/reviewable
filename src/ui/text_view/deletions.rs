@@ -11,7 +11,7 @@ use crate::highlight::Highlighted;
 use crate::symbols::NameRole;
 use crate::ui::CodeSelection;
 use crate::ui::IdentHit;
-use crate::ui::TextLoc;
+use crate::ui::RowGeom;
 
 /// Inset of the review column while split is opening or closing.
 ///
@@ -218,18 +218,17 @@ pub(super) fn show_deletion_frame(
                             ui.spacing_mut().item_spacing.y = 0.0;
                             let mut rows = DeletedRows {
                                 metrics: &metrics,
-                                pointer: super::pointer_frame(ui.ctx()),
+                                visible: Vec::new(),
                                 old_side,
                                 color: paint.frame_text,
                                 inset,
-                                selection: &mut code.deletion_selection,
                             };
                             for (row, line) in mark.lines.iter().enumerate() {
-                                let response = rows.paint(ui, row, line);
+                                let response = rows.layout(ui, row, line);
                                 if response.clicked() {
                                     picked = deleted_hit(file, line, response.rect);
                                 }
-                                if let Some(sel) = *rows.selection
+                                if let Some(sel) = code.deletion_selection
                                     && sel.anchor != sel.head
                                     && (response.secondary_clicked()
                                         || response.context_menu_opened())
@@ -242,6 +241,8 @@ pub(super) fn show_deletion_frame(
                                     });
                                 }
                             }
+                            rows.select(ui, &mut code.deletion_selection);
+                            rows.paint(ui, mark, code.deletion_selection);
                         });
                 });
             });
@@ -291,16 +292,15 @@ fn copy_deleted(ctx: &egui::Context, mark: &DeletionMark, sel: CodeSelection) {
 }
 
 struct DeletedRows<'a> {
-    pointer: super::PointerFrame,
+    visible: Vec<RowGeom>,
     old_side: Option<&'a Highlighted>,
     metrics: &'a crate::ui::appearance::CodeMetrics,
     color: egui::Color32,
     inset: f32,
-    selection: &'a mut Option<CodeSelection>,
 }
 
 impl DeletedRows<'_> {
-    fn paint(&mut self, ui: &mut egui::Ui, row: usize, line: &DeletedLine) -> egui::Response {
+    fn layout(&mut self, ui: &mut egui::Ui, row: usize, line: &DeletedLine) -> egui::Response {
         let metrics = self.metrics;
         let color = self.color;
         let span = super::Span {
@@ -337,56 +337,68 @@ impl DeletedRows<'_> {
             return response;
         }
         let origin = rect.min + egui::vec2(text_x, 1.0);
-        let pointer = self.pointer;
-        if let Some(pos) = pointer.pos {
-            let loc = || TextLoc {
-                row,
-                col: selection::char_at(&galley, origin, egui::pos2(pos.x, rect.center().y))
-                    .min(line.text.chars().count()),
-            };
-            if pointer.button.pressed && response.is_pointer_button_down_on() {
-                let hit = crate::ui::LocHit {
-                    loc: loc(),
-                    side: 0,
-                };
-                selection::apply_press(self.selection, hit, selection::SelectionExtend::Replace);
-                ui.memory_mut(egui::Memory::stop_text_input);
-            } else if let Some(sel) = self.selection.as_mut()
-                && sel.dragging
-                && rect
-                    .y_range()
-                    .contains(ui.clip_rect().y_range().clamp(pos.y))
-            {
-                let head = loc();
-                if sel.head != head {
-                    sel.head = head;
-                    ui.ctx().request_repaint();
-                }
-                if pointer.button.down && !ui.clip_rect().contains(pos) {
-                    ui.scroll_to_rect(
-                        egui::Rect::from_center_size(pos, egui::Vec2::splat(4.0)),
-                        None,
-                    );
-                }
+        super::row::paint_gutter_label(ui.painter(), rect, self.inset, &span, &metrics.font, color);
+        self.visible.push(RowGeom {
+            id: response.id,
+            row,
+            side: 0,
+            origin,
+            rect,
+            galley,
+            line_no: line.old_no,
+        });
+        response
+    }
+
+    fn select(&self, ui: &egui::Ui, selection: &mut Option<CodeSelection>) {
+        let pointer = super::pointer_frame(ui.ctx());
+        // The first frame of a drag may already have crossed several lines.
+        // Resolve both endpoints independently, including for upward drags.
+        if pointer.button.pressed
+            && let Some(start) = pointer.press_origin
+            && ui.clip_rect().contains(start)
+            && ui.ctx().layer_id_at(start) == Some(ui.layer_id())
+            && self.visible.iter().any(|g| g.rect.contains(start))
+            && let Some(loc) = selection::loc_on_side(&self.visible, start, 0)
+        {
+            let hit = crate::ui::LocHit { loc, side: 0 };
+            selection::apply_press(selection, hit, selection::SelectionExtend::Replace);
+            ui.memory_mut(egui::Memory::stop_text_input);
+        }
+        if let Some(sel) = selection
+            && sel.dragging
+            && let Some(pos) = pointer.pos
+            && let Some(head) = selection::loc_on_side(&self.visible, pos, 0)
+        {
+            sel.head = head;
+            if pointer.button.down && !ui.clip_rect().contains(pos) {
+                ui.scroll_to_rect(
+                    egui::Rect::from_center_size(pos, egui::Vec2::splat(4.0)),
+                    None,
+                );
             }
         }
-        super::row::paint_gutter_label(ui.painter(), rect, self.inset, &span, &metrics.font, color);
-        selection::paint_text_selection(
-            ui.painter(),
-            &selection::SelPaint {
-                galley: &galley,
-                origin,
-                row_rect: rect,
-                text: span.text,
-                row,
-                side: 0,
-                selection: *self.selection,
-                focused: false,
-            },
-            crate::ui::appearance::Shade::current(ui),
-        );
-        ui.painter().galley(origin, galley, color);
-        response
+    }
+
+    fn paint(&self, ui: &egui::Ui, mark: &DeletionMark, selection: Option<CodeSelection>) {
+        for geom in &self.visible {
+            selection::paint_text_selection(
+                ui.painter(),
+                &selection::SelPaint {
+                    galley: &geom.galley,
+                    origin: geom.origin,
+                    row_rect: geom.rect,
+                    text: &mark.lines[geom.row].text,
+                    row: geom.row,
+                    side: 0,
+                    selection,
+                    focused: false,
+                },
+                crate::ui::appearance::Shade::current(ui),
+            );
+            ui.painter()
+                .galley(geom.origin, std::sync::Arc::clone(&geom.galley), self.color);
+        }
     }
 }
 

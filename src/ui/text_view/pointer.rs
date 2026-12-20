@@ -32,8 +32,7 @@ pub(super) struct InputModifiers {
 #[derive(Clone, Copy)]
 pub(super) struct PointerFrame {
     pub(super) pos: Option<egui::Pos2>,
-    /// Where the primary press began. Cleared on release, so a same-frame click
-    /// falls back to `pos`.
+    /// Where the primary press began, including a drag completed in one frame.
     pub(super) press_origin: Option<egui::Pos2>,
     pub(super) button: PrimaryButton,
     pub(super) click: ClickKind,
@@ -217,7 +216,21 @@ pub(super) fn pointer_frame(ctx: &egui::Context) -> PointerFrame {
             .button_double_clicked(egui::PointerButton::Primary);
         PointerFrame {
             pos,
-            press_origin: input.pointer.press_origin(),
+            // egui clears the origin on release. A fast drag can fit in a single frame.
+            press_origin: input.pointer.press_origin().or_else(|| {
+                if !pressed {
+                    return None;
+                }
+                input.events.iter().rev().find_map(|event| match event {
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        ..
+                    } => Some(*pos),
+                    _ => None,
+                })
+            }),
             button: PrimaryButton {
                 pressed,
                 released: input.pointer.primary_released(),
