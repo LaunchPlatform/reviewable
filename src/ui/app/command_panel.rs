@@ -564,14 +564,14 @@ mod tests {
             0.2,
         );
         run_frame(&ctx, &mut app, vec![release(egui::Key::P)], 0.3);
-        let panel = ctx.memory(|m| m.focused()).expect("command field");
+        let panel = ctx.memory(egui::Memory::focused).expect("command field");
         run_frame(
             &ctx,
             &mut app,
             vec![key(egui::Key::F, egui::Modifiers::CTRL)],
             0.4,
         );
-        assert_eq!(ctx.memory(|m| m.focused()), Some(panel));
+        assert_eq!(ctx.memory(egui::Memory::focused), Some(panel));
     }
 
     #[test]
