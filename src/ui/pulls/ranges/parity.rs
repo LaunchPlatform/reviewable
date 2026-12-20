@@ -25,7 +25,7 @@ fn review_range_parity() {
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|ext| ext == "ids"))
         .collect::<Vec<_>>();
-    assert!(!fixtures.is_empty());
+    assert!(!fixtures.is_empty(), "expected at least one .ids file");
     fixtures.sort();
     for fixture in fixtures {
         compare(&fixture);
@@ -43,7 +43,13 @@ fn compare(fixture: &Path) {
         gix::ObjectId::from_hex(id.as_bytes()).unwrap();
     }
     let before = git::merge_base_commit(root, base, head).unwrap();
-    let files = git::review::changed_files(root, &before, head, &Default::default()).unwrap();
+    let files = git::review::changed_files(
+        root,
+        &before,
+        head,
+        &std::sync::atomic::AtomicBool::default(),
+    )
+    .unwrap();
     let json = std::fs::read(fixture.with_extension("json")).unwrap();
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&json).unwrap();
     let mut remote = BTreeMap::new();
