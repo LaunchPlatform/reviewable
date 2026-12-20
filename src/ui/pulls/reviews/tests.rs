@@ -528,7 +528,7 @@ fn replies_use_thread_identity_even_outside_the_current_patch() {
 }
 
 #[test]
-fn github_decides_expanded_context_and_mixed_ranges_on_each_side() {
+fn native_ranges_keep_mixed_lines_on_each_side() {
     // PR #122, nav.rs. The same numbers in the two screenshots select different text.
     let patch = "@@ -1893,13 +1898,13 @@ impl ReviewApp
  side
@@ -558,7 +558,6 @@ fn github_decides_expanded_context_and_mixed_ranges_on_each_side() {
     let filename = changes.files[0].path.clone();
     for (origin, side, start, end) in [
         (LineOrigin::Base, "LEFT", 1894, 1905),
-        (LineOrigin::Review, "RIGHT", 1894, 1905),
         (LineOrigin::Review, "RIGHT", 1899, 1910),
     ] {
         let mut draft =
@@ -673,4 +672,178 @@ fn pending_range_error_uses_the_submitted_line() {
         };
         assert!(reason.contains("L8"), "{reason}");
     }
+}
+
+#[test]
+fn pending_review_blocks_direct_replies_too() {
+    let (api, calls) = fixture(vec![snapshot(&[pending()]), json!({"id":1})]);
+    let mut request = write(Delivery::Publish);
+    if let Action::Line(_, reply) = &mut request.action {
+        *reply = Some(("thread".into(), Some(42)));
+    }
+    assert!(request.send(&api, &AtomicBool::default()).is_err());
+    assert_eq!(calls.lock().unwrap().len(), 1);
+}
+
+fn expanded() -> State {
+    let mut state = State::sample();
+    state.viewer.get_mut().pull = state.list[0].number;
+    state.file = Some(0);
+    let changes = Arc::make_mut(&mut state.details.as_mut().unwrap().changes);
+    changes.patches.clear();
+    changes.review_ranges.clear();
+    changes.files[0].path = "src/a #.rs".into();
+    changes.files[0].old_path = Some("old a.rs".into());
+    changes.revisions.head = "head".into();
+    changes.revisions.base = "merge".into();
+    changes.index_file(Some("@@ -2,2 +2,2 @@\n-before\n+after\n same"));
+    changes.patches[0] = crate::ui::Center::diff(
+        "src/a #.rs".into(),
+        crate::diff::parse_unified("@@ -1,4 +1,4 @@\n first\n-before\n+after\n same\n last"),
+        crate::ui::DiffOrigin::GitHub,
+    );
+    state
+}
+
+fn expanded_draft(origin: LineOrigin, delivery: Delivery) -> ReviewDraft {
+    let mut d = ReviewDraft::from_lines("src/a #.rs", 4, 2, u8::from(!origin.is_base()), origin);
+    d.delivery = delivery;
+    d.body = "Why?".into();
+    d
+}
+
+#[test]
+fn off_patch_direct_quotes_the_selected_revision_and_reloads_as_a_thread() {
+    let state = expanded();
+    for (origin, url, code) in [
+        (LineOrigin::Review, "head/src/a%20%23.rs#L2-L4", "after"),
+        (LineOrigin::Base, "merge/old%20a.rs#L2-L4", "before"),
+    ] {
+        let mut request = write(Delivery::Publish);
+        request.action = state
+            .line_action(expanded_draft(origin, Delivery::Publish), None)
+            .unwrap();
+        let (api, calls) = fixture(vec![snapshot(&[]), json!({"id":1,"status":"201"})]);
+        request.send(&api, &AtomicBool::default()).unwrap();
+        let calls = calls.lock().unwrap();
+        let payload = &calls[1].1;
+        assert_eq!(payload["subject_type"], "file");
+        assert_eq!(payload["path"], "src/a #.rs");
+        assert_eq!(payload["commit_id"], "head");
+        assert_eq!(payload.as_object().unwrap().len(), 4);
+        let body = payload["body"].as_str().unwrap();
+        assert!(body.contains(&format!("https://github.com/org/main/blob/{url}")));
+        assert!(body.contains(&format!("    {code}\n    same\n    last")));
+        assert!(body.contains("[Reviewable](https://github.com/LaunchPlatform/reviewable)"));
+        assert!(body.contains("/issues/140)"));
+        let mut pr = json!({"headRefOid":"head","baseRefOid":"base","reviewThreads":{"nodes":[
+            {"id":"t","subjectType":"FILE","path":"src/a #.rs","comments":{"nodes":[
+              {"id":"root","body":body,"fullDatabaseId":99,"state":"SUBMITTED"},
+              {"id":"reply","body":"answer","state":"PENDING"}]}}
+        ]}});
+        let threads = super::super::github::inline_comments(&pr);
+        let root = &threads[0].1;
+        assert_eq!((root.start_line, root.end_line, root.lines), (2, 4, origin));
+        assert_eq!(root.body, "Why?");
+        assert_eq!(root.github_body.as_deref(), Some(body));
+        assert_eq!(root.database_id, Some(99));
+        assert_eq!(threads[1].1.reply_to, Some(0));
+        assert_eq!(threads[1].1.body, "answer");
+        pr["headRefOid"] = json!("new");
+        assert_eq!(super::super::github::inline_comments(&pr), vec![]);
+        pr["headRefOid"] = json!("head");
+        pr["reviewThreads"]["nodes"][0]["comments"]["nodes"][0]["body"] =
+            json!("Plain file comment");
+        assert_eq!(super::super::github::inline_comments(&pr), vec![]);
+    }
+}
+
+#[test]
+fn off_patch_pending_creates_or_extends_a_file_thread_without_publishing() {
+    let state = expanded();
+    let mut request = write(Delivery::Queue);
+    request.action = state
+        .line_action(expanded_draft(LineOrigin::Review, Delivery::Queue), None)
+        .unwrap();
+    for (responses, id) in [
+        (vec![snapshot(&[]), ok(), ok()], "created"),
+        (vec![snapshot(&[pending()]), ok()], "pending"),
+    ] {
+        let (api, calls) = fixture(responses);
+        request.send(&api, &AtomicBool::default()).unwrap();
+        let calls = calls.lock().unwrap();
+        if id == "created" {
+            assert_eq!(calls[1].1["query"], super::CREATE);
+            assert_eq!(
+                calls[1].1["variables"]["input"],
+                json!({"pullRequestId":"pr","commitOID":"head"})
+            );
+        }
+        let mutation = &calls.last().unwrap().1;
+        assert_eq!(mutation["query"], super::THREAD);
+        let input = &mutation["variables"]["input"];
+        assert_eq!(input["subjectType"], "FILE");
+        assert_eq!(input["pullRequestReviewId"], id);
+        assert_eq!(input.as_object().unwrap().len(), 4);
+        let mut batch = pending();
+        batch["comments"]["nodes"][0] =
+            json!({"path":"src/a #.rs","subjectType":"FILE","body":input["body"],"id":"c"});
+        let data = snapshot(&[batch]);
+        let review = load(
+            &api,
+            "org/main",
+            &data["data"]["repository"]["pullRequest"],
+            &AtomicBool::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            review.comments[0],
+            ("src/a #.rs · Current L2–4".into(), "Why?".into())
+        );
+        assert_eq!(review.snapshot.comments[0].1, input["body"]);
+    }
+}
+
+#[test]
+fn disabling_file_comments_rejects_unmapped_and_partial_ranges() {
+    let mut state = expanded();
+    state.sync_pull_settings(&crate::settings::UserSettings {
+        review_file_comments: false,
+        ..Default::default()
+    });
+    let mut draft = expanded_draft(LineOrigin::Review, Delivery::Queue);
+    assert!(state.line_action(draft.clone(), None).is_err());
+    draft.start_line = 4;
+    assert!(state.line_action(draft.clone(), None).is_err());
+    draft.start_line = 2;
+    draft.end_line = 3;
+    assert!(matches!(
+        state.line_action(draft, None),
+        Ok(Action::Line(_, None))
+    ));
+}
+
+#[test]
+fn failed_file_thread_reuses_the_pending_review_on_retry() {
+    let state = expanded();
+    let mut request = write(Delivery::Queue);
+    let mut draft = expanded_draft(LineOrigin::Review, Delivery::Queue);
+    draft.start_line = 4;
+    request.action = state.line_action(draft, None).unwrap();
+    let (api, calls) = fixture(vec![
+        snapshot(&[]),
+        ok(),
+        json!({"errors":[{"message":"Rejected"}]}),
+        snapshot(&[pending()]),
+        ok(),
+    ]);
+    assert!(request.send(&api, &AtomicBool::default()).is_err());
+    request.send(&api, &AtomicBool::default()).unwrap();
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 5);
+    assert_eq!(calls[4].1["query"], super::THREAD);
+    let input = &calls[4].1["variables"]["input"];
+    assert_eq!(input["pullRequestReviewId"], "pending");
+    assert_eq!(input["body"], calls[2].1["variables"]["input"]["body"]);
+    assert!(input["body"].as_str().unwrap().contains("#L4)"));
 }

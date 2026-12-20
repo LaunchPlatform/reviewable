@@ -3,12 +3,13 @@ mod analysis;
 mod context;
 mod diff_nav;
 mod document;
+mod file_comment;
 mod github;
 mod markdown;
 mod navigation;
-mod snapshot;
 mod ranges;
 mod reviews;
+mod snapshot;
 mod tree;
 mod view;
 mod visit;
@@ -206,6 +207,7 @@ pub(super) struct State {
     review_write: Option<reviews::Kind>,
     review_stage: reviews::Stage,
     confirm: bool,
+    file_comments: file_comment::Policy,
     defaults: MergeDefaults,
     pub(super) checkout: Option<Checkout>,
     pub(super) refreshed_branches: Option<crate::git::BranchCatalog>,
@@ -1029,7 +1031,12 @@ impl State {
         self.start(ctx, Request::List(root.to_owned()));
     }
 
-    pub(super) fn sync_merge_settings(&mut self, settings: &crate::settings::UserSettings) {
+    pub(super) fn sync_pull_settings(&mut self, settings: &crate::settings::UserSettings) {
+        self.file_comments = if settings.review_file_comments {
+            file_comment::Policy::Quote
+        } else {
+            file_comment::Policy::RequireHunk
+        };
         let defaults = MergeDefaults {
             delete: settings.delete_branch_after_merge,
             local: settings.delete_local_branch,

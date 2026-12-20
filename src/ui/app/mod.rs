@@ -1592,7 +1592,7 @@ impl super::ReviewApp {
                 }
                 self.pulls
                     .poll(ctx, &self.preferences.settings().trusted_pr_authors);
-                self.pulls.sync_merge_settings(self.preferences.settings());
+                self.pulls.sync_pull_settings(self.preferences.settings());
                 self.pulls.set_view(self.line_wrap, self.nav_mode);
             }
             if let Some(crate::shell::InternalPage::PullRequest(n)) = page {

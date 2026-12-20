@@ -94,6 +94,8 @@ pub(crate) struct PrAuthor {
 pub(crate) struct UserSettings {
     #[serde(default)]
     pub(crate) delete_branch_after_merge: bool,
+    #[serde(default = "default_file_comments")]
+    pub(crate) review_file_comments: bool,
     #[serde(default)]
     pub(crate) delete_local_branch: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -110,6 +112,10 @@ pub(crate) struct UserSettings {
     pub(crate) code_font: String,
     #[serde(default)]
     pub(crate) zen_hud: ZenHud,
+}
+
+fn default_file_comments() -> bool {
+    true
 }
 
 fn default_interface_size() -> f32 {
@@ -132,6 +138,7 @@ impl Default for UserSettings {
     fn default() -> Self {
         Self {
             trusted_pr_authors: Vec::new(),
+            review_file_comments: default_file_comments(),
             delete_branch_after_merge: false,
             delete_local_branch: false,
             theme: ThemeChoice::Dark,
@@ -622,6 +629,7 @@ mod tests {
         let settings = parse_settings(r#"{"theme":"light","zen_hud":"hidden"}"#).expect("partial");
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.zen_hud, ZenHud::Hidden);
+        assert!(settings.review_file_comments);
         assert!(!settings.delete_branch_after_merge && !settings.delete_local_branch);
         assert_eq!(
             settings.interface_size,
@@ -681,6 +689,7 @@ mod tests {
             code_size: 16.5,
             code_font: "jetbrains-mono".to_owned(),
             zen_hud: ZenHud::Hidden,
+            review_file_comments: false,
             delete_branch_after_merge: true,
             delete_local_branch: true,
             ..UserSettings::default()

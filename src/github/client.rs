@@ -106,6 +106,12 @@ impl Repositories {
             Operation::GraphInput(query, variables) => {
                 graphql().send_json(serde_json::json!({"query":query,"variables":variables}))
             }
+            Operation::ReviewFiles(number, page) => agent
+                .get(format!(
+                    "{base}/pulls/{number}/files?per_page=100&page={page}"
+                ))
+                .header("Authorization", auth)
+                .call(),
             Operation::LineComment(number, body) => agent
                 .post(format!("{base}/pulls/{number}/comments"))
                 .header("Authorization", auth)
@@ -184,7 +190,7 @@ impl Repositories {
             }
             return Err(api_error("GitHub GraphQL", &data, &self.token));
         }
-        Ok(Page { data })
+        Ok(Page { more, data })
     }
 }
 
@@ -201,6 +207,7 @@ pub(crate) enum Operation<'a> {
     Graph(&'a str, Option<u64>),
     Branch(&'a str, Option<u64>, &'a str),
     GraphInput(&'a str, &'a serde_json::Value),
+    ReviewFiles(u64, u32),
     LineComment(u64, &'a serde_json::Value),
     DeleteBranch {
         repository_id: &'a str,
@@ -212,6 +219,7 @@ pub(crate) enum Operation<'a> {
 }
 
 pub(crate) struct Page {
+    pub more: bool,
     pub data: serde_json::Value,
 }
 

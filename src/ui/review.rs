@@ -6,6 +6,14 @@ use egui::{Frame, Key, Modifiers, Ui};
 mod saved;
 pub(super) mod thread;
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RangeStatus {
+    #[default]
+    Inline,
+    File,
+    Outside,
+}
+
 #[derive(Default)]
 pub(super) struct Threads {
     pub collapsed: std::collections::HashSet<usize>,
@@ -18,6 +26,7 @@ pub(super) struct Threads {
     pub read_only: bool,
     pub suggestion: Option<(u64, u32, u32)>,
     pub use_suggestion: bool,
+    pub range_status: RangeStatus,
 }
 
 pub(super) fn confirm_delete(ui: &mut Ui, id: &str) -> bool {
@@ -170,6 +179,7 @@ pub(super) fn composer(
     draft: &mut ReviewDraft,
     focus: &mut bool,
     edit_id: &mut Option<egui::Id>,
+    status: RangeStatus,
 ) -> Option<Action> {
     let reply = draft.reply_to.is_some();
     let base = egui::Id::unique(("annotation", draft.editor));
@@ -245,7 +255,7 @@ pub(super) fn composer(
                     ui.weak("Open the full diff of an open GitHub PR to comment.");
                     return None;
                 }
-                let ready = if draft.body.trim().is_empty() {
+                let ready = if status == RangeStatus::Outside || draft.body.trim().is_empty() {
                     thread::Readiness::Empty
                 } else {
                     thread::Readiness::Ready
@@ -306,7 +316,30 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         ui.label(&draft.body);
         return;
     }
-    let action = composer(ui, draft, state.draft_focus, state.edit_id);
+    let action = composer(
+        ui,
+        draft,
+        state.draft_focus,
+        state.edit_id,
+        state.threads.range_status,
+    );
+    if draft.mode == ComposerMode::Review
+        && !draft.confirming
+        && matches!(draft.delivery, Delivery::Ready | Delivery::Failed(_))
+    {
+        match state.threads.range_status {
+            RangeStatus::File => {
+                ui.label("Outside the diff · GitHub file comment with quoted code and a link to these lines");
+            }
+            RangeStatus::Outside if state.threads.suggestion.is_none() => {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Select lines within one GitHub diff hunk to comment.",
+                );
+            }
+            _ => {}
+        }
+    }
     if draft.mode == ComposerMode::Review
         && !draft.confirming
         && let Some((editor, start, end)) = state.threads.suggestion
@@ -315,9 +348,17 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         && matches!(draft.delivery, Delivery::Ready | Delivery::Failed(_))
     {
         ui.horizontal_wrapped(|ui| {
-            ui.weak("Selection extends outside GitHub’s patch.");
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Outside the diff · Narrow selection",
+            );
             if ui
-                .small_button(format!("Use {}", range(start, end)))
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(format!("Use {}", range(start, end))).strong(),
+                    )
+                    .selected(true),
+                )
                 .clicked()
             {
                 state.threads.use_suggestion = true;
@@ -331,7 +372,8 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
             message,
             ui.visuals().error_fg_color,
         ));
-    } else if state.threads.suggestion.is_none()
+    } else if state.threads.range_status == RangeStatus::Inline
+        && state.threads.suggestion.is_none()
         && draft.mode == ComposerMode::Review
         && draft.delivery != Delivery::Unavailable
     {
@@ -531,6 +573,7 @@ mod tests {
         draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
         let mut threads = super::Threads {
             suggestion: Some((draft.editor, 1944, 1953)),
+            range_status: super::RangeStatus::Outside,
             ..Default::default()
         };
         let mut state = ReviewUi {
@@ -616,7 +659,7 @@ fn editors_keep_separate_undo_histories() {
     let field = |draft: &mut ReviewDraft| {
         let mut id = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            composer(ui, draft, &mut true, &mut id);
+            composer(ui, draft, &mut true, &mut id, RangeStatus::Inline);
         })
         .drop_without_applying_deltas();
         id.unwrap()
@@ -639,7 +682,7 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_width(width);
             corner = ui.available_rect_before_wrap().right_top();
-            composer(ui, &mut draft, &mut false, &mut None);
+            composer(ui, &mut draft, &mut false, &mut None, RangeStatus::Inline);
         });
         output.textures_delta.clear();
         let icon = output

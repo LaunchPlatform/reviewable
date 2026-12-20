@@ -496,7 +496,13 @@ impl Example {
         if let Some(draft) = &mut self.input {
             let action = card(ui)
                 .show(ui, |ui| {
-                    crate::ui::review::composer(ui, draft, &mut false, &mut None)
+                    crate::ui::review::composer(
+                        ui,
+                        draft,
+                        &mut false,
+                        &mut None,
+                        crate::ui::review::RangeStatus::Inline,
+                    )
                 })
                 .inner;
             if action.is_some() {

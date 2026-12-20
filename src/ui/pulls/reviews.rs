@@ -78,7 +78,7 @@ pub(super) fn pending_count(pr: &Value) -> usize {
 
 const MORE: &str = "query($id:ID!,$after:String!){node(id:$id){... on PullRequestReview{
     comments(first:100,after:$after){pageInfo{hasNextPage endCursor}
-    nodes{id viewerCanDelete path line startLine originalLine body replyTo{id} outdated}}}}}";
+    nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}}";
 
 fn invalid() -> Failure {
     Failure::Message("Incomplete GitHub response. Refresh the pull request.".into())
@@ -132,7 +132,23 @@ pub(super) fn load(
                 review.deletable.insert(id.into());
             }
             snapshot.comments.push((id.into(), body.into()));
-            review.comments.push((label, body.into()));
+            if c["subjectType"] == "FILE"
+                && let Some(anchor) =
+                    super::file_comment::anchor(body, c["path"].as_str().ok_or_else(invalid)?, pr)
+            {
+                let side = if anchor.origin.is_base() {
+                    "Original"
+                } else {
+                    "Current"
+                };
+                let _ = write!(label, " · {side} L{}", anchor.start);
+                if anchor.start != anchor.end {
+                    let _ = write!(label, "–{}", anchor.end);
+                }
+                review.comments.push((label, anchor.text.into()));
+            } else {
+                review.comments.push((label, body.into()));
+            }
         }
         if page["pageInfo"]["hasNextPage"] != true {
             break;
@@ -183,6 +199,7 @@ pub(super) struct Write {
 }
 
 enum Action {
+    File(ReviewDraft, super::file_comment::Source),
     Line(ReviewDraft, Option<(String, Option<u64>)>),
     Submit(Verdict, String),
     Resolve(String),
@@ -202,7 +219,7 @@ const VERIFY: &str = "query($owner:String!,$name:String!,$number:Int!){
     repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
     pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
         totalCount pageInfo{hasNextPage endCursor}
-        nodes{id viewerCanDelete path line startLine originalLine body replyTo{id} outdated}}}}}}}";
+        nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}}}}";
 const CHECK: &str = "query($owner:String!,$name:String!,$number:Int!){
     repository(owner:$owner,name:$name){pullRequest(number:$number){id state headRefOid baseRefOid
     pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor comments(first:1){totalCount}}}}}}";
@@ -302,22 +319,33 @@ impl Write {
         Ok(pr)
     }
 
+    fn publish(
+        &self,
+        api: &Repositories,
+        cancel: &AtomicBool,
+        body: &Value,
+    ) -> Result<(), Failure> {
+        let response = api.request(
+            &self.repo,
+            Operation::LineComment(self.number, body),
+            cancel,
+        )?;
+        response.data["id"].as_u64().map(|_| ()).ok_or_else(invalid)
+    }
+
     pub(super) fn send(&self, api: &Repositories, cancel: &AtomicBool) -> Result<(), Failure> {
         let pr = self.checked_pull(api, cancel)?;
         let existing = pending(&pr).and_then(|p| p["id"].as_str());
+        if let Action::Line(d, _) | Action::File(d, _) = &self.action
+            && d.delivery == Delivery::Publish
+            && existing.is_some()
+        {
+            return Err(crate::github::Error::PendingReview.into());
+        }
         if let Action::Line(d, reply) = &self.action
             && d.delivery == Delivery::Publish
         {
-            if existing.is_some() && reply.is_none() {
-                return Err(crate::github::Error::PendingReview.into());
-            }
-            let body = direct_input(d, &self.head, reply.as_ref())?;
-            let response = api.request(
-                &self.repo,
-                Operation::LineComment(self.number, &body),
-                cancel,
-            )?;
-            return response.data["id"].as_u64().map(|_| ()).ok_or_else(invalid);
+            return self.publish(api, cancel, &direct_input(d, &self.head, reply.as_ref())?);
         }
         let mutation = |query, input: Value| -> Result<String, Failure> {
             let page = api.request(
@@ -361,6 +389,25 @@ impl Write {
                     create["body"] = json!(body);
                     mutation(CREATE, create)?;
                 }
+            }
+            Action::File(d, source) => {
+                let body = source.body(d, &self.repo, &self.head, &self.base)?;
+                if d.delivery == Delivery::Publish {
+                    let payload = json!({
+                        "body": body, "path": d.path, "commit_id": self.head, "subject_type": "file"
+                    });
+                    return self.publish(api, cancel, &payload);
+                }
+                // DraftPullRequestReviewThread has no subjectType. Create a pending
+                // review first when necessary, then attach the FILE thread.
+                let review = match existing {
+                    Some(id) => id.to_owned(),
+                    None => mutation(CREATE, create)?,
+                };
+                mutation(
+                    THREAD,
+                    json!({"pullRequestReviewId":review,"body":body,"path":d.path,"subjectType":"FILE"}),
+                )?;
             }
             Action::Line(d, Some((thread, _))) => {
                 let review = match existing {
@@ -418,7 +465,7 @@ impl State {
             super::Event::DeletePending(i) => (
                 Kind::DeletePending(*i),
                 details.review.delete_id(*i)?.to_owned(),
-                details.review.comments.get(*i)?.1.clone(),
+                details.review.snapshot.comments.get(*i)?.1.clone(),
                 "PENDING",
             ),
             super::Event::DeleteInline(i)
@@ -434,7 +481,7 @@ impl State {
                 (
                     Kind::Thread(c.reply_to.unwrap_or(*i)),
                     c.delete_id.clone()?,
-                    c.body.clone(),
+                    c.github_body.as_ref().unwrap_or(&c.body).clone(),
                     if c.submitted { "SUBMITTED" } else { "PENDING" },
                 )
             }
@@ -464,6 +511,14 @@ impl State {
                     Delivery::Failed("Thread no longer available. Refresh the PR.".into())
                 })?;
             Some((c.thread_id.clone(), c.database_id))
+        } else if changes.outside_patch(i, &draft) {
+            if self.file_comments == super::file_comment::Policy::RequireHunk {
+                return Err(Delivery::Failed(
+                    "Select lines within one GitHub diff hunk before sending.".into(),
+                ));
+            }
+            let source = super::file_comment::Source::new(changes, i, &draft)?;
+            return Ok(Action::File(draft, source));
         } else {
             changes.review_target(i, &mut draft);
             None

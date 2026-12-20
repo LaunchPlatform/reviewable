@@ -193,7 +193,10 @@ impl Book {
         if let Some(drag) = drag {
             self.threads.highlight = None;
             let retry = self.draft.take_if(|d| {
-                d.reply_to.is_none() && matches!(d.delivery, crate::shell::Delivery::Failed(_))
+                d.reply_to.is_none()
+                    && (matches!(d.delivery, crate::shell::Delivery::Failed(_))
+                        || (self.threads.range_status == crate::ui::review::RangeStatus::Outside
+                            && d.delivery == crate::shell::Delivery::Ready))
             });
             if self.draft.as_ref().is_some_and(ReviewDraft::has_text) {
                 self.flags.draft_scroll = true;
@@ -216,6 +219,7 @@ impl Book {
                 source,
             );
             if let (Some(prior), Some(d)) = (retry, self.draft.as_mut()) {
+                d.mode = prior.mode;
                 d.body = prior.body;
                 d.question = prior.question;
                 d.editor = prior.editor;
@@ -290,7 +294,7 @@ impl PatchState {
         ctx: &egui::Context,
         path: &str,
         before: Option<&str>,
-        suggest: impl FnOnce(&ReviewDraft) -> Option<(u32, u32)>,
+        suggest: impl FnOnce(&ReviewDraft) -> (crate::ui::review::RangeStatus, Option<(u32, u32)>),
     ) {
         let Some(key) = self.active_book.as_ref() else {
             return;
@@ -299,18 +303,31 @@ impl PatchState {
             return;
         };
         let requested = std::mem::take(&mut book.threads.use_suggestion);
-        let next = book
+        let (status, next) = book
             .draft
             .as_ref()
             .filter(|d| !book.threads.read_only && d.path == path && d.reply_to.is_none())
-            .and_then(|d| suggest(d).map(|(start, end)| (d.editor, start, end)));
-        if book.threads.suggestion != next {
+            .map(|d| {
+                let (status, range) = suggest(d);
+                (status, range.map(|(start, end)| (d.editor, start, end)))
+            })
+            .unwrap_or_default();
+        if book.threads.suggestion != next || book.threads.range_status != status {
+            book.threads.range_status = status;
             book.threads.suggestion = next;
             ctx.request_repaint();
         } else if requested
             && let Some((_, start, end)) = next
             && let Some(mut draft) = book.draft.take()
         {
+            self.gutter = None;
+            self.code.selection = None;
+            if self.nav.visual_line_range().is_some() {
+                self.nav.adopt_line_selection(start, end);
+            } else {
+                self.nav.set_line_cursor(end);
+            }
+            book.threads.range_status = crate::ui::review::RangeStatus::Inline;
             draft.start_line = start;
             draft.end_line = end;
             draft.delivery = crate::shell::Delivery::Ready;
@@ -594,11 +611,17 @@ fn accepting_a_suggestion_reanchors_the_text_without_sending_it() {
     draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
     viewer.books.entry(key.clone()).or_default().draft = Some(draft);
     let ctx = egui::Context::default();
-    viewer.review_suggestion(&ctx, path, None, |_| Some((1944, 1953)));
+    viewer.review_suggestion(&ctx, path, None, |_| {
+        (crate::ui::review::RangeStatus::Outside, Some((1944, 1953)))
+    });
     let book = viewer.books.get_mut(&key).unwrap();
     assert_eq!(book.draft.as_ref().unwrap().start_line, 1943);
+    viewer.nav.adopt_line_selection(1943, 1955);
     book.threads.use_suggestion = true;
-    viewer.review_suggestion(&ctx, path, None, |_| Some((1944, 1953)));
+    viewer.review_suggestion(&ctx, path, None, |_| {
+        (crate::ui::review::RangeStatus::Outside, Some((1944, 1953)))
+    });
+    assert_eq!(viewer.nav.visual_line_range(), Some((1944, 1953)));
     let draft = viewer.books[&key].draft.as_ref().unwrap();
     assert_eq!((draft.start_line, draft.end_line), (1944, 1953));
     assert_eq!(

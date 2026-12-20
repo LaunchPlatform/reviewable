@@ -165,8 +165,7 @@ impl State {
         }
     }
 
-    // A fresh PR gets its actual comparison base from the first file job.
-    // Cached changes may already have it when the metadata arrives.
+    // The Git comparison already pins the merge base before any file is opened.
     pub(super) fn install_threads(&mut self) {
         let Some(number) = self.number() else { return };
         let Some(details) = &mut self.details else {
@@ -214,9 +213,6 @@ impl State {
             .and_then(|h| changes.hunks.get(h))
             .map_or(0, |&(_, h)| h);
         let range = changes.install(i, center, base, self.file);
-        if self.commit.is_none() {
-            self.install_threads();
-        }
         if self.file != Some(i) {
             if let Some(selected) = self.file
                 && i < selected

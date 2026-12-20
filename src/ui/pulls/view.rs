@@ -1597,7 +1597,23 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
             ui.ctx(),
             &changes.files[i].path,
             changes.files[i].old_path.as_deref(),
-            |draft| changes.review_ranges.get(i)?.as_ref()?.suggestion(draft),
+            |draft| {
+                use crate::ui::review::RangeStatus;
+                if !changes.outside_patch(i, draft) {
+                    (RangeStatus::Inline, None)
+                } else if s.file_comments == super::file_comment::Policy::RequireHunk {
+                    (
+                        RangeStatus::Outside,
+                        changes
+                            .review_ranges
+                            .get(i)
+                            .and_then(Option::as_ref)
+                            .and_then(|r| r.suggestion(draft)),
+                    )
+                } else {
+                    (RangeStatus::File, None)
+                }
+            },
         );
         if let Some(index) = viewer.take_delete() {
             event = Some(Event::DeleteInline(index));
@@ -2406,7 +2422,7 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("Delete source branch after merge"))
         );
-        state.sync_merge_settings(&crate::settings::UserSettings {
+        state.sync_pull_settings(&crate::settings::UserSettings {
             delete_branch_after_merge: true,
             delete_local_branch: true,
             ..Default::default()

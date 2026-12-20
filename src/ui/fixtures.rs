@@ -407,6 +407,7 @@ pub(in crate::ui) fn note(
         start_line: start,
         end_line: end,
         body: body.to_owned(),
+        github_body: None,
         author: "You".into(),
         resolved: false,
         can_toggle: false,

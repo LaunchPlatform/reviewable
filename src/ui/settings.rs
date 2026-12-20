@@ -20,6 +20,7 @@ pub(in crate::ui) enum SettingsEvent {
     InterfaceFont(String),
     CodeFont(String),
     ZenHud(ZenHud),
+    ReviewFileComments(bool),
     DeleteBranchAfterMerge(bool),
     DeleteLocalBranch(bool),
     RevokeAuthor(usize),
@@ -154,6 +155,18 @@ fn pull_settings(ui: &mut egui::Ui, settings: &UserSettings, events: &mut Vec<Se
         "Pull requests",
         "You can change this choice before each merge.",
     );
+    let mut fallback = settings.review_file_comments;
+    if ui
+        .checkbox(
+            &mut fallback,
+            "Use file comments for lines outside the GitHub diff",
+        )
+        .changed()
+    {
+        events.push(SettingsEvent::ReviewFileComments(fallback));
+    }
+    ui.weak("Include the selected code and a permanent link. Turn off to require a range within one diff hunk.");
+    ui.add_space(8.0);
     let mut delete = settings.delete_branch_after_merge;
     if ui
         .checkbox(

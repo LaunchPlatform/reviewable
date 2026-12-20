@@ -60,6 +60,18 @@ impl Ranges {
         ranges
     }
 
+    fn contains(&self, draft: &ReviewDraft) -> bool {
+        let hunks = if draft.lines.is_base() {
+            &self.original
+        } else {
+            &self.current
+        };
+        let i = hunks.partition_point(|&(_, end)| end < draft.start_line);
+        hunks
+            .get(i)
+            .is_some_and(|&(a, b)| a <= draft.start_line && b >= draft.end_line)
+    }
+
     /// Only suggest an unambiguous intersection. Never change the submitted
     /// range unless the reviewer explicitly picks it.
     pub(super) fn suggestion(&self, draft: &ReviewDraft) -> Option<(u32, u32)> {
@@ -86,6 +98,15 @@ impl Ranges {
 }
 
 impl super::Changes {
+    pub(super) fn outside_patch(&self, i: usize, draft: &ReviewDraft) -> bool {
+        draft.reply_to.is_none()
+            && !self
+                .review_ranges
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|r| r.contains(draft))
+    }
+
     // Translate only a wholly unchanged run. A left-side selection that
     // includes deletions and context must keep both original coordinates.
     pub(super) fn review_target(&self, i: usize, draft: &mut ReviewDraft) {

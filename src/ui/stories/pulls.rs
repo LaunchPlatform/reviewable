@@ -35,7 +35,7 @@ pub(super) fn stories() -> Vec<Story> {
             name: "Squash with branch cleanup",
             make: || {
                 let mut state = State::sample();
-                state.sync_merge_settings(&crate::settings::UserSettings {
+                state.sync_pull_settings(&crate::settings::UserSettings {
                     delete_branch_after_merge: true,
                     delete_local_branch: true,
                     ..Default::default()

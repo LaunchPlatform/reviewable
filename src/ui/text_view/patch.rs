@@ -303,12 +303,12 @@ impl PatchState {
                 line_wrap: self.wrap,
             },
         );
-        self.record_frames();
 
         if let Some(jump) = book.annotation_jump() {
             self.jump = Some(jump);
             ui.ctx().request_repaint();
         }
+        self.record_frames();
         self.interact(ui, center, path, hit, &mut cmds);
         self.finish(ui, center, mode);
         if target != next_mode {
@@ -1791,7 +1791,6 @@ fn rust_colors_arrive_while_symbol_worker_is_blocked() {
         before: "lib.rs",
         base: "abc",
         head: "def",
-        deleted: false,
     };
     let parsed = Arc::new(crate::diff::parse_unified(
         "@@ -1 +1 @@\n-fn old() {}\n+fn new() {}",
@@ -1860,7 +1859,7 @@ fn rust_review_first_color() {
                         ..Default::default()
                     },
                     |ui| {
-                        viewer.show(ui, &center, Some(0), None, &base, &head);
+                        viewer.show(ui, &center, Some(0), None, (&base, &head), &|_| None);
                     },
                 );
             };
