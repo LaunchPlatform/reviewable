@@ -23,16 +23,70 @@ const PODMAN: &[&str] = &["/usr/bin/podman", "/usr/local/bin/podman"];
 #[cfg(not(any(windows, target_os = "macos")))]
 const DOCKER: &[&str] = &["/usr/bin/docker", "/usr/local/bin/docker"];
 
+pub(super) const MACHINE: &str = "podman-machine-default";
+
+#[cfg(any(windows, test))]
+fn windows_endpoints(engine: Engine) -> Vec<String> {
+    match engine {
+        Engine::Podman => vec![MACHINE.into()],
+        // The generic pipe can belong to another Docker-compatible engine.
+        Engine::Docker => vec![
+            "npipe:////./pipe/dockerDesktopLinuxEngine".into(),
+            "npipe:////./pipe/docker_engine".into(),
+        ],
+    }
+}
+
 #[cfg(windows)]
-fn endpoints(engine: Engine) -> Vec<String> {
-    vec![
-        if engine == Engine::Podman {
-            "npipe:////./pipe/podman-machine-default"
-        } else {
-            "npipe:////./pipe/docker_engine"
-        }
-        .into(),
-    ]
+use windows_endpoints as endpoints;
+
+// Only use a Podman-managed loopback connection to a non-root user socket.
+// Never accept the CLI's arbitrary default connection or a remote SSH host.
+fn local_machine(bytes: &[u8]) -> bool {
+    let Ok(entries) = serde_json::from_slice::<Vec<serde_json::Value>>(bytes) else {
+        return false;
+    };
+    let mut named = entries.iter().filter(|entry| entry["Name"] == MACHINE);
+    let Some(entry) = named.next() else {
+        return false;
+    };
+    if named.next().is_some() || entry["IsMachine"] != true {
+        return false;
+    }
+    let Some((user, rest)) = entry["URI"]
+        .as_str()
+        .and_then(|uri| uri.strip_prefix("ssh://"))
+        .and_then(|uri| uri.split_once("@127.0.0.1:"))
+    else {
+        return false;
+    };
+    let Some((port, uid)) = rest
+        .strip_suffix("/podman/podman.sock")
+        .and_then(|addr| addr.split_once("/run/user/"))
+    else {
+        return false;
+    };
+    !user.is_empty()
+        && user != "root"
+        && user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && matches!(port.parse::<u16>(), Ok(1..))
+        && matches!(uid.parse::<u32>(), Ok(1..))
+}
+
+fn machine_available(runtime: &Runtime, cancel: &AtomicBool, log: &dyn Fn(&str)) -> bool {
+    exchange(
+        runtime
+            .base_command()
+            .args(["system", "connection", "list", "--format", "json"]),
+        Vec::new(),
+        65536,
+        8,
+        cancel,
+        log,
+    )
+    .is_some_and(|data| local_machine(&data))
 }
 
 #[cfg(not(windows))]
@@ -86,6 +140,15 @@ pub(super) fn discover(cancel: &AtomicBool, log: &dyn Fn(&str)) -> Result<Runtim
                     endpoint,
                     engine,
                 };
+                if runtime.endpoint == MACHINE && !machine_available(&runtime, cancel, log) {
+                    log(
+                        "No verified local rootless Podman machine connection. Check podman machine list.",
+                    );
+                    continue;
+                }
+                if runtime.endpoint.starts_with("npipe:") {
+                    log(&format!("Checking Docker endpoint {}", runtime.endpoint));
+                }
                 let (format, expected, name) = if engine == Engine::Podman {
                     ("{{.Host.Security.Rootless}}", "true", "rootless Podman")
                 } else {
@@ -121,6 +184,26 @@ pub(super) fn discover(cancel: &AtomicBool, log: &dyn Fn(&str)) -> Result<Runtim
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_prefers_dedicated_linux_engine_and_local_podman_machine() {
+        assert_eq!(windows_endpoints(Engine::Podman), [MACHINE]);
+        assert_eq!(
+            windows_endpoints(Engine::Docker)[0],
+            "npipe:////./pipe/dockerDesktopLinuxEngine"
+        );
+        let entries = r#"[{"Name":"podman-machine-default","IsMachine":true,"URI":"ssh://user@127.0.0.1:53298/run/user/1000/podman/podman.sock"}]"#;
+        assert!(local_machine(entries.as_bytes()));
+        for (from, to) in [
+            ("127.0.0.1", "example.com"),
+            ("user@", "root@"),
+            ("/1000/", "/0/"),
+            ("true", "false"),
+            ("53298", "53298@other:22"),
+        ] {
+            assert!(!local_machine(entries.replace(from, to).as_bytes()));
+        }
+    }
+
     #[test]
     fn only_fixed_install_locations() {
         assert!(

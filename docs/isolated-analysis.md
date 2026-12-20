@@ -16,6 +16,8 @@ This setting is separate from trusted PR authors. An internal pull request page 
 
 Install and start rootless Podman or Docker with Linux containers. Reviewable checks [fixed installation paths and local endpoints](../src/analysis/isolated/runtime.rs) on Linux, macOS and Windows. It prefers Podman reporting rootless mode, then Docker. Remote Docker contexts, PATH lookup and the old `REVIEWABLE_DOCKER` and `REVIEWABLE_RUST_IMAGE` overrides are unused. Desktop Podman requires a compatible local machine endpoint. The host CLI, engine, user config directory and their installation paths must be trustworthy.
 
+On Windows, Reviewable checks the Podman-managed `podman-machine-default` connection for a loopback SSH address and a non-root user socket, then asks the runtime to confirm rootless operation. Check `podman machine list` and `podman system connection list` if this step fails. For Docker Desktop, Reviewable checks the dedicated Linux engine pipe first. The shared `docker_engine` pipe can belong to another Docker-compatible service.
+
 The first authorized run builds a local image. The build needs registry and package network access and several GiB of disk space. Reviewable writes only the embedded [recipe](../packaging/analysis/Dockerfile), worker source, manifest and lockfile to a private build context. The reviewed checkout is never the build context. The Rust base is pinned by release and digest, the toolchain components follow that release and Cargo uses the checked-in lockfile. The final image starts from scratch and excludes the builder's shell and package manager. No prebuilt Reviewable image is downloaded or published. The launcher caches the full image ID under a hash of the inputs, checks the ID on reuse and rebuilds after edits, upgrades that change inputs or image removal.
 
 **Edit Containerfile…** places a copy beside `settings.json` and opens it with the system editor. Existing edits are preserved. The log shows the file path. Remove the override to resume bundled recipe updates. Treat a custom recipe as executable code. Its build steps have network access and changes can weaken the worker checks. Keep the same entry point and protocol.
@@ -26,6 +28,7 @@ Open **Logs** from the prompt or status bar, or run **Show logs** in the command
 
 - If the app asks you to install or start a runtime, check the standard install location and start the engine or desktop VM. Retry through **Analysis…**.
 - For build errors, check free space, registry connectivity, certificate trust and any custom Containerfile. Builds time out after 20 minutes.
+- If Docker cannot read or parse the profile, the failure is in the CLI before container creation. Docker reads `seccomp.json` from a private temporary directory and sends its contents to the engine. If the engine rejects custom profiles, keep View only enabled and check the endpoint and Linux engine policy. An image cache hit only confirms that the image exists.
 - Use a Linux engine with seccomp and enforced cgroup v2 limits. Rootless engines need delegated memory, PID and CPU controllers. Some engines silently ignore limits. The worker checks effective ceilings, no-new-privileges and seccomp **before reading input**. Unsupported systems stay in View only.
 
 ## Scope and verification

@@ -82,7 +82,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn command(&self) -> Command {
+    fn base_command(&self) -> Command {
         let mut cmd = Command::new(&self.binary);
         cmd.env_clear()
             .current_dir(self.binary.parent().expect("absolute executable"));
@@ -108,8 +108,15 @@ impl Runtime {
                 cmd.env(key, value);
             }
         }
+        cmd
+    }
+
+    fn command(&self) -> Command {
+        let mut cmd = self.base_command();
         if self.engine == Engine::Podman {
-            if self.endpoint.is_empty() {
+            if self.endpoint == runtime::MACHINE {
+                cmd.args(["--connection", runtime::MACHINE]);
+            } else if self.endpoint.is_empty() {
                 cmd.arg("--remote=false");
             } else {
                 cmd.args(["--url", &self.endpoint]);
@@ -127,7 +134,18 @@ impl Runtime {
             cmd.arg("--read-only-tmpfs=false");
         }
         let mut seccomp = std::ffi::OsString::from("--security-opt=seccomp=");
-        seccomp.push(profile);
+        // Docker reads and serializes the JSON on the client. Keep Windows
+        // drive letters, UNC prefixes and user names out of the option.
+        // Podman needs the full path for its machine path translation.
+        if self.engine == Engine::Docker
+            && let Some(dir) = profile.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Some(name) = profile.file_name()
+        {
+            cmd.current_dir(dir);
+            seccomp.push(name);
+        } else {
+            seccomp.push(profile);
+        }
         cmd.arg(seccomp).args([
             "--interactive",
             "--pull=never",
@@ -161,11 +179,23 @@ impl Runtime {
 // source snippets, registry credentials or attacker-controlled control codes.
 fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
     let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+    let text = text
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("warning:"))
+        .collect::<Vec<_>>()
+        .join("\n");
     [
         (
             "missing process isolation",
             "Worker refused to read sources. Verify cgroup v2 CPU, memory and PID limits, seccomp and no-new-privileges.",
         ),
+        ("opening seccomp profile", "The CLI could not read the temporary seccomp file."),
+        ("compacting json for seccomp", "Docker could not parse the seccomp profile JSON."),
+        ("seccomp is not enabled", "The Linux engine needs kernel seccomp support."),
+        ("seccomp is not supported", "The selected engine lacks seccomp support."),
+        ("file name too long", "The engine rejected an overlong filename. Check the selected container endpoint."),
+        ("unsupported scheme", "The CLI does not support this connection type."),
+        ("connection refused", "Start the local container engine or Podman machine."),
         ("no space left","Free disk space in the container engine's storage."),
         ("certificate","Check the build environment's TLS certificate authorities."),
         ("unauthorized","Registry authentication failed."),
@@ -173,12 +203,13 @@ fn diagnostic(bytes: &[u8]) -> Option<&'static str> {
             "permission denied",
             "Permission denied. Check access to the local engine and build files.",
         ),
-        ("seccomp","The engine could not apply the required seccomp policy."),
+
         ("cgroup","The engine could not enforce the required resource limits."),
         ("cannot connect","Start the local container engine."),
         ("failed to download","Could not download a build dependency."),
         ("could not resolve","Check DNS access for image builds."),
         ("too many requests","The registry rate limit was reached."),
+        ("seccomp", "The CLI reported a seccomp error. Verify custom profiles are supported on this Linux engine."),
     ]
     .into_iter()
     .find_map(|(pattern, hint)| text.contains(pattern).then_some(hint))
@@ -298,7 +329,7 @@ fn analyze(
         log,
     )
     .and_then(|b| String::from_utf8(b).ok())
-    .ok_or("Cannot create the worker. Check seccomp and engine limits.")?;
+    .ok_or("Cannot create the isolated worker. See Logs for details.")?;
     let id = id.trim();
     if !digest(id) {
         return Err("Container engine returned an invalid container ID.");
@@ -445,6 +476,55 @@ mod tests {
         assert!(!limits_enforced("17179869184", "max", "400000 100000"));
         assert!(!limits_enforced("max", "128", "200000 100000"));
         assert!(!limits_enforced("1024", "128", "max 100000"));
+    }
+
+    #[test]
+    fn docker_reads_the_profile_by_filename_from_a_private_directory() {
+        let runtime = Runtime {
+            engine: Engine::Docker,
+            binary: std::env::current_exe().unwrap(),
+            endpoint: "npipe:////./pipe/dockerDesktopLinuxEngine".into(),
+        };
+        let dir = tempfile::Builder::new()
+            .prefix("Reviewable Temp ")
+            .tempdir()
+            .unwrap();
+        let profile = dir.path().join("seccomp.json");
+        let cmd = runtime.create("sha256:fixture", &profile);
+        assert_eq!(cmd.get_current_dir(), Some(dir.path()));
+        assert!(
+            cmd.get_args()
+                .any(|arg| arg == "--security-opt=seccomp=seccomp.json")
+        );
+    }
+
+    #[test]
+    fn windows_podman_uses_a_machine_connection() {
+        let runtime = Runtime {
+            engine: Engine::Podman,
+            binary: std::env::current_exe().unwrap(),
+            endpoint: "podman-machine-default".into(),
+        };
+        let cmd = runtime.command();
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            ["--connection", "podman-machine-default"]
+        );
+    }
+
+    #[test]
+    fn seccomp_errors_identify_the_failing_stage() {
+        let open =
+            diagnostic(b"opening seccomp profile (private-path) failed: file not found").unwrap();
+        assert!(open.contains("read") && !open.contains("private-path"));
+        assert_ne!(
+            Some(open),
+            diagnostic(b"compacting json for seccomp profile failed")
+        );
+        assert_eq!(
+            diagnostic(b"WARNING: daemon is not using the default seccomp profile"),
+            None
+        );
     }
 
     #[test]
