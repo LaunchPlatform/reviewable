@@ -285,6 +285,49 @@ impl PatchState {
         }
     }
 
+    pub(in crate::ui) fn review_suggestion(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        before: Option<&str>,
+        suggest: impl FnOnce(&ReviewDraft) -> Option<(u32, u32)>,
+    ) {
+        let Some(key) = self.active_book.as_ref() else {
+            return;
+        };
+        let Some(book) = self.books.get_mut(key) else {
+            return;
+        };
+        let requested = std::mem::take(&mut book.threads.use_suggestion);
+        let next = book
+            .draft
+            .as_ref()
+            .filter(|d| !book.threads.read_only && d.path == path && d.reply_to.is_none())
+            .and_then(|d| suggest(d).map(|(start, end)| (d.editor, start, end)));
+        if book.threads.suggestion != next {
+            book.threads.suggestion = next;
+            ctx.request_repaint();
+        } else if requested
+            && let Some((_, start, end)) = next
+            && let Some(mut draft) = book.draft.take()
+        {
+            draft.start_line = start;
+            draft.end_line = end;
+            draft.delivery = crate::shell::Delivery::Ready;
+            book.threads.suggestion = None;
+            book.open(
+                draft,
+                &Source {
+                    path,
+                    before: before.unwrap_or(path),
+                    base: &key.1,
+                    head: &key.2,
+                },
+            );
+            ctx.request_repaint();
+        }
+    }
+
     pub(in crate::ui) fn take_delete(&mut self) -> Option<usize> {
         self.books
             .get_mut(self.active_book.as_ref()?)?
@@ -538,4 +581,31 @@ fn reselect_after_failed_line_comment_preserves_the_review_draft() {
     assert_eq!(draft.body, "test");
     assert_eq!((draft.start_line, draft.end_line), (823, 828));
     assert_eq!(draft.delivery, crate::shell::Delivery::Ready);
+}
+
+#[test]
+fn accepting_a_suggestion_reanchors_the_text_without_sending_it() {
+    let mut viewer = PatchState::default();
+    let key = (122, "base".to_string(), "head".to_string());
+    let path = "src/ui/app/nav.rs";
+    viewer.active_book = Some(key.clone());
+    let mut draft = ReviewDraft::from_lines(path, 1943, 1955, 1, LineOrigin::Review);
+    draft.body = "abc".into();
+    draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
+    viewer.books.entry(key.clone()).or_default().draft = Some(draft);
+    let ctx = egui::Context::default();
+    viewer.review_suggestion(&ctx, path, None, |_| Some((1944, 1953)));
+    let book = viewer.books.get_mut(&key).unwrap();
+    assert_eq!(book.draft.as_ref().unwrap().start_line, 1943);
+    book.threads.use_suggestion = true;
+    viewer.review_suggestion(&ctx, path, None, |_| Some((1944, 1953)));
+    let draft = viewer.books[&key].draft.as_ref().unwrap();
+    assert_eq!((draft.start_line, draft.end_line), (1944, 1953));
+    assert_eq!(
+        draft.address,
+        crate::symbols::line_note_address(Some("head"), path, 1944, 1953)
+    );
+    assert_eq!(draft.body, "abc");
+    assert_eq!(draft.delivery, crate::shell::Delivery::Ready);
+    assert!(viewer.outgoing().is_none());
 }

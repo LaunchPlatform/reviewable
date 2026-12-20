@@ -1593,6 +1593,12 @@ fn file_page(ui: &mut Ui, s: &State, i: usize) -> Option<Event> {
                 to: start + target,
             });
         }
+        viewer.review_suggestion(
+            ui.ctx(),
+            &changes.files[i].path,
+            changes.files[i].old_path.as_deref(),
+            |draft| changes.review_ranges.get(i)?.as_ref()?.suggestion(draft),
+        );
         if let Some(index) = viewer.take_delete() {
             event = Some(Event::DeleteInline(index));
         } else if let Some(index) = viewer.take_toggle() {

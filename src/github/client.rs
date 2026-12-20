@@ -238,25 +238,31 @@ fn http_error(mut response: ureq::http::Response<ureq::Body>, token: &str) -> Er
 
 // Only show structured diagnostics, never headers, raw bodies or request variables.
 fn api_error(source: &str, data: &serde_json::Value, token: &str) -> Error {
-    let detail = data["errors"]
-        .as_array()
-        .and_then(|errors| {
-            errors.iter().find_map(|e| {
-                e["message"]
-                    .as_str()
-                    .or_else(|| e.as_str())
-                    .map(str::to_owned)
-                    .or_else(|| {
-                        Some(format!(
-                            "{} ({})",
-                            e["field"].as_str()?,
-                            e["code"].as_str()?
-                        ))
-                    })
-            })
-        })
-        .or_else(|| data["message"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| "Request failed.".into());
+    let mut reasons = Vec::new();
+    for e in data["errors"].as_array().into_iter().flatten().take(3) {
+        let Some(message) = e["message"]
+            .as_str()
+            .or_else(|| e.as_str())
+            .or_else(|| e["code"].as_str())
+        else {
+            continue;
+        };
+        let reason = match e["field"].as_str() {
+            Some(field) => format!("{field} {message}"),
+            None => message.to_owned(),
+        };
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    let detail = if reasons.is_empty() {
+        data["message"]
+            .as_str()
+            .unwrap_or("Request failed.")
+            .to_owned()
+    } else {
+        reasons.join(" · ")
+    };
     let clean = detail
         .replace(token, "[redacted]")
         .split_whitespace()

@@ -16,6 +16,8 @@ pub(super) struct Threads {
     pub busy: Option<usize>,
     pub error: Option<(usize, String)>,
     pub read_only: bool,
+    pub suggestion: Option<(u64, u32, u32)>,
+    pub use_suggestion: bool,
 }
 
 pub(super) fn confirm_delete(ui: &mut Ui, id: &str) -> bool {
@@ -305,6 +307,23 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
         return;
     }
     let action = composer(ui, draft, state.draft_focus, state.edit_id);
+    if draft.mode == ComposerMode::Review
+        && !draft.confirming
+        && let Some((editor, start, end)) = state.threads.suggestion
+        && editor == draft.editor
+        && action.is_none()
+        && matches!(draft.delivery, Delivery::Ready | Delivery::Failed(_))
+    {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("Selection extends outside GitHub’s patch.");
+            if ui
+                .small_button(format!("Use {}", range(start, end)))
+                .clicked()
+            {
+                state.threads.use_suggestion = true;
+            }
+        });
+    }
     if let Delivery::Failed(message) = &draft.delivery {
         ui.label(thread::icon_label(
             ui,
@@ -312,7 +331,10 @@ fn edit(ui: &mut Ui, state: &mut ReviewUi<'_>) {
             message,
             ui.visuals().error_fg_color,
         ));
-    } else if draft.mode == ComposerMode::Review && draft.delivery != Delivery::Unavailable {
+    } else if state.threads.suggestion.is_none()
+        && draft.mode == ComposerMode::Review
+        && draft.delivery != Delivery::Unavailable
+    {
         ui.weak("Shift+Enter adds to your pending GitHub review");
     }
     match action {
@@ -499,6 +521,36 @@ mod tests {
                 .iter()
                 .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text()=="follow up"))
         );
+    }
+
+    #[test]
+    fn range_hint_requires_a_click_and_does_not_submit() {
+        let ctx = egui::Context::default();
+        let mut draft = ReviewDraft::from_lines("f", 1943, 1955, 1, LineOrigin::Review);
+        draft.body = "abc".into();
+        draft.delivery = crate::shell::Delivery::Failed("could not be resolved".into());
+        let mut threads = super::Threads {
+            suggestion: Some((draft.editor, 1944, 1953)),
+            ..Default::default()
+        };
+        let mut state = ReviewUi {
+            threads: &mut threads,
+            mapped: None,
+            avatar: &|_| None,
+            comments: &[],
+            draft: &mut Some(draft),
+            edit_id: &mut None,
+            draft_scroll: &mut false,
+            draft_focus: &mut false,
+        };
+        frame(&ctx, &mut state, vec![]);
+        assert!(!state.threads.use_suggestion);
+        click(&ctx, &mut state, "Use L1944–1953");
+        assert!(state.threads.use_suggestion);
+        assert!(matches!(
+            state.draft.as_ref().unwrap().delivery,
+            crate::shell::Delivery::Failed(_)
+        ));
     }
 
     #[test]

@@ -580,3 +580,26 @@ fn github_decides_expanded_context_and_mixed_ranges_on_each_side() {
         }
     }
 }
+
+#[test]
+fn unresolved_review_range_identifies_both_rejected_fields() {
+    let (api, _) = fixture(vec![
+        snapshot(&[]),
+        json!({"status":"422","message":"Validation Failed","errors":[
+            {"field":"line","code":"custom","message":"could not be resolved"},
+            {"field":"start_line","code":"custom","message":"could not be resolved"}
+        ]}),
+    ]);
+    let mut request = write(Delivery::Publish);
+    let mut draft = ReviewDraft::from_lines("src/ui/app/nav.rs", 1943, 1955, 1, LineOrigin::Review);
+    draft.body = "abc".into();
+    draft.delivery = Delivery::Publish;
+    request.action = Action::Line(draft, None);
+    let Err(super::Failure::Message(error)) = request.send(&api, &AtomicBool::default()) else {
+        panic!("expected a failed comment");
+    };
+    assert!(
+        error.contains("start_line") && error.contains("line could not be resolved"),
+        "{error}"
+    );
+}
