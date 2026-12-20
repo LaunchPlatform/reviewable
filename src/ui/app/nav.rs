@@ -64,6 +64,12 @@ pub(in crate::ui) enum DeferredNavLoad {
     },
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ZenScrollInput {
+    previous_y: f32,
+    wheel: bool,
+}
+
 struct OwnedNavSnapshot {
     project_name: String,
     branches: Vec<(String, FileStat)>,
@@ -89,6 +95,27 @@ fn placed_rows(app: &crate::ui::ReviewApp) -> Option<(&crate::ui::viewer::Viewer
             app.code.scroll_offset.map_or(0.0, |offset| offset.y),
         )
     })
+}
+
+/// Hunk spans are ordered in display space, even when edits share a source line.
+fn hunk_near_row(marks: &[crate::diff::HunkMark], view: FileView, row: usize) -> Option<usize> {
+    let span = |mark: &crate::diff::HunkMark| {
+        if view.is_split() {
+            (mark.split_row, mark.split_end_row)
+        } else {
+            (mark.unified_row, mark.unified_end_row)
+        }
+    };
+    let next = marks.partition_point(|mark| span(mark).1 < row);
+    match (next.checked_sub(1), marks.get(next)) {
+        (Some(prev), Some(mark))
+            if row - span(&marks[prev]).1 < span(mark).0.saturating_sub(row) =>
+        {
+            Some(prev)
+        }
+        (_, Some(_)) => Some(next),
+        (prev, None) => prev,
+    }
 }
 
 impl OwnedNavSnapshot {
@@ -701,6 +728,112 @@ impl crate::ui::ReviewApp {
                 }
             }
         }
+    }
+
+    /// Animated jumps change the offset too. Only follow a minimap scrub,
+    /// a vertical scrollbar drag, or a wheel event consumed in the code view.
+    pub(super) fn zen_scroll_input(&self, ui: &egui::Ui) -> Option<ZenScrollInput> {
+        if self.nav_mode != NavMode::Zen
+            || self.nav.visual_line_range().is_some()
+            || !matches!(
+                self.nav.level(),
+                NavLevel::File | NavLevel::Hunk | NavLevel::Line
+            )
+        {
+            return None;
+        }
+        let previous_y = self.code.scroll_offset?.y;
+        let viewport = self.code.viewport?;
+        let scrub = matches!(
+            self.code.pending_minimap_scroll,
+            Some(crate::ui::PendingMinimapScroll::Fraction(_))
+        );
+        let bar_width = ui.spacing().scroll.bar_width;
+        ui.input(|input| {
+            let dragging = input.pointer.primary_down()
+                && input.pointer.press_origin().is_some_and(|pos| {
+                    viewport.contains(pos) && pos.x >= viewport.right() - bar_width
+                });
+            let wheel = !scrub && !dragging;
+            (!wheel || input.smooth_scroll_delta.y != 0.0)
+                .then_some(ZenScrollInput { previous_y, wheel })
+        })
+    }
+
+    /// Follow the middle of the viewport without issuing another scroll or
+    /// extending a visual selection. Use placed rows so wraps and notes count.
+    pub(super) fn sync_zen_scroll(&mut self, ui: &egui::Ui, input: ZenScrollInput) {
+        let (Some(viewport), Some(offset), Some(cached), Some(session)) = (
+            self.code.viewport,
+            self.code.scroll_offset,
+            &self.code.viewer_layout,
+            &mut self.session,
+        ) else {
+            return;
+        };
+        if (offset.y - input.previous_y).abs() <= f32::EPSILON
+            || (input.wheel && ui.input(|i| i.smooth_scroll_delta.y != 0.0))
+        {
+            return;
+        }
+        let view = self.nav.file_view();
+        let (mapped, marks, side) = match &session.center {
+            Center::File { cache, .. } => (&cache.mapped, &[][..], None),
+            Center::Diff { cache, .. }
+                if view.is_split() == (cached.key.kind == crate::ui::LayoutKind::Split) =>
+            {
+                let mapped = if view.is_split() {
+                    &cache.mapped_split
+                } else {
+                    &cache.mapped_unified
+                };
+                (mapped, cache.hunk_marks.as_slice(), view.pulse_side())
+            }
+            _ => return,
+        };
+        let strips = &cached.layout.strips;
+        let first = strips.partition_point(|strip| strip.y + strip.height <= offset.y);
+        let middle = offset.y + viewport.height() * 0.5;
+        let visible = strips[first..]
+            .iter()
+            .take_while(|strip| strip.y < offset.y + viewport.height())
+            .filter_map(|strip| {
+                let crate::ui::viewer::Strip::Code { row, .. } = strip.strip else {
+                    return None;
+                };
+                let code = mapped.rows.get(row)?;
+                let line = if side == Some(1) {
+                    code.side1
+                } else {
+                    code.side0
+                };
+                let distance = (middle - middle.clamp(strip.y, strip.y + strip.height)).abs();
+                Some((distance, row, line))
+            });
+        if let Some((_, row, _)) = visible.clone().min_by(|a, b| a.0.total_cmp(&b.0))
+            && let Some(index) = hunk_near_row(marks, view, row)
+        {
+            self.hunk_index = Some(index);
+            self.hunk_at = marks[index].line;
+        }
+        let line = visible
+            .filter_map(|(distance, _, line)| Some((distance, line?)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, line)| line);
+        if let Some(line) = line {
+            self.nav.set_line_cursor(line);
+        } else {
+            self.nav.clear_file_cursor();
+        }
+        session.highlight_line = line;
+        session.highlight_side = side;
+        self.nav_line_pulse = None;
+        self.jump = None;
+        self.line_border_fade = line.map(|line| crate::ui::LineBorderFade {
+            line,
+            side,
+            started: self.frame_time - LINE_BORDER_FADE_SECS,
+        });
     }
 
     /// Syncs navigation position silently when the user picks a branch with the mouse.
@@ -2569,6 +2702,103 @@ mod tests {
             (later - landed).abs() < 1.0,
             "the switch must not ease afterward, {landed} -> {later}"
         );
+    }
+
+    fn wheel_down(ctx: &egui::Context, app: &mut ReviewApp) {
+        run_sized_frame(ctx, app, 720.0, Vec::new(), 1.5);
+        let at = app
+            .code
+            .viewport
+            .map_or(egui::pos2(640.0, 400.0), |rect| rect.center());
+        run_sized_frame(
+            ctx,
+            app,
+            720.0,
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -720.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            2.0,
+        );
+        for step in 0..8 {
+            run_sized_frame(ctx, app, 720.0, Vec::new(), 2.1 + f64::from(step) * 0.05);
+        }
+    }
+
+    #[test]
+    fn zen_scroll_resumes_line_navigation_at_the_visible_code() {
+        let ctx = egui::Context::default();
+        let mut app = line_nav_app();
+        wheel_down(&ctx, &mut app);
+        let y = app.code.scroll_offset.expect("scroll").y;
+        assert!(y > 200.0, "the original line is offscreen");
+        let middle = y + app.code.viewport.expect("viewport").height() / 2.0;
+        let rows = &app
+            .code
+            .viewer_layout
+            .as_ref()
+            .expect("layout")
+            .layout
+            .strips;
+        let line = u32::try_from(rows.partition_point(|row| row.y <= middle)).unwrap();
+        assert_eq!(app.nav.line_cursor(), line);
+        assert_eq!(app.session.as_ref().unwrap().highlight_line, Some(line));
+        app.apply_nav_key(NavKey::J, 3.0);
+        assert_eq!(app.session.as_ref().unwrap().scroll_line, Some(line + 1));
+    }
+
+    #[test]
+    fn zen_scroll_resumes_hunk_navigation_at_the_visible_change() {
+        let ctx = egui::Context::default();
+        let context = " kept\n".repeat(54);
+        let diff = format!(
+            "@@ -1,111 +1,111 @@\n-old\n+first\n{context}-old\n+middle\n{context}-old\n+last\n"
+        );
+        let mut app = diff_test_app(&diff);
+        app.apply_nav_key(NavKey::L, 1.0);
+        wheel_down(&ctx, &mut app);
+        assert_eq!(app.hunk_index, Some(1));
+        assert_eq!(app.hunk_at, 56);
+        app.apply_nav_key(NavKey::K, 3.0);
+        assert_eq!(app.hunk_index, Some(0));
+    }
+
+    #[test]
+    fn zen_scroll_follows_the_focused_split_pane() {
+        let context = " kept\n".repeat(119);
+        let diff = format!("@@ -101,120 +1,120 @@\n-old\n+new\n{context}");
+        let mut app = diff_test_app(&diff);
+        app.apply_nav_key(NavKey::ShiftTab, 0.1);
+        app.split_reveal.advance(0.1, 1.0);
+        app.apply_nav_key(NavKey::L, 1.0);
+        app.apply_nav_key(NavKey::L, 1.1);
+        wheel_down(&egui::Context::default(), &mut app);
+        assert_eq!(app.nav.file_view(), FileView::SplitLeft);
+        let line = app.nav.line_cursor();
+        assert!(
+            (130..180).contains(&line),
+            "expected a visible base line, got {line}"
+        );
+        app.apply_nav_key(NavKey::K, 3.0);
+        let session = app.session.as_ref().unwrap();
+        assert_eq!(session.highlight_side, Some(0));
+        assert_eq!(session.scroll_line, Some(line - 1));
+    }
+
+    #[test]
+    fn zen_scroll_leaves_visual_selection_intact() {
+        let mut app = line_nav_app();
+        app.apply_nav_key(NavKey::V, 1.1);
+        app.apply_nav_key(NavKey::J, 1.2);
+        let selection = app.nav.visual_line_range().expect("visual selection");
+        wheel_down(&egui::Context::default(), &mut app);
+        assert_eq!(app.nav.visual_line_range(), Some(selection));
     }
 
     /// Scrolling into a function and clicking Split must not jump to line 1.
