@@ -129,7 +129,7 @@ fn paint_body(ui: &mut egui::Ui, props: &SettingsProps<'_>, events: &mut Vec<Set
 fn section(ui: &mut egui::Ui, symbol: &str, title: &str, detail: &str) {
     ui.horizontal_wrapped(|ui| {
         super::kit::icon(ui, symbol, 24.);
-        ui.strong(egui::RichText::new(title).size(22.));
+        ui.strong(egui::RichText::new(title).size(20.));
     });
     ui.label(egui::RichText::new(detail).weak());
 }

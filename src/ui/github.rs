@@ -84,7 +84,7 @@ fn identity(ui: &mut egui::Ui, state: &View, login: &str, url: Option<&String>, 
     ui.hyperlink_to(
         egui::RichText::new(label)
             .strong()
-            .size(if personal { 22. } else { 18. }),
+            .size(if personal { 20. } else { 17. }),
         format!("https://github.com/{login}"),
     );
 }
@@ -105,7 +105,7 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
             "plugs"
         };
         icon(ui, symbol, 24.);
-        ui.strong(egui::RichText::new(status).size(22.));
+        ui.strong(egui::RichText::new(status).size(20.));
     });
     if let Some(login) = &state.login {
         ui.horizontal_wrapped(|ui| {
@@ -127,7 +127,7 @@ fn account(ui: &mut egui::Ui, state: &View, event: &mut Option<Event>) {
     }
     if let Some(code) = &state.code {
         ui.label("Enter this code only at github.com/login/device. Never share it.");
-        ui.label(egui::RichText::new(code).monospace().size(30.));
+        ui.label(egui::RichText::new(code).monospace().size(28.));
         if button(
             ui,
             "copy",
@@ -175,7 +175,7 @@ fn repositories(ui: &mut egui::Ui, state: &View, access: &[Access]) {
     ui.separator();
     ui.horizontal_wrapped(|ui| {
         icon(ui, "git-branch", 22.);
-        ui.strong(egui::RichText::new("Repository access").size(20.));
+        ui.strong(egui::RichText::new("Repository access").size(18.));
     });
     if access.iter().all(|a| a.repos.is_empty()) {
         ui.label("No repositories available. Select repositories on GitHub or ask your organization owner to approve access, then refresh.");

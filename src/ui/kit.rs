@@ -187,10 +187,10 @@ fn page_style(ui: &mut egui::Ui) {
     };
     let style = ui.style_mut();
     style.text_styles.extend([
-        (TextStyle::Body, font(17.)),
-        (TextStyle::Button, font(18.)),
-        (TextStyle::Heading, font(32.)),
-        (TextStyle::Monospace, FontId::monospace(17.)),
+        (TextStyle::Body, font(16.)),
+        (TextStyle::Button, font(17.)),
+        (TextStyle::Heading, font(29.)),
+        (TextStyle::Monospace, FontId::monospace(16.)),
     ]);
     style.spacing.item_spacing = egui::vec2(12., 16.);
     style.spacing.button_padding = egui::vec2(16., 10.);
