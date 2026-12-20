@@ -19,9 +19,8 @@ use crate::tree::TreeModel;
 
 /// On-disk cache format generation embedded in cache paths.
 ///
-/// `v10` indexes Rust match bindings within each arm. Earlier snapshots
-/// stored the pattern names as references.
-pub const FORMAT_VERSION: &str = "v10";
+/// `v11` stores scope starts for Rust conditional pattern bindings.
+pub const FORMAT_VERSION: &str = "v11";
 
 /// Disk-backed cache storing archived [`PackedFile`] and [`TreeModel`] payloads.
 #[derive(Debug)]

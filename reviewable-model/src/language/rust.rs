@@ -72,6 +72,7 @@ impl Language for Rust {
             "closure_expression" => Some(unnamed_function(crate::model::ROLE_CLOSURE)),
             "closure_parameters" => closure_parameters(node),
             "match_arm" | "last_match_arm" => match_bindings(node, scope.src),
+            "let_condition" => conditional_bindings(node, scope.src),
             "let_declaration" | "parameter" | "for_expression" => binding(node),
             _ => None,
         }
@@ -244,9 +245,28 @@ fn binding(node: Node<'_>) -> Option<Definition<'_>> {
     }))
 }
 
+fn conditional_bindings<'a>(node: Node<'a>, src: &str) -> Option<Definition<'a>> {
+    let mut owner = node.parent()?;
+    if owner.kind() == "let_chain" {
+        owner = owner.parent()?;
+    }
+    let body = match owner.kind() {
+        "if_expression" => owner.child_by_field_name("consequence")?,
+        "while_expression" => owner.child_by_field_name("body")?,
+        "match_pattern" => owner.parent()?.child_by_field_name("value")?,
+        _ => return None,
+    };
+    let mut names = Vec::new();
+    collect_pattern_names(node.child_by_field_name("pattern")?, src, &mut names, 0);
+    Some(Definition::Binding(super::Binding::Conditional {
+        names,
+        body,
+    }))
+}
+
 fn match_bindings<'a>(arm: Node<'a>, src: &str) -> Option<Definition<'a>> {
     let mut names = Vec::new();
-    collect_match_names(arm.child_by_field_name("pattern")?, src, &mut names, 0);
+    collect_pattern_names(arm.child_by_field_name("pattern")?, src, &mut names, 0);
     Some(Definition::Binding(super::Binding::Names {
         kind: KIND_VAR,
         role: ROLE_LOCAL,
@@ -255,7 +275,7 @@ fn match_bindings<'a>(arm: Node<'a>, src: &str) -> Option<Definition<'a>> {
     }))
 }
 
-fn collect_match_names<'a>(node: Node<'a>, src: &str, names: &mut Vec<Node<'a>>, depth: usize) {
+fn collect_pattern_names<'a>(node: Node<'a>, src: &str, names: &mut Vec<Node<'a>>, depth: usize) {
     if depth > 32 {
         return;
     }
@@ -287,7 +307,7 @@ fn collect_match_names<'a>(node: Node<'a>, src: &str, names: &mut Vec<Node<'a>>,
                 if child.is_extra() || Some(child) == constructor || Some(child) == guard {
                     continue;
                 }
-                collect_match_names(child, src, names, depth + 1);
+                collect_pattern_names(child, src, names, depth + 1);
                 // All alternatives must bind the same names. Keep one definition.
                 if node.kind() == "or_pattern" {
                     break;
