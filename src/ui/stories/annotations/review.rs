@@ -54,6 +54,15 @@ impl Author {
     fn show(self, ui: &mut Ui) {
         let texture = self.portrait.unwrap_or(Portrait::Placeholder).texture(ui);
         thread::author(ui, self.handle, self.profile, Some(texture.id()));
+        if self.profile.is_some() {
+            crate::ui::review::timestamp(
+                ui,
+                &crate::shell::ReviewTime {
+                    created: jiff::Timestamp::now() - std::time::Duration::from_secs(7200),
+                    url: "https://github.com/acme/reviewable/pull/248#discussion_r1".into(),
+                },
+            );
+        }
     }
 }
 

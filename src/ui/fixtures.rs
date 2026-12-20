@@ -409,6 +409,7 @@ pub(in crate::ui) fn note(
         body: body.to_owned(),
         github_body: None,
         author: "You".into(),
+        time: None,
         resolved: false,
         can_toggle: false,
         delete_id: None,

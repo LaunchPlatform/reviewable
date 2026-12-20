@@ -717,3 +717,98 @@ fn discard_stays_at_the_top_right_when_the_header_wraps() {
         );
     }
 }
+
+fn time_label(created: jiff::Timestamp, now: jiff::Timestamp) -> String {
+    let seconds = now.as_second() - created.as_second();
+    match seconds {
+        -59..60 => "just now".into(),
+        60..3600 => format!("{}m ago", seconds / 60),
+        3600..86_400 => format!("{}h ago", seconds / 3600),
+        86_400..604_800 => format!("{}d ago", seconds / 86_400),
+        _ => created.strftime("%b %-d, %Y").to_string(),
+    }
+}
+
+pub(super) fn timestamp(ui: &mut Ui, time: &crate::shell::ReviewTime) {
+    let now = jiff::Timestamp::now();
+    let label = time_label(time.created, now);
+    let response = if time.url.starts_with("https://github.com/") {
+        ui.hyperlink_to(label, &time.url)
+    } else {
+        ui.weak(label)
+    };
+    if ui.is_rect_visible(response.rect)
+        && (now.as_second() - time.created.as_second()).abs() < 604_800
+    {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs(60));
+    }
+    response.on_hover_text(time.created.strftime("%Y-%m-%d %H:%M:%S UTC").to_string());
+}
+
+#[test]
+fn review_time_switches_from_relative_to_calendar_dates() {
+    let start: jiff::Timestamp = "2026-01-02T03:04:05Z".parse().unwrap();
+    for (seconds, expected) in [
+        (0, "just now"),
+        (60, "1m ago"),
+        (7200, "2h ago"),
+        (86_400, "1d ago"),
+        (604_800, "Jan 2, 2026"),
+    ] {
+        assert_eq!(
+            time_label(start, start + std::time::Duration::from_secs(seconds)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn timestamp_hover_and_click_use_the_exact_comment() {
+    let ctx = egui::Context::default();
+    let time = crate::shell::ReviewTime {
+        created: "2020-01-02T03:04:05Z".parse().unwrap(),
+        url: "https://github.com/o/r/pull/1#discussion_r42".into(),
+    };
+    let paint = |seconds, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(seconds),
+                events,
+                ..Default::default()
+            },
+            |ui| timestamp(ui, &time),
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let pos = paint(0., vec![])
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Jan 2, 2020" => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            _ => None,
+        })
+        .expect("visible timestamp");
+    paint(0.1, vec![egui::Event::PointerMoved(pos)]);
+    paint(1., vec![]);
+    let hover = paint(1.1, vec![]);
+    assert!(hover.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains("2020-01-02 03:04:05 UTC"))));
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    paint(1.2, vec![button(true)]);
+    let click = paint(1.3, vec![button(false)]);
+    assert!(
+        click
+            .platform_output
+            .commands
+            .iter()
+            .any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(link) if link.url == time.url))
+    );
+}

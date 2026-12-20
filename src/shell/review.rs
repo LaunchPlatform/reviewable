@@ -37,7 +37,14 @@ impl LineOrigin {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReviewTime {
+    pub(crate) created: jiff::Timestamp,
+    pub(crate) url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReviewComment {
+    pub(crate) time: Option<ReviewTime>,
     pub(crate) path: String,
     pub(crate) start_line: u32,
     pub(crate) end_line: u32,
@@ -139,6 +146,7 @@ impl ReviewDraft {
             body: std::mem::take(&mut self.body),
             github_body: None,
             author: "You".into(),
+            time: None,
             resolved: false,
             can_toggle: false,
             delete_id: None,

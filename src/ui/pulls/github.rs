@@ -2,6 +2,7 @@
 use super::snapshot::Checkout;
 use super::{Changes, Markdown, Pull, PullStatus};
 use crate::github::{Error, MergeMethod, Operation, Repositories};
+use crate::shell::ReviewTime;
 use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -92,7 +93,7 @@ pub(super) enum Response {
     Switched(super::Checkout, Option<CleanupReport>),
     Reviewed,
     Closed,
-    Commented(String, Markdown),
+    Commented(String, Option<ReviewTime>, Markdown),
 }
 
 #[derive(Default)]
@@ -105,8 +106,9 @@ pub(super) struct Details {
     pub inline: Option<Vec<(String, crate::shell::ReviewComment)>>,
     pub avatars: std::collections::HashMap<String, String>,
     pub body: Markdown,
-    pub comments: Vec<(String, String, Markdown)>,
-    pub created: String,
+    pub comments: Vec<(String, Option<ReviewTime>, Markdown)>,
+    pub created: Option<ReviewTime>,
+    pub comment_counts: std::collections::HashMap<String, usize>,
     pub labels: Vec<String>,
     pub merge_state: String,
     pub mergeable: bool,
@@ -408,6 +410,7 @@ fn execute_request(
             let reply = api.request(&repo, Operation::Comment(n, &head, &body), cancel)?;
             Ok(Response::Commented(
                 string(&reply.data["user"]["login"]),
+                review_time(&reply.data["created_at"], &reply.data["html_url"]),
                 Markdown::parse(&body),
             ))
         }
@@ -426,12 +429,11 @@ fn avatars(pr: &Value) -> std::collections::HashMap<String, String> {
         .collect()
 }
 
-fn date(value: &Value) -> String {
-    value
-        .as_str()
-        .and_then(|v| v.get(..10))
-        .unwrap_or_default()
-        .to_owned()
+fn review_time(created: &Value, url: &Value) -> Option<ReviewTime> {
+    Some(ReviewTime {
+        created: created.as_str()?.parse().ok()?,
+        url: string(url),
+    })
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -848,18 +850,18 @@ const BRANCH: &str = "query($owner:String!,$name:String!,$number:Int!,$branch:St
 const DETAILS: &str = "query($owner:String!,$name:String!,$number:Int!){
       viewer{avatarUrl}
       repository(owner:$owner,name:$name){pullRequest(number:$number){
-        id viewerDidAuthor body createdAt mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
+        id viewerDidAuthor body createdAt url mergeable mergeStateStatus number title author{login avatarUrl ... on User{id}}
         isCrossRepository repository{id nameWithOwner viewerPermission defaultBranchRef{name}
             mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed}
         headRefOid headRefName baseRefName baseRefOid isDraft state
         commits(first:100){totalCount nodes{commit{oid messageHeadline}}}
         labels(first:100){nodes{name}}
-        comments(first:100){nodes{author{login avatarUrl} createdAt body}}
+        comments(first:100){nodes{author{login avatarUrl} createdAt url body}}
         pending:reviews(first:1,states:[PENDING]){nodes{id viewerDidAuthor body comments(first:100){
             totalCount pageInfo{hasNextPage endCursor}
             nodes{id viewerCanDelete path subjectType line startLine originalLine body replyTo{id} outdated}}}}
         reviewThreads(first:100){nodes{id path subjectType line startLine diffSide isOutdated isResolved viewerCanResolve viewerCanUnresolve
-            comments(first:100){nodes{id viewerCanDelete fullDatabaseId state author{login avatarUrl} body}}}}
+            comments(first:100){nodes{id viewerCanDelete fullDatabaseId state createdAt url author{login avatarUrl} body}}}}
         latestReviews(first:100){nodes{author{login avatarUrl} state}}
         latest:commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:100){totalCount nodes{
           ... on CheckRun{name conclusion status}
@@ -920,6 +922,7 @@ pub(super) fn inline_comments(pr: &Value) -> Vec<(String, crate::shell::ReviewCo
             };
             let mut comment = draft.pending();
             comment.delete_id = (node["viewerCanDelete"] == true).then(|| id.to_owned());
+            comment.time = review_time(&node["createdAt"], &node["url"]);
             comment.author = format!("@{}", node["author"]["login"].as_str().unwrap_or("ghost"));
             comment.body = string(&node["body"]);
             if draft.reply_to.is_none()
@@ -1095,7 +1098,8 @@ fn details(
             .chain(avatar_url(&page.data["data"]["viewer"]).map(|url| (String::new(), url)))
             .collect(),
         body: Markdown::parse(&string(&v["body"])),
-        created: date(&v["createdAt"]),
+        created: review_time(&v["createdAt"], &v["url"]),
+        comment_counts: std::collections::HashMap::new(),
         labels: items(&v["labels"]["nodes"])
             .map(|label| string(&label["name"]))
             .collect(),
@@ -1105,7 +1109,7 @@ fn details(
             .map(|c| {
                 (
                     string(&c["author"]["login"]),
-                    date(&c["createdAt"]),
+                    review_time(&c["createdAt"], &c["url"]),
                     Markdown::parse(&string(&c["body"])),
                 )
             })
@@ -2308,7 +2312,7 @@ mod tests {
             }
         }
         assert!(
-            matches!(run(Request::Comment("org/main".into(),7,"abc".into(),"Hello".into())),Ok(Response::Commented(login,_)) if login=="maya")
+            matches!(run(Request::Comment("org/main".into(),7,"abc".into(),"Hello".into())),Ok(Response::Commented(login,_,_)) if login=="maya")
         );
         assert!(matches!(
             run(Request::Merge("org/main".into(), revision())),
@@ -2422,7 +2426,7 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     let pr = serde_json::json!({"baseRefOid":"base","reviewThreads":{"nodes":[
         {"id":"thread","viewerCanResolve":true,"path":"f","line":8,"startLine":5,"diffSide":"LEFT","comments":{"nodes":[
             {"id":"a","author":{"login":"maya"},"body":"Why?"},
-            {"id":"b","author":{"login":"alex"},"body":"Because."}]}},
+            {"id":"b","author":{"login":"alex"},"body":"Because.","createdAt":"2026-02-03T14:15:16Z","url":"https://github.com/o/r/pull/1#discussion_r2"}]}},
         {"path":"f","line":9,"isOutdated":true,"diffSide":"RIGHT","comments":{"nodes":[{"id":"c"}]}}
     ]}});
     let comments = inline_comments(&pr);
@@ -2432,10 +2436,21 @@ fn inline_threads_keep_the_root_and_skip_outdated_ranges() {
     assert!(comments[0].1.can_toggle);
     assert_eq!(comments[0].1.thread_id, "thread");
     assert_eq!(reply.author, "@alex");
+    assert!(comments[0].1.time.is_none());
+    let time = reply.time.as_ref().unwrap();
+    assert_eq!(time.created.to_string(), "2026-02-03T14:15:16Z");
+    assert_eq!(time.url, "https://github.com/o/r/pull/1#discussion_r2");
     assert_eq!((reply.start_line, reply.end_line), (5, 8));
     assert!(reply.lines.is_base());
     assert_eq!(
         reply.address,
         crate::symbols::line_note_address(Some("base"), "f", 5, 8)
     );
+}
+
+#[test]
+fn details_request_comment_timestamps_and_permalinks() {
+    assert!(DETAILS.contains("fullDatabaseId state createdAt url"));
+    assert!(DETAILS.contains("createdAt url body"));
+    assert!(DETAILS.contains("createdAt url mergeable"));
 }

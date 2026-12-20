@@ -221,7 +221,12 @@ impl State {
             .iter()
             .filter_map(|file| Some((file.path.as_str(), file.old_path.as_deref()?)))
             .collect();
+        details.comment_counts.clear();
         for (_, comment) in &mut incoming {
+            *details
+                .comment_counts
+                .entry(comment.path.clone())
+                .or_default() += 1;
             if comment.lines.is_base() {
                 let before = aliases
                     .get(comment.path.as_str())
@@ -394,9 +399,14 @@ fn github_replies_attach_to_the_resolved_comparison() {
     let path = changes.files[0].path.clone();
     changes.files[0].old_path = Some("old.rs".into());
     let comment = ReviewDraft::from_lines(&path, 1, 1, 0, LineOrigin::Base).pending();
-    details.inline = Some(vec![("root".into(), comment)]);
+    let reply = ReviewDraft::reply(0, &comment).pending();
+    details.inline = Some(vec![("root".into(), comment), ("reply".into(), reply)]);
     state.install_threads();
     assert!(state.details.as_ref().unwrap().inline.is_none());
+    assert_eq!(
+        state.details.as_ref().unwrap().comment_counts,
+        std::collections::HashMap::from([(path.clone(), 2)])
+    );
     let viewer = state.viewer.borrow();
     let root = viewer
         .review_root(state.number().unwrap(), "branch-point", "head")

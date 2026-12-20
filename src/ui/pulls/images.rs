@@ -336,7 +336,7 @@ mod tests {
         };
         d.comments.push((
             String::new(),
-            String::new(),
+            None,
             Markdown::parse("![b](https://example.org/b)"),
         ));
         assert!(d.images_truncated());

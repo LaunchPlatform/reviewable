@@ -13,6 +13,9 @@ fn author(ui: &mut Ui, index: usize, comment: &ReviewComment, state: &mut Review
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
     .then(|| format!("https://github.com/{login}"));
     thread::author(ui, handle, profile.as_deref(), (state.avatar)(login));
+    if let Some(time) = &comment.time {
+        super::timestamp(ui, time);
+    }
     if let Some(id) = &comment.delete_id
         && !state.threads.read_only
         && state.threads.busy.is_none()
