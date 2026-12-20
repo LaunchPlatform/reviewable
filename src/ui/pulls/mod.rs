@@ -419,6 +419,8 @@ impl State {
                 c.direction = if i < previous { -1 } else { 1 };
             } else if let Some(d) = &mut self.details {
                 Arc::make_mut(&mut d.changes).direction = if i < previous { -1 } else { 1 };
+            } else if let Some(c) = &mut self.preview.changes {
+                c.direction = if i < previous { -1 } else { 1 };
             }
         }
         self.viewer.get_mut().start_timing();
@@ -669,7 +671,9 @@ impl State {
             return;
         }
         if result.is_err() && self.preview.changes.is_some() {
+            let pending = self.file.and_then(|_| self.snapshot());
             self.reset_page();
+            self.visit.pending = pending;
         }
         self.apply_response(ctx, grants, result);
         self.preview = preview::Preview::default();
